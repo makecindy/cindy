@@ -1516,14 +1516,16 @@ export function createTurnExecutor(deps) {
     // held by an automatic continuation) stores no row here, so that stream stays open.
     persistTerminalSendError(id, message, inputClientId) {
       const history = historyFor(id);
-      history.onTurnErrorEvent(id, {
+      const persistId = history.onTurnErrorEvent(id, {
         message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
       }, null);
-      if (typeof inputClientId !== 'string') return;
-      void history.drain().then(() => {
-        if (history.hasFailedWrites() || !deps.isCurrent()) return;
-        deps.hub.publish({ type: 'input_receipt', sessionId: id, inputClientId, clientId: inputClientId, status: 'interrupted' });
-      });
+      if (typeof inputClientId === 'string') {
+        void history.drain().then(() => {
+          if (history.hasFailedWrites() || !deps.isCurrent()) return;
+          deps.hub.publish({ type: 'input_receipt', sessionId: id, inputClientId, clientId: inputClientId, status: 'interrupted' });
+        });
+      }
+      return persistId;
     },
     onPersistedSendRejected(id, message) {
       if (!isPiPromptRpcTimeoutError({ message })) return;

@@ -10,7 +10,8 @@
  * - 现有覆盖缺口:新模块,confirmSlot / ghostConfirmDialogBridge 的测试不覆盖表单字段校验、值收口、
  *   窗口归属回包、超时收起与窗口关闭结算。
  * - 最小失败输入:未声明 form 的插件请求;字段 key 为 id 的表单;renderer 回传不在选项里的下拉值、
- *   超出 maxItems 的条目;另一个窗口拿同一 requestId 回包;超时后表单仍留在窗口里。
+ *   超出 maxItems 的条目;model 字段 allowRemote=false 时带入远程 agentDeviceId、或回传畸形 route;
+ *   另一个窗口拿同一 requestId 回包;超时后表单仍留在窗口里。
  * - tier:unit(纯逻辑 + 依赖注入,无真实窗口、无真实等待;超时用 fake timers)。
  * - 实测耗时:见 PR 描述。
  */
@@ -18,7 +19,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
-import type { GhostFormAnswer } from '../../../shared/ghostForm';
+import { ghostFormMissingRequired, type GhostFormAnswer } from '../../../shared/ghostForm';
+import type { PluginModelPickerRoute } from '../../../shared/pluginModelPicker';
 import { GhostFormSlot, type FormSlotDeps, type GhostFormShowParams } from '../formSlot';
 import { GhostFormDialogBridge, type GhostFormDelivery, type GhostFormPush } from '../ghostFormDialogBridge';
 
@@ -109,6 +111,8 @@ describe('formSlot · 资格审与载荷校验', () => {
     ['maxItems 超上限', { ...FORM, fields: [{ ...FORM.fields[2], maxItems: 21 }] }],
     ['额外操作 id 非法', { ...FORM, action: { id: 'un follow', text: '删除关注' } }],
     ['额外操作图标不在主机图标集里', { ...FORM, action: { id: 'unfollow', text: '删除关注', icon: 'skull' } }],
+    ['model.allowRemote 不是布尔值', { ...FORM, fields: [{ type: 'model', key: 'route', label: '模型', allowRemote: 'yes' }] }],
+    ['model.clearLabel 超长', { ...FORM, fields: [{ type: 'model', key: 'route', label: '模型', clearLabel: '长'.repeat(81) }] }],
   ])('%s → INVALID_REQUEST,不弹窗', async (_name, payload) => {
     const { slot, showForm } = makeSlot();
     expect(await slot.handleRequest('form-ghost', payload)).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
@@ -188,6 +192,114 @@ describe('formSlot · 答复收口', () => {
   it('表单没有额外操作时,回包里的 action 按取消处理', async () => {
     const { slot } = makeSlot({}, { outcome: 'action' });
     expect(await slot.handleRequest('form-ghost', { ...FORM, action: undefined })).toEqual({ ok: true, outcome: 'cancel' });
+  });
+
+  it('model 字段按 allowRemote 与路由形状收口初始值和回包,必填校验拦截 null 与越权远程路由', async () => {
+    const localRoute: PluginModelPickerRoute = {
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-5.4',
+      effort: 'high',
+      fastMode: false,
+    };
+    const remoteRoute: PluginModelPickerRoute = {
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-4-7',
+      effort: 'max',
+      fastMode: true,
+      agentDeviceId: 'mac-mini',
+    };
+    const acpRoute: PluginModelPickerRoute = {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'default',
+      effort: 'medium',
+      fastMode: false,
+      agentDeviceId: 'mac-mini',
+    };
+    const formWithModels = {
+      title: '模型覆盖',
+      fields: [
+        { type: 'model', key: 'localOnly', label: '本机模型', clearLabel: '跟随默认\u0007', required: true },
+        { type: 'model', key: 'remoteOk', label: '任意位置模型', placeholder: '跟随项目设置', allowRemote: true },
+        {
+          type: 'list',
+          key: 'topics',
+          label: '要处理的事',
+          itemLabel: '事情',
+          maxItems: 3,
+          fields: [
+            { type: 'text', key: 'what', label: '什么样的消息', required: true },
+            { type: 'model', key: 'route', label: '模型', clearLabel: '跟随项目设置', allowRemote: true },
+          ],
+        },
+      ],
+      values: {
+        // allowRemote 缺省 false:初始值里的远程路由应被收口成 null
+        localOnly: remoteRoute,
+        remoteOk: remoteRoute,
+        topics: [
+          { id: 't1', what: '发版', route: acpRoute },
+          { id: 't2', what: '答疑', route: { ...remoteRoute, stray: 'nope' } },
+          { id: 't3', what: '巡检', route: { agentKind: 'acp', providerId: 'openai', model: 'x', effort: '', fastMode: false } },
+        ],
+      },
+    };
+
+    const { slot, showForm } = makeSlot(
+      {},
+      {
+        outcome: 'submit',
+        values: {
+          // renderer 回传的远程路由对 allowRemote=false 字段仍被丢弃
+          localOnly: remoteRoute,
+          remoteOk: { ...localRoute, modelGroup: 'pr-follow' },
+          topics: [
+            { id: 't1', what: '发版', route: remoteRoute },
+            { id: 't2', what: '答疑', route: null },
+          ],
+        },
+      },
+    );
+
+    const res = await slot.handleRequest('form-ghost', formWithModels);
+    const shown = showForm.mock.calls[0]![0];
+    expect(shown.spec.fields[0]).toMatchObject({
+      type: 'model',
+      clearLabel: '跟随默认',
+      allowRemote: false,
+      required: true,
+    });
+    expect(shown.spec.values).toEqual({
+      localOnly: null,
+      // 合法远程路由保留
+      remoteOk: remoteRoute,
+      topics: [
+        { id: 't1', what: '发版', route: acpRoute },
+        // 多余键不符合 PluginModelSelection 严格白名单 → null
+        { id: 't2', what: '答疑', route: null },
+        // 非 acp-plugin: 前缀的 acp 路由非法 → null
+        { id: 't3', what: '巡检', route: null },
+      ],
+    });
+    expect(res).toEqual({
+      ok: true,
+      outcome: 'submit',
+      values: {
+        localOnly: null,
+        remoteOk: { ...localRoute, modelGroup: 'pr-follow' },
+        topics: [
+          { id: 't1', what: '发版', route: remoteRoute },
+          { id: 't2', what: '答疑', route: null },
+        ],
+      },
+    });
+
+    // 必填校验:null 或在 allowRemote=false 字段里塞入远程路由都判为未填
+    expect(ghostFormMissingRequired(shown.spec.fields, { localOnly: null, remoteOk: null, topics: [] })).toEqual(['localOnly']);
+    expect(ghostFormMissingRequired(shown.spec.fields, { localOnly: remoteRoute, remoteOk: null, topics: [] })).toEqual(['localOnly']);
+    expect(ghostFormMissingRequired(shown.spec.fields, { localOnly: localRoute, remoteOk: null, topics: [] })).toEqual([]);
   });
 });
 

@@ -5,6 +5,9 @@ import type { OrcaRemotePendingReport } from '../../shared/orcaRemoteWorker.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 
 import type { DbClient } from './client/DbClient.js';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { orcaWorkerModelSessionIds, type OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
+import { projectSessionRuntimeFields } from './mapper.js';
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from './client/tx/types.js';
 import { orcaWorkers, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, sessions } from './schema.js';
@@ -75,9 +78,13 @@ export interface OrcaWorkerRecord {
     sdkSessionId?: string;
     /** Worker 的 Agent 在另一台电脑或分享上运行(远程供应商)；null = 任务所在电脑。旧端缺省。 */
     agentDeviceId?: string | null;
-    /** 仅插件引擎 Worker：哪一个引擎(acp-plugin:<插件>:<引擎>)，供界面画它的图标。 */
+    /** 模型来源；插件引擎为 acp-plugin:<插件>:<引擎>。旧端缺省。 */
     providerId?: string;
+    /** 当前会话仍由智能路由托管时的显示名称。 */
+    modelGroupRouteName?: string;
   };
+  /** Display-only effective runtime identity, absent for older peers. */
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
   /**
    * Worker 在同账号另一台电脑运行时的运行设备与那台上的真实任务 id；缺省 = 本机 Worker。
    * 此时 sessionId / session 指本机不跑 Agent 的代理任务行。
@@ -97,7 +104,8 @@ export interface OrcaWorkerRecord {
 type RemoteWorkerStatusProvider = (
   proxySessionId: string,
   deviceId: string,
-) => { deviceName: string; reachable: boolean; workingDir?: string };
+) => { deviceName: string; reachable: boolean; workingDir?: string; modelIdentity?: OrcaRemoteWorkerModelIdentity };
+
 let remoteWorkerStatusProvider: RemoteWorkerStatusProvider | null = null;
 
 export function setRemoteWorkerStatusProvider(provider: RemoteWorkerStatusProvider | null): void {
@@ -797,11 +805,83 @@ function teamToRecord(row: typeof orcaTeams.$inferSelect): OrcaTeamRecord {
   };
 }
 
+type WorkerModelSessionRow = Pick<typeof sessions.$inferSelect, 'id' | 'agentKind' | 'agentDeviceId'
+  | 'providerId' | 'model' | 'effort' | 'fastMode' | 'scheduledModelBaseline' | 'pendingModelChoice' | 'remoteHostId'>;
+
+function projectWorkerModelIdentity(session: WorkerModelSessionRow): OrcaRemoteWorkerModelIdentity {
+  const projected = projectSessionRuntimeFields({
+    id: session.id,
+    agentKind: session.agentKind as Parameters<typeof projectSessionRuntimeFields>[0]['agentKind'],
+    agentDeviceId: session.agentDeviceId,
+    providerId: session.providerId,
+    model: session.model,
+    effort: session.effort as Parameters<typeof projectSessionRuntimeFields>[0]['effort'],
+    fastMode: session.fastMode ?? false,
+    scheduledModelBaseline: session.scheduledModelBaseline,
+    pendingModelChoice: session.pendingModelChoice,
+  });
+  const providerId = projected.providerId === undefined ? session.providerId : projected.providerId;
+  return {
+    agentKind: dbToMakerEngineKind(projected.agentKind ?? session.agentKind),
+    model: projected.model ?? session.model,
+    effort: projected.runtimeEffective ? projected.runtimeEffective.effort : projected.effort ?? session.effort ?? null,
+    ...(providerId ? { providerId } : {}),
+    ...(projected.modelGroupBinding?.routeName ? { modelGroupRouteName: projected.modelGroupBinding.routeName } : {}),
+    ...(session.agentDeviceId && !session.remoteHostId ? { agentDeviceId: session.agentDeviceId } : {}),
+  };
+}
+
+/** Piggyback only the requesting Lead's actual linked Worker identities on its
+ * existing active-sessions poll. No read for ordinary/legacy lists or other peers. */
+export async function attachRemoteWorkerModelIdentities(
+  rows: Array<Record<string, unknown>>,
+  options: unknown,
+  leadDeviceId: string | undefined,
+): Promise<Array<Record<string, unknown>>> {
+  const ids = leadDeviceId ? orcaWorkerModelSessionIds(options) : [];
+  if (!ids.length) return rows;
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) return rows;
+  try {
+    const linked = await owner.client.drizzle.select({
+      id: sessions.id, agentKind: sessions.agentKind, agentDeviceId: sessions.agentDeviceId,
+      providerId: sessions.providerId, model: sessions.model, effort: sessions.effort,
+      fastMode: sessions.fastMode, scheduledModelBaseline: sessions.scheduledModelBaseline,
+      pendingModelChoice: sessions.pendingModelChoice, remoteHostId: sessions.remoteHostId,
+      orcaRemoteLead: sessions.orcaRemoteLead,
+    }).from(sessions).where(and(
+      inArray(sessions.id, ids), eq(sessions.status, 'active'), isNotNull(sessions.orcaRemoteLead),
+    ));
+    if (getCurrentDbClientSnapshot() !== owner) return rows;
+    const result = [...rows];
+    for (const session of linked) {
+      const lead = parseOrcaRemoteLead(session.orcaRemoteLead);
+      if (!lead || lead.leadDeviceId !== leadDeviceId || lead.releasedAt !== undefined) continue;
+      const workerModelIdentity = projectWorkerModelIdentity(session);
+      const index = result.findIndex(row => row.sessionId === session.id);
+      if (index < 0) result.push({ sessionId: session.id, isTurnRunning: false, workerModelIdentity });
+      else result[index] = { ...result[index], workerModelIdentity };
+    }
+    return result;
+  } catch {
+    // Display metadata must not turn an otherwise successful run-state poll
+    // into a failed one (the Lead uses it to deliver real Worker replies).
+    return rows;
+  }
+}
+
 function workerToRecord(
   worker: typeof orcaWorkers.$inferSelect,
   team: typeof orcaTeams.$inferSelect,
   session: typeof sessions.$inferSelect,
 ): OrcaWorkerRecord {
+  const execution = worker.executionDeviceId && worker.remoteSessionId
+    ? remoteWorkerStatusProvider?.(worker.sessionId, worker.executionDeviceId)
+    : undefined;
+  const { modelIdentity, ...executionStatus } = execution ?? {};
+  const identity = worker.executionDeviceId ? modelIdentity : projectWorkerModelIdentity(session);
+  const sourceId = identity ? identity.providerId : session.agentKind === 'acp' ? session.providerId : undefined;
+  const modelGroupRouteName = identity?.modelGroupRouteName;
   return {
     id: worker.id,
     teamId: worker.teamId,
@@ -826,14 +906,16 @@ function workerToRecord(
       fastMode: (session.fastMode ?? false),
       sdkSessionId: session.sdkSessionId ?? undefined,
       agentDeviceId: session.agentDeviceId && !session.remoteHostId ? session.agentDeviceId : null,
-      ...(session.agentKind === 'acp' && session.providerId ? { providerId: session.providerId } : {}),
+      ...(sourceId ? { providerId: sourceId } : {}),
+      ...(modelGroupRouteName ? { modelGroupRouteName } : {}),
     },
+    ...(identity ? { modelIdentity: identity } : {}),
     ...(worker.executionDeviceId && worker.remoteSessionId
       ? {
           executionDevice: {
             deviceId: worker.executionDeviceId,
             remoteSessionId: worker.remoteSessionId,
-            ...(remoteWorkerStatusProvider?.(worker.sessionId, worker.executionDeviceId) ?? {}),
+            ...executionStatus,
           },
         }
       : {}),
