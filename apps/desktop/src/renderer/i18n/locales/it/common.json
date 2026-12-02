@@ -16150,7 +16150,11 @@
       "editSaveAria": "Salva modifica (Invio)",
       "editCancelAria": "Annulla modifica (Esc)",
       "syntheticContinueLabel": "Continua l'attività incompleta (istruzione di sistema)",
-      "syntheticTriggerLabel": "Istruzione di sistema"
+      "syntheticTriggerLabel": "Istruzione di sistema",
+      "holdAction": "Metti in pausa l’invio",
+      "releaseHoldAction": "Riprendi l’invio",
+      "heldRowLabel": "In pausa da questo messaggio in poi",
+      "heldHint": "Questo messaggio e quelli successivi restano in coda per ora; l’attività in corso viene comunque completata."
     },
     "newChatView": {
       "missing": {
