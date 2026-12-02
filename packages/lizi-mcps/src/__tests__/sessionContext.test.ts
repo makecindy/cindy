@@ -776,6 +776,25 @@ describe('dynamic lizi MCP session context', () => {
     expect(queue).toMatchObject({ queued_count: 1, queue: [{ consuming: true }] });
   });
 
+  // #14549, unit: distinguish an unreadable queue from a confirmed empty queue at the Lead tools.
+  it('returns the remote queue limitation to the Lead for inspection and cancellation', async () => {
+    const unsupported = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Open the original task on the execution device.' } as const;
+    const server = createOrcaMcpServer(createOrcaDeps({
+      listWorkerQueuedMessages: async () => unsupported,
+      cancelWorkerQueuedMessage: async () => unsupported,
+    }), { agentKind: 'codex', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' } });
+    const lead = tools(server);
+    const target = { worker_id: 'worker-1' };
+    for (const result of [
+      await lead.get_worker_queue_status.handler(target),
+      await lead.cancel_queued_message.handler({ ...target, queued_message_id: 'queued-1' }),
+    ]) {
+      expect(parse(result as never)).toEqual({
+        ok: false, errorCode: unsupported.errorCode, data: { hint: unsupported.message },
+      });
+    }
+  });
+
   it('returns QUEUE_CHANGED with the latest queue from atomic merge', async () => {
     const deps = createOrcaDeps({
       mergeWorkerQueuedMessages: vi.fn(async () => ({

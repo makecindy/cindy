@@ -19,6 +19,8 @@ const fixture = vi.hoisted(() => ({
   /** React Native's Keyboard.dismiss (it lets go of the focused text field and hides the keyboard). */
   keyboardDismiss: vi.fn(),
   originalSettingsMounts: 0,
+  maker: { getCapabilities: async () => null, listPluginEngines: vi.fn(async (): Promise<any[]> => []) },
+  catalogAccountId: undefined as string | undefined,
   appStateListeners: new Set<(state: string) => void>(),
   promptReads: null as ReturnType<typeof createPluginPromptReads> | null,
   realManagement: false,
@@ -89,7 +91,7 @@ vi.mock("@/device-link/useDeviceProviders", () => ({
   useDeviceProviders: () => ({ providers: [], ready: true, loading: false }),
 }));
 vi.mock("@/device-link/useMobileMakerTransport", () => ({
-  useMobileMakerTransport: () => ({ getCapabilities: async () => null }),
+  useMobileMakerTransport: () => fixture.maker,
 }));
 vi.mock("@/session/useRemoteAgentCatalogs", () => ({
   useRemoteAgentCatalogs: () => [{ deviceId: "share:abc", name: "Shared", providers: [] }],
@@ -217,7 +219,7 @@ vi.mock("@/auth/AuthContext", () => ({
 }));
 vi.mock("@/auth/authOwnerGeneration", () => ({
   subscribeMobileAuthOwner: () => () => {},
-  getMobileAuthOwner: () => ({ accountKey: "demo" }),
+  getMobileAuthOwner: () => ({ accountKey: "demo", accountId: fixture.catalogAccountId }),
   isMobileAuthOwnerCurrent: () => fixture.owner,
 }));
 export function resourceListener(listener: (device: string, payload: any) => void) {
@@ -361,6 +363,8 @@ beforeEach(() => {
   __retainedForTests?.clear();
   fixture.props.clear();
   fixture.originalSettingsMounts = 0;
+  fixture.catalogAccountId = undefined;
+  fixture.maker.listPluginEngines.mockReset().mockResolvedValue([]);
   fixture.realManagement = false;
   fixture.realConfirmation = false;
   fixture.promptReads = null;

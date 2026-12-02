@@ -20,6 +20,7 @@ import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import type { ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
 import { getDbClient } from '../../localDb/client/current';
 import { sessions } from '../../localDb/schema';
+import { parseSessionModelChoice } from '../../localDb/sessionModelChoice.js';
 import { createLogger } from '../../logger';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import {
@@ -81,6 +82,7 @@ export interface SessionRouteRow {
   /** Fast 不属于路由; 只有跟随切换用得到(保留任务自己的开关), 回填选择不带它。 */
   fastMode?: boolean | 'ultrafast' | null;
   imDefaultRoute: string | null;
+  pendingModelChoice?: string | null;
   feishuBotAppId: string | null;
   /** 飞书任务的路由键(私聊 open_id 或群 lane `g/{chatId}[/{threadId}]`)。 */
   feishuOpenId?: string | null;
@@ -104,6 +106,7 @@ async function readSessionRouteRow(sessionId: string): Promise<SessionRouteRow |
       effort: sessions.effort,
       fastMode: sessions.fastMode,
       imDefaultRoute: sessions.imDefaultRoute,
+      pendingModelChoice: sessions.pendingModelChoice,
       feishuBotAppId: sessions.feishuBotAppId,
       feishuOpenId: sessions.feishuOpenId,
       workingDir: sessions.workingDir,
@@ -257,6 +260,9 @@ export function createDefaultRouteFollower(deps: {
   async function evaluate(sessionId: string, options?: { dryRun?: boolean }): Promise<Evaluation | 'defer-unknown' | null> {
     const row = await readSessionRouteRow(sessionId);
     if (!row || !deps.ownsRow(row)) return null;
+    // The ensuing send owns this choice. A channel default must not stage a
+    // competing switch, including during pre-wiring or after a host restart.
+    if (parseSessionModelChoice(row.pendingModelChoice ?? null)) return null;
     const record = parseImDefaultRouteRecord(row.imDefaultRoute);
     // 用户单独改过路由(墓碑): 永不跟随, 不必解析新默认。
     if (record?.manual) return null;

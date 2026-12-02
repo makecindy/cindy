@@ -41,6 +41,7 @@ vi.mock('electron', () => ({
     show() { this.emit('show'); }
   },
 }));
+const fixtureCommit = { isCurrent: () => true, allowsResume: () => true };
 const api = vi.hoisted(() => ({ createLink: vi.fn(), approve: vi.fn(), reject: vi.fn(), setMember: vi.fn(), listOwned: vi.fn() }));
 const host = vi.hoisted(() => ({
   refresh: vi.fn(), snapshot: vi.fn(), quiet: vi.fn(), active: vi.fn(), decision: vi.fn(), member: vi.fn(),
@@ -179,7 +180,7 @@ vi.mock('../providerShareHost.js', () => ({
 }));
 const guest = vi.hoisted(() => ({ revision: 0, share: null as unknown }));
 vi.mock('../providerShareGuest.js', () => ({ startProviderShareGuest: vi.fn(), stopProviderShareGuest: vi.fn(), findReceivedShare: () => guest.share, providerShareAccessEpoch: () => guest.revision, providerShareReceivedChangeSequence: () => 7,
-  getReceivedShares: () => received.shares, isReceivedSharesReady: () => received.ready }));
+  getReceivedShares: () => received.shares, isReceivedSharesReady: () => received.ready, notifyReceivedShareCatalogChanged: vi.fn() }));
 vi.mock('../providerShareGuestPrefs.js', () => ({ configureProviderShareGuestPrefs: vi.fn(), invalidateProviderShareGuestPrefsCache: vi.fn() }));
 vi.mock('../providerShareGuestPrefsIpc.js', () => ({ setProviderShareCredentialConsentFromIpc: vi.fn() }));
 
@@ -224,8 +225,7 @@ const mutations: ProviderShareManagementCommand[] = [
   { action: 'set-member', memberId: 'm1', status: 'remove' },
 ];
 
-function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
-  const command = { action: 'set-member-note', memberId: 'm1', note: 'Alice' } as const;
+function executeMemberCommand(entry: 'local' | 'same-account', command: ProviderShareManagementCommand): Promise<unknown> {
   if (entry === 'same-account') return executeProviderShareManagementCommand(command);
   const handle = vi.spyOn(ipcMain, 'handle');
   try {
@@ -235,6 +235,10 @@ function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
   } finally {
     handle.mockRestore();
   }
+}
+
+function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
+  return executeMemberCommand(entry, { action: 'set-member-note', memberId: 'm1', note: 'Alice' });
 }
 
 beforeEach(() => {
@@ -256,7 +260,7 @@ beforeEach(() => {
   api.createLink.mockResolvedValue({ ...issuedLink, linkId: LINK_ID });
   api.approve.mockResolvedValue({ ok: true });
   api.reject.mockResolvedValue({ ok: true });
-  api.setMember.mockResolvedValue({ status: 'removed' });
+  api.setMember.mockResolvedValue({ status: 'removed', authorityCommit: fixtureCommit });
   host.refresh.mockResolvedValue(undefined);
   host.complete.mockReturnValue(null);
   host.changed.mockReturnValue(() => undefined);
@@ -1238,6 +1242,40 @@ describe('remote task limit management payloads', () => {
  * 最小输入：空备注、超长/非字符串备注、不属于本机的成员，以及刷新中切账号。tier: unit。
  */
 describe('member note management', () => {
+  beforeEach(() => host.complete.mockImplementation(() => host.snapshot()));
+  // G8 / Codex 4758850503, unit: real local IPC and same-account management
+  // must refuse retained membership during a partial list. Existing absent-member
+  // tests only exercised successful refreshes, not stale rows kept in grace.
+  it.each(['local', 'same-account'] as const)('does not save a retained member note from incomplete authority (%s)', async entry => {
+    host.complete.mockReturnValue(null);
+    await expect(saveMemberNote(entry)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect(memberNotes.set).not.toHaveBeenCalled();
+  });
+  // A queued persistence callback is the actual write boundary, after refresh.
+  it('does not persist a note if authority becomes incomplete while its write is queued', async () => {
+    const persisted = vi.fn();
+    memberNotes.set.mockImplementationOnce(async (_id, _note, assertCurrent) => {
+      host.complete.mockReturnValue(null);
+      assertCurrent();
+      persisted();
+    });
+    await expect(saveMemberNote('local')).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect(persisted).not.toHaveBeenCalled();
+  });
+  // Sol G8 review, unit: opaque ID and joinedAt can collide across services.
+  // Replace A with B during the queued persistence boundary, not just a newer
+  // joinedAt in A; the old first-ID lookup would retarget the note to B.
+  it('does not retarget a queued note to another share with the same member ID and joinedAt', async () => {
+    const original = { shareId: 'share-a', hostDeviceId: 'host-a', providerId: 'anthropic', members: [{ memberId: 'm1', joinedAt: 'same' }] };
+    host.snapshot.mockReturnValue([original]);
+    const persisted = vi.fn();
+    memberNotes.set.mockImplementationOnce(async (_id, _note, assertCurrent) => {
+      host.snapshot.mockReturnValue([{ ...original, shareId: 'share-b', hostDeviceId: 'host-b' }]);
+      assertCurrent(); persisted();
+    });
+    await expect(saveMemberNote('local')).rejects.toThrow('NOT_FOUND');
+    expect(persisted).not.toHaveBeenCalled();
+  });
   it('normalizes a single-line note and accepts clearing it', () => {
     expect(parseProviderShareCommand({ action: 'set-member-note', memberId: 'm1', note: ' Alice\nTeam ' }))
       .toEqual({ action: 'set-member-note', memberId: 'm1', note: 'Alice Team' });
@@ -1284,6 +1322,16 @@ describe('member note management', () => {
 });
 
 describe('same-account share management during account transitions', () => {
+  beforeEach(() => host.complete.mockImplementation(() => host.snapshot()));
+  // G8 / unit: public management command with a retained but incomplete roster.
+  // Existing boundary cases did not distinguish cached presence from authority.
+  it.each(mutations)('refuses $action while the refreshed authority is incomplete', async (command) => {
+    host.complete.mockReturnValue(null);
+    await expect(executeProviderShareManagementCommand(command)).rejects.toThrow(/DEVICE_LINK_NOT_CONNECTED/);
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.reject).not.toHaveBeenCalled();
+    expect(api.setMember).not.toHaveBeenCalled();
+  });
   // Unit, plugin host-tools invocation lifetime: the UI tests covered owner
   // changes, but not a plugin disabled while refreshing before its member write.
   it('rechecks the calling installation after refresh and before changing a member', async () => {
@@ -1299,11 +1347,11 @@ describe('same-account share management during account transitions', () => {
   // stops while REST is in flight. Pre-write revocation is covered above.
   it('applies a committed pause before refusing a result to the stopped caller', async () => {
     let installed = true;
-    api.setMember.mockImplementationOnce(async () => { installed = false; return { status: 'paused' }; });
+    api.setMember.mockImplementationOnce(async () => { installed = false; return { status: 'paused', authorityCommit: fixtureCommit }; });
     await expect(executeProviderShareManagementCommand({ action: 'set-member', memberId: 'm1', status: 'pause' }, () => {
       if (!installed) throw new Error('PERMISSION_DENIED');
     })).rejects.toThrow('PERMISSION_DENIED');
-    expect(host.member).toHaveBeenCalledExactlyOnceWith('m1', 'paused');
+    expect(host.member).toHaveBeenCalledExactlyOnceWith('m1', 'paused', fixtureCommit);
     expect(host.refresh).toHaveBeenLastCalledWith('member');
   });
   it.each([
@@ -1375,7 +1423,7 @@ describe('same-account share management during account transitions', () => {
     await expect(executeProviderShareManagementCommand(command)).resolves.toEqual({ ok: true });
     if (command.action === 'set-member') {
       expect(api.setMember).toHaveBeenCalledExactlyOnceWith('m1', 'remove');
-      expect(host.member).toHaveBeenCalledExactlyOnceWith('m1', 'removed');
+      expect(host.member).toHaveBeenCalledExactlyOnceWith('m1', 'removed', fixtureCommit);
     } else if (command.action === 'approve' || command.action === 'reject') {
       expect(api[command.action]).toHaveBeenCalledExactlyOnceWith('r1');
       expect(host.decision).toHaveBeenCalledExactlyOnceWith('r1');
@@ -1432,10 +1480,55 @@ describe('same-account share management during account transitions', () => {
  * 最小输入为另一供应商的同名成员以及读目录期间切号。unit，复用本文件进程内 fixture。 */
 describe('remote model access management', () => {
   beforeEach(() => {
+    host.complete.mockImplementation(() => host.snapshot());
     listProviders.mockResolvedValue([{ id: 'anthropic', models: { 'claude-code': [
       { id: 'small', name: 'Small' }, { id: 'large', name: 'Large' }, { id: 'stopped', disabled: true },
     ] } }]);
     host.snapshot.mockReturnValue([{ providerId: 'anthropic', requests: [], members: [{ memberId: 'm1' }] }]);
+  });
+  // Same real write entries as notes: a cached member cannot authorize a grant
+  // while its source is incomplete; provider-wide settings remain independent.
+  it.each(['local', 'same-account'] as const)('does not change retained member model grants from incomplete authority (%s)', async entry => {
+    host.complete.mockReturnValue(null);
+    await expect(executeMemberCommand(entry, { action: 'set-model-access', providerId: 'anthropic', memberId: 'm1', models: [] }))
+      .rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect(modelAccess.set).not.toHaveBeenCalled();
+  });
+  // The provider lookup yields after membership refresh; losing authority in
+  // that interval must still prevent the persisted member grant (unit).
+  it('refuses a member model write if authority fails during provider lookup', async () => {
+    listProviders.mockImplementationOnce(async () => {
+      host.complete.mockReturnValue(null);
+      return [{ id: 'anthropic', models: {} }];
+    });
+    await expect(executeProviderShareManagementCommand({ action: 'set-model-access', providerId: 'anthropic', memberId: 'm1', models: [] }))
+      .rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect(modelAccess.set).not.toHaveBeenCalled();
+  });
+  // A fresh complete list may still identify a different member incarnation;
+  // do not persist an earlier dialog's grant after that asynchronous lookup.
+  it('refuses a member grant if a complete refresh replaces its incarnation during provider lookup', async () => {
+    host.snapshot.mockReturnValue([{ providerId: 'anthropic', members: [{ memberId: 'm1', joinedAt: 'old' }] }]);
+    listProviders.mockImplementationOnce(async () => {
+      host.snapshot.mockReturnValue([{ providerId: 'anthropic', members: [{ memberId: 'm1', joinedAt: 'new' }] }]);
+      return [{ id: 'anthropic', models: {} }];
+    });
+    await expect(executeProviderShareManagementCommand({ action: 'set-model-access', providerId: 'anthropic', memberId: 'm1', models: [] }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(modelAccess.set).not.toHaveBeenCalled();
+  });
+  // Same cross-source collision at the real provider-lookup yield. Previous
+  // coverage replaced joinedAt only, which cannot identify an authority (unit).
+  it('does not retarget a model grant to another share with the same member ID and joinedAt', async () => {
+    const original = { shareId: 'share-a', hostDeviceId: 'host-a', providerId: 'anthropic', members: [{ memberId: 'm1', joinedAt: 'same' }] };
+    host.snapshot.mockReturnValue([original]);
+    listProviders.mockImplementationOnce(async () => {
+      host.snapshot.mockReturnValue([{ ...original, shareId: 'share-b', hostDeviceId: 'host-b' }]);
+      return [{ id: 'anthropic', models: {} }];
+    });
+    await expect(executeProviderShareManagementCommand({ action: 'set-model-access', providerId: 'anthropic', memberId: 'm1', models: [] }))
+      .rejects.toThrow('NOT_FOUND');
+    expect(modelAccess.set).not.toHaveBeenCalled();
   });
   it('finishes persisted model revocation before refusing the stopped caller result', async () => {
     let installed = true;

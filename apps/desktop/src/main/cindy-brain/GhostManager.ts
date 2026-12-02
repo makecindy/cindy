@@ -26,6 +26,7 @@ import {
   hasDeliveryNamespace,
   installedGhostStoragePart,
   isValidPluginInstallRelId,
+  isValidPluginStoragePart,
   LOCAL_PLUGIN_NAMESPACE,
   parsePluginInstallRelId,
   parsePluginStoragePart,
@@ -37,6 +38,7 @@ import {
   pluginInstallStoragePart,
   pluginInstallRelId,
   pluginStoragePart,
+  type PluginLogicalIdentity,
 } from '../../shared/pluginIdentity.js';
 
 
@@ -3255,6 +3257,58 @@ export class GhostManager {
     return approval.state === 'approved'
       ? { revision: approval.receipt.revision, manifest: approval.receipt.manifest }
       : undefined;
+  }
+
+  /**
+   * Resolve the physical skill-projection `storagePart` (`instanceKey`) for the unique active,
+   * approved, enabled, namespace-confirmed plugin matching `identity`.
+   *
+   * Reads the owner's plugin instance registry and verifies the matched instance's live approval
+   * receipt; never infers logical namespace from a bare directory name. Returns `null` when the
+   * registry is blocked, no unique confirmed match exists, or the live approval disagrees.
+   */
+  resolveConfirmedSkillProjectionStoragePart(identity: PluginLogicalIdentity): string | null {
+    this.ensureCurrentOwnerContextSync();
+    if (this.instanceRegistryService.isBlocked()) return null;
+    const registry = this.instanceRegistryService.current() ?? this.syncInstanceRegistry();
+    if (this.instanceRegistryService.isBlocked()) return null;
+    const matches = Object.values(registry.instances).filter((record) =>
+      record.active &&
+      record.namespaceState === 'confirmed' &&
+      record.ghostId === identity.ghostId &&
+      record.namespace === identity.namespace,
+    );
+    if (matches.length !== 1) return null;
+    const record = matches[0]!;
+    if (!isValidPluginInstallRelId(record.contentRelId) || !isValidPluginStoragePart(record.instanceKey)) {
+      return null;
+    }
+    const contentIdentity = parsePluginInstallRelId(record.contentRelId);
+    if (!contentIdentity || contentIdentity.ghostId !== record.ghostId) return null;
+    // Non-bare content directories (_ns/_root/<id> or _ns/<ns>/<id>) must agree with the
+    // confirmed logical namespace; bare directories may carry an in-place confirmed org namespace.
+    if (record.contentRelId !== record.ghostId && contentIdentity.namespace !== record.namespace) {
+      return null;
+    }
+    if (findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== record.instanceKey) {
+      return null;
+    }
+    if (this.hasPendingMutationJournal(record.contentRelId)) return null;
+    let dir: string;
+    try {
+      dir = this.contentPath(record.contentRelId);
+      if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
+    } catch {
+      return null;
+    }
+    const approval = this.readApproval(record.contentRelId);
+    if (approval.state !== 'approved' || approval.receipt.id !== record.ghostId) return null;
+    if (!hasDeliveryNamespace(approval.receipt) || (approval.receipt.namespace ?? null) !== record.namespace) {
+      return null;
+    }
+    if (!this.effectiveEnabled(dir, approval.receipt.enabled)) return null;
+    if (findFeatureRetirement(approval.receipt.manifest)) return null;
+    return record.instanceKey;
   }
 
   private projectListedEntries(
