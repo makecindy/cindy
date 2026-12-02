@@ -187,7 +187,22 @@ function grokCredentialField(name: string, value: unknown): boolean {
   return isImportedCredentialField(name) || /^seed[_-]?phrase$/i.test(name);
 }
 
-function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<object>): void {
+function assertNoResourceUrlCredentials(text: string): void {
+  for (const [candidate] of text.matchAll(/https?:\/\/[^\s<>"'`\\]+/gi)) {
+    let url: URL;
+    try { url = new URL(candidate); } catch { continue; }
+    if (url.username || url.password) throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
+    for (const params of [url.searchParams, new URLSearchParams(url.hash.slice(1))]) {
+      for (const [key, value] of params) {
+        if (grokCredentialField(key, value)) assertPlaceholderSecret(value);
+      }
+    }
+  }
+}
+
+function assertNoSecretKeys(value: unknown, {
+  manifestBots, resourceUrls = false,
+}: { manifestBots?: ReadonlySet<object>; resourceUrls?: boolean } = {}): void {
   // YAML aliases may visit the same object first as ordinary metadata and
   // later as a credential. Verify each object once under each classification.
   const seenPublic = new WeakSet<object>();
@@ -195,6 +210,7 @@ function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<object>):
   const visit = (node: unknown, credential: boolean, depth: number): void => {
     if (!node || typeof node !== 'object') {
       if (credential) assertPlaceholderSecret(node);
+      if (resourceUrls && typeof node === 'string') assertNoResourceUrlCredentials(node);
       return;
     }
     const seen = credential ? seenCredential : seenPublic;
@@ -289,14 +305,16 @@ function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; 
   if (!decoded) return { bytes };
   const { text, encoding } = decoded;
   const content = text.replace(/^\uFEFF/, '');
+  assertNoResourceUrlCredentials(content);
+  const inspectConfig = (value: unknown) => assertNoSecretKeys(value, { resourceUrls: true });
   const frontmatter = /(?:^|\/)SKILL\.md$/i.test(name)
     ? /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1]
     : undefined;
   if (structured || frontmatter !== undefined) {
     try {
-      if (/\.json$/i.test(name)) assertNoSecretKeys(JSON.parse(content));
-      else if (/\.toml$/i.test(name)) assertNoSecretKeys(parseToml(content));
-      else yaml.loadAll(frontmatter ?? content, doc => assertNoSecretKeys(doc), { schema: yaml.JSON_SCHEMA });
+      if (/\.json$/i.test(name)) inspectConfig(JSON.parse(content));
+      else if (/\.toml$/i.test(name)) inspectConfig(parseToml(content));
+      else yaml.loadAll(frontmatter ?? content, inspectConfig, { schema: yaml.JSON_SCHEMA });
     } catch (error) {
       if (error instanceof CompanionImportError) throw error;
       throw new CompanionImportError('SOURCE_EXPORT_INVALID');
@@ -617,7 +635,7 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
 
   if (!rawBots.length) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   if (rawBots.length > MAX_BOTS_PER_EXPORT) throw new CompanionImportError('SOURCE_TOO_MANY_ITEMS');
-  assertNoSecretKeys(doc, new Set(rawBots));
+  assertNoSecretKeys(doc, { manifestBots: new Set(rawBots) });
 
   const usedKeys = new Set<string>();
   const bots: NormalizedGrokBot[] = [];

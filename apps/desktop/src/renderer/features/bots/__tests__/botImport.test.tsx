@@ -287,3 +287,28 @@ it('imports a Grok Bot from pasted JSON into preview, hides takeover, shows AI r
   await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ entryIds: ['personality-1'], takeover: false })));
   await waitFor(() => expect(created).toHaveBeenCalledWith('grok-bot-1'));
 });
+
+// Unit, PR #14873: refreshing Download sources must keep a same-name manual
+// export selectable. The single-source test skips the list and cannot cover it.
+it('keeps separately registered same-name Grok exports after window focus', async () => {
+  const fresh = { id: 'pasted-scout', name: 'Scout', kind: 'grok-bot' as const };
+  const older = { ...fresh, id: 'downloads-scout' };
+  const api: CompanionImportApi = {
+    sources: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([older]),
+    grokBotGuide: async () => ({ installed: true, canOpenApp: false, prompt: 'fixture' }),
+    importGrokBotExportText: async () => [fresh, { ...fresh, id: 'pasted-other', name: 'Other' }],
+    preview: vi.fn(async () => ({ source: fresh, name: fresh.name, id: 'preview', entries: [] })),
+    status: async () => undefined,
+    start: vi.fn(),
+  };
+  render(<BotImportForm api={api} onCreated={() => {}} onBack={() => {}} onBusy={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'bots.import.grokBotPasteToggle' }));
+  fireEvent.change(screen.getByPlaceholderText('bots.import.grokBotPastePlaceholder'), { target: { value: 'fixture export' } });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.grokBotPasteSubmit' }));
+  await screen.findByRole('button', { name: /Scout.*Grok Bot/ });
+  fireEvent.focus(window);
+  const matches = await screen.findAllByRole('button', { name: /Scout.*Grok Bot/ });
+  await waitFor(() => expect(screen.getAllByRole('button', { name: /Scout.*Grok Bot/ })).toHaveLength(2));
+  fireEvent.click(matches[0]!);
+  await waitFor(() => expect(api.preview).toHaveBeenCalledWith(fresh.id));
+});

@@ -1402,6 +1402,18 @@ it.each(['directory', undefined] as const)('retries a repaired memory directory 
   expect(await storage.list()).toHaveLength(4);
 });
 
+// Unit, PR #14873: the renderer merges by handle across catalogue refresh.
+// Handles identify exports, not display names, and stay scoped to the caller.
+it('reuses a Grok source handle across discovery refresh without sharing it between callers', async () => {
+  h.snapshot.source.kind = 'grok-bot';
+  const [first] = await listCompanionImportSources('fixture');
+  const [refreshed] = await listCompanionImportSources('fixture');
+  const [other] = await listCompanionImportSources('other-caller');
+  expect(refreshed?.id).toBe(first?.id);
+  expect(other?.id).not.toBe(first?.id);
+  await expect(previewCompanionImport(first!.id, 'other-caller')).rejects.toMatchObject({ code: 'PREVIEW_EXPIRED' });
+});
+
 // Unit, PR #14873: a deferred Grok import can retry from a selected-only
 // checkpoint. Ordinary setup fixtures don't have an editable review document
 // or a credential known only from an unselected connector.

@@ -63,6 +63,7 @@ async function createGrokReviewFile(directory: string, markdown: string, assertO
 
 interface Owned<T> { owner: string; controller: string; value: T; createdAt: number }
 const sources = new Map<string, Owned<ImportSource>>();
+const grokSourceNamespace = randomUUID();
 const previews = new Map<string, Owned<ImportSnapshot> & { bytes: number }>();
 const remoteReads = new Map<string, Owned<string>>();
 const remoteSelections = new Map<string, Owned<{ parts: string[]; offset: number; total: number }>>();
@@ -161,6 +162,16 @@ function owned<T>(entries: Map<string, Owned<T>>, id: string, controller: string
   return result.value;
 }
 
+function registerSource(source: ImportSource, controller: string, scopeKey: string): string {
+  // Handle identity is scoped to this host run and caller, independent of the
+  // display name and of whether a Grok export was picked or auto-discovered.
+  const id = source.kind === 'grok-bot'
+    ? fingerprint([grokSourceNamespace, scopeKey, controller, source.agentId])
+    : randomUUID();
+  sources.set(id, { owner: scopeKey, controller, value: source, createdAt: Date.now() });
+  return id;
+}
+
 export async function listCompanionImportSources(controller: string, options: { grokBot?: boolean } = {}): Promise<CompanionImportSource[]> {
   const scope = owner();
   const deps = readers();
@@ -181,8 +192,7 @@ export async function listCompanionImportSources(controller: string, options: { 
       // public. Preview reports the underlying failure through its usual path.
     }
     scope.assert();
-    const id = randomUUID();
-    sources.set(id, { owner: scope.scope, controller, value: source, createdAt: Date.now() });
+    const id = registerSource(source, controller, scope.scope);
     result.push({ id, kind, name });
   }
   return result;
@@ -207,8 +217,7 @@ export async function openGrokBotApp(): Promise<boolean> {
 function registerGrokBotSources(found: ImportSource[], controller: string, scopeKey: string): CompanionImportSource[] {
   prune(sources);
   return found.map(source => {
-    const id = randomUUID();
-    sources.set(id, { owner: scopeKey, controller, value: source, createdAt: Date.now() });
+    const id = registerSource(source, controller, scopeKey);
     return { id, kind: 'grok-bot', name: source.name };
   });
 }

@@ -19,7 +19,12 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   // Bots read as "platform · name"; their owner alternatives differ only by owner ID.
   const entryLabel = (entry: CompanionImportEntry) => entry.platform ? `${t(`bots.channels.platform.${entry.platform}`)} · ${entry.name}` : entry.name;
   const bots = useBotProfiles();
-  const [sources, setSources] = useState<CompanionImportSource[]>();
+  const [discoveredSources, setDiscoveredSources] = useState<CompanionImportSource[]>();
+  const [manualSources, setManualSources] = useState<CompanionImportSource[]>([]);
+  const manualIds = new Set(manualSources.map(source => source.id));
+  const sources = discoveredSources || manualSources.length
+    ? [...manualSources, ...(discoveredSources ?? []).filter(source => !manualIds.has(source.id))]
+    : undefined;
   const [grokGuide, setGrokGuide] = useState<GrokBotImportGuide>();
   const [grokOpen, setGrokOpen] = useState(false);
   const [grokCopied, setGrokCopied] = useState(false);
@@ -47,7 +52,7 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   const duplicate = bots.some(bot => bot.id !== result?.botId && bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
   useEffect(() => {
     alive.current = true;
-    void api.sources().then(value => { if (alive.current) setSources(value); }).catch(cause => { if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED'); });
+    void api.sources().then(value => { if (alive.current) setDiscoveredSources(value); }).catch(cause => { if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED'); });
     if (api.grokBotGuide) {
       void api.grokBotGuide().then(value => { if (alive.current) setGrokGuide(value); }).catch(() => { /* Optional local detection */ });
     }
@@ -63,12 +68,7 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
       if (lock.current || !alive.current) return;
       void api.sources().then(value => {
         if (!alive.current) return;
-        setSources(current => {
-          if (!current) return value;
-          const seen = new Set(value.map(item => `${item.kind}:${item.name}`));
-          const extra = current.filter(item => item.kind === 'grok-bot' && !seen.has(`${item.kind}:${item.name}`));
-          return [...value, ...extra];
-        });
+        setDiscoveredSources(value);
       }).catch(() => {});
     };
     window.addEventListener('focus', onFocus);
@@ -88,8 +88,9 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
       if (code === 'PREVIEW_EXPIRED' || code === 'SELECTION_CHANGED') {
         intent.current = undefined;
         if (alive.current) { setPreview(undefined); setResult(undefined); }
+        if (code === 'PREVIEW_EXPIRED' && alive.current) setManualSources([]);
         // Host restarts invalidate source IDs too. Reuse the existing source step.
-        try { const refreshed = await api.sources(); if (alive.current) setSources(refreshed); } catch { /* Existing source buttons allow another attempt. */ }
+        try { const refreshed = await api.sources(); if (alive.current) setDiscoveredSources(refreshed); } catch { /* Existing source buttons allow another attempt. */ }
       }
       if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED');
     }
@@ -110,15 +111,14 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
     if (!imported?.length || !alive.current) return;
     setPasteOpen(false);
     setPasteText('');
+    setManualSources(current => {
+      const ids = new Set(imported.map(item => item.id));
+      return [...imported, ...current.filter(item => !ids.has(item.id))];
+    });
     if (imported.length === 1) {
       await openPreview(imported[0]!);
       return;
     }
-    setSources(current => {
-      const base = current ?? [];
-      const ids = new Set(imported.map(item => item.id));
-      return [...imported, ...base.filter(item => !ids.has(item.id))];
-    });
     setGrokOpen(false);
   };
   const copyGrokPrompt = async () => {
@@ -214,7 +214,7 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
       {sources?.length ? <div className="space-y-2">
         {sources.map(source => <Button key={source.id} variant="secondary" size="lg" className="w-full justify-between" disabled={busy} onClick={() => void choose(source)}>{source.name}<span>{companionImportSourceLabel(source.kind)}</span></Button>)}
       </div> : null}
-      {error && !sources ? <Button variant="secondary" disabled={busy} onClick={() => void act(async () => { const value = await api.sources(); if (alive.current) setSources(value); })}>{tr('retry')}</Button> : null}
+      {error && !sources ? <Button variant="secondary" disabled={busy} onClick={() => void act(async () => { const value = await api.sources(); if (alive.current) setDiscoveredSources(value); })}>{tr('retry')}</Button> : null}
       {sources?.length === 0 && !grokGuide ? <p className="text-13 text-[var(--text-secondary)]">{tr('empty')}</p> : null}
       {grokGuide ? <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3">
         {!grokExpanded ? <button type="button" disabled={busy} onClick={() => setGrokOpen(true)} className="flex min-h-8 w-full items-center justify-between gap-3 text-left text-14 font-medium text-[var(--text-primary)]">

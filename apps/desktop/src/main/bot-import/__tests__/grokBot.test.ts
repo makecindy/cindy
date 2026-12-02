@@ -76,7 +76,11 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
       .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
     zip.remove('report/config.toml');
-    zip.file('report/config.json', JSON.stringify({ api_key: { entries: ['placeholder'] }, maxTokens: 2048 }));
+    // The shared field walk also validates authentication embedded in URL values.
+    zip.file('report/config.json', JSON.stringify({ url: 'https://example.test/mcp?api_key=fixture-value' }));
+    await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
+      .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+    zip.file('report/config.json', JSON.stringify({ api_key: { entries: ['placeholder'] }, maxTokens: 2048, url: 'https://example.test/docs?q=guide' }));
     const safe = await parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' }));
     expect(safe[0]?.skills[0]?.files.some(file => file.name === 'config.json')).toBe(true);
 
