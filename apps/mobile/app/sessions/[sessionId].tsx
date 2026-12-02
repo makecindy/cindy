@@ -805,6 +805,7 @@ import {
   useSessionPendingInteractions,
   useSessionPendingInteractionsAuthoritative,
   useSessionRunStatus,
+  useSessionRunTelemetry,
   useSessionMakerTurnRunning,
   useSessionRunning,
   useSessionTaskUpdates,
@@ -5093,7 +5094,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [creationStartedAt, sessionId, showComposerActivity]);
   const creationTurnStartedAt = creationTurnStart?.sessionId === sessionId ? creationTurnStart.startedAt : null;
   const composerActivityStartedAtMs = creationTurnStartedAt ?? remoteSessionRunStatus.startedAt ?? composerActivityStartedAt;
-  const composerActivityTokenUsage = remoteSessionRunStatus.tokenUsage;
   const forkOrigin = useMemo(
     () =>
       currentSession?.source !== 'side-chat' && currentSession?.parentSessionId && currentSession.forkedAtMessageId
@@ -12891,7 +12891,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ]}
                 >
                   {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
-                    <ComposerActivityStatus
+                    <LiveComposerActivityStatus
+                      sessionId={sessionId}
                       availableRegion={composerRegion}
                       key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
                       sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
@@ -12901,12 +12902,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       startedAt={composerActivityStartedAtMs}
                       rateStartedAt={remoteSessionRunStatus.startedAt}
                       streaming={isSessionStreaming}
-                      tokenUsage={composerActivityTokenUsage}
-                      outputTokens={remoteSessionRunStatus.outputTokens}
-                      generationDurationMs={remoteSessionRunStatus.generationDurationMs}
-                      generationReliable={remoteSessionRunStatus.generationReliable}
-                      tokenSpeed={remoteSessionRunStatus.tokenSpeed}
-                      generationActive={remoteSessionRunStatus.generationActive}
                       replyStreaming={makerTurnRunning && currentTurnStreaming
                         && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
                       visible={showComposerActivity}
@@ -15077,6 +15072,28 @@ function ComposerRuntimePill({
       ) : null}
       <ChevronDown color={color} size={iconSize.sm} strokeWidth={iconStroke.regular} />
     </RouteActionButton>
+  );
+}
+
+type ComposerActivityTelemetryProps =
+  'tokenUsage' | 'outputTokens' | 'generationDurationMs' | 'generationReliable' | 'tokenSpeed' | 'generationActive';
+
+/** 自己订阅 status 心跳里的计数：心跳只重新渲染这一行，不带动整个任务页。 */
+function LiveComposerActivityStatus({
+  sessionId,
+  ...props
+}: Omit<React.ComponentProps<typeof ComposerActivityStatus>, ComposerActivityTelemetryProps> & { sessionId: string }) {
+  const telemetry = useSessionRunTelemetry(sessionId);
+  return (
+    <ComposerActivityStatus
+      {...props}
+      tokenUsage={telemetry.tokenUsage}
+      outputTokens={telemetry.outputTokens}
+      generationDurationMs={telemetry.generationDurationMs}
+      generationReliable={telemetry.generationReliable}
+      tokenSpeed={telemetry.tokenSpeed}
+      generationActive={telemetry.generationActive}
+    />
   );
 }
 

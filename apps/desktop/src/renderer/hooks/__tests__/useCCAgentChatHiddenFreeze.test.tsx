@@ -113,7 +113,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
-import { useCCAgentChat } from '@/hooks/useCCAgentChat';
+import { useAgentStatusTelemetry, useCCAgentChat } from '@/hooks/useCCAgentChat';
 import { useSessionEstimatedValue } from '@/hooks/useSessionEstimatedValue';
 import {
   ChatDisplaySnapshotProvider,
@@ -254,6 +254,84 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     expect(Object.is(result.current.messages, frozenMessages)).toBe(false);
     expect(ensureInitial).toHaveBeenCalledTimes(1);
     expect(loadOlder).not.toHaveBeenCalled();
+  });
+
+  // A running turn pushes status heartbeats several times a second, each with new
+  // token counts. They used to give `agentStatus` a new identity every frame and
+  // re-render the whole session page (transcript, composer, nav rail): ~44 ms of
+  // dev-build JS per heartbeat in a 7,200-row task. Only the status bar shows the
+  // counts, so only the telemetry hook may re-render on a counts-only frame.
+  it('re-renders only the telemetry reader on status heartbeats that change counts only', async () => {
+    const sessionId = sid('heartbeat');
+    sessionIds.push(sessionId);
+    let pushEvent: ((raw: unknown) => void) | null = null;
+    const noopFanOut = () => () => undefined;
+    window.electronAPI = {
+      maker: {
+        onEvent: (cb: (raw: unknown) => void) => {
+          pushEvent = cb;
+          return () => { pushEvent = null; };
+        },
+        onStatusChanged: noopFanOut,
+        onInputProjection: noopFanOut,
+        onInteractionRequest: noopFanOut,
+        onInteractionDismissed: noopFanOut,
+      },
+      localDb: { messages: { onCreated: noopFanOut } },
+      onUsageMessageTurnCost: noopFanOut,
+    } as unknown as typeof window.electronAPI;
+    makerChatStore.initGlobalListeners();
+    try {
+      const heartbeat = (tokens: number, contextTokens = 100) => act(() => {
+        pushEvent?.({
+          sessionId,
+          event: {
+            type: 'status',
+            data: {
+              status: 'Generating...', isRunning: true, tokenUsage: tokens, outputTokens: tokens,
+              generationDurationMs: tokens * 100, contextTokens, contextWindow: 1_000,
+            },
+          },
+        });
+      });
+      const renders = { chat: 0, telemetry: 0 };
+      const chat = renderHook(() => {
+        renders.chat += 1;
+        return useCCAgentChat(sessionId);
+      });
+      const telemetry = renderHook(() => {
+        renders.telemetry += 1;
+        return useAgentStatusTelemetry(sessionId);
+      });
+      await waitFor(() => expect(chat.result.current.historyLoaded).toBe(true));
+
+      // The turn-start frame changes structure (isRunning) and resets the counts.
+      heartbeat(1);
+      await waitFor(() => expect(chat.result.current.agentStatus.isRunning).toBe(true));
+      const chatRendersAfterStart = renders.chat;
+      const telemetryRendersAfterStart = renders.telemetry;
+      const structure = chat.result.current.agentStatus;
+
+      for (let tokens = 2; tokens <= 6; tokens += 1) heartbeat(tokens);
+      await waitFor(() => expect(telemetry.result.current.tokenUsage).toBe(6));
+      expect(telemetry.result.current.outputTokens).toBe(6);
+      expect(renders.telemetry).toBeGreaterThan(telemetryRendersAfterStart);
+      expect(renders.chat).toBe(chatRendersAfterStart);
+      expect(chat.result.current.agentStatus).toBe(structure);
+      expect('tokenUsage' in chat.result.current.agentStatus).toBe(false);
+
+      heartbeat(7, 250);
+      await waitFor(() => expect(chat.result.current.agentStatus.contextTokens).toBe(250));
+      expect(renders.chat).toBeGreaterThan(chatRendersAfterStart);
+
+      // isAgentBusy reads remoteHostId on render (remote sessions skip wake
+      // bridges), so a remoteHostId-only change must still reach the page.
+      const chatRendersBeforeRemoteHost = renders.chat;
+      act(() => makerChatStore.setSessionRuntime(sessionId, { remoteHostId: 'ssh-host' }));
+      expect(renders.chat).toBeGreaterThan(chatRendersBeforeRemoteHost);
+    } finally {
+      makerChatStore.__teardownGlobalListeners();
+    }
   });
 
   it('keeps chat realtime separate from read visibility and does not remount MessageStream', () => {

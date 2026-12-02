@@ -2693,6 +2693,30 @@ describe('remoteSessionStore', () => {
     });
   });
 
+  // The session screen reads useSessionRunStatus at the top of a 12,000-line
+  // component. Status heartbeats used to hand it a new object on every frame
+  // (token counts changed), re-rendering the whole screen several times a second.
+  it('keeps the run structure identity across count-only status heartbeats', () => {
+    const heartbeat = (tokens: number, status = 'Generating…') => remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status, tokenUsage: tokens, outputTokens: tokens, generationDurationMs: tokens * 100 },
+    });
+    heartbeat(1);
+    const structure = remoteSessionStore.getSessionRunStructure('s1');
+    expect(structure.isRunning).toBe(true);
+    expect('tokenUsage' in structure).toBe(false);
+
+    for (let tokens = 2; tokens <= 5; tokens += 1) heartbeat(tokens);
+    expect(remoteSessionStore.getSessionRunStructure('s1')).toBe(structure);
+    expect(remoteSessionStore.getSessionRunTelemetry('s1')).toMatchObject({ tokenUsage: 5, outputTokens: 5 });
+    const telemetry = remoteSessionStore.getSessionRunTelemetry('s1');
+    expect(remoteSessionStore.getSessionRunTelemetry('s1')).toBe(telemetry);
+
+    heartbeat(6, 'Running tools…');
+    expect(remoteSessionStore.getSessionRunStructure('s1')).not.toBe(structure);
+    expect(remoteSessionStore.getSessionRunStructure('s1').status).toBe('Running tools…');
+  });
+
   it('does not flip product isRunning for background compact status', () => {
     remoteSessionStore.applyMakerEvent('s1', {
       type: 'status',
