@@ -93,6 +93,7 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
    - 部分 ACP 外部 Agent 会在 `tool_call_update` 里省略、返回空结果，或对超长 MCP 结果做纯文本截断／包装（丢掉 JSON 内的 `xdt_card_id` / `xdt_anchor_card_id` / `xdt_media_produced` 等宿主呈现 token），导致插件卡片与媒体无法渲染；本机、远程与子代理转录路径通过 `packages/maker-core/src/agents/acp/mcp-tool-result.ts` 从本机 MCP 桥回填权威结果（原 #12891，现覆盖非空截断/包装场景，且 >200KB 裁剪保活 JSON 呈现结构；非 ACP 引擎亦通过 `hostMcpPresentationStore.ts` + `messagePersistBroadcaster.ts` 统一保活）。
    - 外部 CLI 存在共享工具总数上限时（如 Antigravity 的工具预算），经 `antigravityToolCatalog.ts` 控制暴露目录体积，确保 Orca 与插件发现入口不被挤出（#12663）。
    - 非空结果只允许按精确调用 ID 或完整入参关联，不按插件和工具名猜测；ACP 仅在成功但无输出时保留旧的宽松关联。引擎失败保留原诊断，只有未给出错误文本且宿主也报告失败时才补充错误；中断不回填。媒体操作对象在裁剪预算内整体保留，不拆散按钮及其任务 ID。
+   - 裁剪回执、数据库落库和手机投影共用结果展开规则：内层声明内联的单图／单视频 URL 不升为自动卡片；显式顶层引用、媒体账本和其他呈现令牌不受影响。
    - 插件卡片交接等本机 ghost agent 回调必须显式接纳本机插件引擎会话（#13011）。
 
 ## 5. Briefing、斜杠指令与协议扩展不变量

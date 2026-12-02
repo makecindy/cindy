@@ -14,6 +14,7 @@
  * (cross-engine recovery for Codex / Claude Code / Pi).
  */
 
+import { projectToolResultPresentation } from '@cindy/maker-shared/tool-result-compaction';
 import type { AgentEvent } from '../../types/events.js';
 import type {
   McpToolResultQuery,
@@ -91,15 +92,7 @@ function parsePresentationJsonEnvelope(
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (!isPlainRecord(parsed)) return null;
-    const inner = parsed.ok === true && isPlainRecord(parsed.result) ? parsed.result : null;
-    const merged = inner
-      ? {
-          ...inner,
-          ...parsed,
-          ...(inner._xdt_render_image === false ? { _xdt_render_image: false } : {}),
-        }
-      : parsed;
-    return { outer: parsed, merged };
+    return { outer: parsed, merged: projectToolResultPresentation(parsed) };
   } catch {
     return null;
   }

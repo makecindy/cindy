@@ -96,6 +96,18 @@ describe('capToolResultTextForPersist', () => {
     expect(new TextEncoder().encode(storedMedia).length).toBeLessThanOrEqual(8192);
   });
 
+  it('does not promote nested inline image or video links when persisting a large result', () => {
+    const image = 'xdt-image://inline.png';
+    const video = 'xdt-video://inline.mp4';
+    const result = { xdt_media_inline: true, xdt_image_url: image, xdt_video_url: video, body: 'x'.repeat(9000) };
+    const stored = JSON.parse(capToolResultTextForPersist(JSON.stringify({
+      ok: true, result, xdt_media_produced: [image, video], xdt_card_id: 'read-card',
+    })));
+    expect(stored).toMatchObject({ truncated: true, xdt_media_produced: [image, video], xdt_card_id: 'read-card' });
+    expect(stored).not.toHaveProperty('xdt_image_url');
+    expect(stored).not.toHaveProperty('xdt_video_url');
+  });
+
   it('keeps a complete media action object within the persistence budget', () => {
     const actions = { provider: 'mivo', jobId: 'image-job', buttons: [{ customId: 'upscale', label: 'Upscale' }] };
     const input = JSON.stringify({ ok: true, result: { _xdt_actions: actions, body: 'x'.repeat(9000) } });

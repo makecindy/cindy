@@ -3190,13 +3190,18 @@ describe('AcpAgent (the acp engine)', () => {
     expect(preservesHostPresentationTokens('{}', JSON.stringify({ _xdt_actions: actions }))).toBe(false);
     const hugeReceipt = JSON.stringify({
       ok: true,
-      result: { bodyHtml: 'x'.repeat(ACP_MCP_RECEIPT_MAX_TEXT_CHARS + 5000), _xdt_actions: actions },
+      result: {
+        bodyHtml: 'x'.repeat(ACP_MCP_RECEIPT_MAX_TEXT_CHARS + 5000), _xdt_actions: actions,
+        xdt_media_inline: true, xdt_image_url: 'xdt-image://inline.png', xdt_video_url: 'xdt-video://inline.mp4',
+      },
       xdt_card_id: 'huge-card-1',
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
     });
     const clipped = clipMcpToolResultText(hugeReceipt, 2048);
     expect(clipped.length).toBeLessThanOrEqual(2048);
+    expect(JSON.parse(clipped)).not.toHaveProperty('xdt_image_url');
+    expect(JSON.parse(clipped)).not.toHaveProperty('xdt_video_url');
     expect(JSON.parse(clipped)).toMatchObject({
       ok: true,
       truncated: true,

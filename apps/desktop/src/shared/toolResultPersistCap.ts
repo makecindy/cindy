@@ -17,27 +17,32 @@
  * 导入路径的媒体挂账在 main 侧对原文执行(worker 碰不到 cindy-media ledger)。
  */
 
-import { extractToolResultDiagnostics, type ToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { extractToolResultDiagnostics, projectToolResultPresentation, type ToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 
 export const TOOL_RESULT_PERSIST_CONTENT_LIMIT = 8 * 1024;
 
 export const TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX =
   '\n\n[tool result truncated: stored first 8KB]';
 
+export function compactToolCardResult(text: string, limit: number, diagnostics?: ToolResultDiagnostics): string | null {
+  return compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation);
+}
+
 /** Keep presentation references parseable; the full card lives in the card store.
  * Self-contained so the legacy inline DB worker can use the same implementation. */
-export function compactToolCardResult(text: string, limit: number, diagnostics?: ToolResultDiagnostics): string | null {
+export function compactToolCardResultWithProjection(
+  text: string,
+  limit: number,
+  diagnostics: ToolResultDiagnostics | undefined,
+  projectPresentation: typeof projectToolResultPresentation,
+): string | null {
   if (!/xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/.test(text)) {
     return null;
   }
   try {
     const payload = JSON.parse(text);
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-    const inner = payload.ok === true && payload.result && typeof payload.result === 'object' && !Array.isArray(payload.result)
-      ? payload.result as Record<string, unknown> : null;
-    const source: Record<string, unknown> = inner
-      ? { ...inner, ...payload, ...(inner._xdt_render_image === false ? { _xdt_render_image: false } : {}) }
-      : payload as Record<string, unknown>;
+    const source = projectPresentation(payload);
 
     const encoder = new TextEncoder();
     const summary: Record<string, unknown> = {};

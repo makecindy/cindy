@@ -6,6 +6,18 @@ export interface ToolResultCompactionMarker {
   diagnostics?: ToolResultDiagnostics;
 }
 
+export function projectToolResultPresentation(outer: Record<string, unknown>): Record<string, unknown> {
+  const result = outer.result;
+  if (outer.ok !== true || result === null || typeof result !== 'object' || Array.isArray(result)) return outer;
+  const inner = result as Record<string, unknown>;
+  const projected: Record<string, unknown> = { ...inner, ...outer, ...(inner._xdt_render_image === false ? { _xdt_render_image: false } : {}) };
+  if (inner.xdt_media_inline === true) {
+    if (!Object.hasOwn(outer, 'xdt_image_url')) delete projected.xdt_image_url;
+    if (!Object.hasOwn(outer, 'xdt_video_url')) delete projected.xdt_video_url;
+  }
+  return projected;
+}
+
 /** Observed fields, not an inferred task verdict. No messages, input or media. */
 export interface ToolResultDiagnostics {
   previousFailure?: { errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED'; firedAt: number; laterRunSucceeded: boolean };
