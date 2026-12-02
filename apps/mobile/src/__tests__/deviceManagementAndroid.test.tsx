@@ -20,6 +20,9 @@ function flatten(style: unknown): Captured {
 }
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) },
+  Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => (visible ? createElement("div", null, children) : null),
   Platform: { OS: "android" },
   Pressable: (props: Captured & { children?: ReactNode }) => {
     captured.pressables.push(props);
@@ -28,7 +31,10 @@ vi.mock("react-native", () => ({
   RefreshControl: () => null,
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
-  View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => {
+    if (testID) captured.listItems.push({ testID, children });
+    return createElement("div", { "data-testid": testID }, children);
+  },
 }));
 vi.mock("@/components/AppText", () => ({
   Text: ({ children, style }: { children?: ReactNode; style?: unknown }) => {
@@ -41,7 +47,26 @@ vi.mock("lucide-react-native", () => {
     captured.icons.push({ name, props });
     return null;
   };
-  return { Monitor: icon("Monitor"), Pencil: icon("Pencil"), Trash2: icon("Trash2") };
+  return {
+    AlertTriangle: icon("AlertTriangle"),
+    ArrowUpCircle: icon("ArrowUpCircle"),
+    Battery: icon("Battery"),
+    CheckCircle2: icon("CheckCircle2"),
+    ChevronDown: icon("ChevronDown"),
+    ChevronUp: icon("ChevronUp"),
+    Cloud: icon("Cloud"),
+    Cpu: icon("Cpu"),
+    HardDrive: icon("HardDrive"),
+    Laptop: icon("Laptop"),
+    Layers: icon("Layers"),
+    MemoryStick: icon("MemoryStick"),
+    Monitor: icon("Monitor"),
+    Pencil: icon("Pencil"),
+    Plug: icon("Plug"),
+    RefreshCw: icon("RefreshCw"),
+    Server: icon("Server"),
+    Trash2: icon("Trash2"),
+  };
 });
 vi.mock("@/platform/gestureHandler", () => ({
   ClassicSwipeable: ({
@@ -66,13 +91,22 @@ vi.mock("@expo/ui", () => ({
 vi.mock("@expo/ui/swift-ui", () => {
   const container = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
   const SwipeActions = Object.assign(container, { Actions: container });
-  return { Button: container, Circle: () => null, HStack: container, List: container, Section: container, SwipeActions, Text: container };
+  // iOS 行主体与更新胶囊都是原生 Button;带 testID 的按钮记录下来供断言点击目标。
+  const Button = (props: Captured & { children?: ReactNode }) => {
+    if (props.testID) captured.listItems.push(props);
+    return createElement("div", null, props.label as ReactNode, props.children);
+  };
+  return { Button, Circle: () => null, HStack: container, Image: () => null, List: container,
+    ProgressView: () => null, RNHostView: container, Section: container, Spacer: () => null, SwipeActions,
+    Text: container, VStack: container };
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => {
   const modifier = () => ({});
-  return { accessibilityLabel: (label: string) => ({ label }), disabled: modifier, font: modifier,
-    foregroundStyle: modifier, frame: modifier, labelStyle: modifier, listRowBackground: modifier,
-    listStyle: modifier, refreshable: modifier, scrollContentBackground: modifier, tint: modifier };
+  return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonStyle: modifier,
+    contentShape: modifier, controlSize: modifier, disabled: modifier, fixedSize: modifier, font: modifier,
+    foregroundStyle: modifier, frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowBackground: modifier,
+    listStyle: modifier, monospacedDigit: modifier, padding: modifier, refreshable: modifier,
+    scrollContentBackground: modifier, shapes: { capsule: modifier, rectangle: modifier }, tint: modifier };
 });
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
@@ -89,7 +123,22 @@ vi.mock("@/theme", async () => {
     useThemedStyles: <T,>(make: (colors: typeof tokens.lightColors) => T) => make(tokens.lightColors),
   };
 });
-vi.mock("@/components/MobilePrimitives", () => ({ StatusDot: () => null }));
+vi.mock("@/components/MobilePrimitives", () => ({
+  StatusDot: () => null,
+  MainWindowActionButton: () => null,
+  MainWindowActionGroup: () => null,
+  MainWindowOptionButton: () => null,
+}));
+vi.mock("@/platform/ModalContentArea", () => ({
+  ModalContentArea: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+}));
+vi.mock("@/device-link/DeviceLinkContext", () => ({
+  useDeviceLink: () => ({
+    status: "online",
+    connectionEpoch: 1,
+    invoke: vi.fn(async () => ({})),
+  }),
+}));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock("expo-router", () => ({
   useIsFocused: () => true, useLocalSearchParams: () => ({ deviceId: 'target' }), useRouter: () => ({}),
@@ -114,6 +163,10 @@ vi.mock("@/utils/useGuardedPush", () => ({ useGuardedPush: () => vi.fn() }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("@/platform/chrome", () => ({ SimpleStackHeader: () => null, simpleScreenSafeAreaEdges: () => [] }));
 vi.mock("@/session/SettingsGroupRows", () => ({
+  ActionInfoRow: (props: Captured) => {
+    captured.pressables.push(props);
+    return createElement("div", null, props.label as ReactNode);
+  },
   SettingsGroup: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   useSettingsRowStyles: () => ({}),
 }));
@@ -126,6 +179,11 @@ import DeviceInformationScreen from "../../app/devices/manage/[deviceId]";
 
 function device(id: string, online: boolean): DeviceView {
   return { deviceId: id, name: `Mac ${id}`, online, lastSeenAt: null } as DeviceView;
+}
+
+/** Online desktop Cindy with remote control on and a release build: eligible for remote update. */
+function updatable(id: string): DeviceView {
+  return { ...device(id, true), app: 'cindy', appVersion: '2.3.1', remoteControlEnabled: true, isSelf: false } as DeviceView;
 }
 
 function row(target: DeviceView, statusLabel: string, statusDetail: string) {
@@ -225,16 +283,169 @@ describe("Android device management follows iOS interactions", () => {
     expect(renderToStaticMarkup(createElement(DeviceInformationScreen))).not.toContain('channelPlatforms.telegram');
     captured.official = { status: 'connected', bindingState: 'confirmed', available: true,
       managementLabel: 'Cindy 官方 · 跟随本机启停' };
-    expect(renderToStaticMarkup(createElement(DeviceInformationScreen))).toContain('channelPlatforms.telegram');
+    const html = renderToStaticMarkup(createElement(DeviceInformationScreen));
+    expect(html).toContain('channelPlatforms.telegram');
+    expect(html).toContain('Cindy 官方 · 跟随本机启停 · devices.management.currentlyOnline');
     expect(captured.readDeviceSettings).toHaveBeenLastCalledWith(
       'target', 'maker:remote-resources:invoke', [expect.objectContaining({ input: { v: 1, op: 'caps' } })],
       { enabled: true },
     );
     const row = captured.listItems.find(item => item.testID === 'deviceInformation.field.officialTelegram');
-    expect(row?.trailing).toMatchObject({
-      props: { children: 'Cindy 官方 · 跟随本机启停 · devices.management.currentlyOnline' },
+    expect(row).toBeDefined();
+  });
+
+  it('keeps healthy online rows calm while surfacing high-load alerts and tappable remote update badges', () => {
+    const onRequestPeerUpdate = vi.fn();
+    const calmTarget = { ...updatable('mac'), platform: 'darwin' };
+    const hotTarget = { ...device('pc', true), platform: 'win32', appVersion: '2.3.1' };
+    const GB = 1024 ** 3;
+    const html = renderToStaticMarkup(
+      createElement(DeviceManagementList, {
+        busy: false,
+        onDelete: vi.fn(),
+        onOpen: vi.fn(),
+        onRename: vi.fn(),
+        onRefresh: vi.fn(async () => undefined),
+        onRequestPeerUpdate,
+        liveStatuses: new Map([
+          ['mac', {
+            kind: 'ready' as const,
+            fetchedAt: 1,
+            status: {
+              capturedAt: '2026-11-30T12:00:00.000Z',
+              cpu: { logicalCores: 16, busyPercent: 35, loadAverage1m: 1.5 },
+              memory: { totalBytes: 32 * GB, availableBytes: 20 * GB },
+              disk: { freeBytes: 200 * GB, totalBytes: 512 * GB },
+              idleSeconds: 10,
+              onBattery: false,
+              runningTasks: 2,
+            },
+          }],
+          ['pc', {
+            kind: 'ready' as const,
+            fetchedAt: 1,
+            status: {
+              capturedAt: '2026-11-30T12:00:00.000Z',
+              cpu: { logicalCores: 8, busyPercent: 92, loadAverage1m: 6.4 },
+              memory: { totalBytes: 32 * GB, availableBytes: 20 * GB },
+              disk: { freeBytes: 200 * GB, totalBytes: 512 * GB },
+              idleSeconds: 5,
+              onBattery: false,
+              runningTasks: 1,
+            },
+          }],
+        ]),
+        peerUpdates: new Map([
+          ['mac', {
+            kind: 'available' as const,
+            currentVersion: '2.3.1',
+            targetVersion: '2.4.0',
+            busy: true,
+            platform: 'darwin',
+            ready: false,
+          }],
+        ]),
+        rows: [
+          row(calmTarget, 'Online', 'just now'),
+          row(hotTarget, 'Online', 'just now'),
+        ],
+      }),
+    );
+    expect(html).toContain('2.4.0');
+    // Healthy device omits dense CPU/memory/disk readings on the list screen.
+    expect(html).not.toContain('35%');
+    expect(html).not.toContain('20 GB');
+    expect(html).not.toContain('200 GB');
+    // High-load device (>= 85%) surfaces a subtle anomaly alert.
+    expect(html).toContain('devices.management.liveStatus.cpuLabel 92%');
+    const badge = captured.pressables.find((p) => p.testID === 'deviceManagement.updateBadge.mac');
+    expect(badge).toBeDefined();
+    (badge?.onPress as (e: { stopPropagation(): void }) => void)({ stopPropagation: vi.fn() });
+    expect(onRequestPeerUpdate).toHaveBeenCalledWith({
+      deviceId: 'mac',
+      deviceName: 'Mac mac',
+      currentVersion: '2.3.1',
+      targetVersion: '2.4.0',
+      busy: true,
+      platform: 'darwin',
     });
   });
+
+  // Regression: the iOS list rendered the available version as plain text, so iOS users could
+  // not start a remote update from the list. The capsule must request confirmation for its own
+  // row without opening details, and the row must show progress while the request is pending.
+  it('lets iOS rows request a remote update from the version capsule and show pending progress', () => {
+    const onRequestPeerUpdate = vi.fn();
+    const onOpen = vi.fn();
+    const target = { ...updatable('mac'), platform: 'darwin' };
+    const available = {
+      kind: 'available' as const, currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin', ready: true,
+    };
+    const props = {
+      busy: false, onDelete: vi.fn(), onOpen, onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
+      onRequestPeerUpdate, peerUpdates: new Map([['mac', available]]), rows: [row(target, 'Online', 'just now')],
+    };
+    expect(renderToStaticMarkup(createElement(IOSDeviceManagementList, props))).toContain('2.4.0');
+    const capsule = captured.listItems.find((item) => item.testID === 'deviceManagement.updateBadge.mac');
+    (capsule?.onPress as () => void)();
+    expect(onRequestPeerUpdate).toHaveBeenCalledWith({
+      deviceId: 'mac', deviceName: 'Mac mac', currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin',
+    });
+    expect(onOpen).not.toHaveBeenCalled();
+
+    captured.listItems.length = 0;
+    const pending = renderToStaticMarkup(
+      createElement(IOSDeviceManagementList, { ...props, peerUpdateSubmittingDeviceId: 'mac' }),
+    );
+    expect(pending).toContain('devices.management.peerUpdate.updatingShort');
+    expect(captured.listItems.some((item) => item.testID === 'deviceManagement.updateBadge.mac')).toBe(false);
+  });
+
+  // Regression: module-level caches outlive a device's reachability. A row that went offline, or is
+  // online but no longer controllable (remote control off / access revoked), kept showing the cached
+  // "idle" headline and version capsule instead of its real status, and the update only failed on tap.
+  it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
+    '%s ignores cached live status and update entries for offline, uncontrollable or no-longer-updatable rows',
+    (platform, List) => {
+      const GB = 1024 ** 3;
+      const ready = {
+        kind: 'ready' as const,
+        fetchedAt: 1,
+        status: {
+          capturedAt: '2026-11-30T12:00:00.000Z',
+          cpu: { logicalCores: 8, busyPercent: 95, loadAverage1m: 6 },
+          memory: { totalBytes: 32 * GB, availableBytes: 20 * GB },
+          disk: { freeBytes: 200 * GB, totalBytes: 512 * GB },
+          idleSeconds: 5,
+          onBattery: true,
+          runningTasks: 3,
+        },
+      };
+      const available = {
+        kind: 'available' as const, currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin', ready: true,
+      };
+      const locked = { ...updatable('locked'), platform: 'darwin' };
+      const gone = { ...updatable('gone'), online: false, platform: 'darwin' };
+      // Still openable, but no longer eligible for remote update (remote control turned off).
+      const noRemote = { ...updatable('noremote'), platform: 'darwin', remoteControlEnabled: false };
+      const html = renderToStaticMarkup(createElement(List, {
+        busy: false, onDelete: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
+        onRequestPeerUpdate: vi.fn(),
+        liveStatuses: new Map([['locked', ready], ['gone', ready]]),
+        peerUpdates: new Map([['locked', available], ['gone', available], ['noremote', available]]),
+        rows: [
+          { ...row(locked, 'Remote control off', 'just now'), canOpen: false },
+          row(gone, 'Offline', '2h ago'),
+          row(noRemote, 'Online', 'just now'),
+        ],
+      }));
+      expect(html).toContain('Remote control off · just now');
+      expect(html).not.toContain('2.4.0');
+      expect(html).not.toContain('95%');
+      const items = platform === 'android' ? captured.pressables : captured.listItems;
+      expect(items.some((item) => String(item.testID ?? '').startsWith('deviceManagement.updateBadge.'))).toBe(false);
+    },
+  );
 
   // Regression: passing no roster made two cached ID-as-name devices indistinguishable.
   // Both production lists must label across sections without changing their action targets.
