@@ -1169,7 +1169,7 @@ function findMarkdownChunkSpans(text: string): {
   }
 
   const formatting: MarkdownChunkSpan[] = [];
-  const active = new Map<string, number>();
+  const active = new Map<string, Array<{ start: number; remaining: number }>>();
   let linkIndex = 0;
   for (let index = 0; index < text.length; index += 1) {
     const link = linksFound[linkIndex];
@@ -1178,46 +1178,43 @@ function findMarkdownChunkSpans(text: string): {
       linkIndex += 1;
       continue;
     }
-    if (text[index] === "\\" && index > 0) continue;
-    let delimiter = "";
-    if (text.startsWith("***", index) || text.startsWith("___", index)) {
-      // Combined strong/emphasis must close and reopen as one complete run.
-      delimiter = text.slice(index, index + 3);
-    } else if (text.startsWith("**", index) || text.startsWith("__", index)) {
-      delimiter = text.slice(index, index + 2);
-    } else if (
-      (text[index] === "*" || text[index] === "_") &&
-      text[index - 1] !== text[index] &&
-      text[index + 1] !== text[index]
-    ) {
-      delimiter = text[index];
-    }
-    if (!delimiter) continue;
-
+    const marker = text[index];
+    if (marker !== "*" && marker !== "_") continue;
+    let runEnd = index + 1;
+    while (text[runEnd] === marker) runEnd += 1;
     const before = text[index - 1] ?? "";
-    const after = text[index + delimiter.length] ?? "";
-    if (delimiter[0] === "_" && isWordCharacter(before) && isWordCharacter(after)) {
-      index += delimiter.length - 1;
+    const after = text[runEnd] ?? "";
+    if (before === "\\" || (marker === "_" && isWordCharacter(before) && isWordCharacter(after))) {
+      index = runEnd - 1;
       continue;
     }
-    const escaped = index > 0 && text[index - 1] === "\\";
-    const opener = active.get(delimiter);
-    if (opener !== undefined && before && !/\s/.test(before) && !escaped) {
-      formatting.push({
-        start: opener,
-        end: index + delimiter.length,
-        opening: delimiter,
-        closing: delimiter,
-        atomic: false,
-      });
-      active.delete(delimiter);
-      index += delimiter.length - 1;
-      continue;
+
+    const openers = active.get(marker) ?? [];
+    let consumed = 0;
+    if (before && !/\s/.test(before)) {
+      while (consumed < runEnd - index && openers.length > 0) {
+        const opener = openers[openers.length - 1];
+        // Consume the opening run from the inside out. A triple run can
+        // close as ** then *, or as * then **, depending on the nesting.
+        const width = Math.min(opener.remaining, runEnd - index - consumed, 2);
+        const delimiter = marker.repeat(width);
+        formatting.push({
+          start: opener.start + opener.remaining - width,
+          end: index + consumed + width,
+          opening: delimiter,
+          closing: delimiter,
+          atomic: false,
+        });
+        opener.remaining -= width;
+        consumed += width;
+        if (opener.remaining === 0) openers.pop();
+      }
     }
-    if (after && !/\s/.test(after) && !escaped) {
-      active.set(delimiter, index);
-      index += delimiter.length - 1;
+    if (consumed < runEnd - index && after && !/\s/.test(after)) {
+      openers.push({ start: index + consumed, remaining: runEnd - index - consumed });
     }
+    active.set(marker, openers);
+    index = runEnd - 1;
   }
 
   // The close delimiter order is the reverse of the open delimiter order for
@@ -1233,8 +1230,8 @@ function isWordCharacter(value: string): boolean {
 function hasSupportedMarkdown(text: string): boolean {
   return (
     /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(text) ||
-    /(\*\*|__)(?=\S).+?\1/.test(text) ||
-    /(?:^|\s)(?:\*[^*\s][^*\n]*\*|_[^_\s][^_\n]*_)/.test(text) ||
+    /(\*\*|__)(?=\S)[\s\S]+?\1/.test(text) ||
+    /(?:^|\s)(?:\*[^*\s][^*]*\*|_[^_\s][^_]*_)/.test(text) ||
     /(?<![!\\])\[[^[\]\r\n]{1,512}\]\(https?:\/\/[^\s)]{1,2048}\)/.test(text)
   );
 }

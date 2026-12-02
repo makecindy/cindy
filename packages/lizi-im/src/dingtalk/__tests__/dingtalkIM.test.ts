@@ -225,6 +225,48 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["*", "_"])("preserves mixed %s emphasis when closing a nested span", async (marker) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      for (const innerLength of [1, 2]) {
+        fetcher.mockClear();
+        const text = `${marker.repeat(3)}${"x".repeat(4000)}${marker.repeat(innerLength)} tail${marker.repeat(3 - innerLength)}`;
+        await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+        const chunks = fetcher.mock.calls
+          .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+          .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+        expect(chunks).toHaveLength(2);
+        expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+        expect(chunks[0]).toMatch(new RegExp(`^\\${marker}{3}x+\\${marker}{3}$`));
+        expect(chunks[1].startsWith(marker.repeat(3))).toBe(true);
+        expect(chunks[1].endsWith(`${marker.repeat(innerLength)} tail${marker.repeat(3 - innerLength)}`)).toBe(true);
+        expect(chunks.join("").replace(/[*_]/g, "")).toBe(`${"x".repeat(4000)} tail`);
+      }
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["**", "__", "*", "_"])("sends %s emphasis across a soft line break as Markdown", async (marker) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `${marker}first line\nsecond line${marker}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([
     ["bold formatting", `**${"long text".repeat(401)}**`],
     ["combined star emphasis", `***${"x".repeat(4000)}***`],
