@@ -598,6 +598,35 @@ describe('buildEnvironmentHealthAlerts', () => {
     expect(filterDismissedEnvironmentHealthAlerts(multi, dismissed)).toHaveLength(1);
   });
 
+  it('keeps legacy subscription errors ambiguous in single alerts, groups, and AI context', () => {
+    const legacyRun = {
+      runId: 'r-legacy',
+      scheduleId: 's-legacy',
+      scheduleName: 'Legacy automation',
+      scheduleStatus: 'active' as const,
+      status: 'failed' as const,
+      failureKind: 'execution' as const,
+      errorMsg: 'The task subscription account requires login or quota reset',
+      firedAt: 100,
+    };
+    const [single] = buildEnvironmentHealthAlerts({ scheduleRuns: [legacyRun] });
+    expect(single).toMatchObject({
+      descriptionKey: 'chat.subscriptionAccountError.legacy',
+      action: { failures: [{ reasonCategory: 'subscription-ambiguous' }] },
+    });
+
+    const [mixed] = buildEnvironmentHealthAlerts({ scheduleRuns: [
+      legacyRun,
+      { ...legacyRun, runId: 'r-quota', scheduleId: 's-quota', errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] limited' },
+    ] });
+    expect(mixed).toMatchObject({
+      titleKey: 'ccAgent.sidebar.inbox.health.automationMultiTitle',
+      reasonSegments: expect.arrayContaining([
+        { labelKey: 'ccAgent.sidebar.inbox.health.automationReasonSegment.subscriptionLimited', count: 1 },
+      ]),
+    });
+  });
+
   it('surfaces uniform subscription quota causes with earliest reset time and single-item quota copy', () => {
     const now = 1_796_165_000_000;
     const earlierReset = 1_796_320_799_000;

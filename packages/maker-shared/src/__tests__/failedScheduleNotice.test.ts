@@ -362,6 +362,11 @@ describe('historical schedule failure notice', () => {
       { category: 'subscription-limited', errorCode: 'SUBSCRIPTION_ACCOUNT_LIMITED' },
     ],
     [
+      'legacy subscription error cannot distinguish sign-in from exhausted quota',
+      { failureKind: 'execution' as const, errorMsg: 'scheduled task auto-resume failed: [IPC_ERROR] LAZY_CREATE_FAILED: The task subscription account requires login or quota reset' },
+      { category: 'subscription-ambiguous' },
+    ],
+    [
       'subscription concurrency saturation is not quota exhaustion',
       { failureKind: 'execution' as const, errorMsg: '[SUBSCRIPTION_ACCOUNTS_FULL] all accounts are busy' },
       { category: 'execution', errorCode: 'SUBSCRIPTION_ACCOUNTS_FULL' },

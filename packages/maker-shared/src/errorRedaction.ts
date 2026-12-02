@@ -624,6 +624,10 @@ function subscriptionRetryTime(fallback: string, locale?: string): string | unde
   return formatSubscriptionResetTime(reset, locale);
 }
 
+export function isAmbiguousLegacySubscriptionError(message: string): boolean {
+  return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message);
+}
+
 /** Presentation only: startup failures must not be mistaken for a new retry policy.
  * Account identities are intentionally absent from the wire error. Old hosts have
  * only an ambiguous message; never infer a login or limit cause from that text.
@@ -661,7 +665,7 @@ export function localizeSubscriptionAccountError(
   }
   if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(message))
     return translate('chat.subscriptionAccountError.poolUnavailable');
-  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message))
+  if (isAmbiguousLegacySubscriptionError(message))
     return translate('chat.subscriptionAccountError.legacy');
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;

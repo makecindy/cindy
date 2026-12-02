@@ -145,7 +145,9 @@ const MULTI_REASON_TITLE_KEY: Partial<Record<ScheduleFailureReasonCategory, stri
   'auth-expired': 'ccAgent.sidebar.inbox.health.automationMultiAuthExpiredTitle',
 };
 
-const MIXED_REASON_SEGMENT_KEY: Record<ScheduleFailureReasonCategory, string> = {
+type AutomationSummaryCategory = Exclude<ScheduleFailureReasonCategory, 'subscription-ambiguous'>;
+
+const MIXED_REASON_SEGMENT_KEY: Record<AutomationSummaryCategory, string> = {
   'subscription-limited': 'ccAgent.sidebar.inbox.health.automationReasonSegment.subscriptionLimited',
   'subscription-auth': 'ccAgent.sidebar.inbox.health.automationReasonSegment.subscriptionAuth',
   'missing-plugin': 'ccAgent.sidebar.inbox.health.automationReasonSegment.missingPlugin',
@@ -180,6 +182,8 @@ function singleAutomationDescription(
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationSubscriptionLimitedDesc' };
     case 'subscription-auth':
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationSubscriptionAuthDesc' };
+    case 'subscription-ambiguous':
+      return { descriptionKey: 'chat.subscriptionAccountError.legacy' };
     case 'pr-check-auth':
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationPrCheckAuthDesc' };
     case 'precheck':
@@ -427,10 +431,13 @@ export function buildEnvironmentHealthAlerts(
       });
     } else if (brokenSchedules.length > 1) {
       const names = formatNamePreview(brokenSchedules.map((s) => s.scheduleName));
-      const counts = new Map<ScheduleFailureReasonCategory, number>();
+      const counts = new Map<AutomationSummaryCategory, number>();
       let earliestResetAtMs: number | undefined;
       for (const failure of classifiedFailures) {
-        counts.set(failure.reasonCategory, (counts.get(failure.reasonCategory) ?? 0) + 1);
+        const category = failure.reasonCategory === 'subscription-ambiguous'
+          ? 'execution'
+          : failure.reasonCategory;
+        counts.set(category, (counts.get(category) ?? 0) + 1);
         if (
           failure.reasonCategory === 'subscription-limited' &&
           failure.resetAtMs !== undefined &&

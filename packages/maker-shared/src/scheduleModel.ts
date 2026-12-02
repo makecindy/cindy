@@ -8,6 +8,7 @@ import type {
 import {
   formatSubscriptionResetTime,
   isAcpSignInRequiredStartupError,
+  isAmbiguousLegacySubscriptionError,
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
   parseSubscriptionResetAtMs,
@@ -864,6 +865,7 @@ export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
 export type ScheduleFailureReasonCategory =
   | 'subscription-limited'
   | 'subscription-auth'
+  | 'subscription-ambiguous'
   | 'missing-plugin'
   | 'pr-check-auth'
   | 'precheck'
@@ -950,8 +952,8 @@ export function classifyScheduleFailureReason(
   if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)) {
     return { category: 'subscription-auth' };
   }
-  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(detail)) {
-    return { category: 'subscription-limited' };
+  if (isAmbiguousLegacySubscriptionError(detail)) {
+    return { category: 'subscription-ambiguous' };
   }
   return { category: 'execution', ...(code ? { errorCode: code } : {}) };
 }
