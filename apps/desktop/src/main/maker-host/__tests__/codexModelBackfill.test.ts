@@ -8,6 +8,7 @@ import {
   CODEX_MODEL_BACKFILL_MAX_LIVE_ATTEMPTS,
   createCodexModelBackfillCoordinator,
   maybeBackfillCodexModels,
+  upgradeForcesCodexModelRefresh,
   type CodexBackfillDeps,
 } from '../codex-model-backfill.js';
 
@@ -36,6 +37,27 @@ describe('maybeBackfillCodexModels', () => {
     const refreshLive = vi.fn(async () => true);
     const r = await maybeBackfillCodexModels(makeDeps({ hasCodexModels: () => true, refreshLive }));
     expect(r).toBe('skipped-has-models');
+    expect(refreshLive).not.toHaveBeenCalled();
+  });
+
+  // #14730:升级后首启 forceLive 绕过「已有模型」短路——陈旧缓存不能挡住 live 刷新。
+  it('#14730: forceLive + 已有模型 → 仍 live 拉取并广播', async () => {
+    const refreshLive = vi.fn(async () => true);
+    const onApplied = vi.fn();
+    const r = await maybeBackfillCodexModels(makeDeps({
+      hasCodexModels: () => true, forceLive: true, refreshLive, onApplied,
+    }));
+    expect(r).toBe('applied');
+    expect(refreshLive).toHaveBeenCalledOnce();
+    expect(onApplied).toHaveBeenCalledOnce();
+  });
+
+  it('#14730: forceLive 不绕过登录闸门', async () => {
+    const refreshLive = vi.fn(async () => true);
+    const r = await maybeBackfillCodexModels(makeDeps({
+      hasCodexLogin: async () => false, hasCodexModels: () => true, forceLive: true, refreshLive,
+    }));
+    expect(r).toBe('skipped-unauthed');
     expect(refreshLive).not.toHaveBeenCalled();
   });
 
@@ -218,5 +240,13 @@ describe('createCodexModelBackfillCoordinator', () => {
       await expect(coordinator.request()).resolves.toBe('skipped-unauthed');
     }
     expect(refreshLive).not.toHaveBeenCalled();
+  });
+});
+
+describe('upgradeForcesCodexModelRefresh', () => {
+  it('#14730: 首次运行(无标记)与版本变化 → 强制刷新;同版本 → 不强制', () => {
+    expect(upgradeForcesCodexModelRefresh(null, '0.1.153')).toBe(true);
+    expect(upgradeForcesCodexModelRefresh('0.1.143', '0.1.153')).toBe(true);
+    expect(upgradeForcesCodexModelRefresh('0.1.153', '0.1.153')).toBe(false);
   });
 });

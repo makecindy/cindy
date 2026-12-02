@@ -14,4 +14,15 @@ describe('Codex model backfill wiring', () => {
       "refreshLive: () => makerRef.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', }),",
     );
   });
+
+  // #14730:升级后首启强制 live 刷新,陈旧缓存不再永久挡住模型列表更新。
+  it('#14730: OAuth startup backfill forces live refresh on first launch after upgrade', () => {
+    expect(makerHostSource).toContain(
+      "const backfillVersionMarker = path.join(app.getPath('userData'), 'codex-model-backfill-version');",
+    );
+    expect(makerHostSource).toContain(
+      'const forceLiveOnUpgrade = upgradeForcesCodexModelRefresh(lastBackfillVersion, app.getVersion());',
+    );
+    expect(makerHostSource).toContain('forceLive: forceLiveOnUpgrade,');
+  });
 });

@@ -24,6 +24,12 @@ export interface CodexBackfillDeps {
   hasCodexLogin(): Promise<boolean>;
   /** 当前 catalog 是否已有 codex 模型(非空则无需补拉,避免重复 spawn app-server)。 */
   hasCodexModels(): boolean;
+  /**
+   * 绕过「已有模型」短路,强制一次 live 拉取(#14730:升级后首启)。
+   * 陈旧缓存只在跑过会话后重写,不强制则升级后的新模型长期进不了列表。
+   * 登录闸门与失败封顶不受影响。
+   */
+  forceLive?: boolean;
   /** live 拉取(生产 = maker.refreshAgentLocalModels('codex')),返回是否成功注入。 */
   refreshLive(): Promise<boolean>;
   /** 成功注入后回调(生产 = 广播 PROVIDER_CHANGED 让 renderer refetch)。 */
@@ -47,8 +53,9 @@ export type CodexBackfillOutcome =
 export async function maybeBackfillCodexModels(deps: CodexBackfillDeps): Promise<CodexBackfillOutcome> {
   try {
     if (!(await deps.hasCodexLogin())) return 'skipped-unauthed';
-    // 已有模型(启动读磁盘 cache 命中,或其它路径已注入)→ 不重复起 app-server。
-    if (deps.hasCodexModels()) return 'skipped-has-models';
+    // 已有模型(启动读磁盘 cache 命中,或其它路径已注入)→ 不重复起 app-server;
+    // 升级后首启(forceLive)例外:陈旧缓存不能挡住 live 刷新(#14730)。
+    if (!deps.forceLive && deps.hasCodexModels()) return 'skipped-has-models';
     const applied = await deps.refreshLive();
     if (applied) {
       deps.onApplied();
@@ -68,6 +75,17 @@ export async function maybeBackfillCodexModels(deps: CodexBackfillDeps): Promise
 
 /** 真跑过 app-server 的失败尝试上限;未授权跳过不计入。 */
 export const CODEX_MODEL_BACKFILL_MAX_LIVE_ATTEMPTS = 3;
+
+/**
+ * 升级后首启判据(#14730):上次运行版本与当前不同(含首次运行无标记)→ 强制一次
+ * live 刷新。调用方负责持久化版本标记;每次版本变化只强制一次,失败重试仍走封顶。
+ */
+export function upgradeForcesCodexModelRefresh(
+  lastSeenVersion: string | null,
+  currentVersion: string,
+): boolean {
+  return lastSeenVersion !== currentVersion;
+}
 
 export interface CodexModelBackfillCoordinator {
   /**
