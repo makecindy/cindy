@@ -194,6 +194,7 @@ export interface MenubarTaskInput {
   providerId?: string | null;
   routeModel?: string | null;
   routeAgentKind?: string | null;
+  routeUsesOtherMachine?: boolean;
 }
 
 export interface MenubarUsageDeviceInput {

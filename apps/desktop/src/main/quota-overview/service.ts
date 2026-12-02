@@ -52,7 +52,7 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
 import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
 import { onProviderPresentationChanged } from '../maker-host/provider-presentation-store.js';
-import { onPluginEngineAccountsChanged, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
+import { onPluginEngineAccountsChanged, readLocalPluginAccountQuotaModels, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
 import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
@@ -69,6 +69,7 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { isCreditUsageRateLimited, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 import { observeClaudeAccountUsage, readClaudeAccountUsageRevision, readClaudeAccountUsageSnapshot, triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
+import { sessionUsesOtherMachineAccount } from '../usage/accountUsageLimit.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
 import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
@@ -568,6 +569,7 @@ export class QuotaOverviewService {
       listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       listPluginEngines: () => listPluginEngineViews(),
       readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, force),
+      readLocalPluginAccountQuotaModels,
       readPluginEngineUsage: (key) => this.readPluginUsage(key, force, nowMs),
       readSubscriptionPool: (providerId) => force ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: force }),
@@ -596,6 +598,7 @@ export class QuotaOverviewService {
               model: row.model ?? null,
               agentKind: row.agentKind ?? null,
               source: row.source ?? null,
+              routeUsesOtherMachine: sessionUsesOtherMachineAccount(row),
               // The in-memory route is newer than the row (a provider switched this turn).
               providerId: hasSessionProvider(sessionId) ? getSessionProvider(sessionId) : (row.providerId ?? null),
             }

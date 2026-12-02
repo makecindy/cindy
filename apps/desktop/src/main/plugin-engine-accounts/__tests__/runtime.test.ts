@@ -9,6 +9,7 @@ import {
   AcpAccountError,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
   type StartSessionOptions,
@@ -93,6 +94,8 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 const {
   acquirePluginEngineAccount,
   listPluginEnginePoolSources,
+  readLocalPluginAccountQuotaModels,
+  readPluginEnginePoolView,
   readPluginEnginePoolAccountUsages,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
@@ -258,6 +261,56 @@ describe('plugin engine account pool', () => {
     second!.release();
     const third = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t3']);
     expect(third!.accountId).toBe(second!.accountId);
+  });
+
+  // Unit #14837: exercise the actual executor wrapper with two logged in accounts.
+  // A local Gemini lease and its positive terminal receipt may only label the selected account's quota.
+  // A login swap and stale receipt must not label the new login, even if the old handle still exists.
+  it('keeps running and recent quota models on the executing account, not on another login', async () => {
+    await writePluginEngineBindings(ENGINE, ['task:quota-task'], A, PROVIDER);
+    const queue: AgentEvent[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession() {
+        return {
+          id: 'quota-native',
+          send: async () => undefined,
+          setModel: async () => undefined,
+          events: async function* () { for (const event of queue.splice(0)) yield event; },
+          close: async () => undefined,
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+    const handle = await agent.startSession({ providerId: PROVIDER, sessionId: 'quota-task', workingDir: '/w',
+      model: 'gemini-neon' } as StartSessionOptions);
+    const models = (id: string, now = Date.now()) => readLocalPluginAccountQuotaModels(ENGINE, id, now);
+    const publish = async (usageModel: string) => {
+      queue.push({ type: 'done', data: { type: 'acp/prompt_end', usageModel, usage: { outputTokens: 12 } } });
+      for await (const _ of handle.events()) { /* execute the lease's receipt projection */ }
+    };
+
+    expect(models(A)).toEqual([]);
+    await handle.send({ type: 'user', content: 'hello' });
+    expect(models(A)).toEqual(['gemini-neon']);
+    expect(models(B)).toEqual([]);
+    await publish('gemini-neon');
+    expect(models(A)).toEqual(['gemini-neon']);
+    expect(models(A, Date.now() + 7 * 86_400_000)).toEqual([]);
+
+    await handle.setModel?.('default');
+    await handle.send({ type: 'user', content: 'auto' });
+    expect(models(A)).toEqual([]);
+    await publish('claude-sonnet');
+    expect(models(A)).toEqual(['claude-sonnet']);
+
+    await handle.setModel?.('gemini-neon');
+    await handle.send({ type: 'user', content: 'again' });
+    h.status.set(A, { state: 'signed-in', identity: { email: 'replacement@example.test' } });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(models(A)).toEqual([]);
+    await publish('gemini-neon');
+    expect(models(A)).toEqual([]);
+    await handle.close();
   });
 
   it('moves a new task to the next account when its account refuses to start, and cools that account', async () => {

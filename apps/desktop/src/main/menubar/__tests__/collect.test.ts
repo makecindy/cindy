@@ -1096,7 +1096,8 @@ describe('plugin engine quota collection', () => {
   // - 最小失败输入：两组周窗 91%／21%，近 7 天只有 Gemini 模型的 acp 用量 → 旧逻辑读 21。
   //   #14837 回归：任务已切到 Claude 但历史仍是 Gemini → 读 21；两个独立供应商共用模型且
   //   历史无供应商 ID → 不跨账号猜测；同一池只有一个运行账号 → 不更新空闲账号的分组。
-  //   本机只有 Claude、全设备合计 Gemini 更多，或本机历史不可读 → 不能拿远端历史选本机账号的组。
+  //   本机账本也含借用电脑执行的 ACP 用量 → 只认执行端账号证据，控制端的远端任务
+  //   及任务结束后其账本记录均不能把本机 Claude 21% 误报为 Gemini 91%。
   // - tier：unit，纯函数投影，无 I/O。
   describe('multi-group plugin account reads the group in use', () => {
     const DAY_MS = 86_400_000;
@@ -1135,6 +1136,8 @@ describe('plugin engine quota collection', () => {
       allUsage?: UsageHistoryPayload;
       runningModel?: string;
       cachedTaskModel?: string;
+      remoteRoute?: boolean;
+      accountModels?: Record<string, string[]>;
       pools?: Record<string, SubscriptionPoolView['accounts']>;
     }) {
       const raw = (key: string) => rawMainString(key, 'en');
@@ -1146,6 +1149,7 @@ describe('plugin engine quota collection', () => {
         readPluginEnginePool: async (providerId) => ({
           providerId, configured: true, strategy: 'rotate', accounts: options.pools?.[providerId] ?? [],
         }),
+        readLocalPluginAccountQuotaModels: (_key, accountId) => options.accountModels?.[accountId] ?? [],
         readPluginEngineUsage: async () => ({ updatedAt: NOW, windows }),
         readCodex: async () => null,
         readClaude: async () => null,
@@ -1161,7 +1165,7 @@ describe('plugin engine quota collection', () => {
           : options.usage ?? null,
         activities: () => options.runningModel ? [{ sessionId: 'agy-run', phase: 'running' } as never] : [],
         sessionRow: async () => options.runningModel
-          ? { title: 'Antigravity task', model: options.runningModel, agentKind: 'acp', providerId: agy.providerId }
+          ? { title: 'Antigravity task', model: options.runningModel, agentKind: 'acp', providerId: agy.providerId, routeUsesOtherMachine: options.remoteRoute }
           : null,
         selfDeviceName: 'Mac',
       });
@@ -1175,15 +1179,21 @@ describe('plugin engine quota collection', () => {
     }
 
     it.each([
-      // Gemini on the latest day wins even though Claude was busier earlier in the week.
-      ['recent Gemini usage on the sole account', {
-        usage: history([acpRow('2026-10-08', 'claude-sonnet-5-5', 9_000), acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+      ['an executor receipt from the local Gemini account', {
+        usage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 9_000)]),
+        accountModels: { default: ['gemini-4-neon'] },
         pools: { [agy.providerId]: [account('default')] },
       }, '91', NOW + 5 * DAY_MS],
       ['a running Claude task', { usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]), runningModel: 'claude-sonnet-5-5' }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['a running Claude task with cached Gemini metadata', {
-        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
-        runningModel: 'claude-sonnet-5-5', cachedTaskModel: 'gemini-4-neon',
+      ['a running local Gemini task with cached Claude metadata', {
+        usage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 500)]),
+        runningModel: 'gemini-4-neon', cachedTaskModel: 'claude-sonnet-5-5',
+      }, '91', NOW + 5 * DAY_MS],
+      ['a remote Gemini route is not a local running model', {
+        runningModel: 'gemini-4-neon', remoteRoute: true,
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a finished remote task in the controller ledger is not account evidence', {
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
         pools: { [agy.providerId]: [account('default')] },
       }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
       ['local Claude despite heavier Gemini usage on a peer', {
@@ -1217,7 +1227,7 @@ describe('plugin engine quota collection', () => {
 
     it('follows the current model only on the running account when a provider has two slots', async () => {
       const { widget } = await view({
-        runningModel: 'gemini-4-neon',
+        accountModels: { second: ['gemini-4-neon'] },
         pools: { [agy.providerId]: [account('default'), account('second', 1)] },
       });
       expect(Object.fromEntries(widget.sources.map(({ id, value }) => [id, value]))).toEqual({

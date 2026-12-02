@@ -11,6 +11,7 @@ import {
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   isTerminalTurnEvent,
+  type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
   type NativeSubscriptionAccount,
@@ -38,6 +39,26 @@ function accountCapability(lease: PluginEngineAccountLease): NativeSubscriptionA
   };
 }
 
+function quotaReceiptModels(event: AgentEvent): string[] {
+  if (event.runtimeRecovery) return [];
+  const data = event.data as { type?: string; usageModel?: unknown; usage?: unknown; usageParts?: unknown } | undefined;
+  if (!data || !((data.type === 'acp/prompt_end' && isTerminalTurnEvent(event) && event.turnScope !== 'background')
+    || (data.type === 'acp/compact_usage' && event.type === 'account_usage'))) return [];
+  const models = new Set<string>();
+  const parts = Array.isArray(data.usageParts) && data.usageParts.length ? data.usageParts : [data];
+  for (const entry of parts as readonly unknown[]) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { usageModel, usage } = entry as { usageModel?: unknown; usage?: Record<string, unknown> };
+    const model = typeof usageModel === 'string' ? usageModel.trim() : '';
+    if (!model || model === 'default' || model === 'unknown') continue;
+    if (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].some(key => {
+      const count = usage?.[key];
+      return typeof count === 'number' && Number.isFinite(count) && count > 0;
+    })) models.add(model);
+  }
+  return [...models];
+}
+
 function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
   let closing = false;
   let currentModel = model;
@@ -47,7 +68,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
           lease.assertDispatchable();
-          lease.running(true);
+          lease.running(true, currentModel || 'default');
           try {
             return await target.send(...args);
           } catch (error) {
@@ -79,8 +100,12 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
           for await (const event of target.events()) {
             if (event.type === 'error' && isTerminalTurnEvent(event)) lease.observeFailure(event.data, currentModel, 'run');
             if (event.type === 'session_id') await lease.bind([`native:${target.id}`]);
-            if (isTerminalTurnEvent(event) && !closing) lease.running(false);
-            if (event.type === 'status' && (event.data as { isRunning?: boolean })?.isRunning) lease.running(true);
+            if (!closing) {
+              const models = quotaReceiptModels(event);
+              if (models.length) lease.observeQuotaUse(models);
+              if (isTerminalTurnEvent(event)) lease.running(false);
+            }
+            if (event.type === 'status' && (event.data as { isRunning?: boolean })?.isRunning && !closing) lease.running(true, currentModel || 'default');
             yield event;
           }
         };

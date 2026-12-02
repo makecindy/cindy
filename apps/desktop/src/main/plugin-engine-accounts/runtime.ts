@@ -116,13 +116,18 @@ interface LoginState {
   started?: boolean;
 }
 
+const QUOTA_FOCUS_MAX_AGE_MS = 7 * 86_400_000;
+const QUOTA_FOCUS_ACCOUNT_CAP = 256;
+
 interface RuntimeState {
   owner: string;
   status: Map<string, StatusSnapshot>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
   usage: Map<string, { usage: GhostHarnessUsage | null; at: number }>;
   usageFlights: Map<string, Promise<GhostHarnessUsage | null>>;
-  running: Map<string, Set<string>>;
+  running: Map<string, Map<string, string | undefined>>;
+  /** The last usage receipt from an actual local account lease, for the quota display only. */
+  lastQuotaUse: Map<string, { identity: string; models: readonly string[]; at: number }>;
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
   lastPicked: Map<string, string>;
   /** 「按权重」的计数，键与 lastPicked 相同。只在内存里，重启后重新开始。 */
@@ -144,6 +149,7 @@ function currentRuntime(): RuntimeState {
       usage: new Map(),
       usageFlights: new Map(),
       running: new Map(),
+      lastQuotaUse: new Map(),
       pendingStarts: new Map(),
       lastPicked: new Map(),
       weightCounters: new Map(),
@@ -350,6 +356,12 @@ async function readStatus(
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
     state.status.set(key, snapshot);
+    if (!snapshot.failed && quotaAccountIdentity(previous) !== quotaAccountIdentity(snapshot)) {
+      state.lastQuotaUse.delete(key);
+      // Preserve pool load, but an old lease must not label a different login's quota.
+      const active = state.running.get(key);
+      if (active) for (const token of active.keys()) active.set(token, undefined);
+    }
     if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
       || needsVerification(previous) !== needsVerification(snapshot)))
       changed(ref.engineKey);
@@ -479,6 +491,27 @@ function persistCooling(state: RuntimeState, engineKey: string, accountId: strin
   void writePluginEngineAccountCooling({ [engineKey]: { [accountId]: scopes } });
 }
 
+function quotaAccountIdentity(snapshot: StatusSnapshot | undefined): string | null {
+  const status = snapshot?.status;
+  if (snapshot?.failed || status?.state !== 'signed-in') return null;
+  const email = status.identity?.email?.trim().toLowerCase();
+  return status.fingerprint ? `fp:${status.fingerprint}` : email ? `email:${email}` : null;
+}
+
+/** Display-only model evidence for the exact local account whose quota was read. No I/O. */
+export function readLocalPluginAccountQuotaModels(engineKey: string, accountId: string, nowMs: number): readonly string[] {
+  const state = currentRuntime();
+  const key = accountKey(engineKey, accountId);
+  const activeModels = new Set(state.running.get(key)?.values());
+  const recent = state.lastQuotaUse.get(key);
+  const identity = quotaAccountIdentity(state.status.get(key));
+  // An actually running auto-model turn may use a different group from the last receipt.
+  if (!identity || activeModels.has('default')) return [];
+  const running = [...activeModels].filter((model): model is string => !!model);
+  if (running.length) return running;
+  return recent?.identity === identity && nowMs - recent.at < QUOTA_FOCUS_MAX_AGE_MS ? recent.models : [];
+}
+
 /** Signed in, but the provider wants the account verified in a browser before it can be used. */
 function needsVerification(snapshot: StatusSnapshot | undefined): boolean {
   return snapshot?.status?.state === 'signed-in' && !!snapshot.status.verification;
@@ -566,7 +599,8 @@ export interface PluginEngineAccountLease {
    */
   bind(keys: string[], via?: string): Promise<void>;
   reserveForTask(taskId: string): void;
-  running(active: boolean): void;
+  running(active: boolean, model?: string): void;
+  observeQuotaUse(models: readonly string[]): void;
   release(): void;
 }
 
@@ -752,13 +786,13 @@ export async function acquirePluginEngineAccount(
   const { selected, pinned, reserved, pendingKey } = selection;
   const token = randomUUID();
   const key = accountKey(engineKey, selected);
-  const active = state.running.get(key) ?? new Set<string>();
+  const active = state.running.get(key) ?? new Map<string, string | undefined>();
   state.running.set(key, active);
   if (reserved && pendingKey) {
     state.running.get(accountKey(engineKey, reserved.accountId))?.delete(reserved.token);
     state.pendingStarts.delete(pendingKey);
   }
-  active.add(token);
+  active.set(token, undefined);
   state.lastPicked.set(selectionProvider, selected);
   if (weightStep?.pickedKey === selected)
     state.weightCounters.set(selectionProvider, applyRouteWeightStep(state.weightCounters.get(selectionProvider), weightStep));
@@ -771,6 +805,7 @@ export async function acquirePluginEngineAccount(
       throw new Error('Subscription account was disconnected');
   };
   const accountDir = dirOf(ref, selected);
+  const quotaIdentity = quotaAccountIdentity(state.status.get(key));
   return {
     accountId: selected,
     accountDir,
@@ -821,17 +856,27 @@ export async function acquirePluginEngineAccount(
       const taskKey = `${engineKey}|task:${taskId}`;
       const previous = state.pendingStarts.get(taskKey);
       if (previous) state.running.get(accountKey(engineKey, previous.accountId))?.delete(previous.token);
-      active.add(token);
+      active.set(token, undefined);
       state.pendingStarts.set(taskKey, { accountId: selected, token, until: Date.now() + PROVIDER_GROUP_LOCAL_PROVISIONAL_MS });
       handedOff = true;
     },
-    running(value) {
+    running(value, currentModel) {
       const was = active.has(token);
+      const before = active.get(token);
       if (!released) {
-        if (value) active.add(token);
+        if (value) active.set(token, quotaIdentity && quotaIdentity === quotaAccountIdentity(state.status.get(key))
+          ? currentModel ?? before : undefined);
         else active.delete(token);
       }
       if (was !== active.has(token)) changed(engineKey, 'load');
+    },
+    observeQuotaUse(models) {
+      if (released || !models.length || !quotaIdentity || runtime !== state || isAppSessionBoundaryPending()
+        || quotaIdentity !== quotaAccountIdentity(state.status.get(key))) return;
+      state.lastQuotaUse.delete(key);
+      state.lastQuotaUse.set(key, { identity: quotaIdentity, models, at: Date.now() });
+      if (state.lastQuotaUse.size > QUOTA_FOCUS_ACCOUNT_CAP)
+        state.lastQuotaUse.delete(state.lastQuotaUse.keys().next().value!);
     },
     release() {
       released = true;

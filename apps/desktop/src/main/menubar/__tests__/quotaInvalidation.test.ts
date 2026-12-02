@@ -86,6 +86,7 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
 }));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   readPluginEnginePoolView: (...args: unknown[]) => mocks.pluginPoolRead(...args),
+  readLocalPluginAccountQuotaModels: () => [],
   onPluginEngineAccountsChanged: (listener: () => void) => {
     mocks.pluginAccountListeners.add(listener);
     return () => mocks.pluginAccountListeners.delete(listener);
