@@ -377,6 +377,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 configStaged: true,
                 preserveModelGroupBinding: true,
                 routeChangeAttribution,
+                ...(groupRecovery?.retryClientId ? { retryClientId: groupRecovery.retryClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {
                     changes: localAccount.changes,

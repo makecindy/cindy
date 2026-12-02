@@ -167,11 +167,17 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
   const systemAuth = path.join(root, 'fake-home', '.codex', 'auth.json');
   fs.mkdirSync(path.dirname(systemAuth), { recursive: true });
   fs.writeFileSync(systemAuth, authJson('system-token-held'), { mode: 0o600 });
+  // Probe in the isolated fixture, independently of reconciliation's own verdict.
+  let canLink = true;
   if (process.platform === 'win32') {
-    // Use the shared-directory layout so reconciliation can bind the owner on
-    // a Windows account without file-symlink privileges.
-    fs.rmdirSync(codexHome);
-    fs.symlinkSync(path.dirname(systemAuth), codexHome, 'junction');
+    const probe = path.join(codexHome, 'link-probe');
+    try {
+      fs.symlinkSync(systemAuth, probe, 'file');
+    } catch (error) {
+      if (!['EPERM', 'EACCES'].includes(error.code)) throw error;
+      canLink = false;
+    }
+    if (canLink) fs.unlinkSync(probe);
   }
   const real = createHostCodexSystemLogin({ codexHome, systemAuthPath: systemAuth, loginActive: () => false });
   let reconciles = 0;
@@ -205,6 +211,13 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
   held = false;
   const state = await auth.getState();
   assert.ok(reconciles > 0);
+  if (!canLink) {
+    assert.equal(real.sharedAuthLinkUnavailable(), true);
+    assert.equal(state.authenticated, false);
+    assert.equal(isNativeProviderAuthBound('openai'), false);
+    assert.deepEqual(snapshot(), before);
+    return;
+  }
   assert.notDeepEqual(snapshot(), before);
   assert.equal(isNativeProviderAuthBound('openai'), true);
   assert.equal(state.authenticated, true);
