@@ -3820,6 +3820,25 @@ describe('makerChatStore text delta batching', () => {
     expect(findErrorTailMessage(makerChatStore.getSnapshot(SESSION_ID).messages)).toBeNull();
   });
 
+  // 测试价值：验证未绑定 errorPersistId 的实时错误横幅在历史尚未加载完前被用户关闭后，
+  // 历史加载完成时会同步把匹配的尾部 error 行标 dismissed，不会再弹出第二层 ErrorTailErrorBanner；
+  // 此前 _disposedLiveErrorIntents 只在 error-persisted 脏信号到达时消费，忽略已经落库的首次历史加载；
+  // 生产入口 makerChatStore.clearError + ensureInitialMessages + findErrorTailMessage；
+  // 最小失败输入为未带 errorPersistId 的投影 -> clearError -> reloadHistory；tier: unit。
+  it('disposes a matching persisted tail error when history finishes loading after an unbound live dismiss', async () => {
+    const error = persistedErrorRow('already-persisted-overload', 'Selected model is at capacity.');
+    onInputProjection?.(projection(SESSION_ID, { error: 'Selected model is at capacity.' }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).historyLoaded).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBeNull();
+
+    makerChatStore.clearError(SESSION_ID);
+    await reloadHistory([errorTailUserRow, error]);
+
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(messageService.dismissError).toHaveBeenCalledWith(SESSION_ID, 'already-persisted-overload');
+    expect(findErrorTailMessage(state.messages, state.disposedErrorPersistId)).toBeNull();
+  });
+
   it('keeps a newer same-text failure while an exact-ID dismissal is pending across a location record', async () => {
     const text = 'upstream timed out';
     const original = persistedErrorRow('error-original', text);

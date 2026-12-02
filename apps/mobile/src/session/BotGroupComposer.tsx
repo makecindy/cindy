@@ -215,7 +215,8 @@ export function BotGroupComposer({
   const pill = useComposerPillOpen(Platform.OS === 'ios' && online && hasMembers, () => inputRef.current?.focus());
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
     useComposerDragOpen(focused, () => inputRef.current?.focus());
-  const cardActive = focused || pill.opening || composerDragOpen || sheetOpen;
+  const cardActive = focused || pill.opening || composerDragOpen || sheetOpen
+    || (waitingUploads && (tray.pendingUploads.length > 0 || tray.pastePlaceholderCount > 0));
   useComposerCardTransition(cardActive, keyboard);
   const shell = buildSessionNativeShellLayout({
     screenHeight: window.height, screenWidth: window.width,
@@ -306,6 +307,10 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
+    // 点击发送后先收起软键盘，不等附件上传或发送返回；仍有待上传附件时托盘保持可见，键盘不再遮挡。
+    inputRef.current?.blur();
+    setFocused(false);
+    Keyboard.dismiss();
     // Clear at once like any chat; a failed send puts the draft back if nothing new was typed.
     updateText('');
     setCaret(0);
@@ -346,14 +351,16 @@ export function BotGroupComposer({
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      // 发出后收起输入框与软键盘(与下拉收起同口径),把屏幕让给群聊;等待期间又打了字就不打断。
+      // 发出后再次兜底收起输入框与软键盘(与下拉收起同口径),把屏幕让给群聊;等待期间又打了字就不打断。
       if (!textRef.current) {
         inputRef.current?.blur();
         setFocused(false);
+        Keyboard.dismiss();
       }
     } catch {
       restoreDraft();
     } finally {
+      setWaitingUploads(false);
       release?.();
       sendingRef.current = false;
       setSending(false);

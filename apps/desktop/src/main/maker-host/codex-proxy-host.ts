@@ -105,7 +105,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
-import { createCodexCollaborationMarkerTransform } from './codex-collaboration-marker.js';
+import { createCodexCollaborationMarkerTransform, prepareCodexPlaintextCollaborationRequest } from './codex-collaboration-marker.js';
 import {
   getActiveCatalog,
   getCatalogModelContextWindow,
@@ -1910,7 +1910,10 @@ function prepareLocalBridgeBody(opts: PrepareLocalBridgeBodyOptions): unknown {
     });
     body = historySafe;
   }
-  return body;
+  // Runs inside the bridge, after runtime request policies and immediately
+  // before Chat/Anthropic/Pi serialization. Do not request backend encryption
+  // when reconstructing the reply as plaintext Responses tool calls.
+  return prepareCodexPlaintextCollaborationRequest(body);
 }
 
 function rewriteAnthropicBridgeModel(model: string, stripPrefix: string | undefined): string {
@@ -4005,6 +4008,7 @@ function createTransformRequestChain(
   pricing: XaiRequestPricing = new Map(),
   /** 是否是供应商分享受邀者的 proxy，沿用分享来源隔离与请求转换规则。 */
   guest = false,
+  onPlaintextResponse?: (ctx: RequestTransformCtx) => void,
 ): RequestTransform[] {
   const execFunctionAdapterTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body)) return null;
@@ -4023,8 +4027,13 @@ function createTransformRequestChain(
     const requestModel = String(body.model ?? '');
     const gatewayDialect = providerId === 'xd' && isXdGatewayUpstream(upstreamBase) &&
       (isXdGrokWireModel(requestModel) || /^(?:deepseek\/|bytedance-seed\/|doubao-seed-)/.test(requestModel));
-    return execAdapter.adaptRequest(body, ctx.reqId,
-      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model }, knownEndpoint || gatewayDialect);
+    const lowerNamespaces = knownEndpoint || gatewayDialect;
+    const adapted = execAdapter.adaptRequest(lowerNamespaces ? prepareCodexPlaintextCollaborationRequest(body) : body, ctx.reqId,
+      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model }, lowerNamespaces);
+    // This selected compatibility path lowers private namespaces to public
+    // function tools. Its replies carry plaintext, unlike native Responses.
+    if (adapted && lowerNamespaces) onPlaintextResponse?.(ctx);
+    return adapted;
   };
   const providerRequestTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body) || !ctx.upstreamBase) return null;
@@ -4221,6 +4230,7 @@ async function createCodexProxyHandle(
   // identity marker cannot be forged by header values or leak into the next request;
   // it also needs no settlement bookkeeping for cancelled/local-handler requests.
   const crossProviderRequests = new WeakSet<Readonly<Record<string, string>>>();
+  const plaintextCollaborationResponses = new WeakSet<Readonly<Record<string, string>>>();
   const activateCallIdRecovery = createArmedHttpRecoveryStripTransform(true, responsesCallIdLengthRule.id);
   const applyConfirmedCallIdLimit = createActiveStripTransform({
     controller: responsesCallIdLengthStripController,
@@ -4301,6 +4311,9 @@ async function createCodexProxyHandle(
       }
       if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
         return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+      // These handlers construct Responses items from Chat/Anthropic/Pi tool
+      // calls. Native Responses forwarding never establishes this proof.
+      if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
       if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return decision;
       if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return decision;
       // Response observers receive raw wire bytes. Negotiate plaintext for every routed
@@ -4384,7 +4397,8 @@ async function createCodexProxyHandle(
     // 默认上游 = gateway(含 /v1)；普通模型 + oauth 由 routingTransform 覆盖到 ChatGPT。
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
-    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined).map(
+    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
+      ctx => { plaintextCollaborationResponses.add(ctx.headers); }).map(
       (transform): RequestTransform => {
         // Namespaced Responses use a frozen Provider route. Preserve its native
         // fields and model. The dedicated transform below reconciles effort
@@ -4435,6 +4449,7 @@ async function createCodexProxyHandle(
           createCodexCollaborationMarkerTransform({
             contentType: String(headers['content-type'] ?? ''),
             contentEncoding: String(headers['content-encoding'] ?? ''),
+            plaintext: plaintextCollaborationResponses.has(ctx.headers),
           }),
         ) ?? new PassThrough(),
       };

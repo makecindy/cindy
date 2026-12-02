@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   builtIns: vi.fn(),
   links: vi.fn(),
   fingerprint: 'fp-1',
+  projectionHome: '',
   logs: [] as Array<{ level: string; scope: string; warning?: unknown }>,
 }));
 vi.mock('electron', () => ({ app: { getPath: () => '', getAppPath: () => '', isPackaged: true }, safeStorage: {} }));
@@ -25,7 +26,11 @@ vi.mock('../codex-global-plugins.js', () => ({ prepareCodexGlobalPluginsBridge: 
 vi.mock('../shared-global-skills.js', async (original) => ({
   ...await original<typeof import('../shared-global-skills.js')>(),
   prepareSharedGlobalSkillLinks: state.links,
-  sharedGlobalSkillLinksFingerprint: async () => state.fingerprint,
+  sharedGlobalSkillLinksFingerprint: async () => state.projectionHome
+    ? (await original<typeof import('../shared-global-skills.js')>()).sharedGlobalSkillLinksFingerprint({
+      homeDir: state.projectionHome, isCrossAgentSyncEnabled: () => true,
+    })
+    : state.fingerprint,
 }));
 vi.mock('../built-in-skills.js', async (original) => ({
   ...await original<typeof import('../built-in-skills.js')>(),
@@ -62,6 +67,42 @@ beforeEach(() => {
 });
 
 describe('asset preparation boundaries', () => {
+  // #14841: previous unit cases kept the fingerprint fixed during projection.
+  // A fresh home creates the real shared root on the first adapter call.
+  it('reuses preparation after checking the newly created shared root', async () => {
+    const actual = await vi.importActual<typeof import('../shared-global-skills.js')>('../shared-global-skills.js');
+    const homeDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-cache-'));
+    try {
+      state.projectionHome = homeDir;
+      state.links.mockImplementation(() => actual.prepareSharedGlobalSkillLinks({
+        homeDir, isCrossAgentSyncEnabled: () => true,
+      }));
+      const adapter = new DesktopClaudeAuthAdapter();
+      await adapter.ensureSharedGlobalSkills();
+      expect(existsSync(path.join(homeDir, '.agents', 'skills'))).toBe(true);
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.builtIns).toHaveBeenCalledTimes(1);
+      expect(state.links).toHaveBeenCalledTimes(2);
+    } finally {
+      state.projectionHome = '';
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  // #14841, unit: two changing projection passes cannot establish a reusable result.
+  it('retries full preparation when the roots keep changing during reconciliation', async () => {
+    let revision = 0;
+    state.links.mockImplementation(async () => {
+      state.fingerprint = String(++revision);
+      return { warnings: [], persistentWarnings: [] };
+    });
+    const adapter = new DesktopClaudeAuthAdapter();
+    await adapter.ensureSharedGlobalSkills();
+    await adapter.ensureSharedGlobalSkills();
+    expect(state.links).toHaveBeenCalledTimes(4);
+    expect(state.builtIns).toHaveBeenCalledTimes(2);
+  });
+
   // Unit regression: startup must not initialize unused Codex runtime assets.
   // Existing coverage exercised launch preparation only, not the startup entry.
   it('reconciles existing login at startup without preparing runtime assets', async () => {
