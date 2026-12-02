@@ -33,7 +33,9 @@ import {
   type GhostInstallConsentRequest,
   type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent.js';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { countRunningPluginEngineTurns } from './pluginHarnesses.js';
 
 /** 向用户展示确认并等待回答；true = 用户确认安装。 */
 export type GhostInstallConsentPrompt = ((
@@ -62,6 +64,11 @@ export type GhostInstallConsentPolicy =
       trust?: GhostInstallConsentRequest['trust'];
       target?: GhostInstallConsentRequest['target'];
       force?: boolean;
+      /**
+       * Host-measured active task turns running on the installed plugin's execution engine.
+       * When omitted on an update, Main reads the live count from `countRunningPluginEngineTurns`.
+       */
+      runningEngineTurnCount?: number;
     }
   /** 后台自动更新：不能弹窗，需要确认时抛 `GhostInstallConsentRequiredError`。 */
   | { mode: 'automatic' }
@@ -70,7 +77,7 @@ export type GhostInstallConsentPolicy =
 
 /** 求得的确认结论；随安装请求一路交到安装锁内复核。 */
 export type GhostInstallConsentDecision =
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number }
   /** 求确认时判定无需确认；落位前必须仍然无需确认。 */
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' };
@@ -248,7 +255,13 @@ export async function obtainGhostInstallConsent(
   packageSha256: string,
 ): Promise<GhostInstallConsentDecision> {
   if (policy.mode === 'exempt') return { mode: 'exempt', reason: policy.reason };
-  const forced = policy.mode === 'prompt' && policy.force === true;
+  const rawRunningEngineTurnCount = policy.mode === 'prompt' && installed
+    ? (policy.runningEngineTurnCount ?? countRunningPluginEngineTurns(installedGhostStoragePart(installed)))
+    : 0;
+  const runningEngineTurnCount = Number.isFinite(rawRunningEngineTurnCount) && rawRunningEngineTurnCount > 0
+    ? Math.floor(rawRunningEngineTurnCount)
+    : 0;
+  const forced = policy.mode === 'prompt' && (policy.force === true || runningEngineTurnCount > 0);
   const freshGrant = policy.mode === 'prompt' && policy.freshGrant === true;
   const facts = evaluateGhostInstallConsent(freshGrant ? null : installed, manifest, forced);
   if (!facts) return { mode: 'unprompted' };
@@ -272,6 +285,7 @@ export async function obtainGhostInstallConsent(
       ...((policy.origin === 'custom-market' || policy.origin === 'market') && policy.originSourceChanged
         ? { originSourceChanged: true as const } : {}),
       ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
+      ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
       facts: {
         ...facts,
         ...(summary ? { summary } : {}),
@@ -292,6 +306,7 @@ export async function obtainGhostInstallConsent(
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),
+    ...(runningEngineTurnCount > 0 ? { confirmedEngineTurnCount: runningEngineTurnCount } : {}),
     key: ghostInstallConsentKey(
       facts,
       packageSha256,
@@ -335,6 +350,17 @@ export function assertGhostInstallConsent(
   }
   if (decision.mode === 'unprompted') throw new GhostInstallConsentRequiredError(facts);
   throwIpcError('PRECONDITION_FAILED', '插件内容在确认后发生了变化，请重新安装');
+}
+
+export function assertGhostEngineInterruptionConsent(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost,
+): void {
+  if (decision.mode === 'exempt') return;
+  const confirmedCount = decision.mode === 'confirmed' ? decision.confirmedEngineTurnCount ?? 0 : 0;
+  if (countRunningPluginEngineTurns(installedGhostStoragePart(installed)) > confirmedCount) {
+    throwIpcError('PRECONDITION_FAILED', '插件有未经确认的运行中任务，请重新发起更新并确认中断，或等任务结束后再更新');
+  }
 }
 
 /** Main-confirmed facts or the verified server default-delivery policy grant pages. */
