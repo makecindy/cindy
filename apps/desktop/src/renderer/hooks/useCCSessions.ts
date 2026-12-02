@@ -108,6 +108,17 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
   hasAnySnapshotRef.current = snapshotState.data !== null;
 
   useEffect(() => {
+    let subscribed = true;
+    const load = () => {
+      void sessionsStore.ensureByFilter(filter).then(() => {
+        if (subscribed) setError(null);
+      }).catch((e: unknown) => {
+        if (!subscribed) return;
+        setError(e instanceof Error ? e : new Error(String(e)));
+        setIsLoading(false);
+      });
+    };
+
     // 命中 cache: 立刻 swap, 关 loading。
     const cached = sessionsStore.getByFilter(filter);
     if (cached !== null) {
@@ -131,13 +142,7 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
         setSnapshotState({ data: null, filter });
         setIsLoading(true);
         setError(null);
-        void sessionsStore
-          .ensureByFilter(filter)
-          .then(() => setError(null))
-          .catch((e: unknown) => {
-            setError(e instanceof Error ? e : new Error(String(e)));
-            setIsLoading(false);
-          });
+        load();
         return;
       }
       // 只在新桶有确切数据时才覆盖, 否则其它桶的变化不应擦掉当前视图。
@@ -150,17 +155,12 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
       }
     });
 
-    if (sessionsStore.getByFilter(filter) === null) {
-      sessionsStore
-        .ensureByFilter(filter)
-        .then(() => setError(null))
-        .catch((e: unknown) => {
-          setError(e instanceof Error ? e : new Error(String(e)));
-          // 失败兜底: 防止首次挂载场景骨架卡死。
-          setIsLoading(false);
-        });
-    }
-    return unsub;
+    if (sessionsStore.getByFilter(filter) === null) load();
+    return () => {
+      // A read can finish after switching filters. Only the current view owns its error.
+      subscribed = false;
+      unsub();
+    };
   }, [filter]);
 
   const createSession = useCallback(

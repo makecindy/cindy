@@ -273,7 +273,7 @@ describe('sessionsStore account boundaries', () => {
     expect(view.result.current.error).toBeNull();
   });
 
-  it('keeps initial subscribers on the latest request across consecutive replacements', async () => {
+  it('keeps initial subscribers on the latest read while coalescing consecutive notifications', async () => {
     setDataOwnerGeneration('owner-a', 1);
     const oldRead = deferred<Session[]>();
     const middleRead = deferred<Session[]>();
@@ -285,6 +285,9 @@ describe('sessionsStore account boundaries', () => {
     const firstRefresh = sessionsStore.ensureByFilter('active').catch((error: unknown) => error);
     act(() => mocks.emitSessionCreated('new', { dataOwnerId: 'owner-a', ownerGeneration: 1 }));
     const lastRefresh = sessionsStore.ensureByFilter('active').catch((error: unknown) => error);
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    await act(async () => { middleRead.reject(new Error('middle failure')); });
+    expect(mocks.list).toHaveBeenCalledTimes(3);
     const failure = new Error('latest read failed');
     await act(async () => {
       latestRead.reject(failure);
@@ -295,10 +298,7 @@ describe('sessionsStore account boundaries', () => {
       expect(hook.error).toBe(failure);
       expect(hook.isLoading).toBe(false);
     }
-    await act(async () => {
-      oldRead.resolve([session('old')]);
-      middleRead.reject(new Error('middle failure'));
-    });
+    await act(async () => { oldRead.resolve([session('old')]); });
     for (const hook of view.result.current) {
       expect(hook.error).toBe(failure);
       expect(hook.sessions).toEqual([]);
@@ -668,6 +668,46 @@ describe('sessionsStore account boundaries', () => {
     expect(sessionsStore.getByFilter('active')).toEqual([
       expect.objectContaining({ id: 'target', totalCostUsd: 3 }),
     ]);
+  });
+
+  // Unit, PR #12471 + #14408: an archived read can overlap active-only creation events.
+  // The sequential exclusion test below does not cover the queued-refresh path.
+  it('does not queue an archived refresh for active-only notifications during a read', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    const active = session('active', { status: 'active' });
+    const archived = session('archived', { status: 'archived' });
+    mocks.list.mockImplementation(async (_limit: number, filter: string) =>
+      filter === 'archived' ? [archived] : [active],
+    );
+    await sessionsStore.ensureByFilter('active');
+    await sessionsStore.ensureByFilter('archived');
+
+    const pendingArchived = deferred<Session[]>();
+    mocks.list.mockClear();
+    mocks.list.mockImplementation((_limit: number, filter: string) =>
+      filter === 'archived' ? pendingArchived.promise : Promise.resolve([active]),
+    );
+    emitRefresh();
+    mocks.emitSessionCreated('new-active', ownerStamp);
+    mocks.emitScheduleEvent({ type: 'session-bound', sessionId: 'new-active' }, ownerStamp);
+    await act(async () => { pendingArchived.resolve([archived]); });
+    expect(mocks.list.mock.calls.filter(([, filter]) => filter === 'archived')).toHaveLength(1);
+
+    const revealed = session('revealed', { status: 'archived' });
+    const secondArchived = deferred<Session[]>();
+    mocks.list.mockImplementation((_limit: number, filter: string) =>
+      filter === 'archived' ? secondArchived.promise : Promise.resolve([active]),
+    );
+    emitRefresh();
+    mocks.list.mockImplementation(async (_limit: number, filter: string) =>
+      filter === 'archived' ? [revealed, archived] : [active],
+    );
+    mocks.emitSessionCreated('revealed', ownerStamp, { includeArchived: true });
+    await act(async () => { secondArchived.resolve([archived]); });
+    await waitFor(() => expect(sessionsStore.getByFilter('archived')?.map(({ id }) => id))
+      .toEqual(['revealed', 'archived']));
+    expect(mocks.list.mock.calls.filter(([, filter]) => filter === 'archived')).toHaveLength(3);
   });
 
   // Unit regression: newly created / schedule-bound sessions are never archived, so refetching the
