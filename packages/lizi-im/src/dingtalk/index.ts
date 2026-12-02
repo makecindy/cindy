@@ -10,13 +10,14 @@ import {
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
 import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
-import { classifyInboundAttachment } from "../inboundKind.js";
+import { audioVideoMimeOf, classifyInboundAttachment } from "../inboundKind.js";
 import type {
   IMAttachment,
   IMCardActionEvent,
   IMHost,
   IMMessageEvent,
   IMStatus,
+  IMUnsupportedEntry,
   InteractiveCardSpec,
   SendFileResult,
   StreamingTextHandle,
@@ -58,6 +59,11 @@ const CONNECTION_ERROR_CODES = [
 type MessageHandler = (event: IMMessageEvent) => void;
 type StatusHandler = (status: IMStatus) => void;
 type DingTalkConnectionErrorCode = (typeof CONNECTION_ERROR_CODES)[number];
+type DingTalkInboundKind = "image" | "av" | "file";
+type DingTalkFileResolution = {
+  attachment: IMAttachment | null;
+  unsupported?: IMUnsupportedEntry;
+};
 
 export interface DingTalkStreamClient {
   readonly connected: boolean;
@@ -710,21 +716,23 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       else unsupported.push({ type: "picture", label: "图片（下载失败）" });
     }
     for (const file of content.files) {
-      const attachment = await this.resolveFile(file, connectionVersion).catch(
-        (error) => {
-          this.log.warn(
-            `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-          return null;
-        },
-      );
-      if (attachment) attachments.push(attachment);
-      else {
-        unsupported.push({
-          type: file.kind === "video" ? "video" : "file",
-          label: `${file.fileName}（下载失败）`,
-        });
-      }
+      const resolution = await this.resolveFile(
+        file,
+        connectionVersion,
+      ).catch((error) => {
+        this.log.warn(
+          `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return {
+          attachment: null,
+          unsupported: {
+            type: file.kind === "video" ? "video" : "file",
+            label: `${file.fileName}（下载失败）`,
+          },
+        } satisfies DingTalkFileResolution;
+      });
+      if (resolution.attachment) attachments.push(resolution.attachment);
+      else if (resolution.unsupported) unsupported.push(resolution.unsupported);
     }
     if (connectionVersion !== this.connectionVersion) return;
 
@@ -786,16 +794,68 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return imageAttachment(stored.absPath, stored.url, stored.mimeType ?? downloaded.mimeType);
   }
 
+  private canStoreInbound(kind: DingTalkInboundKind): boolean {
+    const media = this.host.media;
+    if (kind === "image") return Boolean(media);
+    if (kind === "av") return Boolean(media?.cacheMedia);
+    return Boolean(this.host.files);
+  }
+
+  private hasAnyInboundStore(): boolean {
+    return Boolean(this.host.media || this.host.files);
+  }
+
+  private unsupportedFile(
+    file: DingTalkInboundFile,
+    kind: DingTalkInboundKind,
+  ): IMUnsupportedEntry {
+    return {
+      type:
+        kind === "av" ? (file.kind === "video" ? "video" : "media") : kind,
+      label: `${file.fileName}（当前环境不支持保存）`,
+    };
+  }
+
+  /** 写入后连接已换代时回滚 host 侧产物, 不把无主附件留给缓存/暂存。 */
+  private async keepIfCurrent<T extends { discard?: () => Promise<void> }>(
+    connectionVersion: number,
+    written: T,
+  ): Promise<T | null> {
+    if (connectionVersion === this.connectionVersion) return written;
+    await written.discard?.().catch((error) => {
+      this.log.warn(
+        `dingtalk stale attachment discard failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+    return null;
+  }
+
   /**
    * 私聊里的文件 / 视频: 去处只由共用判据决定 —— 图片进媒体总仓, 音视频进媒体
-   * 总仓(总仓拒收则如实标不支持), 其余文件交 host 文件暂存。host 缺对应能力时
-   * 不下载, 免得把字节拉下来又无处可放。
+   * 总仓(总仓拒收则如实标不支持), 其余文件交 host 文件暂存。能从文件名看出
+   * 明确没有受控去处时不下载; 无扩展名的 file 消息下载后再按返回类型确认。
    */
   private async resolveFile(
     file: DingTalkInboundFile,
     connectionVersion: number,
-  ): Promise<IMAttachment | null> {
-    if (connectionVersion !== this.connectionVersion) return null;
+  ): Promise<DingTalkFileResolution> {
+    if (connectionVersion !== this.connectionVersion) return { attachment: null };
+    const planned =
+      file.kind === "video"
+        ? { kind: "av" as const, mimeType: "video/mp4" }
+        : classifyInboundAttachment(undefined, file.fileName);
+    const ambiguousFile =
+      file.kind === "file" &&
+      planned.kind === "file" &&
+      !path.extname(file.fileName) &&
+      this.hasAnyInboundStore();
+    if (!this.canStoreInbound(planned.kind) && !ambiguousFile) {
+      return {
+        attachment: null,
+        unsupported: this.unsupportedFile(file, planned.kind),
+      };
+    }
+
     const media = this.host.media;
     const downloaded = await this.requireApi().downloadFile(
       file.downloadCode,
@@ -803,57 +863,118 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
         ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes)
         : undefined,
     );
-    if (connectionVersion !== this.connectionVersion) return null;
-    const classified = classifyInboundAttachment(
-      downloaded.mimeType,
-      file.fileName,
-    );
-    if (classified.kind === "image") {
-      if (!media) return null;
-      const stored = await media.cacheImage({
-        integration: "dingtalk",
-        token: file.downloadCode,
-        buffer: downloaded.buffer,
-        mimeType: classified.mimeType,
-      });
+    if (connectionVersion !== this.connectionVersion) return { attachment: null };
+    const classified =
+      file.kind === "video"
+        ? {
+            kind: "av" as const,
+            mimeType:
+              audioVideoMimeOf(downloaded.mimeType, file.fileName) ??
+              "video/mp4",
+          }
+        : classifyInboundAttachment(downloaded.mimeType, file.fileName);
+    if (!this.canStoreInbound(classified.kind)) {
       return {
-        kind: "image",
-        absPath: stored.absPath,
-        originalName: file.fileName,
-        mimeType: stored.mimeType ?? classified.mimeType,
-        url: stored.url,
+        attachment: null,
+        unsupported: this.unsupportedFile(file, classified.kind),
       };
     }
-    if (classified.kind === "av") {
-      const cacheMedia = media?.cacheMedia;
-      if (!cacheMedia) return null;
-      const stored = await cacheMedia({
+
+    try {
+      if (classified.kind === "image") {
+        if (!media) {
+          return {
+            attachment: null,
+            unsupported: this.unsupportedFile(file, classified.kind),
+          };
+        }
+        const written = await media.cacheImage({
+          integration: "dingtalk",
+          token: file.downloadCode,
+          buffer: downloaded.buffer,
+          mimeType: classified.mimeType,
+          staging: true,
+        });
+        const stored = await this.keepIfCurrent(connectionVersion, written);
+        if (!stored) return { attachment: null };
+        return {
+          attachment: {
+            kind: "image",
+            absPath: stored.absPath,
+            originalName: file.fileName,
+            mimeType: stored.mimeType ?? classified.mimeType,
+            url: stored.url,
+          },
+        };
+      }
+      if (classified.kind === "av") {
+        const cacheMedia = media?.cacheMedia;
+        if (!cacheMedia) {
+          return {
+            attachment: null,
+            unsupported: this.unsupportedFile(file, classified.kind),
+          };
+        }
+        const written = await cacheMedia({
+          integration: "dingtalk",
+          token: file.downloadCode,
+          buffer: downloaded.buffer,
+          mimeType: classified.mimeType,
+        });
+        const stored = await this.keepIfCurrent(connectionVersion, written);
+        if (!stored) return { attachment: null };
+        return {
+          attachment: {
+            kind: "file",
+            absPath: stored.absPath,
+            originalName: file.fileName,
+            mimeType: stored.mimeType,
+            url: stored.url,
+          },
+        };
+      }
+      const files = this.host.files;
+      if (!files) {
+        return {
+          attachment: null,
+          unsupported: this.unsupportedFile(file, classified.kind),
+        };
+      }
+      const written = await files.stage({
         integration: "dingtalk",
-        token: file.downloadCode,
         buffer: downloaded.buffer,
-        mimeType: classified.mimeType,
+        fileName: file.fileName,
       });
+      const stored = await this.keepIfCurrent(connectionVersion, written);
+      if (!stored) return { attachment: null };
       return {
-        kind: "file",
-        absPath: stored.absPath,
-        originalName: file.fileName,
-        mimeType: stored.mimeType,
-        url: stored.url,
+        attachment: {
+          kind: "file",
+          absPath: stored.absPath,
+          originalName: file.fileName,
+          mimeType: classified.mimeType,
+        },
+      };
+    } catch (error) {
+      this.log.warn(
+        `dingtalk file store failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return {
+        attachment: null,
+        unsupported: {
+          type:
+            classified.kind === "av"
+              ? file.kind === "video"
+                ? "video"
+                : "media"
+              : classified.kind,
+          label:
+            classified.kind === "file"
+              ? `${file.fileName}（暂存失败）`
+              : `${file.fileName}（不支持的格式）`,
+        },
       };
     }
-    const files = this.host.files;
-    if (!files) return null;
-    const staged = await files.stage({
-      integration: "dingtalk",
-      buffer: downloaded.buffer,
-      fileName: file.fileName,
-    });
-    return {
-      kind: "file",
-      absPath: staged.absPath,
-      originalName: file.fileName,
-      mimeType: classified.mimeType,
-    };
   }
 
   private tryResolvePendingReply(
