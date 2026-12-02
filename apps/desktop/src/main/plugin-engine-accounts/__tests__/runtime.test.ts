@@ -805,6 +805,27 @@ describe('plugin engine account pool', () => {
     lease?.release();
   });
 
+  // 测试价值：与内置订阅账号池一致，其余账号暂停时唯一启用插件账号不应因冷却被锁死。
+  // 生产入口 acquirePluginEngineAccount；最小失败输入：池内其余账号 paused、唯一启用账号处于冷却；tier: unit。
+  it('does not lock out the sole unpaused plugin account with cooling when siblings are paused', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => ({ ...account, paused: account.id !== A })),
+    }));
+    h.cooling = { [ENGINE]: { [A]: { '': Date.now() + 60_000 } } };
+    const solo = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', []);
+    expect(solo?.accountId).toBe(A);
+    solo?.release();
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === B ? { ...account, paused: false } : account),
+    }));
+    const failover = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', []);
+    expect(failover?.accountId).toBe(B);
+    failover?.release();
+  });
+
   // 测试价值
   // - 生产入口与可观察结果：withPluginEngineAccounts(deviceHosted.guest: true) + canSwitchHostedPluginEngineAccount；
   //   分享方删除、暂停、移出到私密子供应商或原账号不再提供当前模型后，受邀端续接旧会话在启动前按稳定码失败，宿主只读探测仅在

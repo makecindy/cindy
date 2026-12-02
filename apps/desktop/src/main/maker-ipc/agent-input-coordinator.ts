@@ -109,7 +109,7 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
@@ -2072,11 +2072,10 @@ export class AgentInputCoordinator {
     // 排队/直发,不丢任务只丢陈旧副本。
     const restorable = boundaryFilteredItems.filter((item) => {
       if (existingIds.has(item.clientId)) return false;
-      // V1 private messages and delegation commands have no delivery owner in
-      // V2. Discard before transcript persistence/accepted callbacks: rejecting
-      // them there would leave a terminal error and block the following input
-      // (#10239). Completion receipts are still valid and must be retained.
-      if (isUnrestorableLegacyBotQueueClientId(item.clientId)) {
+      // V1 private messages, delegation commands, and ephemeral remote-exec
+      // background job wakeups (whose ShellSession dies on restart) cannot be
+      // meaningfully restored. Discard before persistence/accepted callbacks.
+      if (isUnrestorableLegacyBotQueueClientId(item.clientId) || isRemoteExecBackgroundWakeupClientId(item.clientId)) {
         this.deps.onDiscardedQueuedMessage?.(sessionId, item);
         return false;
       }
@@ -3839,6 +3838,17 @@ export class AgentInputCoordinator {
       );
       state.queueEditLocks = [];
     } else {
+      // Ephemeral remote-exec background job exit wakeups must not keep a
+      // stopped task paused (the UI hides them, and abort invalidates the job).
+      const droppedWakeups = state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
+      if (droppedWakeups.length > 0) {
+        state.pendingQueue = state.pendingQueue.filter((q) => !isRemoteExecBackgroundWakeupClientId(q.clientId));
+        const droppedIds = new Set(droppedWakeups.map((q) => q.clientId));
+        state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => !droppedIds.has(id));
+        for (const item of droppedWakeups) {
+          this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+        }
+      }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
       state.queueEditLocks = state.queueEditLocks.filter((id) => queuedIds.has(id));
     }
@@ -5806,7 +5816,7 @@ export class AgentInputCoordinator {
       return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
     };
     return [...queued, ...steeringReports]
-      .filter((item) => !isSchedulerManagedInput(item))
+      .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
       .map((item) => {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.

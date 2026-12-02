@@ -51,7 +51,7 @@
 | [Desktop 单测性能基准](desktop-unit-test-performance.md) | 调整 Desktop Vitest worker、测试分池或根级单测资源配额前 | 路径 |
 | [开发工作流：worktree、提 PR 与 Review](development-workflow.md) | 在 Cindy 内嵌的 worktree 会话里工作、准备提交或直推、做 code review， 或决定开发中得到的知识该写到哪里、新增规则文档、整理与迁移规则文档之前 | 路径 |
 | [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | 修改 Desktop Renderer、preload、BrowserWindow、WebView、IPC、CSP、 导航、外链、文件／数据库／凭证访问或 Electron 特权能力之前；新增或修改独立窗口、 辅助窗口或弹出型 `BrowserWindow` 之前（§3.1「独立辅助窗口统一生命周期基线」） | 路径 |
-| [通用工程规范（Desktop / 客户端）](engineering-conventions.md) | 新增或修改 Desktop 日志、IPC 错误处理、main 侧业务逻辑与测试、 客户端本地或远程数据读取／扫描、变化通知后的刷新、界面频繁触发的持久化写入、缓存与 轮询性能、跨平台（macOS／Windows）相关行为、任何 UI 文案的 i18n 落地，新增／修改动画与界面加载时序等渲染性能 相关行为，或新增一处每个功能都要来登记的列表、台账、注册表、版本号之前（§9）； 新增或改写任一测试之前（§3.2「新增测试的价值门槛」与「性能预算」）；新增或修改任何 UI 文案里的产品术语之前（先查 `i18n/GLOSSARY.md`，规则见 §5、§5.1） | 主题 |
+| [通用工程规范（Desktop / 客户端）](engineering-conventions.md) | 新增或修改 Desktop 日志、IPC 错误处理、main 侧业务逻辑与测试、 客户端本地或远程数据读取／扫描、变化通知后的刷新、界面频繁触发的持久化写入、缓存与 轮询性能、跨平台（macOS／Windows）相关行为、任何 UI 文案的 i18n 落地，新增／修改动画与界面加载时序等渲染性能 相关行为，或新增一处每个功能都要来登记的列表、台账、注册表、版本号之前（§9）； 新增或改写任一测试之前（§3.2「新增测试的价值门槛」与「性能预算」、§3.4「测试防抖与确定性」）；新增或修改任何 UI 文案里的产品术语之前（先查 `i18n/GLOSSARY.md`，规则见 §5、§5.1） | 主题 |
 | [开发环境与依赖准备](environment-setup.md) | 首次克隆、创建新 worktree、缺少依赖或安装命令失败时，或修改依赖安装配置之前 | 路径 |
 | [IM 一轮任务：入口账本与状态模型](im-turn-flow.md) | 修改个人 IM 渠道（`apps/desktop/src/main/im/**`）或官方 hook （`apps/desktop/src/main/hook-control/**`）的找/建任务、命令、排队与插话、输入拼装、 事件观察、表情、交互、收尾或停止逻辑之前 | 路径 |
 | [客户端日志上报：采集、脱敏与崩溃补传](log-upload-and-redaction.md) | 修改客户端日志采集／脱敏／上报链路，修改 `main/logger.ts` 的 main 日志行 格式，或修改崩溃判定与待补传标记之前 | 路径 |
