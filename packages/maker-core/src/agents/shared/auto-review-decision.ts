@@ -743,7 +743,10 @@ export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | unde
   if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION] && previous !== undefined) return normalizeAutoReviewUserIntent(previous);
   // The authenticated Host snapshot already includes this input; never append it twice.
   if (sendOpts?.[AUTO_REVIEW_USER_INTENT] !== undefined) {
-    return normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]);
+    return intentProjection.withReferences(
+      normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]),
+      sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
+    );
   }
   const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
   // Only Main's Symbol carries authenticated channel text, never decorated assistant replies.
