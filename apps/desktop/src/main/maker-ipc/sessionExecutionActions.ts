@@ -16,7 +16,7 @@ export async function runSessionExecutionAction(params: {
     getWorkdirBlockedQueueHead(id: string): string | undefined;
     resume(id: string): unknown;
     retryLastError(id: string, expectedQueueHeadClientId?: string, expectedSwitchRevision?: number,
-      guards?: { beforeMutation: () => Promise<void>; beforeDelivery: () => Promise<void> }): Promise<unknown>;
+      guards?: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void>; ownerConfirmed?: boolean }): Promise<unknown>;
   };
   persist(id: string): Promise<void>;
   compact(id: string, instructions: string | undefined, beforeMutation: () => Promise<void>, beforeDelivery: () => Promise<void>): Promise<unknown>;
@@ -60,7 +60,7 @@ export async function runSessionExecutionAction(params: {
       } else deps.interactions!.resumeTimeout(requestId);
     }
     if (!paused) coordinator.resume(id);
-  } else await coordinator.retryLastError(id, undefined, undefined, { beforeMutation, beforeDelivery });
+  } else await coordinator.retryLastError(id, undefined, undefined, { beforeMutation, beforeDelivery, ownerConfirmed: false });
   await deps.persist(id);
   await beforeMutation();
   const blockedHead = action === 'resume' ? coordinator.getWorkdirBlockedQueueHead(id) : undefined;
