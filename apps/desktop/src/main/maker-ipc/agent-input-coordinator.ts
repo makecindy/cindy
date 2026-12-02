@@ -69,6 +69,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  canRecoverDirectSessionOrigin,
   isIndependentSchedulerOrigin,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -1497,7 +1498,7 @@ export class AgentInputCoordinator {
 
   rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
     modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
-    if (item.createOpts.orcaRole || (item.origin?.kind !== 'session' && !isIndependentSchedulerOrigin(item.origin))) return () => {};
+    if (item.createOpts.orcaRole || !canRecoverDirectSessionOrigin(item.origin)) return () => {};
     return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
   }
 
