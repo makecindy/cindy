@@ -934,7 +934,7 @@ describe('plugin engine account pool', () => {
       const account = after.accounts.find(entry => entry.id === A);
       expect(account).toMatchObject({ status: 'unavailable', authIssue: 'verification-required', verificationUrl: url });
       expect(account?.usage).toBeUndefined();
-      expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon').find(source => source.id === A)?.usable).toBe(false);
+      expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')?.find(source => source.id === A)?.usable).toBe(false);
     } finally {
       usageProbe.mockRestore();
     }
