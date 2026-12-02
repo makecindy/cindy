@@ -536,6 +536,21 @@ export function buildRecentWorkspaceOptions(
     .slice(0, Math.max(0, limit));
 }
 
+/** Search the full device-scoped project list without changing recency or membership. */
+export function filterRecentWorkspaceOptions(
+  workspaces: readonly RecentWorkspaceOption[],
+  query: string,
+  limit?: number,
+): RecentWorkspaceOption[] {
+  const normalized = query.trim().toLocaleLowerCase();
+  const matches = normalized
+    ? workspaces.filter((workspace) =>
+        workspace.title.toLocaleLowerCase().includes(normalized)
+        || workspace.workingDir.toLocaleLowerCase().includes(normalized))
+    : workspaces;
+  return matches.slice(0, limit === undefined ? matches.length : Math.max(0, limit));
+}
+
 type NewSessionDefaultModel = {
   id: string;
   efforts: readonly string[];

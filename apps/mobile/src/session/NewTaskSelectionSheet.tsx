@@ -10,6 +10,10 @@ export interface NewTaskSelectionSheetProps {
   devices: readonly { deviceId: string; name?: string }[];
   selectedDeviceId: string;
   workspaces: readonly { title: string; workingDir: string; disabled?: boolean }[];
+  /** Searchable projects; callers may omit the search props for directory-only pickers. */
+  workspaceQuery?: string;
+  workspaceSearchPlaceholder?: string;
+  onWorkspaceSearchChange?(query: string): void;
   workspaceKind: string;
   workingDir: string;
   path: string;
