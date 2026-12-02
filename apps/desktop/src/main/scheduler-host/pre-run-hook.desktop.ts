@@ -15,6 +15,8 @@ configurePreRunNodeScriptSpawner((script, cwd) => {
       stdio: ['ignore', 'pipe', 'pipe'], serviceName: 'cindy-schedule-hook' });
   const worker = adaptPluginNodeProcess(child, true);
   const events = new EventEmitter();
+  let spawned = false;
+  child.once('spawn', () => { spawned = true; });
   let ready = false;
   const waiting: Array<() => void> = [];
   const whenReady = (fn: () => void) => { if (ready) fn(); else waiting.push(fn); };
@@ -55,7 +57,8 @@ configurePreRunNodeScriptSpawner((script, cwd) => {
   worker.once('spawn', () => { ready = true; for (const fn of waiting.splice(0)) fn(); });
   worker.on('error', error => { stdin.destroy(error); events.emit('error', error); });
   worker.on('exit', (code, signal) => {
-    exitCode = ready ? code : null;
+    // A short-lived hook can exit before its stdin-ready message arrives.
+    exitCode = spawned || ready ? code : null;
     signalCode = signal;
     exited = true;
     events.emit('exit', exitCode, signal);
