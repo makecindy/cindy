@@ -111,6 +111,16 @@ export function richData(input: unknown, depth = 0): RichData | undefined {
 const isList = (v: unknown): v is readonly RichData[] => Array.isArray(v);
 const isObject = (v: unknown): v is { readonly [key: string]: RichData } => record(v);
 
+function inlineRichCloseStart(source: string, fence: string): number {
+  const end = source.trimEnd().length;
+  let start = end;
+  while (start > 0 && source[start - 1] === fence[0]) start--;
+  if (end - start < fence.length) return -1;
+  const fenceStart = start;
+  while (start > 0 && (source[start - 1] === " " || source[start - 1] === "\t")) start--;
+  return start < fenceStart || source[start - 1] === "}" ? start : -1;
+}
+
 /** Split only explicit answer fences, never a cindy-ui example inside another fence. */
 export function splitRichAnswer(source: string): RichPart[] {
   const parts: RichPart[] = [];
@@ -137,13 +147,12 @@ export function splitRichAnswer(source: string): RichPart[] {
               complete: true,
             });
           if (inlineRich) {
-            const inlineClose = new RegExp(`(?:[ \\t]+|(?<=\\}))${open[1][0]}{${open[1].length},}\\s*$`);
-            const matchClose = inlineRich[1].match(inlineClose);
-            if (matchClose && matchClose.index !== undefined) {
+            const closeStart = inlineRichCloseStart(inlineRich[1], open[1]);
+            if (closeStart !== -1) {
               parts.push({
                 kind: "rich",
                 key: cursor,
-                source: inlineRich[1].slice(0, matchClose.index),
+                source: inlineRich[1].slice(0, closeStart),
                 complete: true,
               });
               start = cursor + line.length;
@@ -1708,6 +1717,25 @@ export function richTableMarkdown(node: RichNode, values: RichValues): string {
   ].filter(Boolean).join("\n\n");
 }
 
+function trimMarkdownBoundaryLines(source: string): string {
+  let start = 0;
+  let end = source.length;
+  for (let cursor = start; cursor < end;) {
+    while (source[cursor] === " " || source[cursor] === "\t") cursor++;
+    if (source[cursor] === "\r" && source[cursor + 1] === "\n") cursor++;
+    if (source[cursor] !== "\n") break;
+    start = ++cursor;
+  }
+  for (let cursor = end; cursor > start;) {
+    while (cursor > start && (source[cursor - 1] === " " || source[cursor - 1] === "\t")) cursor--;
+    if (cursor === start || source[cursor - 1] !== "\n") break;
+    cursor--;
+    if (source[cursor - 1] === "\r") cursor--;
+    end = cursor;
+  }
+  return source.slice(start, end);
+}
+
 /** Readable copy/export for channels without a component renderer. */
 export function richAnswerText(source: string): string {
   const parts = splitRichAnswer(source);
@@ -1715,7 +1743,7 @@ export function richAnswerText(source: string): string {
   const rendered: string[] = [];
   for (const part of parts) {
     if (part.kind === "markdown") {
-      const trimmed = part.source.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, "");
+      const trimmed = trimMarkdownBoundaryLines(part.source);
       if (trimmed.trim()) rendered.push(trimmed);
       continue;
     }

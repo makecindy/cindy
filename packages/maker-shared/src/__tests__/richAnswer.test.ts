@@ -1049,6 +1049,11 @@ describe('richAnswerText external IM degradation', () => {
 
   it.each([
     [
+      'boundary blank lines with CRLF without losing Markdown indentation or hard breaks',
+      ' \t\r\n  前文  \r\n \t\r\n~~~cindy-ui {"version":1,"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"组件"}}~~~\r\n\t\r\n    后文  \r\n \t',
+      '  前文  \n\n组件\n\n    后文  ',
+    ],
+    [
       'collapsed single-line block',
       '```cindy-ui {"version":1,"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"单行组件"}} ```',
       '单行组件',
