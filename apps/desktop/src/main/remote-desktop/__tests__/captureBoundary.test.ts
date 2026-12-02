@@ -317,6 +317,7 @@ vi.mock('../gnomeDesktop', () => ({
     height: m.height,
   }),
   gnomeMonitor: vi.fn(),
+  waitForGnomeDisplay: vi.fn(),
 }));
 vi.mock('../../device-link/settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({}),
@@ -1882,6 +1883,85 @@ it('keeps pure Portal Wayland without system audio, PipeWire capture, or loopbac
     await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_AUDIO)(event(), 'lease')).rejects.toThrow(
       'PERMISSION_DENIED',
     );
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Production entry: remoteDesktop capabilities().displayModes & resolution settle on GNOME Wayland.
+// Basis: GNOME Wayland hosts enumerate Mutter monitors and switch modes via org.gnome.Mutter.DisplayConfig;
+// generic portal-only Wayland desktops have no connector layout and must keep displayModes: false.
+// Gap: capabilities().displayModes previously checked only darwin and Hyprland linuxDisplays.
+// Minimal failing input: Linux GNOME Wayland with gnomeReady=true calling capabilities().
+// Tier: unit.
+it.each([
+  { mode: 'gnome-wayland', gnome: true, expected: true },
+  { mode: 'portal-wayland', gnome: false, expected: false },
+])('advertises displayModes on Linux $mode: $expected', async ({ gnome, expected }) => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = true;
+    h.hyprland = false;
+    h.gnomeSession = gnome;
+    h.gnomeReady = gnome;
+    const settings = await import('../../device-link/settings-store.desktop');
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+    expect((await h.deps.capabilities()).displayModes).toBe(expected);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Production entry: remoteDesktop deps.resolution & deps.restoreResolution on GNOME Wayland.
+// Basis: non-temporary resolution switches stop the active lease inside beforeChange() once;
+// calling waitForGnomeDisplay afterwards re-invokes beforeChange() and throws DESKTOP_LEASE_EXPIRED
+// even though the Mutter mode change succeeded.
+// Gap: index.ts called waitForGnomeDisplay unconditionally on gnomeWayland() even when expected was undefined.
+// Minimal failing input: GNOME Wayland deps.resolution('gnome:eDP-1', '1', oneShotBeforeChange, undefined).
+// Tier: unit.
+it('skips waitForGnomeDisplay on non-temporary GNOME Wayland resolution so one-shot beforeChange is not called twice', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = true;
+    h.hyprland = false;
+    h.gnomeSession = true;
+    h.gnomeReady = true;
+    const { setDesktopDisplayMode } = await import('../inputHost');
+    const { waitForGnomeDisplay } = await import('../gnomeDesktop');
+    vi.mocked(setDesktopDisplayMode).mockImplementationOnce(async (_id, _mode, beforeChange) => {
+      beforeChange();
+    });
+    vi.mocked(waitForGnomeDisplay).mockImplementation(async (_id, _expected, current) => {
+      current();
+    });
+    let stopped = false;
+    const oneShotBeforeChange = vi.fn(() => {
+      if (stopped) throw new Error('DESKTOP_LEASE_EXPIRED');
+      stopped = true;
+    });
+
+    await expect(
+      h.deps.resolution('gnome:eDP-1', '1', oneShotBeforeChange),
+    ).resolves.toBeUndefined();
+    expect(oneShotBeforeChange).toHaveBeenCalledTimes(1);
+    expect(waitForGnomeDisplay).not.toHaveBeenCalled();
+
+    // Temporary switch (with expected geometry) and restoreResolution still wait for GNOME settle.
+    const expected = { width: 1920, height: 1200 };
+    const guard = vi.fn();
+    vi.mocked(setDesktopDisplayMode).mockResolvedValueOnce(undefined);
+    await h.deps.resolution('gnome:eDP-1', '2', guard, expected);
+    expect(waitForGnomeDisplay).toHaveBeenCalledWith('gnome:eDP-1', expected, guard);
+
+    vi.mocked(waitForGnomeDisplay).mockClear();
+    vi.mocked(setDesktopDisplayMode).mockResolvedValueOnce(undefined);
+    await h.deps.restoreResolution('gnome:eDP-1', '1', guard, expected);
+    expect(waitForGnomeDisplay).toHaveBeenCalledWith('gnome:eDP-1', expected, guard);
   } finally {
     Object.defineProperty(process, 'platform', { value: platform });
   }

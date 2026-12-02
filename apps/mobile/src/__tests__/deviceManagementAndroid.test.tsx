@@ -2,10 +2,11 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceView } from "@cindy/device-link";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { lightColors } from "@/theme/tokens";
+import { lightColors, resolveThemeColors } from "@/theme/tokens";
 
 type Captured = Record<string, unknown>;
 const captured = vi.hoisted(() => ({
+  friendly: false,
   icons: [] as { name: string; props: Captured }[],
   listItems: [] as Captured[],
   pressables: [] as Captured[],
@@ -31,9 +32,10 @@ vi.mock("react-native", () => ({
   RefreshControl: () => null,
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
-  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => {
+  View: ({ children, style, testID }: { children?: ReactNode; style?: unknown; testID?: string }) => {
     if (testID) captured.listItems.push({ testID, children });
-    return createElement("div", { "data-testid": testID }, children);
+    const backgroundColor = flatten(style).backgroundColor as string | undefined;
+    return createElement("div", { "data-testid": testID, style: { backgroundColor } }, children);
   },
 }));
 vi.mock("@/components/AppText", () => ({
@@ -119,8 +121,12 @@ vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
   return {
     ...tokens,
-    useTheme: () => ({ colors: tokens.lightColors, mode: "light" }),
-    useThemedStyles: <T,>(make: (colors: typeof tokens.lightColors) => T) => make(tokens.lightColors),
+    useTheme: () => ({
+      colors: tokens.resolveThemeColors("light", captured.friendly),
+      colorBlindFriendly: captured.friendly,
+      mode: "light",
+    }),
+    useThemedStyles: <T,>(make: (colors: typeof tokens.lightColors) => T) => make(tokens.resolveThemeColors("light", captured.friendly)),
   };
 });
 vi.mock("@/components/MobilePrimitives", () => ({
@@ -192,6 +198,7 @@ function row(target: DeviceView, statusLabel: string, statusDetail: string) {
 
 describe("Android device management follows iOS interactions", () => {
   beforeEach(() => {
+    captured.friendly = false;
     captured.icons = [];
     captured.listItems = [];
     captured.pressables = [];
@@ -253,6 +260,24 @@ describe("Android device management follows iOS interactions", () => {
     const onlineName = captured.texts.find((text) => text.children === "Mac on");
     expect(offlineName?.style.color).toBe(lightColors.textPrimary);
     expect(onlineName?.style.color).toBe(lightColors.textPrimary);
+  });
+
+  // P1-6: an online device with revoked access and an offline device use the
+  // unavailable ink only on request. Token tests alone cannot catch miswired rows.
+  it.each([false, true])("renders unavailable devices with the selected status palette (friendly %s)", (friendly) => {
+    captured.friendly = friendly;
+    const colors = resolveThemeColors("light", friendly);
+    const offline = { ...device("disconnected", false), platform: "linux" };
+    const html = renderToStaticMarkup(createElement(DeviceManagementList, {
+      busy: false, onDelete: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
+      rows: [
+        { ...row(device("revoked", true), "Revoked", ""), canOpen: false, state: "access_revoked" },
+        row(offline, "Offline", "2h ago"),
+      ],
+    }));
+    expect(html).toContain(`background-color:${colors.statusUnavailable}`);
+    expect(captured.icons.find(icon => icon.name === "Server")?.props.color)
+      .toBe(friendly ? colors.statusUnavailable : colors.textTertiary);
   });
 
   it("puts field labels on the left and values on the right", () => {
@@ -352,6 +377,8 @@ describe("Android device management follows iOS interactions", () => {
       }),
     );
     expect(html).toContain('2.4.0');
+    // The registry row says ready but the live device reports running tasks.
+    expect(html).toContain(`background-color:${lightColors.statusAccent}`);
     // Healthy device omits dense CPU/memory/disk readings on the list screen.
     expect(html).not.toContain('35%');
     expect(html).not.toContain('20 GB');

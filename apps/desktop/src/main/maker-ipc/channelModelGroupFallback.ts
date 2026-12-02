@@ -13,6 +13,14 @@ export interface ChannelModelGroupOverloadFallbackOptions {
   retryClientId?: string;
   /** 取消/停跑/切账号探针；返回 false 时立刻中止并返回 superseded。 */
   isCurrent?: () => boolean;
+  /** 连接级故障（限额耗尽/欠费/鉴权失败）时传 true，跳过同一连接下的其余模型。 */
+  accountUnavailable?: boolean;
+  /** 供应商组整组额度耗尽（REMOTE_AGENT_GROUP_USAGE_LIMIT）时传 true，跳过该组其余电脑成员。 */
+  providerGroupExhausted?: boolean;
+  /** 切源原因（默认 'overload'，用于归因与状态行展示）。 */
+  fallbackReason?: string;
+  /** 允许未绑智能路由的伙伴任务回落到伙伴静态备用链。 */
+  allowBotFallback?: boolean;
 }
 
 export interface ChannelModelGroupOverloadFallbackResult {
@@ -22,6 +30,7 @@ export interface ChannelModelGroupOverloadFallbackResult {
 
 export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
   canUseModelGroupOverloadFallback(sessionId: string): Promise<boolean>;
+  canUseBotFallback?(sessionId: string): Promise<boolean>;
   isSessionBusy(sessionId: string): boolean;
   maybeApplySessionRuntimeFallback(
     sessionId: string,
@@ -31,6 +40,7 @@ export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
     isCurrent?: () => boolean,
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
+    retryClientId?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
   log: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -72,9 +82,13 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
   ): Promise<ChannelModelGroupOverloadFallbackResult> {
     const isCurrent = options.isCurrent ?? (() => true);
     if (!isCurrent()) return { outcome: 'superseded' };
-    const eligible = await ports.canUseModelGroupOverloadFallback(sessionId).catch(() => false);
+    const modelGroupEligible = await ports.canUseModelGroupOverloadFallback(sessionId).catch(() => false);
     if (!isCurrent()) return { outcome: 'superseded' };
-    if (!eligible) return { outcome: 'unchanged' };
+    const botEligible = !modelGroupEligible && options.allowBotFallback === true && ports.canUseBotFallback
+      ? await ports.canUseBotFallback(sessionId).catch(() => false)
+      : false;
+    if (!isCurrent()) return { outcome: 'superseded' };
+    if (!modelGroupEligible && !botEligible) return { outcome: 'unchanged' };
 
     if (ports.isSessionBusy(sessionId)) {
       const deadline = Date.now() + settleTimeoutMs;
@@ -95,19 +109,24 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
     const attemptToken = nextFallbackAttemptToken++;
     let fallbackSession: RuntimeSession | null = null;
     try {
+      const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible
+        ? {
+            retrySameSource: false,
+            accountUnavailable: options.accountUnavailable === true,
+            hasImages: options.hasImages,
+            ...(options.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
+            ...(options.retryClientId ? { retryClientId: options.retryClientId } : {}),
+          }
+        : undefined;
       const fallback = await ports.maybeApplySessionRuntimeFallback(
         sessionId,
         1,
         attemptToken,
         true,
         isCurrent,
-        {
-          retrySameSource: false,
-          accountUnavailable: false,
-          hasImages: options.hasImages,
-          ...(options.retryClientId ? { retryClientId: options.retryClientId } : {}),
-        },
-        'overload',
+        groupRecovery,
+        options.fallbackReason ?? (modelGroupEligible ? 'overload' : 'fallback'),
+        options.retryClientId,
       );
       fallbackSession = fallback.session;
       return {

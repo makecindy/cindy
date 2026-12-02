@@ -23,6 +23,7 @@ import {
 import {
   buildDeviceManagementSections,
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
+  deviceManagementDotToken,
   deviceManagementStatusText,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
@@ -252,11 +253,7 @@ function OnlineDeviceRow({
   const liveHeadline = liveStatus ? formatDeviceListLiveHeadline(liveStatus, t) : null;
   const highLoadAlert = liveStatus ? formatDeviceListHighLoadAlert(liveStatus, t) : null;
   const isLiveBusy = resolveLiveDeviceBusy(liveStatus, row.state === 'busy');
-  const dotColor = !row.canOpen
-    ? colors.borderStrong
-    : isLiveBusy
-      ? colors.statusAccent
-      : colors.statusReady;
+  const dotColor = colors[deviceManagementDotToken(row, isLiveBusy)];
   // 更新入口与探测用同一资格判断:远控关闭、开发版等不可更新的设备不显示缓存的版本胶囊。
   const updateEntry = canProbeMobilePeerUpdate(row.device, row.canOpen)
     ? peerUpdates?.get(row.device.deviceId)
@@ -407,7 +404,7 @@ function OfflineDeviceRow({
   onWillOpen(ref: ClassicSwipeableMethods | null): void;
 }) {
   const ref = useRef<ClassicSwipeableMethods | null>(null);
-  const { colors } = useTheme();
+  const { colors, colorBlindFriendly } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
 
@@ -449,7 +446,7 @@ function OfflineDeviceRow({
       >
         <View style={styles.offlineGlyphTile}>
           <DeviceGlyph
-            color={colors.textTertiary}
+            color={colorBlindFriendly ? colors.statusUnavailable : colors.textTertiary}
             deviceId={row.device.deviceId}
             modelLabel={row.device.deviceInfo?.modelLabel}
             name={name}
