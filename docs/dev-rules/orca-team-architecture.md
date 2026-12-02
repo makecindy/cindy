@@ -666,7 +666,8 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    （自己判 `autoBridge.get()`、自己往 `reportsInFlight` 里塞、或在收口/抑制/回滚里另起一套），
    而不是再补一个点。实现指针：`orcaTeamService.ts` 的
    `captureWorkerTerminalTurn` / `reportOutOfTurnWorkerText` / `revokeOutOfTurnWorkerTarget` /
-   `restoreOutOfTurnWorkerTarget`，以及 `sessionEventStreamCore.ts` 的 text 分支、
+   `restoreOutOfTurnWorkerTarget`、判定收口的 `ownsReportState`、报在途的 `trackInFlightReport`，
+   还有 `sessionEventStreamCore.ts` 的 text 分支、
    `sessionEventTerminal.ts` 的终态抑制分支、`register.ts` 与 Host `auto-resume.ts` 的
    surface 路径；回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例。
 
