@@ -3,11 +3,14 @@
  *
  * 同一插件实例共享同一 Electron session 分区(`ghostWebviewPartition.ts`):拆窗、
  * 搬窗、合并回主窗或前台恢复短暂重建时,若新旧 `<webview>` 并存会造成插件后台状态
- * 与加载令牌交错。本模块以插件实例键(`instanceKey`)为单位同一时刻只发放 1 张在活
- * 许可:
+ * 与加载令牌交错。本模块以插件实例键(及可选页面/任务作用域)为单位同一时刻只发放
+ * 1 张在活许可:
  *   - 新页面申请时若无在活持有者,立即发放;
  *   - 若旧页面仍持有许可,新申请排队等待其释放(上限 3s),超时后强制回收旧许可并记
- *     warn(仅含实例键与原因,不含用户内容);
+ *     warn(仅含实例键与原因,不含作用域或用户内容);
+ *   - 若 did-attach-webview 已将真实 Electron guest WebContents 绑定到当前持有者,
+ *     renderer 调用 release() 后将等待该 guest 完成 pagehide/卸载并触发 destroyed 事件
+ *     再放行下一位(同样受 3s 上限兜底),消除异步销毁窗口期的新旧重叠;
  *   - 等待期间取消(renderer 卸载回传 requestId / AbortSignal / 宿主 webContents 销毁
  *     或崩溃)立即摘队且不泄漏许可。
  *
@@ -24,6 +27,7 @@ export const GHOST_PANEL_SLOT_RELEASE_CHANNEL = 'ghosts:release-panel-slot';
 export const DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS = 3_000;
 
 const MAX_TOKEN_LENGTH = 128;
+const MAX_SCOPE_LENGTH = 512;
 
 export interface GhostPanelSlotAcquireResult {
   acquired: boolean;
@@ -35,7 +39,16 @@ export interface GhostPanelSlotAcquireOptions {
   requestId?: string;
   /** 宿主窗口 WebContents id,用于 sender 归属校验与窗口崩溃/销毁时自动回收。 */
   ownerId?: number;
+  /** 可选视图/任务作用域(例如 view:panel.html 或 task:<sessionId>),不得写入日志。 */
+  scope?: string;
   signal?: AbortSignal;
+}
+
+export interface GhostPanelGuestWebContentsLike {
+  id: number;
+  isDestroyed(): boolean;
+  once(event: 'destroyed', listener: () => void): unknown;
+  removeListener?(event: 'destroyed', listener: () => void): unknown;
 }
 
 export interface GhostPanelGuestRegistryLogger {
@@ -47,6 +60,11 @@ interface ActiveHolder {
   requestId: string | null;
   ownerId: number | null;
   acquiredAt: number;
+  guest: GhostPanelGuestWebContentsLike | null;
+  guestCleanup: (() => void) | null;
+  /** renderer 已调用 release(),正在等待已绑定的 Electron guest WebContents 触发 destroyed。 */
+  releasing: boolean;
+  releasingAt: number | null;
 }
 
 interface QueuedWaiter {
@@ -59,9 +77,14 @@ interface QueuedWaiter {
 }
 
 interface InstanceSlotEntry {
+  instanceKey: string;
   holder: ActiveHolder | null;
   waiters: QueuedWaiter[];
   evictTimer: NodeJS.Timeout | null;
+}
+
+function makeSlotKey(instanceKey: string, scope?: string): string {
+  return scope ? `${instanceKey}\0${scope}` : instanceKey;
 }
 
 export class GhostPanelGuestRegistry {
@@ -91,7 +114,8 @@ export class GhostPanelGuestRegistry {
     const token = `gp-${++this.tokenSeq}`;
     const requestId = options?.requestId ?? null;
     const ownerId = options?.ownerId ?? null;
-    const entry = this.getOrCreateEntry(instanceKey);
+    const slotKey = makeSlotKey(instanceKey, options?.scope);
+    const entry = this.getOrCreateEntry(slotKey, instanceKey);
 
     if (!entry.holder) {
       entry.holder = {
@@ -99,6 +123,10 @@ export class GhostPanelGuestRegistry {
         requestId,
         ownerId,
         acquiredAt: this.now(),
+        guest: null,
+        guestCleanup: null,
+        releasing: false,
+        releasingAt: null,
       };
       return Promise.resolve({ acquired: true, token });
     }
@@ -115,27 +143,81 @@ export class GhostPanelGuestRegistry {
       const signal = options?.signal;
       if (signal) {
         const onAbort = () => {
-          this.cancelQueuedWaiter(instanceKey, entry, waiter);
+          this.cancelQueuedWaiter(slotKey, entry, waiter);
         };
         signal.addEventListener('abort', onAbort, { once: true });
         waiter.abortCleanup = () => signal.removeEventListener('abort', onAbort);
       }
       entry.waiters.push(waiter);
-      this.syncEvictionTimer(instanceKey, entry);
+      this.syncEvictionTimer(slotKey, entry);
     });
+  }
+
+  /**
+   * 绑定 did-attach-webview 实际创建的 guest WebContents 到当前活跃许可:
+   * 之后 renderer 调用 release() 时,若该 guest 尚未 destroyed(仍在异步执行 pagehide),
+   * 注册表会等到 guest 真正 destroyed 后再放行下一位(仍受 3s 兜底)。
+   */
+  attachGuest(
+    instanceKey: string,
+    ownerId: number,
+    guest: GhostPanelGuestWebContentsLike,
+    scope?: string,
+  ): void {
+    const slotKey = makeSlotKey(instanceKey, scope);
+    const entry = this.entries.get(slotKey);
+    const holder = entry?.holder;
+    if (!entry || !holder || holder.ownerId !== ownerId || holder.guest) return;
+    if (guest.isDestroyed()) {
+      if (holder.releasing) {
+        this.clearHolderGuest(holder);
+        entry.holder = null;
+        this.promoteNext(slotKey, entry);
+      }
+      return;
+    }
+    const onGuestDestroyed = () => {
+      if (entry.holder !== holder) return;
+      holder.guest = null;
+      holder.guestCleanup = null;
+      if (holder.releasing) {
+        entry.holder = null;
+        this.promoteNext(slotKey, entry);
+      }
+    };
+    holder.guest = guest;
+    guest.once('destroyed', onGuestDestroyed);
+    holder.guestCleanup = () => {
+      guest.removeListener?.('destroyed', onGuestDestroyed);
+    };
   }
 
   /**
    * 释放当前持有者或取消排队中的等待者。
    * 支持按服务端签发 token 释放,也支持按 (requestId, ownerId) 取消等待中或刚晋升的申请。
    */
-  release(instanceKey: string, tokenOrRequestId: string, ownerId?: number | null): boolean {
-    const entry = this.entries.get(instanceKey);
+  release(
+    instanceKey: string,
+    tokenOrRequestId: string,
+    ownerId?: number | null,
+    scope?: string,
+  ): boolean {
+    const slotKey = makeSlotKey(instanceKey, scope);
+    const entry = this.entries.get(slotKey);
     if (!entry) return false;
 
     if (entry.holder && this.matchesIdentity(entry.holder, tokenOrRequestId, ownerId)) {
+      if (entry.holder.guest && !entry.holder.guest.isDestroyed()) {
+        if (!entry.holder.releasing) {
+          entry.holder.releasing = true;
+          entry.holder.releasingAt = this.now();
+          this.syncEvictionTimer(slotKey, entry);
+        }
+        return true;
+      }
+      this.clearHolderGuest(entry.holder);
       entry.holder = null;
-      this.promoteNext(instanceKey, entry);
+      this.promoteNext(slotKey, entry);
       return true;
     }
 
@@ -149,8 +231,8 @@ export class GhostPanelGuestRegistry {
         waiter.abortCleanup = null;
         waiter.resolve({ acquired: false, token: null });
       }
-      this.syncEvictionTimer(instanceKey, entry);
-      this.pruneIfEmpty(instanceKey, entry);
+      this.syncEvictionTimer(slotKey, entry);
+      this.pruneIfEmpty(slotKey, entry);
       return true;
     }
 
@@ -159,7 +241,7 @@ export class GhostPanelGuestRegistry {
 
   /** 宿主 WebContents 销毁 / 崩溃 / 整页重载时立即回收其全部在活许可与排队请求。 */
   releaseOwner(ownerId: number): void {
-    for (const [instanceKey, entry] of [...this.entries.entries()]) {
+    for (const [slotKey, entry] of [...this.entries.entries()]) {
       if (entry.waiters.length > 0) {
         const remaining: QueuedWaiter[] = [];
         for (const waiter of entry.waiters) {
@@ -175,44 +257,54 @@ export class GhostPanelGuestRegistry {
       }
 
       if (entry.holder?.ownerId === ownerId) {
+        this.clearHolderGuest(entry.holder);
         entry.holder = null;
-        this.promoteNext(instanceKey, entry);
+        this.promoteNext(slotKey, entry);
       } else {
-        this.syncEvictionTimer(instanceKey, entry);
-        this.pruneIfEmpty(instanceKey, entry);
+        this.syncEvictionTimer(slotKey, entry);
+        this.pruneIfEmpty(slotKey, entry);
       }
     }
   }
 
-  activeToken(instanceKey: string): string | null {
-    return this.entries.get(instanceKey)?.holder?.token ?? null;
+  activeToken(instanceKey: string, scope?: string): string | null {
+    return this.entries.get(makeSlotKey(instanceKey, scope))?.holder?.token ?? null;
   }
 
-  waiterCount(instanceKey: string): number {
-    return this.entries.get(instanceKey)?.waiters.length ?? 0;
+  waiterCount(instanceKey: string, scope?: string): number {
+    return this.entries.get(makeSlotKey(instanceKey, scope))?.waiters.length ?? 0;
   }
 
   dispose(): void {
     for (const entry of this.entries.values()) {
       this.clearEvictionTimer(entry);
+      if (entry.holder) {
+        this.clearHolderGuest(entry.holder);
+        entry.holder = null;
+      }
       const waiters = entry.waiters.splice(0);
       for (const waiter of waiters) {
         waiter.abortCleanup?.();
         waiter.abortCleanup = null;
         waiter.resolve({ acquired: false, token: null });
       }
-      entry.holder = null;
     }
     this.entries.clear();
   }
 
-  private getOrCreateEntry(instanceKey: string): InstanceSlotEntry {
-    let entry = this.entries.get(instanceKey);
+  private getOrCreateEntry(slotKey: string, instanceKey: string): InstanceSlotEntry {
+    let entry = this.entries.get(slotKey);
     if (!entry) {
-      entry = { holder: null, waiters: [], evictTimer: null };
-      this.entries.set(instanceKey, entry);
+      entry = { instanceKey, holder: null, waiters: [], evictTimer: null };
+      this.entries.set(slotKey, entry);
     }
     return entry;
+  }
+
+  private clearHolderGuest(holder: ActiveHolder): void {
+    holder.guestCleanup?.();
+    holder.guestCleanup = null;
+    holder.guest = null;
   }
 
   private matchesIdentity(
@@ -235,7 +327,7 @@ export class GhostPanelGuestRegistry {
   }
 
   private cancelQueuedWaiter(
-    instanceKey: string,
+    slotKey: string,
     entry: InstanceSlotEntry,
     waiter: QueuedWaiter,
   ): void {
@@ -245,15 +337,15 @@ export class GhostPanelGuestRegistry {
     waiter.abortCleanup?.();
     waiter.abortCleanup = null;
     waiter.resolve({ acquired: false, token: null });
-    this.syncEvictionTimer(instanceKey, entry);
-    this.pruneIfEmpty(instanceKey, entry);
+    this.syncEvictionTimer(slotKey, entry);
+    this.pruneIfEmpty(slotKey, entry);
   }
 
-  private promoteNext(instanceKey: string, entry: InstanceSlotEntry): void {
+  private promoteNext(slotKey: string, entry: InstanceSlotEntry): void {
     this.clearEvictionTimer(entry);
     const next = entry.waiters.shift();
     if (!next) {
-      this.pruneIfEmpty(instanceKey, entry);
+      this.pruneIfEmpty(slotKey, entry);
       return;
     }
     next.abortCleanup?.();
@@ -263,30 +355,41 @@ export class GhostPanelGuestRegistry {
       requestId: next.requestId,
       ownerId: next.ownerId,
       acquiredAt: this.now(),
+      guest: null,
+      guestCleanup: null,
+      releasing: false,
+      releasingAt: null,
     };
     next.resolve({ acquired: true, token: next.token });
-    this.syncEvictionTimer(instanceKey, entry);
+    this.syncEvictionTimer(slotKey, entry);
   }
 
-  private syncEvictionTimer(instanceKey: string, entry: InstanceSlotEntry): void {
+  private syncEvictionTimer(slotKey: string, entry: InstanceSlotEntry): void {
     this.clearEvictionTimer(entry);
-    if (!entry.holder || entry.waiters.length === 0) return;
+    if (!entry.holder) return;
     const head = entry.waiters[0];
-    if (!head) return;
-    const waitOrigin = Math.max(entry.holder.acquiredAt, head.enqueuedAt);
-    const delay = Math.max(0, this.timeoutMs - (this.now() - waitOrigin));
+    if (!head && !entry.holder.releasing) return;
+    const waitOrigin = entry.holder.releasing
+      ? (entry.holder.releasingAt ?? entry.holder.acquiredAt)
+      : Math.max(entry.holder.acquiredAt, head!.enqueuedAt);
+    // 上限夹紧到 timeoutMs,防止系统时钟回拨把 3s 超时拉长。
+    const delay = Math.min(this.timeoutMs, Math.max(0, this.timeoutMs - (this.now() - waitOrigin)));
     entry.evictTimer = setTimeout(() => {
       entry.evictTimer = null;
-      if (!entry.holder || entry.waiters.length === 0) return;
+      if (!entry.holder || (entry.waiters.length === 0 && !entry.holder.releasing)) return;
       const currentHead = entry.waiters[0];
+      const reason = entry.holder.releasing ? 'guest-destroy-timeout' : 'acquire-timeout';
       this.log.warn('ghost panel guest slot timed out waiting for previous holder, forcibly reclaiming', {
-        instanceKey,
-        reason: 'acquire-timeout',
+        instanceKey: entry.instanceKey,
+        reason,
         timeoutMs: this.timeoutMs,
-        waitedMs: currentHead ? Math.max(0, this.now() - currentHead.enqueuedAt) : this.timeoutMs,
+        waitedMs: currentHead
+          ? Math.max(0, this.now() - currentHead.enqueuedAt)
+          : Math.max(0, this.now() - (entry.holder.releasingAt ?? entry.holder.acquiredAt)),
       });
+      this.clearHolderGuest(entry.holder);
       entry.holder = null;
-      this.promoteNext(instanceKey, entry);
+      this.promoteNext(slotKey, entry);
     }, delay);
     entry.evictTimer.unref?.();
   }
@@ -297,11 +400,11 @@ export class GhostPanelGuestRegistry {
     entry.evictTimer = null;
   }
 
-  private pruneIfEmpty(instanceKey: string, entry: InstanceSlotEntry): void {
+  private pruneIfEmpty(slotKey: string, entry: InstanceSlotEntry): void {
     if (!entry.holder && entry.waiters.length === 0) {
       this.clearEvictionTimer(entry);
-      if (this.entries.get(instanceKey) === entry) {
-        this.entries.delete(instanceKey);
+      if (this.entries.get(slotKey) === entry) {
+        this.entries.delete(slotKey);
       }
     }
   }
@@ -314,8 +417,8 @@ function validateInstanceKey(raw: unknown): string {
   return raw;
 }
 
-function validateTokenString(raw: unknown, name: string): string {
-  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_TOKEN_LENGTH) {
+function validateTokenString(raw: unknown, name: string, maxLength = MAX_TOKEN_LENGTH): string {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > maxLength) {
     throwIpcError('INVALID_PARAMS', `${name} must be a non-empty string`);
   }
   return raw;
@@ -337,12 +440,22 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
       registry.releaseOwner(ownerId);
     };
     const onNavigation = (
-      _event: unknown,
-      _url: string,
-      isInPlace: boolean,
-      isMainFrame: boolean,
+      navEvent: unknown,
+      _url?: string,
+      isInPlace?: boolean,
+      isMainFrame?: boolean,
     ) => {
-      if (isMainFrame && !isInPlace) {
+      const eventObj =
+        navEvent && typeof navEvent === 'object'
+          ? (navEvent as { isMainFrame?: unknown; isSameDocument?: unknown })
+          : null;
+      const mainFrame =
+        typeof eventObj?.isMainFrame === 'boolean' ? eventObj.isMainFrame : isMainFrame === true;
+      const sameDocument =
+        typeof eventObj?.isSameDocument === 'boolean'
+          ? eventObj.isSameDocument
+          : isInPlace === true;
+      if (mainFrame && !sameDocument) {
         registry.releaseOwner(ownerId);
       }
     };
@@ -359,17 +472,25 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
 
   ipcMain.handle(
     GHOST_PANEL_SLOT_ACQUIRE_CHANNEL,
-    (event: IpcMainInvokeEvent, rawInstanceKey: unknown, rawRequestId?: unknown) => {
+    (
+      event: IpcMainInvokeEvent,
+      rawInstanceKey: unknown,
+      rawRequestId?: unknown,
+      rawScope?: unknown,
+    ) => {
       assertTrustedSender(event);
       const instanceKey = validateInstanceKey(rawInstanceKey);
       const requestId =
         rawRequestId === undefined ? undefined : validateTokenString(rawRequestId, 'requestId');
+      const scope =
+        rawScope === undefined ? undefined : validateTokenString(rawScope, 'scope', MAX_SCOPE_LENGTH);
       if (event.sender.isDestroyed?.()) {
         return { acquired: false, token: null };
       }
       watchOwner(event.sender);
       return registry.acquire(instanceKey, {
         ...(requestId !== undefined ? { requestId } : {}),
+        ...(scope !== undefined ? { scope } : {}),
         ownerId: event.sender.id,
       });
     },
@@ -377,11 +498,18 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
 
   ipcMain.handle(
     GHOST_PANEL_SLOT_RELEASE_CHANNEL,
-    (event: IpcMainInvokeEvent, rawInstanceKey: unknown, rawToken: unknown) => {
+    (
+      event: IpcMainInvokeEvent,
+      rawInstanceKey: unknown,
+      rawToken: unknown,
+      rawScope?: unknown,
+    ) => {
       assertTrustedSender(event);
       const instanceKey = validateInstanceKey(rawInstanceKey);
       const token = validateTokenString(rawToken, 'token');
-      const released = registry.release(instanceKey, token, event.sender.id);
+      const scope =
+        rawScope === undefined ? undefined : validateTokenString(rawScope, 'scope', MAX_SCOPE_LENGTH);
+      const released = registry.release(instanceKey, token, event.sender.id, scope);
       return { released };
     },
   );

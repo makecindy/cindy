@@ -51,7 +51,11 @@ import { invokeGhostMobileRelay, fetchGhostMobilePage, fetchGhostSettings } from
 import { remoteResourceRegistry } from '../device-link/remoteResourceRegistry.js';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, PLUGIN_COLLECTION, type PluginPagePoll } from '@cindy/device-link';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
-import { GhostPanelGuestRegistry, registerGhostPanelGuestRegistryIpc } from './ghostPanelGuestRegistry.js';
+import {
+  GhostPanelGuestRegistry,
+  registerGhostPanelGuestRegistryIpc,
+  type GhostPanelGuestWebContentsLike,
+} from './ghostPanelGuestRegistry.js';
 
 let mobilePluginPages: MobilePluginPages | null = null;
 let remotePluginManagement: RemotePluginManagement | null = null;
@@ -1676,6 +1680,16 @@ function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
     panelGuestRegistrySingleton = new GhostPanelGuestRegistry({ log });
   }
   return panelGuestRegistrySingleton;
+}
+
+/** did-attach-webview 将实际附加的 guest WebContents 绑定到当前单活许可。 */
+export function attachGhostPanelGuestWebContents(
+  instanceKey: string,
+  ownerId: number,
+  guest: GhostPanelGuestWebContentsLike,
+  scope?: string,
+): void {
+  panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, scope);
 }
 
 /** 意识仓库根(userData/cindy-brain;旧 brain 目录首次解析时原地迁移)。 */

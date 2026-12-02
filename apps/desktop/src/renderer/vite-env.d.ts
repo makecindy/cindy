@@ -1639,10 +1639,12 @@ interface ElectronAPI {
     acquirePanelSlot?: (
       instanceKey: string,
       requestId?: string,
+      scope?: string,
     ) => Promise<{ acquired: boolean; token: string | null }>;
     releasePanelSlot?: (
       instanceKey: string,
       token: string,
+      scope?: string,
     ) => Promise<{ released: boolean }>;
     /** 意识聊天卡片更新推送(卡槽③):card-update 过闸后带净化 html 全量推,
      *  ghostCardStore 消费;toolUseId 仅 claude 路径有(codex 为 null,

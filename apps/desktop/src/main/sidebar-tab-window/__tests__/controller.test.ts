@@ -774,4 +774,87 @@ describe('SidebarTabWindowsController', () => {
     vi.advanceTimersByTime(5_000);
     expect(h.log.warn).not.toHaveBeenCalled();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果:markTeardownDone 触发异步/异常/卡住的 win.close(),以及拆卸期间
+  //   renderer 崩溃或重载;可观察的是窗口在 onClosed 前始终受控,destroyAllWindows 不会漏关,
+  //   close 抛错或超时自动回退 destroy(),且不重复发出 crash 交回通知。
+  // - Bug / 规则依据:独立预审 P1-3(markTeardownDone 过早移出追踪与清表会导致僵尸/孤儿窗)与 Nit-3。
+  // - 现有覆盖缺口:FakeWindow.close() 默认同步触发 closed,未覆盖异步 close、close 抛错及拆卸中崩溃/重载。
+  // - 最小失败输入:覆写 win.close 为异步空转或抛错;在 teardown 期间触发 render-process-gone / reload。
+  // - tier:unit(mock deps + fake timers)。
+  it('keeps tracking closing windows until closed, falls back on failed/stalled close, and destroys on mid-teardown crash or reload', () => {
+    // 1) win.close() 异步未完成时遇 destroyAllWindows():仍能正确回收,不遗留孤儿窗。
+    const asyncClose = makeHarness();
+    asyncClose.controller.open(request('tab-a'));
+    const winAsync = asyncClose.created[0];
+    asyncClose.controller.markRendererReady(asyncClose.wc(winAsync));
+    asyncClose.controller.markPresentationReady(asyncClose.wc(winAsync));
+    // 模拟 Electron 异步 close:尚未立刻发 closed 事件。
+    winAsync.close = vi.fn();
+    asyncClose.controller.mergeBack(asyncClose.wc(winAsync), 'tab-a', null);
+    asyncClose.controller.markTeardownDone(asyncClose.wc(winAsync));
+    expect(winAsync.close).toHaveBeenCalledOnce();
+    expect(winAsync.isDestroyed()).toBe(false);
+    // 重复 teardown-done 不重入 close()。
+    asyncClose.controller.markTeardownDone(asyncClose.wc(winAsync));
+    expect(winAsync.close).toHaveBeenCalledOnce();
+    asyncClose.controller.destroyAllWindows();
+    expect(winAsync.destroy).toHaveBeenCalledOnce();
+
+    // 2) win.close() 卡住永不发 closed:1.5s 后兜底 destroy() 并记 warn。
+    const stalledClose = makeHarness();
+    stalledClose.controller.open(request('tab-b'));
+    const winStalled = stalledClose.created[0];
+    stalledClose.controller.markRendererReady(stalledClose.wc(winStalled));
+    stalledClose.controller.markPresentationReady(stalledClose.wc(winStalled));
+    winStalled.close = vi.fn();
+    stalledClose.controller.mergeBack(stalledClose.wc(winStalled), 'tab-b', null);
+    vi.advanceTimersByTime(1_000);
+    stalledClose.controller.markTeardownDone(stalledClose.wc(winStalled));
+    expect(winStalled.close).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1_499);
+    expect(winStalled.destroy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(winStalled.destroy).toHaveBeenCalledOnce();
+    expect(stalledClose.log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('teardown timed out'),
+      expect.objectContaining({ reason: 'close-after-teardown' }),
+    );
+
+    // 3) win.close() 同步抛错:立即退回 destroy() 并记 warn。
+    const throwingClose = makeHarness();
+    throwingClose.controller.open(request('tab-c'));
+    const winThrow = throwingClose.created[0];
+    throwingClose.controller.markRendererReady(throwingClose.wc(winThrow));
+    throwingClose.controller.markPresentationReady(throwingClose.wc(winThrow));
+    winThrow.close = vi.fn(() => {
+      throw new Error('close failed');
+    });
+    throwingClose.controller.mergeBack(throwingClose.wc(winThrow), 'tab-c', null);
+    throwingClose.controller.markTeardownDone(throwingClose.wc(winThrow));
+    expect(winThrow.destroy).toHaveBeenCalledOnce();
+    expect(throwingClose.log.warn).toHaveBeenCalled();
+
+    // 4) 拆卸期间 renderer 崩溃或整页重载:立刻 destroy(),不重复发 crash 交回通知。
+    const midCrash = makeHarness();
+    midCrash.controller.open(request('tab-d'));
+    const winCrash = midCrash.created[0];
+    midCrash.controller.markRendererReady(midCrash.wc(winCrash));
+    midCrash.controller.markPresentationReady(midCrash.wc(winCrash));
+    midCrash.controller.mergeBack(midCrash.wc(winCrash), 'tab-d', null);
+    expect(midCrash.returned).toHaveLength(1);
+    winCrash.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' });
+    expect(winCrash.destroy).toHaveBeenCalledOnce();
+    expect(midCrash.returned).toHaveLength(1);
+
+    const midReload = makeHarness();
+    midReload.controller.open(request('tab-e'));
+    const winReload = midReload.created[0];
+    midReload.controller.markRendererReady(midReload.wc(winReload));
+    midReload.controller.markPresentationReady(midReload.wc(winReload));
+    midReload.controller.mergeBack(midReload.wc(winReload), 'tab-e', null);
+    winReload.emitWebContentsEvent('did-start-navigation', {}, 'file:///app', false, true);
+    expect(winReload.destroy).toHaveBeenCalledOnce();
+  });
 });

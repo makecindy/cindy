@@ -244,9 +244,128 @@ describe('GhostPanelGuestRegistry', () => {
     expect(lease2.acquired).toBe(true);
     expect(lease2.token).toBeTruthy();
 
-    // 整页重载(isMainFrame && !isInPlace)同样自动释放。
-    win2.emit('did-start-navigation', {}, 'file:///app', false, true);
+    // 整页重载(Electron 41 event object isMainFrame && !isSameDocument)同样自动释放。
+    win2.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
     expect(registry.activeToken('mivo-canvas')).toBeNull();
+
+    // render-process-gone 同样自动释放。
+    const lease3 = (await acquireHandler(
+      evt(win2),
+      'mivo-canvas',
+      'req-c',
+    )) as GhostPanelSlotAcquireResult;
+    expect(lease3.acquired).toBe(true);
+    win2.emit('render-process-gone');
+    expect(registry.activeToken('mivo-canvas')).toBeNull();
+
+    registry.dispose();
+  });
+
+  it('defers promotion until an attached Electron guest WebContents emits destroyed, with 3s fallback', async () => {
+    const warn = vi.fn();
+    const registry = new GhostPanelGuestRegistry({ log: { warn } });
+
+    const makeGuest = (id: number) => {
+      const listeners = new Set<() => void>();
+      let destroyed = false;
+      return {
+        id,
+        isDestroyed: () => destroyed,
+        once: (_event: 'destroyed', fn: () => void) => {
+          listeners.add(fn);
+        },
+        removeListener: (_event: 'destroyed', fn: () => void) => {
+          listeners.delete(fn);
+        },
+        destroy: () => {
+          destroyed = true;
+          for (const fn of [...listeners]) {
+            listeners.delete(fn);
+            fn();
+          }
+        },
+      };
+    };
+
+    const lease1 = await registry.acquire('mivo-canvas', { ownerId: 10, scope: 'view:panel.html' });
+    const guest1 = makeGuest(901);
+    registry.attachGuest('mivo-canvas', 10, guest1, 'view:panel.html');
+
+    let second: GhostPanelSlotAcquireResult | null = null;
+    const secondPromise = registry
+      .acquire('mivo-canvas', { ownerId: 20, scope: 'view:panel.html' })
+      .then((res) => {
+        second = res;
+        return res;
+      });
+
+    // renderer 已 remove webview 并调用 release(),但 guest 仍在异步执行 pagehide:
+    // 在 guest 真正 destroyed 前不得提前放行第二位。
+    expect(registry.release('mivo-canvas', lease1.token!, 10, 'view:panel.html')).toBe(true);
+    await Promise.resolve();
+    expect(second).toBeNull();
+
+    // guest 完成卸载触发 destroyed 后立即放行第二位。
+    guest1.destroy();
+    const promoted = await secondPromise;
+    expect(promoted.acquired).toBe(true);
+    expect(promoted.token).not.toBe(lease1.token);
+
+    // 若 guest 卡死永不 destroyed,3s 后仍强回收并记脱敏 warn(不含 scope)。
+    const guest2 = makeGuest(902);
+    registry.attachGuest('mivo-canvas', 20, guest2, 'view:panel.html');
+    const thirdPromise = registry.acquire('mivo-canvas', { ownerId: 30, scope: 'view:panel.html' });
+    expect(registry.release('mivo-canvas', promoted.token!, 20, 'view:panel.html')).toBe(true);
+    vi.advanceTimersByTime(DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS);
+    const third = await thirdPromise;
+    expect(third.acquired).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('timed out'),
+      expect.objectContaining({ instanceKey: 'mivo-canvas', reason: 'guest-destroy-timeout' }),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('panel.html');
+
+    // 无等待者时若 guest 同样卡死不销毁,3s 后自动清理避免下次打开白等 3s。
+    const guest3 = makeGuest(903);
+    registry.attachGuest('mivo-canvas', 30, guest3, 'view:panel.html');
+    expect(registry.release('mivo-canvas', third.token!, 30, 'view:panel.html')).toBe(true);
+    expect(registry.activeToken('mivo-canvas', 'view:panel.html')).toBe(third.token);
+    vi.advanceTimersByTime(DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS);
+    expect(registry.activeToken('mivo-canvas', 'view:panel.html')).toBeNull();
+
+    registry.dispose();
+  });
+
+  it('isolates distinct scopes under the same instanceKey while serializing matching scopes', async () => {
+    const registry = new GhostPanelGuestRegistry();
+
+    const panel = await registry.acquire('mivo-canvas', { ownerId: 1, scope: 'view:panel.html' });
+    const mainView = await registry.acquire('mivo-canvas', {
+      ownerId: 1,
+      scope: 'view:main-view.html',
+    });
+    const taskA = await registry.acquire('mivo-canvas', { ownerId: 1, scope: 'task:session-a' });
+    const taskB = await registry.acquire('mivo-canvas', { ownerId: 2, scope: 'task:session-b' });
+    expect([panel.acquired, mainView.acquired, taskA.acquired, taskB.acquired]).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+
+    // 同一作用域(task:session-a)必须严格串行。
+    let taskACompeting: GhostPanelSlotAcquireResult | null = null;
+    const competingPromise = registry
+      .acquire('mivo-canvas', { ownerId: 2, scope: 'task:session-a' })
+      .then((res) => {
+        taskACompeting = res;
+        return res;
+      });
+    await Promise.resolve();
+    expect(taskACompeting).toBeNull();
+
+    expect(registry.release('mivo-canvas', taskA.token!, 1, 'task:session-a')).toBe(true);
+    await expect(competingPromise).resolves.toMatchObject({ acquired: true });
 
     registry.dispose();
   });

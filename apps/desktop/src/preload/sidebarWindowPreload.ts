@@ -391,12 +391,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     acquirePanelSlot: (
       instanceKey: string,
       requestId?: string,
+      scope?: string,
     ): Promise<{ acquired: boolean; token: string | null }> =>
-      requestId === undefined
-        ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey)
-        : ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId),
-    releasePanelSlot: (instanceKey: string, token: string): Promise<{ released: boolean }> =>
-      ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token),
+      scope !== undefined
+        ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId, scope)
+        : requestId === undefined
+          ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey)
+          : ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId),
+    releasePanelSlot: (
+      instanceKey: string,
+      token: string,
+      scope?: string,
+    ): Promise<{ released: boolean }> =>
+      scope === undefined
+        ? ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token)
+        : ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token, scope),
     runtimeStates: (): Promise<{ states: Record<string, string> }> =>
       ipcRenderer.invoke('ghosts:runtime-states'),
     onChanged: (cb: (payload: unknown) => void): (() => void) => onPayload('ghosts:changed', cb),

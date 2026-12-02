@@ -100,8 +100,8 @@ export function SidebarTabWindowLayout() {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [teardownSeq, setTeardownSeq] = useState(0);
   const tearingDown = teardownSeq > 0;
+  // 单调不可逆:窗口进入拆卸后永不恢复活跃,避免 React 18 混合优先级 lane 渲染把 ref 覆写回 false。
   const tearingDownRef = useRef(false);
-  tearingDownRef.current = tearingDown;
 
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
     if (tearingDownRef.current) return;
@@ -275,6 +275,7 @@ export function SidebarTabWindowLayout() {
   // 上面的 effect 再请 main 摘掉。
   const closeHostedTab = useCallback(
     async (tabId: string) => {
+      if (tearingDownRef.current) return;
       const ref = refFor(tabId);
       if (!ref) return;
       if (ref.sessionId === null || isGlobalTabId(tabId)) {
@@ -328,6 +329,7 @@ export function SidebarTabWindowLayout() {
   // ⌘W / Ctrl+W:关闭当前页签(与侧边栏里 ⌘W 关当前页签同义)。
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
+    if (tearingDownRef.current) return true;
     if (activeTabId) {
       void closeHostedTab(activeTabId).catch((err) => {
         log.warn('close active popped-out tab failed', { tabId: activeTabId, err });

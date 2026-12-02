@@ -408,14 +408,23 @@ export class SidebarTabWindowsController {
   /** 弹出窗口已完成全部插件面板卸载:安全触发正常关窗(`win.close()`),不再强杀。 */
   markTeardownDone(sender: WebContents): void {
     const slot = this.tearingDownSlotForSender(sender);
-    if (!slot) return;
-    this.clearTeardownTimeout(slot);
-    this.tearingDownSlots.delete(slot);
+    if (!slot || slot.destroyingWindow) return;
     slot.destroyingWindow = true;
+    // 保持 slot 留在 tearingDownSlots 并保留/重设兜底定时器直到 onClosed 触发:
+    // win.close() 在 Electron 里异步完成,若期间遇到应用退出(destroyAllWindows)、
+    // close() 抛错或被子 frame 阻塞,仍能被兜底销毁而不会遗留僵尸窗口。
     try {
       if (!slot.win.isDestroyed()) slot.win.close();
-    } catch {
-      /* already gone */
+    } catch (error) {
+      this.deps.log.warn('sidebar tab window close after teardown failed, falling back to destroy', {
+        windowId: slot.assignment?.windowId ?? null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      this.disposeSlot(slot);
+      return;
+    }
+    if (!slot.win.isDestroyed() && this.tearingDownSlots.has(slot)) {
+      this.scheduleTeardownFallback(slot, 'close-after-teardown');
     }
   }
 
@@ -724,7 +733,14 @@ export class SidebarTabWindowsController {
   // ── 崩溃恢复 ────────────────────────────────────────────────────────
 
   private onRendererReloadStarted(slot: WindowSlot): void {
-    if (slot.win.isDestroyed() || slot.tearingDown) return;
+    if (slot.win.isDestroyed()) return;
+    if (slot.tearingDown) {
+      this.deps.log.warn('sidebar tab window reloaded during teardown, forcing destroy', {
+        windowId: slot.assignment?.windowId ?? null,
+      });
+      this.disposeSlot(slot);
+      return;
+    }
     slot.rendererReady = false;
     slot.presentationReady = false;
     slot.assignmentDelivered = false;
@@ -813,6 +829,10 @@ export class SidebarTabWindowsController {
       this.disposeSlot(slot);
       return;
     }
+    this.scheduleTeardownFallback(slot, reason);
+  }
+
+  private scheduleTeardownFallback(slot: WindowSlot, reason: string): void {
     this.clearTeardownTimeout(slot);
     slot.teardownTimeout = setTimeout(() => {
       slot.teardownTimeout = null;

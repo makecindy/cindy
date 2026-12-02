@@ -16,7 +16,11 @@ import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
-import { installedGhostStoragePart, installedGhostWebviewPartitionClaim } from '../../shared/pluginIdentity';
+import {
+  ghostPanelSlotScopeFromUrl,
+  installedGhostStoragePart,
+  installedGhostWebviewPartitionClaim,
+} from '../../shared/pluginIdentity';
 import { buildGhostMainViewThemeCss, createGhostThemeInjector, observeHostTheme } from './ghostPanelTheme';
 import {
   clearGhostUnread,
@@ -206,6 +210,7 @@ export function GhostWebviewBody({
   html,
   query,
   wallpaperCanvas = false,
+  allowMultiple = false,
   onHostNode,
 }: {
   ghost: Pick<InstalledGhost, 'manifest' | 'dir' | 'namespace'> & Partial<Pick<InstalledGhost, 'approval'>>;
@@ -217,6 +222,8 @@ export function GhostWebviewBody({
   query?: string;
   /** Main-view pages share the host canvas, including when docked or detached. */
   wallpaperCanvas?: boolean;
+  /** 插件显式声明 `mainView.multiple: true` 时跳过单活槽位互斥。 */
+  allowMultiple?: boolean;
   onHostNode?: (node: HTMLDivElement | null) => void;
 }): ReactNode {
   const { manifest } = ghost;
@@ -266,11 +273,12 @@ export function GhostWebviewBody({
     if (!host) return;
     let disposed = false;
     let cleanupWebview: (() => void) | null = null;
+    const targetSrc = `${GHOST_SCHEME}://${manifest.id}/${html}${query ? `?${query}` : ''}`;
 
     const mountWebview = (): (() => void) => {
       const webview = document.createElement('webview') as WebviewTag;
       webview.setAttribute('partition', partitionClaim);
-      webview.setAttribute('src', `${GHOST_SCHEME}://${manifest.id}/${html}${query ? `?${query}` : ''}`);
+      webview.setAttribute('src', targetSrc);
       webview.setAttribute('style', 'display:flex;flex:1 1 auto;width:100%;height:100%;');
       let themeTimer: ReturnType<typeof setTimeout> | null = null;
       // 状态机见 createGhostThemeInjector:换肤误触发去重、dom-ready(含拖动
@@ -351,7 +359,7 @@ export function GhostWebviewBody({
 
     const acquirePanelSlot = window.electronAPI?.ghosts?.acquirePanelSlot;
     const releasePanelSlot = window.electronAPI?.ghosts?.releasePanelSlot;
-    if (!acquirePanelSlot) {
+    if (allowMultiple || !acquirePanelSlot) {
       cleanupWebview = mountWebview();
       return () => {
         disposed = true;
@@ -361,18 +369,27 @@ export function GhostWebviewBody({
     }
 
     const requestId = `panel-slot-${++nextPanelSlotRequestSeq}`;
+    const slotScope = ghostPanelSlotScopeFromUrl(targetSrc);
     let acquiredToken: string | null = null;
     const releasedIds = new Set<string>();
     const releaseId = (id: string) => {
       if (releasedIds.has(id)) return;
       releasedIds.add(id);
-      void releasePanelSlot?.(instanceId, id)?.catch?.(() => {});
+      void releasePanelSlot?.(instanceId, id, slotScope)?.catch?.(() => {});
     };
 
-    void acquirePanelSlot(instanceId, requestId).then(
+    void acquirePanelSlot(instanceId, requestId, slotScope).then(
       (lease) => {
-        if (!lease?.acquired || !lease.token) return;
-        if (disposed || !host.isConnected) {
+        if (disposed) {
+          if (lease?.acquired && lease.token) releaseId(lease.token);
+          return;
+        }
+        if (!lease?.acquired || !lease.token) {
+          crashMarkedRef.current = true;
+          setCrashed(true);
+          return;
+        }
+        if (!host.isConnected) {
           releaseId(lease.token);
           return;
         }
@@ -385,6 +402,8 @@ export function GhostWebviewBody({
           instanceId,
           error: err instanceof Error ? err.message : String(err),
         });
+        crashMarkedRef.current = true;
+        setCrashed(true);
       },
     );
 
@@ -402,7 +421,7 @@ export function GhostWebviewBody({
     };
     // version 入依赖:原位更新换版后 webview 重挂载,面板立刻跑新代码
     // (供片协议直读安装目录,不重挂会一直渲染旧版缓存的页面)。
-  }, [crashed, generation, librarySwapping, instanceId, approvalToken, partitionClaim, manifest.id, manifest.version, manifest.resolvedLocale, html, query, wallpaperCanvas]);
+  }, [allowMultiple, crashed, generation, librarySwapping, instanceId, approvalToken, partitionClaim, manifest.id, manifest.version, manifest.resolvedLocale, html, query, wallpaperCanvas]);
 
   if (crashed) {
     return (

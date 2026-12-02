@@ -46,12 +46,14 @@ import {
 import { getAppShortcutStore } from './app-shortcuts/index.js';
 import { voiceInputDataStore } from './voice-input/VoiceInputDataStore.js';
 import {
+  attachGhostPanelGuestWebContents,
   handleGhostExternalLinkNavigation,
   handleGhostPreviewNavigation,
   noteGhostUserGesture,
   resolveGhostWebviewAttach,
   attachGhostPageModelPicker,
 } from './cindy-brain/index.js';
+import { ghostPanelSlotScopeFromUrl } from '../shared/pluginIdentity.js';
 import { classifyGhostPanelNavigation } from './cindy-brain/previewGate.js';
 import { ghostMediaHandoverDragScript, ghostMediaHandoverTargetTracker } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
 import { registerGhostWebContents } from './cindy-brain/runtime/electronSandboxAdapter.js';
@@ -1017,12 +1019,14 @@ export function installWebviewHardener(): void {
     // will 阶段的意识/captcha 判定带给 did 阶段(这两类 guest 走独立接线,
     // 不装浏览器的 popup 路由与快捷键转发)。
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
+    let pendingGhostScope: string | undefined;
     let pendingCaptchaAttach = false;
     let pendingRemoteSettings: ReturnType<typeof resolveRemoteSettingsAttach> = null;
     contents.on('will-attach-webview', (e, webPreferences, params) => {
       pendingCaptchaAttach = false;
       pendingRemoteSettings = null;
       pendingGhostAttach = null;
+      pendingGhostScope = undefined;
       if (typeof params.partition === 'string' && params.partition.startsWith(REMOTE_PLUGIN_SETTINGS_PARTITION)) {
         const view = resolveRemoteSettingsAttach(contents, params.partition, params.src);
         if (!view) { e.preventDefault(); return; }
@@ -1049,6 +1053,7 @@ export function installWebviewHardener(): void {
           return;
         }
         pendingGhostAttach = authorized;
+        pendingGhostScope = typeof params.src === 'string' ? ghostPanelSlotScopeFromUrl(params.src) : undefined;
         return;
       }
       pendingGhostAttach = null;
@@ -1101,11 +1106,14 @@ export function installWebviewHardener(): void {
       }
       if (pendingGhostAttach) {
         const authorized = pendingGhostAttach;
+        const ghostScope = pendingGhostScope;
         const ghostId = authorized.id;
         pendingGhostAttach = null;
+        pendingGhostScope = undefined;
         // 崩溃豁免登记(lifecycle 的全局 render-process-gone 守卫据此放行,
         // 面板错误接管态负责用户侧收尾)。
         registerGhostWebContents(guestContents.id);
+        attachGhostPanelGuestWebContents(authorized.instanceId, contents.id, guestContents, ghostScope);
         attachGhostPageModelPicker(contents, guestContents, authorized.instanceId,
           () => authorized.isCurrent());
         installNativeTrackpad(contents, guestContents, () => {

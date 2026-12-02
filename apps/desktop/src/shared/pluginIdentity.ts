@@ -279,6 +279,25 @@ export function installedGhostWebviewPartitionClaim(ghost: InstalledGhostIdentit
 }
 
 /**
+ * 从插件面板 URL 推导单活许可作用域(renderer 申请与 main did-attach-webview 共用同一口径):
+ *   - 任务页(`?session=<id>`)按任务隔离,不同任务的任务页可并存,同一任务的拆/合窗严格单活;
+ *   - 面板/主视图按入口 HTML 隔离:panel.html 与 mainView.html 不同时可并存(对齐 pluginPlacement),
+ *     指向同一 HTML 时共享同一单活槽位。
+ * 返回值不得写入日志(可能包含 session id 或页面路径)。
+ */
+export function ghostPanelSlotScopeFromUrl(rawUrl: string): string | undefined {
+  try {
+    const parsed = new URL(rawUrl);
+    const session = parsed.searchParams.get('session');
+    if (session) return `task:${session}`.slice(0, 512);
+    const htmlPath = parsed.pathname.replace(/^\/+/, '');
+    return htmlPath ? `view:${htmlPath}`.slice(0, 512) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Library / vault keys are storage parts. Prefer the installed ghost so an
  * in-place stamp keeps the original directory; otherwise canonicalize an IPC
  * instance id (`helper`, `_ns/acme/helper`, `_ns__acme__helper`).
