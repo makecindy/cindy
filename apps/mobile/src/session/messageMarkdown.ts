@@ -16,7 +16,7 @@ import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session
 // App bootstrap initializes this instance; parsing summaries must not initialize React bindings.
 import i18n from 'i18next';
 import { createMarkdownRegexSearch } from './markdownRegexSearch';
-import { HTML_TAG_SPAN_RE, RAW_HTML_BLOCK_END_RE, inlineMarkdownDestinationRanges, markdownCodeSpanEnds, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
+import { HTML_TAG_SPAN_RE, RAW_HTML_BLOCK_END_RE, inlineMarkdownLinkRanges, markdownCodeSpanEnds, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
 
 // 加粗 / 斜体 / 删除线里的内容会继续按行内语法解析(`**https://…**` 的链接照样可点,
 // 与桌面 remark 同口径),结果拍平进同一层 inline 列表:里面的纯文本就是该强调类型本身,
@@ -103,6 +103,7 @@ const documentReferences = new WeakMap<MobileMarkdownParseResult, {
 }>();
 const REFERENCE_DEFINITION_CANDIDATE = /^ {0,3}\[(?!\^)[^\n]*\]:/m;
 const REFERENCE_ATX_BOUNDARY = /^ {0,3}#{1,6}(?=[\t ]|$)/;
+const REFERENCE_SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[\t ]*$/;
 const REFERENCE_THEMATIC_BREAK = /^ {0,3}(?:-(?:[\t ]*-){2,}|\*(?:[\t ]*\*){2,}|_(?:[\t ]*_){2,})[\t ]*$/;
 const REFERENCE_CONTAINER_PROBE_DEPTH = 8;
 
@@ -970,15 +971,21 @@ export function parseMobileMarkdownDocument(
     // Preserve the literal prefix before paragraph trimming discards indent.
     // Indented lines cannot start a code block in an open prose paragraph.
     if (isIndentedReferenceCodeLine) paragraphIndentedCodeLines++;
-    paragraph.push(line);
     if (hasReferenceContext && !isIndentedReferenceCodeLine && !lineStartsInComment && !inHtmlComment
-      && !insideReferenceHtml && !referenceHtmlEnd && !referenceHtmlBlock && line.includes('#')) {
+      && !insideReferenceHtml && !referenceHtmlEnd && !referenceHtmlBlock && /[#=-]/.test(line)) {
       const indent = leadingIndentColumns(line);
       const owner = referenceListColumns.filter(column => column <= indent && indent - column <= 3).at(-1);
-      if (owner !== undefined && REFERENCE_ATX_BOUNDARY.test(stripReferenceListIndent(line, owner) ?? '')) {
-        closedListChild = { nextLine: index + 1, column: owner };
+      if (owner !== undefined) {
+        const relative = stripReferenceListIndent(line, owner) ?? '';
+        const followsOpenListParagraph = owner === referenceListColumns.at(-1) && afterClosedChild?.column !== owner
+          && index > 0 && Boolean(lines[index - 1].trim())
+          && (paragraph.length > paragraphIndentedCodeLines || blocks.at(-1)?.type === 'list_item');
+        if (REFERENCE_ATX_BOUNDARY.test(relative) || (followsOpenListParagraph && REFERENCE_SETEXT_UNDERLINE.test(relative))) {
+          closedListChild = { nextLine: index + 1, column: owner };
+        }
       }
     }
+    paragraph.push(line);
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.
     if (closesLiteralHtml || endsAtReferenceBlock) flushParagraph(index + 1, closesLiteralHtml);
@@ -1883,9 +1890,9 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
         // run. Reference eligibility follows the actual equal-length span.
         for (const [start, end] of runs) literalSpans.push([start + referenceStart, end + referenceStart]);
         if (quoteHtmlSpans?.length) literalSpans.push(...quoteHtmlSpans);
-        const destinations = input.includes('](') ? inlineMarkdownDestinationRanges(input, getLinkLabelStarts()) : [];
-        literalSpans.push(...destinations);
-        if (runs.size || quoteHtmlSpans?.length || destinations.length) {
+        const inlineLinks = input.includes('](') ? inlineMarkdownLinkRanges(input, getLinkLabelStarts()) : [];
+        literalSpans.push(...inlineLinks);
+        if (runs.size || quoteHtmlSpans?.length || inlineLinks.length) {
           literalSpans.sort(([a], [b]) => a - b);
           // The binary lookup needs disjoint ranges (e.g. code inside a tag).
           let count = 0;
@@ -2662,7 +2669,7 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
     const startsBlockComment = /^ {0,3}<!--/.test(content);
     if (startsBlockComment) onBlockComment?.();
     const rawEnd = startsBlockComment ? /-->/ : referenceRawHtmlEnd(content);
-    const fence = rawEnd ? null : parseOpeningCodeFence(content);
+    const fence = rawEnd || leadingIndentColumns(content) > 3 ? null : parseOpeningCodeFence(content);
     const math = rawEnd || fence ? null : parseReferenceMathFence(content);
     if (rawEnd) {
       if (rawEnd.test(content)) addRange(start, offset);
@@ -2733,7 +2740,7 @@ function referenceRawHtmlEnd(line: string): RegExp | undefined {
 
 function isReferenceBlockBoundary(line: string, hasOpenParagraph: boolean): boolean {
   return REFERENCE_ATX_BOUNDARY.test(line) || REFERENCE_THEMATIC_BREAK.test(line)
-    || (hasOpenParagraph ? /^ {0,3}(?:=+|-+)[\t ]*$/.test(line)
+    || (hasOpenParagraph ? REFERENCE_SETEXT_UNDERLINE.test(line)
       : /^ {0,3}(?:[-*]|\d{1,9}[.)])[\t ]*$/.test(line));
 }
 

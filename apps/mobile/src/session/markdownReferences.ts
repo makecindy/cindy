@@ -206,15 +206,15 @@ export function readMarkdownReferenceDefinition(line: string): { label: string; 
   return { label: normalizedLabel, url: unescapeDestination(destination) };
 }
 
-// Protect destination and title syntax even when the target is unsupported.
+// Protect complete inline links and images even when the target is unsupported.
 // Use the renderer's existing bracket pairs, so escaped/code labels are ignored.
-export function inlineMarkdownDestinationRanges(input: string, labelStarts: ReadonlyMap<number, number>): Array<[number, number]> {
+export function inlineMarkdownLinkRanges(input: string, labelStarts: ReadonlyMap<number, number>): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   const space = /[ \t]/;
   for (let close = input.indexOf(']('); close >= 0; close = input.indexOf('](', close + 2)) {
-    if (!labelStarts.has(close)) continue;
-    const start = close + 1;
-    let at = start + 1;
+    const labelStart = labelStarts.get(close);
+    if (labelStart === undefined) continue;
+    let at = close + 2;
     while (space.test(input[at] ?? '')) at++;
     if (input[at] === '<') {
       for (at++; at < input.length && !/[\n\r<>]/.test(input[at]); at++) {
@@ -246,7 +246,9 @@ export function inlineMarkdownDestinationRanges(input: string, labelStarts: Read
       }
     }
     if (input[at] !== ')') continue;
-    ranges.push([start, at + 1]);
+    // Only reference starts are tested. An earlier full reference can still
+    // end in this label, as in [text][ref](destination).
+    ranges.push([labelStart, at + 1]);
     close = at - 1;
   }
   return ranges;
