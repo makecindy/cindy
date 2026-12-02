@@ -266,7 +266,9 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
     };
     expect(await runInvoke(SRC, { channel: 'maker:create-session', args: [opts] })).toEqual({
       ok: true,
-      result: { id: 'new-task', workingDir: '/home/user/canonical-project', remoteHostId: 'wsl-host' },
+      // providerId 必须显式 null(固定默认网关),不能 delete 成 undefined——
+      // Pi 把 undefined 当旧会话兼容回退,可能选中未选择的同名 BYOM(pi-provider-routing)。
+      result: { id: 'new-task', workingDir: '/home/user/canonical-project', remoteHostId: 'wsl-host', providerId: null },
     });
     expect(probeSshWorkingDirectory).toHaveBeenCalledWith('wsl-host', '/home/user/project');
   });

@@ -6540,12 +6540,14 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         && payload.channel === 'maker:create-session') {
         // SSH 归属优先(#14675):执行层里 SSH 与远程 Agent 互斥。agentDeviceId 存在时
         // model/providerId 属于那台设备的目录,随设备路由一并剥离,任务按被控端 SSH 默认路由创建。
+        // providerId 显式置 null(固定默认网关):delete 成 undefined 会被 Pi 当旧会话兼容
+        // 回退,可能把首轮提示词发往未选择的同名 BYOM(pi/index.ts resolveProviderForModel)。
         const resolved: Record<string, unknown> = {
           ...options, remoteHostId: guardResult.remoteHostId, workingDir: guardResult.workingDir,
         };
         if (options?.agentDeviceId != null) {
           delete resolved.agentDeviceId;
-          delete resolved.providerId;
+          resolved.providerId = null;
         }
         args = [resolved, ...args.slice(1)];
       }

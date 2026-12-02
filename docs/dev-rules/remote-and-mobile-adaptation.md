@@ -431,7 +431,8 @@ SSH 路径。旧控制端省略主机时，按当前账号的 session 记录查�
 显式 `remoteHostId: null` 选择本地；`agentDeviceId` 指定另一电脑运行 Agent 且本地目录
 存在时，文件仍属被控电脑，不反查 SSH；本地探测失败时继续反查唯一 SSH 归属并在 SSH
 侧探测（#14675）。执行层里 SSH 与远程 Agent 互斥，故守卫解析出 SSH 归属后，dispatch
-回填 `remoteHostId` 时剥离 `agentDeviceId` 及其来源目录的 `providerId`，任务按被控端
+回填 `remoteHostId` 时剥离 `agentDeviceId` 并将其来源目录的 `providerId` 显式置 `null`
+（固定默认网关；`undefined` 会被 Pi 当旧会话兼容回退），任务按被控端
 SSH 默认路由创建；显式双 ID 共存仍在参数校验与守卫处拒绝。探测失败不降级到本机创建，
 探测期间撤权或切账号也不能继续创建。
 
