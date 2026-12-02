@@ -78,14 +78,21 @@ export class ProviderShareListContinuity {
     this.stop();
     const nextExpiry = this.nextExpiry();
     if (nextExpiry !== undefined) {
+      let withdrawn = this.unavailable();
       const expire = () => {
         this.timer = undefined;
-        this.expired();
+        const unavailable = this.unavailable();
+        if ([...unavailable].some(id => !withdrawn.has(id))) {
+          withdrawn = unavailable;
+          this.expired();
+        }
         const remaining = this.nextExpiry();
-        if (remaining !== undefined) this.timer = setTimeout(expire, Math.max(1, Math.ceil(remaining)));
+        if (remaining !== undefined) this.timer = setTimeout(expire, Math.min(1_000, Math.max(1, Math.ceil(remaining))));
         this.timer?.unref?.();
       };
-      this.timer = setTimeout(expire, Math.max(1, Math.ceil(nextExpiry)));
+      // Reuse the one local timer to notice wall/monotonic clock divergence,
+      // including resume. This does not poll REST or extend either deadline.
+      this.timer = setTimeout(expire, Math.min(1_000, Math.max(1, Math.ceil(nextExpiry))));
       this.timer.unref?.();
     }
   }

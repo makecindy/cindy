@@ -519,13 +519,15 @@ export function startProviderShareGuest(events: ProviderShareGuestEvents, option
     if (event.received && current(rt) && event.isCurrent()) {
       const unavailable = new Set([...event.shareIds, ...(event.unavailableAll ? rt.received.map(share => share.shareId) : []), ...[...rt.shareAuthorities]
         .filter(([, source]) => event.unavailableSources?.has(source)).map(([id]) => id)]);
+      let availabilityChanged = false;
+      let renewed: string[] = [];
       if (event.receivedList) {
         const snapshot = event.receivedList, next = new Map(snapshot.shares.map(share => [share.shareId, share]));
-        if (snapshot.confirmedAt) rt.continuity.confirm(rt.received.filter(share => {
+        renewed = rt.received.filter(share => {
           const after = next.get(share.shareId);
           return rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey && after?.status === 'active'
             && after.memberId === share.memberId && after.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId;
-        }).map(share => share.shareId), snapshot.confirmedAt);
+        }).map(share => share.shareId);
         for (const share of rt.received) if (snapshot.previousShareIds.has(share.shareId)
           || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey) {
           const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId);
@@ -542,8 +544,20 @@ export function startProviderShareGuest(events: ProviderShareGuestEvents, option
         rt.listConfirmed = false;
         rt.unavailable = new Set([...rt.unavailable, ...unavailable]);
         for (const id of unavailable) rt.blockedShareIds.add(id);
-        if (changed) void emitChanged(rt);
+        availabilityChanged = changed || availabilityChanged;
       }
+      if (event.receivedList?.confirmedAt) {
+        // Install reductions before confirm(), whose expiry callback may publish
+        // synchronously. Recovery must never briefly publish a paused neighbour.
+        rt.continuity.confirm(renewed, event.receivedList.confirmedAt);
+        const recovered = new Set(renewed.filter(id => !unavailable.has(id) && !rt.continuity.isUnavailable(id)));
+        for (const id of recovered) {
+          availabilityChanged = rt.unavailable.has(id) || rt.blockedShareIds.has(id) || availabilityChanged;
+          rt.blockedShareIds.delete(id);
+        }
+        rt.unavailable = new Set([...rt.unavailable].filter(id => !recovered.has(id)));
+      }
+      if (availabilityChanged) void emitChanged(rt);
     }
   });
   void refreshReceivedShares('start');

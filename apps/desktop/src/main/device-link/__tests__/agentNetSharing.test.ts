@@ -642,6 +642,55 @@ it.each([false, true])('renews a completed source and expires only its slow peer
   }
 });
 
+// Codex 4763344207 / unit: a fresh source restores an already withdrawn
+// incarnation before another origin settles; a changed member stays fenced.
+// Previous early-renewal coverage never installed Host's unavailable marker.
+it.each(['denied', 'expired'] as const)('recovers a withdrawn %s source before aggregation without reviving a paused member', async mode => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const pending = Promise.withResolvers<Response>(), observed = Promise.withResolvers<void>();
+  let stop = () => {}, verifying: Promise<void> | undefined;
+  try {
+    const { share, second, peer } = await authorityHostFixture();
+    if (mode === 'expired') vi.setSystemTime(Date.now() + 120_001);
+    state.card.mockRejectedValue(mode === 'denied' ? { status: 403 } : new TypeError('offline'));
+    await refreshProviderShareHost('withdrawn');
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    const paused = { ...second, members: [{ ...second.members[0], status: 'paused' }] };
+    state.card.mockImplementation(async path => path.endsWith('/provider-shares') ? { shares: [share, paused] } : unitIdentityCard());
+    state.http.mockImplementation((url: string) => String(url).endsWith('/sharing-origins') ? Promise.resolve(Response.json({ origins: [] })) : pending.promise);
+    stop = onProviderShareAuthorityObservation(event => { if (event.owned?.shares.some(row => row.shareId === share.shareId)) observed.resolve(); });
+    verifying = verifyProviderShareMemberGeneration({ shareId: share.shareId, memberId: 'member-a', joinedAt: share.members[0].joinedAt });
+    await observed.promise;
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(providerShareGuestAccess(providerShareGuestPeer(second.shareId, 'member-b', 'second-guest'))).toBeNull();
+    expect(getProviderShareHostCompleteSnapshot()).toBeNull();
+  } finally {
+    pending.reject(new TypeError('offline')); await verifying;
+    stop(); stopProviderShareHost(); vi.useRealTimers();
+  }
+});
+
+// Codex 4763344214 / unit: wall correction or a monotonic jump exhausts
+// authority while the original timer is still pending. Assert idle revocation,
+// not an access read that would independently notice expiry.
+it.each(['wall', 'mono'] as const)('withdraws idle Host work after a %s clock jump', async clock => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  let mono: ReturnType<typeof vi.spyOn> | undefined;
+  try {
+    const { events } = await authorityHostFixture();
+    events.revoked.mockClear();
+    if (clock === 'wall') vi.setSystemTime(Date.now() + 120_001);
+    else mono = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 120_001);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(events.revoked.mock.calls).toEqual([
+      [{ shareId: 'legacy-share', memberId: 'member-a' }, false],
+      [{ shareId: 'second-share', memberId: 'member-b' }, false],
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(events.revoked).toHaveBeenCalledTimes(2);
+  } finally { mono?.mockRestore(); stopProviderShareHost(); vi.useRealTimers(); }
+});
+
 // Test value / G8 production recurrence: real multi-source REST + Host admission +
 // dispatch + remote run lifecycle, rather than only asserting a revoked callback.
 // Minimal input: a confirmed V1 source fails once while Agent-Net returns [].

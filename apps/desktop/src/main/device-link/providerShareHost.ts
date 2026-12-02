@@ -441,11 +441,6 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
       let reduced = false;
       if (event.owned) {
         const next = new Map(event.owned.shares.map(share => [share.shareId, share]));
-        if (event.owned.confirmedAt) rt.continuity.confirm(rt.shares.filter(share => {
-          const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId);
-          return source === event.owned!.sourceKey && after?.providerId === share.providerId
-            && after.hostDeviceId === share.hostDeviceId;
-        }).map(share => share.shareId), event.owned.confirmedAt);
         for (const share of rt.shares) if (event.owned.previousShareIds.has(share.shareId)
           || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === event.owned.sourceKey) {
           const source = rt.shareAuthorities.get(share.shareId);
@@ -465,6 +460,18 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
             reduced = true;
             rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
           }
+        }
+        if (event.owned.confirmedAt) {
+          const renewed = rt.shares.filter(share => {
+            const after = next.get(share.shareId);
+            return rt.shareAuthorities.get(share.shareId) === event.owned!.sourceKey
+              && after?.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId;
+          }).map(share => share.shareId);
+          rt.continuity.confirm(renewed, event.owned.confirmedAt);
+          // Recovery changes source availability, never the member fences just
+          // installed above. A delayed confirmation with no budget cannot reopen it.
+          const recovered = new Set(renewed.filter(id => !rt.continuity.isUnavailable(id)));
+          withdrawUnavailable(rt, new Set([...rt.unavailable].filter(id => !recovered.has(id))));
         }
       }
       if (reduced) { rt.complete = false; rt.blockingRevision++; accessRevision++; notifyAccessChange(); }

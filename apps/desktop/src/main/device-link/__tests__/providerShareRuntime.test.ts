@@ -1437,6 +1437,72 @@ describe('provider share guest routing', () => {
     } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
   });
 
+  // G8 source recovery / unit: the real Guest listener must remove only the
+  // matching source's withdrawal; prior tests only renewed a still-usable row.
+  it('restores a refused guest source before aggregation and retains its refused neighbour', async () => {
+    const rows = [received('active'), { ...received('active'), shareId: 'other-share', memberId: 'other-member' }];
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => Object.assign([...rows], {
+      shareBudgets: rows.map(row => ({ shareId: row.shareId, remainingMs: 120_000 })), authoritySource: (id: string) => id,
+    }));
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('loaded');
+      publishProviderShareAuthorityObservation({ received: true, incomplete: true, shareIds: new Set(rows.map(row => row.shareId)), isCurrent: () => true });
+      expect(findReceivedShare('share-1')).toBeNull();
+      publishProviderShareAuthorityObservation({ received: true, incomplete: false, shareIds: new Set(), isCurrent: () => true,
+        receivedList: { sourceKey: 'share-1', previousShareIds: new Set(['share-1']), shares: [rows[0]],
+          confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+      expect(findReceivedShare('share-1')).not.toBeNull();
+      expect(findReceivedShare('other-share')).toBeNull();
+      expect(getReceivedSharesSnapshot().confirmedRegions).toEqual([]);
+    } finally { stopProviderShareGuest(); list.mockRestore(); }
+  });
+
+  // Same recovery family / unit: confirm can synchronously publish expiry of a
+  // third source. Every emitted directory must already exclude a paused peer.
+  it('installs Guest reductions before a recovery publishes another source expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const rows = [received('active'), { ...received('active'), shareId: 'paused-peer', memberId: 'peer' },
+      { ...received('active'), shareId: 'expired-source', memberId: 'expired' }];
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => Object.assign([...rows], {
+      shareBudgets: rows.map(row => ({ shareId: row.shareId, remainingMs: row.shareId === 'expired-source' ? 1_000 : 120_000 })),
+      authoritySource: (id: string) => id === 'expired-source' ? id : 'recovering-source',
+    }));
+    const changed = vi.fn();
+    try {
+      startProviderShareGuest({ changed, settled: vi.fn() }); await refreshReceivedShares('loaded');
+      changed.mockClear(); vi.setSystemTime(Date.now() + 1_001);
+      publishProviderShareAuthorityObservation({ received: true, incomplete: false, shareIds: new Set(), isCurrent: () => true,
+        receivedList: { sourceKey: 'recovering-source', previousShareIds: new Set(['share-1', 'paused-peer']),
+          shares: [rows[0], { ...rows[1], status: 'paused' }], confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+      expect(changed).toHaveBeenCalled();
+      expect(changed.mock.calls.every(([shown]) => shown.every((row: ProviderShareReceived) => row.shareId === 'share-1'))).toBe(true);
+    } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
+  });
+
+  // Codex 4763344214 symmetric Guest path / unit: a clock jump hides an idle
+  // directory via its notification, without another REST read or access check.
+  it('publishes idle Guest expiry within a clock recheck after a wall jump', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const row = received('active');
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => Object.assign([row], {
+      shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }], authoritySource: () => 'fixture',
+    }));
+    const changed = vi.fn();
+    try {
+      startProviderShareGuest({ changed, settled: vi.fn() });
+      await refreshReceivedShares('loaded');
+      changed.mockClear(); list.mockClear();
+      vi.setSystemTime(Date.now() + 120_001);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(changed).toHaveBeenLastCalledWith([], true);
+      expect(list).not.toHaveBeenCalled();
+      changed.mockClear();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(changed).not.toHaveBeenCalled();
+    } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
+  });
+
   // Unit: successful leave is authoritative even if its follow-up list fails.
   // Previous tests checked preference cleanup, not the stale list/routing race.
   it('removes a departed share before a pending list settles and retains its neighbour', async () => {
