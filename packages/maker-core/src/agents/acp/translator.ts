@@ -155,6 +155,7 @@ function toCindyPlanStatus(status: string): 'pending' | 'in_progress' | 'complet
 export class AcpUpdateTranslator {
   private segmentText = '';
   private segmentMessageId: string | undefined;
+  private idleFlushedText = '';
   private lastText = '';
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
@@ -168,7 +169,8 @@ export class AcpUpdateTranslator {
   }
 
   verificationWarning(): boolean {
-    return /^⚠\uFE0F?\s+Verification Required$/.test((this.segmentText || this.lastText).trim());
+    const replyText = this.idleFlushedText + this.segmentText;
+    return /^⚠\uFE0F?\s+Verification Required$/.test((replyText || this.lastText).trim());
   }
 
   finishVerificationWarning(): AgentEvent[] {
@@ -283,7 +285,7 @@ export class AcpUpdateTranslator {
   /** Closes only the open assistant text segment without disturbing an active thinking block or turn. */
   flushPendingText(): AgentEvent[] {
     const events: AgentEvent[] = [];
-    this.flushText(events);
+    this.idleFlushedText += this.emitTextSegment(events);
     return events;
   }
 
@@ -457,12 +459,17 @@ export class AcpUpdateTranslator {
   }
 
   private flushText(events: AgentEvent[]): void {
-    if (this.segmentText.length === 0) return;
+    const replyText = this.idleFlushedText + this.emitTextSegment(events);
+    this.idleFlushedText = '';
+    this.segmentMessageId = undefined;
+    if (replyText.trim().length > 0) this.lastText = replyText;
+  }
+
+  private emitTextSegment(events: AgentEvent[]): string {
     const text = this.segmentText;
     this.segmentText = '';
-    this.segmentMessageId = undefined;
-    if (text.trim().length > 0) this.lastText = text;
-    events.push({ type: 'text', data: { text, isFinal: true, isFullText: true } });
+    if (text.length > 0) events.push({ type: 'text', data: { text, isFinal: true, isFullText: true } });
+    return text;
   }
 
   private closeThinking(events: AgentEvent[]): void {

@@ -5650,7 +5650,11 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
   // Unit: in-turn text emitted before a long silent pause (e.g. engine-internal timer) must flush
   // so persistence sees it before `done`, without duplicating the segment or closing the turn.
   // Existing tests only exercised background (between-turn) idle flushing.
-  it('flushes an open in-turn text segment after prolonged silence without ending the turn', async () => {
+  it.each([
+    { continuation: null, result: 'Progress update before sleep.' },
+    { continuation: 'reply', result: 'Progress update before sleep. Work complete.' },
+    { continuation: 'next-reply', result: ' Work complete.' },
+  ])('flushes idle text without losing the final reply (continuation: $continuation)', async ({ continuation, result }) => {
     vi.useFakeTimers();
     try {
       const agent = createFakeAgent();
@@ -5661,7 +5665,7 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
       const finalTexts = () => events.filter(
         (e) => e.type === 'text' && (e.data as { isFinal?: unknown } | null)?.isFinal === true,
       );
-      agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Progress update before sleep.' } });
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: 'Progress update before sleep.' } });
       await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS - 1);
       expect(finalTexts()).toHaveLength(0);
 
@@ -5675,13 +5679,15 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
       expect(events.some((e) => e.type === 'done')).toBe(false);
       expect(session.isTurnRunning()).toBe(true);
 
-      // Ending the turn later preserves the flushed text as `done.result` without duplicating text events.
+      if (continuation) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: continuation, content: { type: 'text', text: ' Work complete.' } });
+      }
       agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
       await vi.waitFor(() => expect(events.some((e) => e.type === 'done')).toBe(true));
-      expect(finalTexts()).toHaveLength(1);
+      expect(finalTexts()).toHaveLength(continuation ? 2 : 1);
       expect(events.find((e) => e.type === 'done')).toMatchObject({
         type: 'done',
-        data: { result: 'Progress update before sleep.' },
+        data: { result },
       });
       await session.close();
     } finally {
