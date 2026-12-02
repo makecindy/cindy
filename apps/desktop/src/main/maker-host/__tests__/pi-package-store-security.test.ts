@@ -764,6 +764,7 @@ describe('Pi package executable-code boundary', () => {
 
     // A fresh module stands in for the next app process: it must answer from the
     // persisted projection instead of re-walking the package store.
+    // reset-modules: 模拟下一次应用进程，隔离上面那次巡检的内存缓存与模块状态
     vi.resetModules();
     const restarted = await import('../pi-package-store.js');
     loggerRuntime.info.mockClear();
