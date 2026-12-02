@@ -109,6 +109,7 @@ import {
   ActivityIndicator,
   AppState,
   FlatList,
+  Keyboard,
   Linking,
   Platform,
   Pressable,
@@ -4647,6 +4648,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setCreateStartedAt(startedAt);
     setCreating(true);
     setError(null);
+    // 点击发送后先收起软键盘(不等附件上传、模型路由或建链完成);
+    // 有图片上传时 composerImageHoldActive 仍保留托盘与「上传中」提示，键盘不再遮挡。
+    setComposerVoiceHoldArmed(false);
+    firstMessageInputRef.current?.blur();
+    Keyboard.dismiss();
     // 乐观交接标记:startNewSessionCreation + router.replace 成功后本页即将
     // unmount,但导航过渡帧内页面仍可交互——finally 立刻复位锁会给快速双击
     // 「创建」留出重入窗口,第二次点击会用同一份草稿再预生成一个 sessionId、
@@ -5227,9 +5233,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       // 缓存文件永久留在本地)。
       if (!finishingAttachments) composerAnnotationsRef.current?.forgetAllAttachments();
       handedOff = true;
-      // 首条消息已交接:收起输入框与软键盘(与任务页发送同口径),进入任务页时不带着键盘。
+      // 首条消息已交接:再次兜底收起输入框与软键盘(防止等待期间用户重新点入输入区)。
       setComposerVoiceHoldArmed(false);
       firstMessageInputRef.current?.blur();
+      Keyboard.dismiss();
       if (!legacyPlan) mobileDebugLog('debug', 'new-session', 'creation handed off', {
         client: firstMessageClientId.slice(-8), elapsedMs: Date.now() - startedAt,
       });
@@ -5359,6 +5366,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setCreating(true);
     setGoalBusy(true);
     setGoalError(null);
+    // 点击发送后先收起软键盘，不等鉴权、worktree 创建与目标提交。
+    setComposerVoiceHoldArmed(false);
+    firstMessageInputRef.current?.blur();
+    Keyboard.dismiss();
     let handedOff = false;
     let releasePrecreatedRegistration: (() => void) | null = null;
     let precreatedWorktree:
@@ -6001,6 +6012,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       composerAnnotationsRef.current?.forgetAllAttachments();
       // 对齐桌面 onCreated:目标默认文字来自输入框,创建成功后清掉原文再跳转。
       patchDraft({ firstMessage: '' });
+      setComposerVoiceHoldArmed(false);
+      firstMessageInputRef.current?.blur();
+      Keyboard.dismiss();
       router.replace({
         pathname: '/sessions/[sessionId]',
         params: {

@@ -34,6 +34,14 @@ import type {
 
 const ACP_GENERATION_HEARTBEAT_MS = 5_000;
 const ACP_GENERATION_SUSPEND_GAP_MS = 30_000;
+/**
+ * Maximum gap between one tool call finishing and the next tool call starting
+ * within the same LLM response (matches CalibratedTokenSpeedMeter's NEW_REQUEST_PAUSE_MS).
+ * Agents like Antigravity execute multi-tool responses sequentially (`tool_call ->
+ * tool_call_update(completed) -> 10-100ms -> next tool_call`) without streaming text
+ * between calls; a real LLM round-trip cannot complete within this window.
+ */
+const ACP_SAME_STEP_TOOL_CONTINUATION_GAP_MS = 500;
 
 /**
  * Models whose `agent_thought_chunk` stream is a compressed summary rather than
@@ -70,6 +78,8 @@ export class AcpGenerationTiming {
   private reliable = true;
   private turnStartedAt = 0;
   private requestStartedAt = 0;
+  /** Unpaused active model wall time accumulated since the last settled request. */
+  private unsettledActiveWallMs = 0;
   private pauseStartedAt: number | null = null;
   private reportedOutputTokens = 0;
   private settledRequestOutput = 0;
@@ -78,8 +88,13 @@ export class AcpGenerationTiming {
   private allSettledRequestsReportedThought = true;
   private stepStreamed = false;
   private stepSettledByRequestUsage = false;
+  private stepPairedByContinuation = false;
   private currentStepUnstreamed = false;
-  private sawUnpairedStep = false;
+  private unpairedSteps = 0;
+  private lastToolBoundaryAt: number | null = null;
+  private lastToolStepPaired = false;
+  private interactionContinuedToolBatch = false;
+  private lastUnpairedStep: { wallEnd: number; requestWallMs: number } | null = null;
   private publishedSpeed = false;
   private hadLiveRate = false;
 
@@ -124,6 +139,7 @@ export class AcpGenerationTiming {
     this.reliable = true;
     this.turnStartedAt = now;
     this.requestStartedAt = now;
+    this.unsettledActiveWallMs = 0;
     this.pauseStartedAt = null;
     this.reportedOutputTokens = 0;
     this.settledRequestOutput = 0;
@@ -132,8 +148,13 @@ export class AcpGenerationTiming {
     this.allSettledRequestsReportedThought = true;
     this.stepStreamed = false;
     this.stepSettledByRequestUsage = false;
+    this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
-    this.sawUnpairedStep = false;
+    this.unpairedSteps = 0;
+    this.lastToolBoundaryAt = null;
+    this.lastToolStepPaired = false;
+    this.interactionContinuedToolBatch = false;
+    this.lastUnpairedStep = null;
     this.publishedSpeed = false;
     this.hadLiveRate = false;
     this.pendingToolIds.clear();
@@ -157,11 +178,15 @@ export class AcpGenerationTiming {
     if (this.pendingToolIds.size > 0) {
       for (const toolId of this.pendingToolIds) this.settledToolIds.add(toolId);
       this.pendingToolIds.clear();
-      this.closeToolPauseBoundary(now);
+      this.closeToolPauseBoundary(now, false);
     }
     this.ensureHeartbeat(now);
+    this.lastToolBoundaryAt = null;
+    this.lastToolStepPaired = false;
+    this.lastUnpairedStep = null;
     this.stepStreamed = true;
     this.stepSettledByRequestUsage = false;
+    this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
     const due = this.meter.recordDelta(text, now, kind);
     const firstLive = !this.hadLiveRate && this.meter.hasLiveRate;
@@ -185,16 +210,31 @@ export class AcpGenerationTiming {
     if (terminal) {
       const wasPending = this.pendingToolIds.delete(toolCallId);
       this.settledToolIds.add(toolCallId);
-      if (wasPending && this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0) {
-        this.closeToolPauseBoundary(now);
+      if (wasPending && !this.isPaused()) {
+        this.closeToolPauseBoundary(now, true);
         this.startHeartbeat(now);
       }
       return false;
     }
     if (this.pendingToolIds.has(toolCallId) || this.settledToolIds.has(toolCallId)) return false;
-    if (this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0) {
+    if (!this.isPaused()) {
+      const continuation = this.isWithinSameStepToolGap(now);
+      if (!continuation) {
+        this.lastUnpairedStep = null;
+        if (!this.stepSettledByRequestUsage) {
+          this.unsettledActiveWallMs += Math.max(0, now - this.requestStartedAt);
+        }
+      }
+      this.lastToolBoundaryAt = null;
       if (!this.stepStreamed && !this.stepSettledByRequestUsage) {
-        this.currentStepUnstreamed = true;
+        if (continuation) {
+          this.stepPairedByContinuation = true;
+        } else {
+          this.lastToolStepPaired = false;
+          this.currentStepUnstreamed = true;
+        }
+      } else {
+        this.lastToolStepPaired = false;
       }
       this.meter.pause(now);
       this.pauseStartedAt = now;
@@ -210,9 +250,13 @@ export class AcpGenerationTiming {
   pauseInteraction(id: string, now = this.now()): boolean {
     if (!this.active || !id || this.pendingInteractionIds.has(id)) return false;
     this.sampleClock(now);
-    const wasIdle = this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0;
+    const wasIdle = !this.isPaused();
     this.pendingInteractionIds.add(id);
     if (!wasIdle) return false;
+    this.interactionContinuedToolBatch = this.isWithinSameStepToolGap(now);
+    if (!this.interactionContinuedToolBatch) {
+      this.unsettledActiveWallMs += Math.max(0, now - this.requestStartedAt);
+    }
     this.meter.pause(now);
     this.pauseStartedAt = now;
     this.stopHeartbeat();
@@ -222,9 +266,15 @@ export class AcpGenerationTiming {
   /** Resumes the model request clock after an interactive wait resolves. */
   resumeInteraction(id: string, now = this.now()): void {
     if (!this.active || !this.pendingInteractionIds.delete(id)) return;
-    if (this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0) {
+    if (!this.isPaused()) {
       this.pauseStartedAt = null;
       this.requestStartedAt = now;
+      if (this.interactionContinuedToolBatch) {
+        // Carry the tool-batch window across human approval time so a subsequent
+        // tool call from the same LLM response is not misclassified as a new step.
+        this.lastToolBoundaryAt = now;
+        this.interactionContinuedToolBatch = false;
+      }
       this.startHeartbeat(now);
     }
   }
@@ -237,6 +287,8 @@ export class AcpGenerationTiming {
     if (!this.active) return;
     this.sampleClock(now);
     this.meter.pause(now);
+    this.lastToolBoundaryAt = null;
+    this.lastToolStepPaired = false;
     this.requestStartedAt = now;
   }
 
@@ -248,9 +300,17 @@ export class AcpGenerationTiming {
     if (!this.active) return false;
     this.sampleClock(now);
     if (!this.reliable) return false;
+    const settlingLastUnpaired = !this.stepStreamed
+      && !this.stepSettledByRequestUsage
+      && this.lastUnpairedStep !== null
+      && (!this.isPaused() || this.stepPairedByContinuation);
     const nextTotal = this.settledRequestOutput + requestUsage.outputTokens;
-    const wallEnd = this.pauseStartedAt ?? now;
-    const requestWallMs = Math.max(0, wallEnd - this.requestStartedAt);
+    const wallEnd = settlingLastUnpaired
+      ? this.lastUnpairedStep!.wallEnd
+      : (this.pauseStartedAt ?? now);
+    const requestWallMs = settlingLastUnpaired
+      ? this.lastUnpairedStep!.requestWallMs
+      : this.unsettledActiveWallMs + (this.isPaused() ? 0 : Math.max(0, wallEnd - this.requestStartedAt));
     const server = requestUsage.durationMs !== undefined
       ? { tokens: requestUsage.outputTokens, ms: requestUsage.durationMs }
       : undefined;
@@ -263,11 +323,30 @@ export class AcpGenerationTiming {
     } else {
       this.allSettledRequestsReportedThought = false;
     }
-    this.stepSettledByRequestUsage = true;
-    this.currentStepUnstreamed = false;
-    this.stepStreamed = false;
-    if (this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0) {
-      this.requestStartedAt = now;
+    if (settlingLastUnpaired) {
+      this.unsettledActiveWallMs = Math.max(0, this.unsettledActiveWallMs - this.lastUnpairedStep!.requestWallMs);
+      this.unpairedSteps = Math.max(0, this.unpairedSteps - 1);
+      this.lastUnpairedStep = null;
+      this.lastToolStepPaired = true;
+      if (this.isPaused()) {
+        this.stepSettledByRequestUsage = true;
+        this.currentStepUnstreamed = false;
+      }
+    } else {
+      if (this.stepSettledByRequestUsage && this.unpairedSteps > 0) {
+        this.unpairedSteps -= 1;
+      }
+      this.unsettledActiveWallMs = 0;
+      this.lastUnpairedStep = null;
+      this.lastToolBoundaryAt = null;
+      this.lastToolStepPaired = false;
+      this.stepSettledByRequestUsage = true;
+      this.stepPairedByContinuation = false;
+      this.currentStepUnstreamed = false;
+      this.stepStreamed = false;
+      if (!this.isPaused()) {
+        this.requestStartedAt = now;
+      }
     }
     const snapshot = this.meter.snapshot(now);
     if (!snapshot) return false;
@@ -289,22 +368,29 @@ export class AcpGenerationTiming {
     if (!this.reliable) return;
     const remaining = usage.outputTokens - this.settledRequestOutput;
     if (remaining <= 0) return;
-    if (this.sawUnpairedStep || (this.currentStepUnstreamed && !this.stepSettledByRequestUsage)) {
-      this.sawUnpairedStep = true;
+    if (this.hasUnpairedSteps()) {
+      this.unpairedSteps = Math.max(1, this.unpairedSteps);
       this.meter.pause(now);
       return;
     }
     const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
-    const requestWallMs = Math.max(0, now - this.requestStartedAt);
+    const requestWallMs = this.unsettledActiveWallMs
+      + (this.isPaused() ? 0 : Math.max(0, now - this.requestStartedAt));
     this.meter.settle(usage.outputTokens, now, stepThought, requestWallMs);
+    this.unsettledActiveWallMs = 0;
+    this.lastUnpairedStep = null;
     this.settledRequestOutput = usage.outputTokens;
     this.settledRequestCount += 1;
     this.reportedOutputTokens = usage.outputTokens;
     if (stepThought !== undefined) this.settledRequestThoughtTokens += stepThought;
     else this.allSettledRequestsReportedThought = false;
     this.stepSettledByRequestUsage = true;
+    this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
     this.stepStreamed = false;
+    if (!this.isPaused()) {
+      this.requestStartedAt = now;
+    }
   }
 
   /**
@@ -320,7 +406,7 @@ export class AcpGenerationTiming {
     this.sampleClock(now);
     this.stopHeartbeat();
     const turnDurationMs = wasActive ? Math.max(0, now - this.turnStartedAt) : 0;
-    const hadUnpaired = this.sawUnpairedStep || (this.currentStepUnstreamed && !this.stepSettledByRequestUsage);
+    const hadUnpaired = this.hasUnpairedSteps();
 
     if (!wasActive || !this.reliable) {
       this.meter.invalidate();
@@ -332,26 +418,18 @@ export class AcpGenerationTiming {
     }
 
     const finalOutput = usage?.outputTokens;
-    if (finalOutput !== undefined) {
-      if (finalOutput > this.settledRequestOutput) {
-        if (!hadUnpaired) {
-          const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
-          const requestWallMs = Math.max(0, now - this.requestStartedAt);
-          this.meter.settle(finalOutput, now, stepThought, requestWallMs);
-          this.settledRequestOutput = finalOutput;
-          this.reportedOutputTokens = finalOutput;
-          this.meter.stop(finalOutput, now);
-        } else {
-          // Mixed unstreamed tool calls without per-request usage: keep streamed readings
-          // rather than inflating speed by dividing all turn output by partial stream time.
-          this.meter.stop(undefined, now);
-        }
-      } else {
-        this.meter.stop(finalOutput, now);
-      }
-    } else {
-      this.meter.stop(undefined, now);
+    if (finalOutput !== undefined && finalOutput > this.settledRequestOutput && !hadUnpaired) {
+      const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
+      const requestWallMs = this.unsettledActiveWallMs
+        + (this.isPaused() ? 0 : Math.max(0, now - this.requestStartedAt));
+      this.meter.settle(finalOutput, now, stepThought, requestWallMs);
+      this.unsettledActiveWallMs = 0;
+      this.settledRequestOutput = finalOutput;
+      this.reportedOutputTokens = finalOutput;
+    } else if (this.settledRequestCount > 0 && this.stepStreamed) {
+      this.meter.finishUnreportedRequest(now);
     }
+    this.meter.stop(hadUnpaired ? undefined : finalOutput, now);
 
     const finalSnapshot = this.meter.snapshot(now);
     const trace = this.meter.trace();
@@ -386,7 +464,7 @@ export class AcpGenerationTiming {
       ...(tokenSpeed ? { tokenSpeed } : {}),
       outputTokens: this.reportedOutputTokens,
       durationMs: elapsedMs,
-      openStartedAt: this.active && this.pendingToolIds.size === 0 && this.pendingInteractionIds.size === 0
+      openStartedAt: this.active && !this.isPaused()
         ? this.requestStartedAt
         : null,
       reliable: this.reliable,
@@ -399,12 +477,48 @@ export class AcpGenerationTiming {
     this.active = false;
   }
 
-  private closeToolPauseBoundary(now: number): void {
-    if (this.currentStepUnstreamed && !this.stepSettledByRequestUsage) {
-      this.sawUnpairedStep = true;
+  private isPaused(): boolean {
+    return this.pendingToolIds.size > 0 || this.pendingInteractionIds.size > 0;
+  }
+
+  private currentStepIsUnpaired(): boolean {
+    return this.currentStepUnstreamed
+      && !this.stepSettledByRequestUsage
+      && !this.stepPairedByContinuation;
+  }
+
+  private hasUnpairedSteps(): boolean {
+    return this.unpairedSteps > 0 || this.currentStepIsUnpaired();
+  }
+
+  private isWithinSameStepToolGap(now: number): boolean {
+    return !this.stepStreamed
+      && !this.stepSettledByRequestUsage
+      && this.lastToolBoundaryAt !== null
+      && now >= this.lastToolBoundaryAt
+      && now - this.lastToolBoundaryAt < ACP_SAME_STEP_TOOL_CONTINUATION_GAP_MS;
+  }
+
+  private closeToolPauseBoundary(now: number, allowContinuation: boolean): void {
+    const wasUnpaired = this.currentStepIsUnpaired();
+    if (wasUnpaired) {
+      this.unpairedSteps += 1;
+      this.lastUnpairedStep = {
+        wallEnd: this.pauseStartedAt ?? now,
+        requestWallMs: this.unsettledActiveWallMs,
+      };
+    } else if (!this.stepPairedByContinuation || this.stepSettledByRequestUsage) {
+      this.lastUnpairedStep = null;
     }
+    const stepPaired = this.stepPairedByContinuation
+      ? (this.lastToolStepPaired || this.stepSettledByRequestUsage)
+      : !wasUnpaired;
+    this.lastToolStepPaired = allowContinuation && stepPaired;
+    this.lastToolBoundaryAt = allowContinuation ? now : null;
+    this.interactionContinuedToolBatch = false;
     this.stepStreamed = false;
     this.stepSettledByRequestUsage = false;
+    this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
     this.pauseStartedAt = null;
     this.requestStartedAt = now;
