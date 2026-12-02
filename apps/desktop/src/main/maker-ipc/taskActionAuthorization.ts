@@ -116,13 +116,13 @@ export function taskActionCallerKey(): string | undefined {
     : current?.sessionId ? `task:${current.sessionId}` : undefined;
 }
 export const TASK_ACTION_INPUT_GUARD = Symbol('task-action-input-guard');
-export type TaskActionDeliveryGuard = (() => Promise<void>) & {
+type TaskActionDeliveryCallbacks = {
   onSettled?: () => Promise<void>;
+  onRecordedDispatchRejected?: () => void;
 };
+export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks;
 type GuardedInput = AgentInputQueuedMessage & {
-  [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & {
-    onSettled?: () => Promise<void>;
-  };
+  [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & TaskActionDeliveryCallbacks;
 };
 
 const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED'): Decision => ({
@@ -373,8 +373,9 @@ export function bindTaskActionInput(
   const current = actionContext.getStore();
   const validate = deliveryGuard ?? current?.assertDeliveryCurrent;
   if (!validate) return;
-  const onSettled =
-    deliveryGuard?.onSettled ?? (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onSettled;
+  const previous = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  const onSettled = deliveryGuard?.onSettled ?? previous?.onSettled;
+  const onRecordedDispatchRejected = deliveryGuard?.onRecordedDispatchRejected ?? previous?.onRecordedDispatchRejected;
   const text = item.text;
   const clientId = item.clientId;
   item.taskActionRequiresAuthorization = true;
@@ -384,6 +385,11 @@ export function bindTaskActionInput(
     await validate();
   };
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onSettled = onSettled;
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onRecordedDispatchRejected = onRecordedDispatchRejected;
+}
+
+export function notifyRecordedTaskActionDispatchRejected(item: AgentInputQueuedMessage): void {
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onRecordedDispatchRejected?.();
 }
 
 /** Delivery/discard cleanup uses the existing queue lifecycle, never authorizes a retry. */
@@ -428,7 +434,9 @@ export function acceptTaskActionRecoveryCopy(
   // Only the authorization check is waived: the original's settle callback (releasing the receiver
   // claim and sender receipt) still has to run once the copy is dispatched or discarded.
   const accepted: NonNullable<GuardedInput[typeof TASK_ACTION_INPUT_GUARD]> = async () => {};
-  accepted.onSettled = (original as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onSettled;
+  const originalGuard = (original as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  accepted.onSettled = originalGuard?.onSettled;
+  accepted.onRecordedDispatchRejected = originalGuard?.onRecordedDispatchRejected;
   (copy as GuardedInput)[TASK_ACTION_INPUT_GUARD] = accepted;
   return copy;
 }

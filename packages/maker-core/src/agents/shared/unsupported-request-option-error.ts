@@ -1,7 +1,7 @@
 /**
  * Upstream 对「可选的请求增强字段」的确定性拒收（HTTP 400）。
  *
- * 已确认的三种形态：
+ * 已确认的四种形态：
  * 1. Console Go / OpenCode Zen-Go 的 GLM 上游（2026-09-20）：
  *    `"prompt_cache_retention" is not supported by this endpoint; use "prompt_cache_options"`。
  * 2. 政企/内网自定义 OpenAI 兼容网关（issue #5878，2026-10-12，Pi 1.0.2 实测复现）：
@@ -10,12 +10,17 @@
  * 3. 自定义网关（issue #6649）：`未知请求字段：prompt_cache_retention`，
  *    或 HTTP 400 下 `UNKNOWN_FIELD` + `data.field` 精确点名缓存字段。
  *
+ * 4. OpenCode Go portable routing（2026-12-02）：
+ *    `prompt_cache_retention: requires a native Responses target`。
+ *
  * 这些都是 400 而非网络/容量问题，原样重试必败；恢复动作是让 host 记住该 provider/model
  * 不接受该字段，改写 models.json 的 compat 后重放同一轮请求（PI provider compat 自愈）。
  *
- * 判据只认「被点名的可选字段 + 明确的 not supported/unsupported/未知请求字段 措辞或结构化 UNKNOWN_FIELD」同时出现：
- * 普通 400（鉴权/参数值错误/未点名已知字段）不满足；结构化错误的 `param` 缺省、null 或空字符串
- * 表示未指定参数；其他值必须点名这两类字段之一，避免误判其他参数错误。
+ * 判据只认「被点名的可选字段 + 明确的拒收措辞或结构化 UNKNOWN_FIELD」同时出现：
+ * 拒收措辞包括 not supported/unsupported、未知请求字段，以及 portable routing 的
+ * `requires a native Responses target`。普通 400（鉴权/参数值错误/未点名已知字段）不满足；
+ * 结构化错误的 `param` 缺省、null 或空字符串表示未指定参数；其他值必须点名这两类字段之一，
+ * 避免误判其他参数错误。
  */
 export const UNSUPPORTED_REQUEST_OPTION_REASON = 'unsupported-request-option';
 
@@ -29,11 +34,12 @@ const CACHE_FIELDS = ['prompt_cache_retention', 'prompt_cache_key'] as const;
 // `\b` 边界防止误匹配 prompt_cache_keyword / prompt_cache_retention_policy 之类的长字段。
 const CACHE_FIELD_RE = /\bprompt_cache_(?:retention|key)\b/i;
 // A relationship in the same short clause, not two keywords anywhere in the error.
-const REJECTED_FIELD_RE = /(?:unsupported\s+(?:request\s+)?parameters?(?:\(s\))?\s*:\s*[\x60"'\\\s]*(prompt_cache_(?:retention|key))\b|\b(prompt_cache_(?:retention|key))\b[\x60"'\\\s]*(?:is\s+(?:not\s+supported|unsupported)|isn't\s+supported)|未知请求字段\s*[:：][\x60"'\\\s]*(prompt_cache_(?:retention|key))\b)/i;
+const REJECTED_FIELD_RE = /(?:unsupported\s+(?:request\s+)?parameters?(?:\(s\))?\s*:\s*[\x60"'\\\s]*(prompt_cache_(?:retention|key))\b|\b(prompt_cache_(?:retention|key))\b[\x60"'\\\s]*(?:is\s+(?:not\s+supported|unsupported)|isn't\s+supported)|\b(prompt_cache_(?:retention|key))\b[\x60"'\\\s]*:?\s*requires\s+(?:a\s+)?native\s+responses\s+target\b|未知请求字段\s*[:：][\x60"'\\\s]*(prompt_cache_(?:retention|key))\b)/i;
 
 export function isUnsupportedRequestOptionErrorMessage(message: string): boolean {
   if (typeof message !== 'string' || message.length === 0 || message.length > 64 * 1024) return false;
-  const status = /^\s*(\d{3})\s*:/.exec(message);
+  const status = /^\s*(\d{3})\s*:/.exec(message)
+    ?? /^\s*[^\r\n{]*?\bAPI error\s*\((\d{3})\)\s*:/.exec(message);
   if (status && status[1] !== '400') return false;
   let text = message;
   const jsonStart = message.indexOf('{');

@@ -7,7 +7,7 @@ import { setNewMakerDraftCache, syncNewMakerDraftCache } from '../../maker-host/
 const host = vi.hoisted(() => ({ owner: 'owner:1', enabled: true, connected: true, agents: ['codex'],
   enableSecond: false, providers: vi.fn(), remote: vi.fn(), remotePlugin: vi.fn(), pluginEngines: vi.fn((): unknown[] => []) }));
 vi.mock('../pluginEnginesIpc.js', () => ({ listPluginEngineViews: host.pluginEngines }));
-vi.mock('../../remote-agent/controller/deviceCatalog.js', () => ({
+vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
   readRemoteProviderRoute: host.remote,
   readRemotePluginEngines: host.remotePlugin,
 }));
