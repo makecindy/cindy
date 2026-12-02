@@ -1328,8 +1328,8 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(screen.getByText('本轮消耗：$0.70')).toBeTruthy();
     expect(screen.getByText(/^197/)).toBeTruthy();
     expect(screen.getByText('按模型拆分：')).toBeTruthy();
-    expect(screen.getByText('· claude-fable-5 $0.20')).toBeTruthy();
-    expect(screen.getByText('· claude-opus-5 $0.50')).toBeTruthy();
+    expect(screen.getByText('· Fable 5 $0.20')).toBeTruthy();
+    expect(screen.getByText('· Opus 5 $0.50')).toBeTruthy();
     expect(screen.queryByText('最后一个 SDK 分段')).toBeNull();
   });
 

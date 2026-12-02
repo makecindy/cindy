@@ -48,8 +48,12 @@ describe('formatModelShort', () => {
   });
 
   it('认不出 → 回退 (空串原样)', () => {
-    expect(formatModelShort('deepseek-v3')).toBe('deepseek-v3');
+    expect(formatModelShort('private-model')).toBe('private-model');
     expect(formatModelShort('')).toBe('');
+  });
+
+  it('DeepSeek 模型显示简短标签', () => {
+    expect(formatModelShort('deepseek-v3')).toBe('DeepSeek V3');
   });
 });
 
