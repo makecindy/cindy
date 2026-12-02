@@ -1,4 +1,7 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey } from '@/theme/wallpaper';
+import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -36,6 +39,11 @@ export default function CompanionDirectMessages() {
   const deviceId = typeof params.deviceId === 'string' ? params.deviceId : '';
   const botId = typeof params.botId === 'string' ? params.botId : '';
   const threadId = typeof params.threadId === 'string' ? params.threadId : '';
+  const cloudHome = useCloudCompanionHome(Boolean(botId));
+  const isCloudBuddy = Boolean(
+    cloudHome.supported && cloudHome.actors.some((actor) => actor.kind === 'bot' && actor.externalId === botId),
+  );
+  useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, isCloudBuddy));
   const { t, i18n } = useTranslation();
   const router = useRouter();
   const { colors } = useTheme();

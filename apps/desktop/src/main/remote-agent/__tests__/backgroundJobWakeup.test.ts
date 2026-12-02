@@ -3,19 +3,21 @@
  * - 生产入口与可观察结果：
  *   1. `RemoteExecBackgroundNotifier` / `formatBackgroundJobContinuationMessage`：验证工作类后台命令退出后的防抖合并、
  *      隐藏续跑派发、已读去重/撤回、用户停止（`onAbort`）隔离代次及句柄释放（`dispose`）边界；
- *   2. `RemoteExecutor.callTool('Bash' | 'BashOutput' | 'KillShell')` 与 `toolDefinitions()`：验证真实子进程
- *      `work` vs `service` 分类、自然退出回调、主动终止与已读观察回调，以及工具描述中的自动通知提示。
+ *   2. `RemoteExecutor.callTool('Bash' | 'BashOutput' | 'KillShell')` 与 `toolDefinitions()`：控制 spawn 返回的
+ *      ChildProcess 的退出事件，验证 `work` vs `service` 分类、退出回调、主动终止与已读观察回调及自动通知提示。
  * - Bug／规则依据：2026-11-30 远程 ACP 会话 `86588a6c` 两次中断事故（`cindy_exec` 后台命令完成后无退出唤醒，模型漏调或幻觉声称调用
  *   `schedule` 即永久停住）；`packages/maker-core/src/agents/claude-code/background-command-kind.ts` 的 `work` vs `service` 契约。
- * - 现有覆盖缺口：`executor.test.ts` 与 `connectionPool.test.ts` 仅验证手动 `BashOutput` 轮询，未覆盖退出自动唤醒、去重撤回与 `abort` 隔离。
- * - 最小失败输入：远程 `Bash(run_in_background: true)` 启动的 `work` 命令自然退出后不触发 `dispatch`，或 `service`/`KillShell`/pre-abort 作业误触发唤醒。
- * - tier：unit（纯状态机用例使用 fake timers；执行器用例复用文件级临时目录与瞬时子进程，单文件总耗时 < 3s）。
+ * - 现有覆盖缺口：原执行器用例把 Windows shell 必须在 5 秒内退出混入通知契约（CI run 46694121244）；
+ *   没有退出事件时数组为空不能区分 shell 尚未退出与通知丢失。真实 Windows shell 通知 smoke 复用 `executor.test.ts`。
+ * - 最小失败输入：保持 `work` 子进程运行超过原 5 秒预算，再发 exit；以及 `service`/KillShell/close 后发 exit、启动准备期间停止。
+ * - tier：unit（只替换 spawn，保留实际执行器、ShellSession、临时脚本和输出读取；事件与时间可控，无外部进程启动等待）。
  */
+import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS,
@@ -27,6 +29,11 @@ import {
 import { RemoteExecutor } from '../executor/executor';
 import { ExecutorGate } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn() };
+});
 
 const text = (result: { content: Array<{ type: string; text?: string }> }) =>
   result.content.map((item) => item.text ?? '').join('\n');
@@ -285,6 +292,23 @@ describe('RemoteExecBackgroundNotifier', () => {
 describe('RemoteExecutor background exit notifications', () => {
   let root: string;
   let project: string;
+  let children: ChildProcess[];
+
+  beforeEach(() => {
+    children = [];
+    // Keep shell preparation/notification registration real; only the OS process
+    // lifetime is controlled. A slow shell is still running, not a lost exit event.
+    vi.mocked(spawn).mockImplementation(() => {
+      const child = new ChildProcess();
+      children.push(child);
+      return child;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
 
   beforeAll(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-bg-wakeup-'));
@@ -317,6 +341,7 @@ describe('RemoteExecutor background exit notifications', () => {
   }
 
   it('notifies on work command exit, skips service commands, and suppresses on KillShell / close', async () => {
+    vi.useFakeTimers();
     const exits: Array<{ event: BackgroundJobExitEvent; epoch: number }> = [];
     const observed: string[] = [];
     const epoch = 3;
@@ -340,12 +365,15 @@ describe('RemoteExecutor background exit notifications', () => {
       expect(workId).toBeTruthy();
       expect(workStarted).toContain('notified automatically when it finishes');
 
-      await vi.waitFor(() => {
-        expect(exits).toContainEqual({
-          event: { id: workId!, exitCode: 7, errored: false },
-          epoch: 3,
-        });
-      }, { timeout: 5_000 });
+      expect(children).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(exits).toEqual([]);
+      expect(text(await executor.callTool('BashOutput', { bash_id: workId }))).toContain('<status>running</status>');
+      children[0]!.emit('exit', 7, null);
+      expect(exits).toEqual([{
+        event: { id: workId!, exitCode: 7, errored: false },
+        epoch: 3,
+      }]);
 
       const readRes = text(await executor.callTool('BashOutput', { bash_id: workId }));
       expect(readRes).toContain('<status>completed</status>');
@@ -361,10 +389,10 @@ describe('RemoteExecutor background exit notifications', () => {
       expect(serviceId).toBeTruthy();
       expect(serviceStarted).not.toContain('notified automatically');
 
-      await vi.waitFor(async () => {
-        const res = text(await executor.callTool('BashOutput', { bash_id: serviceId }));
-        expect(res).toContain('<status>completed</status>');
-      }, { timeout: 5_000 });
+      expect(children).toHaveLength(2);
+      children[1]!.emit('exit', 1, null);
+      const serviceOutput = text(await executor.callTool('BashOutput', { bash_id: serviceId }));
+      expect(serviceOutput).toContain('<status>completed</status>');
       expect(exits.some((item) => item.event.id === serviceId)).toBe(false);
 
       // 3. Killed work command triggers onObserved and does NOT fire onExit.
@@ -377,6 +405,9 @@ describe('RemoteExecutor background exit notifications', () => {
       const killRes = text(await executor.callTool('KillShell', { shell_id: killedId }));
       expect(killRes).toContain('Successfully killed');
       expect(observed).toContain(killedId);
+      expect(children).toHaveLength(3);
+      children[2]!.emit('exit', 1, null);
+      expect(text(await executor.callTool('BashOutput', { bash_id: killedId }))).toContain('<status>killed</status>');
       expect(exits.some((item) => item.event.id === killedId)).toBe(false);
 
       // 4. Closing executor terminates remaining work commands without firing onExit.
@@ -387,6 +418,8 @@ describe('RemoteExecutor background exit notifications', () => {
       const closedId = /ID: (bash_[0-9a-f]+)/.exec(closedStarted)?.[1];
       expect(closedId).toBeTruthy();
       await executor.close();
+      expect(children).toHaveLength(4);
+      children[3]!.emit('exit', 1, null);
       expect(exits.some((item) => item.event.id === closedId)).toBe(false);
     } finally {
       await executor.close();
@@ -427,12 +460,12 @@ describe('RemoteExecutor background exit notifications', () => {
       expect(jobId).toBeTruthy();
       expect(startedText).not.toContain('notified automatically');
 
-      await vi.waitFor(() => {
-        expect(exits).toContainEqual({
-          event: { id: jobId!, exitCode: 0, errored: false },
-          epoch: 1,
-        });
-      }, { timeout: 5_000 });
+      expect(children).toHaveLength(1);
+      children[0]!.emit('exit', 0, null);
+      expect(exits).toEqual([{
+        event: { id: jobId!, exitCode: 0, errored: false },
+        epoch: 1,
+      }]);
     } finally {
       await executor.close();
     }

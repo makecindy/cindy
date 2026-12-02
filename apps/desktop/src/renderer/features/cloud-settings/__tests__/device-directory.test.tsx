@@ -579,43 +579,25 @@ describe('the card ⋯ menu', () => {
   );
 });
 
-describe('claiming another cloud Cindy and refusals on the card', () => {
+describe('no claiming and refusals on the card', () => {
   const cloudRow = () => row(CLOUD);
-  it('offers another one below the limit, asks first, and signs in the new one', async () => {
+  // Claiming new cloud instances is closed: an admitted owner with none sees no claim row, and one
+  // with an instance below the limit CIS reports sees no 「再领取一台」 or count.
+  it('offers no claim without an instance, nor another one below the limit', async () => {
+    api.instanceList!.mockResolvedValue([]);
+    renderDevices();
+    await waitFor(() => expect(api.instanceList).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claim' })).toBeNull();
+    expect(screen.queryByText('cloudSettings.onboarding.emptyTitle')).toBeNull();
+    cleanup();
     api.instanceList!.mockResolvedValue([view(CLOUD)]);
     api.instanceCapacity = vi.fn().mockResolvedValue({ limit: 2, used: 1 });
-    const added = view(PENDING, { loginRequired: true, ready: false, runtimeState: 'starting', nameSequence: 2 });
-    api.instanceClaim!.mockResolvedValue([view(CLOUD), added]);
     renderDevices();
-    const claim = await screen.findByRole('button', { name: 'cloudSettings.onboarding.claimAnother' });
-    expect(screen.getByText('cloudSettings.onboarding.capacity 1 2')).toBeTruthy();
-    // Declined: nothing is claimed.
-    fireEvent.click(claim);
-    await waitFor(() => expect(mock.confirm).toHaveBeenCalledTimes(1));
+    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
+    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
+    expect(screen.queryByText('cloudSettings.onboarding.capacity 1 2')).toBeNull();
     expect(api.instanceClaim).not.toHaveBeenCalled();
-    mock.confirm.mockResolvedValue(true);
-    fireEvent.click(claim);
-    await waitFor(() => expect(api.instanceClaim).toHaveBeenCalledExactlyOnceWith({ another: true }));
-    expect(mock.confirm).toHaveBeenLastCalledWith(
-      expect.objectContaining({ title: 'cloudSettings.onboarding.claimAnotherTitle' }),
-    );
-    // The new one waits for its sign-in, which opens on its own.
-    const login = (window as unknown as { electronAPI: { cloudLoginWindow: { open: ReturnType<typeof vi.fn> } } })
-      .electronAPI.cloudLoginWindow.open;
-    await waitFor(() => expect(login).toHaveBeenCalledWith({ deviceId: PENDING }));
-  });
-
-  it('offers no further one at the limit or when CIS does not say', async () => {
-    api.instanceList!.mockResolvedValue([view(CLOUD)]);
-    api.instanceCapacity = vi.fn().mockResolvedValue({ limit: 1, used: 1 });
-    renderDevices();
-    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
-    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
-    cleanup();
-    api.instanceCapacity = vi.fn().mockResolvedValue(null);
-    renderDevices();
-    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
-    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
   });
 
   it('says why CIS refused a wake, without a retry or a read-back', async () => {

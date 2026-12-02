@@ -1206,6 +1206,64 @@ describe('Orca lead/worker dispatcher', () => {
     expect(commit).toHaveBeenCalledTimes(1);
   });
 
+  it('tags direct Worker createOpts before registering recovery receipt and skips aborted turns', async () => {
+    const order: string[] = [];
+    const taggedOpts = new WeakSet<object>();
+    const controller = new AbortController();
+    const rememberDirectWorkerInput = vi.fn(
+      (_runtime: object, _generation: number, _item: AgentInputQueuedMessage, _signal: AbortSignal) => {
+        order.push('remember');
+        return () => {};
+      },
+    );
+    const tagDirectWorkerCreateOpts = vi.fn(
+      async (_sid: string, opts: AgentInputQueuedMessage['createOpts']) => {
+        order.push('tag');
+        taggedOpts.add(opts);
+      },
+    );
+    const liveSession = createLiveSession(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    Object.assign(liveSession, { getTurnGeneration: () => 1 });
+    const h = createHarness({
+      getLiveSession: vi.fn(() => liveSession),
+      directWorkerRecovery: {
+        getInputAbortSignal: () => controller.signal,
+        tagDirectWorkerCreateOpts,
+        rememberDirectWorkerInput,
+      },
+    });
+
+    const dispatched = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Run with smart routing',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'direct-tag-test' },
+    });
+    expect(dispatched).toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(order).toEqual(['tag', 'remember']);
+    expect(tagDirectWorkerCreateOpts).toHaveBeenCalledTimes(1);
+    expect(rememberDirectWorkerInput).toHaveBeenCalledTimes(1);
+    expect(taggedOpts.has(rememberDirectWorkerInput.mock.calls[0]![2].createOpts)).toBe(true);
+
+    // If the turn is aborted while tagging awaits, do not register a stale direct receipt.
+    rememberDirectWorkerInput.mockClear();
+    tagDirectWorkerCreateOpts.mockImplementationOnce(async () => {
+      controller.abort();
+    });
+    await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Aborted during tag',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'direct-tag-abort-test' },
+    });
+    expect(rememberDirectWorkerInput).not.toHaveBeenCalled();
+  });
+
   it('rolls back a resumed accepted race before queueing and accepts it again on drain', async () => {
     const accepted = vi.fn();
     const rollback = vi.fn();

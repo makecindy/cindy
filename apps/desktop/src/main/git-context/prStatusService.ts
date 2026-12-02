@@ -239,7 +239,9 @@ export class PrStatusService {
       if (
         result.provider === 'gitlab' &&
         !result.ok &&
-        (result.reason === 'glab-missing' || result.reason === 'glab-not-logged-in')
+        (result.authExpired === true ||
+          result.reason === 'glab-missing' ||
+          result.reason === 'glab-not-logged-in')
       ) {
         this.cache.delete(key);
       }
@@ -356,13 +358,20 @@ export class PrStatusService {
   }
 
   private maskRemoteResult(r: PrStatusResult): PrStatusResult {
-    return !r.ok &&
-      (r.reason === 'gh-missing' ||
-        r.reason === 'gh-not-logged-in' ||
-        r.reason === 'glab-missing' ||
-        r.reason === 'glab-not-logged-in')
-      ? { ...r, reason: 'no-token' }
-      : r;
+    if (r.ok) return r;
+    const reason =
+      r.reason === 'gh-missing' ||
+      r.reason === 'gh-not-logged-in' ||
+      r.reason === 'glab-missing' ||
+      r.reason === 'glab-not-logged-in'
+        ? 'no-token'
+        : r.reason;
+    if (reason === r.reason && r.authExpired === undefined) return r;
+    return {
+      ok: false,
+      ...prStatusQuery(r),
+      reason,
+    };
   }
 
   private computeExpiresAt(q: PrStatusQuery, cached: CacheEntry): number {
@@ -477,6 +486,7 @@ export class PrStatusService {
             read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
               ? 'no-token'
               : read.reason,
+          ...('authExpired' in read && read.authExpired ? { authExpired: true } : {}),
         },
       };
     }
@@ -514,7 +524,12 @@ export class PrStatusService {
       if (status === 401) {
         if (gitlab) this.deps.rejectGitlabToken?.(q.host!);
         return {
-          result: { ok: false, ...base, reason: gitlab ? 'glab-not-logged-in' : 'gh-not-logged-in' },
+          result: {
+            ok: false,
+            ...base,
+            reason: gitlab ? 'glab-not-logged-in' : 'gh-not-logged-in',
+            ...(gitlab ? { authExpired: true } : {}),
+          },
         };
       }
       if (status === 404) return { result: { ok: false, ...base, reason: 'not-found' } };

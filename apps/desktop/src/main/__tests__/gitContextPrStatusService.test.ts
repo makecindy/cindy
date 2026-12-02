@@ -628,7 +628,11 @@ describe('GitLab MR status', () => {
       return 'fixture';
     })).toMatchObject({ ok: false });
     cli.rejectToken(q.host);
-    expect(await readGitlabStatusToken(q.host, cli, () => owner, async () => null)).toEqual({ ok: false, reason: 'glab-not-logged-in' });
+    expect(await readGitlabStatusToken(q.host, cli, () => owner, async () => null)).toEqual({
+      ok: false,
+      reason: 'glab-not-logged-in',
+      authExpired: true,
+    });
   });
 
   // The title bar should remain usable on self-managed instances with an older GraphQL schema.
@@ -832,7 +836,10 @@ describe('GitLab MR status', () => {
     expect(gitlab).not.toHaveBeenCalled();
     read.mockResolvedValue({ ok: true, token: 'fake-token' });
     expect(await service.getStatuses([q])).toEqual([
-      { ...q, ok: false, reason: 'glab-not-logged-in' },
+      { ...q, ok: false, reason: 'glab-not-logged-in', authExpired: true },
+    ]);
+    expect(await service.getStatuses([q], { remote: true })).toEqual([
+      { ...q, ok: false, reason: 'no-token' },
     ]);
     expect(read).toHaveBeenCalledWith(q.host);
     expect(reject).toHaveBeenCalledWith(q.host);

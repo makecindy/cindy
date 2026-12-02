@@ -2,6 +2,19 @@
 
 > 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件记录对应能力的增量协议与旧端降级。
 
+`github` 复用 `cindy_helper` registry 和原有整包批准，清单新增声明通过既有安装/更新确认展示。
+Desktop 插件和 Agent 使用原来的三类 PR 读取，以及 `manage_session_prs` 和 `find_pr_sessions`。
+插件管理关联须指定 `session_id`。本机与同账号跨电脑的反查读取目标 owner 数据库，沿用原任务可见性和 PR 选择器。
+当前 Node Host 未装配这组。旧执行宿主保留未知的清单组，调用者按不支持处理。
+
+跨电脑沿用 [GitHub 读取通道](github-public-read.md)及 `github-read-v1` 协商。
+插件写入使用 `{method:'manage_plugin_session_prs', args, pluginId}`，`pluginId` 由发起宿主从真实执行上下文取得，
+通用 Renderer 转发入口拒绝此方法。接收端只接受原同账号控制链路的 `link-open` 声明过 `github-plugin-origin-v1` 的请求，
+订阅 metadata 不授予此能力。接收端在写入前复核链路与目标 owner，记录 `associationOrigin` 为 `plugin:<id>`。
+反查使用 `{method:'find_pr_sessions', args}`，由目标电脑生成任务链接。对于不认识新增方法或原通道的目标，返回
+`GITHUB_READ_UNSUPPORTED`。插件写入不降级到不保留来源的旧方法，Agent 原有方法继续使用原路径。
+未新增 IPC channel、relay 消息、数据库结构或批准记录，官方及自建中转继续透传现有 invoke 和 invoke-result。
+
 `usage` 增量注册 `get_session_quota({sessionId})`，复用已有安装批准、同账号订阅账户读取和收到的分享额度通道。
 宿主在当前账号任务库解析实际执行路线。响应仅投影额度和来源类别，时间统一为 Unix 毫秒；缺少明确归属或权限时返回
 `unavailable`。旧端不支持时不回退其它任务或电脑。沿用原 Device Link 通道、请求字段和分享授权；
