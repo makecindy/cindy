@@ -18,6 +18,13 @@ export interface SessionRemovalAdvanceOptions {
   onNoNext?: () => void;
 }
 
+export interface SessionRemovalAdvanceHandle {
+  /** Switch in-place (or call `onNoNext`) after the removal succeeds. Idempotent one-shot. */
+  commit: () => boolean;
+  /** Release any pending local-removal coordination when cancelled or failed. Idempotent. */
+  cancel: () => void;
+}
+
 export interface VisibleHomeSessionSnapshot {
   /** Visible pending items in `inbox-inbox` in display order. */
   inboxPendingItems: RemoteSessionListItem[];
@@ -43,11 +50,11 @@ export interface SidebarSessionRemovalBridge {
   readSnapshot: ((options?: Pick<VisibleHomeSessionListInput, 'includeArchived' | 'excludedTarget'>) => VisibleHomeSessionSnapshot) | null;
   /** Registered by HomeSurface: prepares priority-hold / worker target before switching to the next row. */
   prepareNextSelection: ((item: RemoteSessionListItem) => RemoteSessionListItem) | null;
-  /** Provided by SessionTaskLayout: snapshots before removal and returns a one-shot dual-pane advance commit. */
+  /** Provided by SessionTaskLayout: snapshots before removal and returns a paired commit/cancel handle. */
   prepareAdvance: ((
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
-  ) => (() => boolean) | null) | null;
+  ) => SessionRemovalAdvanceHandle | null) | null;
 }
 
 export function sessionRemovalIdentityKey(target: SessionRemovalIdentity): string {

@@ -22,6 +22,8 @@ import { switchDrawerSessionInPlace, taskListSessionTarget, type SessionRoutePar
 import {
   isSameSessionRemovalTarget,
   pickNextSessionAfterRemoval,
+  sessionRemovalIdentityKey,
+  type SessionRemovalAdvanceHandle,
   type SessionRemovalAdvanceOptions,
   type SessionRemovalIdentity,
   type SidebarSessionRemovalBridge,
@@ -35,11 +37,11 @@ export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
   deferSendNavigationRef: RefObject<((leave: () => void) => boolean) | null>;
   newSessionActionRef: RefObject<(() => void) | null>;
-  /** Snapshot sidebar order before removing the current task; calling the returned closure switches in-place in dual-pane mode. */
+  /** Snapshot sidebar order before removing the current task; commit switches in-place in dual-pane mode, cancel releases pending coordination. */
   prepareSessionRemovalAdvance: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
-  ) => (() => boolean) | null;
+  ) => SessionRemovalAdvanceHandle | null;
 }
 
 /** Keep sidebar chrome outside the task lifetime. The keyed detail owns all
@@ -104,46 +106,82 @@ export function SessionTaskLayout({ children }: {
     prepareNextSelection: null,
     prepareAdvance: null,
   });
+  const pendingLocalRemovalsRef = useRef(new Map<string, Set<object>>());
+  const isLocalRemovalPending = useCallback((ownerDeviceId: string, removedSessionId: string) => {
+    const key = sessionRemovalIdentityKey({
+      sessionId: removedSessionId,
+      deviceId: ownerDeviceId,
+      source: 'side-chat',
+    });
+    return (pendingLocalRemovalsRef.current.get(key)?.size ?? 0) > 0;
+  }, []);
   const prepareSessionRemovalAdvance = useCallback((
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
-  ): (() => boolean) | null => {
+  ): SessionRemovalAdvanceHandle | null => {
     if (!persistentRef.current) return null;
     const isCurrent = () => focusedRef.current && isSameSessionRemovalTarget(currentSessionIdentityRef.current, target);
     if (!isCurrent()) return null;
     const before = sessionRemovalBridgeRef.current.readSnapshot?.({ includeArchived: options?.includeArchived });
+    const targetKey = sessionRemovalIdentityKey(target);
+    const token = {};
+    let activeTokens = pendingLocalRemovalsRef.current.get(targetKey);
+    if (!activeTokens) {
+      activeTokens = new Set();
+      pendingLocalRemovalsRef.current.set(targetKey, activeTokens);
+    }
+    activeTokens.add(token);
     let settled = false;
-    return () => {
-      if (settled || !isCurrent()) return false;
-      settled = true;
-      const live = persistentRef.current ? sessionRemovalBridgeRef.current.readSnapshot?.({
-        includeArchived: options?.includeArchived,
-        excludedTarget: target,
-      }) : undefined;
-      const nextItem = before && live && pickNextSessionAfterRemoval(before, live, target, {
-        ...options,
-        canSelect: (item) => taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id)) !== null,
-      });
-      if (!nextItem) {
-        options?.onNoNext?.();
-        return false;
-      }
-      const preparedItem = sessionRemovalBridgeRef.current.prepareNextSelection?.(nextItem) ?? nextItem;
-      const destination = taskListSessionTarget(preparedItem, id => remoteSessionStore.getSessionDeviceId(id))
-        ?? taskListSessionTarget(nextItem, id => remoteSessionStore.getSessionDeviceId(id));
-      if (!destination) {
-        options?.onNoNext?.();
-        return false;
-      }
-      const performSwitch = () => {
-        beforeSessionSwitchRef.current?.();
-        switchDrawerSessionInPlace(navigation, destination);
-      };
-      if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
-      return true;
+    const releasePendingRemoval = () => {
+      const tokens = pendingLocalRemovalsRef.current.get(targetKey);
+      if (!tokens) return;
+      tokens.delete(token);
+      if (tokens.size === 0) pendingLocalRemovalsRef.current.delete(targetKey);
+    };
+    return {
+      cancel: () => {
+        if (settled) return;
+        settled = true;
+        releasePendingRemoval();
+      },
+      commit: () => {
+        if (settled) return false;
+        settled = true;
+        releasePendingRemoval();
+        if (!isCurrent()) return false;
+        const live = persistentRef.current ? sessionRemovalBridgeRef.current.readSnapshot?.({
+          includeArchived: options?.includeArchived,
+          excludedTarget: target,
+        }) : undefined;
+        const nextItem = before && live && pickNextSessionAfterRemoval(before, live, target, {
+          ...options,
+          canSelect: (item) => taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id)) !== null,
+        });
+        if (!nextItem) {
+          options?.onNoNext?.();
+          return false;
+        }
+        const preparedItem = sessionRemovalBridgeRef.current.prepareNextSelection?.(nextItem) ?? nextItem;
+        const destination = taskListSessionTarget(preparedItem, id => remoteSessionStore.getSessionDeviceId(id))
+          ?? taskListSessionTarget(nextItem, id => remoteSessionStore.getSessionDeviceId(id));
+        if (!destination) {
+          options?.onNoNext?.();
+          return false;
+        }
+        const performSwitch = () => {
+          beforeSessionSwitchRef.current?.();
+          switchDrawerSessionInPlace(navigation, destination);
+        };
+        if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
+        return true;
+      },
     };
   }, [navigation]);
   sessionRemovalBridgeRef.current.prepareAdvance = prepareSessionRemovalAdvance;
+  const handleExternalSideChatRemoved = useCallback((): boolean => {
+    const advance = prepareSessionRemovalAdvance(currentSessionIdentityRef.current);
+    return advance ? advance.commit() : false;
+  }, [prepareSessionRemovalAdvance]);
   const runSidebarNavigation = useCallback((action: () => void) => {
     if (!deferSendNavigationRef.current?.(action)) action();
   }, []);
@@ -205,7 +243,8 @@ export function SessionTaskLayout({ children }: {
         />
       }>
       <SideChatTaskBoundary key={JSON.stringify([deviceId, sessionId])} deviceId={deviceId}
-        sessionId={sessionId} enabled={session?.source === 'side-chat'}>
+        sessionId={sessionId} enabled={session?.source === 'side-chat'}
+        isRemovalDeferred={isLocalRemovalPending} onRemoved={handleExternalSideChatRemoved}>
         <CindyMakeSessionGate sessionId={sessionId} deviceId={deviceId || undefined} ownsSessionSubscription
           renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
             <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}

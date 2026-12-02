@@ -20,7 +20,11 @@ import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { RenameSessionModal } from './RenameSessionModal';
 import { SessionOptionsPresenter } from './SessionOptionsExpoSheet';
 import { useSessionListActions } from './useSessionListActions';
-import type { SessionRemovalAdvanceOptions, SessionRemovalIdentity } from './sessionRemovalNavigation';
+import type {
+  SessionRemovalAdvanceHandle,
+  SessionRemovalAdvanceOptions,
+  SessionRemovalIdentity,
+} from './sessionRemovalNavigation';
 import { remoteSessionStore } from './remoteSessionStore';
 import { SessionEntryStatus } from './SessionEntryRecovery';
 import type { RemoteSession } from './types';
@@ -31,7 +35,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   prepareSessionRemovalAdvance?: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
-  ) => (() => boolean) | null;
+  ) => SessionRemovalAdvanceHandle | null;
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();

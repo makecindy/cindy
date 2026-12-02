@@ -64,7 +64,7 @@ function fixture() {
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
     remoteSessionStore: store, isExplicitRemoteNotFoundError, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
-    goBackToHome: vi.fn(), prepareSessionRemovalAdvance: undefined as undefined | ((target: unknown, options?: unknown) => () => boolean),
+    goBackToHome: vi.fn(), prepareSessionRemovalAdvance: undefined as undefined | ((target: unknown, options?: unknown) => { commit: () => boolean; cancel: () => void }),
     Alert: { alert: vi.fn() }, humanizeRemoteError: String,
     animateListChange: undefined, t: (key: string) => key,
     withNewSessionCreationRemoval: (_sid: string, _device: string, _status: string, remove: () => Promise<unknown>) => remove(),
@@ -143,13 +143,16 @@ describe('orphan task status actions', () => {
       if (!hasNext) onNoNext();
       return hasNext;
     });
+    const cancel = vi.fn(() => {
+      order.push('cancel');
+    });
     f.store.beginSessionListRemovalPreview.mockImplementation(() => {
       order.push('preview');
       return vi.fn();
     });
     const prepareSessionRemovalAdvance = vi.fn((_target, { onNoNext }: { onNoNext: () => void }) => {
       order.push('snapshot');
-      return () => advance(onNoNext);
+      return { commit: () => advance(onNoNext), cancel };
     });
     const patchSession = callback('src/session/useSessionListActions.ts', 'patchSession', f.bindings);
     const patchSessionFromList = callback('src/session/useSessionListActions.ts', 'patchSessionWithoutOutcome', { patchSession });
@@ -185,10 +188,12 @@ describe('orphan task status actions', () => {
     }
     if (outcome !== 'confirm') {
       expect(advance).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledOnce();
       expect(f.bindings.goBackToHome).not.toHaveBeenCalled();
       return;
     }
     expect(advance).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
     if (hasNext) {
       expect(f.bindings.goBackToHome).not.toHaveBeenCalled();
     } else {

@@ -10876,7 +10876,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           return canConfirm() && (await (prepare?.(canConfirm) ?? true)) && canConfirm();
         } : undefined,
         advanceAfterRemoval ? undefined : () => { if (isCurrent()) goBackToHome(); },
-        advanceAfterRemoval ?? undefined,
+        advanceAfterRemoval?.commit,
+        advanceAfterRemoval?.cancel,
       ).catch((err: unknown) => {
         if (patch.status === 'deleted' && isRemoteSessionDeletionUnknown(err)) Alert.alert(t('session.screen.deleteUnconfirmed'));
         else Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
@@ -10940,9 +10941,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               deviceId,
               source: session.source,
             }, { includeArchived: session.status === 'archived', onNoNext: goBackToHome });
-            remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
-            if (advanceAfterOrphanRemoval) advanceAfterOrphanRemoval();
-            else goBackToHome();
+            try {
+              remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
+            } finally {
+              if (advanceAfterOrphanRemoval) advanceAfterOrphanRemoval.commit();
+              else goBackToHome();
+            }
             return;
           }
           if (fields.includes('status')) {

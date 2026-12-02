@@ -458,8 +458,8 @@ describe('side chat task lifecycle', () => {
     const advance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'b', deviceId: 'host' });
     visible = [item('a'), item('c')];
     inboxPending = [item('a'), item('c')];
-    expect(advance?.()).toBe(true);
-    expect(advance?.()).toBe(false); // one-shot
+    expect(advance?.commit()).toBe(true);
+    expect(advance?.commit()).toBe(false); // one-shot
     expect(order).toEqual(['discard', 'navigate']);
     expect(prepareNextSelection).toHaveBeenCalledWith(expect.objectContaining({ title: 'c' }));
     expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
@@ -474,14 +474,14 @@ describe('side chat task lifecycle', () => {
     const staleAdvance = bridge.prepareAdvance!({ sessionId: 'c', deviceId: 'host' }, { preferInboxPending: true });
     state.route = { deviceId: 'host', sessionId: 'a' };
     renderLayout();
-    expect(staleAdvance?.()).toBe(false);
+    expect(staleAdvance?.commit()).toBe(false);
     expect(state.replaceParams).not.toHaveBeenCalled();
 
     // 4. Single-column mode (or rotation to single-column before commit) does not advance.
     const rotatingAdvance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' });
     state.persistent = false;
     renderLayout();
-    expect(rotatingAdvance?.()).toBe(false);
+    expect(rotatingAdvance?.commit()).toBe(false);
     expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })).toBeNull();
     expect(state.replaceParams).not.toHaveBeenCalled();
 
@@ -493,14 +493,127 @@ describe('side chat task lifecycle', () => {
       projectPreviewLimit: 2,
       ...options,
     });
-    expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })?.()).toBe(true);
+    expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })?.commit()).toBe(true);
     expect(state.replaceParams).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'revealed' }));
 
     bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [item('a')] });
     const onNoNext = vi.fn();
     const lastAdvance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' }, { onNoNext });
-    lastAdvance?.();
-    lastAdvance?.();
+    lastAdvance?.commit();
+    lastAdvance?.commit();
     expect(onNoNext).toHaveBeenCalledOnce();
+  });
+
+  // Unit regression (PR #14606 Codex P2): in dual-pane mode, an initiated archive/delete
+  // of a side-chat task triggers an optimistic onSessionRemoved before the RPC finishes.
+  // SideChatTaskBoundary must defer to the in-flight dual-pane removal instead of blanking
+  // and popping via goBackGuarded, release its guard on cancel/failure, coordinate external
+  // removal with dual-pane advance, and reset removed state on in-place task switches.
+  it('coordinates side-chat removal boundary with dual-pane advance across optimistic, failed, external, and in-place transitions', () => {
+    let chromeRef!: Parameters<ComponentProps<typeof SessionTaskLayout>['children']>[0];
+    const renderLayout = () => act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        chromeRef = chrome;
+        return <textarea aria-label="Side chat body" />;
+      }}</SessionTaskLayout>,
+    ));
+    const item = (id: string, deviceId = 'host') => ({
+      session: { id, status: 'active', canonicalDeviceId: deviceId, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Mac' },
+      title: id,
+    }) as unknown as RemoteSessionListItem;
+
+    state.source = 'side-chat';
+    state.route = { deviceId: 'host', sessionId: 'child' };
+    renderLayout();
+
+    const bridge = state.sidebar!.sessionRemovalBridgeRef!.current;
+    bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [item('next-task'), item('second-task')] });
+
+    // 1. Optimistic + reconciliation onSessionRemoved during in-flight dual-pane removal
+    //    must neither unmount content nor pop via goBackGuarded; commit advances in place.
+    const onNoNext = vi.fn();
+    const handle = chromeRef.prepareSessionRemovalAdvance({
+      sessionId: 'child', deviceId: 'host', source: 'side-chat',
+    }, { onNoNext });
+    expect(handle).not.toBeNull();
+    remove('host', 'child'); // optimistic applySessionPatch
+    remove('host', 'child'); // post-RPC reconciliation applySessionPatch
+    expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(state.replace).not.toHaveBeenCalled();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    expect(handle!.commit()).toBe(true);
+    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'host', deviceName: 'Mac', sessionId: 'next-task', sessionEntry: 'taskList',
+    });
+    expect(state.back).not.toHaveBeenCalled();
+    expect(onNoNext).not.toHaveBeenCalled();
+
+    // 2. Cancelled / failed local removal keeps detail mounted and releases the deferral guard
+    //    (including overlapping handles: cancelling one does not drop another in-flight handle).
+    state.replaceParams.mockClear();
+    const first = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'child', deviceId: 'host', source: 'side-chat' });
+    const second = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'child', deviceId: 'host', source: 'side-chat' });
+    first!.cancel();
+    remove('host', 'child');
+    expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    second!.cancel();
+    expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    // 3. After all local handles settle, an external removal in dual-pane mode unmounts the
+    //    deleted side-chat editor and advances in place instead of popping with goBackGuarded.
+    remove('host', 'child');
+    expect(host.querySelector('[aria-label="Side chat body"]')).toBeNull();
+    expect(state.dismissKeyboard).toHaveBeenCalled();
+    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'host', deviceName: 'Mac', sessionId: 'next-task', sessionEntry: 'taskList',
+    });
+    expect(state.back).not.toHaveBeenCalled();
+
+    // 4. External removal with no remaining sidebar tasks falls back to goBackGuarded.
+    state.replaceParams.mockClear();
+    state.back.mockClear();
+    state.route = { deviceId: 'host', sessionId: 'child-2' };
+    bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [] });
+    renderLayout();
+    expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
+    remove('host', 'child-2');
+    expect(host.querySelector('[aria-label="Side chat body"]')).toBeNull();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+    expect(state.back).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets SideChatTaskBoundary removed state when switching tasks in place without remounting', () => {
+    const onRemoved = vi.fn(() => true);
+    const renderWithoutKey = (sessionId: string, deviceId = 'host', enabled = true) => act(() => root.render(
+      <SideChatTaskBoundary deviceId={deviceId} sessionId={sessionId} enabled={enabled} onRemoved={onRemoved}>
+        <textarea aria-label={`Body ${sessionId}`} />
+      </SideChatTaskBoundary>,
+    ));
+
+    renderWithoutKey('child');
+    expect(host.querySelector('[aria-label="Body child"]')).not.toBeNull();
+    remove('host', 'child');
+    expect(host.querySelector('textarea')).toBeNull();
+    expect(onRemoved).toHaveBeenCalledTimes(1);
+    expect(state.back).not.toHaveBeenCalled();
+
+    // Switching in-place on the same boundary instance immediately clears removed state.
+    renderWithoutKey('next');
+    expect(host.querySelector('[aria-label="Body next"]')).not.toBeNull();
+    expect(onRemoved).toHaveBeenCalledTimes(1);
+
+    // Returning to the earlier identity later is also clean and can handle a fresh removal.
+    renderWithoutKey('child');
+    expect(host.querySelector('[aria-label="Body child"]')).not.toBeNull();
+    remove('host', 'child');
+    expect(host.querySelector('textarea')).toBeNull();
+    expect(onRemoved).toHaveBeenCalledTimes(2);
   });
 });

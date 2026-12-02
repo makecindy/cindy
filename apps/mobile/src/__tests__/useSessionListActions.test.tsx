@@ -516,7 +516,8 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
       return [];
     });
     const commit = vi.fn(() => true);
-    const prepare = vi.fn(() => commit);
+    const cancel = vi.fn();
+    const prepare = vi.fn(() => ({ commit, cancel }));
     function Probe() {
       actions = useSessionListActions({ prepareSessionRemovalAdvance: prepare });
       return null;
@@ -527,15 +528,18 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
     await act(async () => { actions.archiveSession(activeTask); });
     expect(prepare).toHaveBeenCalledWith(activeTask, { preferInboxPending: false, includeArchived: false });
     expect(commit).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
 
     // Restoring an archived task never triggers removal advance.
     prepare.mockClear();
     commit.mockClear();
+    cancel.mockClear();
     await act(async () => { actions.archiveSession(archivedTask); });
     expect(prepare).not.toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
 
-    // Cancelling bound-schedule confirmation must not advance.
+    // Cancelling bound-schedule confirmation must not advance and must release pending guard.
     const scheduledTask = { ...task, id: 'task-sched', status: 'active', source: 'scheduler' } as RemoteSession;
     remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', scheduledTask);
     mocks.invoke.mockImplementation(async (_host, channel) => {
@@ -549,6 +553,7 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
     await act(async () => { actions.archiveSession(scheduledTask); });
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(commit).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it.each(['online-archive', 'online-archive-failed', 'pinned-mark-read', 'automation-mark-read', 'mark-read-failed', 'offline-queue'] as const)(
@@ -574,7 +579,8 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
         return [];
       });
       const commit = vi.fn(() => true);
-      const prepare = vi.fn(() => commit);
+      const cancel = vi.fn();
+      const prepare = vi.fn(() => ({ commit, cancel }));
       function InboxProbe() {
         actions = useSessionListActions({
           inboxMode: true,
@@ -594,8 +600,10 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
           expect(remoteSessionStore.getSessions().find(session => session.id === target.id)?.status).toBe('active');
         }
         expect(commit).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
       } else {
         await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+        expect(cancel).not.toHaveBeenCalled();
       }
     },
   );

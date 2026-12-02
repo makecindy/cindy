@@ -49,7 +49,10 @@ import {
   settleInboxDisposition,
   type InboxDisposition,
 } from '@/session/inboxClearCelebration';
-import type { SessionRemovalAdvanceOptions } from '@/session/sessionRemovalNavigation';
+import type {
+  SessionRemovalAdvanceHandle,
+  SessionRemovalAdvanceOptions,
+} from '@/session/sessionRemovalNavigation';
 
 /**
  * 首页与设备详情共用的任务行写回 / 滑动 / 选项菜单 / 重命名。
@@ -74,11 +77,11 @@ export function useSessionListActions(options?: {
   userId?: string;
   /** Returns true when the task's owning computer is currently known to be offline. */
   isDeviceOffline?: (deviceId: string) => boolean;
-  /** Snapshots dual-pane list order before removing/completing a task and returns a one-shot advance commit. */
+  /** Snapshots dual-pane list order before removing/completing a task and returns a paired commit/cancel handle. */
   prepareSessionRemovalAdvance?: (
     session: RemoteSession,
     options?: SessionRemovalAdvanceOptions,
-  ) => (() => boolean) | null;
+  ) => SessionRemovalAdvanceHandle | null;
 }) {
   const animateListChange = options?.animateListChange;
   const hasActiveAutomationRef = useRef(options?.hasActiveAutomation);
@@ -283,8 +286,15 @@ export function useSessionListActions(options?: {
     prepare?: (isLatest: () => boolean) => Promise<boolean>,
     onApplied?: () => void,
     onConfirmed?: () => void,
+    onCancelled?: () => void,
   ): Promise<void> => {
-    if (await patchSession(session, patch, prepare, onApplied)) onConfirmed?.();
+    let confirmed = false;
+    try {
+      confirmed = await patchSession(session, patch, prepare, onApplied);
+    } finally {
+      if (confirmed) onConfirmed?.();
+      else onCancelled?.();
+    }
   }, [patchSession]);
 
   const applyOfflineInboxAction = useCallback((
@@ -345,7 +355,7 @@ export function useSessionListActions(options?: {
       skipScheduleConfirm?: boolean;
       inboxComplete?: boolean;
       disposition?: { rowKey: string; attempt: InboxDisposition } | null;
-      advance?: (() => boolean) | null;
+      advance?: SessionRemovalAdvanceHandle | null;
     } = {},
   ) => {
     if (action === 'restore') {
@@ -378,16 +388,15 @@ export function useSessionListActions(options?: {
     const settleDisposition = (succeeded: boolean) => {
       if (disposition) settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
     };
+    const settleAndAdvance = (succeeded: boolean) => {
+      settleDisposition(succeeded);
+      if (succeeded) advance?.commit();
+      else advance?.cancel();
+    };
     if (action === 'archive' && options.inboxComplete && isSessionHostOffline(session)) {
       const queued = applyOfflineInboxAction(session, 'complete');
-      if (queued) {
-        void queued.then((succeeded) => {
-          settleDisposition(succeeded);
-          if (succeeded) advance?.();
-        });
-      } else {
-        settleDisposition(false);
-      }
+      if (queued) void queued.then(settleAndAdvance);
+      else settleAndAdvance(false);
       return;
     }
     // Inbox Done is one tap: it archives without the automation reminder (quiet runs re-archive).
@@ -402,10 +411,7 @@ export function useSessionListActions(options?: {
       }) : [];
       return isLatest() && confirmArchiveWithSchedules(t, names);
     } : undefined).then(
-      (succeeded) => {
-        settleDisposition(succeeded);
-        if (succeeded) advance?.();
-      },
+      settleAndAdvance,
       (err: unknown) => {
         if (
           action === 'archive' &&
@@ -415,14 +421,11 @@ export function useSessionListActions(options?: {
           const queued = applyOfflineInboxAction(session, 'complete');
           if (queued) {
             swipeRegistry.closeOpenRow();
-            void queued.then((succeeded) => {
-              settleDisposition(succeeded);
-              if (succeeded) advance?.();
-            });
+            void queued.then(settleAndAdvance);
             return;
           }
         }
-        settleDisposition(false);
+        settleAndAdvance(false);
         swipeRegistry.closeOpenRow();
         if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) {
           Alert.alert(t('session.screen.deleteUnconfirmed'));
@@ -624,13 +627,14 @@ export function useSessionListActions(options?: {
     };
     const settleAndAdvance = (succeeded: boolean) => {
       settleDisposition(succeeded);
-      if (succeeded) advance?.();
+      if (succeeded) advance?.commit();
+      else advance?.cancel();
     };
     if (isSessionHostOffline(session)) {
       swipeRegistry.closeOpenRow();
       const queued = applyOfflineInboxAction(session, 'complete');
       if (queued) void queued.then(settleAndAdvance);
-      else settleDisposition(false);
+      else settleAndAdvance(false);
       return;
     }
     if (session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
