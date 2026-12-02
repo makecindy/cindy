@@ -313,10 +313,18 @@ export function localText(value: string, workspace: ExecutorWorkspace, context: 
         mapped = extended.mapped;
       }
     }
-    parts.push(workspace.mapTextFromAgent(value.slice(end, start), context), mapped);
+    if (start > end) {
+      const gap = value.slice(end, start);
+      // projectPathText 仅映射长度 > 2 的目录别名，跳过短分隔符避免 URL 密集输出反复触发路径扫描。
+      parts.push(gap.length > 2 ? workspace.mapTextFromAgent(gap, context) : gap);
+    }
+    parts.push(mapped);
     end = start + raw.length;
   }
-  parts.push(workspace.mapTextFromAgent(value.slice(end), context));
+  if (end < value.length) {
+    const tail = value.slice(end);
+    parts.push(tail.length > 2 ? workspace.mapTextFromAgent(tail, context) : tail);
+  }
   return parts.join('');
 }
 
