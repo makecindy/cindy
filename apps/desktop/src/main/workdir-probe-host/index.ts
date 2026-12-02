@@ -42,3 +42,16 @@ export async function realpathWorkingDirectory(dir: string): Promise<string> {
 export async function findSimilarWorkingDirectory(dir: string): Promise<string | null> {
   return (await directoryOperation(dir, 'similar')).path ?? null;
 }
+
+/**
+ * Run a bounded async filesystem check on the shared workdir probe pool so
+ * stalled mounts cannot pile up unbounded libuv tasks across concurrent probes.
+ */
+export function runBoundedWorkdirOperation<T>(
+  dir: string,
+  key: string | symbol,
+  timeoutMs: number,
+  work: () => Promise<T>,
+): Promise<T> {
+  return workdirProbeHostClient.runBounded(dir, key, timeoutMs, work);
+}

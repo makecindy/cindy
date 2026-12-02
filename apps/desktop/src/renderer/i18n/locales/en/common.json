@@ -4436,7 +4436,8 @@
           },
           "codexContextUnknown": "CLI configuration unavailable",
           "codexContextValues": "Total {{total}} · Usable {{usable}} · Auto-compact {{compact}} tokens",
-          "contextLimitGptHint": "GPT defaults to at most 272K; you can set it to 1M here. Codex applies the window and automatic compaction threshold together, retaining 5% headroom. Actual capacity depends on the model service."
+          "contextLimitGptHint": "GPT defaults to at most 272K; you can set it to 1M here. Codex applies the window and automatic compaction threshold together, retaining 5% headroom. Actual capacity depends on the model service.",
+          "contextLimitClaudeHint": "Claude 1M models default to at most 400K context to save usage; you can customize it up to 1M here. Applies to all available engines for this model on subsequent runs. Actual capacity still depends on the model service."
         },
         "kindFilter": {
           "all": "All",
@@ -15301,6 +15302,7 @@
         "stepHint": "Only the requester can answer. Tap an option to answer, or reply with {{code}} followed by your answer.",
         "stepSubmitHint": "Only the requester can answer. Choose, then tap “{{action}}”; or reply with {{code}} followed by your answer, then {{code}} OK.",
         "stepTextHint": "Only the requester can answer. Reply with {{code}} followed by your answer.",
+        "fallbackTitle": "Needs your answer",
         "unanswered": "⚠️ Not answered yet: question {{numbers}}. Answer every question, then submit.",
         "unansweredSingle": "⚠️ No answer yet. Choose an option or type an answer first.",
         "numberSeparator": ", "

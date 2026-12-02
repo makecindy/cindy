@@ -990,6 +990,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         assertSelectionCurrent: options?.assertSelectionCurrent,
         ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
         ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
+        ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
       });
       if (result.superseded || result.contextWindowConfirmationRequired) {
         throw new Error('Pi model selection needs confirmation or was superseded');

@@ -57,9 +57,11 @@ export function createClaudeModelResolvers(ports: EngineModelResolverPorts): Cla
       const source = resolveContextProviderId(getCatalog(), 'claude-code', providerId, modelId);
       return resolveModelCompactionPct(getCatalog(), 'claude-code', source, modelId);
     },
-    resolveVerifiedContextWindow: (providerId, modelId) =>
-      resolveVerifiedContextWindow(getCatalog(), 'claude-code',
-        resolveContextProviderId(getCatalog(), 'claude-code', providerId, modelId), modelId),
+    resolveVerifiedContextWindow: (providerId, modelId, workingBudget) => {
+      const catalog = getCatalog();
+      const source = resolveContextProviderId(catalog, 'claude-code', providerId, modelId);
+      return resolveVerifiedContextWindow(catalog, 'claude-code', source, modelId, workingBudget);
+    },
     resolveModelEfforts: (providerId, modelId) =>
       resolveRouteModelEfforts(resolveContextProviderId, getCatalog(), 'claude-code', providerId, modelId),
   };

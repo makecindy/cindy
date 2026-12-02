@@ -4394,7 +4394,8 @@
           },
           "codexContextUnknown": "CLI 設定を取得できません",
           "codexContextValues": "総容量 {{total}} · 使用可能 {{usable}} · 自動圧縮 {{compact}} tokens",
-          "contextLimitGptHint": "GPT は既定で最大 272K を使用します。ここで 1M に変更できます。Codex はウィンドウと自動圧縮のしきい値を同時に適用し、5% の余裕を確保します。実際の容量はモデルサービスに依存します。"
+          "contextLimitGptHint": "GPT は既定で最大 272K を使用します。ここで 1M に変更できます。Codex はウィンドウと自動圧縮のしきい値を同時に適用し、5% の余裕を確保します。実際の容量はモデルサービスに依存します。",
+          "contextLimitClaudeHint": "Claude の 1M モデルは使用量を抑えるため既定で最大 400K のコンテキストを使用します。ここで最大 1M まで変更できます。このモデルで利用可能なすべてのエンジンに次回実行から適用されます。実際の容量はモデルサービスに依存します。"
         },
         "kindFilter": {
           "all": "すべて",
@@ -15243,6 +15244,7 @@
         "stepHint": "質問者のみ回答できます。選択肢をタップするか、{{code}} の後に回答を入力してください。",
         "stepSubmitHint": "質問者のみ回答できます。選んでから「{{action}}」をタップするか、{{code}} の後に回答を入力し、最後に「{{code}} OK」を送ってください。",
         "stepTextHint": "質問者のみ回答できます。{{code}} の後に回答を入力してください。",
+        "fallbackTitle": "回答が必要です",
         "unanswered": "⚠️ 未回答の質問があります：{{numbers}}。すべて回答してから送信してください。",
         "unansweredSingle": "⚠️ まだ回答がありません。先に選択肢を選ぶか、回答を入力してください。",
         "numberSeparator": "、"

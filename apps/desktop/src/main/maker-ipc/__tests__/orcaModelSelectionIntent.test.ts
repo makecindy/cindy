@@ -916,12 +916,15 @@ describe('Orca model-only picker intent admission', () => {
     for (const expression of confirmationChecks) {
       const check = new Function('internalOptions', 'isDeviceLinkInvoke',
         'confirmedContextWindow', 'targetContextWindow', 'finalPiWindow',
-        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', `return ${expression};`);
+        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', 'unattendedWindowRebuild', `return ${expression};`);
       const applying = { source: 'user', applyingUserSelectionOnSend: true };
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false)).toBe(confirmed === 200000);
-      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false)).toBe(true);
-      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false)).toBe(false);
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false, false)).toBe(confirmed === 200000);
+      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false, false)).toBe(false);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true, false)).toBe(true);
+      // A trusted saved automation route is accepted only on the local,
+      // non-Orca path; it is not a remote/IPC-confirmable window receipt.
+      expect(check({ source: 'agent' }, () => false, undefined, 200000, 200000, undefined, false, true, true)).toBe(true);
     }
   });
 

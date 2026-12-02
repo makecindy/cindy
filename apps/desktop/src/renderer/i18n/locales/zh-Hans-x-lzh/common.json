@@ -4394,7 +4394,8 @@
           },
           "codexContextUnknown": "未读得 CLI 之设",
           "codexContextValues": "全窗 {{total}} · 可用 {{usable}} · 自缩于 {{compact}} tokens",
-          "contextLimitGptHint": "GPT 预设至多用 272K；可于此自订为 1M。Codex 将同套窗口与自动压缩门槛，留 5% 余量；实际容量受模型服务所限。"
+          "contextLimitGptHint": "GPT 预设至多用 272K；可于此自订为 1M。Codex 将同套窗口与自动压缩门槛，留 5% 余量；实际容量受模型服务所限。",
+          "contextLimitClaudeHint": "Claude 1M 模型预设至多用 400K 上下文以省耗用；可于此自订至 1M。施于此模型诸可用引擎，后续运行生效。实际可用长度仍受模型服务所限。"
         },
         "kindFilter": {
           "all": "全",
@@ -15243,6 +15244,7 @@
         "stepHint": "唯提问者可答。点选即答，亦可以 {{code}} 接所答。",
         "stepSubmitHint": "唯提问者可答。择毕点「{{action}}」；亦可以 {{code}} 接所答，再回 {{code}} OK。",
         "stepTextHint": "唯提问者可答。以 {{code}} 接所答。",
+        "fallbackTitle": "待君作答",
         "unanswered": "⚠️ 第 {{numbers}} 问未答，尽答而后呈。",
         "unansweredSingle": "⚠️ 尚未作答，请先择之或书之。",
         "numberSeparator": "、"
