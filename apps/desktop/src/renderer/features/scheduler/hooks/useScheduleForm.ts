@@ -11,7 +11,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { formatScheduleDeadline, parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
 import {
-  effectiveScheduleCindyNotifyMode,
   type CreateScheduleInput,
   type Schedule,
   type ScheduleTemplate,
@@ -344,7 +343,9 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     notifyDesktop: s.notify.desktop,
     notifyFeishu: s.notify.feishu,
     notifyWecomGroup: s.notify.wecomGroup === true,
-    notifyCindy: effectiveScheduleCindyNotifyMode(s.notify),
+    // Preserve undefined on legacy schedules without notify.cindy so unrelated edits
+    // (such as renaming) do not silently drop a legacy desktop=false opt-out.
+    notifyCindy: s.notify.cindy,
   };
 }
 

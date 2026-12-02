@@ -390,7 +390,8 @@ export function AutomationFormSheet({
     [t],
   );
 
-  const activeCindyNotify: RemoteScheduleCindyNotifyMode = draft.notifyCindy ?? 'inherit';
+  const activeCindyNotify: RemoteScheduleCindyNotifyMode =
+    draft.notifyCindy ?? (draft.notifyDesktop ? 'inherit' : 'off');
   const cindyNotifyLabel =
     activeCindyNotify === 'on'
       ? t('automations.form.cindyNotifyOn')

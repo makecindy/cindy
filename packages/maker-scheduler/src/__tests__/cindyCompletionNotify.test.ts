@@ -339,4 +339,95 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
 
     await scheduler.stop();
   });
+
+  it('syncs inflight inherit runs when global automation completion toggle flips mid-run', async () => {
+    const storage = new InMemoryStorage();
+    let globalEnabled = false;
+    const now = Date.UTC(2026, 0, 1, 9, 0, 0);
+    const events: SchedulerEvent[] = [];
+    let releaseRun!: () => void;
+    let boundRun!: () => void;
+    const waitBound = new Promise<void>((resolve) => { boundRun = resolve; });
+    const waitRelease = new Promise<void>((resolve) => { releaseRun = resolve; });
+
+    const scheduler = new Scheduler({
+      storage,
+      clock: { now: () => now },
+      isCindyCompletionNotifyEnabled: () => globalEnabled,
+      runner: {
+        fire: async (_schedule, ctx) => {
+          await ctx.onSessionBound?.('sess-midrun');
+          boundRun();
+          await waitRelease;
+          return { sessionId: 'sess-midrun', resultText: 'done' };
+        },
+      },
+    });
+    scheduler.on('silenced', (ev) => events.push(ev));
+    scheduler.on('notified', (ev) => events.push(ev));
+    scheduler.on('completed', (ev) => events.push(ev));
+    await scheduler.start();
+
+    const inheritSch = await scheduler.create(
+      baseInput({ notify: { desktop: true, feishu: false, cindy: 'inherit' } }),
+    );
+    const offSch = await scheduler.create(
+      baseInput({ name: 'Explicit Off', notify: { desktop: true, feishu: false, cindy: 'off' } }),
+    );
+
+    const runPromise = scheduler.runNow(inheritSch.id);
+    await waitBound;
+    expect(events.map((e) => e.type)).toEqual(['silenced']);
+
+    // Flip global ON mid-run -> emits 'notified' so Agent Island / sidebar clear stale silencedSessionRunIds.
+    globalEnabled = true;
+    scheduler.syncInflightCindyCompletionPolicy();
+    expect(events.map((e) => e.type)).toEqual(['silenced', 'notified']);
+
+    // Flip global OFF again mid-run -> re-emits 'silenced'.
+    globalEnabled = false;
+    scheduler.syncInflightCindyCompletionPolicy();
+    expect(events.map((e) => e.type)).toEqual(['silenced', 'notified', 'silenced']);
+
+    // Flip global ON before completion -> settles unread & unsilenced.
+    globalEnabled = true;
+    scheduler.syncInflightCindyCompletionPolicy();
+    releaseRun();
+    const res = await runPromise;
+    expect(storage.runs.get(res.runId)?.readAt).toBeUndefined();
+    expect(events.some((e) => e.type === 'completed' && e.runId === res.runId && !e.silenced)).toBe(true);
+
+    // Explicit cindy='off' is NOT unsilenced when global flips ON mid-run.
+    events.length = 0;
+    globalEnabled = false;
+    const waitBoundOff = new Promise<void>((resolve) => { boundRun = resolve; });
+    const waitReleaseOff = new Promise<void>((resolve) => { releaseRun = resolve; });
+    const offScheduler = new Scheduler({
+      storage,
+      clock: { now: () => now },
+      isCindyCompletionNotifyEnabled: () => globalEnabled,
+      runner: {
+        fire: async (_schedule, ctx) => {
+          await ctx.onSessionBound?.('sess-off');
+          boundRun();
+          await waitReleaseOff;
+          return { sessionId: 'sess-off', resultText: 'quiet' };
+        },
+      },
+    });
+    offScheduler.on('silenced', (ev) => events.push(ev));
+    offScheduler.on('notified', (ev) => events.push(ev));
+    await offScheduler.start();
+    const offRunPromise = offScheduler.runNow(offSch.id);
+    await waitBoundOff;
+    globalEnabled = true;
+    offScheduler.syncInflightCindyCompletionPolicy();
+    expect(events.map((e) => e.type)).toEqual(['silenced']);
+    releaseRun();
+    const offRes = await offRunPromise;
+    expect(storage.runs.get(offRes.runId)?.readAt).toBe(now);
+
+    await offScheduler.stop();
+    await scheduler.stop();
+  });
 });

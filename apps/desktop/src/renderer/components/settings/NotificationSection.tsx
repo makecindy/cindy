@@ -95,7 +95,6 @@ export function NotificationSection() {
         await updateSchedule(schedule.id, {
           notify: {
             ...schedule.notify,
-            desktop: true,
             cindy: 'inherit',
           },
         });

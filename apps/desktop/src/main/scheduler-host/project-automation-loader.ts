@@ -734,7 +734,11 @@ function normalizeNotify(
     desktop: supportsDesktopNotification && (notify?.desktop ?? true),
     feishu: notify?.feishu ?? false,
     wecomGroup: notify?.wecomGroup ?? false,
-    ...(notify?.cindy !== undefined ? { cindy: notify.cindy } : {}),
+    // Project declarations always state the complete desired notify policy;
+    // pass 'inherit' explicitly when omitted so scheduler.update clears a prior
+    // 'on'/'off' override instead of treating omission as a legacy partial patch.
+    // Preserve legacy desktop: false opt-outs when notify.cindy is omitted.
+    cindy: notify?.cindy ?? (notify?.desktop === false ? 'off' : 'inherit'),
   };
 }
 

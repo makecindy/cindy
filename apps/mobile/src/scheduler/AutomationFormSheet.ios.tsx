@@ -271,7 +271,8 @@ export function AutomationFormSheet({
         : 'automations.form.create',
   );
   const showTimezonePicker = cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
-  const activeCindyNotify: RemoteScheduleCindyNotifyMode = draft.notifyCindy ?? 'inherit';
+  const activeCindyNotify: RemoteScheduleCindyNotifyMode =
+    draft.notifyCindy ?? (draft.notifyDesktop ? 'inherit' : 'off');
   const cindyNotifyHint =
     activeCindyNotify === 'on'
       ? t('automations.form.cindyNotifyOnHint')

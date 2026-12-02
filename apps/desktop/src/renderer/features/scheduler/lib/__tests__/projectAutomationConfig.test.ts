@@ -154,4 +154,13 @@ describe('project automation explicit Harness serialization', () => {
       agentKind: 'codex', modelAgentKind: 'pi', model: 'test-model', persistentSession: true,
     });
   });
+
+  it('preserves legacy desktop=false without injecting desktop=true when notifyCindy is untouched', () => {
+    const config = formToProjectConfig(
+      makeForm({ notifyDesktop: false, notifyFeishu: false, notifyCindy: undefined }),
+      'legacy-quiet',
+    );
+    expect(config.notify).toEqual({ desktop: false, feishu: false, wecomGroup: false });
+    expect(config.notify).not.toHaveProperty('cindy');
+  });
 });

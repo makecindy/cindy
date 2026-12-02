@@ -911,10 +911,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
         : null,
     }),
     notify: {
-      desktop:
-        form.notifyCindy === 'inherit' || form.notifyCindy === 'on'
-          ? true
-          : form.notifyDesktop,
+      desktop: form.notifyDesktop,
       feishu: form.notifyFeishu,
       wecomGroup: form.notifyWecomGroup === true,
       ...(form.notifyCindy !== undefined ? { cindy: form.notifyCindy } : {}),

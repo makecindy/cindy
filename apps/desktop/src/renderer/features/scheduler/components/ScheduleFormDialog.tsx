@@ -2181,7 +2181,7 @@ export function ScheduleFormDialog({
                         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                           <SegmentedControl<ScheduleCindyNotifyMode>
                             density="sm"
-                            value={form.notifyCindy ?? 'inherit'}
+                            value={form.notifyCindy ?? (form.notifyDesktop ? 'inherit' : 'off')}
                             options={[
                               {
                                 value: 'inherit',
@@ -2204,9 +2204,9 @@ export function ScheduleFormDialog({
                             aria-label={t('scheduler.editor.fields.cindyNotify')}
                           />
                           <p className="text-xs leading-[1.45] text-[var(--text-secondary)]">
-                            {(form.notifyCindy ?? 'inherit') === 'on'
+                            {(form.notifyCindy ?? (form.notifyDesktop ? 'inherit' : 'off')) === 'on'
                               ? t('scheduler.editor.fields.cindyNotifyOnHint')
-                              : (form.notifyCindy ?? 'inherit') === 'off'
+                              : (form.notifyCindy ?? (form.notifyDesktop ? 'inherit' : 'off')) === 'off'
                                 ? t('scheduler.editor.fields.cindyNotifyOffHint')
                                 : globalAutomationNotifyEnabled
                                   ? t('scheduler.editor.fields.cindyNotifyInheritOnHint')

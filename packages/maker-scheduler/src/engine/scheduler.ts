@@ -25,6 +25,7 @@ import type {
   ScheduleNotifyConfig,
 } from '../types.js';
 import {
+  effectiveScheduleCindyNotifyMode,
   normalizePreRunPlugin,
   normalizeScheduleCindyNotifyMode,
   SCRIPT_CAPABILITIES,
@@ -3718,6 +3719,28 @@ export class Scheduler extends EventEmitter {
   /** 本轮是否由 AI 显式调用 `notifyRun`（非 `async-question`）主动上报。 */
   isRunExplicitlyReported(runId: string): boolean {
     return this.explicitlyReportedRuns.has(runId);
+  }
+
+  /**
+   * 全局「自动化完成提醒」开关在运行中切换时，同步通知已绑定的在途 inherit 运行，
+   * 使灵动岛、渲染层未读红点与 Host 活跃追踪器及时清除或补记 silenced 标记，
+   * 避免运行开始时提前发出的 silenced 事件覆盖最新全局开关。
+   */
+  syncInflightCindyCompletionPolicy(): void {
+    for (const runId of this.inflightControllers.keys()) {
+      const attempt = this.inflightAttempts.get(runId);
+      if (!attempt || attempt.phase === 'finalizing') continue;
+      if (this.silencedRuns.has(runId) || this.explicitlyReportedRuns.has(runId)) continue;
+      const notify = this.inflightNotifyConfig.get(runId);
+      if (effectiveScheduleCindyNotifyMode(notify) !== 'inherit') continue;
+      const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
+      if (!sessionId) continue;
+      if (this.isRunCindyCompletionSilenced(runId)) {
+        this.emitEvent({ type: 'silenced', scheduleId: attempt.scheduleId, runId, sessionId });
+      } else {
+        this.emitEvent({ type: 'notified', scheduleId: attempt.scheduleId, runId, sessionId });
+      }
+    }
   }
 
   /** run 是否为静默期内的瞬时前置检查故障(quietRunArchive 在异常出口查询)。 */

@@ -125,10 +125,7 @@ export function formToProjectConfig(
     // 类型上抹掉 null——那是 update patch 的清空语义,config 文件里用"字段缺席"表达)
     preRunHook: buildPreRunHook(form) ?? undefined,
     notify: {
-      desktop:
-        form.notifyCindy === 'inherit' || form.notifyCindy === 'on'
-          ? true
-          : form.notifyDesktop,
+      desktop: form.notifyDesktop,
       feishu: form.notifyFeishu,
       wecomGroup: form.notifyWecomGroup === true,
       ...(form.notifyCindy === 'on' || form.notifyCindy === 'off'
