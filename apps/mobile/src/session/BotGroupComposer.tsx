@@ -40,15 +40,9 @@ import {
   botGroupMentionMemberRoleBadge,
   chatGroupMentionRoster,
   isActiveBotGroupMember,
-  mergeBotGroupMentionRecency,
   sortBotGroupMentionCandidates,
   type BotGroupComposerPlanState,
-  type BotGroupMentionRecency,
 } from '@cindy/maker-shared/botGroupPresentation';
-import {
-  recordMobileBotGroupMentionedTargets,
-  useMobileBotGroupMentionRecency,
-} from './botGroupMentionRecency';
 import { Text } from '@/components/AppText';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -104,15 +98,13 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, groupId, members, recentMentionedAt, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
+  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
   maskIndicator?: import('react').ReactNode;
   onParticipate?(): void;
-  groupId?: string;
   members: readonly BotGroupMemberView[];
-  recentMentionedAt?: BotGroupMentionRecency | null;
   assistantEnabled?: boolean;
   conversationKind?: 'direct';
   allowMentionAll?: boolean;
@@ -183,18 +175,9 @@ export function BotGroupComposer({
 
   const activeMembers = useMemo(() => members.filter(isActiveBotGroupMember), [members]);
   const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
-  const selfActorId = useMemo(() => members.find(member => member.isSelf === true)?.actorId, [members]);
-  const recencyScopeKey = selfActorId || deviceId || 'local';
-  const persistedMentionRecency = useMobileBotGroupMentionRecency(
-    recencyScopeKey, groupId, !deviceId && selfActorId && conversationKind !== 'direct' ? recentMentionedAt : undefined,
-  );
-  const effectiveMentionRecency = useMemo(
-    () => mergeBotGroupMentionRecency(persistedMentionRecency, recentMentionedAt),
-    [persistedMentionRecency, recentMentionedAt],
-  );
   const mentionCandidates = useMemo(
-    () => sortBotGroupMentionCandidates(mentionMembers.filter(isActiveBotGroupMember), effectiveMentionRecency),
-    [mentionMembers, effectiveMentionRecency],
+    () => sortBotGroupMentionCandidates(mentionMembers.filter(isActiveBotGroupMember)),
+    [mentionMembers],
   );
   const searchMembers = useMemo(() => createBotGroupMemberSearch(mentionCandidates), [mentionCandidates]);
   const allLabel = t('groupChat.mention.all');
@@ -359,8 +342,6 @@ export function BotGroupComposer({
       release = tray.holdForSend(attachmentIds);
       await onSend({ text: attempt.text, mentions, clientId: attempt.clientId, division: attempt.division, attachments,
         ...(topic && alsoSendToMain ? { alsoSendToMain: true as const } : {}) });
-      // Computer-backed sends have a receipt here; direct Chat Server sends are still queued.
-      if (deviceId && mentions.botIds.length > 0) recordMobileBotGroupMentionedTargets(recencyScopeKey, groupId, mentions.botIds);
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);

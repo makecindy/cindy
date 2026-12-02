@@ -49,7 +49,6 @@ import {
   chatGroupMentionRoster,
   isActiveBotGroupMember,
   sortBotGroupMentionCandidates,
-  type BotGroupMentionRecency,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 
@@ -69,7 +68,6 @@ export function useBotGroupMentionPicker({
   disabled = false,
   allowMentionAll = true,
   allowMentionAllBots = false,
-  recentMentionedAt,
 }: {
   text: string;
   initialTracked?: BotGroupTrackedMention[];
@@ -85,8 +83,6 @@ export function useBotGroupMentionPicker({
   allLabels?: readonly string[];
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
-  /** Viewer's latest @mention timestamps per member ID in this group, used to rank picker candidates. */
-  recentMentionedAt?: BotGroupMentionRecency | null;
 }) {
   const { t } = useTranslation();
   const listboxId = useId();
@@ -119,8 +115,8 @@ export function useBotGroupMentionPicker({
   const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
   const activeMembers = useMemo(() => mentionMembers.filter(isActiveBotGroupMember), [mentionMembers]);
   const sortedActiveMembers = useMemo(
-    () => sortBotGroupMentionCandidates(activeMembers, recentMentionedAt),
-    [activeMembers, recentMentionedAt],
+    () => sortBotGroupMentionCandidates(activeMembers),
+    [activeMembers],
   );
   const searchMembers = useMemo(() => createBotGroupMemberSearch(sortedActiveMembers), [sortedActiveMembers]);
   const query = focused && !disabled ? findBotGroupMentionQuery(text, caret, sortedActiveMembers) : null;
