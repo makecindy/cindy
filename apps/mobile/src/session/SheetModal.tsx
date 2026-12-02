@@ -32,6 +32,7 @@ import { BlurBackdrop } from '@/session/BlurBackdrop';
 import { GestureHandlerRootView } from '@/platform/gestureHandler';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { useModalFadeLifecycle } from '@/session/useModalFadeLifecycle';
+import { useNativeSheetPresentation } from '@/session/nativeModalPresentation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { motionDuration } from '@/theme/tokens';
@@ -89,6 +90,12 @@ function CompatibleSheetModal({
     inMs: reduceMotion === false ? motionDuration.enter : 0,
     outMs: reduceMotion === false ? motionDuration.exit : 0,
     onClosed,
+  });
+  const presentation = useNativeSheetPresentation({
+    kind: 'sheet-modal',
+    name: backdropTestID,
+    visible: mounted,
+    awaitDismiss: Platform.OS === 'ios',
   });
   // Closed sheets (including each message's action menu) must not subscribe.
   // Keep avoidance through the exit animation; Android uses native resize.
@@ -151,7 +158,8 @@ function CompatibleSheetModal({
       supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]}
       animationType="none"
       onRequestClose={onRequestClose}
-      onShow={() => { onShowStartIn(); if (visible) onShow?.(); }}
+      onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}
+      onShow={() => { presentation.markShown(); onShowStartIn(); if (visible) onShow?.(); }}
       presentationStyle="overFullScreen"
       transparent
       visible={mounted}

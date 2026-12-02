@@ -254,10 +254,11 @@ void mountPage({
     // A share answers only with what its owner opened; nothing about whose accounts they are. Only the map asks; the
     // route editor of the harness case keeps running without this API, as before.
     ...(ctx.data.harness ? {} : { providerShare: new Proxy({
-      // The route editor's picker (merged-source case) also starts the list of received shares: it gets none.
-      ...(ctx.data.mergedSource ? { onReceivedChanged: () => () => {}, onRemoteCatalogChanged: () => () => {} } : {}),
+      onReceivedChanged: () => () => {},
+      onRemoteCatalogChanged: () => () => {},
       command: async (command: { action: string; shareId: string; includeUsage?: boolean }) => {
-        if (ctx.data.mergedSource && command.action === 'received') return [];
+        if (command.action === 'received') return [];
+        if (command.action === 'received-snapshot') return { received: [], confirmedRegions: [] };
         if (command.action !== 'insights' || command.includeUsage) throw new Error(`unexpected share call ${command.action}`);
         calls.shareReads.push(command.shareId);
         return SHARE_QUOTA[command.shareId] ?? { version: 1, capabilities: { quota: false, usage: false }, status: { quota: 'disabled', usage: 'disabled' }, quota: null, usage: null };
