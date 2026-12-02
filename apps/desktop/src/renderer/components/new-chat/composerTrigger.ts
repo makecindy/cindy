@@ -60,7 +60,7 @@ const SLASH_IME_ALIAS_CHARS = ['、'] as const;
  * 依据当前选区判断活跃的面板触发。`from` 是触发符的文档绝对位置,ChatInput
  * 用它做面板抑制记账(按 Esc 后同一个 `from` 不再自动弹)与整段替换的起点。
  */
-export function detectTrigger(state: EditorState): TriggerState {
+export function detectTrigger(state: EditorState, buddyName?: string): TriggerState {
   const { selection } = state;
   if (!selection.empty) return { kind: 'none' };
 
@@ -102,7 +102,25 @@ export function detectTrigger(state: EditorState): TriggerState {
   // of the current paragraph OR is preceded by whitespace, with no whitespace
   // between it and the caret. The previous "must be doc[0]" rule was too
   // strict — users couldn't fire / after a Shift+Enter or in a sentence.
+  const buddyPrefix = buddyName?.trim().toLowerCase();
+  const extendedBuddyPrefix = buddyPrefix && /[\s/]/.test(buddyPrefix) ? `${buddyPrefix}:` : undefined;
+  const matchesBuddyQuery = (query: string) => {
+    if (!extendedBuddyPrefix || !/[\s/]/.test(query) || /[\r\n]/.test(query)) return false;
+    const normalized = query.toLowerCase();
+    return extendedBuddyPrefix.startsWith(normalized)
+      || (normalized.startsWith(extendedBuddyPrefix) && !/[\s/]/.test(normalized.slice(extendedBuddyPrefix.length)));
+  };
   const slashIdx = textSoFar.lastIndexOf('/');
+  // Only the active buddy's name can extend the ordinary slash token.
+  if (extendedBuddyPrefix) {
+    for (let idx = slashIdx; idx >= 0; idx = idx === 0 ? -1 : textSoFar.lastIndexOf('/', idx - 1)) {
+      if (idx > 0 && !/\s/.test(textSoFar[idx - 1])) continue;
+      const query = textSoFar.slice(idx + 1);
+      if (matchesBuddyQuery(query)) {
+        return { kind: 'slash', sigil: '/', query, from: pos - (textSoFar.length - idx) };
+      }
+    }
+  }
   if (slashIdx >= 0) {
     const beforeSlash = slashIdx === 0 ? '' : textSoFar[slashIdx - 1];
     const slashAllowed = slashIdx === 0 || /\s/.test(beforeSlash);
@@ -125,7 +143,7 @@ export function detectTrigger(state: EditorState): TriggerState {
   if (firstChar !== undefined && (SLASH_IME_ALIAS_CHARS as readonly string[]).includes(firstChar)) {
     const from = pos - textSoFar.length;
     const afterAlias = textSoFar.slice(1);
-    if (from === 1 && !/\s/.test(afterAlias)) {
+    if (from === 1 && (!/\s/.test(afterAlias) || matchesBuddyQuery(afterAlias))) {
       return { kind: 'slash', sigil: '/', query: afterAlias, from };
     }
   }

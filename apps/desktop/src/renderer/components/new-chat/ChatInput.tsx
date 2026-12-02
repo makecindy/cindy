@@ -1770,8 +1770,10 @@ export function ChatInput({
   // 参与 diff,保证「+」打开后继续打字仍能触发 React 刷新(否则 gate 会把
   // trigger:none 的普通输入吞掉,面板不过滤)。锚点失效时返回哨兵 query,
   // 放行一次刷新让清锚点 effect 跑掉。
+  const slashBuddyNameRef = useRef(buddy?.name);
+  slashBuddyNameRef.current = buddy?.name;
   const composerTriggerSnapshotOf = (ed: Editor): TriggerState => {
-    const typed = detectTrigger(ed.state);
+    const typed = detectTrigger(ed.state, slashBuddyNameRef.current);
     if (typed.kind !== 'none') return typed;
     const anchor = syntheticAtAnchorRef.current;
     if (anchor != null) {
@@ -3217,7 +3219,7 @@ export function ChatInput({
           // active, the suppressed-at check keeps it closed.
           const ed = editorRef.current;
           if (!ed) return;
-          const t = detectTrigger(ed.state);
+          const t = detectTrigger(ed.state, slashBuddyNameRef.current);
           if (t.kind === 'slash') setSuppressedSlashAt(t.from);
           else if (t.kind === 'at') setSuppressedAtAt(t.from);
           // 合成打开的统一面板同样随失焦关闭(「+」按钮本身 mousedown
@@ -3401,7 +3403,7 @@ export function ChatInput({
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
-  const trigger: TriggerState = editor ? detectTrigger(editor.state) : { kind: 'none' };
+  const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : { kind: 'none' };
   const pluginCompletionKey = pluginUiCandidates.completion.length && trigger.kind !== 'none' &&
     (trigger.kind === 'at' || trigger.sigil === '/') && !remoteHostId && !deviceLinkDeviceId
     ? JSON.stringify([storageKey, pluginCompletionAuthority, trigger.kind, trigger.from, trigger.query]) : '';

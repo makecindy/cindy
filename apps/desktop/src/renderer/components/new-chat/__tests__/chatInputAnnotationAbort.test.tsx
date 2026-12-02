@@ -1187,16 +1187,19 @@ it('shows the buddy Skill name and submits the selected invocation for each same
     kind: 'agent-skill', name, source: 'skill', runtimeStatus: 'loaded',
   })) });
   const onSend = vi.fn().mockResolvedValue(true);
-  renderComposer({ sessionId: 'buddy-skill', runtimeAgentKind: 'claude-code', vendorKey: 'cc',
+  const view = renderComposer({ sessionId: 'buddy-skill', runtimeAgentKind: 'claude-code', vendorKey: 'cc',
     initialProviderId: 'buddy-provider', initialModel: 'buddy-model', buddy, onSend });
   await waitFor(() => expect(h.editor).not.toBeNull());
 
-  for (const [query, caret, label, invocation, key] of [
-    ['/demo', 6, 'Jiavis:demo', buddyCommand, null],
-    ['/demo', 6, 'demo', 'demo', null],
-    ['/jiavis:demo', 8, 'Jiavis:demo', buddyCommand, 'Enter'],
-    ['/Jiavis:demo', 13, 'Jiavis:demo', buddyCommand, 'Tab'],
+  for (const [query, caret, label, invocation, key, buddyName] of [
+    ['/demo', 6, 'Jiavis:demo', buddyCommand, null, 'Jiavis'],
+    ['/demo', 6, 'demo', 'demo', null, 'Jiavis'],
+    ['/jiavis:demo', 8, 'Jiavis:demo', buddyCommand, 'Enter', 'Jiavis'],
+    ['/Jiavis:demo', 13, 'Jiavis:demo', buddyCommand, 'Tab', 'Jiavis'],
+    ['/Jill Doe:demo', 15, 'Jill Doe:demo', buddyCommand, 'Enter', 'Jill Doe'],
+    ['/R/D:demo', 10, 'R/D:demo', buddyCommand, 'Tab', 'R/D'],
   ] as const) {
+    view.rerender(<ChatInput {...view.props} buddy={{ ...buddy, name: buddyName }} />);
     await act(async () => {
       h.editor!.commands.setContent(`<p>${query}</p>`);
       h.editor!.commands.setTextSelection(caret);
