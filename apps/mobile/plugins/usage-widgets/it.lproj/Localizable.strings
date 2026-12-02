@@ -1,0 +1,15 @@
+"Data source" = "Origine dati";
+"Choose which computer this widget shows." = "Scegli quale computer mostrare in questo widget.";
+"Computer" = "Computer";
+"Automatic" = "Automatico";
+"The computer that answered last" = "Il computer che ha risposto per ultimo";
+"Account" = "Account";
+"Choose which computer this widget shows, which accounts come first and which to hide. Other accounts, including ones added later, follow in that computer's order." = "Scegli quale computer mostrare in questo widget, quali account mostrare per primi e quali nascondere. Gli altri account, inclusi quelli aggiunti in seguito, seguono l'ordine di quel computer.";
+"Accounts first" = "Account in cima";
+"Hidden accounts" = "Account nascosti";
+"Accounts" = "Account";
+"Choose which accounts come first and which to hide. Other accounts, including ones added later, follow in the menu bar's order." = "Scegli quali account mostrare per primi e quali nascondere. Gli altri account, inclusi quelli aggiunti in seguito, seguono l'ordine della barra dei menu.";
+"activity.toReview" = "Da rivedere";
+"activity.inProgress" = "In corso";
+"activity.pendingCount %lld" = "Richiedono il tuo intervento %lld";
+"activity.unreadCount %lld" = "Risultati non letti %lld";
