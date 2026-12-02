@@ -691,11 +691,11 @@ test('close convergence: after the owner runtime unsubscribes, a close is not se
   assert.equal(f.remembered(session.id), undefined);
 });
 
-// Rule: the Host refuses a task whose Agent runs on another computer with its remote execution refusal
+// Rule: the Host refuses non-scheduled tasks whose Agent runs on another computer
 // (send-preflight.ts assertHostTaskExecutionSupported: UNSUPPORTED_CAPABILITY), where the desktop hands
 // the change to that computer (handleSetModel → applyAgentDeviceRuntimeSelection). Gap: the Host's
 // binding threw a plain error, answered as an untyped 500. Such a row reaches the Host by migration.
-test('model change: a task whose Agent runs on another computer is refused as remote execution, with nothing changed', { timeout: 30_000 }, async t => {
+test('model change: a non-scheduled task on another computer is refused as remote execution, with nothing changed', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   await f.task('on-device');
   await f.database.drizzle.update(sessions).set({ agentDeviceId: 'other-computer' }).where(eq(sessions.id, 'on-device'));

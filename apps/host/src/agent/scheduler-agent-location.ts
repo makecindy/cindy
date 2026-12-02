@@ -3,6 +3,7 @@ import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc
 import {
   readDeviceProviderCatalog,
   readRemoteProviderRoute,
+  resolveRemoteProviderRoute,
 } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { RemoteAgentRunClient, remoteAgentInvoker } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -27,23 +28,46 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
     if (!device || !device.controlEnabled || !device.remoteControlEnabled)
       throwIpcError('PERMISSION_DENIED', 'The selected computer is unavailable for remote control');
     if (!device.online) throwIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'The selected computer is offline');
-    const invoke = (peer: string, channel: string, args: unknown[]) =>
-      current.invokeRemoteAgent(peer, channel, args, { beforeDispatch: assertAccess });
+    const invoke = (peer: string, channel: string, args: unknown[], options?: { liveProviderMetadata?: true }) =>
+      current.invokeRemoteAgent(peer, channel, args, {
+        beforeDispatch: assertAccess, noResultCache: options?.liveProviderMetadata,
+      });
     return { invoke, assertAccess };
   }
 
+  async function readAvailableAgents(deviceId: string, device: Awaited<ReturnType<typeof readDevice>>) {
+    const caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(deviceId, device.invoke));
+    device.assertAccess();
+    if (caps.virtualWorkspace !== true) throwIpcError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the Agent computer');
+    return caps.agents.filter(agent => agent.available).map(agent => agent.kind);
+  }
+
   return {
+    captureAccess: (deviceId: string) => link().captureRemoteAgentAccess(deviceId),
+    async readRuntimeCatalog(deviceId: string, agentKind: AgentKind, model: string, providerId: string | null) {
+      const device = await readDevice(deviceId);
+      const available = await readAvailableAgents(deviceId, device);
+      if (!available.includes(agentKind)) throwIpcError('UNSUPPORTED_CAPABILITY', 'The Agent is unavailable on the execution computer');
+      const { invoke, assertAccess } = device;
+      const catalog = await readDeviceProviderCatalog(invoke, deviceId, { live: true });
+      assertAccess();
+      if (catalog.stale) throwIpcError('PRECONDITION_FAILED', 'Live model permissions are unavailable');
+      try {
+        resolveRemoteProviderRoute({ agentDeviceId: deviceId, agentKind, model, providerId }, catalog);
+      } catch {
+        throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The execution computer does not offer this model and provider');
+      }
+      return catalog;
+    },
     async locations() {
       const { devices } = await link().listAccountDevices();
       return devices.filter(device => !device.isSelf && device.online && device.controlEnabled && device.remoteControlEnabled)
         .map(device => ({ agentDeviceId: device.deviceId, name: device.name }));
     },
     async listModels(deviceId: string, agent?: AgentKind) {
-      const { invoke, assertAccess } = await readDevice(deviceId);
-      const caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(deviceId, invoke));
-      assertAccess();
-      if (caps.virtualWorkspace !== true) throwIpcError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the Agent computer');
-      const available = caps.agents.filter(agent => agent.available).map(agent => agent.kind);
+      const device = await readDevice(deviceId);
+      const available = await readAvailableAgents(deviceId, device);
+      const { invoke, assertAccess } = device;
       const { views } = await readDeviceProviderCatalog(invoke, deviceId);
       assertAccess();
       return deviceAvailableModelCatalog(views, available, agent);

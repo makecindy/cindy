@@ -17,7 +17,11 @@ import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-sta
 import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/attachmentPreservation.ts';
 import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
 import { createRemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.ts';
-import { REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { DeviceLinkClient, PROTOCOL_VERSION, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import WebSocket from 'ws';
+import { createHostDeviceLink } from '../src/device-link.ts';
+import { createHostService } from '../src/service.mjs';
+import { startClassicDeviceLinkRelay } from '../src/test-support/classic-device-link-relay.mjs';
 import { createHostSchedulerScriptBroker } from '../src/agent/scheduler-script-broker.ts';
 import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
@@ -25,7 +29,8 @@ import { createInputQueue } from '../src/agent/input-queue.mjs';
 import { createHostTouchUserSend } from '../src/agent/touch-user-send.ts';
 import { createHostUsageRecording } from '../src/agent/usage-recording.ts';
 import { createHostToolService } from '../src/agent/host-tools.ts';
-import { createHostRuntimeSelection } from '../src/agent/runtime-selection.ts';
+import { createContextOverflowRollover } from '../../desktop/src/main/maker-ipc/contextOverflowRollover.ts';
+import { createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from '../src/agent/runtime-selection.ts';
 import { createHostAgentHandoffPending } from '../src/agent/handoff-pending.ts';
 import { createHostConfirmations } from '../src/host-confirmations.ts';
 import { Maker } from '@cindy/maker-core';
@@ -164,7 +169,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const nativeStarts = [];
   const fixtureAgent = agentKind => ({
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
-      .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
+      .map(key => [key, key === 'switchModel' ? { supported: true } : { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
     async startSession(opts, recordLocal = true) {
       if (recordLocal) nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model, effort: opts.effort });
       const close = Promise.withResolvers();
@@ -208,6 +213,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const remoteStarts = [];
   const remoteSends = [];
+  const remoteSendModels = [];
   const remoteMemory = [];
   const hostedRuns = [];
   const archivedRemoteSessions = new Set();
@@ -216,6 +222,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let remoteOnline = true;
   let remoteGeneration = 0;
   let loseCallReceipt = false;
+  let legacyExecutor = false;
   scheduledAgentHost = createRemoteAgentHost({
     runsRoot: path.join(profile, 'remote-agent-host'),
     captureOwner: () => 'fixture',
@@ -227,10 +234,17 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       remoteStarts.push({ providerId: input.options.providerId, model: input.options.model });
       remoteMemory.push({ enabled: input.options.makerMemoryEnabled, index: input.options.makerMemoryIndexSnapshot });
       const handle = await fixtureAgent(input.kind).startSession({ ...input.options, sessionId: remotePeer + remoteStarts.length }, false);
+      let model = input.options.model;
       return {
         ...handle,
+        get model() { return model; },
+        async setModel(newModel) { model = newModel; },
+        async setFastMode() {},
+        async requiresModelSwitchRebuild() { return false; },
+        getUsageSnapshot: () => ({ contextTokens: 1000, contextWindow: 200_000 }),
         async send(prompt, options) {
           remoteSends.push(prompt);
+          remoteSendModels.push(model);
           return handle.send(prompt, options);
         },
       };
@@ -255,10 +269,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       if (channel === 'maker:provider:list') {
         return { ok: true, result: { providers: [{
           ...providers[0], id: 'remote-provider', remoteInvocationEnabled: true,
+          models: { ...providers[0].models, 'claude-code': [
+            ...providers[0].models['claude-code'], { id: 'fixture-next-model', name: 'Next model' },
+          ].map(model => ({ ...model, contextWindow: 200_000, contextWindowVerified: true })) },
         }] } };
       }
       assert.equal(channel, REMOTE_AGENT_CHANNEL);
       const result = await scheduledAgentHost.handle('schedule-host', request);
+      if (legacyExecutor && request.op === 'caps') return { ok: true, result: { ...result, virtualWorkspace: false } };
       if (loseCallReceipt && request.op === 'call' && request.method === 'send') {
         return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'Lost send receipt' } };
       }
@@ -290,7 +308,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     codexProxyAuthInjection: () => 'env-key',
     isProfileHeld: () => queue.isHeldForDesktop(),
   });
-  queue = createInputQueue({ supportsScheduledDeviceAgent: true, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+  const pendingHandoff = createHostAgentHandoffPending({
+    getOwner: getCurrentDbClientSnapshot, publish: event => hub.publish(event), log: logger,
+  });
+  let selectionId;
+  const runtimeQueueHooks = hostRuntimeSelectionQueueHooks(() => runtimeSelection, { isSessionRestarting: () => false });
+  queue = createInputQueue({
+    applyPendingAgentSwitch: (id, options) => id === selectionId ? runtimeQueueHooks.applyPendingAgentSwitch(id, options) : undefined,
+    readDispatchRoute: session => session.id === selectionId ? runtimeQueueHooks.readDispatchRoute(session) : undefined,
+    supportsScheduledDeviceAgent: true, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
     usage: usageRecording,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     getPersistedClientIds: getPersistedInputClientIds,
@@ -349,12 +375,19 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let buddyRoute = { harness: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
   let projectBootstrapBarrier;
   const groupPreparations = [];
+  const agentLocation = createHostScheduleAgentLocation(() => remoteLink);
+  const windowProtection = createContextOverflowRollover({
+    getSessionRow: async id => opened.db.prepare('SELECT sdk_session_id AS sdkSessionId, agent_kind AS agentKind, status FROM sessions WHERE id = ?').get(id),
+    getLiveSession: id => maker.getSession(id),
+    drainPersistQueue: async () => {},
+    withCloseSuppressed: async (_id, run) => run(),
+    log: logger,
+  });
   const runtimeSelection = createHostRuntimeSelection({
+    agentLocation,
     getMaker: () => maker, getMakerIfReady: () => maker, publish: event => hub.publish(event),
-    createDbMessage: createMessage, userDataDir: profile, inputQueue: queue,
-    pendingHandoff: createHostAgentHandoffPending({
-      getOwner: getCurrentDbClientSnapshot, publish: event => hub.publish(event), log: logger,
-    }),
+    createDbMessage: createMessage, userDataDir: profile, inputQueue: { ...queue, contextRecoveryRollover: () => windowProtection },
+    pendingHandoff,
     listProviderViews: async () => providers,
     resolveConfiguredContextWindow: () => null,
     readStoredSessionContextWindowBudget: async () => null,
@@ -363,7 +396,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     log: logger,
   });
   hostScheduler = createHostScheduler({
-    agentLocation: createHostScheduleAgentLocation(() => remoteLink),
+    agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,
     teammateProjects: {
@@ -890,6 +923,95 @@ setInterval(() => {}, 1000);
   assert.equal(nativeStarts.length, localStartsBeforeRemote, 'no local SDK start is used for any remote plan');
   console.log('PASS Remote Agent schedules: timed and Run now, durable route, offline and revoked targets, one delivery after lost send receipt');
 
+
+  // Regression: a run-now task, owner model picker over the classic relay, then
+  // the Host queue and the hosted Agent handle. Only the native model process and
+  // the delivery of remote-Agent requests to the executor are fixture ports.
+  const selectionPlan = await invoke('create', { ...remoteInput, name: 'Remote model selection' });
+  await invoke('run-now', selectionPlan.id);
+  const [selectionRun] = await invoke('list-runs', selectionPlan.id, 1);
+  assert.equal(selectionRun.status, 'success', JSON.stringify(selectionRun));
+  selectionId = selectionRun.sessionId;
+  const readRoute = () => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(selectionId);
+  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
+  const createWebSocket = (address, headers) => new WebSocket(address, { headers });
+  let selectionLink;
+  const mobile = new DeviceLinkClient({
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-ios', createWebSocket,
+    getHello: () => ({ deviceName: 'Fixture iOS', platform: 'ios', appVersion: 'test', remoteControlEnabled: false }),
+  });
+  async function waitFor(check) {
+    for (let attempts = 125; attempts > 0; attempts--) {
+      if (check()) return;
+      await delay(80);
+    }
+    assert.ok(check(), 'the expected Device Link or queue state was not reached');
+  }
+  try {
+    selectionLink = createHostDeviceLink({
+      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+      getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true, createWebSocket,
+      invoke: createHostService({ setSessionModel: runtimeSelection.setModel }),
+      subscribe: hub.subscribe, sessionInTurn: queue.isTurnRunning,
+      disableShareAvailability: unexpected,
+    });
+    await selectionLink.setEnabled(true);
+    mobile.start();
+    await waitFor(() => selectionLink.state().status === 'online' && mobile.getStatus() === 'online');
+    await mobile.openLink('host', { controllerName: 'Fixture iOS', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+    const choose = (model, id = selectionId) => mobile.invoke('host', {
+      channel: 'maker:set-model', args: [id, model, 'remote-provider', undefined, { effort: null, fastMode: false }],
+    });
+    const before = readRoute();
+    assert.deepEqual(before, { model: 'fixture-model', providerId: 'remote-provider', agentDeviceId: remotePeer });
+    const assertRejected = async (model, code) => {
+      const reply = await choose(model);
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.ok(reply.error.code === code || reply.error.message.startsWith('[' + code + ']'), JSON.stringify(reply));
+      assert.deepEqual(readRoute(), before);
+      assert.equal(runtimeSelection.projectIntent(selectionId), null);
+    };
+    await assertRejected('fixture-model-not-offered', 'MODEL_SELECTION_UNAVAILABLE');
+    remoteOnline = false;
+    await assertRejected('fixture-next-model', 'DEVICE_LINK_DEVICE_OFFLINE');
+    remoteOnline = true;
+    legacyExecutor = true;
+    await assertRejected('fixture-next-model', 'UNSUPPORTED_CAPABILITY');
+    legacyExecutor = false;
+    const accepted = await choose('fixture-next-model');
+    assert.equal(accepted.ok, true, JSON.stringify(accepted));
+    assert.equal(accepted.result.pendingUntilSend, true);
+    assert.deepEqual(readRoute(), before, 'the picker only stages the change');
+    const sendsBeforeSwitch = remoteSends.length;
+    await queue.enqueue(selectionId, { clientId: 'remote-model-picked', text: 'Use the selected model' }, undefined, {});
+    await waitFor(() => Boolean(queue.projection(selectionId).error) ||
+      (remoteSends.length > sendsBeforeSwitch && !queue.isTurnRunning(selectionId)));
+    assert.ok(!queue.projection(selectionId).error, JSON.stringify(queue.projection(selectionId)));
+    assert.equal(remoteSends.length, sendsBeforeSwitch + 1);
+    assert.equal(remoteSendModels.at(-1), 'fixture-next-model');
+    const switched = { ...before, model: 'fixture-next-model' };
+    assert.deepEqual(readRoute(), switched);
+
+    await maker.closeSession(selectionId);
+    assert.equal((await choose('fixture-model')).ok, true);
+    remoteAccess = false;
+    const sendsBeforeRevocation = remoteSends.length;
+    await queue.enqueue(selectionId, { clientId: 'remote-model-revoked', text: 'Do not dispatch' }, undefined, {});
+    await waitFor(() => Boolean(queue.projection(selectionId).error));
+    assert.match(String(queue.projection(selectionId).error), /revoked/i);
+    assert.deepEqual(readRoute(), switched);
+    assert.equal(remoteSends.length, sendsBeforeRevocation);
+    assert.equal(nativeStarts.length, localStartsBeforeRemote, 'no local SDK start after a rejected remote model change');
+    console.log('PASS Host scheduled task: owner Device Link model pick stages until send; remote model applies; unavailable, offline, old and revoked executors preserve the saved route');
+  } finally {
+    remoteAccess = true;
+    remoteOnline = true;
+    legacyExecutor = false;
+    mobile.stop();
+    await selectionLink?.stop();
+    await relay.close();
+    await maker.closeSession(selectionId);
+  }
 
   const confirmations = createHostConfirmations({ current: () => true });
   const localI18n = createMainI18n(() => ['zh-CN']);

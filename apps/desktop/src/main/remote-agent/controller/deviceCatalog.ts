@@ -133,13 +133,14 @@ export function resolveDeviceHandoffWindow(
 }
 
 /** 与普通任务共用授权目录；失败不回落到本机的同名供应商。 */
-export async function readRemoteProviderRoute(route: {
+interface RemoteProviderRoute {
   agentDeviceId: string;
   agentKind: AgentKind;
   providerId: string | null;
   model: string;
-}, invoke: RemoteInvoke) {
-  const catalog = await readDeviceProviderCatalog(invoke, route.agentDeviceId);
+}
+
+export function resolveRemoteProviderRoute(route: RemoteProviderRoute, catalog: DeviceProviderCatalogRead) {
   const providers = catalog.views;
   // 已有远程任务可以未指定来源；只在执行端授权目录内按原生默认规则解析。
   // 显式来源失效仍拒绝，不换到另一个同名模型账号。
@@ -153,4 +154,8 @@ export async function readRemoteProviderRoute(route: {
     provider, model,
     verifiedContextWindow: resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, providerId),
   };
+}
+
+export async function readRemoteProviderRoute(route: RemoteProviderRoute, invoke: RemoteInvoke) {
+  return resolveRemoteProviderRoute(route, await readDeviceProviderCatalog(invoke, route.agentDeviceId));
 }

@@ -189,6 +189,7 @@ export interface AgentDeviceRuntimeSelectionInput {
   confirmedContextWindow?: number;
   internalOptions: InternalRuntimeSelectionOptions;
   runtimeStatus: {
+    source: string | null;
     orcaRole: string | null;
     agentKind: string;
     providerId: string | null;
@@ -364,6 +365,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       const [runtimeStatus] = await getDbClient()
         .drizzle.select({
           status: sessions.status,
+          source: sessions.source,
           orcaRole: sessions.orcaRole,
           orcaRemoteLead: sessions.orcaRemoteLead,
           agentKind: sessions.agentKind,

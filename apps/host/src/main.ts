@@ -1894,8 +1894,9 @@ const inputQueue = createInputQueue({
   touchUserSend,
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
+const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
-  agentLocation: createHostScheduleAgentLocation(() => deviceLink),
+  agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
   resolvePluginSkillProjection: () => {
     if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
@@ -2096,6 +2097,7 @@ const enqueueUserInput = createUserInputEnqueue({
 // pending-switch registry (one for the Host process, as the desktop's), the desktop's set-model and
 // engine switch, and the send transaction's landing.
 const runtimeSelection = createHostRuntimeSelection({
+  agentLocation: scheduleAgentLocation,
   getMaker: () => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.maker;
