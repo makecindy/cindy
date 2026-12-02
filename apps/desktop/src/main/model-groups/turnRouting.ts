@@ -55,6 +55,8 @@ export interface ModelGroupTurnCurrentRoute {
 export interface ModelGroupTurnContext {
   hasImages?: boolean;
   autoResume?: boolean;
+  /** 本轮由定时任务触发：传给候选解析以遵循定时账单暂停约束。 */
+  scheduled?: boolean;
   /** 如伙伴 profile 里配了 modelGroup，可作为会话无显式绑定时的托管来源。 */
   overrideSelection?: ModelGroupSelection | null;
 }
@@ -169,14 +171,19 @@ export async function evaluateModelGroupBeforeSend(
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
   const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
+  const preferredTaskEffort = bindingActive && storedBinding.taskEffort
+    ? (storedBinding.taskEffortLevel ?? current.effort ?? undefined)
+    : undefined;
+  const effectiveContextEffort = preferredTaskEffort ?? current.effort ?? undefined;
   const facts = await deps.candidateFacts(
     route,
     {
       ...(turn.hasImages ? { hasImages: true } : {}),
-      ...(current.effort ? { effort: current.effort } : {}),
+      ...(turn.scheduled ? { scheduled: true } : {}),
+      ...(effectiveContextEffort ? { effort: effectiveContextEffort } : {}),
       ...(current.fastMode ? { fastMode: current.fastMode } : {}),
-      // 任务记着「按自己的推理强度」(新建时在底栏调过)：换来源也沿用任务此刻的档位，不退回来源 / 路由的。
-      ...(bindingActive && storedBinding.taskEffort && current.effort ? { taskEffort: true as const } : {}),
+      // 任务记着「按自己的推理强度」(新建或任务中手动调过)：换来源沿用记住的目标档位（不支持时就近钳位），不退回来源 / 路由的。
+      ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
     },
     { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
   );

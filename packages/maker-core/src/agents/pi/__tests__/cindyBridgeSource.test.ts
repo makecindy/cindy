@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -66,6 +66,7 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
   ).outputText;
   runInNewContext(compiled, {
     process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    randomBytes,
     guestToolGate: null,
     currentPermissionState: () => { permissionReads++; return { reviewOnly: false, mode: 'bypassPermissions' }; },
     pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
@@ -124,6 +125,7 @@ it('registers model routing only after the first selected RPC input', async () =
   const setModel = vi.fn(async () => true);
   const registerVirtualModel = vi.fn();
   runInNewContext(compiled, { process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    randomBytes,
     pi: { on: (name: string, handler: (event: any, ctx: any) => any) => handlers.set(name, handler),
       setModel, registerVirtualModel, setThinkingLevel: vi.fn() } });
   const input = handlers.get('input')!;
@@ -1589,6 +1591,41 @@ describe('cindy-bridge extension source', () => {
   it('keeps generated extension source free of template literals', () => {
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain('`');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain('${');
+  });
+
+  it('reduces an oversized tool result to a preview plus a handle it can actually build', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const lifecyclePayload = ');
+    const end = source.indexOf('const lifecycleDigest');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    // 未定义的依赖(如被摘到宿主侧的辅助函数)会在这里以 ReferenceError 暴露。
+    const fragment = source.slice(start, end) + '\n({ lifecyclePayload, retainedToolResultText })';
+    const helpers = runInNewContext(ts.transpile(fragment, { target: ts.ScriptTarget.ES2022 })) as {
+      lifecyclePayload?: unknown;
+      retainedToolResultText?: unknown;
+    };
+    const lifecyclePayload = helpers.lifecyclePayload as (data: unknown, limit?: number, sessionId?: string, digest?: (text: string) => string, frameLimit?: number) => {
+      data: unknown;
+      retained?: { token: string; chars: number };
+      keptText?: string;
+    };
+    expect(typeof lifecyclePayload).toBe('function');
+    expect(typeof helpers.retainedToolResultText).toBe('function');
+    const text = 'y'.repeat(1_600_000);
+    const transfer = lifecyclePayload({
+      phase: 'result',
+      toolName: 'bash',
+      toolCallId: 'call-1',
+      input: {},
+      result: { content: [{ type: 'text', text }], details: {}, isError: false },
+      isError: false,
+    }, 1_048_576, 'session-1', () => 'd'.repeat(64), 8_388_608);
+    expect(transfer.retained?.chars).toBe(text.length);
+    expect(JSON.stringify(transfer.data).length).toBeLessThanOrEqual(1_048_576);
+    const preview = JSON.stringify(transfer.data);
+    expect(preview).toContain('y'.repeat(3_900));
+    expect(transfer.keptText).toBe(text);
   });
 
   it('preserves the permission denial source across the private Pi UI envelope', () => {

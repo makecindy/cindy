@@ -527,7 +527,7 @@ it('exposes GitHub to all harnesses without implicit association', async () => {
       const overview = parsePayload(await client.callTool({ name: 'list_tools', arguments: {} }));
       expect(overview.categories).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'github' })]));
       const tools = parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'github' } }));
-      expect(tools.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'get_pr_status' }), expect.objectContaining({ name: 'manage_session_prs' })]));
+      expect(tools.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'get_pr_status' }), expect.objectContaining({ name: 'manage_session_prs' }), expect.objectContaining({ name: 'find_pr_sessions' })]));
       const result = parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'get_pr_status', args: { pr: { repo: 'o/r', number: 1 } } } }));
       expect(result).toMatchObject({ ok: true, head_sha: 'abc' });
       expect(call).toHaveBeenCalledExactlyOnceWith('current', 'get_pr_status', { pr: { repo: 'o/r', number: 1 } });
@@ -536,6 +536,35 @@ it('exposes GitHub to all harnesses without implicit association', async () => {
       expect(call).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }
   }
+});
+
+// Unit: the real helper registry must serve GitHub reads without a task and
+// require an explicit target for plugin association management. The harness
+// test above always binds a task. One approved plugin context is enough.
+it('lets a plugin read GitHub data and requires an explicit task for association management', async () => {
+  const call = vi.fn(async (_caller: string | undefined, method: string) => ({ ok: true, method }));
+  const server = createXdtHelperMcpServer({ github: { call } }, {
+    agentKind: 'claude-code', workingDir: '',
+    hostCaller: { kind: 'plugin', pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 },
+  });
+  const pr = { repo: 'o/r', number: 1 };
+  try {
+    for (const [tool, args] of [
+      ['get_pr_changes', { pr }],
+      ['get_pr_details', { pr, kind: 'checks' }],
+      ['find_pr_sessions', { pr }],
+    ] as const) {
+      expect(parsePayload(await server.hostTools.call(tool, args))).toMatchObject({ ok: true, method: tool });
+    }
+    call.mockClear();
+    expect(parsePayload(await server.hostTools.call('manage_session_prs', { action: 'list' })))
+      .toMatchObject({ ok: false, errorCode: 'SESSION_REQUIRED' });
+    expect(call).not.toHaveBeenCalled();
+    const args = { action: 'list', session_id: 'target' };
+    expect(parsePayload(await server.hostTools.call('manage_session_prs', args)))
+      .toMatchObject({ ok: true, method: 'manage_session_prs' });
+    expect(call).toHaveBeenLastCalledWith(undefined, 'manage_session_prs', args);
+  } finally { await server.close(); }
 });
 
 function parsePayload(result: unknown): Record<string, unknown> {

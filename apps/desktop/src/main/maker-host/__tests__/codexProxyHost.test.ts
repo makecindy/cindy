@@ -771,6 +771,28 @@ describe('createCrossProviderCompactionCompatTransform', () => {
     }
   });
 
+  it('keeps server-routed auto models fail-closed and logs the auto-route reason with rewrite counts', async () => {
+    const host = await freshCodexProxyHost();
+    const transform = host.createCrossProviderCompactionCompatTransform();
+    for (const model of ['auto', 'auto/team-1']) {
+      mockState.logger.info.mockClear();
+      const out = transform(
+        { model, input: [compactionItem, agentMessage, userMessage] },
+        { ...CTX_BASE, upstreamBase: 'https://llm-api.cindy.com.cn/v1' },
+      ) as { input: Array<Record<string, unknown>> };
+      expect(out).not.toBeNull();
+      expect(JSON.stringify(out.input)).not.toContain('AGENT_ENC');
+      expect(mockState.logger.info).toHaveBeenCalledWith(
+        expect.stringContaining('rewrote incompatible Codex history for server-routed auto model'),
+      );
+      const line = String(mockState.logger.info.mock.calls.at(-1)?.[0] ?? '');
+      expect(line).toMatch(/reason\s+:\s+server-routed-auto/);
+      expect(line).toMatch(/rewroteCompactionItems\s+:\s+1/);
+      expect(line).toMatch(/strippedAgentMessageEncryptedParts\s+:\s+1/);
+      expect(line).not.toContain('non-GPT model');
+    }
+  });
+
   it('upstreamBase 缺失时不改写(保守方向:宁可维持现状,不误伤 ChatGPT 请求)', async () => {
     const { createCrossProviderCompactionCompatTransform } = await import('../codex-proxy-host.desktop.js');
     const transform = createCrossProviderCompactionCompatTransform();
@@ -7683,7 +7705,9 @@ describe('codex proxy host', () => {
     ['x-ai-grok/grok-4.7', 'text/event-stream'],
     ['deepseek/deepseek-v4.1-flash', 'application/json'],
     ['deepseek/deepseek-v4.1-flash', 'text/event-stream'],
-  ])('round-trips XD Gateway namespace tools for %s (%s)', async (model, contentType) => {
+  // #10085, unit: exercise the configured production route with a bare tool competing
+  // for the namespace's wire name; the previous non-colliding case could not catch 400s.
+  ])('round-trips XD Gateway colliding namespace tools for %s (%s)', async (model, contentType) => {
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
@@ -7699,7 +7723,8 @@ describe('codex proxy host', () => {
       const config = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0];
       let current: unknown = {
         model,
-        tools: [{ type: 'namespace', name: 'files', tools: [{
+        tools: [{ type: 'function', name: 'files__read', parameters: { type: 'object', properties: {} } },
+          { type: 'namespace', name: 'files', tools: [{
           type: 'function', name: 'read', parameters: { type: 'object', properties: {} },
         }] }],
         tool_choice: { type: 'function', namespace: 'files', name: 'read' },
@@ -7714,8 +7739,8 @@ describe('codex proxy host', () => {
       };
       for (const transform of config.transformRequest) current = transform(current, ctx) ?? current;
       expect(current).toMatchObject({
-        tools: [expect.objectContaining({ type: 'function', name: 'files__read' })],
-        tool_choice: { type: 'function', name: 'files__read' },
+        tools: [expect.objectContaining({ type: 'function', name: 'files__read' }), expect.objectContaining({ type: 'function', name: 'files__read_2' })],
+        tool_choice: { type: 'function', name: 'files__read_2' },
       });
 
       const responseTransform = config.transformResponse({
@@ -7730,7 +7755,7 @@ describe('codex proxy host', () => {
         responseTransform.once('error', reject);
       });
       const upstreamResponse = { output: [{
-        type: 'function_call', name: 'files__read', call_id: 'call_read', arguments: '{}',
+        type: 'function_call', name: 'files__read_2', call_id: 'call_read', arguments: '{}',
       }] };
       const wire = contentType === 'text/event-stream'
         ? 'data: ' + JSON.stringify({ type: 'response.completed', response: upstreamResponse }) + '\n\n'
@@ -9460,6 +9485,130 @@ describe('codex proxy host', () => {
     expect(line).toMatch(/requestServiceTier\s+:\s+priority/);
     expect(line).toMatch(/upstreamServiceTier\s+:\s+default/);
     expect(line).toMatch(/responseId\s+:\s+resp_done/);
+    expect(mockState.logger.warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('codex responses SSE stream closed before terminal event'),
+    );
+  });
+
+  it('logs safe structural diagnostics when a 2xx Responses SSE stream closes before a terminal event', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    host.registerComposed('session-sse-drop', 'thread-sse-drop', 'PRODUCT_PROMPT');
+
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
+    const sink = observer({
+      reqId: 42,
+      method: 'POST',
+      url: '/v1/responses',
+      upstreamBase: 'https://llm-api.cindy.com.cn/v1',
+      status: 200,
+      requestHeaders: { 'thread-id': 'thread-sse-drop' },
+      responseHeaders: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'x-litellm-call-id': 'litellm-call-1',
+        'llm_provider-x-aigateway-request-id': 'aigw-req-1',
+        'llm_provider-x-request-id': 'upstream-req-1',
+        'x-litellm-model-group': 'auto',
+        'x-litellm-model-name': 'byok-openai-codex/gpt-6.2-sol',
+        'set-cookie': 'SECRET_COOKIE_SHOULD_NOT_LOG',
+        authorization: 'Bearer SECRET_TOKEN_SHOULD_NOT_LOG',
+      },
+      requestBody: Buffer.from(JSON.stringify({ model: 'auto', stream: true })),
+    });
+    sink?.onData?.(Buffer.from([
+      'event: response.created',
+      'data: {"type":"response.created","response":{"id":"resp_1"}}',
+      '',
+      'data: NOT_JSON_SECRET_BODY_1',
+      '',
+      'data: {"type":"response.output_text.delta","delta":"TRUNCATED_SECRET_TEXT',
+    ].join('\n')));
+    sink?.onEnd?.();
+
+    expect(mockState.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('codex responses SSE stream closed before terminal event'),
+    );
+    const line = String(mockState.logger.warn.mock.calls.at(-1)?.[0] ?? '');
+    expect(line).toMatch(/reqId\s+:\s+42/);
+    expect(line).toMatch(/sessionId\s+:\s+session-sse-drop/);
+    expect(line).toMatch(/model\s+:\s+auto/);
+    expect(line).toMatch(/frameCount\s+:\s+3/);
+    expect(line).toMatch(/parsedJsonFrameCount\s+:\s+1/);
+    expect(line).toMatch(/unparsedFrameCount\s+:\s+2/);
+    expect(line).toMatch(/hadTrailingIncompleteFrame\s+:\s+true/);
+    expect(line).toContain('litellm-call-1');
+    expect(line).toContain('aigw-req-1');
+    expect(line).toContain('upstream-req-1');
+    expect(line).not.toContain('SECRET_COOKIE_SHOULD_NOT_LOG');
+    expect(line).not.toContain('SECRET_TOKEN_SHOULD_NOT_LOG');
+    expect(line).not.toContain('NOT_JSON_SECRET_BODY_1');
+    expect(line).not.toContain('TRUNCATED_SECRET_TEXT');
+  });
+
+  it('does not falsely warn on terminal Responses SSE events, compressed streams, or oversized streams', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
+
+    for (const terminal of ['response.failed', 'response.incomplete', 'error']) {
+      mockState.logger.warn.mockClear();
+      const sink = observer({
+        reqId: 50,
+        method: 'POST',
+        url: '/v1/responses',
+        upstreamBase: 'https://api.openai.com/v1',
+        status: 200,
+        requestHeaders: { 'thread-id': 'thread-ok' },
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: Buffer.from(JSON.stringify({ model: 'gpt-6.2-sol', stream: true })),
+      });
+      sink?.onData?.(Buffer.from(`event: ${terminal}\ndata: {"type":"${terminal}"}\n\n`));
+      sink?.onEnd?.();
+      expect(mockState.logger.warn).not.toHaveBeenCalled();
+    }
+
+    // Compressed SSE is skipped by the plaintext observer (no false premature-close warning).
+    mockState.logger.warn.mockClear();
+    const gzSink = observer({
+      reqId: 51,
+      method: 'POST',
+      url: '/v1/responses',
+      upstreamBase: 'https://api.openai.com/v1',
+      status: 200,
+      requestHeaders: { 'thread-id': 'thread-gz' },
+      responseHeaders: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' },
+      requestBody: Buffer.from(JSON.stringify({ model: 'gpt-6.2-sol', stream: true })),
+    });
+    gzSink?.onData?.(Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00]));
+    gzSink?.onEnd?.();
+    expect(mockState.logger.warn).not.toHaveBeenCalled();
+
+    // Oversized stream logs skipped-oversized once and does not also warn premature close on end.
+    mockState.logger.warn.mockClear();
+    const bigSink = observer({
+      reqId: 52,
+      method: 'POST',
+      url: '/v1/responses',
+      upstreamBase: 'https://api.openai.com/v1',
+      status: 200,
+      requestHeaders: { 'thread-id': 'thread-big' },
+      responseHeaders: { 'content-type': 'text/event-stream' },
+      requestBody: Buffer.from(JSON.stringify({ model: 'gpt-6.2-sol', stream: true })),
+    });
+    bigSink?.onData?.(Buffer.alloc(2 * 1024 * 1024 + 16, 0x20));
+    bigSink?.onEnd?.();
+    expect(mockState.logger.warn).toHaveBeenCalledTimes(1);
+    expect(mockState.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('codex provider service tier observer skipped oversized response'),
+    );
   });
 
   it('clears registered prompts and disposes proxy handle on dispose', async () => {

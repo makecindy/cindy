@@ -197,7 +197,9 @@ function allReceived(rt: Runtime | null): ProviderShareReceived[] {
 }
 
 /** 已收到的分享变化的旁听者(见 onProviderShareReceivedChanged)。 */
-const receivedListeners = new Set<() => void>();
+const receivedListeners = new Set<(changed: boolean) => void>();
+/** 已收到分享的远端目录发生变更的旁听者(见 onReceivedShareCatalogChanged)。 */
+const catalogChangedListeners = new Set<(agentDeviceId: string) => void>();
 
 /** 已拿到权威名单的区域(本区域要拉到过一次；对方区域按跨区域运行时的已加载状态)。 */
 function confirmedRegions(rt: Runtime): Region[] {
@@ -278,7 +280,7 @@ function emitChanged(rt: Runtime): Promise<void> | void {
     rt.events.changed(received.filter(share => !unavailable.has(share.shareId)), changed);
     for (const listener of receivedListeners) {
       try {
-        listener();
+        listener(changed);
       } catch (error) {
         log.warn('received shares listener failed', { error: error instanceof Error ? error.message : String(error) });
       }
@@ -290,12 +292,31 @@ function emitChanged(rt: Runtime): Promise<void> | void {
 }
 
 /**
- * 已收到的分享变了：供应商组据此把已被删除或已退出的分享移出组(provider-groups.md §3)。
+ * 已收到的分享变了：供应商组据此把已被删除或已退出的分享移出组(provider-groups.md §3)，
+ * 智能路由据此在名单实质变化时立即刷新远端来源目录。
  */
-export function onProviderShareReceivedChanged(listener: () => void): () => void {
+export function onProviderShareReceivedChanged(listener: (changed: boolean) => void): () => void {
   receivedListeners.add(listener);
   return () => {
     receivedListeners.delete(listener);
+  };
+}
+
+/** 已收到分享的远端供应商或插件引擎目录变更(含跨区与同区推送)：通知本机智能路由等缓存失效。 */
+export function notifyReceivedShareCatalogChanged(agentDeviceId: string): void {
+  for (const listener of catalogChangedListeners) {
+    try {
+      listener(agentDeviceId);
+    } catch (error) {
+      log.warn('received share catalog listener failed', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+}
+
+export function onReceivedShareCatalogChanged(listener: (agentDeviceId: string) => void): () => void {
+  catalogChangedListeners.add(listener);
+  return () => {
+    catalogChangedListeners.delete(listener);
   };
 }
 
@@ -631,7 +652,7 @@ export function noteProviderShareAccessFailure(refusedShareId?: string): void {
     // a following catalog read cannot notify again and restart renderer refresh.
     if (share) invalidateShareMetadataTarget(share, true);
     for (const listener of receivedListeners) {
-      try { listener(); } catch (error) { log.warn('received share denial listener failed', { error: String(error) }); }
+      try { listener(true); } catch (error) { log.warn('received share denial listener failed', { error: String(error) }); }
     }
   }
   const now = Date.now();

@@ -305,6 +305,7 @@ interface UseCCAgentChatReturn {
   pendingInputHandoff: InputHandoffSnapshot | null;
   /** ghost_grant_confirm: Respond to the pending ghost file-grant confirm card */
   respondToGhostGrantConfirm: (
+    requestId: string,
     result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
   ) => void;
   /** FP-3: Current plan viewer display state */
@@ -648,9 +649,12 @@ export function useCCAgentChat(
   );
 
   const respondToGhostGrantConfirm = useCallback(
-    (result: { confirmed: true; allowDirs?: boolean } | { confirmed: false }) => {
+    (
+      requestId: string,
+      result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
+    ) => {
       if (!sessionId) return;
-      makerChatStore.respondToGhostGrantConfirm(sessionId, result);
+      makerChatStore.respondToGhostGrantConfirm(sessionId, requestId, result);
     },
     [sessionId],
   );

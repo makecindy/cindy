@@ -1135,6 +1135,44 @@ describe('translateErrorNotification', () => {
     expect(classified.reason).toBeUndefined();
   });
 
+  it('classifies Codex premature SSE close as upstream-stream-interrupted while preserving reconnect and HTTP 5xx handling', async () => {
+    const q = createAsyncQueue<AgentEvent>();
+    const error = {
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    };
+    expect(classifyCodexError(error)).toMatchObject({
+      reason: 'upstream-stream-interrupted',
+      isCapacityError: false,
+      usageLimit: false,
+    });
+    translateErrorNotification(
+      { threadId: 't-sse', turnId: 'turn-sse', willRetry: false, error },
+      q,
+      makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({
+      type: 'error',
+      data: expect.objectContaining({
+        message: error.message,
+        reason: 'upstream-stream-interrupted',
+        isTerminal: true,
+        willRetry: false,
+      }),
+    })]);
+    // Reconnecting progress must stay on the live reconnect path, and explicit HTTP 502 stays network-recoverable.
+    expect(classifyCodexError({
+      message: 'Reconnecting... 1/5 (stream disconnected before completion: stream closed before response.completed)',
+    }).reason).toBeUndefined();
+    const with502 = classifyCodexError({
+      message: error.message,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } as never,
+    });
+    expect(with502.errorStatus).toBe(502);
+    expect(with502.reason).toBeUndefined();
+  });
+
   // #11032: native gateway status must survive the real notification translator;
   // details may contain credentials/user content and are never forwarded (unit).
   it.each(['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts'] as const)(

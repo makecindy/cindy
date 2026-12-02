@@ -235,6 +235,12 @@ export interface NewMakerDraft {
    */
   modelGroup: ModelGroupSelection | null;
   /**
+   * 用户在某个供应商自己那一格里选的模型(「只用这一家」，2026-11-30 用户裁决)：它已经并进一条合并的供应商时，
+   * 也不交给那条路由。缺省 false——升级前存下的草稿没有这个标记，照旧算作交给路由(implicitSourceRouteSelection)，
+   * 这样老用户的选择行为不变；之后再在某一家那一格里选一次，才是只用它。选了路由、插件模型或插件引擎即清除。
+   */
+  sourcePinned: boolean;
+  /**
    * 新任务选中的插件引擎(docs/plans/acp-plugin-bridge.md)：记住为新任务默认，选任何内置模型、插件模型
    * 或模型组即清除。底下的内置模型设置保留；引擎被停用、卸载或报告不可用时按没选处理，用回它们。
    * 单独一个字段，不进 vendor / lastByVendor —— 内置 Harness 的类型与记忆保持不变。
@@ -359,6 +365,7 @@ function makeDefault(): NewMakerDraft {
     defaultTupleSelectionCustomized: false,
     pluginModel: null,
     modelGroup: null,
+    sourcePinned: false,
     pluginEngine: null,
   };
 }
@@ -646,6 +653,7 @@ function sanitize(raw: unknown): NewMakerDraft {
     defaultTupleSelectionCustomized,
     pluginModel: sanitizePluginModel(r.pluginModel),
     modelGroup: sanitizeModelGroupSelection(r.modelGroup),
+    sourcePinned: r.sourcePinned === true,
     pluginEngine: syncedPluginEngine,
   };
 }
@@ -1318,6 +1326,7 @@ export function applyPluginEngineDraftRoute(route: {
     },
     pluginModel: null,
     modelGroup: null,
+    sourcePinned: false,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
     ...(leavesRemoteTask
       ? {

@@ -145,7 +145,10 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/sessions/set-effort') {
       // The desktop's set-effort, set-fast-mode and set-thinking-enabled, with their IPC arguments.
-      return { status: 200, body: (await deps.setSessionEffort(body.sessionId, body.effort)) ?? null };
+      const result = body.options !== undefined
+        ? await deps.setSessionEffort(body.sessionId, body.effort, body.options)
+        : await deps.setSessionEffort(body.sessionId, body.effort);
+      return { status: 200, body: result ?? null };
     }
     if (url.pathname === '/api/sessions/set-fast-mode') {
       return { status: 200, body: (await deps.setSessionFastMode(body.sessionId, body.fastMode)) ?? null };

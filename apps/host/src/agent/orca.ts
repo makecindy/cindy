@@ -291,6 +291,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const resolveAttachment = createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => ports.profileDir));
   let restoredReportAcceptance: Parameters<typeof createOrcaInterAgentDispatcher>[0]['prepareRestoredReportAcceptance'];
   const dispatcher = createOrcaInterAgentDispatcher({
+    directWorkerRecovery: {
+      getInputAbortSignal: id => coordinator().getInputAbortSignal(id),
+      tagDirectWorkerCreateOpts: (id, createOpts) => ports.input.tagDirectWorkerCreateOpts(id, createOpts),
+      rememberDirectWorkerInput: (runtime, generation, item, signal) =>
+        ports.input.rememberDirectWorkerInput(runtime, generation, item, signal),
+    },
     prepareRestoredReportAcceptance: id => restoredReportAcceptance?.(id),
     createId: randomUUID,
     getSessionMeta: id => maker().getSessionMeta(id),

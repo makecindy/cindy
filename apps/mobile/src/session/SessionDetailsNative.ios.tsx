@@ -33,6 +33,7 @@ import type {
   SessionDetailsAction,
   SessionDetailsNativeProps,
 } from "./SessionDetailsNative";
+import { useNativeSheetPresentation } from "./nativeModalPresentation";
 
 export function SessionDetailsNative({
   visible,
@@ -47,6 +48,12 @@ export function SessionDetailsNative({
 }: SessionDetailsNativeProps) {
   const { colors, mode } = useTheme();
   const { bottom: bottomInset } = useSafeAreaInsets();
+  const presentation = useNativeSheetPresentation({
+    kind: "details-sheet",
+    name: "session.details",
+    visible,
+    awaitDismiss: true,
+  });
   return (
     <Host
       colorScheme={mode}
@@ -57,9 +64,15 @@ export function SessionDetailsNative({
       <BottomSheet
         isPresented={visible}
         onIsPresentedChange={(presented) => {
-          if (!presented) onClose();
+          if (!presented) {
+            if (visible) presentation.markCloseRequested();
+            onClose();
+          }
         }}
-        onDismiss={onClosed}
+        onDismiss={() => {
+          presentation.markDismissed();
+          onClosed?.();
+        }}
       >
         <Group
           modifiers={[
