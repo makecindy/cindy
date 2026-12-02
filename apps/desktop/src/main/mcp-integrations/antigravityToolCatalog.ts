@@ -61,6 +61,11 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['request_input_handoff'],
   ],
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],
+  cindy_im: [
+    ['list_targets', 'List sendable IM chats across personal and official bots.'],
+    ['send_message', 'Send a message to an IM target_id.'],
+    ['send_file', 'Send an authorized local file to an IM target_id.'],
+  ],
 };
 const GATEWAY_NAME = /(^|_)(list_tools|call_tool)$/;
 

@@ -619,3 +619,11 @@ bot 身份按入站使用的稳定 ID 校验；Discord 取 gateway application i
 （2026-11-08 起 V2 不再适用：伙伴例行任务已改为项目自动化，送达方式随例行任务引擎移除；伙伴从 IM 开的任务需要结果时，由伙伴请对方做完发回再在原聊天里说（2026-11-09 起宿主不再代为回传）。）
 
 伙伴例行任务可把最终结果明确送到已连接的个人／伙伴 Telegram bot 的已知私聊、群或话题。宿主复用同一个 `sendMarkdownText` 与 lane 编码，不新建 Telegram HTTP 实现；连接身份变更或断开时记录送达失败，不重跑工作。默认仍直接显示在发起伙伴的 Cindy 主任务，不自动向所有绑定聊天广播。官方 Telegram hook 不属于此项本机连接选择，沿原通知合同；本项不改变两个 bot 既有进度与收口差异。
+
+### 桌面端主动外发对齐（2026-12-02）
+
+普通桌面任务及用户本人私聊任务统一通过 `cindy_im`（`list_targets`、`send_message`、`send_file`）向 Telegram 发送正文或附件，个人 bot 与官方 bot 均支持：
+
+- **个人 bot**：直连本机 `telegramIm`（`sendMarkdownText` / `sendMedia` / `sendFile`），群聊目标来自本地群窗口与已用群记录，私聊仅限已配置用户本人，发出内容照常回流本机群窗口。
+- **官方 bot**：经 `im-outbound-v1`（`tool.request` / `tool.response`）由 `telegram-hook-server` 代发，群聊在发送前实时校验 `getChatMember`、附带归属尾注并经 `group.message` 回显到本机群窗口，私聊仅限绑定用户本人；服务端未升级时明确返回 `SERVER_TOO_OLD`。
+- **安全边界**：群聊入站轮次（即便由用户本人触发）、非本人入站、伙伴任务及共享访客均禁止调用 `cindy_im`；消息／文件发送按次进入任务审批策略，不因只读发现放行写操作。协议细节见 [`docs/dev-rules/protocol-compatibility/im-outbound-messaging.md`](../dev-rules/protocol-compatibility/im-outbound-messaging.md)。

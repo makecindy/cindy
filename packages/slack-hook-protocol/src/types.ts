@@ -2175,3 +2175,43 @@ export const HOOK_FEATURE_FEISHU_MULTI_APP = 'feishu-multi-app-v1';
 
 /** Durable requester-bound question cards in the originating lane, independent of turn cleanup. */
 export const HOOK_FEATURE_TELEGRAM_QUESTION_OPS = 'telegram-question-ops-v1';
+
+/**
+ * Bidirectional capability for desktop-initiated IM outbound messaging over tool.request / tool.response.
+ * Both desktop hello.features and server welcome.features must declare this before invoking
+ * im.list_targets / im.send_message / im.send_file on Telegram, Feishu or Discord hook lanes.
+ */
+export const HOOK_FEATURE_IM_OUTBOUND = 'im-outbound-v1';
+
+export const IM_OUTBOUND_TOOL_LIST_TARGETS = 'im.list_targets';
+export const IM_OUTBOUND_TOOL_SEND_MESSAGE = 'im.send_message';
+export const IM_OUTBOUND_TOOL_SEND_FILE = 'im.send_file';
+
+export type ImOutboundTargetKind = 'dm' | 'group' | 'channel';
+
+export interface ImOutboundTarget {
+  chatId: string;
+  threadId?: string | null;
+  kind: ImOutboundTargetKind;
+  name: string | null;
+  bindingId: string;
+  scopeId: string;
+  scopeName?: string | null;
+  canSendText: boolean;
+  canSendFile: boolean;
+}
+
+export interface ImOutboundListTargetsResult {
+  targets: ImOutboundTarget[];
+  incomplete?: boolean;
+  note?: string;
+}
+
+export interface ImOutboundSendResult {
+  deliveryState: 'sent';
+  messageId: string;
+  messageIds?: string[];
+  chatId: string;
+  threadId?: string | null;
+  attributed?: boolean;
+}

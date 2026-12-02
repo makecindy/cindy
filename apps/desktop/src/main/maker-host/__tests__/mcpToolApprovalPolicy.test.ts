@@ -31,6 +31,18 @@ describe('desktop Claude read-only allowlist', () => {
     for (const toolName of ['status', 'list_tools']) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName })).toBe('auto-approve');
     for (const toolName of ['call_tool', undefined]) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName, toolParams: { name: 'send_message', args: { text: 'external' } } })).toBe('prompt-each-time');
   });
+
+  // unit: unified cindy_im must auto-approve target discovery and prompt each time on external message/file writes (including Codex calls without toolName).
+  it('keeps cindy_im list_targets quiet and prompts each time for sends and unnamed envelopes', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_im', toolName: 'list_targets' })).toBe('auto-approve');
+    for (const toolName of ['send_message', 'send_file', undefined]) {
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_im',
+        toolName,
+        toolParams: { target_id: 'official:telegram:b1:group:-100888', text: 'external report' },
+      })).toBe('prompt-each-time');
+    }
+  });
   // PR #11126 security: clone/private credentials and directory expansion used to
   // inherit trusted-server silence. Unit public policy; existing write cases did
   // not cover project profiles, nested/stringified arguments or missing outer names.

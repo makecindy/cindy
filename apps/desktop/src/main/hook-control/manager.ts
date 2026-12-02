@@ -20,6 +20,7 @@ import { HOOK_STATUS_REACTIONS } from './statusReactions.js';
 import {
   HOOK_FEATURE_GROUP_RELAY,
   DEFAULT_TELEGRAM_BEHAVIOR,
+  HOOK_FEATURE_IM_OUTBOUND,
   HOOK_FEATURE_MESSAGE_OPS,
   HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
   HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT,
@@ -321,6 +322,17 @@ export interface HookControlManager {
   /** Slack 工具可用性快照(cindy_slack provider 的 isEnabled / slack_status 数据源)。 */
   getSlackToolAvailability(): HookSlackToolAvailability;
   /**
+   * 调用官方 IM 渠道的 im-outbound-v1 工具(tool.request -> tool.response 往返)。
+   * 永不 reject: 本地前置失败、断线、超时与服务端错误一律返回结构化结果。
+   */
+  callOfficialImTool(
+    provider: OfficialImProvider,
+    tool: string,
+    args?: Record<string, unknown>,
+  ): Promise<HookSlackToolResult>;
+  /** 官方 Telegram / Feishu / Discord 外发可用性快照(供 cindy_im 消费)。 */
+  getOfficialImAvailability(): Record<OfficialImProvider, OfficialImProviderAvailability>;
+  /**
    * 拉取绑定用户的全部目录偏好快照(prefs.get -> prefs.state 往返)。
    * 未连接 reject HookNotConnectedError; 超时(server 太旧, prefs 帧被丢)
    * reject HookPrefsTimeoutError。
@@ -403,6 +415,25 @@ export interface HookSlackToolAvailability {
   multiTeam: boolean;
   /** (multi-team)可通讯的 workspace 清单，供 slack_status / 工具描述消费。 */
   bindings: Array<{ teamId: string; teamName: string | null }>;
+}
+
+/** 支持 im-outbound-v1 的官方 IM 渠道。 */
+export type OfficialImProvider = 'telegram' | 'feishu' | 'discord';
+
+export interface OfficialImProviderAvailability {
+  provider: OfficialImProvider;
+  enabled: boolean;
+  connected: boolean;
+  bound: boolean;
+  /** server 在本连接 welcome.features 中宣告了 im-outbound-v1。 */
+  serverSupportsOutbound: boolean;
+  bindings: Array<{
+    bindingId: string;
+    principalId: string;
+    principalName: string | null;
+    scopeId: string | null;
+    scopeName: string | null;
+  }>;
 }
 
 /**
@@ -649,6 +680,15 @@ interface NeutralProviderLane {
       timer: NodeJS.Timeout;
     }
   >;
+  /** 在途的官方 IM 外发工具往返(im-outbound-v1; requestId -> resolve)。 */
+  pendingTools: Map<
+    string,
+    {
+      isWrite: boolean;
+      resolve: (r: HookSlackToolResult) => void;
+      timer: NodeJS.Timeout;
+    }
+  >;
 }
 
 export function createHookControlManager(deps: HookControlManagerDeps): HookControlManager {
@@ -750,6 +790,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
       HOOK_FEATURE_TELEGRAM_COMMANDS,
       HOOK_FEATURE_SESSION_NEW,
+      HOOK_FEATURE_IM_OUTBOUND,
     ],
     isEnabled: () => store.get().telegramEnabled,
     setEnabled: (enabled) => {
@@ -903,6 +944,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_FEISHU_PROGRESS_OPS,
       HOOK_FEATURE_FEISHU_FINAL_OPS,
       HOOK_FEATURE_IM_QUESTIONS,
+      HOOK_FEATURE_IM_OUTBOUND,
     ],
 
     isEnabled: () => store.get().feishuEnabled,
@@ -992,7 +1034,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     notConfiguredError: 'Discord service endpoint is not configured',
     requiredFeatures: discordProviderFeatures,
     // 与 Telegram / 飞书相同: 服务端按 hello.features 判定协商结果, 客户端要求的基础能力必须全部自报。
-    helloFeatures: discordProviderFeatures,
+    // im-outbound-v1 为可选增量能力, 不影响旧服务端基础握手。
+    helloFeatures: [...discordProviderFeatures, HOOK_FEATURE_IM_OUTBOUND],
     isEnabled: () => store.get().discordEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('discord', enabled);
@@ -1073,6 +1116,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       pendingPrefs: new Map(),
       pendingSelection: null,
       pendingBehavior: new Map(),
+      pendingTools: new Map(),
     };
   }
 
@@ -1294,6 +1338,25 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   }
 
   /** 单线断线只 fail 本线在途请求, 不波及 Slack 或其它线。 */
+  function drainLanePendingTools(lane: NeutralProviderLane): void {
+    for (const [, pending] of lane.pendingTools) {
+      clearTimeout(pending.timer);
+      pending.resolve({
+        ok: false,
+        error: pending.isWrite
+          ? {
+              code: 'DELIVERY_UNKNOWN',
+              message: `${lane.config.label} 连接在发送过程中断开，请先核对聊天记录后再决定是否重试`,
+            }
+          : {
+              code: 'HOOK_NOT_CONNECTED',
+              message: `${lane.config.label} 连接已断开，请稍后重试`,
+            },
+      });
+    }
+    lane.pendingTools.clear();
+  }
+
   function drainLanePendingRequests(lane: NeutralProviderLane): void {
     rejectPendingSelection(lane, new HookNotConnectedError(lane.config.provider));
     for (const [, pending] of lane.pendingPrefs) {
@@ -1301,6 +1364,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       pending.reject(new HookNotConnectedError(lane.config.provider));
     }
     lane.pendingPrefs.clear();
+    drainLanePendingTools(lane);
   }
 
   function drainLanePendingBehavior(lane: NeutralProviderLane): void {
@@ -2594,11 +2658,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     const slackOnly =
       msg.type === 'bind.state' ||
       msg.type === 'bind.update' ||
-      msg.type === 'prefs.state' ||
-      msg.type === 'tool.response';
+      msg.type === 'prefs.state';
     if (
       (expectedProvider === 'slack' && neutralOnly) ||
-      (expectedProvider !== 'slack' && slackOnly)
+      (expectedProvider !== 'slack' && slackOnly) ||
+      (expectedProvider === 'x' && msg.type === 'tool.response')
     ) {
       log.warn(`${msg.type} dropped on wrong ${expectedProvider} transport`);
       return;
@@ -2708,13 +2772,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       return;
     }
     if (msg.type === 'tool.response') {
-      // Slack 网关工具应答: replyTo 配对在途请求; 迟到帧(已超时清理)静默丢
-      const pending = pendingTools.get(msg.payload.replyTo);
-      if (pending === undefined) {
+      // Slack 与官方 IM(im-outbound-v1) 共用 tool.request/tool.response, 按通道隔离 pending 表
+      const table = expectedProvider === 'slack' ? pendingTools : lane?.pendingTools;
+      const pending = table?.get(msg.payload.replyTo);
+      if (table === undefined || pending === undefined) {
         log.warn(`tool.response for unknown requestId=${msg.payload.replyTo}, dropped (late?)`);
         return;
       }
-      pendingTools.delete(msg.payload.replyTo);
+      table.delete(msg.payload.replyTo);
       clearTimeout(pending.timer);
       if (msg.payload.ok) {
         pending.resolve({ ok: true, result: msg.payload.result });
@@ -3671,6 +3736,91 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         binding: multi ? legacyBindingView() : binding,
         multiTeam: serverMultiTeam(),
         bindings: communicationBindings().map((b) => ({ teamId: b.teamId, teamName: b.teamName })),
+      };
+    },
+    callOfficialImTool(provider, tool, args) {
+      const fail = (code: string, message: string): Promise<HookSlackToolResult> =>
+        Promise.resolve({ ok: false, error: { code, message } });
+      const lane = laneByProvider.get(provider);
+      if (lane === undefined) {
+        return fail('UNSUPPORTED', `Unsupported official IM provider: ${provider}`);
+      }
+      const t = lane.transport;
+      if (!lane.config.isEnabled() || t === null || lane.status !== 'connected' || !laneCapabilityReady(lane)) {
+        return fail('HOOK_NOT_CONNECTED', `官方 ${lane.config.label} 连接不在线，请检查设置中的开关与网络`);
+      }
+      if (confirmedLaneBindings(lane).length === 0) {
+        return fail('NOT_BOUND', `本设备未绑定官方 ${lane.config.label}，请先在设置中完成关联`);
+      }
+      if (!lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND)) {
+        return fail('SERVER_TOO_OLD', `官方 ${lane.config.label} 服务端尚未升级支持主动外发（im-outbound-v1）`);
+      }
+      const requestId = randomUUID();
+      const isWrite = tool === 'im.send_message' || tool === 'im.send_file';
+      return new Promise<HookSlackToolResult>((resolve) => {
+        if (
+          !t.send(
+            makeToolRequest({
+              requestId,
+              tool,
+              ...(args !== undefined ? { args } : {}),
+            }),
+          )
+        ) {
+          resolve({
+            ok: false,
+            error: { code: 'HOOK_NOT_CONNECTED', message: `官方 ${lane.config.label} 连接不在线，请稍后重试` },
+          });
+          return;
+        }
+        const timer = setTimeout(() => {
+          lane.pendingTools.delete(requestId);
+          resolve({
+            ok: false,
+            error: isWrite
+              ? {
+                  code: 'DELIVERY_UNKNOWN',
+                  message: `官方 ${lane.config.label} 发送超时，无法确认是否已送达，请先核对聊天记录后再决定是否重试`,
+                }
+              : {
+                  code: 'TIMEOUT',
+                  message: `官方 ${lane.config.label} 请求超时（服务端无应答），请稍后重试`,
+                },
+          });
+        }, toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS);
+        timer.unref?.();
+        lane.pendingTools.set(requestId, { isWrite, resolve, timer });
+      });
+    },
+    getOfficialImAvailability() {
+      const describe = (provider: OfficialImProvider): OfficialImProviderAvailability => {
+        const lane = laneByProvider.get(provider)!;
+        const enabled = lane.config.isEnabled();
+        const connected = enabled && lane.status === 'connected' && laneCapabilityReady(lane);
+        const bindings = confirmedLaneBindings(lane)
+          .filter((b): b is ProviderBindingView & { bindingId: string; principalId: string } =>
+            typeof b.bindingId === 'string' && b.bindingId.length > 0 &&
+            typeof b.principalId === 'string' && b.principalId.length > 0)
+          .map((b) => ({
+            bindingId: b.bindingId,
+            principalId: b.principalId,
+            principalName: b.principalName,
+            scopeId: b.scopeId,
+            scopeName: b.scopeName,
+          }));
+        return {
+          provider,
+          enabled,
+          connected,
+          bound: enabled && bindings.length > 0,
+          serverSupportsOutbound: connected && lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND),
+          bindings,
+        };
+      };
+      return {
+        telegram: describe('telegram'),
+        feishu: describe('feishu'),
+        discord: describe('discord'),
       };
     },
     getWorkspacePrefs() {
