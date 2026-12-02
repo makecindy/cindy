@@ -14493,7 +14493,7 @@ describe('AgentInputCoordinator scheduler 排队心跳(撞忙排队桥)', () => 
 });
 
 describe('AgentInputCoordinator scheduler 排队心跳(review 反馈回归)', () => {
-  const schedOrigin = { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: '任务 1' } as const;
+  const schedOrigin = { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: '任务 1', runId: 'run-1' } as const;
 
   it('scheduler 入队不 bump userSendAt(普通输入照常 bump)', async () => {
     // userSendAt 是 B1 活跃礼让判据,自动化入队 bump 会让同会话后续心跳被误当
@@ -14972,26 +14972,34 @@ describe('AgentInputCoordinator scheduler 排队心跳(review 反馈回归)', ()
     ).toBe(true);
   });
 
-  it('崩溃快照恢复时丢弃 scheduler 项(不进暂停队列,普通项照常恢复)', async () => {
-    // 静默会话的恢复队列是 queuePausedByRestore 暂停态,自动化项等不来"用户显式
-    // 输入"的放行,会永远滞留并让同任务去重把后续 fire 全判 duplicate —— 无人值守
-    // 自动化停摆(review P1)。scheduler 项直接丢弃,下一轮 cron fire 重新入队。
+  it('persists and restores script deliveries, without restoring runner or Hook inputs', async () => {
     const h = createHarness();
     const sid = 'sched-restore-drop';
-    h.setLoadQueueSnapshot(async () => [
-      makeItem('c-sched', 'hb', { origin: schedOrigin }),
-      makeItem('c-user', 'user draft'),
-    ]);
+    const runner = makeItem('c-sched', 'hb', { origin: schedOrigin });
+    const hook = makeItem('c-hook', 'channel input', {
+      origin: { kind: 'scheduler', scheduleId: 'hook:channel', scheduleName: 'Hook' },
+    });
+    const script = makeItem('c-script', 'one-off scripted delivery', {
+      origin: { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' },
+    });
     await h.coordinator.ensureQueueRestored(sid);
-    const projection = latestProjection(h.projections);
-    expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['c-user']);
+    h.setRunning(true);
+    for (const item of [runner, hook, script, makeItem('c-user', 'user draft')]) h.coordinator.enqueue(sid, item);
+    await flush();
+    const saved = h.persistQueueSnapshot.mock.lastCall?.[1] ?? [];
+    expect(saved.map(item => item.clientId)).toEqual(['c-script', 'c-user']);
+
+    const restarted = createHarness();
+    restarted.setLoadQueueSnapshot(async () => [
+      runner, hook, ...JSON.parse(JSON.stringify(saved)),
+    ]);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    const projection = restarted.coordinator.getProjection(sid);
+    expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['c-script', 'c-user']);
     expect(projection.queuePaused).toBe(true);
-    // 去重视角也看不到被丢弃的 scheduler 项 —— 后续 fire 不会被僵尸挡住。
-    expect(
-      h.coordinator.hasQueuedItemWhere(sid, (item) => item.origin?.kind === 'scheduler', {
-        includeRecovery: true,
-      }),
-    ).toBe(false);
+    expect(restarted.coordinator.hasQueuedItemWhere(sid, (item) =>
+      item.clientId === script.clientId && item.origin?.kind === 'scheduler' && item.origin.scheduleId === 'script',
+    )).toBe(true);
   });
 
   it('isQueuePaused:用户 Stop 暂停队列时为 true(scheduler 桥据此顺延不入队)', async () => {
@@ -19273,14 +19281,16 @@ describe('usage-limit wait (ordinary tasks)', () => {
   // #13900, unit: one terminal from a directly dispatched session input used to have no
   // recovery. Restore the wait into a fresh coordinator and observe the actual retry's
   // authority, its wire options, and cancellation. Queued input keeps its existing scope.
-  it.each(['direct', 'cancelled', 'queued'] as const)('recovers a %s session input within its original scope', async mode => {
+  it.each(['direct', 'script', 'cancelled', 'queued'] as const)('recovers a %s session input within its original scope', async mode => {
     const sid = 'limited-task';
     const runtime = { instanceId: 'live' };
     const h = createHarness();
     h.setTurnSessionIdentity(runtime);
     h.setTurnGeneration(1);
     const item = makeItem('mail', 'inspect fixtures', {
-      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'inspect fixtures' },
+      origin: mode === 'script'
+        ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
+        : { kind: 'session', senderSessionId: 'sender', displayText: 'inspect fixtures' },
       autoReviewUserText: { kind: 'agent-request' },
     });
     if (mode === 'queued') {
@@ -19313,7 +19323,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(restored.sendToAgent.mock.lastCall?.[3].persistUserMessage?.origin).toEqual(item.origin);
     expect(restored.coordinator.isActiveInputAccountScoped(sid)).toBe(mode === 'queued');
     expect(restored.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
-    if (mode === 'direct') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
+    if (mode === 'direct' || mode === 'script') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
       directSessionRecovery: { permissionMode: 'auto', planMode: false }, [AUTO_REVIEW_USER_INTENT]: '',
     });
   });
@@ -19322,20 +19332,23 @@ describe('usage-limit wait (ordinary tasks)', () => {
   // 其余终态错误也打开 errorCanContinue 避免横幅无按钮；依据 usage-limit-auto-continue.md 与真实 #14052 过载截图事故；
   // 此前仅测试了 LIMIT_SIGNALS，直投过载和非限额失败均会落空；生产入口 AgentInputCoordinator.onTurnEvent；
   // 最小失败输入为 rememberDirectSessionInput + upstream-overload / invalid_request 终态；tier: unit。
-  it.each(['overload-resumable', 'provider-group-switch', 'non-resumable'] as const)(
+  it.each(['overload-resumable', 'script-overload', 'provider-group-switch', 'non-resumable'] as const)(
     'handles direct send_to_session terminal errors for %s without losing retry or authority fences',
     async scenario => {
       const sid = `direct-send-${scenario}`;
       const runtime = { instanceId: 'live-direct' };
       const providerGroupSwitchCandidate = vi.fn(() => scenario === 'provider-group-switch' ? 'overload' as const : null);
+      const resumable = scenario === 'overload-resumable' || scenario === 'script-overload';
       const h = createHarness({ providerGroupSwitchCandidate });
       h.setTurnSessionIdentity(runtime);
       h.setTurnGeneration(2);
       h.setResumableTurnErrorCandidate(signals =>
-        scenario === 'overload-resumable' && signals.reason === 'upstream-overload');
-      if (scenario === 'overload-resumable') h.setResumableTurnErrorTakeover(INFO);
+        resumable && signals.reason === 'upstream-overload');
+      if (resumable) h.setResumableTurnErrorTakeover(INFO);
       const item = makeItem('mail-direct', 'follow up PR #14052', {
-        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
+        origin: scenario === 'script-overload'
+          ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
+          : { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
         autoReviewUserText: { kind: 'agent-request' },
       });
       h.coordinator.rememberDirectSessionInput(runtime, 2, item, h.coordinator.getInputAbortSignal(sid),
@@ -19351,7 +19364,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
         { sessionInstanceId: 'live-direct', sessionTurnGeneration: 2 });
 
       const projection = latestProjection(h.projections);
-      if (scenario === 'overload-resumable') {
+      if (resumable) {
         expect(h.onResumableTurnError).toHaveBeenCalledTimes(1);
         expect(projection.autoResumePending).toEqual(INFO);
         expect(projection.recovery?.kind).toBe('active-turn');
@@ -19359,6 +19372,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
         await expect(h.coordinator.autoRetryLastError(sid, INFO.sessionTotal)).resolves.toBe('resumed');
         await flush();
         expect(h.coordinator.isActiveInputAccountScoped(sid)).toBe(false);
+        expect(h.sendToAgent.mock.lastCall?.[3].persistUserMessage?.origin).toEqual(item.origin);
         expect(h.sendToAgent.mock.lastCall?.[3]).toMatchObject({
           directSessionRecovery: { permissionMode: 'auto', planMode: false },
           [AUTO_REVIEW_USER_INTENT]: '',

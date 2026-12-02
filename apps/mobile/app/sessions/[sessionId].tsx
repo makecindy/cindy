@@ -1,3 +1,4 @@
+import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
@@ -202,7 +203,7 @@ import {
   runSessionPendingInteractionsSnapshotSingleFlight,
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
-import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '@/session/sessionSyncErrorRecovery';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
@@ -2172,6 +2173,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [messageHistoryRead, setMessageHistoryRead] = useSessionMessageHistoryRead({
     deviceId, sessionId, notificationResponse, subscriptionIdentity: sessionSubscriptionIdentity,
   });
+  const readingTailAuthority = messageAuthorityRef.current;
+  const canValidateReadingTail = !!readingTailAuthority && readingTailAuthority.sessionId === sessionId
+    && isSessionReadingTailFresh({
+      snapshot: historyView.snapshot, cacheRestoring: historyView.cacheRestoring,
+      historyRead: messageHistoryRead, subscriptionIdentity: sessionSubscriptionIdentity,
+      detailGeneration: readingTailAuthority.generation,
+    });
+  // The resident list can reactivate with its previous React props before the
+  // route republishes. Check the existing focus authority again at positioning.
+  const readingTailFresh = useMemo(() => canValidateReadingTail
+    ? () => messageAuthorityRef.current === readingTailAuthority
+    : false, [canValidateReadingTail, readingTailAuthority]);
   const sessionSubscriptionIdentityRef = useRef<string | null>(sessionSubscriptionIdentity);
   sessionSubscriptionIdentityRef.current = sessionSubscriptionIdentity;
   useEffect(() => () => {
@@ -4336,8 +4349,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
           key: subscriptionIdentityAtStart,
+          detailGeneration: messageAuthority.generation,
           generation: readAckGateGenAtStart,
           generationRef: readAckGateGenRef,
+          source: () => usedHistoryView ? 'outline' : 'raw',
           commit: setMessageHistoryRead,
         },
         readMetadata: () => retryRead(fetchSessionMetadata),
@@ -10381,7 +10396,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result?.groupName || group?.name || '' }));
       return false;
     }
-    if (result.supportsDeferredSessionSelection) {
+    // The route is relative to the controlled task's computer, just like
+    // selectComposerPluginEngine's comparison of the running engine.
+    const currentRoute = {
+      agentKind: currentSession.agentKind,
+      providerId: currentSession.providerId,
+      agentDeviceId: currentPluginEngineIsRemote ? currentSession.agentDeviceId : null,
+    };
+    if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute(currentRoute, result.route)) {
       const saved = await stageHostSessionModelGroup(maker, sessionId, id, {
         effort: overrides?.effort,
         fastMode: overrides?.fast,
@@ -10415,7 +10437,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
     return true;
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, nextAgentDeviceId,
-    agentLocationMovable, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t]);
+    agentLocationMovable, currentPluginEngineIsRemote, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;
     const res = await maker.unbindModelGroupSession(sessionId);
@@ -12387,6 +12409,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     }
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
+                    readingTail={renderWindow.readingTail}
+                    readingTailFresh={readingTailFresh}
                     pendingSend={pendingSendActions}
                     pendingSendGroupKeys={pendingSendGroupKeys}
                     getSentImagePreview={getSentImagePreview}
