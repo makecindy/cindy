@@ -2365,7 +2365,33 @@ describe('owner-only subscription identity', () => {
         .toEqual(['legacy']);
       expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(true);
       expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
-      expect([...h.savedModelFiles.values()]).toEqual(saved);
+      const savedFallback = [...h.savedModelFiles.values()];
+      expect(savedFallback).not.toEqual(saved);
+
+      // Reopen the same owner's runtime with an RPC failure. The disk snapshot
+      // must restore the current route independently from the historical display.
+      const owner = h.owner;
+      h.owner = 'another-owner';
+      readSubscriptionPoolCodexModels();
+      h.owner = owner;
+      await refreshSubscriptionPool('openai');
+      h.rpc.mockRejectedValueOnce(new Error('model read failed'));
+      await refreshSubscriptionPoolCodexModels();
+      expect(readSubscriptionPoolCodexModels('openai', { includeBoundAccounts: true })?.map(model => model.id))
+        .toEqual(['legacy']);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra']);
+      expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
+
+      h.modelCacheRead.mockResolvedValue(JSON.stringify({
+        models: ['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra']
+          .map(slug => ({ slug, supported_in_api: true, visibility: 'list' })),
+      }));
+      await refreshSubscriptionPoolCodexModels(true);
+      expect(readSubscriptionPoolCodexModels('openai', { includeBoundAccounts: true })?.map(model => model.id))
+        .toEqual(['legacy']);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra']);
 
       if (outcome === 'confirmed empty') h.rpc.mockResolvedValue({ data: [], nextCursor: null });
       if (outcome === 'confirmed contraction') {
@@ -2377,7 +2403,7 @@ describe('owner-only subscription identity', () => {
       expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(false);
       expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
         .toEqual(outcome === 'confirmed empty' ? [] : ['legacy']);
-      expect([...h.savedModelFiles.values()]).not.toEqual(saved);
+      expect(JSON.parse([...h.savedModelFiles.values()][0]).retainedDisplay).toBeUndefined();
     },
   );
 

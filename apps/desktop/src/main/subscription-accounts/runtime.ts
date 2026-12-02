@@ -1973,8 +1973,7 @@ export async function refreshSubscriptionPoolCodexModels(
     refreshId ??= randomUUID();
     const startedAt = Date.now();
     const sameAccount = sameCodexModelAccount(previous, info);
-    const lastVerified = async () => {
-      if (sameAccount && previous?.retainedDisplay) return previous.retainedDisplay;
+    const lastSnapshot = async () => {
       if (sameAccount && previous?.confirmedAt !== undefined) return previous;
       if (info.accountKey) {
         try { return await restoreCodexModelSnapshot(id, info.accountKey); }
@@ -1986,11 +1985,10 @@ export async function refreshSubscriptionPoolCodexModels(
       try {
         // Publish only an owner/workspace-bound successful snapshot while the native
         // probe is pending. A CLI cache alone cannot establish this account's membership.
-        const restored = await lastVerified();
+        const restored = await lastSnapshot();
         if (!isCurrent()) return;
         if (restored && (!sameAccount || previous?.confirmedAt === undefined)) {
-          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: restored.models,
-            confirmedAt: restored.confirmedAt, failedAt: startedAt });
+          state.codexModels.set(id, { ...restored, auth, accountKey: info.accountKey, failedAt: startedAt });
           publishCodexCatalogChange(state, refreshId);
         }
         const models: CodexModelListItem[] = [];
@@ -2038,47 +2036,44 @@ export async function refreshSubscriptionPoolCodexModels(
         // a nonempty response; a later consistent response can confirm contraction.
         // An explicit empty RPC list retains its authoritative empty semantics.
         const reported = new Set(mapped.map(model => model.id));
-        const snapshot: CodexModelSnapshot = { auth, accountKey: info.accountKey, models: mapped, confirmedAt };
-        if (nativeCache === null && restored?.confirmedAt !== undefined && reported.size > 0) {
-          const priorIds = new Set(restored.models.map(model => model.id));
-          if (reported.size < priorIds.size && [...reported].every(id => priorIds.has(id))) {
-            // A cacheless strict subset can be the bundled catalog. Leave the last
-            // verified snapshot on disk and only show it through the stale display
-            // projection. Current task admission still uses the reply's membership.
-            snapshot.retainedDisplay = { models: restored.models, confirmedAt: restored.confirmedAt };
-            state.codexModels.set(id, snapshot);
-            log.info('Codex model contraction could not be confirmed without the native cache', {
-              refreshId, reportedCount: reported.size, publishedCount: restored.models.length,
-              confirmedAt: restored.confirmedAt,
-            });
-            return;
-          }
-        }
+        const displayBaseline = restored?.retainedDisplay ?? restored;
+        const priorIds = new Set(displayBaseline?.models.map(model => model.id));
+        const cachelessContraction = nativeCache === null && reported.size > 0
+          && reported.size < priorIds.size && [...reported].every(id => priorIds.has(id));
         const differsFromDisk = mapped.length > 0 && [...cached.keys()].some(model => !reported.has(model));
         const needsConfirmation = differsFromDisk && (restored
           ? restored.models.some(model => cached.has(model.id) && !reported.has(model.id))
           : Number.isFinite(Date.parse(nativeCache?.fetched_at)));
+        const displayContradicted = differsFromDisk && restored?.retainedDisplay?.models
+          .some(model => cached.has(model.id) && !reported.has(model.id));
+        const retainedDisplay = displayBaseline?.confirmedAt !== undefined && (cachelessContraction || displayContradicted)
+          ? { models: displayBaseline.models, confirmedAt: displayBaseline.confirmedAt } : undefined;
         if (needsConfirmation) {
           // An uncertain removal does not invalidate additions present in both
           // the live reply and this profile's cache. Keep the durable baseline
           // until we can confirm the whole list.
-          const priorIds = new Set(restored?.models.map(model => model.id));
+          const restoredIds = new Set(restored?.models.map(model => model.id));
           const visible = restored
-            ? [...restored.models, ...mapped.filter(model => cached.has(model.id) && !priorIds.has(model.id))]
+            ? [...restored.models, ...mapped.filter(model => cached.has(model.id) && !restoredIds.has(model.id))]
             : mapped;
-          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible,
+          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible, retainedDisplay,
             confirmedAt: restored?.confirmedAt, failedAt: confirmedAt });
           log.info('Codex model list differs from cached membership; awaiting confirmation', { refreshId,
             reportedCount: mapped.length, publishedCount: visible.length, confirmedAt: restored?.confirmedAt });
           return;
         }
+        // Keep one previous catalog for display. The persisted top-level list is
+        // still the latest RPC membership, including after a restart or downgrade.
+        const snapshot: CodexModelSnapshot & { confirmedAt: number } = {
+          auth, accountKey: info.accountKey, models: mapped, confirmedAt, retainedDisplay,
+        };
         state.codexModels.set(id, snapshot);
         if (info.accountKey && (!sameAccount || !isDeepStrictEqual(previous?.models, mapped)
           || previous?.confirmedAt === undefined || previous.failedAt !== undefined || previous.needsSave
-          || previous.retainedDisplay)) {
+          || !isDeepStrictEqual(previous.retainedDisplay, retainedDisplay))) {
           // A live success and a durable save have separate outcomes. Retry only on an existing refresh.
           snapshot.needsSave = true;
-          flight.saving = saveCodexModelSnapshot(id, info.accountKey, mapped, confirmedAt, isCurrent)
+          flight.saving = saveCodexModelSnapshot(id, info.accountKey, snapshot, isCurrent)
             .then(saved => { if (saved) delete snapshot.needsSave; })
             .catch(() => { log.warn('could not save Codex model snapshot', { refreshId }); });
           await flight.saving;
@@ -2090,13 +2085,12 @@ export async function refreshSubscriptionPoolCodexModels(
         // Failure is retryable evidence, not an authoritative empty list. Only
         // this same login may retain its verified list or its last live report.
         if (!isCurrent()) return;
-        const retainedDisplay = sameAccount ? previous?.retainedDisplay : undefined;
-        const retained = retainedDisplay ? previous : await lastVerified() ?? (sameAccount ? previous : undefined);
+        const retained = await lastSnapshot() ?? (sameAccount ? previous : undefined);
         if (!isCurrent()) return;
         const source = !retained ? 'unconfirmed' : retained === previous ? 'memory' : 'disk';
         const unreachable = isAccountServiceUnreachable(error);
         state.codexModels.set(id, { auth, accountKey: info.accountKey, models: retained?.models ?? [],
-          ...(retainedDisplay ? { retainedDisplay } : {}),
+          retainedDisplay: retained?.retainedDisplay,
           confirmedAt: retained?.confirmedAt, failedAt: Date.now(), ...(unreachable ? { unreachable: true as const } : {}) });
         log.warn('subscription account model read failed', {
           refreshId, source, publishedCount: retained?.models.length ?? 0, confirmedAt: retained?.confirmedAt,
@@ -2234,7 +2228,7 @@ async function restoreConfirmedCodexModels(state: OwnerRuntime, id: string, info
   catch { log.warn('could not restore Codex model snapshot'); return; }
   if (!saved || !isCurrentRuntime(state) || state.cache.get(keyOf('openai', id)) !== info) return;
   state.codexModels.set(id, { auth: confirmed.auth, accountKey: confirmed.accountKey, models: saved.models,
-    confirmedAt: saved.confirmedAt, failedAt: Date.now() });
+    confirmedAt: saved.confirmedAt, retainedDisplay: saved.retainedDisplay, failedAt: Date.now() });
 }
 
 /** The saved list of a slot that is now signed out must not reappear as an offline sign-in. */
