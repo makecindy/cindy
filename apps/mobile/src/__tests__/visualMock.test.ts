@@ -705,4 +705,25 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   expect(appsDir.resolvedPath).toBe('/repo/xdt-maker/apps');
   expect(appsDir.parent).toBe('/repo/xdt-maker');
   expect(appsDir.entries.map((entry) => entry.name)).toEqual(['desktop', 'mobile']);
+
+  // Unknown paths report 'missing' until created via fs:mkdir-p, while known files report 'file'.
+  const newProjectDir = '/Users/demo/Projects/new-project';
+  expect(await invoke('fs:stat-path', [{ path: '/repo/xdt-maker/visual-report.md' }])).toEqual({
+    kind: 'file',
+    resolvedPath: '/repo/xdt-maker/visual-report.md',
+  });
+  expect(await invoke('fs:stat-path', [{ path: newProjectDir }])).toEqual({
+    kind: 'missing',
+    resolvedPath: newProjectDir,
+  });
+  expect(await invoke('fs:mkdir-p', [{ path: newProjectDir }])).toEqual({ resolvedPath: newProjectDir });
+  expect(await invoke('fs:stat-path', [{ path: newProjectDir }])).toEqual({
+    kind: 'dir',
+    resolvedPath: newProjectDir,
+  });
+  const projectsDir = await invoke<import('@/device-link/mobileMakerTransport').RemoteDirectoryListResult>(
+    'fs:list-dir',
+    [{ path: '/Users/demo/Projects' }],
+  );
+  expect(projectsDir.entries.some((entry) => entry.name === 'new-project')).toBe(true);
 });

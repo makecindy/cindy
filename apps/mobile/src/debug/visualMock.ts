@@ -939,6 +939,7 @@ async function visualMockInvoke<T = unknown>(
         const folder = rawSlug.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${++visualProjectCreateSeq}`;
         const baseDir = projectKey === 'local:' ? `${VISUAL_PROJECT_CREATION_ROOT}/${folder}` : projectKey.slice(6);
         projectKey = `local:${baseDir}`;
+        recordVisualCreatedDir(baseDir);
         if (request.repositoryUrl) visualMockGitRoots.add(normalizeVisualPosixPath(baseDir));
       }
       if ('name' in changes) {
@@ -1392,7 +1393,7 @@ async function visualMockInvoke<T = unknown>(
     }
     case 'fs:mkdir-p': {
       const req = (args[0] ?? {}) as { path?: string };
-      return { resolvedPath: normalizeVisualPosixPath(req.path ?? '/repo/xdt-maker') } as T;
+      return { resolvedPath: recordVisualCreatedDir(req.path ?? '/repo/xdt-maker') } as T;
     }
     case 'text-file:read-preview': {
       const path = String((args[0] as { filePath?: string })?.filePath ?? "");
@@ -2336,6 +2337,8 @@ const VISUAL_MOCK_DIR_TREE: Record<string, Array<{ kind: 'dir' | 'file'; name: s
     { kind: 'dir', name: 'packages' },
     { kind: 'file', name: 'README.md' },
     { kind: 'file', name: 'visual-report.md' },
+    { kind: 'file', name: 'chart.png' },
+    { kind: 'file', name: 'quarterly-report.pdf' },
     { kind: 'file', name: 'demo.mp4' },
   ],
   '/repo/xdt-maker/apps': [
@@ -2349,11 +2352,33 @@ const VISUAL_MOCK_DIR_TREE: Record<string, Array<{ kind: 'dir' | 'file'; name: s
   ],
 };
 
+const visualCreatedDirs = new Set<string>();
+
+function recordVisualCreatedDir(rawPath: string): string {
+  const resolved = normalizeVisualPosixPath(rawPath);
+  let cur = resolved;
+  while (cur && cur !== '/') {
+    visualCreatedDirs.add(cur);
+    const slash = cur.lastIndexOf('/');
+    cur = slash > 0 ? cur.slice(0, slash) : '';
+  }
+  return resolved;
+}
+
 function visualMockDirectory(requestedPath?: string, showHidden = false): RemoteDirectoryListResult {
   const resolvedPath = normalizeVisualPosixPath(requestedPath ?? '/repo/xdt-maker');
   const slash = resolvedPath.lastIndexOf('/');
   const parent = resolvedPath === '/' ? null : (slash <= 0 ? '/' : resolvedPath.slice(0, slash));
-  const rawEntries = VISUAL_MOCK_DIR_TREE[resolvedPath] ?? [];
+  const rawEntries = [...(VISUAL_MOCK_DIR_TREE[resolvedPath] ?? [])];
+  const seen = new Set(rawEntries.map((entry) => entry.name));
+  const prefix = resolvedPath === '/' ? '/' : `${resolvedPath}/`;
+  for (const dir of visualCreatedDirs) {
+    if (!dir.startsWith(prefix)) continue;
+    const rest = dir.slice(prefix.length);
+    if (!rest || rest.includes('/') || seen.has(rest)) continue;
+    seen.add(rest);
+    rawEntries.push({ kind: 'dir', name: rest });
+  }
   const entries = rawEntries
     .filter((entry) => showHidden || !entry.name.startsWith('.'))
     .map((entry) => ({
@@ -2366,14 +2391,18 @@ function visualMockDirectory(requestedPath?: string, showHidden = false): Remote
 
 function visualMockStatPath(requestedPath?: string): RemotePathStatResult {
   const resolvedPath = normalizeVisualPosixPath(requestedPath ?? '/repo/xdt-maker');
-  if (Object.hasOwn(VISUAL_MOCK_DIR_TREE, resolvedPath)) {
+  if (
+    Object.hasOwn(VISUAL_MOCK_DIR_TREE, resolvedPath)
+    || visualCreatedDirs.has(resolvedPath)
+    || visualMockGitRoots.has(resolvedPath)
+  ) {
     return { kind: 'dir', resolvedPath };
   }
   const slash = resolvedPath.lastIndexOf('/');
   const parent = slash <= 0 ? '/' : resolvedPath.slice(0, slash);
   const name = resolvedPath.slice(slash + 1);
   const hit = VISUAL_MOCK_DIR_TREE[parent]?.find((entry) => entry.name === name);
-  return { kind: hit?.kind ?? 'dir', resolvedPath };
+  return { kind: hit?.kind ?? 'missing', resolvedPath };
 }
 
 function visualMockFileBrowserEntries() {
