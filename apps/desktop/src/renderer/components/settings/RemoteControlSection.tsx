@@ -161,7 +161,7 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
   // 其它设备卡片上的 SSH 一行(本机作为控制端维护的主机),整页只读一份。
   const sshHosts = useSshDeviceHosts(deviceLinkAvailable);
   const relay = useSelfHostedRelayState(deviceLinkAvailable);
-  const peerLinks = usePeerLinks(deviceLinkAvailable && deepLink.devicesOpen);
+  const peerLinks = usePeerLinks(deviceLinkAvailable && (deepLink.devicesOpen || v2.enabled));
   const relayName =
     relay.state?.mode === 'self-hosted' && relay.state.relay?.name
       ? relay.state.relay.name
@@ -299,7 +299,7 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
               )}
             </CloudDeviceDirectory>
             {/* 设备深链(消息上的设备标签等)由上面的设备列表定位,拓扑不再另开那台设备的卡片。 */}
-            {v2.enabled ? <RemoteConnectionV2Section s={s} relay={relay} deepLink={topologyDeepLink} /> : null}
+            {v2.enabled ? <RemoteConnectionV2Section s={s} relay={relay} peerLinks={peerLinks} deepLink={topologyDeepLink} /> : null}
             {/* 设备之间经哪条线路连接:紧跟在「我的设备」下面直接展示,当前线路一眼可见,不再单独占一个入口。 */}
             <section id={remoteControlSettings.relay.targetId} className="flex flex-col gap-3">
               <div className="flex flex-col gap-0.5">

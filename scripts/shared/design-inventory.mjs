@@ -697,13 +697,13 @@ export function catalogSurfaces() {
     {
       id: 'desktop.cloud.settings',
       platform: 'desktop',
-      title: '云实例设置',
+      title: '远程设备设置',
       productionEntry:
-        'hash `/cloud-settings`（CloudSettingsRoute → CloudSettingsView；只在配置了云实例服务的客户端出现入口）',
+        'hash `/device-settings` 和 `/cloud-settings`（CloudSettingsRoute → CloudSettingsView）',
       reachableComponents: ['CloudSettingsRoute', 'CloudSettingsView', 'CloudPluginManagement'],
       styleRoots: ['apps/desktop/src/renderer/features/cloud-settings'],
-      routerPaths: ['/cloud-settings'],
-      routeEntryComponents: { '/cloud-settings': 'CloudSettingsRoute' },
+      routerPaths: ['/device-settings', '/cloud-settings'],
+      routeEntryComponents: { '/device-settings': 'CloudSettingsRoute', '/cloud-settings': 'CloudSettingsRoute' },
     },
     {
       id: 'desktop.plugins.installed',

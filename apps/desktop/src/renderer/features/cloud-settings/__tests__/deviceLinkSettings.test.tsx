@@ -82,6 +82,7 @@ describe('createDeviceLinkSettingsClient & RemoteSchedulesSection', () => {
     const meta = await client.connect();
     expect(meta).toMatchObject({
       runtimeId: 'rt-mac-2',
+      runtimeKind: 'desktop',
       ownerGeneration: 3,
       domains: ['databaseWarning'],
       providerAuthorization: 1,

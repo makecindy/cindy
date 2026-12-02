@@ -50,6 +50,7 @@ import {
 import { createCloudSettingsClient, type CloudSettingsClient } from './client';
 import { createDeviceLinkSettingsClient } from './deviceLinkClient';
 import { RemoteSchedulesSection } from './RemoteSchedulesSection';
+import { RemotePiKernelCard } from './RemotePiKernelCard';
 import { toast } from '@/lib/toast';
 import { createCloudSettingsSync } from './cloudSettingsSync';
 import { CloudInstanceSection } from './CloudInstanceSection';
@@ -156,6 +157,7 @@ export function CloudSettingsPanel({
   const pluginPage = tab === 'ghosts' && !!plugins;
   const fills = tab === 'providers' || pluginPage;
   const [deviceId, setDeviceId] = useState('');
+  const [isHostRuntime, setIsHostRuntime] = useState(false);
   const [cpuCount, setCpuCount] = useState<number | undefined>();
   const [states, setStates] = useState<Partial<Record<CloudSettingsDomain, CloudSettingsState>>>(
     {},
@@ -277,6 +279,7 @@ export function CloudSettingsPanel({
         setDomains(cap.domains);
         setCpuCount(cap.cpuCount);
         setDeviceId(cap.deviceId);
+        setIsHostRuntime(cap.runtimeKind === 'host');
         setProviderAuthorization(cap.providerAuthorization === 1);
         setMcpAuthorization(cap.mcpAuthorization === 1);
         setBotAuthorization(cap.botAuthorization === 1);
@@ -586,6 +589,8 @@ export function CloudSettingsPanel({
             ? true
             : group === 'storage' && ignoreCisPause
               ? true
+              : group === 'about' && isHostRuntime
+                ? true
               : ignoreCisPause
                 ? cloudTabDomains(visibility, group).some((d) => domains.includes(d))
                 : !domains.length ||
@@ -749,6 +754,7 @@ export function CloudSettingsPanel({
                 {/* A category the instance does not offer at all. Groups it offers but could
                     not read say so in their own heading row. */}
                 {activeDomains.length > 0 &&
+                  !(tab === 'about' && isHostRuntime) &&
                   online &&
                   loadedOnce &&
                   !loading &&
@@ -905,6 +911,9 @@ export function CloudSettingsPanel({
                           </SettingsSection>
                         );
                       })()
+                    )}
+                    {group === 'about' && tab === group && online && isHostRuntime && deviceId && (
+                      <RemotePiKernelCard deviceId={deviceId} />
                     )}
                   </div>
                 ))}

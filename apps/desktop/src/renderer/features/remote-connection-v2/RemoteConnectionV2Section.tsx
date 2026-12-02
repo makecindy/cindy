@@ -39,7 +39,7 @@ import { ConnectionTraffic } from './ConnectionTraffic';
 import { RemoteSwitchBatch } from './RemoteSwitchBatch';
 import { buildTopology, type TopologyModel, type TopologyNode } from './topologyModel';
 import { relativeTime } from './topologyPresentation';
-import { usePeerLinks } from './usePeerLinks';
+import type { PeerLinksState } from './usePeerLinks';
 import { useRecentPresence, type PresenceEvent } from './useRecentPresence';
 
 const LazyRemoteProviderTopologyPanel = lazy(() =>
@@ -103,12 +103,14 @@ export function RemoteConnectionV2Section({
   s,
   relay,
   deepLink,
+  peerLinks,
   showProviderTab = true,
   showRecentActivity = true,
 }: {
   s: DeviceLinkSettings;
   relay: SelfHostedRelayController;
   deepLink: RemoteDevicesDeepLink;
+  peerLinks: PeerLinksState;
   /** 设为 false 时只展示「设备连接」拓扑图（例如主界面状态弹窗已有简洁入口）。 */
   showProviderTab?: boolean;
   /** 设为 false 时隐藏右上角「最近活动」小图标（例如主界面状态弹窗左侧已有独立「活动」页）。 */
@@ -116,8 +118,7 @@ export function RemoteConnectionV2Section({
 }) {
   const { t } = useTranslation();
   const { requestDelete, dialog } = useDeleteDeviceDialog(s.remove);
-  const peerLinks = usePeerLinks(true);
-  const recent = useRecentPresence(true);
+  const recent = useRecentPresence(showRecentActivity);
   const unresponsive = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,

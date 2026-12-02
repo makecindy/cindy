@@ -9,6 +9,7 @@
  */
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -229,6 +230,21 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       expect(s.revoke).toHaveBeenCalledExactlyOnceWith('mac-online');
     },
   );
+
+  it('lets Enter activate the rename control without opening the device drawer', async () => {
+    const user = userEvent.setup();
+    const s = makeSettings([makeDevice('mac-online', 'Studio Mac')]);
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" />
+      </MemoryRouter>,
+    );
+    screen.getByRole('button', { name: 'settings.devices.rename' }).focus();
+    await user.keyboard('{Enter}');
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    expect(input.value).toBe('Studio Mac');
+    expect(screen.queryByRole('button', { name: 'settings.devices.actions.settingsAria' })).toBeNull();
+  });
 
   it('renders official cloud hosts inside the same equal-size grid with CindyMark and gives regular computers uniform System/Specs detail rows', () => {
     const s = makeSettings([

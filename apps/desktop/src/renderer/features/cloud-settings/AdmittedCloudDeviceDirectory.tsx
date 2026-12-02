@@ -357,6 +357,7 @@ export function AdmittedCloudDeviceDirectory({
       )}
     </>
   );
+  const unlisted = directory === null ? [] : live.filter((view) => !directory.includes(view.deviceId));
   return (
     <>
       {children({
@@ -424,9 +425,7 @@ export function AdmittedCloudDeviceDirectory({
         // CIS instances the device directory does not list (login pending, never started,
         // relay unreachable) still get a row, after the directory's own devices.
         extraRows: [
-          ...live
-            .filter((view) => directory !== null && !directory.includes(view.deviceId))
-            .map((view) => ({
+          ...unlisted.map((view) => ({
               deviceId: view.deviceId,
               // Same card as a directory device: header, then the instance rows.
               node: (
@@ -472,6 +471,24 @@ export function AdmittedCloudDeviceDirectory({
               ),
             })),
         ],
+        standaloneCards: unlisted.map((view) => {
+          const displayName = name(view);
+          const unreadable = unreadableFor(view);
+          const status = cardDot(view, true, shownPending(view.deviceId));
+          return {
+            deviceId: view.deviceId,
+            name: displayName,
+            live: !unreadable && status.live,
+            progress: !unreadable && status.progress,
+            statusLabel: unreadable
+              ? t('cloudSettings.instance.statusUnreadable')
+              : instanceStatusText(view, true, t, shownPending(view.deviceId)),
+            systemLabel: view.version ? 'Linux · Cindy ' + view.version : null,
+            badge: <Badge size="xs" tone="neutral">{t('cloudSettings.instance.retiredBadge')}</Badge>,
+            headerActions: headerActions(view, displayName),
+            extras: <>{unreadable && statusRetry}{controls(view, displayName)}</>,
+          };
+        }),
         // A list that failed to read is said on the card (statusUnreadable); with no card, in the
         // device list's own error line.
         notice:

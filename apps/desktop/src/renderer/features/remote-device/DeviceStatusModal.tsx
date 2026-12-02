@@ -640,6 +640,7 @@ export function DeviceStatusModal() {
                     <RemoteConnectionV2Section
                       s={s}
                       relay={relay}
+                      peerLinks={peerLinks}
                       deepLink={NOOP_TOPOLOGY_DEEP_LINK}
                       showProviderTab={false}
                       showRecentActivity={false}

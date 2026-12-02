@@ -227,7 +227,9 @@ export function mergeCloudSlots(
         }
       : {}),
     notice: primary.notice ?? secondary.notice,
-    listError: primary.listError ?? secondary.listError,
+    listError: primary.listError && secondary.listError
+      ? <div className="flex flex-col gap-2">{primary.listError}{secondary.listError}</div>
+      : primary.listError ?? secondary.listError,
     refresh: () => {
       primary.refresh?.();
       secondary.refresh?.();
@@ -634,7 +636,7 @@ export function CloudComputerSlotProvider({
   );
 
   const slot = useMemo<MyDevicesCloudSlot | undefined>(() => {
-    if (!enabled || cloud.machines.length === 0) return undefined;
+    if (!enabled || (!cloud.error && cloud.machines.length === 0)) return undefined;
 
     const standaloneMachines = cloud.machines.filter(
       (machine) => !machine.deviceId || (directory !== null && !directory.includes(machine.deviceId)),
@@ -775,6 +777,14 @@ export function CloudComputerSlotProvider({
       extraRows: standaloneRows,
       standaloneCards,
       notice: null,
+      listError: cloud.error ? (
+        <span className="inline-flex flex-wrap items-center justify-center gap-2">
+          {t('cloudSettings.onboarding.readFailed')}
+          <Button variant="secondary" size="sm" compact onClick={() => void cloud.refresh()}>
+            {t('commonUi.retry')}
+          </Button>
+        </span>
+      ) : null,
       refresh: () => void cloud.refresh(),
     };
   }, [

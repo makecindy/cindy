@@ -297,13 +297,13 @@ export function DeviceManagementCards({
   );
 
   const openDeviceSettings = useCallback(
-    (deviceId: string) => {
+    (deviceId: string, tab?: 'about') => {
       const returnTo =
         presentation === 'modal'
           ? `${location.pathname}${location.search}`
           : remoteControlReturnPath(devicesOpen);
       onBeforeNavigate?.();
-      navigate(deviceSettingsPath(deviceId), { state: { returnTo } });
+      navigate(deviceSettingsPath(deviceId, tab), { state: { returnTo } });
     },
     [devicesOpen, location.pathname, location.search, navigate, onBeforeNavigate, presentation],
   );
@@ -356,6 +356,7 @@ export function DeviceManagementCards({
     }
     if (!excludeManagedCloud && cloud?.standaloneCards) {
       for (const card of cloud.standaloneCards) {
+        if (map.has(card.deviceId) || standaloneMap.has(card.deviceId)) continue;
         standaloneMap.set(card.deviceId, card);
         if (card.live || card.progress) {
           online.push({ kind: 'standalone', deviceId: card.deviceId, card });
@@ -571,7 +572,7 @@ export function DeviceManagementCards({
           setSelectedId((prev) => (prev === d.deviceId ? null : d.deviceId));
         }}
         onKeyDown={(e) => {
-          if (isEditing) return;
+          if (isEditing || e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             setSelectedId((prev) => (prev === d.deviceId ? null : d.deviceId));
@@ -796,6 +797,7 @@ export function DeviceManagementCards({
         aria-pressed={isSelected}
         onClick={() => setSelectedId((prev) => (prev === card.deviceId ? null : card.deviceId))}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             setSelectedId((prev) => (prev === card.deviceId ? null : card.deviceId));
@@ -1012,7 +1014,7 @@ export function DeviceManagementCards({
           <DetailRow label={t('remoteDevice.statusModal.drawer.status')} value={statusValue} />
           <DetailRow label={t('settings.remoteControl.v2.popover.protocol')} value={connectionValue} />
           <DetailRow
-            label={t('settings.remoteControl.v2.popover.rtt')}
+            label={t('settings.remoteControl.v2.popover.latency')}
             value={d.online && node?.rttMs != null ? formatRtt(node.rttMs, t) : '—'}
           />
           {systemValue ? (
@@ -1286,6 +1288,11 @@ export function DeviceManagementCards({
           {cloud.notice}
         </p>
       ) : null}
+      {cloud?.listError ? (
+        <div className="rounded-xl border border-[var(--border-default)] px-4 py-3 text-center text-12 text-[var(--text-tertiary)]" role="alert">
+          {cloud.listError}
+        </div>
+      ) : null}
       {s.listError ? (
         <div className="rounded-xl border border-[var(--border-default)] px-4 py-6 text-center text-12 text-[var(--text-tertiary)]">
           {s.listError}
@@ -1384,7 +1391,7 @@ export function DeviceManagementCards({
       onOpenChange={(open) => {
         if (!open) setUpdateDialogTarget(null);
       }}
-      onOpenRemoteSettings={openDeviceSettings}
+      onOpenRemoteSettings={(deviceId) => openDeviceSettings(deviceId, 'about')}
     />
   );
 

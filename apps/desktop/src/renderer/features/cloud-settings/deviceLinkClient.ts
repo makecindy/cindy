@@ -102,6 +102,7 @@ export function createDeviceLinkSettingsClient(
     deviceId,
     runtimeId: opened.runtimeId,
     ownerGeneration: opened.ownerGeneration,
+    runtimeKind: opened.runtimeKind,
     domains: opened.domains.filter(
       (d): d is CloudSettingsDomain =>
         (CLOUD_SETTINGS_DOMAINS as string[]).includes(d)

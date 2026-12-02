@@ -77,6 +77,26 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     vi.restoreAllMocks();
   });
 
+  it('offers a retry when the first cloud host list read fails with no cached machines', async () => {
+    const cloudComputerList = vi.fn()
+      .mockRejectedValueOnce(new Error('Network disconnected'))
+      .mockResolvedValueOnce({ supported: true, maxComputers: 2, machines: [makeMachine()] });
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { cloudComputerList },
+    };
+    render(
+      <MemoryRouter>
+        <CloudComputerSlotProvider enabled entry={null} directory={[]} onlineDeviceIds={new Set()}>
+          {({ slot }) => <>{slot?.listError}{slot?.standaloneCards?.map((card) => card.name)}</>}
+        </CloudComputerSlotProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'commonUi.retry' }));
+    expect(await screen.findByText('研发云主机')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    expect(cloudComputerList).toHaveBeenCalledTimes(2);
+  });
+
   it('renders lost-auth reconnect banner, opens 4-step reconnect dialog, and keeps details free of software list', async () => {
     let reconnectExpiresAt: string | null = null;
     const cloudComputerList = vi.fn(async () => ({
