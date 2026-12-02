@@ -6,6 +6,8 @@ import { SheetModal } from '@/session/SheetModal';
 
 const native = vi.hoisted(() => ({
   platform: { OS: 'ios' },
+  reduceMotion: false as boolean | null,
+  transition: vi.fn(),
   keyboard: vi.fn((enabled: boolean) => ({ height: enabled ? 300 : 0 })),
   finish: undefined as undefined | ((result: { finished: boolean }) => void),
   onShow: undefined as undefined | (() => void),
@@ -24,14 +26,22 @@ vi.mock('react-native', () => {
     Easing: { bezier: () => 0 },
     Animated: {
       View,
-      Value: class { interpolate() { return 0; } },
-      timing: () => ({ start: (finish: typeof native.finish) => { native.finish = finish; } }),
+      Value: class {
+        constructor(public value: number) {}
+        interpolate() { return 0; }
+      },
+      timing: (progress: { value: number }, options: { toValue: number; duration: number }) => ({
+        start: (finish: typeof native.finish) => {
+          native.transition(progress.value, options.toValue, options.duration);
+          native.finish = finish;
+        },
+      }),
     },
   };
 });
 vi.mock('@/session/useMobileKeyboardState', () => ({ useMobileKeyboardState: native.keyboard }));
 vi.mock('@/session/NativeBottomSheet', () => ({ NativeBottomSheet: () => null }));
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => false }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => native.reduceMotion }));
 vi.mock('@/theme', () => ({ useThemedStyles: () => ({}) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
@@ -47,6 +57,8 @@ let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   native.platform.OS = 'ios';
+  native.reduceMotion = false;
+  native.transition.mockClear();
   native.keyboard.mockClear();
   native.finish = undefined;
   root = createRoot(document.createElement('div'));
@@ -57,6 +69,23 @@ function render(visible: boolean, keyboardAvoiding = true) {
     onRequestClose={() => {}} onBackdropPress={() => {}}>content</SheetModal>));
 }
 function enabled() { return native.keyboard.mock.calls.at(-1)?.[0]; }
+
+it.each([false, true, null])('presents a lazily mounted Android sheet with reduce motion %s', reduceMotion => {
+  native.platform.OS = 'android';
+  native.reduceMotion = reduceMotion;
+  render(true);
+  expect(native.transition).not.toHaveBeenCalled();
+  act(() => native.onShow?.());
+  const [from, to, duration] = native.transition.mock.calls[0];
+  expect(to).toBe(1);
+  if (reduceMotion === false) {
+    expect(from).toBe(0);
+    expect(duration).toBeGreaterThan(0);
+  } else {
+    expect(from).toBe(1);
+    expect(duration).toBe(0);
+  }
+});
 
 it('subscribes only for an avoiding sheet, through closing and rapid reopening', () => {
   render(false);

@@ -42,7 +42,7 @@ export function useModalFadeLifecycle(
   { inMs, outMs, onClosed }: ModalFadeLifecycleOptions,
 ): ModalFadeLifecycle {
   const [mounted, setMounted] = useState(visible);
-  const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const progress = useRef(new Animated.Value(visible && inMs === 0 ? 1 : 0)).current;
   // Modal 原生层是否已呈现(onShow 已触发且尚未卸载):决定重开时进场动画由谁起。
   const shownRef = useRef(false);
   const visibleRef = useRef(visible);
