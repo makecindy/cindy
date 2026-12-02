@@ -281,7 +281,8 @@ import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWin
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shared/sessionContextWindowBudget.js';
 import { getCodexHome } from '../maker-host/auth-adapters.js';
-import { getCachedBinaryStatus } from '../agent-binaries/index.js';
+import { configureCodexCatalogBinary } from '../agent-binaries/codexCatalogVersion.js';
+import { getCachedBinaryStatus, getReadyBinaryPath } from '../agent-binaries/index.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
@@ -950,6 +951,8 @@ import {
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
+  getSelectedNewMakerModelGroup,
+  getSelectedNewMakerPermissionMode,
   getGroupAssistantPluginSelection,
   GroupCindyRemoteEngineError,
   getWorkerPermissionModeFromCreationPrefs,
@@ -7156,6 +7159,7 @@ export function registerModelVisibilitySyncIpc(): void {
 }
 
 export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions): void {
+  configureCodexCatalogBinary(() => getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath);
   // Live session for features that serve built-in engines only (Orca, learn capture). Plugin-engine tasks read as absent there (docs/plans/acp-plugin-bridge.md).
   const builtinLiveSession = (sessionId: string) => {
     const live = maker.getSession(sessionId);
@@ -15255,8 +15259,46 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(pickEngineKind).permissionMode),
           } });
         };
+        const draftSource = pluginSelection ?? route;
+        const group = getSelectedNewMakerModelGroup(ownerScope);
+        if (group && !group.deviceId) {
+          await refreshAutoModelGroupRoutes({ waitRemote: true });
+          assertOwner();
+        }
+        const prepared = group && !group.deviceId ? await modelGroupSessionStart.prepare(group.id, {
+          keptModelName: draftSource?.model ?? '',
+          throwOnResolveError: true,
+          context: { effort: draftSource?.effort || undefined, fastMode: route?.fastMode || undefined },
+        }).catch(() => {
+          assertOwner();
+          throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
+        }) : null;
+        assertOwner();
         const { row } = await (async () => {
-          if (remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
+          const picked = prepared?.route;
+          if (prepared && !picked) {
+            // A saved share is a possible source of the route. It must not trigger the
+            // unrelated local-model fallback when every candidate in that route is unavailable.
+            log.warn('group-cindy: selected model route unavailable', {
+              reasons: [...new Set(prepared.unavailable?.trace.map(entry => entry.why) ?? [])],
+            });
+            throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
+          }
+          if (picked) {
+            const engine = picked.agentKind === 'cc' ? 'claude-code' : picked.agentKind;
+            const target = { ...picked, permissionMode: getSelectedNewMakerPermissionMode(ownerScope) };
+            const tuning = engine === 'acp'
+              ? (picked.agentDeviceId
+                ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, target)
+                : admitPluginEngineSwitchTarget(target, listPluginEngineViews()))
+              : { effort: picked.effort, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(engine).permissionMode) };
+            return openSession({ assertCurrent: assertOwner, body: {
+              title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
+              agentKind: picked.agentKind, providerId: picked.providerId, model: picked.model, agentDeviceId: picked.agentDeviceId,
+              effort: tuning.effort, fastMode: picked.fastMode, permissionMode: tuning.permissionMode,
+            } });
+          }
+          if (group?.deviceId || remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
           try {
             if (pluginSelection) {
               const { model, effort, permissionMode } = admitPluginEngineSwitchTarget(pluginSelection, listPluginEngineViews());
@@ -15276,7 +15318,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             return openAvailableModel(pluginSelection?.model ?? route?.model ?? 'no-selection');
           }
         })();
-        // Before its first turn starts, so the task starts with the 群协作 Skill.
+        assertOwner();
+        // Bind before announcing the task so its first input can switch sources on failure.
+        if (prepared) modelGroupSessionStart.attach(row.id, prepared.token);
         markGroupCindyTask(row.id);
         broadcastSessionCreated(row.id);
         return { ok: true as const, sessionId: row.id, created: true, ...(modelFallback ? { modelFallback } : {}) };
