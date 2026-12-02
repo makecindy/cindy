@@ -1601,6 +1601,7 @@ export function collectTaskImageGallery(
   ghostCards?: GhostCardSnapshot,
 ): GalleryImage[] {
   const gallery: GalleryImage[] = [];
+  const liveReplyIds = new Set<string>();
   for (const item of items) {
     // A finished work timeline renders its children in order (replies and the
     // cards replacing them), so the row lists them in that order too.
@@ -1609,6 +1610,9 @@ export function collectTaskImageGallery(
       if (node.type === 'work_group') {
         for (const child of node.children) visit(child);
         return;
+      }
+      if (node.type === 'message' && node.message.role === 'assistant') {
+        liveReplyIds.add(node.message.clientId);
       }
       row.push(...structuredImages(node));
       row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
@@ -1626,6 +1630,13 @@ export function collectTaskImageGallery(
         scope: item.key,
         ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
       });
+    }
+  }
+  // Evict cached entries only when their message leaves the loaded window so
+  // scrolling back through >256 image replies never thrashes an LRU cap.
+  if (replyOptions.cache.size > 0) {
+    for (const key of replyOptions.cache.keys()) {
+      if (!liveReplyIds.has(key)) replyOptions.cache.delete(key);
     }
   }
   return gallery;
@@ -2871,6 +2882,7 @@ export function buildMessageStreamRenderProjection({
         keys.add(item.key);
         return true;
       });
+      pruneMarkdownImageTargetCache(unique, renderOptions?.markdownImageTargetCache);
       return {
         items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
         singleResultMap: results,
@@ -2914,10 +2926,32 @@ export function buildMessageStreamRenderProjection({
     );
   }
   const built = buildRaw();
+  pruneMarkdownImageTargetCache(built.items, renderOptions?.markdownImageTargetCache);
   return {
     items: reuseGeneratedFilesRenderItems(built.items, generatedFilesItemCache),
     singleResultMap: built.singleResultMap,
   };
+}
+
+function pruneMarkdownImageTargetCache(
+  items: readonly RenderItem[],
+  cache: MarkdownImageTargetCache | undefined,
+): void {
+  if (!cache || cache.size === 0) return;
+  const liveIds = new Set<string>();
+  const collect = (node: RenderItem | WorkGroupChildItem) => {
+    if (node.type === 'work_group') {
+      for (const child of node.children) collect(child);
+      return;
+    }
+    if (node.type === 'message' && node.message.role === 'assistant') {
+      liveIds.add(node.message.clientId);
+    }
+  };
+  for (const item of items) collect(item);
+  for (const key of cache.keys()) {
+    if (!liveIds.has(key)) cache.delete(key);
+  }
 }
 
 type GeneratedFilesRenderItemRef = Extract<RenderItem, { type: 'generated_files' }>;
