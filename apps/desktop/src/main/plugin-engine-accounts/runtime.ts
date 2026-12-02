@@ -62,7 +62,7 @@ import {
   type SubscriptionAccountView,
   type SubscriptionPoolView,
 } from '../../shared/subscriptionAccounts.js';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
+import { concretePluginQuotaModels, PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import {
   newPluginEngineProviderSuffix,
@@ -502,12 +502,14 @@ function quotaAccountIdentity(snapshot: StatusSnapshot | undefined): string | nu
 export function readLocalPluginAccountQuotaModels(engineKey: string, accountId: string, nowMs: number): readonly string[] {
   const state = currentRuntime();
   const key = accountKey(engineKey, accountId);
-  const activeModels = new Set(state.running.get(key)?.values());
   const recent = state.lastQuotaUse.get(key);
   const identity = quotaAccountIdentity(state.status.get(key));
-  // An actually running auto-model turn may use a different group from the last receipt.
-  if (!identity || activeModels.has('default')) return [];
-  const running = [...activeModels].filter((model): model is string => !!model);
+  if (!identity) return [];
+  // Reservations use undefined until dispatch. A dispatched auto-model turn is different:
+  // it may draw on an unknown group, so it also prevents falling back to the last receipt.
+  const dispatched = [...(state.running.get(key)?.values() ?? [])].filter(model => model !== undefined);
+  const running = concretePluginQuotaModels(dispatched);
+  if (!running) return [];
   if (running.length) return running;
   return recent?.identity === identity && nowMs - recent.at < QUOTA_FOCUS_MAX_AGE_MS ? recent.models : [];
 }

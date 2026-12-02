@@ -1098,6 +1098,7 @@ describe('plugin engine quota collection', () => {
   //   历史无供应商 ID → 不跨账号猜测；同一池只有一个运行账号 → 不更新空闲账号的分组。
   //   本机账本也含借用电脑执行的 ACP 用量 → 只认执行端账号证据，控制端的远端任务
   //   及任务结束后其账本记录均不能把本机 Claude 21% 误报为 Gemini 91%。
+  //   本机明确 Gemini 与自动模型同时运行，或运行任务超出显示上限 → 不能只按已知模型选组。
   // - tier：unit，纯函数投影，无 I/O。
   describe('multi-group plugin account reads the group in use', () => {
     const DAY_MS = 86_400_000;
@@ -1137,10 +1138,15 @@ describe('plugin engine quota collection', () => {
       runningModel?: string;
       cachedTaskModel?: string;
       remoteRoute?: boolean;
+      otherRunning?: Array<{ model: string | null; remote?: boolean }>;
       accountModels?: Record<string, string[]>;
       pools?: Record<string, SubscriptionPoolView['accounts']>;
     }) {
       const raw = (key: string) => rawMainString(key, 'en');
+      const routes = new Map<string, { model: string | null; remote?: boolean }>([
+        ...(options.runningModel ? [['agy-run', { model: options.runningModel, remote: options.remoteRoute }] as const] : []),
+        ...(options.otherRunning ?? []).map((route, index) => [`agy-extra-${index}`, route] as const),
+      ]);
       const collected = await collectMenubarInputs({
         nowMs: NOW,
         listProviders: async () => [],
@@ -1163,10 +1169,12 @@ describe('plugin engine quota collection', () => {
               contextTokens: 0, contextWindow: 0, lastActiveAt: NOW,
             }] }
           : options.usage ?? null,
-        activities: () => options.runningModel ? [{ sessionId: 'agy-run', phase: 'running' } as never] : [],
-        sessionRow: async () => options.runningModel
-          ? { title: 'Antigravity task', model: options.runningModel, agentKind: 'acp', providerId: agy.providerId, routeUsesOtherMachine: options.remoteRoute }
-          : null,
+        activities: () => [...routes.keys()].map(sessionId => ({ sessionId, phase: 'running' } as never)),
+        sessionRow: async (sessionId) => {
+          const route = routes.get(sessionId);
+          return route ? { title: 'Antigravity task', model: route.model, agentKind: 'acp',
+            providerId: agy.providerId, routeUsesOtherMachine: route.remote } : null;
+        },
         selfDeviceName: 'Mac',
       });
       const built = buildMenubarView({
@@ -1191,6 +1199,19 @@ describe('plugin engine quota collection', () => {
       }, '91', NOW + 5 * DAY_MS],
       ['a remote Gemini route is not a local running model', {
         runningModel: 'gemini-4-neon', remoteRoute: true,
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a local automatic route blocks narrowing to a concurrent Gemini route', {
+        runningModel: 'gemini-4-neon', otherRunning: [{ model: 'default' }],
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a missing local model blocks narrowing to a concurrent Gemini route', {
+        runningModel: 'gemini-4-neon', otherRunning: [{ model: null }],
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a remote automatic route does not block a local Gemini route', {
+        runningModel: 'gemini-4-neon', otherRunning: [{ model: 'default', remote: true }],
+      }, '91', NOW + 5 * DAY_MS],
+      ['an uninspected running task beyond the list cap blocks narrowing', {
+        runningModel: 'gemini-4-neon',
+        otherRunning: [...Array.from({ length: 29 }, () => ({ model: 'gemini-4-neon' })), { model: 'default' }],
       }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
       ['a finished remote task in the controller ledger is not account evidence', {
         usage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),

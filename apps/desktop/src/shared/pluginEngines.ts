@@ -9,6 +9,17 @@ export const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 /** Model value that lets the engine keep its own default (used until it reported its models). */
 export const PLUGIN_ENGINE_DEFAULT_MODEL = 'default';
 
+/** Null means an executing turn may use a quota group outside the known models. */
+export function concretePluginQuotaModels(models: Iterable<string | null | undefined>): string[] | null {
+  const concrete = new Set<string>();
+  for (const raw of models) {
+    const model = raw?.trim();
+    if (!model || model === PLUGIN_ENGINE_DEFAULT_MODEL || model === 'unknown') return null;
+    concrete.add(model);
+  }
+  return [...concrete];
+}
+
 /** A harness-controlled default can resolve to any model, including one the user turned off. */
 export function isPluginEngineModelDisabled(model: string, disabledModels?: readonly string[]): boolean {
   return !!disabledModels?.length
