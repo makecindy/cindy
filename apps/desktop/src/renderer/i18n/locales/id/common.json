@@ -17695,7 +17695,9 @@
         "generic": "Tidak dapat memulai sesi baru. Coba lagi."
       },
       "groupSentNamed": "Dikirim dari grup “{{name}}”",
-      "groupSent": "Dikirim dari grup"
+      "groupSent": "Dikirim dari grup",
+      "orcaFromHost": "Message from the host (Orca host)",
+      "orcaHostNoticeDispatchClaim": "This reply cited a dispatch result the protocol never returns; the Lead was asked to correct it."
     },
     "threadContext": {
       "cindyFrom": "Cindy · dari {{platform}}",
