@@ -36,6 +36,7 @@ import {
 } from './mcp-tool-approval-policy.js';
 import type { NodeWorkerProcess } from '../cindy-brain/nodeRuntimeBroker.js';
 import { createAcpProcessTransport } from './acp-transport.js';
+import { registerAgentProcess } from '../process-monitor/codex-process-registry.js';
 import { withPluginEngineAccounts } from '../plugin-engine-accounts/agent.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 
@@ -68,6 +69,10 @@ export interface BuildAcpAgentCoreOpts {
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   /** Starts the declared entry of a listed harness in raw-stdio mode. */
   spawnHarness(key: string, options?: { remoteWorkspace?: boolean; guestWorkspace?: boolean; accountDir?: string }): Promise<NodeWorkerProcess>;
+  /** Resolves the localized display name of a plugin engine (used by process monitor). */
+  resolveHarnessDisplayName?(key: string): string | null;
+  /** Optional override for registering locally spawned ACP harness PIDs with the process monitor. */
+  registerAcpProcess?(info: { pid: number; sessionId: string | null; label: string | null }): (() => void) | void;
   /** Optional in-task account verification recovery hook (Desktop only). */
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   /** Optional host persistence for ACP context compaction watermarks across cold resume. */
@@ -148,16 +153,28 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     endpoints: {
       // The official agy relay buffers an incomplete NDJSON line up to 16 MiB.
       imagePromptByteLimit: key => key === '_root__cindy-antigravity-acp:agy' ? 16 * 1024 * 1024 : undefined,
-      connect: async (key, options) => createAcpProcessTransport(
-        options?.remoteWorkspace || options?.guestWorkspace || options?.accountDir
+      connect: async (key, options) => {
+        const proc = options?.remoteWorkspace || options?.guestWorkspace || options?.accountDir
           ? await opts.spawnHarness(key, {
               ...(options.remoteWorkspace ? { remoteWorkspace: true } : {}),
               ...(options.guestWorkspace ? { guestWorkspace: true } : {}),
               ...(options.accountDir ? { accountDir: options.accountDir } : {}),
             })
-          : await opts.spawnHarness(key),
-        logger,
-      ),
+          : await opts.spawnHarness(key);
+        const pid = proc.pid;
+        if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && !proc.killed) {
+          const info = {
+            pid,
+            sessionId: options?.sessionId ?? null,
+            label: opts.resolveHarnessDisplayName?.(key) ?? null,
+          };
+          const dispose = opts.registerAcpProcess
+            ? opts.registerAcpProcess(info)
+            : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
+          if (dispose) proc.once('exit', dispose);
+        }
+        return createAcpProcessTransport(proc, logger);
+      },
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
@@ -276,6 +293,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
+      resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,
       onActivity: opts.onActivity ?? ((key, accountDir) => recordPluginHarnessActivity(key, accountDir)),
     });
     // Engines whose plugin keeps accounts apart run on accounts like built-in providers

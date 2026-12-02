@@ -3,8 +3,9 @@ import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { utilityProcess } from 'electron';
 import { ensureCliProxyBridge } from '../maker-host/cli-proxy-bridge.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
+import { toolchainThreadCapEnv } from '../maker-host/toolchain-thread-cap.js';
 import os from 'node:os';
-import { adaptPluginNodeProcess, pluginNodeEnvironment } from './nodeRuntimeProcessAdapter.js';
+import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from './nodeRuntimeProcessAdapter.js';
 import path from 'node:path';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import { GhostNodeRuntimeBroker as SharedGhostNodeRuntimeBroker } from './nodeRuntimeBroker.js';
@@ -18,8 +19,13 @@ export type GhostNodeRuntimeBrokerDeps = Omit<SharedBrokerDeps, 'spawnProcess' |
 type UtilityFork = typeof utilityProcess.fork;
 
 /** Only Desktop plugin processes inherit the CLI's existing HTTP proxy route. */
-function desktopPluginEnvironment(ghostId: string, inheritEnv: boolean, harnessProxy?: string): NodeJS.ProcessEnv {
-  const env = pluginNodeEnvironment(ghostId, process.env, inheritEnv);
+function desktopPluginEnvironment(
+  ghostId: string,
+  inheritEnv: boolean,
+  harnessProxy?: string,
+  extraEnv?: Record<string, string>,
+): NodeJS.ProcessEnv {
+  const env = mergeMissingEnv(pluginNodeEnvironment(ghostId, process.env, inheritEnv), extraEnv);
   if (inheritEnv && (!harnessProxy || hasProxyEnvConfig())) return env;
   const endpoints: NodeJS.ProcessEnv = {};
   const exclusions: NodeJS.ProcessEnv = {};
@@ -73,9 +79,10 @@ export function createUtilityNodeWorkerProcess(
   childArgs?: string[],
   inheritEnv = false,
   harnessProxy?: string,
+  extraEnv?: Record<string, string>,
 ): NodeWorkerProcess {
   const isChild = childArgs !== undefined;
-  const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy);
+  const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy, extraEnv);
   const workerEntry = path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js');
   const forkArgs = isChild
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]
@@ -103,8 +110,9 @@ const defaultSpawnChildProcess = (
   args: string[],
   inheritEnv = false,
   harnessProxy?: string,
+  extraEnv?: Record<string, string>,
 ): NodeWorkerProcess =>
-  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv, harnessProxy);
+  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv, harnessProxy, extraEnv);
 
 // A harness may contact any destination. PAC selection belongs to each CONNECT,
 // and every explicit proxy stays under the existing plugin environment policy.
@@ -121,6 +129,7 @@ export class GhostNodeRuntimeBroker extends SharedGhostNodeRuntimeBroker {
       spawnProcess: deps.spawnProcess ?? defaultSpawnProcess,
       spawnChildProcess: deps.spawnChildProcess ?? defaultSpawnChildProcess,
       prepareLocalHarnessProxy: deps.prepareLocalHarnessProxy ?? (deps.spawnChildProcess ? undefined : prepareLocalHarnessProxy),
+      resolveLocalHarnessExtraEnv: deps.resolveLocalHarnessExtraEnv ?? (deps.spawnChildProcess ? undefined : toolchainThreadCapEnv),
     });
   }
 }

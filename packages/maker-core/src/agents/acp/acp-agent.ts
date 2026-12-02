@@ -104,6 +104,11 @@ export interface AcpEndpointConnectOptions {
    * login): the host starts the entry with that account's directory.
    */
   accountDir?: string;
+  /**
+   * Local Cindy session id for this task (omitted for device-hosted tasks whose session lives on
+   * another computer). Used by the host's process monitor to associate the ACP tree with its title.
+   */
+  sessionId?: string;
 }
 
 /** Host side: starts the endpoint process for one task and adapts it to a line transport. */
@@ -461,6 +466,7 @@ export class AcpAgent extends BaseAgent {
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(accountDir ? { accountDir } : {}),
+      ...(!hosted && opts.sessionId ? { sessionId: opts.sessionId } : {}),
     };
     // A task hosted for another computer (the same account's or a provider-share guest's) gets the
     // personal instructions that computer sent with the task (`userPrompt` of the remote-agent start

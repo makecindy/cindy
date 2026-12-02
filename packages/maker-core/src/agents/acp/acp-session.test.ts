@@ -2250,6 +2250,16 @@ describe('AcpAgent (the acp engine)', () => {
     });
     expect(connected).toEqual([{ remoteWorkspace: true }, { remoteWorkspace: true, guestWorkspace: true }]);
     expect(prepared).not.toHaveBeenCalled();
+
+    // Local sessions pass sessionId to endpoints.connect so the host process monitor can label the ACP tree.
+    await engine.startSession({
+      workingDir: '/local/p', model: '', providerId: 'acp-plugin:dsh-acp:dsh', sessionId: 'local-sess-42',
+    });
+    expect(connected).toEqual([
+      { remoteWorkspace: true },
+      { remoteWorkspace: true, guestWorkspace: true },
+      { sessionId: 'local-sess-42' },
+    ]);
   });
 
   // Review (#12294, P1)：托管任务与内置引擎一致，附任务所在电脑带来的花名册快照（隧道提供 cindy 时），不读本机花名册，

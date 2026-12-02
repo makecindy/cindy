@@ -395,5 +395,73 @@ describe('agent process discovery', () => {
     for (const name of WINDOWS_AGENT_PROCESS_NAMES) {
       expect(script).toContain(`Name='${name}'`);
     }
+    // 无活体 ACP harness 时不附加额外 CIM 查询,零开销
+    expect(script).not.toContain('ParentProcessId=');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：parsePosixAgentProcesses 与 scanWindows(acpHarnessPids) 对活体 ACP
+  //   插件引擎(如 agy / dsh)定位其拉起的实际 CLI 子进程并返回 kind='acp',供 watcher 统一按用户设置
+  //   降档;同时严守安全边界,不降 harness utilityProcess 宿主、共享插件 worker 或外部自装 CLI。
+  // - Bug／规则依据：2026-12-02 实测 18 个 ACP(agy) 会话跑在 Electron Helper utilityProcess 下,
+  //   此前 agent-process-priority 只认主进程直接子进程的内置二进制 marker,ACP 完全处于治理盲区。
+  // - 现有覆盖缺口：既有测试仅覆盖内置 claude / codex / pi 直接子进程。
+  // - 最小失败输入：主进程 → ACP harness utilityProcess → agy(及壳包装 sh/cmd.exe → agy)树。
+  // - tier：unit(纯解析与 CIM 输出 mock,无真实子进程)。
+  it('discovers POSIX ACP harness child processes and wrapper grandchildren while isolating shared workers and recycled PIDs', () => {
+    const selfPid = 4242;
+    const harnessPid = 5100;
+    const wrapperHarnessPid = 5200;
+    const sharedWorkerPid = 5300;
+    const recycledHarnessPid = 5400; // 已退出被无关进程复用(ppid !== selfPid)
+    const psOutput = [
+      `  ${harnessPid} ${selfPid} /applications/cindy.app/contents/frameworks/electron helper --type=utility --utility-sub-type=node.mojom.nodeservice`,
+      `  6100 ${harnessPid} /users/me/.local/bin/agy --settings {} acp`,
+      `  6101 6100 /bin/zsh -c pnpm test`, // agy 自身孙进程靠 OS 继承,不单独入账防日志风暴
+      `  ${wrapperHarnessPid} ${selfPid} /applications/cindy.app/contents/frameworks/electron helper --type=utility`,
+      `  6200 ${wrapperHarnessPid} /bin/sh -c /users/me/.local/bin/dsh --profile acp`,
+      `  6201 6200 /users/me/.local/bin/dsh --profile acp`,
+      `  6202 6201 /usr/bin/make -j8`, // 超过 1 层壳穿透不再展开
+      `  ${sharedWorkerPid} ${selfPid} /applications/cindy.app/contents/frameworks/electron helper --type=utility`,
+      `  6300 ${sharedWorkerPid} /usr/bin/node shared-plugin-helper.js`, // 共享插件 worker 的孩子绝不降档
+      `  ${recycledHarnessPid} 9999 /usr/bin/something-else`,
+      `  6400 ${recycledHarnessPid} /users/me/.local/bin/agy acp`, // 复用 PID 的孩子绝不降档
+      `  6500 8888 /users/me/.local/bin/agy acp`, // 外部终端自启的 agy 绝不降档
+    ].join('\n');
+
+    expect(
+      parsePosixAgentProcesses(psOutput, selfPid, [harnessPid, wrapperHarnessPid, recycledHarnessPid]),
+    ).toEqual([
+      { pid: 6100, kind: 'acp' },
+      { pid: 6200, kind: 'acp' },
+      { pid: 6201, kind: 'acp' },
+    ]);
+  });
+
+  it('discovers Windows ACP harness children through cmd.exe wrappers while skipping conhost and unverified rows', async () => {
+    const harnessPid = 7100;
+    const wrapperHarnessPid = 7200;
+    cpMock.stdout = [
+      `ACP|8100|${harnessPid}|agy.exe`,
+      `ACP|8101|${harnessPid}|conhost.exe`, // Windows 控制台宿主跳过
+      `ACP|8200|${wrapperHarnessPid}|cmd.exe`,
+      `ACP|8201|8200|dsh.exe`,
+      `ACP|8202|8200|conhost.exe`,
+      `ACP|8203|8201|cargo.exe`, // 非壳孙进程不单独入账
+      `ACP|8900|9999|agy.exe`, // 父 PID 不在活体 harness 名单内,TS 侧二次拒绝
+      `ACP|${harnessPid}|${process.pid}|cindy.exe`, // 绝不降 harness 宿主本身
+    ].join('\r\n');
+
+    await expect(__testing.scanWindows([harnessPid, wrapperHarnessPid])).resolves.toEqual([
+      { pid: 8100, kind: 'acp' },
+      { pid: 8200, kind: 'acp' },
+      { pid: 8201, kind: 'acp' },
+    ]);
+
+    const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
+    const script = String(argv[argv.indexOf('-Command') + 1] ?? '');
+    expect(script).toContain(`ProcessId=${harnessPid} OR ProcessId=${wrapperHarnessPid}`);
+    expect(script).toContain(`ParentProcessId -eq ${process.pid}`);
+    expect(script).toContain('ParentProcessId=$');
   });
 });

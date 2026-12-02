@@ -12,7 +12,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
-import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
+import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { withGhostResolvedLocale } from '../../../shared/ghost';
 import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
@@ -3697,6 +3697,80 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await closeCliProxyBridge();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.spawnHarness 与 listHarnessProcessPids 在本机
+  //   ACP 会话合并工具链限核 env(不覆盖用户已有变量,含 Windows 大小写不敏感键)、远端/访客会话跳过注入,
+  //   并准确暴露活体 harness PID 供 agent-process-priority 使用(退出即移除,绝不含共享 worker PID)。
+  // - Bug／规则依据：agent 资源占用治理第二/三层(toolchain-thread-cap.ts + agent-process-priority.ts)
+  //   补齐 ACP 插件引擎;跨平台 env 规则见 engineering-conventions.md §4。
+  // - 现有覆盖缺口：#14456 用例仅测代理 env,未覆盖限核 env 合并/远端隔离及 listHarnessProcessPids。
+  // - 最小失败输入：local/remote/guest 三种模式下的 spawnHarness 与退出后的 listHarnessProcessPids。
+  // - tier：unit(mock utilityProcess.fork,无真实子进程)。
+  it.each(['local', 'remote', 'guest'] as const)(
+    'applies local harness extra env only for %s workspace and tracks live harness PIDs',
+    async (mode) => {
+      const original = process.env;
+      process.env = { ...original, CARGO_BUILD_JOBS: '12' };
+      const child = new FakeUtilityProcess();
+      child.pid = 7766;
+      const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+        queueMicrotask(() => child.emit('message', { type: 'ready' }));
+        return child as never;
+      });
+      const resolveLocalHarnessExtraEnv = vi.fn(() => ({
+        VITEST_MAX_FORKS: '4',
+        CARGO_BUILD_JOBS: '2',
+        MAKEFLAGS: '-j4',
+      }));
+      const ghost = harnessGhost((g) => {
+        g.manifest.node!.inheritEnv = true;
+      });
+      const broker = new GhostNodeRuntimeBroker({
+        getGhost: () => ghost,
+        prepareLocalHarnessProxy: () => undefined,
+        resolveLocalHarnessExtraEnv,
+      });
+      try {
+        await broker.spawnHarness(
+          'node-ghost',
+          'dsh',
+          mode === 'remote'
+            ? { remoteWorkspace: true }
+            : mode === 'guest'
+              ? { remoteWorkspace: true, guestWorkspace: true }
+              : undefined,
+        );
+        const env = fork.mock.calls[0][2]!.env as NodeJS.ProcessEnv;
+        expect(broker.listHarnessProcessPids()).toEqual([7766]);
+        if (mode === 'local') {
+          expect(resolveLocalHarnessExtraEnv).toHaveBeenCalledTimes(1);
+          expect(env.VITEST_MAX_FORKS).toBe('4');
+          expect(env.MAKEFLAGS).toBe('-j4');
+          // 已有环境变量绝不被覆盖
+          expect(env.CARGO_BUILD_JOBS).toBe('12');
+          // Windows 环境变量大小写不敏感:已存在小写键时不重复注入大写键
+          expect(
+            mergeMissingEnv(
+              { vitest_max_forks: '9' },
+              { VITEST_MAX_FORKS: '4', CARGO_BUILD_JOBS: '4' },
+              'win32',
+            ),
+          ).toEqual({ vitest_max_forks: '9', CARGO_BUILD_JOBS: '4' });
+        } else {
+          expect(resolveLocalHarnessExtraEnv).not.toHaveBeenCalled();
+          expect(env.VITEST_MAX_FORKS).toBeUndefined();
+          expect(env.MAKEFLAGS).toBeUndefined();
+        }
+        child.emit('exit', 0);
+        expect(broker.listHarnessProcessPids()).toEqual([]);
+      } finally {
+        broker.destroyAll();
+        fork.mockRestore();
+        process.env = original;
+      }
+    },
+  );
 
   // The async listener startup introduces a new pre-fork approval window.
   it('rechecks ACP approval after preparing the local bridge and before fork', async () => {

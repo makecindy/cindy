@@ -3086,6 +3086,14 @@ function resetNodeRuntimeBrokerForAccountBoundary(): void {
   if (nodeRuntimeBrokerSingleton === broker) nodeRuntimeBrokerSingleton = null;
 }
 
+/**
+ * Read-only peek of currently live ACP plugin harness OS PIDs (dedicated per-task
+ * child processes only; never lazily instantiates the broker).
+ */
+export function peekLivePluginHarnessPids(): number[] {
+  return nodeRuntimeBrokerSingleton ? nodeRuntimeBrokerSingleton.listHarnessProcessPids() : [];
+}
+
 /** 随包 Node 工作进程单例：每个活跃插件一个进程，main.js 经主机中继调用。 */
 export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
   if (!nodeRuntimeBrokerSingleton) {

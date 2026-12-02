@@ -176,7 +176,7 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
         buf = buf.slice(idx + 1);
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
-        process.stdout.write(JSON.stringify({ id: msg.id, args: process.argv.slice(2), echo: msg.method }) + '\\n');
+        process.stdout.write(JSON.stringify({ id: msg.id, args: process.argv.slice(2), echo: msg.method, cap: process.env.VITEST_MAX_FORKS ?? null }) + '\\n');
       }
     });
   `);
@@ -192,6 +192,7 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
     readSecret: () => null,
     secretSaved: () => false,
     sendToGhost: () => {},
+    resolveLocalHarnessExtraEnv: () => ({ VITEST_MAX_FORKS: '3' }),
     log: { info() {}, warn() {}, error() {} },
   });
   t.after(() => broker.destroyAll());
@@ -255,8 +256,23 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
   });
   transport.write(JSON.stringify({ id: 1, method: 'initialize' }));
   await gotLine;
-  assert.deepEqual(received, [{ id: 1, args: ['--cindy-remote-workspace'], echo: 'initialize' }]);
+  assert.deepEqual(received, [{ id: 1, args: ['--cindy-remote-workspace'], echo: 'initialize', cap: null }]);
   await transport.close();
+
+  // Local workspace spawn receives local toolchain thread cap env via the Host broker too.
+  const localProc = await getPluginHarnessRegistry().spawn(harnessKey);
+  const localTransport = createAcpProcessTransport(localProc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
+  const localReceived = [];
+  const gotLocalLine = new Promise(resolve => {
+    localTransport.onLine((line) => {
+      localReceived.push(JSON.parse(line));
+      resolve();
+    });
+  });
+  localTransport.write(JSON.stringify({ id: 2, method: 'initialize' }));
+  await gotLocalLine;
+  assert.deepEqual(localReceived, [{ id: 2, args: [], echo: 'initialize', cap: '3' }]);
+  await localTransport.close();
 });
 
 test('createHostAgentGraph registers AcpAgent with Skills/roster/MCP bridge and cleans up on dispose', { timeout: TEST_TIMEOUT_MS }, async (t) => {

@@ -39,6 +39,7 @@ import {
 } from '../utils/ipcValidate.js';
 import {
   classifyMonitoredAgentCommandLine,
+  isElectronNodeUtilityCommandLine,
   registerPiUserDataMarkers,
   scanOsProcesses,
   scanOsProcessesSync,
@@ -78,6 +79,7 @@ export interface ProcessMonitorIpcOptions {
   /** 隐藏预热窗口等 sender 可保留订阅，但 Main 不允许它触发采样或接收快照。 */
   allowsSampling?: (sender: WebContents) => boolean;
   classify?: (cmdLineLower: string) => MonitoredAgentKind | null;
+  isAcpHarnessCommandLine?: (cmdLineLower: string) => boolean;
   resolveAgentProcessRegistration?: (pid: number) => AgentProcessRegistration | null;
   killProcessTree?: (pid: number, childrenByParent: Map<number, number[]>) => boolean;
   signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
@@ -97,6 +99,7 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
   const log = opts.log ?? createLogger('process-monitor');
   const selfPid = opts.selfPid ?? process.pid;
   const classify = opts.classify ?? classifyMonitoredAgentCommandLine;
+  const isAcpHarnessCmd = opts.isAcpHarnessCommandLine ?? isElectronNodeUtilityCommandLine;
   const resolveAgentRegistration =
     opts.resolveAgentProcessRegistration ?? resolveAgentProcessRegistration;
   const sampleScan = opts.scanOsProcesses ?? scanOsProcesses;
@@ -141,6 +144,7 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       scanOsProcesses: sampleScanWithSource,
       describeRendererProcess: describeRendererProcessByPid,
       classify,
+      isAcpHarnessCommandLine: isAcpHarnessCmd,
       resolveAgentProcessRegistration: resolveAgentRegistration,
       resolveSessionLabel: opts.resolveSessionLabel,
       selfPid,
@@ -269,8 +273,12 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       throwIpcError('INTERNAL', 'failed to inspect process ownership');
     }
     const row = snapshot.rows.find((r) => r.pid === pid);
-    const kind = row && row.ppid === selfPid ? classify(row.cmdLineLower) : null;
     const registration = row ? resolveAgentRegistration(row.pid) : null;
+    const kind: MonitoredAgentKind | null =
+      row && row.ppid === selfPid
+        ? classify(row.cmdLineLower) ??
+          (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null)
+        : null;
     if (
       !row ||
       row.ppid !== selfPid ||
@@ -282,7 +290,8 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     ) {
       throwIpcError('NOT_FOUND', 'process is not an agent process owned by this app');
     }
-    // registry 只收紧动作范围，不扩大授权；新鲜扫描 + PPID + marker 仍是首要边界。
+    // registry 只收紧动作范围，不扩大授权；新鲜扫描 + PPID + marker(或 Electron NodeService
+    // utilityProcess 特征 + 活体 ACP 登记)仍是首要边界。
     // 随机 instanceId 绑定一次真实 spawn，消除 POSIX lstart 秒级碰撞导致的陈旧授权。
     // 从同步扫描开始到终止完成之间不能 await/让出事件循环。Windows taskkill /T 由
     // OS 展开当前树；POSIX 先暂停根，再逐层暂停后代。父进程暂停期间无法 reap 已退出
@@ -303,7 +312,11 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
           isExpectedRoot: (candidate) =>
             candidate.ppid === selfPid &&
             candidate.startIdentity === row.startIdentity &&
-            classify(candidate.cmdLineLower) === kind,
+            (kind === 'acp'
+              ? isAcpHarnessCmd(candidate.cmdLineLower) &&
+                resolveAgentRegistration(candidate.pid)?.kind === 'acp' &&
+                resolveAgentRegistration(candidate.pid)?.instanceId === processInstanceId
+              : classify(candidate.cmdLineLower) === kind),
         });
       } catch (err) {
         log.warn('process monitor POSIX tree termination failed', {

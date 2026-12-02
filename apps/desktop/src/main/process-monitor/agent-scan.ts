@@ -27,7 +27,7 @@ import { runWindowsProcessScanWorker } from './windowsProcessScanWorkerClient.js
 
 const execFileAsync = promisify(execFile);
 
-export type MonitoredAgentKind = 'claude' | 'codex' | 'pi';
+export type MonitoredAgentKind = 'claude' | 'codex' | 'pi' | 'acp';
 
 export interface OsProcessRow {
   pid: number;
@@ -95,7 +95,12 @@ export function registerPiUserDataMarkers(userDataPath: string): void {
   });
 }
 
-/** 命令行(已小写)→ 受监视的 agent 种类;不命中 = 不是我们的 agent 进程。 */
+/**
+ * 命令行(已小写)→ 受监视的内置 agent 种类;不命中 = 不是内置 agent 进程。
+ * ACP 插件引擎跑在 Electron NodeService utilityProcess 下,命令行与共享插件 worker
+ * 同形,不在这里单独放行;由 sampler / ipc 结合活体 ACP 登记 + isElectronNodeUtilityCommandLine
+ * 双重核验。
+ */
 export function classifyMonitoredAgentCommandLine(
   cmdLineLower: string,
 ): MonitoredAgentKind | null {
@@ -108,6 +113,18 @@ export function classifyMonitoredAgentCommandLine(
     return 'pi';
   }
   return null;
+}
+
+/**
+ * Electron utilityProcess 承载随包 Node 进程时的命令行特征(macOS / Linux / Windows
+ * 同构): `--type=utility` 且 `--utility-sub-type=node.mojom.NodeService`。
+ * 仅作第二道命令行形状校验,必须与本进程活体 ACP 登记配对使用,绝不单独认领共享插件 worker。
+ */
+export function isElectronNodeUtilityCommandLine(cmdLineLower: string): boolean {
+  return (
+    cmdLineLower.includes('--type=utility') &&
+    cmdLineLower.includes('node.mojom.nodeservice')
+  );
 }
 
 // ps 行:pid ppid stat %cpu rss lstart command(command 可含空格,贪婪吃尾)。
