@@ -533,7 +533,7 @@ it('copies a kept row with the attachment prefix of the current UI language', as
 // LegendList. Remount-based tests cannot exercise this native viewport path.
 it.each([
   'newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'user took over',
-  'native scroll', 'layout scroll', 'initial seek',
+  'native scroll', 'layout scroll', 'initial seek', 'raw refocus',
 ] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
   const { createRoot } = await import('react-dom/client');
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -543,7 +543,8 @@ it.each([
   const old = msg('old', 'user', 'Earlier');
   const next = msg('new', 'assistant', 'Latest');
   const items = buildMobileMessageRenderItems([old]);
-  const render = (active: boolean, messages = items, focusedItemKey?: string, readingTailFresh = true) => act(async () => {
+  const render = (active: boolean, messages = items, focusedItemKey?: string,
+    readingTailFresh: boolean | (() => boolean) = true) => act(async () => {
     root.render(<MessageHistoryActive.Provider value={active}>
       <MessageHistoryPositioning.Provider value={active}>
         <MessageRenderer items={messages} remoteDeviceId={dev} scrollResetKey={session} focusedItemKey={focusedItemKey}
@@ -557,8 +558,11 @@ it.each([
     const latest = buildMobileMessageRenderItems([old, next]);
     const nativeScroll = outcome === 'native scroll' || outcome === 'layout scroll' || outcome === 'initial seek';
     const cachedEntry = outcome === 'cached entry' || outcome === 'user took over' || nativeScroll;
+    const rawRefocus = outcome === 'raw refocus';
+    let detailGeneration = 1;
+    const firstVisitFresh = () => detailGeneration === 1;
     if (nativeScroll) vi.useFakeTimers();
-    await render(true, items, undefined, !cachedEntry);
+    await render(true, items, undefined, rawRefocus ? firstVisitFresh : !cachedEntry);
     if (outcome === 'before leaving') await render(true, latest);
     if (!cachedEntry) await render(false);
     if (outcome === 'user took over') await act(async () => viewportHarness.list.onScrollBeginDrag({
@@ -579,8 +583,15 @@ it.each([
       await render(true, latest, undefined, false);
       expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
     }
+    if (rawRefocus) {
+      // On refocus the retained list can still see the first route's props.
+      detailGeneration += 1;
+      await render(true, items, undefined, firstVisitFresh);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+      expect(bookmark.read()?.atEnd).toBe(false);
+    }
     await render(true, outcome === 'unchanged' ? items : latest, outcome === 'focused' ? items[0].key : undefined);
-    const advanced = outcome === 'newer' || outcome === 'cached entry'
+    const advanced = rawRefocus || outcome === 'newer' || outcome === 'cached entry'
       || outcome === 'layout scroll' || outcome === 'initial seek';
     expect(viewportHarness.scrollToEnd).toHaveBeenCalledTimes(advanced ? 1 : 0);
     expect(bookmark.read()?.atEnd).toBe(advanced);

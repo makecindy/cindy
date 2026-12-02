@@ -873,7 +873,7 @@ export function MessageRenderer({
   /** Latest source message or lazy history endpoint, independent of loaded details. */
   readingTail?: HistoryReadingTail;
   /** A cached outline can position the list but cannot consume the entry check. */
-  readingTailFresh?: boolean;
+  readingTailFresh?: boolean | (() => boolean);
   /** Oldest loaded host cursor; synthetic cards must not mask successful history prepends. */
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -937,17 +937,20 @@ export function MessageRenderer({
   itemsForStructureRef.current = items;
   const readingTailRef = useRef(readingTail);
   readingTailRef.current = readingTail;
+  const canUseReadingTail = useCallback(
+    () => typeof readingTailFresh === 'function' ? readingTailFresh() : readingTailFresh, [readingTailFresh],
+  );
   const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
-    reopeningPosition, readingTailFresh ? readingTailRef.current : undefined,
+    reopeningPosition, canUseReadingTail() ? readingTailRef.current : undefined,
   );
   // undefined = new activation; null = consumed or yielded to a user action.
   const entryBookmarkRef = useRef<MessageReadingPosition | null | undefined>(undefined);
   const lastActiveTailRef = useRef<HistoryReadingTail>(undefined);
   useLayoutEffect(() => {
-    if (historyActive && historyPositioning && readingTailFresh && readingTail) {
+    if (historyActive && historyPositioning && canUseReadingTail() && readingTail) {
       lastActiveTailRef.current = readingTail;
     }
-  }, [historyActive, historyPositioning, readingPosition, readingTail, readingTailFresh]);
+  }, [historyActive, historyPositioning, readingPosition, readingTail, canUseReadingTail]);
   useLayoutEffect(() => {
     if (!historyActive || !readingPosition) return;
     return () => {
@@ -3100,7 +3103,7 @@ export function MessageRenderer({
       ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
       : saved?.anchor?.key;
     const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
-    const restoreSaved = shouldRestoreMobileReadingPosition(saved, readingTailFresh ? readingTailRef.current : undefined);
+    const restoreSaved = shouldRestoreMobileReadingPosition(saved, canUseReadingTail() ? readingTailRef.current : undefined);
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
@@ -3124,7 +3127,7 @@ export function MessageRenderer({
   }, [
     historyPositioning,
     reopeningPosition,
-    readingTailFresh,
+    canUseReadingTail,
     reconcileReopeningAnchor,
     markProgrammaticScroll,
     initialRevealProgress,
@@ -3143,13 +3146,13 @@ export function MessageRenderer({
     }
     if (!historyPositioning || !initialAnchorDoneRef.current) return;
     if (entryBookmarkRef.current === undefined) entryBookmarkRef.current = readingPosition?.read() ?? null;
-    if (!readingTailFresh && !focusedItemKeyRef.current) return;
+    if (!canUseReadingTail() && !focusedItemKeyRef.current) return;
     const saved = entryBookmarkRef.current;
     entryBookmarkRef.current = null;
     if (!saved || focusedItemKeyRef.current || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
     if (!nearBottomRef.current) scrollToBottom(false);
     else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
-  }, [historyActive, historyPositioning, readingTailFresh, readingPosition, listData.length, focusedItemKey, scrollToBottom]);
+  }, [historyActive, historyPositioning, canUseReadingTail, readingPosition, listData.length, focusedItemKey, scrollToBottom]);
 
   // 会话切换(scrollResetKey):清掉上一条对话的定位与新消息提示。
   useEffect(() => {

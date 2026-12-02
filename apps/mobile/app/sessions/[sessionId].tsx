@@ -2158,6 +2158,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [messageHistoryRead, setMessageHistoryRead] = useSessionMessageHistoryRead({
     deviceId, sessionId, notificationResponse, subscriptionIdentity: sessionSubscriptionIdentity,
   });
+  const readingTailAuthority = messageAuthorityRef.current;
+  const canValidateReadingTail = !!readingTailAuthority && readingTailAuthority.sessionId === sessionId
+    && isSessionReadingTailFresh({
+      snapshot: historyView.snapshot, cacheRestoring: historyView.cacheRestoring,
+      historyRead: messageHistoryRead, subscriptionIdentity: sessionSubscriptionIdentity,
+      detailGeneration: readingTailAuthority.generation,
+    });
+  // The resident list can reactivate with its previous React props before the
+  // route republishes. Check the existing focus authority again at positioning.
+  const readingTailFresh = useMemo(() => canValidateReadingTail
+    ? () => messageAuthorityRef.current === readingTailAuthority
+    : false, [canValidateReadingTail, readingTailAuthority]);
   const sessionSubscriptionIdentityRef = useRef<string | null>(sessionSubscriptionIdentity);
   sessionSubscriptionIdentityRef.current = sessionSubscriptionIdentity;
   useEffect(() => () => {
@@ -4308,6 +4320,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
           key: subscriptionIdentityAtStart,
+          detailGeneration: messageAuthority.generation,
           generation: readAckGateGenAtStart,
           generationRef: readAckGateGenRef,
           source: () => usedHistoryView ? 'outline' : 'raw',
@@ -12175,10 +12188,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}
-                    readingTailFresh={isSessionReadingTailFresh({
-                      snapshot: historyView.snapshot, cacheRestoring: historyView.cacheRestoring,
-                      historyRead: messageHistoryRead, subscriptionIdentity: sessionSubscriptionIdentity,
-                    })}
+                    readingTailFresh={readingTailFresh}
                     pendingSend={pendingSendActions}
                     pendingSendGroupKeys={pendingSendGroupKeys}
                     getSentImagePreview={getSentImagePreview}

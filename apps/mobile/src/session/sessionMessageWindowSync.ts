@@ -11,13 +11,15 @@ export function isSessionReadingTailFresh(input: {
   cacheRestoring: boolean;
   historyRead: MessageHistoryRead | null;
   subscriptionIdentity: string;
+  detailGeneration: number;
 }): boolean {
-  const { snapshot, cacheRestoring, historyRead, subscriptionIdentity } = input;
+  const { snapshot, cacheRestoring, historyRead, subscriptionIdentity, detailGeneration } = input;
   if (cacheRestoring) return false;
   if (snapshot.ready) return !snapshot.stale;
   // Without a ready outline, cache can position the list but cannot settle
-  // entry validation. Only a confirmed raw window for the current connection can.
-  return historyRead?.source === 'raw' && historyRead.synced && historyRead.key === subscriptionIdentity;
+  // entry validation. A raw read must belong to this connection and this visit.
+  return historyRead?.source === 'raw' && historyRead.synced
+    && historyRead.key === subscriptionIdentity && historyRead.detailGeneration === detailGeneration;
 }
 
 interface SessionMessageWindowSync {
@@ -33,6 +35,7 @@ interface SessionMessageWindowSync {
   /** 历史读取独立确认成功；generation 为启动时快照，ref 为当前访问代次。 */
   historyConfirmation?: {
     key: string;
+    detailGeneration: number;
     generation: number;
     generationRef: { current: number };
     source?(): NonNullable<MessageHistoryRead['source']>;
@@ -52,7 +55,8 @@ export async function syncSessionMessageWindow(input: SessionMessageWindowSync):
     if (confirmation && input.isCurrent()
       && confirmation.generationRef.current === confirmation.generation) {
       const source = confirmation.source?.();
-      confirmation.commit({ key: confirmation.key, synced: true, ...(source ? { source } : {}) });
+      confirmation.commit({ key: confirmation.key, synced: true, detailGeneration: confirmation.detailGeneration,
+        ...(source ? { source } : {}) });
     }
   };
   const { metadata: session, history: page } = await readProgressiveMessageWindow({

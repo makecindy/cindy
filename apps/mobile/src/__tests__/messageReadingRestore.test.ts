@@ -51,7 +51,7 @@ function restore(
       anchor: { key, viewportOffset: -37 },
       ...(options?.tailKey ? { readingTail: { clientId: options.tailKey } } : {}),
     },
-    shouldRestoreMobileReadingPosition, readingTailFresh: true,
+    shouldRestoreMobileReadingPosition, canUseReadingTail: () => true,
     readingTailRef: { current: { clientId: options?.listData?.at(-1)?.key ?? 'message' } },
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     nearBottomRef: { current: true },

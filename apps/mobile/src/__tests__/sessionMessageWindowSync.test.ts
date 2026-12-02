@@ -4,6 +4,7 @@ import { shouldKeepOlderMessagesAffordance, type MessagePageRetryResult } from '
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { resolveSessionMessageEmptyState, type MessageHistoryRead, type SessionMessageEmptyStateInput } from '@/session/sessionEmptyState';
 import { waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { createSessionMessageLifecycleController } from '@/session/sessionMessageLifecycle';
 import zhMessages from '@/i18n/locales/zh-CN/message.json';
 
 function deferred<T>() {
@@ -38,6 +39,7 @@ function historyFixture() {
     ...fixture(),
     historyConfirmation: {
       key: JSON.stringify(['d1', 's1', 1]), generation: 1, generationRef,
+      detailGeneration: 1,
       commit: (read: MessageHistoryRead) => { state.historyRead = read; },
     },
   };
@@ -71,6 +73,7 @@ describe('history confirmation and empty presentation', () => {
     const fresh = (snapshot = rawSnapshot, cacheRestoring = false) => isSessionReadingTailFresh({
       snapshot, cacheRestoring,
       historyRead: f.state.historyRead, subscriptionIdentity: input.historyConfirmation.key,
+      detailGeneration: input.historyConfirmation.detailGeneration,
     });
     expect(fresh()).toBe(false);
     expect(fresh({ ready: true, stale: true })).toBe(false);
@@ -109,6 +112,38 @@ describe('history confirmation and empty presentation', () => {
     });
     await syncSessionMessageWindow(f.input);
     expect(f.presentation(cached)).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
+  });
+
+  // #14561: navigation can retain the same task and connection, but its
+  // raw history must be confirmed again after focus or foreground changes.
+  it.each(['detail-blur', 'app-background'] as const)('does not reuse raw confirmation after %s', async (reason) => {
+    const f = historyFixture();
+    const lifecycle = createSessionMessageLifecycleController();
+    const first = lifecycle.enter('s1');
+    const read = (authority: typeof first) => syncSessionMessageWindow({
+      ...f.input,
+      isCurrent: () => lifecycle.canCommit(authority),
+      historyConfirmation: { ...f.input.historyConfirmation, detailGeneration: authority.generation, source: () => 'raw' },
+    });
+    const fresh = (detailGeneration?: number) => detailGeneration !== undefined && isSessionReadingTailFresh({
+      snapshot: { ready: false, stale: false }, cacheRestoring: false,
+      historyRead: f.state.historyRead, subscriptionIdentity: f.input.historyConfirmation.key, detailGeneration,
+    });
+    await read(first);
+    expect(fresh(first.generation)).toBe(true);
+
+    const latePage = deferred<MessagePageRetryResult>();
+    f.input.readLatest.mockReturnValueOnce(latePage.promise);
+    const lateRead = read(first);
+    lifecycle.leave('s1', reason, first);
+    expect(fresh()).toBe(false);
+    const next = lifecycle.enter('s1');
+    expect(fresh(next.generation)).toBe(false);
+    latePage.resolve(page);
+    await lateRead;
+    expect(fresh(next.generation)).toBe(false);
+    await read(next);
+    expect(fresh(next.generation)).toBe(true);
   });
 
   it('requires an uncached task to read its own history after a different task synced', async () => {
@@ -164,6 +199,7 @@ describe('history confirmation and empty presentation', () => {
     expect(isSessionReadingTailFresh({
       snapshot: { ready: false, stale: false }, cacheRestoring: false,
       historyRead: f.state.historyRead, subscriptionIdentity: f.input.historyConfirmation.key,
+      detailGeneration: f.input.historyConfirmation.detailGeneration,
     })).toBe(true);
     expect(f.presentation({ status: 'stopped' })).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
