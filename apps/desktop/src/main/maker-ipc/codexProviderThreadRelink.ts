@@ -37,7 +37,7 @@ export async function commitCodexThreadTransfer(
   commit?: SessionModelChoiceCommit,
 ): Promise<boolean> {
   const result = await db.drizzle.update(sessions).set({
-    ...target, updatedAt: Date.now(), ...(commit ? { pendingModelChoice: landedModelChoice(commit) } : {}),
+    ...target, updatedAt: Date.now(), ...(commit ? { pendingModelChoice: landedModelChoice(commit), scheduledModelBaseline: null } : {}),
   }).where(and(codexThreadTransferSourcePredicate(source),
     commit ? sessionChoicePredicate(source.id, commit.expected) : undefined)).run();
   return result.changes === 1;

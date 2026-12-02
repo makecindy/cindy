@@ -56,9 +56,9 @@ function open() {
     readSession: async () =>
       db
         .prepare(
-          "SELECT 'desktop' source, agent_kind agentKind, model, provider_id providerId, effort FROM sessions WHERE id=?",
+          "SELECT 'desktop' source, agent_kind agentKind, model, provider_id providerId, effort, scheduled_model_baseline scheduledModelBaseline FROM sessions WHERE id=?",
         )
-        .get(sid) as typeof target & { source: string },
+        .get(sid) as typeof target & { source: string; scheduledModelBaseline: string | null },
     readDeferredChoice: store.read,
     settleAppliedChoice: (id) =>
       finalizeAppliedSessionModelChoice(store, id, (binding) => persistAppliedModelGroupBinding(id, binding)),
@@ -270,3 +270,65 @@ it.each(['legacy', 'reset'] as const)('settles an unchanged route with a %s rece
   expect(await recovered.store.read(sid)).toBeNull();
   expect(readDisk().bindings[sid].taskEffortLevel).toBe(mode === 'legacy' ? 'high' : undefined);
 });
+
+// Regression (unit): when a scheduled model override leaves scheduled_model_baseline set,
+// a user's deferred smart-route choice must still resolve on normal send and atomically
+// clear the obsolete baseline (both switched and unchanged paths), while scheduled runs
+// with an active override keep skipping pre-send routing and preserve the deferred choice.
+it.each(['switch', 'unchanged', 'scheduled-override'] as const)(
+  'handles deferred route choice with scheduled_model_baseline (%s)',
+  async (mode) => {
+    const { store, ports } = open();
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      effort: 'high',
+      fastMode: false,
+      scopeId: 'scope-1',
+    });
+    if (mode === 'unchanged') {
+      db.exec("UPDATE sessions SET model='B', provider_id='b', effort='high'");
+    }
+    db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, sid);
+    await store.write(sid, { kind: 'route', selection, options: { effort: 'high', taskEffort: true } });
+
+    const res = await runModelGroupBeforeSend(
+      {
+        ...ports,
+        commitUnchangedDeferredChoice: async (id, commit) => {
+          await store.write(id, { kind: 'applied', binding: commit.binding }, commit.expected, {
+            clearScheduledBaseline: true,
+          });
+        },
+      },
+      sid,
+      { scheduled: mode === 'scheduled-override' },
+    );
+
+    const row = db
+      .prepare('SELECT model, provider_id, pending_model_choice, scheduled_model_baseline FROM sessions WHERE id = ?')
+      .get(sid) as {
+      model: string;
+      provider_id: string;
+      pending_model_choice: string | null;
+      scheduled_model_baseline: string | null;
+    };
+    if (mode === 'scheduled-override') {
+      expect(res.switched).toBe(false);
+      expect(row.model).toBe('A');
+      expect(row.scheduled_model_baseline).toBe(baseline);
+      expect((await store.read(sid))?.choice.kind).toBe('route');
+      return;
+    }
+    expect(res.switched).toBe(mode === 'switch');
+    expect(row).toEqual({
+      model: 'B',
+      provider_id: 'b',
+      pending_model_choice: null,
+      scheduled_model_baseline: null,
+    });
+    expect(readDisk().bindings[sid].pickedKey).toBe(key);
+  },
+);

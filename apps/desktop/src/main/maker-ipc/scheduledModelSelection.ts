@@ -4,6 +4,7 @@ import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdFo
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
 import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
 
@@ -37,6 +38,7 @@ export function createScheduledModelScope(deps: {
     };
     baseline: string | null;
     profileRevision?: string | null;
+    pendingModelChoice?: string | null;
   } | null>;
   write: (sessionId: string, baseline: ScheduledModelBaseline | null, profileRevision?: string | null, expectedBaseline?: string | null, restoredProfile?: ScheduledModelSelection) => Promise<void | boolean>;
   isBusy: (sessionId: string) => boolean;
@@ -107,6 +109,10 @@ export function createScheduledModelScope(deps: {
       // A permanent save owns the next selection, including across restart.
       // Keep its old baseline for retries until reconciliation accepts the save.
       if (baseline.pendingBotProfileVersion) return;
+      // A deferred user model/route selection (e.g. smart route or persisted remote manual pick)
+      // supersedes the pre-schedule baseline. Do not restore the obsolete baseline before the
+      // send transaction lands the user's newer choice.
+      if (parseSessionModelChoice(row?.pendingModelChoice ?? null)) return;
       let restoredProfile: void | ScheduledModelSelection;
       try {
         restoredProfile = await deps.apply(sessionId, baseline);

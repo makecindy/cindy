@@ -12235,6 +12235,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await modelChoiceStore.write(sessionId, { kind: 'route', selection, options });
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while saving the route');
       agentSwitchPending.forget(sessionId);
+      usageLimitAutoResume.noteUserAction(sessionId);
+      providerGroupService?.noteUserAction(sessionId);
+      agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
       await broadcastSessionRuntimeProjection(sessionId);
     },
@@ -12891,6 +12894,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         agentKind: sessions.agentKind, model: sessions.model, providerId: sessions.providerId,
         effort: sessions.effort, fastMode: sessions.fastMode, permissionMode: sessions.permissionMode,
         baseline: sessions.scheduledModelBaseline,
+        pendingModelChoice: sessions.pendingModelChoice,
         agentDeviceId: sessions.agentDeviceId, source: sessions.source,
         status: sessions.status, botId: botProfiles.id, profileVersion: botProfiles.currentVersion,
       }).from(sessions)
@@ -12899,6 +12903,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
         .where(eq(sessions.id, sessionId)).limit(1);
       return row?.status === 'active' && !(row.agentKind === 'acp' && row.source === 'bot') ? { baseline: row.baseline,
+        pendingModelChoice: row.pendingModelChoice,
         profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, profile: {
         agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId,
         agentDeviceId: row.agentDeviceId,
@@ -19443,7 +19448,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             .from(sessions)
             .where(eq(sessions.id, sid))
             .limit(1);
-          if (!row || row.scheduledModelBaseline) return null;
+          if (!row) return null;
           return {
             source: row.source,
             agentKind: row.agentKind,
@@ -19456,6 +19461,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             sdkSessionId: row.sdkSessionId,
             lastTurnEndedAt: row.lastTurnEndedAt,
             contextTokens: row.contextTokens,
+            scheduledModelBaseline: row.scheduledModelBaseline,
           };
         },
         readBotProfileModelGroup: readBotProfileModelGroupSelection,
@@ -19464,7 +19470,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clearDeferredChoice: modelChoiceStore.clear,
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
-          await modelChoiceStore.write(sid, { kind: 'applied', binding: commit.binding }, commit.expected);
+          await modelChoiceStore.write(sid, { kind: 'applied', binding: commit.binding }, commit.expected, { clearScheduledBaseline: true });
+          await broadcastSessionRuntimeProjection(sid);
         },
         resolveDeferredSelection: async (request) => {
           await refreshAutoModelGroupRoutes({ waitRemote: true });

@@ -72,6 +72,7 @@ export interface RunModelGroupBeforeSendSessionRow {
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
+  scheduledModelBaseline?: string | null;
 }
 
 export interface RunModelGroupBeforeSendPorts {
@@ -165,12 +166,19 @@ export async function runModelGroupBeforeSend(
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
+    // Active scheduled model override: skip pre-send model-group routing during scheduled turns
+    // or when no deferred user choice supersedes the baseline.
+    if (row?.scheduledModelBaseline && (options.scheduled || !stored)) {
+      applyingDeferredChoice = false;
+      return { switched: false };
+    }
     if (stored?.choice.kind === 'manual') {
       throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
     }
     if (stored?.choice.kind === 'applied') {
       await ports.settleAppliedChoice?.(sessionId);
       applyingDeferredChoice = false;
+      if (row?.scheduledModelBaseline) return { switched: false };
     }
     if (!row || !row.model || (!row.providerId && !applyingDeferredChoice)) return { switched: false };
     const agentKind = asModelGroupAgentKind(row.agentKind);

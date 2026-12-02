@@ -90,7 +90,10 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   }
   // RETURNING keeps the projection tied to this committed write, including axes
   // omitted by the caller. A later SELECT could observe a newer selection.
-  if (modelChoiceCommit) setObj.pendingModelChoice = landedModelChoice(modelChoiceCommit);
+  if (modelChoiceCommit) {
+    setObj.pendingModelChoice = landedModelChoice(modelChoiceCommit);
+    setObj.scheduledModelBaseline = null;
+  }
   const [committed] = await db.update(sessions).set(setObj)
     .where(modelChoiceCommit ? sessionChoicePredicate(sessionId, modelChoiceCommit.expected) : eq(sessions.id, sessionId))
     .returning({

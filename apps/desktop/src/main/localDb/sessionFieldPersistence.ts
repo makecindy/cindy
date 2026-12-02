@@ -107,7 +107,10 @@ export async function persistSessionFieldsWith(
     allowEmptyEffort: options?.allowEmptyEffort,
   });
   const commit = options?.modelChoiceCommit;
-  if (commit) setObj.pendingModelChoice = landedModelChoice(commit);
+  if (commit) {
+    setObj.pendingModelChoice = landedModelChoice(commit);
+    setObj.scheduledModelBaseline = null;
+  }
   if (Object.keys(setObj).length > 0) {
     const update = db.update(sessions).set(setObj)
       .where(commit ? sessionChoicePredicate(sessionId, commit.expected) : eq(sessions.id, sessionId));
