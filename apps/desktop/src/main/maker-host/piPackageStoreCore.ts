@@ -140,6 +140,9 @@ const SNAPSHOT_COPY_CHUNK_BYTES = 256 * 1024;
 // full read + SHA-256 serial 2457ms / 4-way 1007ms / 8-way 732ms / 16-way 554ms.
 // Past 8 the extra gain is marginal, so fingerprint I/O is bounded at 8.
 const PI_PACKAGE_FINGERPRINT_CONCURRENCY = 8;
+// Entry metadata (lstat + parent proof) is far cheaper than an open handle, so
+// it is prepared in wider batches; reads stay bounded by the constant above.
+const PI_PACKAGE_FINGERPRINT_METADATA_BATCH = 32;
 // Reads are also bounded by buffered bytes: a wave of 8 small files still
 // overlaps, but a directory of large files cannot buffer more than this at
 // once. Bytes are reserved against the package budget before reading.
@@ -3329,10 +3332,22 @@ function sameStableStat(
   return sameStableFileIdentity(before, after);
 }
 
-interface FingerprintFileContribution {
-  readonly field: string;
-  readonly chunks: Buffer[];
+interface FingerprintFileJob {
+  readonly seq: number;
+  readonly canonical: string;
+  readonly relativePath: string;
+  readonly stat: Stats;
+  readonly parent?: StableTreeParent;
 }
+
+type FingerprintContribution =
+  | { readonly kind: 'field'; readonly field: string }
+  | {
+    readonly kind: 'file';
+    readonly field: string;
+    readonly chunks: Buffer[];
+    readonly bytes: number;
+  };
 
 /**
  * Hashes the complete tree that Cindy would materialize for a Pi session.
@@ -3340,9 +3355,14 @@ interface FingerprintFileContribution {
  * added/removed/replaced module (including an npm-hoisted sibling) changes the
  * approval identity even when the extension entrypoint itself is untouched.
  *
- * Path proofs, opens and reads run in bounded waves of
- * PI_PACKAGE_FINGERPRINT_CONCURRENCY; hash updates and budget accounting stay
- * in sorted DFS order, so completion order can never change the digest.
+ * Path proofs, opens and reads run in a bounded rolling pool of
+ * PI_PACKAGE_FINGERPRINT_CONCURRENCY files (and
+ * PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES buffered); hash updates and budget
+ * accounting stay in sorted DFS order, so completion order can never change
+ * the digest. Parent directories are proven when their entries are enumerated
+ * and again when the directory closes, after its whole subtree has committed;
+ * each opened file is additionally bound to the enumerated stat by
+ * openCanonicalRegularFile, which rejects a parent swapped before the read.
  */
 interface StableTreeParent {
   path: string;
@@ -3364,20 +3384,47 @@ async function fingerprintPiPackageTree(
   const escapedMessage = 'Pi extension fingerprint contains an escaped link';
   const changedMessage = 'Pi extension package changed before fingerprinting';
 
-  const assertParent = async (parent?: StableTreeParent): Promise<void> => {
-    if (parent) await assertStableTreeParent(root, parent.path, parent.stat, changedMessage);
+  // Ordered commit pipeline. Traversal assigns every entry its DFS sequence as
+  // it is discovered; file reads run in a rolling pool (at most
+  // PI_PACKAGE_FINGERPRINT_CONCURRENCY open handles and
+  // PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES buffered); hash updates and budget
+  // accounting commit strictly by sequence, so read completion order can never
+  // change the digest.
+  let nextSeq = 0;
+  let commitSeq = 0;
+  const ready = new Map<number, FingerprintContribution>();
+  const closings = new Map<number, () => Promise<void>>();
+  const pendingFiles: FingerprintFileJob[] = [];
+  let activeReads = 0;
+  let bufferedBytes = 0;
+  let failure: unknown;
+  let drivePromise: Promise<void> | undefined;
+  let progress = false;
+  let wake: (() => void) | undefined;
+
+  const notify = (): void => {
+    progress = true;
+    const waiter = wake;
+    wake = undefined;
+    waiter?.();
+  };
+  const waitForProgress = async (): Promise<void> => {
+    if (progress) {
+      progress = false;
+      return;
+    }
+    await new Promise<void>((resolve) => { wake = resolve; });
+    progress = false;
   };
 
-  // Only I/O is parallel. The returned chunks are copied out of the shared
-  // scratch buffer because they are committed to the hash later; at most one
-  // byte-bounded batch of files is ever buffered.
-  const readFileContribution = async (
+  // Only I/O is parallel. The returned chunks are copied out of a per-read
+  // scratch buffer because they are committed to the hash later; the scratch is
+  // sized to the file so a small file no longer allocates a full chunk.
+  const readFile = async (
     canonical: string,
     relativePath: string,
     before: Stats,
-    parent?: StableTreeParent,
-  ): Promise<FingerprintFileContribution> => {
-    await assertParent(parent);
+  ): Promise<{ field: string; chunks: Buffer[] }> => {
     const field = `file:${relativePath}:${before.mode & 0o777}:${before.size}`;
     const handle = await openCanonicalRegularFile(
       root,
@@ -3387,7 +3434,9 @@ async function fingerprintPiPackageTree(
       changedMessage,
     );
     try {
-      const scratch = Buffer.allocUnsafe(SNAPSHOT_COPY_CHUNK_BYTES);
+      const scratch = Buffer.allocUnsafe(
+        Math.min(SNAPSHOT_COPY_CHUNK_BYTES, Math.max(1, before.size)),
+      );
       const chunks: Buffer[] = [];
       let position = 0;
       for (;;) {
@@ -3410,7 +3459,6 @@ async function fingerprintPiPackageTree(
       if (!sameStableStat(before, after) || position !== after.size) {
         throw new Error('Pi extension package changed while fingerprinting');
       }
-      await assertParent(parent);
       return { field, chunks };
     } finally {
       await handle.close().catch(() => undefined);
@@ -3418,8 +3466,8 @@ async function fingerprintPiPackageTree(
   };
 
   // Every entry, including an ordinary file, is counted and budget-checked
-  // exactly once here. File bytes are reserved before the read so concurrent
-  // waves cannot exceed maxBytes while their buffers are still in memory.
+  // exactly once here. File bytes are reserved before the read so the rolling
+  // pool cannot exceed maxBytes while its buffers are still in memory.
   const accountEntry = (canonical: string, stat: Stats): void => {
     if (!isWithinConfinement(root, canonical)) throw new Error(escapedMessage);
     assertSnapshotBudget(budget);
@@ -3430,41 +3478,105 @@ async function fingerprintPiPackageTree(
     }
   };
 
-  const commitFileContribution = (contribution: FingerprintFileContribution): void => {
-    assertSnapshotBudget(budget);
-    updatePackageFingerprintField(hash, contribution.field);
-    for (const chunk of contribution.chunks) hash.update(chunk);
+  const commitReady = (): void => {
+    while (ready.has(commitSeq)) {
+      const contribution = ready.get(commitSeq)!;
+      ready.delete(commitSeq);
+      commitSeq += 1;
+      assertSnapshotBudget(budget);
+      updatePackageFingerprintField(hash, contribution.field);
+      if (contribution.kind === 'field') continue;
+      for (const chunk of contribution.chunks) hash.update(chunk);
+      bufferedBytes -= contribution.bytes;
+    }
   };
 
-  type PendingFile = {
-    canonical: string;
-    relativePath: string;
-    stat: Stats;
-    parent?: StableTreeParent;
+  const startReadBatch = (batch: readonly FingerprintFileJob[]): void => {
+    void (async () => {
+      try {
+        await Promise.all(batch.map(async (job) => {
+          try {
+            const { field, chunks } = await readFile(job.canonical, job.relativePath, job.stat);
+            ready.set(job.seq, {
+              kind: 'file',
+              field,
+              chunks,
+              bytes: job.stat.size,
+            });
+          } finally {
+            activeReads -= 1;
+            notify();
+          }
+        }));
+      } catch (error) {
+        failure ??= error;
+        notify();
+      }
+    })();
   };
-  let pendingFiles: PendingFile[] = [];
-  let pendingBytes = 0;
-  const flushPendingFiles = async (): Promise<void> => {
-    if (pendingFiles.length === 0) return;
-    const batch = pendingFiles;
-    pendingFiles = [];
-    pendingBytes = 0;
-    const contributions = await Promise.all(batch.map((file) =>
-      readFileContribution(file.canonical, file.relativePath, file.stat, file.parent)));
-    for (const contribution of contributions) commitFileContribution(contribution);
-  };
-  const queueFile = async (
-    canonical: string,
-    relativePath: string,
-    stat: Stats,
-    parent?: StableTreeParent,
-  ): Promise<void> => {
-    if (pendingFiles.length > 0 && pendingBytes + stat.size > PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES) {
-      await flushPendingFiles();
+
+  const pump = (): void => {
+    while (
+      failure === undefined
+      && activeReads < PI_PACKAGE_FINGERPRINT_CONCURRENCY
+      && pendingFiles.length > 0
+    ) {
+      const batch: FingerprintFileJob[] = [];
+      let batchBytes = 0;
+      while (
+        activeReads + batch.length < PI_PACKAGE_FINGERPRINT_CONCURRENCY
+        && pendingFiles.length > 0
+      ) {
+        const job = pendingFiles[0];
+        // Reserve bytes before opening. A single file larger than the cap is
+        // still read when nothing else is buffered, so one package cannot stall
+        // behind its own size.
+        if (
+          bufferedBytes + batchBytes > 0
+          && bufferedBytes + batchBytes + job.stat.size > PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES
+        ) break;
+        pendingFiles.shift();
+        batch.push(job);
+        batchBytes += job.stat.size;
+      }
+      if (batch.length === 0) break;
+      activeReads += batch.length;
+      bufferedBytes += batchBytes;
+      startReadBatch(batch);
     }
-    pendingFiles.push({ canonical, relativePath, stat, parent });
-    pendingBytes += stat.size;
-    if (pendingBytes >= PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES) await flushPendingFiles();
+  };
+
+  const scheduleDrive = (): void => { void drive(); };
+
+  const drive = async (): Promise<void> => {
+    for (;;) {
+      while (drivePromise) await drivePromise;
+      let pass!: Promise<void>;
+      pass = (async () => {
+        for (;;) {
+          if (failure !== undefined) return;
+          commitReady();
+          const closing = closings.get(commitSeq);
+          if (!closing) {
+            pump();
+            return;
+          }
+          closings.delete(commitSeq);
+          commitSeq += 1;
+          await closing();
+        }
+      })().catch((error) => {
+        failure ??= error;
+      }).finally(() => {
+        if (drivePromise === pass) drivePromise = undefined;
+      });
+      drivePromise = pass;
+      await pass;
+      if (failure !== undefined) return;
+      // A read can land between the last commit and this point; run another
+      // pass so the caller never has to guess whether the head is ready.
+      if (!ready.has(commitSeq) && !closings.has(commitSeq)) return;
+    }
   };
 
   const visit = async (
@@ -3473,7 +3585,7 @@ async function fingerprintPiPackageTree(
     before: Stats,
     parent?: StableTreeParent,
   ): Promise<void> => {
-    await assertParent(parent);
+    if (parent) await assertStableTreeParent(root, parent.path, parent.stat, changedMessage);
     assertSnapshotBudget(budget);
     if (!isWithinConfinement(root, canonical)) throw new Error(escapedMessage);
     const name = relativePath || '.';
@@ -3484,18 +3596,19 @@ async function fingerprintPiPackageTree(
         throw new Error('Pi extension fingerprint contains a cyclic link');
       }
       budget.activeDirectories.add(canonical);
-      const childParent = { path: canonical, stat: before };
+      const childParent: StableTreeParent = { path: canonical, stat: before };
       try {
-        updatePackageFingerprintField(hash, `directory:${name}:${before.mode & 0o777}`);
+        ready.set(nextSeq, { kind: 'field', field: `directory:${name}:${before.mode & 0o777}` });
+        nextSeq += 1;
         const entries = (await fs.readdir(canonical)).sort();
         for (
           let offset = 0;
           offset < entries.length;
-          offset += PI_PACKAGE_FINGERPRINT_CONCURRENCY
+          offset += PI_PACKAGE_FINGERPRINT_METADATA_BATCH
         ) {
-          await assertParent(childParent);
+          await assertStableTreeParent(root, childParent.path, childParent.stat, changedMessage);
           const prepared = await Promise.all(
-            entries.slice(offset, offset + PI_PACKAGE_FINGERPRINT_CONCURRENCY).map(async (entry) => {
+            entries.slice(offset, offset + PI_PACKAGE_FINGERPRINT_METADATA_BATCH).map(async (entry) => {
               const child = await resolveStableTreeEntry(
                 root,
                 canonical,
@@ -3509,27 +3622,42 @@ async function fingerprintPiPackageTree(
               };
             }),
           );
-          await assertParent(childParent);
+          await assertStableTreeParent(root, childParent.path, childParent.stat, changedMessage);
           for (const { child, childPath } of prepared) {
             accountEntry(child.canonicalPath, child.stat);
             if (child.stat.isFile()) {
-              await queueFile(child.canonicalPath, childPath, child.stat, childParent);
+              const seq = nextSeq;
+              nextSeq += 1;
+              pendingFiles.push({
+                seq,
+                canonical: child.canonicalPath,
+                relativePath: childPath,
+                stat: child.stat,
+                parent: childParent,
+              });
             } else {
-              await flushPendingFiles();
               await visit(child.canonicalPath, childPath, child.stat, childParent);
-              await assertParent(childParent);
             }
           }
-          await flushPendingFiles();
-          await assertParent(childParent);
+          // Start reads once per metadata batch instead of once per file so a
+          // directory does not fragment into one-file read batches.
+          pump();
+          await drive();
         }
-        const [after, finalEntries] = await Promise.all([
-          fs.lstat(canonical),
-          fs.readdir(canonical).then((items) => items.sort()),
-        ]);
-        if (!sameStableStat(before, after) || entries.join('\0') !== finalEntries.join('\0')) {
-          throw new Error('Pi extension package changed while fingerprinting');
-        }
+        // The closing check runs only once this directory's whole subtree has
+        // been committed, so a file added while its siblings were read is still
+        // rejected instead of silently changing what the digest covers.
+        closings.set(nextSeq, async () => {
+          const [after, finalEntries] = await Promise.all([
+            fs.lstat(canonical),
+            fs.readdir(canonical).then((items) => items.sort()),
+          ]);
+          if (!sameStableStat(before, after) || entries.join('\0') !== finalEntries.join('\0')) {
+            throw new Error('Pi extension package changed while fingerprinting');
+          }
+        });
+        nextSeq += 1;
+        scheduleDrive();
       } finally {
         budget.activeDirectories.delete(canonical);
       }
@@ -3537,12 +3665,26 @@ async function fingerprintPiPackageTree(
     }
     if (!before.isFile()) throw new Error('Pi extension fingerprint contains a special file');
 
-    await queueFile(canonical, name, before, parent);
-    await flushPendingFiles();
+    const seq = nextSeq;
+    nextSeq += 1;
+    pendingFiles.push({ seq, canonical, relativePath: name, stat: before, parent });
+    pump();
   };
 
   accountEntry(root, rootStat);
   await visit(root, '', rootStat);
+  for (;;) {
+    await drive();
+    if (failure !== undefined) throw failure;
+    if (
+      pendingFiles.length === 0
+      && activeReads === 0
+      && closings.size === 0
+      && commitSeq === nextSeq
+    ) break;
+    pump();
+    await waitForProgress();
+  }
   return hash.digest('hex');
 }
 

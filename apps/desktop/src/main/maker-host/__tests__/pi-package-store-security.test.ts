@@ -5330,6 +5330,64 @@ describe('Pi package executable-code boundary', () => {
     });
   }, 30_000);
 
+  // 测试价值：证明父目录在「枚举之后、打开文件之前」被换成 symlink 时，仍会
+  // 因为打开句柄与枚举 stat 的身份不符而拒绝，不依赖每文件父目录复验。
+  // 覆盖缺口：既有用例在枚举阶段 lstat 时换父目录，依赖枚举后的父目录校验。
+  // 最小失败输入：payload 打开瞬间把 data 换成包外同名文件；tier：unit（真实临时目录）。
+  it('rejects a parent swapped after enumeration but before the file is opened', async () => {
+    const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-open-pkg-'));
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-open-outside-'));
+    roots.push(packageRoot, outsideRoot);
+    const canonicalPackageRoot = await fs.realpath(packageRoot);
+    const dataDir = path.join(canonicalPackageRoot, 'data');
+    const payload = path.join(dataDir, 'payload.txt');
+    const outsideData = path.join(outsideRoot, 'data');
+    const outsidePayload = path.join(outsideData, 'payload.txt');
+    await fs.mkdir(path.join(packageRoot, 'extensions'), { recursive: true });
+    await fs.mkdir(dataDir);
+    await fs.mkdir(outsideData);
+    await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({
+      name: 'parent-swap-open',
+      version: '1.0.0',
+      pi: { extensions: ['./extensions/index.js'] },
+    }));
+    await fs.writeFile(
+      path.join(packageRoot, 'extensions', 'index.js'),
+      'export default function setup() {}\n',
+    );
+    await fs.writeFile(payload, 'inside');
+    await fs.writeFile(outsidePayload, 'outside');
+    const source = 'npm:parent-swap-open';
+    runtime.listOutput = `User packages:\n  ${source}\n    ${packageRoot}\n`;
+
+    const store = await import('../pi-package-store.js');
+    await mutateAuthorized(store, { action: 'set-enabled', source, enabled: true });
+
+    const originalOpen = fs.open.bind(fs);
+    let swapped = false;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!swapped && path.resolve(String(args[0])) === payload) {
+        swapped = true;
+        await fs.rm(dataDir, { recursive: true, force: true });
+        await fs.symlink(outsideData, dataDir, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return originalOpen(...args as Parameters<typeof fs.open>);
+    });
+    let snapshot;
+    try {
+      snapshot = await store.resolveManagedPiPackageResources({
+        snapshotRoot: path.join(runtime.userData, 'parent-swap-open-snapshot'),
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    expect(swapped).toBe(true);
+    expect(snapshot).toEqual({
+      extensions: [], skills: [], promptTemplates: [], packageRoots: [],
+    });
+  }, 30_000);
+
   it('does not project convention resources that resolve outside the package root', async () => {
     const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-confined-'));
     const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-outside-'));
