@@ -138,8 +138,10 @@ export function clearSessionAttention(
   if (
     hadAppBadgeAttention &&
     (projectedAttentionCount === null || !projectedSessionIds.has(sessionId))
-  )
-    applyBadge();
+  ) {
+    // 清除只会减少未读：仍有未读时只更新数字，不重新闪烁；归零时才停止闪烁。
+    applyBadge(getAttentionCount() === 0);
+  }
   onSessionAttentionCleared?.(sessionId, intent);
   broadcastSessionAttentionCleared(sessionId, intent);
 }

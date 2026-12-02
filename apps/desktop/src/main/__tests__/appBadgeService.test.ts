@@ -512,6 +512,29 @@ describe('appBadgeService', () => {
     },
   );
 
+  // PR #14350 review: clearing one of several unread sessions (e.g. read from a remote device)
+  // must not re-flash the taskbar on desktops that allow urgency; it only lowers the count,
+  // and flashing stops once nothing is left. Existing clear cases only cover reaching zero (unit).
+  it.each([
+    ['linux', 'KDE'],
+    ['win32', ''],
+  ] as const)('%s clearing one of several unread sessions does not flash again', async (platform, desktop) => {
+    vi.stubEnv('XDG_CURRENT_DESKTOP', desktop);
+    vi.stubEnv('XDG_SESSION_DESKTOP', desktop);
+    const service = await freshService(platform);
+    service.markSessionNeedsAttention('s1');
+    service.markSessionNeedsAttention('s2');
+    expect(flashFrame).toHaveBeenLastCalledWith(true);
+    flashFrame.mockClear();
+
+    service.clearSessionAttention('s1');
+    expect(flashFrame).not.toHaveBeenCalled();
+    expect(service.getAttentionCount()).toBe(1);
+
+    service.clearSessionAttention('s2');
+    expect(flashFrame).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
   it('Linux degrades safely when setBadgeCount or flashFrame is unsupported or throws', async () => {
     vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE');
     vi.stubEnv('XDG_SESSION_DESKTOP', 'KDE');
