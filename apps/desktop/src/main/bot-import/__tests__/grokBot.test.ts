@@ -3,10 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createImportBudget } from '../files.js';
 import {
   detectGrokBotInstallation,
   discoverGrokBotSources,
   inspectGrokBotSource,
+  parseGrokBotExportBuffer,
   parseGrokBotExportFromFile,
   parseGrokBotExportFromText,
   renderGrokBotReviewMarkdown,
@@ -27,6 +29,46 @@ afterEach(async () => {
 });
 
 describe('Grok Bot export parser, discovery and AI review draft', () => {
+  // Unit, PR #14873: inspectGrokBotSource must preserve valid JSON text,
+  // preview every record and give each imported Skill its own target directory.
+  // The existing small export only exercises distinct names and repaired JSON.
+  it('keeps literal punctuation, all review entries and distinct skill destinations', async () => {
+    const instructions = 'Use “Research” and keep ,] and ,} in examples.';
+    const { sources } = await parseGrokBotExportFromText(JSON.stringify({
+      name: 'Scout',
+      instructions,
+      memories: Array.from({ length: 201 }, (_, i) => `Memory ${i}`),
+      user_facts: ['Prefers concise reports'],
+      skills: ['release-check', 'release check', 'release-check-2'].map(name => ({ name })),
+      routines: Array.from({ length: 65 }, (_, i) => ({ name: `Routine ${i}` })),
+    }));
+    const snapshot = await inspectGrokBotSource(sources[0]!);
+    expect(snapshot.items.find(item => item.view.category === 'personality')?.text).toBe(instructions);
+    expect(snapshot.grokBotReview?.memories).toHaveLength(202);
+    expect(snapshot.grokBotReview?.memories.at(-1)?.content).toBe('Prefers concise reports');
+    expect(snapshot.grokBotReview?.routines).toHaveLength(65);
+    const skills = snapshot.items.filter(item => item.view.category === 'skills');
+    expect(new Set(skills.map(item => item.view.id)).size).toBe(3);
+    expect(new Set(skills.map(item => item.sourceAlias)).size).toBe(3);
+  });
+
+  // Unit, PR #14873: a regular ZIP in a small shared read budget must fail
+  // without consuming the budget for other sources. Manifest checks alone
+  // cannot protect Skill configuration which is stored in separate entries.
+  it('rejects opaque credential fields in skill attachments and refunds rejected reads', async () => {
+    const zip = new JSZip();
+    zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
+    zip.file('report/SKILL.md', '# Report');
+    zip.file('report/config.json', JSON.stringify({ api_key: 'opaque-fixture-value' }));
+    const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    await expect(parseGrokBotExportBuffer('export.zip', bytes)).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+
+    const budget = createImportBudget(350);
+    await expect(parseGrokBotExportBuffer('export.zip', bytes, budget)).rejects.toMatchObject({ code: 'SOURCE_SNAPSHOT_TOO_LARGE' });
+    const next = await parseGrokBotExportFromText(JSON.stringify({ name: 'Next', instructions: 'Review '.repeat(39) }), budget);
+    expect(next.sources).toHaveLength(1);
+  });
+
   it('parses fenced JSON with smart quotes and keeps memories/automations unselected by default for AI review', async () => {
     // Production entry: parseGrokBotExportFromText + inspectGrokBotSource + renderGrokBotReviewMarkdown.
     const reply = [

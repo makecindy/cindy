@@ -673,6 +673,9 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
   const skillSlug = (item: ImportSnapshot['items'][number]) => {
     const original = item.view.name;
     if (redactText(original) !== original) return `import-${fingerprint(item.view.id).slice(0, 16)}`;
+    if (snapshot.source.kind === 'grok-bot' && item.sourceAlias && normalizeBotSkillSlug(item.sourceAlias) === item.sourceAlias) {
+      return item.sourceAlias;
+    }
     const normalized = normalizeBotSkillSlug(original);
     return normalized === original ? original : `${normalized?.slice(0, 35) || 'import'}-${fingerprint(item.view.id).slice(0, 8)}`;
   };

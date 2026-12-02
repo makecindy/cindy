@@ -1,10 +1,13 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { inflateRaw } from 'node:zlib';
 import JSZip from 'jszip';
+import yaml from 'js-yaml';
 import { parseRoutineInput, type RoutineInput, type RoutineTrigger } from '@cindy/maker-scheduler';
 import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarSelection.js';
 import { normalizeBotSkillSlug, validateBotSkillFiles } from '../maker-ipc/botSkillStore.js';
-import { createImportBudget, fingerprint, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';
+import { captureImportReads, createImportBudget, fingerprint, readImportFile, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';
 import {
   CompanionImportError,
   object,
@@ -26,9 +29,7 @@ const MAX_ZIP_FILES = 1000;
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 const MAX_DOWNLOAD_FILES = 20;
 const MAX_BOTS_PER_EXPORT = 64;
-const MAX_MEMORIES_PER_BOT = 200;
-const MAX_SKILLS_PER_BOT = 64;
-const MAX_ROUTINES_PER_BOT = 64;
+const inflateZipEntry = promisify(inflateRaw);
 
 const DOWNLOAD_EXPORT_PATTERNS = [
   /^cindy-grok-bot-export.*\.(?:json|zip|md|txt)$/i,
@@ -174,44 +175,94 @@ function entryId(prefix: string, seed: unknown): string {
   return `${prefix}-${fingerprint(seed).slice(0, 20)}`;
 }
 
-function assertNoSecretKeys(value: unknown, depth = 0): void {
-  if (depth > 16 || !value || typeof value !== 'object') return;
-  if (Array.isArray(value)) {
-    for (const item of value) assertNoSecretKeys(item, depth + 1);
-    return;
-  }
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    if (SECRET_KEY_RE.test(key) && typeof child === 'string') {
-      const trimmed = child.trim();
-      if (trimmed.length >= 6 && !PLACEHOLDER_VALUE_RE.test(trimmed)) {
-        throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
-      }
-    }
-    assertNoSecretKeys(child, depth + 1);
+function assertNoSecretKeys(value: unknown, seen = new WeakSet<object>(), depth = 0): void {
+  if (!value || typeof value !== 'object' || seen.has(value)) return;
+  if (depth > 64) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue;
+    const child = record[key];
+    if (SECRET_KEY_RE.test(key)) assertPlaceholderSecret(child);
+    assertNoSecretKeys(child, seen, depth + 1);
   }
 }
 
-function cleanJsonCandidate(raw: string): string {
-  return raw
-    .replace(/^\uFEFF/, '')
-    .replace(/[\u201c\u201d]/g, '"')
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/,\s*([}\]])/g, '$1')
-    .trim();
+function assertPlaceholderSecret(value: unknown): void {
+  const text = typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
+  if (text && !PLACEHOLDER_VALUE_RE.test(text)) {
+    throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
+  }
+}
+
+/** Only repair delimiters and trailing commas, never punctuation in a quoted value. */
+function repairJsonSyntax(raw: string): string {
+  const changes: string[] = [];
+  let start = 0;
+  let quote: '"' | '”' | undefined;
+  const replace = (index: number, value: string) => {
+    changes.push(raw.slice(start, index), value);
+    start = index + 1;
+  };
+  for (let i = 0; i < raw.length; i++) {
+    const char = raw[i];
+    if (quote) {
+      if (char === '\\') i++;
+      else if (char === quote) {
+        if (quote === '”') replace(i, '"');
+        quote = undefined;
+      } else if (quote === '”' && char === '"') replace(i, '\\"');
+    } else if (char === '"' || char === '“') {
+      quote = char === '"' ? '"' : '”';
+      if (char === '“') replace(i, '"');
+    } else if (char === ',') {
+      let next = i + 1;
+      while (next < raw.length && /\s/.test(raw[next])) next++;
+      if (raw[next] === '}' || raw[next] === ']') replace(i, '');
+    }
+  }
+  return changes.length ? changes.join('') + raw.slice(start) : raw;
 }
 
 function tryParseJsonObject(raw: string): Record<string, unknown> | undefined {
-  const cleaned = cleanJsonCandidate(raw);
-  if (!cleaned.startsWith('{') || !cleaned.endsWith('}')) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(cleaned);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    return undefined;
+  const text = raw.trim();
+  if (!text.startsWith('{') || !text.endsWith('}')) return undefined;
+  const parse = (candidate: string) => JSON.parse(candidate) as Record<string, unknown>;
+  try { return parse(text); } catch { /* Repair only after exact JSON fails. */ }
+  const repaired = repairJsonSyntax(text);
+  if (repaired !== text) {
+    try { return parse(repaired); } catch { /* Try other candidates. */ }
   }
   return undefined;
+}
+
+/** Validate resource contents before they can become publishable Skill files. */
+function sanitizeGrokBotResource(name: string, bytes: Buffer): Buffer {
+  const structured = /\.(?:json|ya?ml)$/i.test(name);
+  let text: string;
+  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch {
+    if (structured) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+    return bytes;
+  }
+  const frontmatter = /(?:^|\/)SKILL\.md$/i.test(name)
+    ? /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1]
+    : undefined;
+  if (structured || frontmatter !== undefined) {
+    try {
+      if (/\.json$/i.test(name)) assertNoSecretKeys(JSON.parse(text.trim()));
+      else yaml.loadAll(frontmatter ?? text, doc => assertNoSecretKeys(doc), { schema: yaml.JSON_SCHEMA });
+    } catch (error) {
+      if (error instanceof CompanionImportError) throw error;
+      throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+    }
+  } else if (/\.(?:toml|ini|cfg|conf|properties)$/i.test(name)) {
+    for (const [, key, value] of text.matchAll(/^[\t ]*["']?([\w-]+)["']?[\t ]*=[\t ]*(.*)$/gm)) {
+      if (SECRET_KEY_RE.test(key)) assertPlaceholderSecret(value.trim().replace(/^(['"])(.*)\1$/, '$2'));
+    }
+  }
+  const sanitized = sanitizeGrokBotText(text);
+  return sanitized === text ? bytes : Buffer.from(sanitized, 'utf8');
 }
 
 function extractJsonDocument(text: string): Record<string, unknown> {
@@ -287,8 +338,9 @@ interface NormalizedGrokBot {
 }
 
 function normalizePosixZipPath(raw: string): string {
-  const normalized = raw.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!normalized || normalized.includes('\0') || normalized.split('/').some(seg => seg === '..' || seg === '.')) {
+  const normalized = raw.replace(/\\/g, '/');
+  if (!normalized || /^(?:\/|[A-Za-z]:)/.test(normalized) || normalized.includes('\0')
+    || normalized.split('/').some(seg => seg === '..' || seg === '.')) {
     throw new CompanionImportError('SOURCE_LINK_OUTSIDE_FOLDER');
   }
   return normalized;
@@ -314,14 +366,13 @@ function normalizeInlineSkill(raw: Record<string, unknown>, index: number): Norm
     key: slugify(resolvedName, `skill-${index + 1}`),
     name: resolvedName.slice(0, 80),
     description: (description || `Imported from Grok Bot`).slice(0, 200),
-    files: [{ name: 'SKILL.md', bytes: Buffer.from(md, 'utf8'), executable: false }],
+    files: [{ name: 'SKILL.md', bytes: sanitizeGrokBotResource('SKILL.md', Buffer.from(md, 'utf8')), executable: false }],
   };
 }
 
 function normalizeMemories(raw: Record<string, unknown>): NormalizedGrokMemory[] {
   const result: NormalizedGrokMemory[] = [];
   const pushMemory = (item: unknown, role: 'reference' | 'user') => {
-    if (result.length >= MAX_MEMORIES_PER_BOT) return;
     if (typeof item === 'string') {
       const content = sanitizeGrokBotText(item).trim();
       if (content) result.push({ content, role });
@@ -345,8 +396,9 @@ function normalizeMemories(raw: Record<string, unknown>): NormalizedGrokMemory[]
 function normalizeRoutines(raw: Record<string, unknown>): NormalizedGrokRoutine[] {
   const rows = Array.isArray(raw.routines) ? raw.routines : [];
   const result: NormalizedGrokRoutine[] = [];
-  for (const [index, entry] of rows.slice(0, MAX_ROUTINES_PER_BOT).entries()) {
-    const rec = object(entry);
+  for (const [index, entry] of rows.entries()) {
+    const rec: Record<string, unknown> = JSON.parse(JSON.stringify(object(entry), (_key, value: unknown) =>
+      typeof value === 'string' ? sanitizeGrokBotText(value) : value));
     const name = sanitizeGrokBotText(string(rec.name) || string(rec.title)).trim() || `Routine ${index + 1}`;
     const instruction = sanitizeGrokBotText(string(rec.instruction) || string(rec.prompt) || string(rec.description)).trim();
     if (!instruction && !string(rec.name).trim()) continue;
@@ -359,7 +411,7 @@ function normalizeRoutines(raw: Record<string, unknown>): NormalizedGrokRoutine[
     const active = rec.active !== false && rec.enabled !== false && string(rec.state) !== 'paused';
     const contextNotes = sanitizeGrokBotText(string(rec.context_notes) || string(rec.contextNotes) || string(rec.notes)).trim() || undefined;
     const dependencies = Array.isArray(rec.dependencies)
-      ? rec.dependencies.map(item => sanitizeGrokBotText(string(item)).trim()).filter(Boolean).slice(0, 32)
+      ? rec.dependencies.map(item => sanitizeGrokBotText(string(item)).trim()).filter(Boolean)
       : [];
     const delivery = sanitizeGrokBotText(string(rec.delivery) || string(rec.output) || string(rec.target)).trim() || undefined;
     result.push({
@@ -387,7 +439,7 @@ function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
   ];
   const seen = new Set<string>();
   const result: NormalizedGrokApp[] = [];
-  for (const entry of rows.slice(0, 64)) {
+  for (const entry of rows) {
     let name = '';
     let url: string | undefined;
     let notes: string | undefined;
@@ -484,7 +536,7 @@ function convertScheduleToTrigger(routine: NormalizedGrokRoutine, defaultTimezon
   return { summary: JSON.stringify(sched).slice(0, 80), unsupported: true };
 }
 
-function parseDocumentBots(doc: Record<string, unknown>, zipFiles?: Map<string, Buffer>): NormalizedGrokBot[] {
+function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudget, zipFiles?: Map<string, Buffer>): NormalizedGrokBot[] {
   assertNoSecretKeys(doc);
   const format = string(doc.format).trim().toLowerCase();
   const exportedAt = sanitizeGrokBotText(string(doc.exported_at) || string(object(doc.source).exportedAt)).trim() || undefined;
@@ -514,6 +566,12 @@ function parseDocumentBots(doc: Record<string, unknown>, zipFiles?: Map<string, 
   for (const [index, raw] of rawBots.entries()) {
     const name = sanitizeGrokBotText(string(raw.name)).trim().slice(0, 120);
     if (!name) continue;
+    // Charge the catalog metadata before normalization. Large but valid collections
+    // either fit the shared import budget or fail, never succeed with missing rows.
+    for (const field of ['memories', 'user_facts', 'userFacts', 'skills', 'routines', 'apps', 'connectors', 'plugins']) {
+      const rows = raw[field];
+      if (Array.isArray(rows)) budget.reserve(rows.length * 256);
+    }
     const baseKey = slugify(string(raw.key) || name, `bot-${index + 1}`);
     let key = baseKey;
     for (let suffix = 2; usedKeys.has(key); suffix++) key = `${baseKey}-${suffix}`;
@@ -546,17 +604,17 @@ function parseDocumentBots(doc: Record<string, unknown>, zipFiles?: Map<string, 
         const rel = entryPath.slice(prefix.length);
         if (!rel) continue;
         if (rel === 'INSTRUCTIONS.md') {
-          const full = sanitizeGrokBotText(bytes.toString('utf8')).trim();
+          const full = sanitizeGrokBotResource(rel, bytes).toString('utf8').trim();
           if (full.length > instructions.length) instructions = full;
         } else {
-          workspaceFiles.push(rel);
+          workspaceFiles.push(sanitizeGrokBotText(rel));
         }
       }
       workspaceFiles.sort();
     }
 
     const skills: NormalizedGrokSkill[] = [];
-    const rawSkills = Array.isArray(raw.skills) ? raw.skills.slice(0, MAX_SKILLS_PER_BOT) : [];
+    const rawSkills = Array.isArray(raw.skills) ? raw.skills : [];
     for (const [skillIndex, entry] of rawSkills.entries()) {
       if (typeof entry === 'string' && zipFiles) {
         const prefix = `${normalizePosixZipPath(entry).replace(/\/+$/, '')}/`;
@@ -565,16 +623,17 @@ function parseDocumentBots(doc: Record<string, unknown>, zipFiles?: Map<string, 
           if (!entryPath.startsWith(prefix)) continue;
           const rel = entryPath.slice(prefix.length);
           if (!rel) continue;
-          const isText = /\.(?:md|txt|json|ya?ml|toml|py|js|mjs|ts|sh)$/i.test(rel);
+          if (sanitizeGrokBotText(rel) !== rel) throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
+          budget.reserveFile(bytes.length);
           files.push({
             name: rel,
-            bytes: isText ? Buffer.from(sanitizeGrokBotText(bytes.toString('utf8')), 'utf8') : bytes,
+            bytes: sanitizeGrokBotResource(rel, bytes),
             executable: rel.endsWith('.sh'),
           });
         }
         const skillMd = files.find(file => file.name === 'SKILL.md');
         if (!skillMd) continue;
-        const folderName = path.posix.basename(prefix.slice(0, -1)) || `skill-${skillIndex + 1}`;
+        const folderName = sanitizeGrokBotText(path.posix.basename(prefix.slice(0, -1))) || `skill-${skillIndex + 1}`;
         skills.push({
           key: slugify(folderName, `skill-${skillIndex + 1}`),
           name: folderName.slice(0, 80),
@@ -585,6 +644,16 @@ function parseDocumentBots(doc: Record<string, unknown>, zipFiles?: Map<string, 
         const inline = normalizeInlineSkill(entry as Record<string, unknown>, skillIndex);
         if (inline) skills.push(inline);
       }
+    }
+    const originalSkillKeys = new Set(skills.map(skill => skill.key));
+    const nextSkillSuffix = new Map<string, number>();
+    for (const skill of skills) {
+      const base = skill.key;
+      let suffix = nextSkillSuffix.get(base);
+      if (suffix !== undefined) {
+        do { skill.key = `${base}-${suffix++}`; } while (originalSkillKeys.has(skill.key));
+      }
+      nextSkillSuffix.set(base, suffix ?? 2);
     }
 
     bots.push({
@@ -606,6 +675,32 @@ function parseDocumentBots(doc: Record<string, unknown>, zipFiles?: Map<string, 
   return bots;
 }
 
+// JSZip parses the directory without inflating it. Use Node's bounded inflater
+// on that same entry data so even a false declared size cannot exceed the cap.
+async function readBoundedZipEntry(entry: JSZip.JSZipObject, available: number, budget: ImportReadBudget): Promise<Buffer> {
+  const data = (entry as JSZip.JSZipObject & { _data?: {
+    uncompressedSize: number;
+    compressedContent: Buffer;
+    compression: { magic: string };
+  } })._data;
+  if (!data || !Number.isSafeInteger(data.uncompressedSize) || data.uncompressedSize < 0 || !Buffer.isBuffer(data.compressedContent)) {
+    throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+  }
+  const size = data.uncompressedSize;
+  if (size > available) throw new CompanionImportError('SOURCE_SNAPSHOT_TOO_LARGE');
+  budget.reserveFile(size);
+  let bytes: Buffer;
+  try {
+    if (data.compression.magic === '\x00\x00') bytes = data.compressedContent;
+    else if (data.compression.magic === '\x08\x00') bytes = await inflateZipEntry(data.compressedContent, { maxOutputLength: Math.max(1, size) });
+    else throw new Error('Unsupported ZIP compression');
+  } catch {
+    throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+  }
+  if (bytes.length !== size) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+  return bytes;
+}
+
 async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<{ doc: Record<string, unknown>; zipFiles: Map<string, Buffer> }> {
   if (buffer.length > MAX_ZIP_FILE_BYTES) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
   let archive: JSZip;
@@ -615,10 +710,16 @@ async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<
     throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   }
 
-  const rawEntries = Object.values(archive.files).filter(entry => !entry.dir);
-  if (rawEntries.length > MAX_ZIP_FILES) throw new CompanionImportError('SOURCE_TOO_MANY_FILES');
+  const allEntries = Object.values(archive.files);
+  if (allEntries.length > MAX_ZIP_FILES) throw new CompanionImportError('SOURCE_TOO_MANY_FILES');
+  const rawEntries = allEntries.filter(entry => !entry.dir);
 
-  const normalizedPaths = rawEntries.map(entry => ({ entry, path: normalizePosixZipPath(entry.name) }));
+  const normalizedPaths = rawEntries.map(entry => {
+    if (typeof entry.unixPermissions === 'number' && (entry.unixPermissions & 0o170000) === 0o120000) {
+      throw new CompanionImportError('SOURCE_LINK_OUTSIDE_FOLDER');
+    }
+    return { entry, path: normalizePosixZipPath(entry.unsafeOriginalName ?? entry.name) };
+  });
   // Strip a single wrapping top-level folder if the user re-zipped a directory (ignoring __MACOSX metadata).
   const realEntries = normalizedPaths.filter(item => !item.path.startsWith('__MACOSX/') && path.posix.basename(item.path) !== '.DS_Store');
   const topSegments = new Set(realEntries.map(item => item.path.split('/')[0]));
@@ -638,10 +739,9 @@ async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<
       }
       continue;
     }
-    const bytes = await item.entry.async('nodebuffer');
+    if (zipFiles.has(rel)) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+    const bytes = await readBoundedZipEntry(item.entry, MAX_ZIP_UNCOMPRESSED_BYTES - totalBytes, budget);
     totalBytes += bytes.length;
-    if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) throw new CompanionImportError('SOURCE_SNAPSHOT_TOO_LARGE');
-    budget.reserve(bytes.length);
     zipFiles.set(rel, bytes);
   }
 
@@ -658,25 +758,26 @@ export async function parseGrokBotExportBuffer(
   buffer: Buffer,
   budget = createImportBudget(),
 ): Promise<NormalizedGrokBot[]> {
-  const isZip = filename.toLowerCase().endsWith('.zip') || (buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04);
-  if (isZip) {
-    const { doc, zipFiles } = await readZipExport(buffer, budget);
-    return parseDocumentBots(doc, zipFiles);
-  }
-  if (buffer.length > MAX_TEXT_EXPORT_BYTES) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
-  budget.reserve(buffer.length);
-  const doc = extractJsonDocument(buffer.toString('utf8'));
-  return parseDocumentBots(doc);
+  return captureImportReads(budget, async scoped => {
+    const readBudget = scoped!;
+    const isZip = filename.toLowerCase().endsWith('.zip') || (buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50);
+    if (isZip) {
+      const { doc, zipFiles } = await readZipExport(buffer, readBudget);
+      return parseDocumentBots(doc, readBudget, zipFiles);
+    }
+    if (buffer.length > MAX_TEXT_EXPORT_BYTES) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
+    readBudget.reserve(buffer.length);
+    return parseDocumentBots(extractJsonDocument(buffer.toString('utf8')), readBudget);
+  });
 }
 
 export async function parseGrokBotExportFromFile(filePath: string, budget = createImportBudget()): Promise<{ bots: NormalizedGrokBot[]; sources: ImportSource[] }> {
+  const limit = filePath.toLowerCase().endsWith('.zip') ? MAX_ZIP_FILE_BYTES : MAX_TEXT_EXPORT_BYTES;
+  const dir = path.dirname(filePath);
   const stat = await fs.lstat(filePath);
   if (stat.isSymbolicLink() || !stat.isFile()) throw new CompanionImportError('SOURCE_NOT_REGULAR_FILE');
-  const limit = filePath.toLowerCase().endsWith('.zip') ? MAX_ZIP_FILE_BYTES : MAX_TEXT_EXPORT_BYTES;
-  if (stat.size > limit) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
-  const buffer = await fs.readFile(filePath);
-  const bots = await parseGrokBotExportBuffer(path.basename(filePath), buffer, budget);
-  const dir = path.dirname(filePath);
+  const { bytes } = await readImportFile(dir, filePath, undefined, [], limit);
+  const bots = await parseGrokBotExportBuffer(path.basename(filePath), bytes, budget);
   const fileHash = fingerprint(filePath).slice(0, 12);
   const sources: ImportSource[] = bots.map((bot, botIndex) => ({
     kind: 'grok-bot',
@@ -691,12 +792,13 @@ export async function parseGrokBotExportFromFile(filePath: string, budget = crea
 }
 
 export async function parseGrokBotExportFromText(rawText: string, budget = createImportBudget()): Promise<{ bots: NormalizedGrokBot[]; sources: ImportSource[] }> {
-  const bytes = Buffer.from(rawText, 'utf8');
-  if (!bytes.length) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
-  if (bytes.length > MAX_TEXT_EXPORT_BYTES) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
-  budget.reserve(bytes.length);
-  const doc = extractJsonDocument(rawText);
-  const bots = parseDocumentBots(doc);
+  const length = Buffer.byteLength(rawText);
+  if (!length) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+  if (length > MAX_TEXT_EXPORT_BYTES) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
+  const bots = await captureImportReads(budget, async scoped => {
+    scoped!.reserve(length);
+    return parseDocumentBots(extractJsonDocument(rawText), scoped!);
+  });
   const sanitizedInline = sanitizeGrokBotText(rawText);
   const textHash = fingerprint(sanitizedInline).slice(0, 12);
   const sources: ImportSource[] = bots.map((bot, botIndex) => ({
@@ -762,7 +864,8 @@ export async function inspectGrokBotSource(
     : ref.origin === 'text' && ref.inlineText !== undefined
       ? (await parseGrokBotExportFromText(ref.inlineText, budget)).bots
       : [];
-  const bot = parsed[ref.botIndex] ?? parsed.find(candidate => candidate.key === ref.botKey);
+  const indexed = parsed[ref.botIndex];
+  const bot = indexed?.key === ref.botKey ? indexed : parsed.find(candidate => candidate.key === ref.botKey);
   if (!bot) throw new CompanionImportError('SOURCE_CHANGED');
 
   const items: ImportItem[] = [];
