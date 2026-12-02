@@ -45,13 +45,14 @@ const defaultHostAuthorizes = (request: import('@cindy/agent-net-protocol').Dele
 let hostAuthorizes: (request: import('@cindy/agent-net-protocol').DelegationRequest) => boolean = defaultHostAuthorizes;
 afterEach(async () => { hostAuthorizes = defaultHostAuthorizes; for (const dispose of cleanup.splice(0).reverse()) await dispose(); });
 async function network(udp: boolean, ingress?: 'gateway', isolated = false, scoped = false,
-  sharing?: import('@cindy/agent-net-relay').RelayOptions['sharing']) {
+  sharing?: import('@cindy/agent-net-relay').RelayOptions['sharing'],
+  identities?: { owner: ReturnType<typeof generateIdentity>; member: ReturnType<typeof generateIdentity> }) {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-socket-'));
   cleanup.push(async () => {
     if (!path.resolve(directory).startsWith(path.join(tmpdir(), 'cindy-agent-net-socket-'))) throw new Error('UNSAFE_TEST_DIRECTORY');
     await rm(directory, { recursive: true, force: true });
   });
-  const owner = generateIdentity('a-host');
+  const owner = identities?.owner ?? generateIdentity('a-host');
   const { root, bootstrap } = createPrivateNetwork('test network', owner);
   if (sharing) bootstrap.ownerCertificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: 'owner-account', identity: owner, role: 'owner' });
   const notifications: Array<{ ciphertext: string }> = [];
@@ -86,7 +87,7 @@ async function network(udp: boolean, ingress?: 'gateway', isolated = false, scop
     expect((await fetch(base + '/api/agent-net/directory', { headers: { authorization: 'CindyRelay ' + credential } })).status).toBe(401);
   }
   const a = new AgentNetClient(base, owner, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  const member = generateIdentity('b-controller');
+  const member = identities?.member ?? generateIdentity('b-controller');
   const code = await a.request<{ joinCode: string }>('POST', '/join-codes');
   const join = createJoinRequest(member, bootstrap.networkId, code.joinCode, 'Controller', 'test-only-pairing-secret');
   await submitJoin(base, join);
@@ -155,6 +156,83 @@ function serve(host: DeviceLinkClient) {
     }
   });
 }
+/** Test value: real DeviceLinkClient, private relay and encrypted WASM transport.
+ * The core can merge simultaneous opens by switching the lower public key's
+ * outgoing handshake to a responder. An unconfirmed inbound handshake on the
+ * other side is then abandoned. Previously WASM admitted that ghost route and
+ * wrote the first link-open into it; the surviving dial was retired instead.
+ * Existing replacement tests complete both handshakes before admission and
+ * cannot expose this. Integration tier; only handshake packet ordering is held.
+ */
+it('keeps the first link-open on the confirmed route when simultaneous opens merge', async () => {
+  const keys = [generateIdentity(), generateIdentity()].sort((a, b) =>
+    Buffer.compare(Buffer.from(a.transportKey, 'base64url'), Buffer.from(b.transportKey, 'base64url')));
+  const f = await network(false, undefined, false, false, undefined, {
+    owner: { ...keys[0], deviceId: 'a-host' }, member: { ...keys[1], deviceId: 'b-controller' },
+  });
+  f.host.stop(); f.controller.stop();
+  let release = false;
+  const held: Array<{ bytes: Uint8Array; send(): void }> = [];
+  const admissions: Array<() => void> = [];
+  const open = AgentNetSocket.openWithBindings;
+  const intercepted = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(function (options) {
+    return open.call(AgentNetSocket, { ...options, bindings: { ...options.bindings,
+      createTransport: request => options.bindings.createTransport({ ...request,
+        onIncoming(channel) {
+          if (options.client.identity.deviceId === 'b-controller') admissions.push(() => request.onIncoming(channel));
+          else request.onIncoming(channel);
+        },
+        ...(request.relay && options.client.identity.deviceId === 'b-controller' ? { relay: { ...request.relay,
+          uplink: { ...request.relay.uplink, send(id, data) {
+            // 0x82 is the Noise response. Keep the original response held while
+            // allowing the opposite initiation (0x81) to merge the two dials.
+            if (!release || data[0] === 0x82) {
+              const bytes = data.slice(); held.push({ bytes, send: () => request.relay!.uplink.send(id, bytes) });
+            } else request.relay!.uplink.send(id, data);
+          } },
+        } } : {}),
+      }),
+    } });
+  });
+  cleanup.push(() => intercepted.mockRestore());
+  const options = { userId: f.bootstrap.ownerCertificate.subject, module: f.module, udp: false, lanDiscovery: false };
+  const host = await AgentNetSocket.open({ ...options, client: f.a });
+  cleanup.push(() => host.close());
+  const controller = await AgentNetSocket.open({ ...options, client: f.b });
+  cleanup.push(() => controller.close());
+  await vi.waitFor(() => expect(host.knowsPeer('b-controller')).toBe(true));
+  const hostDial = host.dial('b-controller');
+  void hostDial.catch(() => undefined);
+  await vi.waitFor(() => expect(held.some(packet => packet.bytes[0] === 0x82)).toBe(true));
+  // The core accepted the first initiation, but its scheduled JS admission has
+  // not run yet. A directory/hello turn can start the opposite outgoing dial.
+  const controllerDial = controller.dial('a-host');
+  void controllerDial.catch(() => undefined);
+  for (const admit of admissions.splice(0)) admit();
+  const business = (socket: AgentNetSocket, remoteControlEnabled: boolean) => {
+    const client = new DeviceLinkClient({ getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'local-node-marker',
+      getHello: () => ({ deviceName: socket.deviceId, platform: 'test', appVersion: 'test', remoteControlEnabled, busy: false }),
+      createWebSocket: () => { setImmediate(() => socket.emit('open')); return socket; },
+      timing: { requestTimeoutMs: 4000 }, logger: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    cleanup.push(() => client.stop()); client.start(); return client;
+  };
+  const hostClient = business(host, true), controllerClient = business(controller, false);
+  await Promise.all([hostClient.waitUntilOnline(3000), controllerClient.waitUntilOnline(3000)]);
+  serve(hostClient);
+  const sent = vi.spyOn(controller, 'send');
+  cleanup.push(() => sent.mockRestore());
+  const opening = controllerClient.openLink('a-host', openPayload);
+  void opening.catch(() => undefined);
+  await vi.waitFor(() => expect(sent.mock.calls.some(([text]) => JSON.parse(text).kind === 'link-open')).toBe(true));
+  await vi.waitFor(() => expect(held.some(packet => packet.bytes[0] === 0x81)).toBe(true));
+  release = true;
+  for (const packet of held.splice(0)) if (packet.bytes[0] !== 0x82) packet.send();
+  await Promise.all([hostDial, controllerDial]);
+  await opening;
+  expect(await controllerClient.invoke('a-host', { channel: 'test:echo', args: ['confirmed first route'] }))
+    .toMatchObject({ ok: true, result: 'confirmed first route' });
+});
 /** Test value: real DeviceLinkClient.openLink, certified relay and encrypted WASM channels.
  * A cold simultaneous dial can finish its preferred handshake before admitting
  * the other channel, whose link-open is buffered or still in flight. Local send

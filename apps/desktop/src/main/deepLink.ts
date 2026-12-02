@@ -535,9 +535,9 @@ export function sendWindowDeepLink(
 }
 
 /** Queue a validated navigation request; this never changes a setting. */
-export function openMainWindowSettingsNavigation(target: SettingsNavigationTarget): void {
+export function openMainWindowSettingsNavigation(target: SettingsNavigationTarget, owner?: DataOwnerBroadcastScope): void {
   if (!parseSettingsNavigationTarget(target)) throw new Error('Invalid settings target');
-  dispatchDeepLink({ type: 'settings-navigation', target });
+  dispatchDeepLink({ type: 'settings-navigation', target }, true, owner);
 }
 
 /**
