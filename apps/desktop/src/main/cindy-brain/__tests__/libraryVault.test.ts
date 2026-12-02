@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 
 import {
   LibraryVault,
+  readLibraryOverviewCold,
   validateLibraryRelPath,
   DEFAULT_LIBRARY_LIMITS,
   type LibraryVaultDeps,
@@ -1600,6 +1601,358 @@ describe('LibraryVault', () => {
       if (typeof fs.constants.O_NOFOLLOW === 'number') {
         expect(seenFlags[0] & fs.constants.O_NOFOLLOW).toBe(fs.constants.O_NOFOLLOW);
       }
+    });
+  });
+
+  // #14943: Win32 瞬时锁退避重试、assertCurrent 中止、usage-checkpoint-io 透传与概览串行读
+  describe('Win32 瞬时锁冲突退避重试与概览串行读 (#14943)', () => {
+    const errno = (code: string, message = code): NodeJS.ErrnoException =>
+      Object.assign(new Error(message), { code });
+
+    async function driveFakeRetryTimers<T>(pending: Promise<T>): Promise<T> {
+      let settled = false;
+      const tracked = pending.finally(() => { settled = true; });
+      while (!settled) {
+        if (vi.getTimerCount() > 0) {
+          await vi.advanceTimersToNextTimerAsync();
+        } else {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      return tracked;
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      nativeReplace.mockReset();
+    });
+
+    it.each([2, 5] as const)(
+      'win32 write(atomicWrite) 前 %i 次 rename 抛 EPERM 后恢复成功并每次校验 assertCurrent',
+      async (failures) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+        const assertCurrent = vi.fn();
+        const vault = makeVault({ assertCurrent });
+        await vault.open();
+
+        const target = path.join(libraryRoot, 'docs', 'retry.txt');
+        const realRename = fs.promises.rename.bind(fs.promises);
+        let targetAttempts = 0;
+        vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+          if (String(dst) === target) {
+            targetAttempts += 1;
+            if (targetAttempts <= failures) throw errno('EPERM', 'defender lock');
+          }
+          await realRename(src, dst);
+        });
+
+        const res = await driveFakeRetryTimers(vault.write({ path: 'docs/retry.txt', content: 'recovered' }));
+        expect(res).toMatchObject({ ok: true, path: 'docs/retry.txt', bytes: 9 });
+        expect(targetAttempts).toBe(failures + 1);
+        expect(assertCurrent).toHaveBeenCalledTimes(failures);
+        expect(await fs.promises.readFile(target, 'utf8')).toBe('recovered');
+      },
+    );
+
+    it('win32 write 重试耗尽返回 INTERNAL + retryable: true；非 win32 与 ENOENT 不重试', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const assertCurrent = vi.fn();
+      const vault = makeVault({ assertCurrent });
+      await vault.open();
+
+      const target = path.join(libraryRoot, 'exhaust.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let attempts = 0;
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          attempts += 1;
+          throw errno('EPERM', 'persistent lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const exhausted = await driveFakeRetryTimers(vault.write({ path: 'exhaust.txt', content: 'x' }));
+      expect(exhausted).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
+      expect(attempts).toBe(7);
+      expect(assertCurrent).toHaveBeenCalledTimes(6);
+
+      // 非 win32（darwin）下首次 EPERM 即失败，不重试、不标 retryable
+      platform.mockReturnValue('darwin');
+      attempts = 0;
+      assertCurrent.mockClear();
+      const darwinFail = await vault.write({ path: 'exhaust.txt', content: 'x' });
+      expect(darwinFail).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(darwinFail.ok === false && darwinFail.retryable).toBeUndefined();
+      expect(attempts).toBe(1);
+      expect(assertCurrent).not.toHaveBeenCalled();
+
+      // win32 下 ENOENT 不重试、不标 retryable
+      platform.mockReturnValue('win32');
+      attempts = 0;
+      renameSpy.mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          attempts += 1;
+          throw errno('ENOENT', 'missing');
+        }
+        await realRename(src, dst);
+      });
+      const enoentFail = await vault.write({ path: 'exhaust.txt', content: 'x' });
+      expect(enoentFail).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+      expect(enoentFail.ok === false && enoentFail.retryable).toBeUndefined();
+      expect(attempts).toBe(1);
+      expect(assertCurrent).not.toHaveBeenCalled();
+    });
+
+    it('win32 writeCommit(:1386 rename 与 :1388 replaceFile) 命中瞬时锁后退避恢复', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const assertCurrent = vi.fn();
+      const vault = makeVault({ assertCurrent });
+      await vault.open();
+
+      const begin = await vault.writeBegin({ path: 'stream/item.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'hello' });
+
+      const target = path.join(libraryRoot, 'stream', 'item.bin');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let stageAttempts = 0;
+      let publishAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(src).endsWith('.stream')) {
+          stageAttempts += 1;
+          if (stageAttempts <= 2) throw errno('EPERM', 'stage lock');
+        } else if (String(dst) === target) {
+          publishAttempts += 1;
+          if (publishAttempts <= 2) throw errno('EBUSY', 'publish lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const committed = await driveFakeRetryTimers(vault.writeCommit({ streamId: begin.streamId }));
+      expect(committed).toMatchObject({ ok: true, path: 'stream/item.bin', bytes: 5 });
+      expect(stageAttempts).toBe(3);
+      expect(publishAttempts).toBe(3);
+      expect(assertCurrent).toHaveBeenCalledTimes(4);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('hello');
+    });
+
+    it.each(['delete-file', 'delete-dir', 'rename-overwrite', 'rename-exclusive'] as const)(
+      'win32 %s 热点遇瞬时锁后退避重试并成功',
+      async (mode) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+        const assertCurrent = vi.fn();
+        const vault = makeVault({ assertCurrent });
+        await vault.open();
+        await vault.write({ path: 'dir/a.txt', content: 'aaa' });
+        await vault.write({ path: 'dir/b.txt', content: 'bbb' });
+
+        if (mode === 'delete-file') {
+          const target = path.join(libraryRoot, 'dir', 'a.txt');
+          const realUnlink = fs.promises.unlink.bind(fs.promises);
+          let attempts = 0;
+          vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+            if (String(p) === target) {
+              attempts += 1;
+              if (attempts <= 2) throw errno('EACCES');
+            }
+            await realUnlink(p);
+          });
+          const r = await driveFakeRetryTimers(vault.delete({ path: 'dir/a.txt' }));
+          expect(r).toEqual({ ok: true, path: 'dir/a.txt', existed: true });
+          expect(attempts).toBe(3);
+          expect(assertCurrent).toHaveBeenCalledTimes(2);
+        } else if (mode === 'delete-dir') {
+          const target = path.join(libraryRoot, 'dir');
+          const realRm = fs.promises.rm.bind(fs.promises);
+          let attempts = 0;
+          vi.spyOn(fs.promises, 'rm').mockImplementation(async (p, opts) => {
+            if (String(p) === target) {
+              attempts += 1;
+              if (attempts <= 2) throw errno('EBUSY');
+            }
+            await realRm(p, opts);
+          });
+          const r = await driveFakeRetryTimers(vault.delete({ path: 'dir', recursive: true }));
+          expect(r).toEqual({ ok: true, path: 'dir', existed: true });
+          expect(attempts).toBe(3);
+          expect(assertCurrent).toHaveBeenCalledTimes(2);
+        } else if (mode === 'rename-overwrite') {
+          const target = path.join(libraryRoot, 'dir', 'b.txt');
+          const realRename = fs.promises.rename.bind(fs.promises);
+          let attempts = 0;
+          vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+            if (String(dst) === target) {
+              attempts += 1;
+              if (attempts <= 2) throw errno('EPERM');
+            }
+            await realRename(src, dst);
+          });
+          const r = await driveFakeRetryTimers(vault.rename({ from: 'dir/a.txt', to: 'dir/b.txt', overwrite: true }));
+          expect(r).toEqual({ ok: true, from: 'dir/a.txt', to: 'dir/b.txt' });
+          expect(attempts).toBe(3);
+          expect(assertCurrent).toHaveBeenCalledTimes(2);
+          expect(await fs.promises.readFile(target, 'utf8')).toBe('aaa');
+        } else {
+          const srcPath = path.join(libraryRoot, 'dir', 'a.txt');
+          const dstPath = path.join(libraryRoot, 'dir', 'c.txt');
+          const realLink = fs.promises.link.bind(fs.promises);
+          const realUnlink = fs.promises.unlink.bind(fs.promises);
+          let linkAttempts = 0;
+          let unlinkAttempts = 0;
+          vi.spyOn(fs.promises, 'link').mockImplementation(async (src, dst) => {
+            if (String(dst) === dstPath) {
+              linkAttempts += 1;
+              if (linkAttempts <= 2) throw errno('EPERM');
+            }
+            await realLink(src, dst);
+          });
+          vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+            if (String(p) === srcPath) {
+              unlinkAttempts += 1;
+              if (unlinkAttempts <= 2) throw errno('EBUSY');
+            }
+            await realUnlink(p);
+          });
+          const r = await driveFakeRetryTimers(vault.rename({ from: 'dir/a.txt', to: 'dir/c.txt' }));
+          expect(r).toEqual({ ok: true, from: 'dir/a.txt', to: 'dir/c.txt' });
+          expect(linkAttempts).toBe(3);
+          expect(unlinkAttempts).toBe(3);
+          expect(assertCurrent).toHaveBeenCalledTimes(4);
+          expect(await fs.promises.readFile(dstPath, 'utf8')).toBe('aaa');
+        }
+      },
+    );
+
+    it('重试等待期间 vault 被 invalidate 即立即中止，不再执行后续 rename 且不标 retryable', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+
+      const target = path.join(libraryRoot, 'aborted.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let hitFirstFailure!: () => void;
+      const firstFailure = new Promise<void>((resolve) => { hitFirstFailure = resolve; });
+      let attempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          attempts += 1;
+          hitFirstFailure();
+          throw errno('EPERM', 'locked');
+        }
+        await realRename(src, dst);
+      });
+
+      const pendingWrite = vault.write({ path: 'aborted.txt', content: 'should-not-land' });
+      await firstFailure;
+      while (vi.getTimerCount() === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      const pendingInvalidate = vault.invalidate(false);
+      await vi.advanceTimersToNextTimerAsync();
+      const res = await pendingWrite;
+      await pendingInvalidate;
+
+      expect(attempts).toBe(1);
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      expect(res.ok === false && res.retryable).toBeUndefined();
+      expect(fs.existsSync(target)).toBe(false);
+    });
+
+    it('prepareUsageMutationUnlocked 写脏标记失败时维持拒写并附带 retryable: true 与 reason: usage-checkpoint-io', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const first = makeVault();
+      await first.open();
+      await first.write({ path: 'seed.txt', content: 'ok' });
+      await first.invalidate();
+
+      const second = makeVault();
+      await second.open();
+      const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile) {
+          usageAttempts += 1;
+          throw errno('EPERM', 'usage locked');
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(second.write({ path: 'blocked.txt', content: 'no' }));
+      expect(res).toMatchObject({
+        ok: false,
+        errorCode: 'LIBRARY_UNAVAILABLE',
+        retryable: true,
+        reason: 'usage-checkpoint-io',
+      });
+      expect(usageAttempts).toBe(7);
+      expect(fs.existsSync(path.join(libraryRoot, 'blocked.txt'))).toBe(false);
+    });
+
+    it('readOverviewSnapshot 在 runSerialized 内串行读取且不裸读 meta.json；冷读遇 Win32 锁冲突降级为暂不可用', async () => {
+      const vault = makeVault({ ghostId: 'plugin-a' });
+      await vault.open();
+
+      let releaseRename!: () => void;
+      const renameGate = new Promise<void>((resolve) => { releaseRename = resolve; });
+      let enteredRename!: () => void;
+      const renameStarted = new Promise<void>((resolve) => { enteredRename = resolve; });
+      const target = path.join(libraryRoot, 'in-flight.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          enteredRename();
+          await renameGate;
+        }
+        await realRename(src, dst);
+      });
+      const readFileSpy = vi.spyOn(fs.promises, 'readFile');
+
+      const writeP = vault.write({ path: 'in-flight.txt', content: '1234' });
+      await renameStarted;
+      let overviewDone = false;
+      const overviewP = vault.readOverviewSnapshot().then((snap) => {
+        overviewDone = true;
+        return snap;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      // 必须排队在 write 的 runSerialized 之后，避免并发裸读撞锁
+      expect(overviewDone).toBe(false);
+
+      releaseRename();
+      await writeP;
+      const snap = await overviewP;
+      expect(snap).toMatchObject({
+        state: 'ready',
+        reason: null,
+        meta: { ghostId: 'plugin-a' },
+        usage: { usedBytes: 4, fileCount: 1, dirty: false },
+      });
+      expect(
+        readFileSpy.mock.calls.some(([p]) => String(p).endsWith('meta.json')),
+      ).toBe(false);
+
+      renameSpy.mockRestore();
+      readFileSpy.mockRestore();
+
+      // 冷读遇 Win32 瞬时锁冲突安全降级，不误报 corrupt
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      vi.spyOn(fs.promises, 'readFile').mockRejectedValueOnce(errno('EBUSY', 'meta locked'));
+      const degraded = await readLibraryOverviewCold(libraryRoot, 'plugin-a');
+      expect(degraded).toEqual({
+        state: 'unavailable',
+        reason: 'temporarily-unavailable',
+        orphaned: false,
+        usedBytes: 0,
+        fileCount: 0,
+      });
     });
   });
 });

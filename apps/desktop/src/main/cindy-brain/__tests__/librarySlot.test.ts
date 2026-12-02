@@ -2653,4 +2653,112 @@ describe('GhostLibrarySlot', () => {
     await slot.disposeAll();
     expect(stores.size).toBe(0);
   });
+
+  // #14943: librarySlot 原样透传 retryable / reason、在重试期间感知切换中止，并提供串行概览读
+  it('LIBRARY_UNAVAILABLE 原样透传 retryable: true 与 reason: usage-checkpoint-io，不影响普通不可用 reason', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'seed.txt', content: 'ok' }))
+        .toMatchObject({ ok: true });
+      // 关闭会话写下 clean checkpoint，再重新打开触发首次写前 dirty checkpoint
+      await slot.disposeAll();
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
+
+      const usageFile = path.join(defaultRootBase, GHOST_ID, '.cindy-library', 'usage.json');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile) {
+          throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+        }
+        await realRename(src, dst);
+      });
+      try {
+        let settled = false;
+        const pending = slot
+          .handleLibraryRequest(GHOST_ID, { op: 'write', path: 'blocked.txt', content: 'x' })
+          .finally(() => { settled = true; });
+        while (!settled) {
+          if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+          else await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        const res = await pending;
+        expect(res).toMatchObject({
+          ok: false,
+          errorCode: 'LIBRARY_UNAVAILABLE',
+          retryable: true,
+          reason: 'usage-checkpoint-io',
+        });
+        expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'blocked.txt'))).toBe(false);
+      } finally {
+        renameSpy.mockRestore();
+      }
+    } finally {
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('Win32 重试等待期间触发迁库/作废即立即中止并回 CANCELLED，不执行后续写盘；活跃会话经 readOverviewSnapshot 读取', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      const root = path.join(defaultRootBase, GHOST_ID);
+      expect(await slot.readOverviewSnapshot(GHOST_ID, root)).toBeNull();
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'seed.txt', content: 'abc' }))
+        .toMatchObject({ ok: true });
+
+      const readFileSpy = vi.spyOn(fs.promises, 'readFile');
+      const liveOverview = await slot.readOverviewSnapshot(GHOST_ID, root);
+      expect(liveOverview).toMatchObject({
+        state: 'ready',
+        meta: { ghostId: GHOST_ID },
+        usage: { usedBytes: 3, fileCount: 1, dirty: false },
+      });
+      expect(readFileSpy.mock.calls.some(([p]) => String(p).endsWith('meta.json'))).toBe(false);
+      readFileSpy.mockRestore();
+
+      const target = path.join(root, 'stale-retry.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let firstHit!: () => void;
+      const hitPromise = new Promise<void>((resolve) => { firstHit = resolve; });
+      let attempts = 0;
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          attempts += 1;
+          firstHit();
+          throw Object.assign(new Error('locked'), { code: 'EPERM' });
+        }
+        await realRename(src, dst);
+      });
+      try {
+        const pending = slot.handleLibraryRequest(GHOST_ID, {
+          op: 'write', path: 'stale-retry.txt', content: 'late',
+        });
+        await hitPromise;
+        while (vi.getTimerCount() === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        slot.setRelocating(GHOST_ID, true);
+        await vi.advanceTimersToNextTimerAsync();
+        const res = await pending;
+        expect(attempts).toBe(1);
+        expect(res).toMatchObject({
+          ok: false,
+          errorCode: 'LIBRARY_UNAVAILABLE',
+          reason: 'CANCELLED',
+        });
+        expect(res.ok === false && res.retryable).toBeUndefined();
+        expect(fs.existsSync(target)).toBe(false);
+      } finally {
+        slot.setRelocating(GHOST_ID, false);
+        renameSpy.mockRestore();
+      }
+      await slot.disposeAll();
+      expect(await slot.readOverviewSnapshot(GHOST_ID, root)).toBeNull();
+    } finally {
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
