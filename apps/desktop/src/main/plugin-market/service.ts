@@ -1087,6 +1087,29 @@ function seededBuiltinYieldsToRelease(
   );
 }
 
+function validateServerInstallSource(
+  plugin: VisiblePluginSummary,
+  installed: InstalledGhost | null | undefined,
+  record: PluginMarketInstallationRecord | null,
+  mode: ServerSourceReplacementMode,
+  identity?: InstalledMarketManifestIdentity | null,
+): boolean {
+  if (!installed) return false;
+  const matchesDelivery = serverRecordMatchesDelivery(plugin, installed, record, identity);
+  const sourceChanged = !matchesDelivery && mode !== 'preserve-existing-source';
+  if (!sourceChanged && !matchesDelivery && !seededBuiltinYieldsToRelease(plugin, installed, record)) {
+    throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
+  }
+  if (
+    installed.approval.state === 'approved' &&
+    isPluginDowngrade(plugin.currentRelease.version, installed) &&
+    (!sourceChanged || seededBuiltinYieldsToRelease(plugin, installed, record))
+  ) {
+    throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
+  }
+  return sourceChanged;
+}
+
 /**
  * manifest 与账本一致（同版本种子只改了代码）时，市场只比对清单会误判为已安装。批准回执的
  * 包摘要才是落位时的包身份：商店安装 = Release sha256，播种发布 = 目录摘要。当前 Release
@@ -3945,22 +3968,9 @@ export class PluginMarketService {
         'Organization default Plugin takeover target presence changed',
       );
     }
-    if (
-      existing &&
-      sourceReplacementMode === 'preserve-existing-source' &&
-      !serverRecordMatchesDelivery(plugin, existing, currentRecord, snapshotManifestIdentity(local, existing)) &&
-      !seededBuiltinYieldsToRelease(plugin, existing, currentRecord)
-    ) {
-      throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
-    }
-    if (
-      existing &&
-      sourceReplacementMode === 'preserve-existing-source' &&
-      existing.approval.state === 'approved' &&
-      isPluginDowngrade(plugin.currentRelease.version, existing)
-    ) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
-    }
+    validateServerInstallSource(
+      plugin, existing, currentRecord, sourceReplacementMode, snapshotManifestIdentity(local, existing),
+    );
     // 更新必须用发起时的 receipt token 绑定当前受体；首装没有既有 token。
     if (existing) {
       if (options.expectedInstalledApproval === undefined) {
@@ -4157,22 +4167,9 @@ export class PluginMarketService {
             : 'Plugin was uninstalled while the update was downloading',
         );
       }
-      if (
-        installedNow &&
-        options.sourceReplacementMode === 'preserve-existing-source' &&
-        !serverRecordMatchesDelivery(plugin, installedNow, currentRecordNow) &&
-        !seededBuiltinYieldsToRelease(plugin, installedNow, currentRecordNow)
-      ) {
-        throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
-      }
-      if (
-        installedNow &&
-        options.sourceReplacementMode === 'preserve-existing-source' &&
-        installedNow.approval.state === 'approved' &&
-        isPluginDowngrade(plugin.currentRelease.version, installedNow)
-      ) {
-        throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
-      }
+      const sourceChanged = validateServerInstallSource(
+        plugin, installedNow, currentRecordNow, options.sourceReplacementMode,
+      );
       if (installedNow) {
         if (options.expectedInstalledApproval === undefined) {
           throwIpcError(
@@ -4197,12 +4194,6 @@ export class PluginMarketService {
       requireSameMarketOwner(owner);
       // 退订按发起时的账号记账；落位后的账本写入可能发生在切号之后，不能再现读身份。
       const resubscribeSubject = options.explicitInstall ? defaultInstallSubject(owner) : null;
-      const sourceChanged = Boolean(
-        installedNow &&
-        (options.sourceReplacementMode === 'user-requested-source-change' ||
-          options.sourceReplacementMode === 'organization-default-takeover') &&
-        !serverRecordMatchesDelivery(plugin, installedNow, currentRecordNow),
-      );
       if (options.reviewSourceChanged !== undefined && sourceChanged !== options.reviewSourceChanged) {
         throwIpcError('PRECONDITION_FAILED', 'The installed Plugin source changed during the update');
       }

@@ -4236,7 +4236,11 @@ describe('PluginMarketService migration and defaultInstall', () => {
   // Regression (unit): snapshot/detail must project a newer installed package as
   // `installed` (no update badge / Update All row) and reject same-route downgrade
   // installs when the catalog returns an older release (1.5.11 -> 1.3.0).
-  it.each([false, true])('hides and blocks same-route downgrade of a tracked release (defaultInstall=%s)', async (defaultInstall) => {
+  it.each([
+    { defaultInstall: false, allowSourceReplacement: false },
+    { defaultInstall: true, allowSourceReplacement: false },
+    { defaultInstall: false, allowSourceReplacement: true },
+  ])('hides and blocks same-route downgrade (defaultInstall=$defaultInstall, allowSourceReplacement=$allowSourceReplacement)', async ({ defaultInstall, allowSourceReplacement }) => {
     const item = summary({
       scope: defaultInstall ? 'organization' : 'public',
       organizationId: defaultInstall ? 'org-1' : null,
@@ -4259,10 +4263,10 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(detail.installState).toBe('installed');
     await expect(
       h.service.install(item.id, {
-        ...reviewedInstallOptions(item),
+        ...reviewedInstallOptions(item, allowSourceReplacement),
         expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
       }, TEST_INSTALL_CONTEXT),
-    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    ).rejects.toThrow('Plugin downgrade is not allowed');
     expect(runtime.install).not.toHaveBeenCalled();
     expect(h.api.download).not.toHaveBeenCalled();
     expect(runtime.ghosts[0]?.manifest.version).toBe('1.5.11');
