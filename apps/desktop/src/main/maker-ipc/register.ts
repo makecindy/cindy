@@ -3624,6 +3624,11 @@ export function tryGetBotDirectMessageService(): BotDirectMessageService | null 
   return botDirectMessageServiceHolder;
 }
 
+export function tryGetBotGroupChatService(): BotGroupChatService | null {
+  settleCompanionOwner();
+  return botGroupChatServiceHolder;
+}
+
 function createBridgeWorkerLabel(task: string): string {
   const suffix = createId().slice(0, 6).toLowerCase();
   const base = task

@@ -1011,3 +1011,77 @@ test('discovers newly materialized local companion even before actor.changed arr
   done(session, 'Done from reverse race');
   await until(() => [...f.executions.values()].some(row => row.bot_id === earlyActorId && row.status === 'succeeded'), 'early execution completes');
 });
+
+// Regression (Host agentTools hidden-room priority): when supportsListRemoval is enabled,
+// Host must sync personal hidden state so a hidden group never causes AMBIGUOUS_GROUP_NAME
+// or preempts a visible group during name resolution.
+test('host agentTools prioritizes visible groups over personally hidden groups during name resolution', async t => {
+  await fixture(t);
+  const selfId = randomUUID();
+  const visibleId = randomUUID();
+  const hiddenSameNameId = randomUUID();
+  const hiddenExactPrefixId = randomUUID();
+  const baseRoom = (id, name) => ({
+    id, kind: 'group', name, topic: '', avatar: null, state: 'joined', role: 'owner',
+    archived: false, dissolved_at: null, latest_seq: '1', created_at: '2026-12-01T00:00:00.000Z',
+  });
+  const rooms = [
+    baseRoom(visibleId, '产品讨论'),
+    baseRoom(hiddenSameNameId, '产品讨论'),
+    baseRoom(hiddenExactPrefixId, '产品'),
+  ];
+  const hiddenIds = new Set([hiddenSameNameId, hiddenExactPrefixId]);
+  let listStateReads = 0;
+  const clock = 1_000;
+  const entry = createHostGroupEntry({
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    now: () => clock,
+    captureAccess: () => () => {},
+    request: async route => {
+      if (route === '/me') {
+        return {
+          actor: { id: selfId, kind: 'user', name: 'Owner' },
+          capabilities: { conversationListStateVersion: 1, messageSearch: 1 },
+        };
+      }
+      if (route === '/actors') return [{ id: selfId, kind: 'user', name: 'Owner' }];
+      if (route.startsWith('/conversation-list-state')) {
+        listStateReads += 1;
+        return [...hiddenIds].map(conversationId => ({ conversationId, hidden: true, revision: 1 }));
+      }
+      if (route === '/conversations' || route.startsWith('/conversations?')) {
+        const includeHidden = route.includes('includeHidden=true');
+        return includeHidden ? rooms : rooms.filter(r => !hiddenIds.has(r.id));
+      }
+      const snap = route.match(/^\/conversations\/([^/]+)\/snapshot$/);
+      if (snap) {
+        const room = rooms.find(r => r.id === snap[1]);
+        return { room, members: [{ id: selfId, kind: 'user', name: 'Owner', state: 'joined', role: 'owner' }], messages: [], cursor: '1' };
+      }
+      throw new Error(`Unexpected route: ${route}`);
+    },
+  });
+
+  // Same-name hidden group must not cause AMBIGUOUS_GROUP_NAME.
+  const sameName = await entry.agentTools.getGroup({ groupId: '产品讨论' });
+  assert.equal(sameName.ok, true, JSON.stringify(sameName));
+  assert.equal(sameName.group_id, visibleId);
+
+  // Exact-name hidden group must not preempt a visible partial match.
+  const partialMatch = await entry.agentTools.getGroup({ groupId: '产品' });
+  assert.equal(partialMatch.ok, true, JSON.stringify(partialMatch));
+  assert.equal(partialMatch.group_id, visibleId);
+
+  // Within LIST_TTL_MS, personal list state is reused without extra requests.
+  assert.equal(listStateReads, 1);
+
+  // Default list_groups excludes hidden rooms; includeArchived returns all.
+  const active = await entry.agentTools.listGroups({});
+  assert.equal(active.ok, true);
+  assert.deepEqual(active.groups.map(g => g.group_id), [visibleId]);
+  const all = await entry.agentTools.listGroups({ includeArchived: true });
+  assert.equal(all.ok, true);
+  assert.equal(all.groups.length, 3);
+  entry.dispose();
+});
