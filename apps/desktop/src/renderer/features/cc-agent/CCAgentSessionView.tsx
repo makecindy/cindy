@@ -7202,6 +7202,7 @@ function CCAgentSessionContent({
                     remoteBackground.stopping
                   }
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
+                  viewVisible={viewVisible}
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
                     else if (backgroundActivity.active) void backgroundActivity.stopAll();
@@ -8050,6 +8051,7 @@ export function RunningStatusBar({
   centeredSlot,
   composerHeaderRef,
   suppressContent = false,
+  viewVisible = true,
   sessionKey = null,
   clockDeviceId = null,
   clockOnline = true,
@@ -8120,6 +8122,8 @@ export function RunningStatusBar({
   composerHeaderRef?: Ref<HTMLDivElement>;
   /** 交互卡接管 composer 时立即隐藏旧运行文案/token，只保留折叠呼吸灯。 */
   suppressContent?: boolean;
+  /** 会话视图实际可见性(rail 收起时组件仍挂载但不可见):不可见时图标停在静态帧,不逐帧绘制。 */
+  viewVisible?: boolean;
   /** 会话身份：速度历史按它做进程内缓存，切任务再切回图表不清零。 */
   sessionKey?: string | null;
   clockDeviceId?: string | null;
@@ -8361,7 +8365,7 @@ export function RunningStatusBar({
           <RunningIndicator
             variant={indicatorStyle}
             phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
-            reducedMotion={reducedMotion || isHidden || (!isDone && backgroundServiceOnly)}
+            reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
           />
         )}
         <span

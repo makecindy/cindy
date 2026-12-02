@@ -56,7 +56,7 @@ const deps = {
   useReducedMotion: vi.fn(() => true),
   // 默认闪光样式:这里的用例只关心文案、计数与隐藏时序,与可选动画无关。
   useRunningIndicatorPreference: () => ({ style: 'sparkle', setStyle: () => {} }),
-  RunningIndicator: () => null,
+  RunningIndicator: ({ reducedMotion }: { reducedMotion: boolean }) => <i data-indicator-still={String(reducedMotion)} />,
   useSparkleAccent: () => undefined,
   runningTextClass: () => undefined,
   RunningText: ({ text }: { text: string }) => text,
@@ -87,6 +87,7 @@ const RunningStatusBar = new Function(
 )(deps) as React.ComponentType<{
   visible: boolean;
   suppressContent?: boolean;
+  viewVisible?: boolean;
   preparing?: boolean;
   queuedWaiting?: boolean;
   backgroundTasksRunning?: boolean;
@@ -105,6 +106,20 @@ const RunningStatusBar = new Function(
 }>;
 
 afterEach(cleanup);
+
+// 文件页收起聊天 rail 时组件仍挂载、任务仍在跑:图标要停在静态帧,不能继续逐帧绘制。
+it('keeps the running icon still while the session view is not visible', () => {
+  deps.useReducedMotion.mockReturnValue(false);
+  const props = {
+    visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+    outputTokens: 0, generationDurationMs: 0,
+  };
+  const { container, rerender } = render(<RunningStatusBar {...props} />);
+  const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+  expect(still()).toBe('false');
+  rerender(<RunningStatusBar {...props} viewVisible={false} />);
+  expect(still()).toBe('true');
+});
 
 // Unit, DESIGN.md §14.4 and #11299: interrupt an active shimmer with another
 // cycle pending. The old source check missed the rendered restart and replay.
