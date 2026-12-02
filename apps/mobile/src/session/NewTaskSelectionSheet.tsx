@@ -17,6 +17,10 @@ export interface NewTaskSelectionSheetProps {
   selectedDeviceId: string;
   workspaces: readonly { title: string; workingDir: string; disabled?: boolean; exists?: boolean; removable?: boolean }[];
   onRemoveWorkspace?(path: string): void;
+  workspaces: readonly { title: string; workingDir: string; disabled?: boolean }[];
+  workspaceQuery?: string;
+  workspaceSearchPlaceholder?: string;
+  onWorkspaceSearchChange?(query: string): void;
   workspaceKind: string;
   workingDir: string;
   path: string;

@@ -109,6 +109,7 @@ import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } f
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
 import { ProjectListIncompleteNotice } from '@/session/ProjectListIncompleteNotice';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
+import { WorkspaceSearchField } from '@/session/WorkspaceSearchField';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -309,6 +310,8 @@ import {
   resolvePermissionModeForNewSessionAgent,
   buildRemoteCreateSessionOptions,
   buildNewSessionProjectOptions,
+  buildRecentWorkspaceOptions,
+  filterRecentWorkspaceOptions,
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
@@ -829,6 +832,31 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ],
     );
   }, [invoke, recentWorkspaces, registeredProjects, selectedDeviceId, t]);
+  const workspaceSessions = useMemo(
+    () => sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
+    [selectedDeviceId, sessions],
+  );
+  // 搜索要走完整候选列表(不截断到 6 项):面板默认只显示最近 6 个项目,但用户要能
+  // 搜到第 7 个及以后的项目 —— 截断后的列表里根本没有那些项可搜。
+  const allWorkspaces = useMemo(
+    () => buildRecentWorkspaceOptions(
+      workspaceSessions,
+      selectedDeviceId,
+      Infinity,
+      projectAliases,
+    ),
+    [selectedDeviceId, workspaceSessions, projectAliases],
+  );
+  const liveWorkspaces = useMemo(() => allWorkspaces.slice(0, 6), [allWorkspaces]);
+  const recentWorkspaces = liveWorkspaces.length ? liveWorkspaces : cachedWorkspaces ?? liveWorkspaces;
+  const [workspaceQuery, setWorkspaceQuery] = useState('');
+  // 冷启动快照里只有 6 项,没有实时会话时只能就它搜索。
+  const workspaceSearchPool = liveWorkspaces.length ? allWorkspaces : (cachedWorkspaces ?? allWorkspaces);
+  const visibleWorkspaces = useMemo(
+    () => filterRecentWorkspaceOptions(workspaceSearchPool, workspaceQuery, workspaceQuery.trim() ? undefined : 6),
+    [workspaceSearchPool, workspaceQuery],
+  );
+  useEffect(() => { setWorkspaceQuery(''); }, [selectedDeviceId]);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,
   }));
@@ -1083,6 +1111,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const createProjectPending = useRef(false);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   useRefreshProjectsWhenPickerOpens(workspacePickerOpen, registeredProjects.refreshOnOpen);
+  useEffect(() => { if (!workspacePickerOpen) setWorkspaceQuery(''); }, [workspacePickerOpen]);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
   const workspacePickerAnchorRef = useRef<ViewInstance>(null);
   const [workspacePickerFrame, setWorkspacePickerFrame] = useState<WorkspacePickerFrame | null>(null);
@@ -7572,9 +7601,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 ) : null}
               </Pressable>
               <View style={styles.workspacePickerDivider} />
-              {recentWorkspaces.length > 0 ? (
+              <View style={styles.workspaceSearchRow}>
+                <WorkspaceSearchField
+                  value={workspaceQuery}
+                  placeholder={t('files.browser.searchPlaceholder')}
+                  disabled={creating}
+                  onChange={setWorkspaceQuery}
+                />
+              </View>
+              {visibleWorkspaces.length > 0 ? (
                 <View>
-                  {recentWorkspaces.map((workspace) => {
+                  {visibleWorkspaces.map((workspace) => {
                     const selected = draft.workspaceKind === 'project'
                       && workspacePathsEqual(draft.workingDir, workspace.workingDir);
                     return (
@@ -7601,7 +7638,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   })}
                 </View>
               ) : (
-                <Text style={styles.workspaceEmptyText}>{t('session.new.noProjects')}</Text>
+                <Text style={styles.workspaceEmptyText}>
+                  {workspaceQuery.trim()
+                    ? t('devices.presentation.sessionList.context.noResults')
+                    : t('session.new.noProjects')}
+                </Text>
               )}
               {registeredProjects.incomplete ? (
                 <ProjectListIncompleteNotice
@@ -7826,10 +7867,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         busy={creating || voiceIsProcessing}
         devices={deviceOptions}
         selectedDeviceId={selectedDeviceId}
-        workspaces={recentWorkspaces}
+        workspaces={visibleWorkspaces}
         workspaceListIncomplete={registeredProjects.incomplete}
         workspaceListRefreshing={registeredProjects.refreshing}
         onRetryWorkspaceList={registeredProjects.retry}
+        workspaceQuery={workspaceQuery}
+        workspaceSearchPlaceholder={t('files.browser.searchPlaceholder')}
+        onWorkspaceSearchChange={setWorkspaceQuery}
         workspaceKind={draft.workspaceKind}
         workingDir={draft.workingDir}
         path={browsePath}
@@ -8343,6 +8387,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   workspaceProjectList: {
     flexShrink: 1,
+  },
+  workspaceSearchRow: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
   },
   workspaceOptionRow: {
     alignItems: 'center',

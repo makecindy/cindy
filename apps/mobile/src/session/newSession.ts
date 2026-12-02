@@ -603,6 +603,19 @@ export function buildNewSessionProjectOptions(input: {
   }
   return [...byPath.values()]
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir));
+
+export function filterRecentWorkspaceOptions(
+  workspaces: readonly RecentWorkspaceOption[],
+  query: string,
+  limit?: number,
+): RecentWorkspaceOption[] {
+  const normalized = query.trim().toLocaleLowerCase();
+  const matches = normalized
+    ? workspaces.filter((workspace) =>
+        workspace.title.toLocaleLowerCase().includes(normalized)
+        || workspace.workingDir.toLocaleLowerCase().includes(normalized))
+    : workspaces;
+  return matches.slice(0, limit === undefined ? matches.length : Math.max(0, limit));
 }
 
 type NewSessionDefaultModel = {
