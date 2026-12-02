@@ -235,10 +235,14 @@ export async function stageSessionModelGroup(
   sessionId: string,
   selection: ModelGroupSelection,
   deferSelection: ModelGroupDeferredChoice,
+  options?: { updateExistingOnly?: boolean },
 ): Promise<boolean> {
   try {
     const response = await window.electronAPI.modelGroups.bindSession({
-      sessionId, selection, deferSelection,
+      sessionId,
+      selection,
+      deferSelection,
+      ...(options?.updateExistingOnly ? { updateExistingDeferred: true as const } : {}),
     });
     return response?.deferred === true;
   } catch {

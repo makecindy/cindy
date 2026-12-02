@@ -559,6 +559,200 @@ describe('model group session bindings', () => {
     }
   });
 
+  // 2026-12-02 事后拷问回归：已在待切换态(kind: 'route')下的路由就地调档(updateExistingDeferred: true)
+  // 原地合并更新已有暂存选项(保留原 fastMode/location)，支持 taskEffort: false 恢复推荐清除覆盖，
+  // 若已被直接选模或另一条路由取代则返回 deferred: false；新控制端连 61d72d0229 语义旧被控端(无 deferredChoiceEditable)
+  // 绝不发送无保护的 bind-session 覆盖，旧控制端连新主机普通暂存正常生效。
+  it('merges or clears effort in an existing deferred route choice via CAS and protects mixed-version controllers/hosts', async () => {
+    const sessionId = 'staged-effort-edit';
+    const selection = { type: 'route' as const, id: 'src:gpt6' };
+    const store = testModelChoiceStore(() => 'owner-1');
+    const registry = createPendingAgentSwitchRegistry(store);
+    const config = () => ({
+      routes: [
+        { id: 'src:gpt6', name: 'GPT-6', strategy: 'order' as const, parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6' }] },
+        { id: 'src:other', name: 'Other', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6' }] },
+      ],
+    });
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      runtime: () => ({ resolver: {} as never }),
+      readSessionTarget: async () => ({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6', source: 'desktop', status: 'active' }),
+      readSessionModelChoice: store.read,
+      saveDeferredRouteChoice: async (
+        ...[id, choice, options, expectedRaw]: Parameters<NonNullable<Parameters<typeof createModelGroupHandlers>[0]['saveDeferredRouteChoice']>>
+      ) => {
+        try {
+          await store.write(id, { kind: 'route', selection: choice, options }, expectedRaw);
+          registry.forget(id);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+    const readConfig = vi.spyOn(modelGroupStore, 'readModelGroupsConfigForSelected').mockImplementation(config);
+    try {
+      // 0. 旧控制端 → 新主机：不带 updateExistingDeferred 的普通暂存正常写入 fastMode + location。
+      await expect(handlers.bindSession({
+        sessionId,
+        selection,
+        deferSelection: { fastMode: true, location: { agentDeviceId: null } },
+      })).resolves.toEqual({ deferred: true });
+      const newHostView = projectModelGroupSessionBinding({
+        binding: null,
+        config: config(),
+        deferredRoute: selection,
+        deferredEffort: undefined,
+      });
+      expect(newHostView).toMatchObject({
+        selection,
+        pendingSwitch: true,
+        deferredChoiceEditable: true,
+      });
+      // 具体运行时 pending 分支(无持久化 deferredRoute)不声明 deferredChoiceEditable。
+      const concretePendingView = projectModelGroupSessionBinding({
+        binding: { selection, pickedKey: modelGroupCandidateKey({ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }), at: NOW },
+        config: config(),
+        current: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+        pending: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' },
+      });
+      expect(concretePendingView?.pendingSwitch).toBe(true);
+      expect(concretePendingView?.deferredChoiceEditable).toBeUndefined();
+
+      // 1. 新控制端 ↔ 新主机：同一暂存路由调档保留 fastMode: true 与 location，写入 effort: 'medium', taskEffort: true。
+      await expect(handlers.bindSession({
+        sessionId,
+        selection,
+        deferSelection: { effort: 'medium', taskEffort: true },
+        updateExistingDeferred: true,
+      })).resolves.toEqual({ deferred: true });
+      expect((await store.read(sessionId))?.choice).toEqual({
+        kind: 'route',
+        selection,
+        options: { fastMode: true, location: { agentDeviceId: null }, effort: 'medium', taskEffort: true },
+      });
+
+      // 1b. 新控制端 ↔ 新主机：恢复推荐(deferSelection.taskEffort: false)仅清除 effort/taskEffort，保留 fastMode 与 location。
+      await expect(handlers.bindSession({
+        sessionId,
+        selection,
+        deferSelection: { taskEffort: false },
+        updateExistingDeferred: true,
+      })).resolves.toEqual({ deferred: true });
+      expect((await store.read(sessionId))?.choice).toEqual({
+        kind: 'route',
+        selection,
+        options: { fastMode: true, location: { agentDeviceId: null } },
+      });
+
+      // 2. 路由号已被路由 B 取代或不一致时返回 deferred: false。
+      await expect(handlers.bindSession({
+        sessionId,
+        selection: { type: 'route', id: 'src:other' },
+        deferSelection: { effort: 'low', taskEffort: true },
+        updateExistingDeferred: true,
+      })).resolves.toEqual({ deferred: false });
+      expect((await store.read(sessionId))?.choice).toEqual({
+        kind: 'route',
+        selection,
+        options: { fastMode: true, location: { agentDeviceId: null } },
+      });
+
+      // 3. 并发已被直接手动选模取代(kind: 'manual')时返回 deferred: false，不覆盖手动意图。
+      await registry.set(sessionId, {
+        targetAgentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-6',
+        targetAgentDeviceId: 'computer-b',
+        rememberRemoteSelection: true,
+      });
+      await expect(handlers.bindSession({
+        sessionId,
+        selection,
+        deferSelection: { effort: 'low', taskEffort: true },
+        updateExistingDeferred: true,
+      })).resolves.toEqual({ deferred: false });
+      expect((await store.read(sessionId))?.choice).toMatchObject({ kind: 'manual' });
+
+      // 4. 新控制端 → 61d72d0229 语义旧被控端(忽略 updateExistingDeferred 直接整条覆盖、投影无 deferredChoiceEditable)：
+      // 控制端编排层拒绝原地调档/恢复推荐，0 次调用旧端 bind-session，确保不抹掉 Fast/location，也不把已被手动选择或路由 B 取代的路由 A 写回。
+      const legacyStore = testModelChoiceStore(() => 'owner-1');
+      await legacyStore.write('s-legacy', {
+        kind: 'route',
+        selection,
+        options: { fastMode: true, location: { agentDeviceId: null } },
+      });
+      const legacy61d72d0229BindSession = vi.fn(async (req: {
+        sessionId: string;
+        selection: { type: 'route'; id: string };
+        deferSelection?: { effort?: string; taskEffort?: boolean; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+      }) => {
+        // 61d72d0229 旧被控端语义：只认 deferSelection，忽略 updateExistingDeferred，无条件覆盖整条 choice 并返回 { deferred: true }。
+        await legacyStore.write(req.sessionId, {
+          kind: 'route',
+          selection: req.selection,
+          options: req.deferSelection ?? {},
+        });
+        return { deferred: true as const };
+      });
+      const legacyBindingView = {
+        selection,
+        routeName: 'OpenAI',
+        isSourceRoute: true,
+        autoSwitch: true,
+        pendingSwitch: true,
+        // 旧被控端无 deferredChoiceEditable
+      };
+      const { executeSessionModelGroupSwitch } = await import('../../../renderer/features/model-groups/sessionModelGroupSwitch.js');
+      const basePorts = {
+        sessionId: 's-legacy',
+        currentSession: { agentKind: 'cc', providerId: 'anthropic', agentDeviceId: null },
+        pendingSelection: legacyBindingView.pendingSwitch ? legacyBindingView.selection : null,
+        pendingSelectionEditable: Boolean((legacyBindingView as { deferredChoiceEditable?: boolean }).deferredChoiceEditable),
+        isNavigationCurrent: () => true,
+        resolve: vi.fn(),
+        stage: (sel: { type: 'route'; id: string }, ctx: { effort?: string; fastMode?: true | 'ultrafast'; taskEffort?: boolean }) =>
+          legacy61d72d0229BindSession({ sessionId: 's-legacy', selection: sel, deferSelection: ctx }).then(r => r.deferred),
+        switchPlugin: vi.fn(),
+        pickBuiltIn: vi.fn(),
+        bind: vi.fn(),
+      };
+      await expect(
+        executeSessionModelGroupSwitch(selection, { effort: 'medium', taskEffort: true }, basePorts),
+      ).resolves.toBe(false);
+      await expect(
+        executeSessionModelGroupSwitch(selection, { taskEffort: false }, basePorts),
+      ).resolves.toBe(false);
+      expect(legacy61d72d0229BindSession).not.toHaveBeenCalled();
+      expect(basePorts.resolve).not.toHaveBeenCalled();
+      expect((await legacyStore.read('s-legacy'))?.choice).toEqual({
+        kind: 'route',
+        selection,
+        options: { fastMode: true, location: { agentDeviceId: null } },
+      });
+
+      // 即使旧端此刻已被路由 B 或手动选模取代，而控制端界面尚未收到新补丁，仍不会把旧路由 A 写回旧端。
+      await legacyStore.write('s-legacy', {
+        kind: 'route',
+        selection: { type: 'route', id: 'src:other' },
+        options: { fastMode: true },
+      });
+      await expect(
+        executeSessionModelGroupSwitch(selection, { effort: 'low', taskEffort: true }, basePorts),
+      ).resolves.toBe(false);
+      expect(legacy61d72d0229BindSession).not.toHaveBeenCalled();
+      expect((await legacyStore.read('s-legacy'))?.choice).toEqual({
+        kind: 'route',
+        selection: { type: 'route', id: 'src:other' },
+        options: { fastMode: true },
+      });
+    } finally {
+      readConfig.mockRestore();
+    }
+  });
+
   it('keeps only the newest records', () => {
     const bindings = Object.fromEntries(Array.from({ length: MODEL_GROUP_SESSION_BINDINGS_MAX }, (_, n) =>
       [`s${n}`, { selection: { type: 'route', id: 'r1' }, pickedKey: CURRENT, at: n + 1 }]));

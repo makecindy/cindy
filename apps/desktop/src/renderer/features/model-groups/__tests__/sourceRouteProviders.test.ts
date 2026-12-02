@@ -17,6 +17,7 @@ import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { visiblePluginEngineChoices, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { accountsRouteOf, refreshModelGroups, saveModelGroups } from '../modelGroupsClient';
+import { executeSessionModelGroupSwitch } from '../sessionModelGroupSwitch';
 import {
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
@@ -508,6 +509,19 @@ describe('provider routes in the model picker', () => {
       permissionModes: [], defaultPermissionMode: 'ask',
     };
     const sharedAgy: PluginEngineChoice = { ...localAgy, deviceId: 'share:dash-agy', deviceName: 'dash' };
+    const sharedCrossWireAgy: PluginEngineChoice = {
+      ...sharedAgy,
+      models: [
+        { id: 'models/gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      ],
+    };
+    const localMultiModelAgy: PluginEngineChoice = {
+      ...localAgy,
+      models: [
+        ...localAgy.models,
+        { id: 'claude-opus-5', displayName: 'Claude Opus 5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      ],
+    };
     const acpConfig: ModelGroupsConfig = {
       sourceRoutes: [{
         id: 'auto:antigravity', name: 'Antigravity', strategy: 'expiring', auto: true,
@@ -516,22 +530,87 @@ describe('provider routes in the model picker', () => {
           { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:dash-agy' },
         ],
       }],
-      routes: [{
-        id: 'src:neon', name: 'Gemini 4 Neon', strategy: 'expiring',
-        parent: { id: 'auto:antigravity', name: 'Antigravity' },
-        candidates: [
-          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
-          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'share:dash-agy' },
-        ],
-      }],
+      routes: [
+        {
+          id: 'src:neon', name: 'Gemini 4 Neon', strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'models/gemini-4-neon', agentDeviceId: 'share:dash-agy' },
+          ],
+        },
+        {
+          id: 'src:opus', name: 'Claude Opus 5', strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus-5' },
+          ],
+        },
+      ],
     };
     const detachedAcp = withSourceRoutePluginEngines(
-      [localAgy, sharedAgy],
+      [localMultiModelAgy, sharedCrossWireAgy],
       acpConfig,
-      { providerId: 'acp-plugin:antigravity:agy', modelId: 'gemini-4-neon', deviceId: 'share:dash-agy', keepMember: true },
+      { providerId: 'acp-plugin:antigravity:agy', modelId: 'models/gemini-4-neon', deviceId: 'share:dash-agy', keepMember: true },
     );
     expect(detachedAcp.engines.some((item) => item.providerId === 'acp-plugin:antigravity:agy' && item.deviceId === 'share:dash-agy')).toBe(true);
     expect(detachedAcp.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBeNull();
+    // 路由命中时：该 child 真实候选(含跨 wire ID 的 models/gemini-4-neon)与 null 查询都返回 sroute:auto:antigravity；
+    // 同 provider/device 下的另一个模型(claude-opus-5)不误映射为旧 child src:neon。
+    expect(detachedAcp.shownAs(null, 'src:neon')).toBe('sroute:auto:antigravity');
+    expect(detachedAcp.shownAs('acp-plugin:antigravity:agy', 'src:neon', 'share:dash-agy', 'models/gemini-4-neon')).toBe('sroute:auto:antigravity');
+    expect(detachedAcp.shownAs('acp-plugin:antigravity:agy', 'src:neon', undefined, 'claude-opus-5')).toBeNull();
+    expect(detachedAcp.shownAs('acp-plugin:other:engine', 'src:neon')).toBeNull();
+    expect(detachedAcp.shownModelId('src:neon')).toBe('gemini-4-neon');
+    expect(detachedAcp.shownModelId('unknown-route')).toBeNull();
+
+    // 仅含默认模型(default)子路由时：首个成员不可用、后续成员可用，虚拟合并引擎仍可用且代表候选指向可用成员 B；
+    // 两个成员均可用时保留原顺序指向首个成员 A。
+    const unavailableDefaultA: PluginEngineChoice = {
+      ...localAgy,
+      key: 'agy-default-a',
+      availability: { state: 'unavailable', message: 'not signed in' },
+      models: [],
+      defaultModelAllowed: true,
+    };
+    const healthyDefaultB: PluginEngineChoice = {
+      ...sharedAgy,
+      key: 'agy-default-b',
+      availability: { state: 'available' },
+      models: [],
+      defaultModelAllowed: true,
+    };
+    const defaultOnlyConfig: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity', name: 'Antigravity', strategy: 'order', auto: true,
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy' },
+          { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:dash-agy' },
+        ],
+      }],
+      routes: [{
+        id: 'src:default', name: 'Default', strategy: 'order',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'default' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'default', agentDeviceId: 'share:dash-agy' },
+        ],
+      }],
+    };
+    const failoverDefault = withSourceRoutePluginEngines([unavailableDefaultA, healthyDefaultB], defaultOnlyConfig);
+    expect(failoverDefault.engines[0]?.availability.state).toBe('available');
+    expect(failoverDefault.hit('sroute:auto:antigravity', 'default')?.candidate).toMatchObject({
+      providerId: 'acp-plugin:antigravity:agy',
+      agentDeviceId: 'share:dash-agy',
+      model: 'default',
+    });
+
+    const bothHealthyDefault = withSourceRoutePluginEngines(
+      [{ ...unavailableDefaultA, availability: { state: 'available' } }, healthyDefaultB],
+      defaultOnlyConfig,
+    );
+    expect(bothHealthyDefault.engines[0]?.availability.state).toBe('available');
+    expect(bothHealthyDefault.hit('sroute:auto:antigravity', 'default')?.candidate.agentDeviceId).toBeUndefined();
   });
 });
 
@@ -830,5 +909,209 @@ describe('modelGroupsClient refresh/save race', () => {
       if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
       else Object.assign(globalThis, { window: prevWindow });
     }
+  });
+});
+
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：executeSessionModelGroupSwitch（CCAgentSessionView.switchTaskByModelGroup 的会话切换与调档编排）。
+ * - Bug／规则依据：2026-12-02 用户反馈「模型我想选中，总是回到高」——进行中任务在合并供应商路由下就地调档（尤其同 ACP 成员
+ *   isSameAcpModelRoute 立即生效路径，以及跨引擎延迟暂存路径）此前固定写 `{ taskEffort: false }`，既未给 setModel 传
+ *   `taskChoice: true`，又清掉了会话绑定里的 `taskEffortLevel`，导致发前托管重评或候选自带 effort 时把中档覆盖回高档。
+ * - 现有覆盖缺口：此前无针对会话内智能路由「合并行调档 vs 点选模型行重置」绑定选项的单测。
+ * - 最小失败输入：1) 当前任务已在远程 Antigravity_新加坡云 上，经合并行把力度调为 medium(taskEffort: true)；
+ *   2) 同一任务直接点击合并模型行(无 taskEffort)；3) 跨引擎延迟暂存合并路由时调档。tier: unit(纯函数)。
+ */
+describe('executeSessionModelGroupSwitch', () => {
+  it('preserves taskEffortLevel on explicit merged-row effort edits and resets taskEffort on ordinary row picks', async () => {
+    const selection = { type: 'route' as const, id: 'src:neon' };
+    const resolve = vi.fn(async (_sel, ctx) => ({
+      outcome: 'routed' as const,
+      groupName: 'Antigravity',
+      modelName: 'Gemini 4 Neon',
+      sourceName: 'Antigravity_新加坡云',
+      why: 'order' as const,
+      trace: [],
+      quota: null,
+      supportsDeferredSessionSelection: true as const,
+      route: {
+        agentKind: 'acp' as const,
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'cloud-sg',
+        model: 'gemini-4-neon',
+        effort: (ctx?.effort ?? 'high') as string | undefined,
+      },
+    }));
+    const stage = vi.fn(async () => true);
+    const switchPlugin = vi.fn(async () => true);
+    const pickBuiltIn = vi.fn(async () => true);
+    const bind = vi.fn(async () => undefined);
+
+    // 1. 已在同一 ACP 成员(isSameAcpModelRoute = true)上就地调档为 medium：走立即应用，带 taskChoice: true 并持久化 taskEffortLevel。
+    const sameAcpPorts = {
+      sessionId: 'sess-1',
+      currentSession: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'cloud-sg',
+      },
+      isNavigationCurrent: () => true,
+      resolve,
+      stage,
+      switchPlugin,
+      pickBuiltIn,
+      bind,
+    };
+    expect(
+      await executeSessionModelGroupSwitch(selection, { effort: 'medium', taskEffort: true }, sameAcpPorts),
+    ).toBe(true);
+    expect(resolve).toHaveBeenLastCalledWith(selection, { effort: 'medium', taskEffort: true }, undefined);
+    expect(stage).not.toHaveBeenCalled();
+    expect(switchPlugin).toHaveBeenLastCalledWith(
+      {
+        providerId: 'acp-plugin:antigravity:agy',
+        deviceId: 'cloud-sg',
+        modelId: 'gemini-4-neon',
+        effort: 'medium',
+      },
+      { alreadyLocked: true, taskChoice: true },
+    );
+    expect(bind).toHaveBeenLastCalledWith(selection, expect.objectContaining({ outcome: 'routed' }), {
+      taskEffort: true,
+      taskEffortLevel: 'medium',
+    });
+
+    // 2. 直接点选模型行(无 taskEffort)：清掉旧的任务级覆盖，恢复 taskEffort: false。
+    expect(await executeSessionModelGroupSwitch(selection, undefined, sameAcpPorts)).toBe(true);
+    expect(switchPlugin).toHaveBeenLastCalledWith(
+      expect.objectContaining({ modelId: 'gemini-4-neon', effort: 'high' }),
+      { alreadyLocked: true },
+    );
+    expect(bind).toHaveBeenLastCalledWith(selection, expect.objectContaining({ outcome: 'routed' }), {
+      taskEffort: false,
+    });
+
+    // 3. 首次跨引擎(当前在 Codex，尚无 pendingSelection)暂存合并路由并调档为 medium：走 resolve + stage。
+    expect(
+      await executeSessionModelGroupSwitch(
+        selection,
+        { effort: 'medium', taskEffort: true },
+        { ...sameAcpPorts, currentSession: { agentKind: 'codex', providerId: 'openai', agentDeviceId: null } },
+      ),
+    ).toBe(true);
+    expect(stage).toHaveBeenLastCalledWith(selection, { effort: 'medium', taskEffort: true });
+
+    // 4. 路由已处于待切换态(pendingSelection 匹配同一 selection)时继续调档：
+    //    即使此刻重解析会因权重/恢复命中正在跑的 ACP A，也只原地更新暂存项(updateExistingOnly: true)，
+    //    绝不调 resolve、绝不调 switchPlugin 改写当前运行会话；若暂存项已被取代则返回 false。
+    resolve.mockClear();
+    switchPlugin.mockClear();
+    stage.mockClear();
+    expect(
+      await executeSessionModelGroupSwitch(
+        selection,
+        { effort: 'low', taskEffort: true },
+        {
+          ...sameAcpPorts,
+          pendingSelection: selection,
+          pendingSelectionEditable: true,
+        },
+      ),
+    ).toBe(true);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(switchPlugin).not.toHaveBeenCalled();
+    expect(stage).toHaveBeenCalledExactlyOnceWith(
+      selection,
+      { effort: 'low', taskEffort: true },
+      { updateExistingOnly: true },
+    );
+
+    stage.mockClear();
+    expect(
+      await executeSessionModelGroupSwitch(
+        selection,
+        { effort: 'low', taskEffort: true },
+        {
+          ...sameAcpPorts,
+          pendingSelection: selection,
+          pendingSelectionEditable: false,
+        },
+      ),
+    ).toBe(false);
+    expect(stage).not.toHaveBeenCalled();
+
+    stage.mockResolvedValueOnce(false);
+    expect(
+      await executeSessionModelGroupSwitch(
+        selection,
+        { effort: 'medium', taskEffort: true },
+        { ...sameAcpPorts, pendingSelection: selection, pendingSelectionEditable: true },
+      ),
+    ).toBe(false);
+    expect(switchPlugin).not.toHaveBeenCalled();
+
+    // 5. 同 ACP 成员钳位或无档位：用户请求 'high' 而当前成员只支持 'medium'(或无 effort)时，
+    //    switchPlugin 发当前成员实际能跑的钳位档位，但 bind 保留用户请求的原始目标档位 'high' 供后续换源恢复。
+    resolve.mockResolvedValueOnce({
+      outcome: 'routed',
+      groupName: 'Antigravity',
+      modelName: 'Gemini 4 Neon',
+      sourceName: 'Antigravity_新加坡云',
+      why: 'order',
+      trace: [],
+      quota: null,
+      supportsDeferredSessionSelection: true,
+      route: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'cloud-sg',
+        model: 'gemini-4-neon',
+        effort: 'medium',
+      },
+    });
+    expect(
+      await executeSessionModelGroupSwitch(selection, { effort: 'high', taskEffort: true }, sameAcpPorts),
+    ).toBe(true);
+    expect(switchPlugin).toHaveBeenLastCalledWith(
+      expect.objectContaining({ effort: 'medium' }),
+      { alreadyLocked: true, taskChoice: true },
+    );
+    expect(bind).toHaveBeenLastCalledWith(selection, expect.objectContaining({ outcome: 'routed' }), {
+      taskEffort: true,
+      taskEffortLevel: 'high',
+    });
+
+    resolve.mockResolvedValueOnce({
+      outcome: 'routed',
+      groupName: 'Antigravity',
+      modelName: 'Gemini 4 Neon',
+      sourceName: 'Antigravity_新加坡云',
+      why: 'order',
+      trace: [],
+      quota: null,
+      supportsDeferredSessionSelection: true,
+      route: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'cloud-sg',
+        model: 'gemini-4-neon',
+        effort: undefined,
+      },
+    });
+    expect(
+      await executeSessionModelGroupSwitch(selection, { effort: 'high', taskEffort: true }, sameAcpPorts),
+    ).toBe(true);
+    expect(switchPlugin).toHaveBeenLastCalledWith(
+      {
+        providerId: 'acp-plugin:antigravity:agy',
+        deviceId: 'cloud-sg',
+        modelId: 'gemini-4-neon',
+      },
+      { alreadyLocked: true, taskChoice: true },
+    );
+    expect(bind).toHaveBeenLastCalledWith(selection, expect.objectContaining({ outcome: 'routed' }), {
+      taskEffort: true,
+      taskEffortLevel: 'high',
+    });
   });
 });

@@ -25,7 +25,9 @@
     手机与 Desktop 的已有任务选择器在 resolve 传 `existingSession: true`。宿主返回 `supportsDeferredSessionSelection: true`
     时，控制端用 `bind-session` 发送会话 ID、路由与 `deferSelection`（可选的思考档、Fast 和位置过滤），不传预览来源。
     当前任务与预览来源是同一个 ACP 插件引擎、同一个位置时例外：仍按即时换模型再绑定的原流程，不登记待生效选择。
-    `{ deferred: true }` 表示宿主已保存选择，实际来源由发送时的路由、账号开关和准入决定。旧宿主与 Node Host 沿用原
+    `{ deferred: true }` 表示宿主已保存选择，实际来源由发送时的路由、账号开关和准入决定。
+    2026-12-02 追加可选字段 `updateExistingDeferred: true`（配合 `deferSelection` 调档或 `deferSelection.taskEffort: false` 恢复推荐档）：新宿主在发送锁内按 CAS 仅当当前仍暂存同一条 `kind === 'route'` 选择时合并更新思考档、保留既有 `fastMode` 与 `location`，已被手动选模或别的路由取代时返回 `{ deferred: false }`。控制端仅在 `session.modelGroupBinding.deferredChoiceEditable === true`（证明宿主持有持久化待生效路由并支持 CAS 原地更新）时才发送该更新；新控制端连旧被控端（省略 `deferredChoiceEditable`）时保留暂存高亮与力度展示、停用待生效行的原地调档，绝不向旧被控端发送无保护的 `bind-session` 覆盖；旧控制端连新被控端不传 `updateExistingDeferred`，普通暂存行为不变。
+    旧宿主与 Node Host 沿用原
     preview→换具体模型→绑定流程。遥控宿主本机任务走本机选路，只有跨电脑借用时才显式请求 `remoteInvocableOnly`；
     真实执行电脑继续检查当前授权。通道、转发格式和准入身份沿用原约定。
   - `model-groups:unbind-session`（2026-11-27 新增）：`{ sessionId }` → `{ ok: true, unbound: boolean }`，显式解除任务的持续托管绑定并保留当前具体模型。旧被控端返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级。

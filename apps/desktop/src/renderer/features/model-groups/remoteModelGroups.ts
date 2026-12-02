@@ -372,9 +372,15 @@ export async function stageDeviceSessionModelGroup(
   deviceId: string, sessionId: string,
   selection: ModelGroupSelection,
   deferSelection: ModelGroupDeferredChoice,
+  options?: { updateExistingOnly?: boolean },
 ): Promise<boolean> {
   try {
-    const response = await invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{ sessionId, selection: modelGroupSelectionForOwner(selection), deferSelection }]);
+    const response = await invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{
+      sessionId,
+      selection: modelGroupSelectionForOwner(selection),
+      deferSelection,
+      ...(options?.updateExistingOnly ? { updateExistingDeferred: true as const } : {}),
+    }]);
     return response?.deferred === true;
   } catch {
     return false;

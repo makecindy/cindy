@@ -48,7 +48,12 @@ export interface ModelGroupHandlersPorts {
   /** Desktop commits an explicit deferred route under the same lock as a model pick and send. */
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
-  saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
+  saveDeferredRouteChoice?(
+    sessionId: string,
+    selection: ModelGroupSelection,
+    options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>,
+    expectedRaw?: string,
+  ): Promise<boolean | void>;
   cancelDeferredRouteChoice?(sessionId: string): Promise<boolean>;
   /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
@@ -180,6 +185,30 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           }
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route no longer exists');
+          }
+          if (value.updateExistingDeferred === true) {
+            const saved = await ports.readSessionModelChoice?.(sessionId);
+            assertCurrent();
+            if (
+              !saved ||
+              saved.choice.kind !== 'route' ||
+              saved.choice.selection.type !== selection.type ||
+              saved.choice.selection.id !== selection.id ||
+              (saved.choice.selection.deviceId ?? undefined) !== (selection.deviceId ?? undefined)
+            ) {
+              return { deferred: false as const };
+            }
+            const rawDefer = value.deferSelection && typeof value.deferSelection === 'object'
+              ? value.deferSelection as Record<string, unknown>
+              : {};
+            const clearTaskEffort = rawDefer.taskEffort === false;
+            const mergedChoice = { ...saved.choice.options, ...deferredChoice };
+            if (clearTaskEffort) {
+              delete mergedChoice.effort;
+              delete mergedChoice.taskEffort;
+            }
+            const updated = await ports.saveDeferredRouteChoice!(sessionId, selection, mergedChoice, saved.raw);
+            return { deferred: updated !== false };
           }
           await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
           return { deferred: true as const };

@@ -102,6 +102,13 @@ export interface PluginEnginesPickerProps {
    * When omitted, falls back to `onSelect` (immediate apply for ordinary drafts/tasks).
    */
   onSelectEffort?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
+  /**
+   * Optional handler for resetting the reasoning level back to the model/route recommendation
+   * without pinning a task-level effort override.
+   */
+  onResetEffort?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
+  /** When false (e.g. a pending deferred switch on an older controlled host), keeps the active row's effort badge read-only. */
+  canEditActiveEffort?: boolean;
   /** Device Link picker reloads its own computer's list when opened. */
   readCatalogue?(): void;
 }
@@ -226,11 +233,14 @@ interface EngineBlockProps {
   engine: PluginEngineChoice;
   rows: readonly PluginEngineModelRow[];
   activeModelId: string | null;
+  canEditActiveEffort?: boolean;
   onChoose(modelId: string): void;
   /** The level a row runs with if picked (null = none shown). */
   effortOf(row: PluginEngineModelRow): PluginEngineEffort | null;
   /** Picks the row's model with this level; the picker stays open. */
   onChooseEffort(modelId: string, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  /** Resets the row's level to its recommended default without pinning a task-level override. */
+  onResetEffort?(modelId: string, defaultEffort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   favorites?: PluginEngineFavoritesController;
   panelElement?: HTMLElement | null;
   overlayClassName?: string;
@@ -680,9 +690,11 @@ function EngineBlock({
   engine,
   rows,
   activeModelId,
+  canEditActiveEffort = true,
   onChoose,
   effortOf,
   onChooseEffort,
+  onResetEffort,
   favorites,
   panelElement = null,
   overlayClassName,
@@ -749,7 +761,11 @@ function EngineBlock({
         };
         const rowEffort = selectable ? effortOf(row) : null;
         // Like a built-in row: the slider only exists when the model really offers ≥2 levels.
-        const adjustable = selectable && configurationEnabled && row.efforts.length > 1;
+        const adjustable =
+          selectable &&
+          configurationEnabled &&
+          row.efforts.length > 1 &&
+          !(selected && !canEditActiveEffort);
         const open = flyout?.rowId === row.id;
         const quickOpen = quickMenu?.rowId === row.id;
         const flashKey = pluginEngineModelFlashKey(engine, row.id);
@@ -959,7 +975,12 @@ function EngineBlock({
                     }
                   : {})}
                 {...(customized && flyoutRow.defaultEffort
-                  ? { onResetToRecommended: () => onChooseEffort(flyoutRow.id, flyoutRow.defaultEffort!) }
+                  ? {
+                      onResetToRecommended: () =>
+                        onResetEffort
+                          ? onResetEffort(flyoutRow.id, flyoutRow.defaultEffort!)
+                          : onChooseEffort(flyoutRow.id, flyoutRow.defaultEffort!),
+                    }
                   : {})}
               />
             );
@@ -1319,11 +1340,19 @@ export function PluginEnginesSection({
   const { t } = useTranslation();
   const sectionRef = useRef<HTMLDivElement>(null);
   const selectionInFlight = useRef(false);
-  const choose = async (selection: PluginEngineSelection, dismiss: boolean): Promise<boolean> => {
+  const choose = async (
+    selection: PluginEngineSelection,
+    mode: 'pick' | 'effort' | 'reset-effort',
+  ): Promise<boolean> => {
     if (selectionInFlight.current) return false;
     selectionInFlight.current = true;
     try {
-      const handler = !dismiss && picker.onSelectEffort ? picker.onSelectEffort : picker.onSelect;
+      const dismiss = mode === 'pick';
+      const handler = mode === 'reset-effort'
+        ? (picker.onResetEffort ?? picker.onSelectEffort ?? picker.onSelect)
+        : mode === 'effort'
+          ? (picker.onSelectEffort ?? picker.onSelect)
+          : picker.onSelect;
       const selectionResult = handler(selection);
       const applied = typeof selectionResult === 'object' ? await selectionResult : selectionResult;
       if (applied !== false && dismiss && sectionRef.current) onPicked();
@@ -1341,13 +1370,12 @@ export function PluginEnginesSection({
     .map((engine) => {
       const activeModelId = activePluginEngineModelId(picker.active, engine);
       const running = isSamePluginEngineChoice(picker.running, engine) ? picker.running : null;
-      const effort = running ? running.effort : activeModelId !== null ? picker.active?.effort : undefined;
       const purpose = running ? 'session' as const : 'new-task' as const;
       return {
         engine,
         activeModelId,
+        running,
         purpose,
-        effort,
         rows: engineMatches(engine, pluginEngineModelRows(engine, activeModelId, purpose), needle, defaultLabel),
       };
     })
@@ -1358,21 +1386,30 @@ export function PluginEnginesSection({
     // Each engine carries its own group label (like a provider), so the section has no visible
     // heading of its own; the 「插件引擎」 name stays for assistive technology and the rail tab.
     <div ref={sectionRef} role="group" aria-label={label} data-plugin-engines-section>
-      {blocks.map(({ engine, rows, activeModelId, purpose, effort }) => (
+      {blocks.map(({ engine, rows, activeModelId, running, purpose }) => (
         <EngineBlock
           key={pluginEngineChoiceKey(engine)}
           engine={engine}
           rows={rows}
           activeModelId={activeModelId}
+          {...(picker.canEditActiveEffort !== undefined ? { canEditActiveEffort: picker.canEditActiveEffort } : {})}
           onChoose={(modelId) => { void choose({
             providerId: engine.providerId, modelId, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-          }, true); }}
-          // A row shows the level it would run with: the chosen one where it is offered, else its own.
-          effortOf={(row) => resolvePluginEngineEffort(
-            engine, row.id, effort, purpose)}
+          }, 'pick'); }}
+          // A row shows the level it would run with: an explicit staged/active level on the active row,
+          // else the running session's carried level where offered, else its own default.
+          effortOf={(row) => {
+            const rowEffort = row.id === activeModelId
+              ? (picker.active?.effort ?? running?.effort)
+              : running?.effort;
+            return resolvePluginEngineEffort(engine, row.id, rowEffort, purpose);
+          }}
           onChooseEffort={(modelId, effort) => choose({
             providerId: engine.providerId, modelId, effort, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-          }, false)}
+          }, 'effort')}
+          onResetEffort={(modelId, defaultEffort) => choose({
+            providerId: engine.providerId, modelId, effort: defaultEffort, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+          }, 'reset-effort')}
           {...(favorites ? { favorites } : {})}
           panelElement={panelElement ?? null}
           {...(overlayClassName !== undefined ? { overlayClassName } : {})}

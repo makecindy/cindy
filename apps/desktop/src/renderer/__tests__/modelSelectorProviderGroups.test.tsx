@@ -240,7 +240,8 @@ vi.mock('@/hooks/useProviders', () => ({
     loading: providersRef.loading, loadFailed: providersRef.loadFailed, error: providersRef.error, refetch: providersRef.refetch }),
 }));
 
-vi.mock('@/hooks/useDeviceProviders', () => ({
+vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useDeviceProviders')>()),
   evictDeviceProviders: vi.fn(),
   prefetchDeviceProviders: vi.fn(async () => {}),
   useDeviceProviders: () => ({
@@ -1611,5 +1612,600 @@ describe('saved user routes', () => {
     });
     await act(async () => fireEvent.keyDown(pluginSlider, { key: 'ArrowRight' }));
     expect(onPluginEffort).toHaveBeenCalledWith('high');
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：真实 ModelSelector 在进行中任务暂存合并供应商路由(pendingSwitch: true, deferredEffort: 'medium')
+   *   时的下拉面板选中行、行尾力度胶囊、调档回调(taskEffort: true)与旧模型隔离。
+   * - Bug／规则依据：2026-12-02 用户反馈「现在选到了，但模型我想选中，总是回到高」——#14603 修好收起态胶囊后，展开面板仍读旧引擎或
+   *   running.effort，导致合并插件路由(sroute:auto:antigravity)与合并内置路由(sroute:auto:openai)在菜单内跳回默认高档、
+   *   丢失选中态，且就地调档缺少 taskEffort: true。遵循 DESIGN.md §4 Select & Dropdown 与 model-selector-unified.md。
+   * - 现有覆盖缺口：此前 #14603 用例只断言收起态 trigger，未展开菜单核对合并插件行与合并内置行的选中态、力度与调档参数。
+   * - 最小失败输入：1) Codex 或运行中 ACP(默认 high) 任务暂存 sroute:auto:antigravity + deferredEffort: 'medium'；
+   *   2) ACP 任务暂存 sroute:auto:openai + deferredEffort: 'medium'。tier: unit(jsdom)。
+   */
+  it('preserves pending merged plugin and built-in route selection and deferred effort in the open dropdown', async () => {
+    const agyLocal = {
+      key: 'antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      name: 'Antigravity-HH',
+      availability: { state: 'available' as const },
+      models: [
+        {
+          id: 'gemini-4-neon',
+          displayName: 'Gemini 4 Neon',
+          efforts: ['low' as const, 'medium' as const, 'high' as const],
+          defaultEffort: 'high' as const,
+          declaredDefaultEffort: 'high' as const,
+        },
+        {
+          id: 'claude-opus-5',
+          displayName: 'Claude Opus 5',
+          efforts: ['low' as const, 'medium' as const, 'high' as const],
+          defaultEffort: 'high' as const,
+          declaredDefaultEffort: 'high' as const,
+        },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    const agyRemote = { ...agyLocal, deviceId: 'cloud-sg', deviceName: '新加坡云', name: 'Antigravity_新加坡云' };
+    const mergedPluginCfg: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId: agyLocal.providerId },
+          { providerId: agyLocal.providerId, agentDeviceId: 'cloud-sg' },
+        ],
+      }],
+      routes: [
+        {
+          id: 'src:neon',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp', providerId: agyLocal.providerId, model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: agyLocal.providerId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
+          ],
+        },
+        {
+          id: 'src:opus',
+          name: 'Claude Opus 5',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp', providerId: agyLocal.providerId, model: 'claude-opus-5' },
+            { agentKind: 'acp', providerId: agyLocal.providerId, agentDeviceId: 'cloud-sg', model: 'claude-opus-5' },
+          ],
+        },
+      ],
+    };
+
+    const onPickMerged = vi.fn(async () => true);
+    const pendingSelection = { type: 'route' as const, id: 'src:neon' };
+    // 场景 A：任务当前跑在 Antigravity(默认 high, effort 未单独记录)，已暂存合并路由 src:neon 且调为 medium。
+    const pluginView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      actualRoute: true,
+      modelId: 'gemini-4-neon',
+      effort: '',
+      modelGroups: {
+        config: mergedPluginCfg,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: 'Antigravity',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredChoiceEditable: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyRemote],
+        active: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon' },
+        running: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      },
+      pluginEngineSession: {
+        providerId: agyLocal.providerId,
+        engine: agyLocal,
+        engineName: agyLocal.name,
+        modelId: 'gemini-4-neon',
+        onSelectModel: vi.fn(),
+      },
+    });
+    const pluginTrigger = screen.getByRole('button', { name: /Gemini 4 Neon/ });
+    await act(async () => { fireEvent.click(pluginTrigger); });
+    const list = await screen.findByRole('listbox', { name: '模型列表' });
+    const neonRow = within(list).getByRole('option', { name: /Gemini 4 Neon/ });
+    const opusRow = within(list).getByRole('option', { name: /Claude Opus 5/ });
+    expect(neonRow.getAttribute('aria-selected')).toBe('true');
+    // 选中行保持已暂存的 medium，不因 running.effort 为空而回弹成默认 high；同块兄弟行仍保持其默认 high。
+    expect(neonRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('medium');
+    expect(opusRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('high');
+
+    // 在合并插件行上直接调档传 taskEffort: true；点击「恢复推荐」传 taskEffort: false(不钉住默认档)；直接点模型行本身则不带 taskEffort。
+    await act(async () => { fireEvent.contextMenu(neonRow); });
+    const rowSlider = await screen.findByRole('slider', { hidden: true });
+    await act(async () => { fireEvent.keyDown(rowSlider, { key: 'ArrowLeft' }); });
+    expect(onPickMerged).toHaveBeenLastCalledWith(pendingSelection, { effort: 'low', taskEffort: true });
+    const pluginResetBtn = within(screen.getByTestId('unified-model-config-flyout')).getByText(/恢复推荐|recommended|unified\.reset/i);
+    await act(async () => { fireEvent.click(pluginResetBtn); });
+    expect(onPickMerged).toHaveBeenLastCalledWith(pendingSelection, { taskEffort: false });
+
+    await act(async () => { fireEvent.click(opusRow); });
+    expect(onPickMerged).toHaveBeenLastCalledWith({ type: 'route', id: 'src:opus' }, {});
+    pluginView.unmount();
+
+    // 场景 B：ACP 任务暂存合并内置路由(sroute:auto:openai, gpt-6, deferredEffort: 'medium')：
+    // 旧 ACP 不抢走选中态，内置合并行显示选中与 medium，调档走 onPickMerged 更新暂存路由而不写旧模型的 onEffortChange。
+    providersRef.providers = [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        source: 'builtin',
+        connected: true,
+        agents: ['codex'],
+        routing: { codex: { enabled: true } },
+        models: {
+          codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFastMode: true }],
+        },
+      },
+      {
+        id: 'byok-openai',
+        name: 'OpenAI BYOK',
+        source: 'organization',
+        logoKind: 'openai-spectrum',
+        connected: true,
+        agents: ['codex'],
+        routing: { codex: { enabled: true } },
+        models: {
+          codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFastMode: true }],
+        },
+      },
+    ];
+    const mergedBuiltInCfg: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        strategy: 'expiring',
+        auto: true,
+        sources: [{ providerId: 'openai' }, { providerId: 'byok-openai' }],
+      }],
+      routes: [{
+        id: 'src:gpt6',
+        name: 'GPT-6',
+        strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' },
+          { agentKind: 'codex', providerId: 'byok-openai', model: 'gpt-6' },
+        ],
+      }],
+    };
+    const onBuiltInPickMerged = vi.fn(async () => true);
+    const onLegacyEffortChange = vi.fn();
+    const acpBuiltInView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      actualRoute: true,
+      vendorKey: undefined,
+      modelId: 'gemini-4-neon',
+      currentProviderId: agyLocal.providerId,
+      effort: 'high',
+      fastMode: true,
+      onEffortChange: onLegacyEffortChange,
+      modelGroups: {
+        config: mergedBuiltInCfg,
+        active: { type: 'route', id: 'src:gpt6' },
+        managedMeta: {
+          selection: { type: 'route', id: 'src:gpt6' },
+          routeName: 'OpenAI',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredChoiceEditable: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onPickMerged: onBuiltInPickMerged,
+      },
+      pluginEngines: {
+        engines: [agyLocal],
+        active: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon', effort: 'high' },
+        running: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon', effort: 'high' },
+        onSelect: vi.fn(),
+      },
+      pluginEngineSession: {
+        providerId: agyLocal.providerId,
+        engine: agyLocal,
+        engineName: agyLocal.name,
+        modelId: 'gemini-4-neon',
+        effort: 'high',
+        onSelectModel: vi.fn(),
+      },
+    });
+    const builtInTrigger = screen.getByRole('button', { name: /GPT-6/ });
+    await act(async () => { fireEvent.click(builtInTrigger); });
+    const builtInList = await screen.findByRole('listbox', { name: '模型列表' });
+    const gptRow = within(builtInList).getByRole('option', { name: /GPT-6/ });
+    expect(gptRow.getAttribute('aria-selected')).toBe('true');
+    // 行上显示已暂存的 medium，且不继承旧会话的 Fast 闪电。
+    expect(gptRow.textContent?.toLowerCase()).toContain('medium');
+    await act(async () => { fireEvent.contextMenu(gptRow); });
+    const builtInSlider = await screen.findByRole('slider', { hidden: true });
+    await act(async () => { fireEvent.keyDown(builtInSlider, { key: 'ArrowLeft' }); });
+    expect(onBuiltInPickMerged).toHaveBeenCalledWith(
+      { type: 'route', id: 'src:gpt6' },
+      expect.objectContaining({ effort: 'low', taskEffort: true }),
+    );
+    expect(onLegacyEffortChange).not.toHaveBeenCalled();
+    acpBuiltInView.unmount();
+
+    // 场景 C：真实 Claude 会话(带 sessionEngineFilter: currentAgent/runtimeAgent = 'claude-code'、modelMemory、Fast/Thinking 回调)
+    // 暂存跨引擎 OpenAI Codex-only 合并路由(src:gpt6, deferredEffort: 'medium')：
+    // 不被旧会话 currentAgent 卡死，GPT-6 仍为 live 选中行并显示 medium，隐藏待切换行上的 Fast 开关防写穿记忆，
+    // 调档走 onPickMerged，点「恢复推荐」发 { taskEffort: false } 清暂存覆盖而不写旧会话或 modelMemory。
+    providersRef.providers = [
+      ...providersRef.providers,
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        source: 'builtin',
+        connected: true,
+        agents: ['claude-code'],
+        routing: { 'claude-code': { enabled: true } },
+        models: {
+          'claude-code': [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }],
+        },
+      },
+    ];
+    onBuiltInPickMerged.mockClear();
+    const setEffortMemory = vi.fn();
+    const setFastMemory = vi.fn();
+    const setThinkingMemory = vi.fn();
+    const onFastModeChange = vi.fn();
+    const onThinkingChange = vi.fn();
+    const claudeBuiltInView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      actualRoute: true,
+      vendorKey: 'cc',
+      modelId: 'claude-sonnet-4-6',
+      currentProviderId: 'anthropic',
+      effort: 'high',
+      fastMode: true,
+      thinkingEnabled: false,
+      onEffortChange: onLegacyEffortChange,
+      onFastModeChange,
+      onThinkingChange,
+      modelMemory: {
+        getEffort: () => undefined,
+        setEffort: setEffortMemory,
+        getFast: () => false,
+        setFast: setFastMemory,
+        getThinking: () => true,
+        setThinking: setThinkingMemory,
+      },
+      sessionEngineFilter: {
+        currentAgent: 'claude-code',
+        runtimeAgent: 'claude-code',
+        onCrossEngineSelect: vi.fn(),
+      },
+      modelGroups: {
+        config: mergedBuiltInCfg,
+        active: { type: 'route', id: 'src:gpt6' },
+        managedMeta: {
+          selection: { type: 'route', id: 'src:gpt6' },
+          routeName: 'OpenAI',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredChoiceEditable: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onPickMerged: onBuiltInPickMerged,
+      },
+    });
+    const claudePendingTrigger = screen.getByRole('button', { name: /GPT-6/ });
+    await act(async () => { fireEvent.click(claudePendingTrigger); });
+    const claudeList = await screen.findByRole('listbox', { name: '模型列表' });
+    const claudeGptRow = within(claudeList).getByRole('option', { name: /GPT-6/ });
+    expect(claudeGptRow.getAttribute('aria-selected')).toBe('true');
+    expect(claudeGptRow.textContent?.toLowerCase()).toContain('medium');
+    await act(async () => { fireEvent.contextMenu(claudeGptRow); });
+    // 待切换合并行的快捷菜单不暴露 Fast 开关，防止误写全局 modelMemory 或污染旧会话。
+    expect(screen.queryByRole('switch')).toBeNull();
+    const claudeSlider = await screen.findByRole('slider', { hidden: true });
+    await act(async () => { fireEvent.keyDown(claudeSlider, { key: 'ArrowLeft' }); });
+    expect(onBuiltInPickMerged).toHaveBeenCalledWith(
+      { type: 'route', id: 'src:gpt6' },
+      expect.objectContaining({ effort: 'low', taskEffort: true }),
+    );
+    const builtInResetBtn = within(screen.getByTestId('unified-model-config-flyout')).getByText(/恢复推荐|recommended|unified\.reset/i);
+    await act(async () => { fireEvent.click(builtInResetBtn); });
+    expect(onBuiltInPickMerged).toHaveBeenLastCalledWith(
+      { type: 'route', id: 'src:gpt6' },
+      { taskEffort: false },
+    );
+    expect(setEffortMemory).not.toHaveBeenCalled();
+    expect(setFastMemory).not.toHaveBeenCalled();
+    expect(setThinkingMemory).not.toHaveBeenCalled();
+    expect(onFastModeChange).not.toHaveBeenCalled();
+    expect(onThinkingChange).not.toHaveBeenCalled();
+    expect(onLegacyEffortChange).not.toHaveBeenCalled();
+    claudeBuiltInView.unmount();
+
+    // 场景 C1b：Pi 目标候选(thinkingToggle: true)在旧会话 thinkingEnabled = false 时，点「恢复推荐」不因卸载 live thinking 回调失败。
+    onBuiltInPickMerged.mockClear();
+    const piMergedCfg: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        strategy: 'expiring',
+        auto: true,
+        sources: [{ providerId: 'pi-prov' }],
+      }],
+      routes: [{
+        id: 'src:pi-model',
+        name: 'Pi Thinker',
+        strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'pi', providerId: 'pi-prov', model: 'pi-thinker' }],
+      }],
+    };
+    providersRef.providers = [
+      ...providersRef.providers,
+      {
+        id: 'pi-prov',
+        name: 'Pi Provider',
+        source: 'builtin',
+        connected: true,
+        agents: ['pi'],
+        routing: { pi: { enabled: true } },
+        models: {
+          pi: [{ id: 'pi-thinker', name: 'Pi Thinker', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingToggle: true }],
+        },
+      },
+    ];
+    const piPendingView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      actualRoute: true,
+      vendorKey: 'cc',
+      modelId: 'claude-sonnet-4-6',
+      currentProviderId: 'anthropic',
+      effort: 'high',
+      thinkingEnabled: false,
+      onEffortChange: onLegacyEffortChange,
+      onThinkingChange,
+      sessionEngineFilter: {
+        currentAgent: 'claude-code',
+        runtimeAgent: 'claude-code',
+        onCrossEngineSelect: vi.fn(),
+      },
+      modelGroups: {
+        config: piMergedCfg,
+        active: { type: 'route', id: 'src:pi-model' },
+        managedMeta: {
+          selection: { type: 'route', id: 'src:pi-model' },
+          routeName: 'OpenAI',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredChoiceEditable: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onPickMerged: onBuiltInPickMerged,
+      },
+    });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Pi Thinker/ })); });
+    const piList = await screen.findByRole('listbox', { name: '模型列表' });
+    const piRow = within(piList).getByRole('option', { name: /Pi Thinker/ });
+    await act(async () => { fireEvent.contextMenu(piRow); });
+    const piResetBtn = within(screen.getByTestId('unified-model-config-flyout')).getByText(/恢复推荐|recommended|unified\.reset/i);
+    await act(async () => { fireEvent.click(piResetBtn); });
+    expect(onBuiltInPickMerged).toHaveBeenLastCalledWith(
+      { type: 'route', id: 'src:pi-model' },
+      { taskEffort: false },
+    );
+    expect(onThinkingChange).not.toHaveBeenCalled();
+    piPendingView.unmount();
+
+    // 场景 C2：旧被控端(61d72d0229，pendingSwitch: true 但省略 deferredChoiceEditable)保留暂存高亮与 medium 展示，
+    // 待切换行停用原地调档与恢复推荐，不向旧端发送无保护覆盖。
+    onBuiltInPickMerged.mockClear();
+    onPickMerged.mockClear();
+    const legacyHostPluginView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      actualRoute: true,
+      modelId: 'gemini-4-neon',
+      effort: '',
+      modelGroups: {
+        config: mergedPluginCfg,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: 'Antigravity',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyRemote],
+        active: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon' },
+        running: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      },
+    });
+    const legacyPluginTrigger = screen.getByRole('button', { name: /Gemini 4 Neon/ });
+    await act(async () => { fireEvent.click(legacyPluginTrigger); });
+    const legacyPluginList = await screen.findByRole('listbox', { name: '模型列表' });
+    const legacyNeonRow = within(legacyPluginList).getByRole('option', { name: /Gemini 4 Neon/ });
+    expect(legacyNeonRow.getAttribute('aria-selected')).toBe('true');
+    expect(legacyNeonRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('medium');
+    expect(legacyNeonRow.querySelector('button[data-plugin-engine-effort]')).toBeNull();
+    expect(legacyNeonRow.querySelector('[data-row-customize]')).toBeNull();
+    // 同一旧被控端下，兄弟合并子路由(src:opus)仍允许直接从行尾配置选择新目标及思考档。
+    const legacyOpusRow = within(legacyPluginList).getByRole('option', { name: /Claude Opus 5/ });
+    await act(async () => { fireEvent.contextMenu(legacyOpusRow); });
+    const legacyOpusSlider = await screen.findByRole('slider', { hidden: true });
+    await act(async () => { fireEvent.keyDown(legacyOpusSlider, { key: 'ArrowLeft' }); });
+    expect(onPickMerged).toHaveBeenLastCalledWith({ type: 'route', id: 'src:opus' }, { effort: 'medium', taskEffort: true });
+    legacyHostPluginView.unmount();
+
+    // 场景 D：直接选具体模型在途(pluginEnginePending / sessionEngineFilter.pendingTarget)压过尚未清掉的旧待切换路由：
+    // 面板不得把刚直选的真实成员或内置模型重新劫持回旧 sroute: 合并行。
+    const directPluginView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      actualRoute: true,
+      modelId: 'gemini-4-neon',
+      pluginEnginePending: {
+        providerId: agyLocal.providerId,
+        engine: agyLocal,
+        engineName: agyLocal.name,
+        modelId: 'gemini-4-neon',
+      },
+      modelGroups: {
+        config: mergedPluginCfg,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: 'Antigravity',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyRemote],
+        active: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon', effort: 'high' },
+        running: { providerId: agyRemote.providerId, deviceId: 'cloud-sg', modelId: 'gemini-4-neon', effort: 'high' },
+        onSelect: vi.fn(),
+      },
+    });
+    const directTrigger = screen.getByRole('button', { expanded: false });
+    expect(directTrigger.textContent).toContain('Gemini 4 Neon');
+    await act(async () => { fireEvent.click(directTrigger); });
+    // 左栏落在刚直选的真实插件引擎 Antigravity-HH，而不是智能路由的合并格。
+    const directList = await screen.findByRole('listbox', { name: '模型列表' });
+    const directRow = within(directList).getByRole('option', { name: /Gemini 4 Neon/ });
+    expect(directRow.getAttribute('aria-selected')).toBe('true');
+    expect(directRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('high');
+    directPluginView.unmount();
+
+    // 场景 E：已落地(pendingSwitch 为空)的跨 wire ID 合并插件引擎成员(远端 models/gemini-4-neon vs 代表行 gemini-4-neon)：
+    // 打开面板仍准确高亮合并代表行并显示其运行力度。
+    const agyCrossWireRemote = {
+      ...agyRemote,
+      models: [{ ...agyRemote.models[0]!, id: 'models/gemini-4-neon' }],
+    };
+    const crossWireCfg: ModelGroupsConfig = {
+      sourceRoutes: mergedPluginCfg.sourceRoutes,
+      routes: [{
+        id: 'src:neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp', providerId: agyLocal.providerId, model: 'gemini-4-neon' },
+          { agentKind: 'acp', providerId: agyCrossWireRemote.providerId, agentDeviceId: 'cloud-sg', model: 'models/gemini-4-neon' },
+        ],
+      }],
+    };
+    const crossWireView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      actualRoute: true,
+      modelId: 'models/gemini-4-neon',
+      modelGroups: {
+        config: crossWireCfg,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: 'Antigravity',
+          isSourceRoute: true,
+          autoSwitch: true,
+        },
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyCrossWireRemote],
+        active: { providerId: agyCrossWireRemote.providerId, deviceId: 'cloud-sg', modelId: 'models/gemini-4-neon', effort: 'medium' },
+        running: { providerId: agyCrossWireRemote.providerId, deviceId: 'cloud-sg', modelId: 'models/gemini-4-neon', effort: 'medium' },
+        onSelect: vi.fn(),
+      },
+    });
+    const crossWireTrigger = screen.getByRole('button', { name: /Gemini 4 Neon|Antigravity/i });
+    await act(async () => { fireEvent.click(crossWireTrigger); });
+    const crossWireList = await screen.findByRole('listbox', { name: '模型列表' });
+    const crossWireRow = within(crossWireList).getByRole('option', { name: /Gemini 4 Neon/ });
+    expect(crossWireRow.getAttribute('aria-selected')).toBe('true');
+    expect(crossWireRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('medium');
+    // 已落地合并 ACP 行从 medium 点「恢复推荐」携带默认档 'high'(不带 taskEffort: true)，既清覆盖又把运行模型切回默认档。
+    await act(async () => { fireEvent.contextMenu(crossWireRow); });
+    const settledResetBtn = within(screen.getByTestId('unified-model-config-flyout')).getByText(/恢复推荐|recommended|unified\.reset/i);
+    await act(async () => { fireEvent.click(settledResetBtn); });
+    expect(onPickMerged).toHaveBeenLastCalledWith(pendingSelection, { effort: 'high' });
+    crossWireView.unmount();
+
+    // 场景 F：同真实 ACP 成员已切到另一模型(claude-opus-5)，旧 child(src:neon)绑定补丁尚未清掉时，
+    // mapSelection 按 child 候选精确校验模型 ID，不把 claude-opus-5 误画为旧 child src:neon。
+    const staleChildView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      actualRoute: true,
+      modelId: 'claude-opus-5',
+      modelGroups: {
+        config: mergedPluginCfg,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: 'Antigravity',
+          isSourceRoute: true,
+          autoSwitch: true,
+        },
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyRemote],
+        active: { providerId: agyLocal.providerId, modelId: 'claude-opus-5', effort: 'high' },
+        running: { providerId: agyLocal.providerId, modelId: 'claude-opus-5', effort: 'high' },
+        onSelect: vi.fn(),
+      },
+    });
+    const staleChildTrigger = screen.getByRole('button', { expanded: false });
+    await act(async () => { fireEvent.click(staleChildTrigger); });
+    const staleChildList = await screen.findByRole('listbox', { name: '模型列表' });
+    // 落在真实成员 Antigravity-HH 的 Claude Opus 5，而不是合并路由下的旧 Gemini 4 Neon。
+    const opusDirectRow = within(staleChildList).getByRole('option', { name: /Claude Opus 5/ });
+    expect(opusDirectRow.getAttribute('aria-selected')).toBe('true');
+    staleChildView.unmount();
   });
 });

@@ -197,6 +197,8 @@ export interface UnifiedSelectedRow {
   rowModelId: string;
   /** 该次选中由配置浮层的「恢复推荐」触发；草稿层据此删除 override 而不是重新记忆。 */
   resetToRecommended?: true;
+  /** 该次配置动作明确来自推理强度调节（区分 Fast / Harness / 恢复推荐）。 */
+  explicitEffort?: true;
 }
 
 export interface UnifiedModelPanelProps {
@@ -268,6 +270,12 @@ export interface UnifiedModelPanelProps {
   selectedFavoriteUid?: string | null;
   /** 会话 / 草稿当前真正在用的引擎 —— 判定「这行是不是 live 选中行」。 */
   liveAgentKind: AgentKind | null;
+  /** 当前选中行是尚未落地的待切换路由投影：只响应推理强度调节，隔离旧会话 Fast / Thinking 与虚拟行全局记忆写穿。 */
+  pendingLiveRow?: boolean;
+  /** 待切换路由来自不支持 CAS 原地编辑的旧被控端或具体运行时切换意图：保留暂存展示，停用原地调档。 */
+  pendingEffortReadOnly?: boolean;
+  /** 待切换路由行点击「恢复推荐」时的任务级回调(清暂存覆盖并保留其它暂存选项，不写全局记忆或旧会话)。 */
+  onResetPendingEffort?: () => void | boolean | Promise<void | boolean>;
   /** live 选中行的 Fast 实时值(会话 = live;草稿 = 调用方派生)。 */
   fastMode?: boolean | 'ultrafast';
   /** live 选中行的深度实时值(同上)。 */
@@ -391,6 +399,7 @@ export interface UnifiedModelPanelProps {
        * 取消 / 失败时锚点一点不动,与 override / 收藏的清理同一条「成功才落」规则。
        */
       favoriteUid?: string | null;
+      explicitEffort?: true;
     }) => void | boolean | Promise<void | boolean>;
   };
   /**
@@ -586,6 +595,9 @@ function UnifiedModelPanelContent({
   selected,
   selectedFavoriteUid = null,
   liveAgentKind,
+  pendingLiveRow = false,
+  pendingEffortReadOnly = false,
+  onResetPendingEffort,
   fastMode = false,
   selectedEffort,
   thinkingEnabled = true,
@@ -1182,7 +1194,7 @@ function UnifiedModelPanelContent({
       // fastOnOf 的选中行分支同语义)。
       const live = isLiveRow(entry, resolved);
       const thinkingCustomized = resolved.agent === 'pi' && resolved.capability?.thinkingToggle === true &&
-        (live ? !thinkingEnabled : modelMemory?.getThinking?.(
+        (live ? (!pendingLiveRow && !thinkingEnabled) : modelMemory?.getThinking?.(
           resolved.agent, entry.providerId, resolved.wireModelId ?? entry.modelId,
         ) === false);
       const base = thinkingCustomized ? { ...resolved, customized: true } : resolved;
@@ -1190,11 +1202,13 @@ function UnifiedModelPanelContent({
       const efforts: readonly string[] = base.efforts;
       const liveEffort =
         selectedEffort && efforts.includes(selectedEffort) ? selectedEffort : base.effort;
-      const liveFast = base.fastCapable ? fastMode : false;
-      if (liveEffort === base.effort && liveFast === base.fast) return base;
+      const liveFastCapable = pendingLiveRow ? false : base.fastCapable;
+      const liveFast = liveFastCapable ? fastMode : false;
+      if (liveEffort === base.effort && liveFast === base.fast && liveFastCapable === base.fastCapable) return base;
       return {
         ...base,
         effort: liveEffort,
+        fastCapable: liveFastCapable,
         fast: liveFast,
         customized:
           base.customized ||
@@ -1216,6 +1230,7 @@ function UnifiedModelPanelContent({
       thinkingMemoryVersion,
       thinkingEnabled,
       modelMemory,
+      pendingLiveRow,
       selected.modelId,
       selected.providerId,
       selectedEffort,
@@ -2421,8 +2436,9 @@ function UnifiedModelPanelContent({
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
         // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
         onSelect={() => selectRow(row.anchor, config, starredFavorite, row.entry)}
-        // 行尾强度标的小浮层:凡是能调配置的入口都给(对话、定时任务、IM、Hook、Worker、插件任务等)。
-        {...(configurationEnabled === true && !recentRow ? {
+        // 行尾强度标的小浮层:凡是能调配置的入口都给(对话、定时任务、IM、Hook、Worker、插件任务等);
+        // 旧被控端等不支持原地编辑的待切行保持只读展示。
+        {...(configurationEnabled === true && !recentRow && !(pendingLiveRow && pendingEffortReadOnly && isLiveRow(row.entry, config)) ? {
           onQuickConfig: toggleQuickMenu,
           quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
         } : {})}
@@ -2980,6 +2996,7 @@ function UnifiedModelPanelContent({
                 disabled={
                   interactionDisabled ||
                   actionPending ||
+                  (pendingLiveRow && pendingEffortReadOnly && isLiveRow(target.entry, config)) ||
                   !!isRouteDisabled?.(
                     target.entry.providerId,
                     config.wireModelId ?? target.entry.modelId,
@@ -3006,7 +3023,7 @@ function UnifiedModelPanelContent({
                 // Favorites/recents are configuration copies whose existing
                 // schema does not contain thinking. Do not edit live state or
                 // global model memory while inspecting one of those copies.
-                thinking={target.favorite || target.recent ? undefined : {
+                thinking={target.favorite || target.recent || (pendingLiveRow && isLiveRow(target.entry, config)) ? undefined : {
                   enabled: isLiveRow(target.entry, config) ? thinkingEnabled
                     : modelMemory?.getThinking?.(config.agent, target.entry.providerId,
                         config.wireModelId ?? target.entry.modelId) ?? true,
@@ -3022,10 +3039,20 @@ function UnifiedModelPanelContent({
                     });
                   },
                 }}
-                onResetToRecommended={() => {
-                  void Promise.resolve(resetToRecommended(target.anchor, target.entry, config))
-                    .finally(() => refreshThinkingMemory(value => value + 1));
-                }}
+                onResetToRecommended={
+                  pendingLiveRow && isLiveRow(target.entry, config)
+                    ? (onResetPendingEffort && !pendingEffortReadOnly
+                        ? () => {
+                            void runExternal(async () => {
+                              await onResetPendingEffort();
+                            });
+                          }
+                        : noop)
+                    : () => {
+                        void Promise.resolve(resetToRecommended(target.anchor, target.entry, config))
+                          .finally(() => refreshThinkingMemory(value => value + 1));
+                      }
+                }
                 onAddFavorite={() => addFavorite(target.anchor, config)}
                 onRemoveFavorite={() => removeFavorite(target.anchor, target.entry)}
               />

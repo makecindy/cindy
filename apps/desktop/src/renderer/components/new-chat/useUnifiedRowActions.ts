@@ -955,7 +955,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     // 同时污染那张表。anchor.modelId 只是行身份,不是可以发出去的东西。
     if ((!modelMemory || modelMemory.supportsAgent?.(config.agent) === false) && onConfigure) {
       // 第 4 参(preferredEntry)不传 —— 「配置应用」不是一次模型选择,最近使用不在此记录。
-      return selectRow(anchor, { ...config, effort }, undefined, undefined, true);
+      return selectRow(anchor, { ...config, effort }, undefined, undefined, 'effort');
     }
     if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
       kind: 'set-effort' as const, agent: config.agent, providerId: anchor.providerId, model, effort,
@@ -1302,10 +1302,11 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     config: UnifiedRowConfig,
     favorite?: ModelFavoriteItem,
     entry?: UnifiedModelEntry,
-    configuring = false,
+    configuring: boolean | 'effort' = false,
   ): ActionResult => {
     if (interactionDisabled) return;
     const effort = config.effort ?? '';
+    const explicitEffort = configuring === 'effort';
     // 跨引擎选择不走普通 onSelect(那条链路只换 model / provider):交给调用方的切换事务
     // (performAgentSwitch —— 确认弹窗、上下文重建等语义都在那边;深度与 Fast 按行上
     // 显示的目标值显式带过去,不带旧引擎的实时值)。
@@ -1330,6 +1331,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
             // 也要能压过目标记忆里残留的「开」(2026-08-17 review)。
             fast: config.fast,
             favoriteUid: favorite ? favorite.uid : null,
+            ...(explicitEffort ? { explicitEffort: true as const } : {}),
           })
         : // 生效引擎 / Fast / 收藏锚点随选中一起交出去:调用方(M5 新会话)要按它派生
           // newMakerDraft 的 vendor,再重推一遍必然与行上显示的三元组漂移。
@@ -1342,6 +1344,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
               fast: config.fast,
               favoriteUid: favorite ? favorite.uid : null,
               rowModelId: anchor.modelId,
+              ...(explicitEffort ? { explicitEffort: true as const } : {}),
             },
           );
     return rememberRecentModel(result, entry, config);

@@ -12170,13 +12170,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     },
     readSessionModelChoice: modelChoiceStore.read,
-    saveDeferredRouteChoice: async (sessionId, selection, options) => {
+    saveDeferredRouteChoice: async (sessionId, selection, options, expectedRaw) => {
       const owner = captureSessionRuntimeControlOwnerEpoch();
-      await modelChoiceStore.write(sessionId, { kind: 'route', selection, options });
+      if (expectedRaw !== undefined) {
+        try {
+          await modelChoiceStore.write(sessionId, { kind: 'route', selection, options }, expectedRaw);
+        } catch (err) {
+          if ((err as { code?: string } | null)?.code === 'HARNESS_SWITCH_NOT_READY') return false;
+          throw err;
+        }
+      } else {
+        await modelChoiceStore.write(sessionId, { kind: 'route', selection, options });
+      }
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while saving the route');
       agentSwitchPending.forget(sessionId);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
       await broadcastSessionRuntimeProjection(sessionId);
+      return true;
     },
     cancelDeferredRouteChoice: async (sessionId) => {
       const owner = captureSessionRuntimeControlOwnerEpoch();

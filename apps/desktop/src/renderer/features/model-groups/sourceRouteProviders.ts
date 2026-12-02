@@ -334,7 +334,13 @@ export function withSourceRouteProviders(
 export interface SourceRoutePluginEngines {
   engines: PluginEngineChoice[];
   hit(providerId: string | null | undefined, modelId: string): SourceRouteHit | null;
-  shownAs(providerId: string | null | undefined, activeRouteId?: string | null, deviceId?: string | null): string | null;
+  shownAs(
+    providerId: string | null | undefined,
+    activeRouteId?: string | null,
+    deviceId?: string | null,
+    modelId?: string | null,
+  ): string | null;
+  shownModelId(activeRouteId?: string | null): string | null;
   shortName(providerId: string): string | null;
 }
 
@@ -351,10 +357,19 @@ export function withSourceRoutePluginEngines(
   _keepMembers = false,
 ): SourceRoutePluginEngines {
   const routes = (config?.sourceRoutes ?? []).filter((route) => !route.hidden);
-  const none: SourceRoutePluginEngines = { engines: [...engines], hit: () => null, shownAs: () => null, shortName: () => null };
+  const none: SourceRoutePluginEngines = {
+    engines: [...engines],
+    hit: () => null,
+    shownAs: () => null,
+    shownModelId: () => null,
+    shortName: () => null,
+  };
   if (!config || routes.length === 0 || engines.length === 0) return none;
   const hits = new Map<string, SourceRouteHit>();
   const byRoute = new Map<string, string>();
+  const routeRepModel = new Map<string, string>();
+  const routeMembers = new Map<string, Set<string>>();
+  const childMembers = new Map<string, Set<string>>();
   const shortNames = new Map<string, string>();
   const virtual: PluginEngineChoice[] = [];
   for (const route of routes) {
@@ -381,7 +396,22 @@ export function withSourceRoutePluginEngines(
     let hasUsableCandidate = false;
     for (const child of config.routes) {
       if (child.parent?.id !== route.id || child.hidden) continue;
-      let picked: { candidate: ModelGroupCandidate; member: PluginEngineChoice; model?: PluginEngineModel } | null = null;
+      type PickedRepresentative = {
+        candidate: ModelGroupCandidate;
+        member: PluginEngineChoice;
+        model?: PluginEngineModel;
+      };
+      const selectRepresentative = (
+        current: PickedRepresentative | null,
+        next: PickedRepresentative,
+      ): PickedRepresentative => {
+        if (isMemberUsable(next.member) && (!current || !isMemberUsable(current.member))) {
+          return next;
+        }
+        return current ?? next;
+      };
+      let picked: PickedRepresentative | null = null;
+      const validChildCandidates = new Set<string>();
       for (const candidate of child.candidates) {
         if (candidate.off || candidate.agentKind !== 'acp') continue;
         const member = members.find((engine) =>
@@ -389,34 +419,32 @@ export function withSourceRoutePluginEngines(
         if (!member) continue;
         if (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL) {
           if (member.defaultModelAllowed === false) continue;
-          if (isMemberUsable(member)) {
-            picked = { candidate, member };
-            break;
-          }
-          picked ??= { candidate, member };
+          validChildCandidates.add(`${memberKey(member.deviceId, member.providerId)}\u0000${candidate.model}`);
+          picked = selectRepresentative(picked, { candidate, member });
           continue;
         }
         const model = member.models.find((item) => item.id === candidate.model);
         if (!model) continue;
-        if (isMemberUsable(member)) {
-          picked = { candidate, member, model };
-          break;
-        }
-        picked ??= { candidate, member, model };
+        validChildCandidates.add(`${memberKey(member.deviceId, member.providerId)}\u0000${candidate.model}`);
+        picked = selectRepresentative(picked, { candidate, member, model });
       }
       if (!picked) continue;
+      childMembers.set(child.id, validChildCandidates);
       if (isMemberUsable(picked.member)) hasUsableCandidate = true;
       if (picked.model) {
         models.push({ ...picked.model, displayName: child.name });
         hits.set(`${id}\u0000${picked.model.id}`, { route: child, candidate: picked.candidate });
+        routeRepModel.set(child.id, picked.model.id);
       } else {
         allowDefault = true;
         hits.set(`${id}\u0000${PLUGIN_ENGINE_DEFAULT_MODEL}`, { route: child, candidate: picked.candidate });
+        routeRepModel.set(child.id, PLUGIN_ENGINE_DEFAULT_MODEL);
       }
       byRoute.set(child.id, id);
     }
     const children = config.routes.filter((child) => child.parent?.id === route.id);
     if (models.length === 0 && !allowDefault && !(children.length > 0 && children.every((child) => child.hidden))) continue;
+    routeMembers.set(id, seenMembers);
     const orderedModels = route.strategy === 'expiring' && config.autoModelPriorities
       ? sortAutoModelsByPriority(models, config.autoModelPriorities)
       : models;
@@ -447,7 +475,16 @@ export function withSourceRoutePluginEngines(
   return {
     engines: [...virtual, ...engines],
     hit: (providerId, modelId) => (providerId ? hits.get(`${providerId}\u0000${modelId}`) ?? null : null),
-    shownAs: (_providerId, activeRouteId) => (activeRouteId ? byRoute.get(activeRouteId) ?? null : null),
+    shownAs: (providerId, activeRouteId, deviceId, modelId) => {
+      const id = activeRouteId ? byRoute.get(activeRouteId) ?? null : null;
+      if (!id) return null;
+      if (!providerId) return id;
+      if (modelId !== undefined && modelId !== null) {
+        return childMembers.get(activeRouteId!)?.has(`${memberKey(deviceId, providerId)}\u0000${modelId}`) ? id : null;
+      }
+      return routeMembers.get(id)?.has(memberKey(deviceId, providerId)) ? id : null;
+    },
+    shownModelId: (activeRouteId) => (activeRouteId ? routeRepModel.get(activeRouteId) ?? null : null),
     shortName: (providerId) => shortNames.get(providerId) ?? null,
   };
 }

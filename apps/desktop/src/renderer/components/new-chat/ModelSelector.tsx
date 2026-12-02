@@ -1384,6 +1384,8 @@ export interface ModelSelectorContentBaseProps {
   discoveringModels?: boolean;
   /** 外层异步切换进行中时锁住已打开面板，避免重复提交互相覆盖。 */
   interactionDisabled?: boolean;
+  /** 外层已有直接模型选择在途，压过尚未清掉的待生效路由回流时置 true。 */
+  pendingSelection?: boolean;
 }
 
 function vendorKeyToAgentKind(v?: 'cc' | 'codex' | 'pi'): AgentKind | null {
@@ -1478,7 +1480,7 @@ const NO_MODEL_SELECTION = { providerId: null, modelId: '' } as const;
 
 function ModelSelectorContentView({
   pluginModels,
-  modelGroups: modelGroupsProp,
+  modelGroups: rawModelGroupsProp,
   readModelGroupDevices,
   pluginEngines,
   providersOverride,
@@ -1527,6 +1529,7 @@ function ModelSelectorContentView({
   agentSwitch,
   discoveringModels = false,
   interactionDisabled = false,
+  pendingSelection = false,
   pickerOpen = true,
   activeRouteEffort,
   gatewayPricing,
@@ -1553,6 +1556,14 @@ function ModelSelectorContentView({
   // ── 远程 Agent:面板在本机目录与其他电脑的目录之间切换浏览 ─────────────────────
   // 打开时停在草稿当前的落点(Agent 在哪台电脑就先列哪台);左侧栏点到另一台电脑的供应商时,
   // 下面整套目录(能力 / 供应商 / 可见性 / 用量 / 收藏)都随 deviceId 换成那台电脑的。
+  // 直接模型选择在途(pendingSelection = true)时，尚未清掉的旧待切换路由(pendingSwitch = true)已被取代；已落库绑定不受影响。
+  const modelGroupsProp = useMemo(
+    () =>
+      rawModelGroupsProp?.managedMeta?.pendingSwitch === true && pendingSelection
+        ? { ...rawModelGroupsProp, active: null, managedMeta: null, onDetach: undefined }
+        : rawModelGroupsProp,
+    [rawModelGroupsProp, pendingSelection],
+  );
   const remoteAgentDeviceId = remoteAgent?.selectedDeviceId ?? null;
   // 统一判定智能路由与合并供应商路由模式：决定初始浏览目录、跨机目录宿主以及是否保留具体成员单列。
   const routingMode = useMemo(
@@ -1768,6 +1779,7 @@ function ModelSelectorContentView({
   }, [readModelGroupDevices]);
   const smartRouting = useModelSelectorSmartRouting({
     modelGroupsProp,
+    pendingSelection,
     routingMode: homeSourceRouteConfig === rawHomeSourceRouteConfig
       ? routingMode
       : { ...routingMode, homeSourceRouteConfig },
@@ -1790,6 +1802,7 @@ function ModelSelectorContentView({
     currentProviderId,
     shownModelId,
     activeSourceRoute,
+    pendingBuiltInSourceRoute,
     effectivePluginEngines,
     resolveStoredProviderAlias,
     resolveStoredIdentity,
@@ -3981,10 +3994,12 @@ function ModelSelectorContentView({
     const withAgentDevice = remoteAgent ? { agentDevice: remoteBrowseDevice } : {};
     // 浏览的不是草稿当前落点的目录时,没有任何一行是「正在用的那一行」;归组的任务在组那一项里显示为正在用的。
     const panelSelection = browsingSelectionCatalog
-      ? {
-          providerId: configurationEnabled === 'harness' ? (currentProviderId ?? null) : activeSourceId,
-          modelId: configurationEnabled === 'harness' ? modelId : shownModelId,
-        }
+      ? pendingBuiltInSourceRoute
+        ? { providerId: pendingBuiltInSourceRoute.providerId, modelId: pendingBuiltInSourceRoute.modelId }
+        : {
+            providerId: configurationEnabled === 'harness' ? (currentProviderId ?? null) : activeSourceId,
+            modelId: configurationEnabled === 'harness' ? modelId : shownModelId,
+          }
       : browsingBoundGroupEntry
         ? { providerId: boundEntry!.providerId, modelId }
         : { providerId: null, modelId: '' };
@@ -4328,19 +4343,41 @@ function ModelSelectorContentView({
             selected={followSession?.active || pluginModels?.active
               || (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
               || (effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
-              || pluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
+              || effectivePluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
             selectedFavoriteUid={browsingSelectionCatalog && !pluginModels?.active
+              && !pendingBuiltInSourceRoute
               && !(!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
               && !(effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
-              && !pluginEngines?.active
+              && !effectivePluginEngines?.active
               ? selectedFavoriteUid : null}
             liveAgentKind={
               !browsingLiveCatalog || (unifiedSelectionPolicy === 'official' && configurationEnabled !== 'harness')
-                ? null : currentAgentKind
+                ? null
+                : pendingBuiltInSourceRoute
+                  ? pendingBuiltInSourceRoute.agent
+                  : currentAgentKind
             }
-            fastMode={unifiedSelectionPolicy === 'official' || !browsingLiveCatalog ? false : fastMode}
+            pendingLiveRow={!!pendingBuiltInSourceRoute}
+            {...(pendingBuiltInSourceRoute && !pendingBuiltInSourceRoute.editable
+              ? { pendingEffortReadOnly: true }
+              : {})}
+            {...(pendingBuiltInSourceRoute?.editable
+              ? {
+                  onResetPendingEffort: () =>
+                    tryPickMergedBuiltIn(
+                      pendingBuiltInSourceRoute.providerId,
+                      pendingBuiltInSourceRoute.modelId,
+                      { taskEffort: false },
+                    ) ?? false,
+                }
+              : {})}
+            fastMode={unifiedSelectionPolicy === 'official' || !browsingLiveCatalog || pendingBuiltInSourceRoute ? false : fastMode}
             selectedEffort={
-              unifiedSelectionPolicy === 'official' || !browsingLiveCatalog ? undefined : effort
+              unifiedSelectionPolicy === 'official' || !browsingLiveCatalog
+                ? undefined
+                : pendingBuiltInSourceRoute
+                  ? (pendingBuiltInSourceRoute.effort as Effort | undefined)
+                  : effort
             }
             {...(modelMemory ? { modelMemory } : {})}
             {...(preferenceStore ? { preferenceStore } : {})}
@@ -4510,6 +4547,7 @@ function ModelSelectorContentView({
               const mergedConfigured = tryPickMergedBuiltIn(providerId, id, {
                 effort: nextEffort,
                 fast: rowConfig.fast,
+                taskEffort: rowConfig.explicitEffort === true,
               });
               if (mergedConfigured !== null) return mergedConfigured;
               if (relocate) {
@@ -4556,16 +4594,28 @@ function ModelSelectorContentView({
               if (relocate) return;
               onSessionFavoriteAnchorChange?.(null);
             }}
-            {...(onEffortChange
-              ? {
-                  // 统一面板自己保证同一时刻只提交一笔(在途点击排队),调用方无需再锁 selector。
-                  onEffortChangeLive: (effort: Effort) =>
-                    onEffortChange(effort, { serializedByPanel: true }),
-                }
-              : {})}
-            {...(onFastModeChange ? { onFastModeChangeLive: onFastModeChange } : {})}
+            {...(pendingBuiltInSourceRoute
+              ? (pendingBuiltInSourceRoute.editable
+                  ? {
+                      // 待切合并内置路由时，选中行代表尚未落地的下条路由，调档直接更新已暂存路由，不写当前旧模型或全局记忆。
+                      onEffortChangeLive: (nextEffort: Effort) =>
+                        tryPickMergedBuiltIn(
+                          pendingBuiltInSourceRoute.providerId,
+                          pendingBuiltInSourceRoute.modelId,
+                          { effort: nextEffort, taskEffort: true },
+                        ) ?? false,
+                    }
+                  : {})
+              : (onEffortChange
+                  ? {
+                      // 统一面板自己保证同一时刻只提交一笔(在途点击排队),调用方无需再锁 selector。
+                      onEffortChangeLive: (nextEffort: Effort) =>
+                        onEffortChange(nextEffort, { serializedByPanel: true }),
+                    }
+                  : {}))}
+            {...(onFastModeChange && !pendingBuiltInSourceRoute ? { onFastModeChangeLive: onFastModeChange } : {})}
             thinkingEnabled={thinkingEnabled}
-            {...(onThinkingChange ? { onThinkingChangeLive: onThinkingChange } : {})}
+            {...(onThinkingChange && !pendingBuiltInSourceRoute ? { onThinkingChangeLive: onThinkingChange } : {})}
             panelElement={paneElement}
             {...(overlayContentClassName !== undefined
               ? { overlayClassName: overlayContentClassName }
@@ -5416,11 +5466,13 @@ export function ModelSelector({
   });
   // 选着合并条目下的模型、或进行中的任务正由智能路由持续托管时，画路由角标并在 tooltip 标明所属路由。
   // 伙伴已保存的固定来源只有显式选择路由后才交给路由托管。
+  const hasDirectPendingSelection =
+    !!selectionPreparation || !!optimisticModelSelection || !!pluginEnginePending;
   const triggerRouting = resolveModelSelectorTriggerRouting({
     modelGroups,
     // The host projects a newly staged route even while an older runtime mutation is pending.
     // Only a direct model pick can supersede a route whose removal has not echoed back yet.
-    pendingSelection: !!selectionPreparation || !!optimisticModelSelection || !!pluginEnginePending,
+    pendingSelection: hasDirectPendingSelection,
     hasUnifiedSelect: !!onUnifiedSelect,
     providersOverride: !!providersOverride,
     sshCatalog: sshCodex !== undefined,
@@ -6582,6 +6634,7 @@ export function ModelSelector({
       agentSwitch={agentSwitch}
       discoveringModels={showDiscoveryPending && discovery.pending}
       interactionDisabled={switching || disabled}
+      pendingSelection={hasDirectPendingSelection}
       gatewayPricing={gatewayPricing}
       referencePricing={referencePricing}
       modelAccessAccountTier={modelAccessAccountTier}

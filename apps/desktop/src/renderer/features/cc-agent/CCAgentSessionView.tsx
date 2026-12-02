@@ -1,4 +1,3 @@
-import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
@@ -147,6 +146,10 @@ import {
   useModelGroupSwitchOffer,
 } from '@/features/model-groups/modelGroupsClient';
 import { TaskMixedBalanceScope } from '@/features/model-groups/TaskMixedBalance';
+import {
+  executeSessionModelGroupSwitch,
+  type SessionModelGroupSwitchContext,
+} from '@/features/model-groups/sessionModelGroupSwitch';
 import {
   bindDeviceModelGroupSession,
   stageDeviceSessionModelGroup,
@@ -3059,7 +3062,7 @@ function CCAgentSessionContent({
   // 只在撞配额的横幅挂着时问一次；点了走输入框里选择器同一条换模型路径，换成了再走横幅原有的重试。
   const sessionModelPickRef = useRef<SessionModelPick | null>(null);
   const pluginEngineSwitchSelectRef = useRef<
-    ((selection: PluginEngineSelection, options?: { alreadyLocked?: boolean }) => Promise<boolean>) | null
+    ((selection: PluginEngineSelection, options?: { alreadyLocked?: boolean; taskChoice?: true }) => Promise<boolean>) | null
   >(null);
   const isLiveSafetyRefusalError =
     !!error &&
@@ -3196,7 +3199,7 @@ function CCAgentSessionContent({
   const switchTaskByModelGroup = useCallback(async (
     selection: ModelGroupSelection,
     /** 在合并条目下点的那一行：用户在那里选的思考深度与 Fast(成员支持时带上)。 */
-    context?: { effort?: string; fastMode?: true | 'ultrafast' },
+    context?: SessionModelGroupSwitchContext,
   ): Promise<boolean> => {
     if (!sessionId) return false;
     // 和在选择器里点一行同一个顺序保证：已经点了发送就不再换；选路期间占住这个任务的切换门，
@@ -3206,63 +3209,56 @@ function CCAgentSessionContent({
     try {
       // 选路期间切到了别的任务：换模型的入口已属于那个任务，这次作废，不动任何一个。
       const navigationVersion = sessionNavigationVersionRef.current;
-      const sshHostId = session?.remoteHostId || undefined;
-      // 非 SSH 任务不锁位置，允许按路由规则跨本机 / 分享 / 其他电脑交接；SSH 任务按远端主机能力过滤并保持本机发起。
-      const result = modelGroupsTaskDeviceId
-        ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) })
-        : await resolveModelGroup(selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) });
-      if (sessionNavigationVersionRef.current !== navigationVersion) return false;
-      if (!result || result.outcome !== 'routed') {
-        if (result) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
-        return false;
-      }
-      if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
-        agentKind: session?.agentKind, providerId: session?.providerId, agentDeviceId: session?.agentDeviceId,
-      }, result.route)) {
-        const saved = modelGroupsTaskDeviceId
-          ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
-          : await stageSessionModelGroup(sessionId, selection, context ?? {});
-        if (!saved) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
-        else {
+      return await executeSessionModelGroupSwitch(selection, context, {
+        sessionId,
+        currentSession: session,
+        pendingSelection: effectiveManagedBinding?.pendingSwitch === true ? effectiveManagedBinding.selection : null,
+        pendingSelectionEditable:
+          effectiveManagedBinding?.pendingSwitch === true
+          && effectiveManagedBinding.deferredChoiceEditable === true,
+        isNavigationCurrent: () => sessionNavigationVersionRef.current === navigationVersion,
+        resolve: (sel, ctx, sshHostId) =>
+          modelGroupsTaskDeviceId
+            ? resolveDeviceModelGroup(modelGroupsTaskDeviceId, sel, ctx, undefined, {
+                existingSession: true,
+                ...(sshHostId ? { sshHostId } : {}),
+              })
+            : resolveModelGroup(sel, ctx, undefined, {
+                existingSession: true,
+                ...(sshHostId ? { sshHostId } : {}),
+              }),
+        stage: (sel, ctx, opts) =>
+          modelGroupsTaskDeviceId
+            ? stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, sel, ctx, opts)
+            : stageSessionModelGroup(sessionId, sel, ctx, opts),
+        switchPlugin: (sel, opts) => {
+          const switchPlugin = pluginEngineSwitchSelectRef.current;
+          return switchPlugin ? switchPlugin(sel, opts) : Promise.resolve(false);
+        },
+        pickBuiltIn: (sel) => {
+          const pick = sessionModelPickRef.current;
+          return pick ? pick(sel) : Promise.resolve(false);
+        },
+        bind: async (sel, res, bindOptions) => {
           setDetachedBindingKey(null);
-          toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
-        }
-        return saved;
-      }
-      let applied: boolean;
-      if (result.route.agentKind === 'acp') {
-        const switchPlugin = pluginEngineSwitchSelectRef.current;
-        if (!switchPlugin) return false;
-        applied = await switchPlugin({
-          providerId: result.route.providerId,
-          modelId: result.route.model,
-          ...(result.route.agentDeviceId ? { deviceId: result.route.agentDeviceId } : {}),
-          ...(isPluginEngineEffort(result.route.effort) ? { effort: result.route.effort } : {}),
-        }, { alreadyLocked: true });
-      } else {
-        const pick = sessionModelPickRef.current;
-        if (!pick) return false;
-        applied = await pick({
-          agent: dbToMakerAgentKind(result.route.agentKind), providerId: result.route.providerId, modelId: result.route.model,
-          // 模式指定了推理强度 / Fast 且选中的模型支持时一起换(选路时已按目录核对过)。
-          ...(result.route.effort ? { effort: result.route.effort as Effort } : {}),
-          ...(result.route.fastMode !== undefined ? { fastMode: result.route.fastMode } : {}),
-          ...(!sshHostId ? { agentDeviceId: result.route.agentDeviceId ?? null } : {}),
-        });
-      }
-      if (!applied) return false;
-      setDetachedBindingKey(null);
-      // 记下是经哪个智能路由切入的：之后每轮按该路由持续托管(预检、图片切视觉、缓存过期重评、故障接替)。
-      // 用户从选择器主动选路由（含重选同一路由）时显式清掉旧的任务级思考强度覆盖，恢复路由默认。
-      const bindOptions = { taskEffort: false };
-      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions);
-      else await bindModelGroupSession(sessionId, selection, result, bindOptions);
-      toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
-      return true;
+          if (modelGroupsTaskDeviceId) {
+            await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, sel, res, bindOptions);
+          } else {
+            await bindModelGroupSession(sessionId, sel, res, bindOptions);
+          }
+        },
+        onUnavailable: (name) => {
+          toast.warning(t('modelGroups.picker.switchUnavailable', { name }));
+        },
+        onCommitted: (name, model) => {
+          setDetachedBindingKey(null);
+          toast.success(t('modelGroups.picker.switched', { name, model }));
+        },
+      });
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, t, modelGroupsTaskDeviceId]);
+  }, [sessionId, session, effectiveManagedBinding, t, modelGroupsTaskDeviceId]);
   const taskModelGroups = useMemo(() => (modelGroupsInTask && modelGroupsConfig
     ? {
         config: modelGroupsConfig,
@@ -3272,8 +3268,10 @@ function CCAgentSessionContent({
         onSelect: (selection: ModelGroupSelection) => { void switchTaskByModelGroup(selection); },
         // 合并整个供应商的路由也像一个供应商列出来(SSH 除外)：点其中一个模型 = 按这条路由挑成员换过去并纳入持续托管。
         ...(session?.remoteHostId ? {} : {
-          onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; fastMode?: true | 'ultrafast' }) =>
-            switchTaskByModelGroup(selection, context),
+          onPickMerged: (
+            selection: ModelGroupSelection,
+            context: SessionModelGroupSwitchContext,
+          ) => switchTaskByModelGroup(selection, context),
         }),
         // 管理入口只在本机：另一台电脑的模式在那台上改。
         ...(modelGroupsTaskDeviceId ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
@@ -4219,7 +4217,7 @@ function CCAgentSessionContent({
   // 下一条消息发送时带着对话交接过去。和在选择器里点一行同一个顺序保证：已经点了发送就不再换。
   const handlePluginEngineSwitchSelect = useCallback(async (
     selection: PluginEngineSelection,
-    options?: { alreadyLocked?: boolean },
+    options?: { alreadyLocked?: boolean; taskChoice?: true },
   ): Promise<boolean> => {
     if (!sessionId || !session || !pluginEngineSwitchEligible || remoteWritesBlocked) return false;
     if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
@@ -4249,7 +4247,12 @@ function CCAgentSessionContent({
           revision = result.sameEngineRevision;
           if (!pluginEngineDeviceId) makerChatStore.clearAgentSwitchIntent(sessionId);
         }
-        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision);
+        return await handlePluginEngineModelSelect(
+          selection.modelId,
+          resolvedEffort,
+          revision,
+          options?.taskChoice ? { taskChoice: true } : undefined,
+        );
       }
       // 主进程先广播意图(sessions:patched)再回包，选择器随广播显示「下条：」。
       await switchTo();

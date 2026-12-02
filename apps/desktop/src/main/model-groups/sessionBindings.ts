@@ -451,7 +451,7 @@ export function projectModelGroupSessionBinding(params: {
     return {
       selection, routeName: route.parent?.name ?? route.name,
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
-      autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
+      autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true, deferredChoiceEditable: true,
       ...(cleanDeferredEffort ? { deferredEffort: cleanDeferredEffort } : {}),
     };
   }

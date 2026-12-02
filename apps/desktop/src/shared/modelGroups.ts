@@ -51,7 +51,7 @@ export const MODEL_GROUPS_REMOTE_CHANNELS = [
 
 export type ModelGroupDeferredChoice = {
   effort?: string;
-  taskEffort?: true;
+  taskEffort?: boolean;
   fastMode?: boolean | 'ultrafast';
   location?: { agentDeviceId: string | null };
 };
@@ -66,9 +66,11 @@ export interface ModelGroupBindSessionRequest {
   taskEffortLevel?: string;
   /** Existing task picker. Send only when the host advertises support. */
   deferSelection?: ModelGroupDeferredChoice;
+  /** 仅当会话当前仍暂存着同一条待切换路由时原地合并更新其选项(如调档保留原 fastMode)，已被直接选模取代时返回 deferred: false。 */
+  updateExistingDeferred?: true;
 }
 
-export type ModelGroupBindSessionResult = { deferred: true } | void;
+export type ModelGroupBindSessionResult = { deferred: boolean } | void;
 
 /** model-groups:get 的可选参数；旧主机忽略额外参数，旧控制端不传此参数。 */
 export interface ModelGroupGetOptions {
@@ -97,6 +99,8 @@ export interface ModelGroupSessionBindingView {
   taskEffortLevel?: string;
   /** 延迟切换待生效时，用户暂存的目标思考强度。 */
   deferredEffort?: string;
+  /** 宿主保存着可经 updateExistingDeferred CAS 原地合并更新的待生效路由选择；旧被控端或具体运行时切换意图省略。 */
+  deferredChoiceEditable?: true;
 }
 
 /** 供应商提示缓存默认有效期：未知供应商统一按 5 分钟(model-groups.md §7.1)。 */
