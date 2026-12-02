@@ -741,6 +741,18 @@ describe('wrapTeamDeps', () => {
       const result = await h.service.dispatchWorkerTask({ targetSessionId: 'proxy-1', message: 'work',
         dispatchMeta: { source: 'orca', context: 'create_worker/proxy-1/initial_task' } });
       expect(result).toMatchObject({ dispatched: false, queued: true, queuedMessageId: expect.any(String) });
+      if (!result.queued || !result.queuedMessageId) throw new Error('Expected a queued message ID');
+      // #14549 (unit): an accepted remote ID must not look absent when Lead cannot inspect it.
+      const target = { callerLeadSessionId: 'lead-1', workerRef: 'w-1' };
+      await expect(h.service.listWorkerQueuedMessages(target)).resolves.toMatchObject({
+        ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+      });
+      await expect(h.service.cancelWorkerQueuedMessage({
+        ...target, queuedMessageId: result.queuedMessageId,
+      })).resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      await expect(h.service.mergeWorkerQueuedMessages({
+        ...target, queuedMessageIds: [result.queuedMessageId, 'another-id'], message: 'combined',
+      })).resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
       expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
     } finally { h.workers.stop(); }
   });

@@ -670,6 +670,8 @@
       "saveA11y": "Guardar nome do dispositivo"
     },
     "renameSession": {
+      "aiAction": "Mudar nome com IA",
+      "aiGenerate": "Gerar com IA",
       "title": "Mudar o nome da sessão",
       "placeholder": "Título da sessão",
       "savingA11y": "A guardar o título da sessão",

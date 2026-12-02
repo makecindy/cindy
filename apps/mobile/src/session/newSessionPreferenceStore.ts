@@ -3,6 +3,9 @@ import {
   isMobileAuthOwnerCurrent,
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
+import { coldStartRelayKey, getColdStartScope, getColdStartValue } from './mobileColdStartCache';
+import { safeWorkspaceDirectory } from './coldStartProjection';
+import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, waitForSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import {
@@ -43,15 +46,16 @@ export interface NewSessionPreferencePatch {
 export async function readNewSessionPreferences(): Promise<NewSessionStoredPreferences> {
   // 刚选完就重新打开新建页时，也要看到已提交但尚未落盘的选择。
   const owner = getMobileAuthOwner();
-  await writeChain;
+  await Promise.all([writeChain, waitForSelfHostedRelayRoute()]);
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
   const preferences = await loadNewSessionPreferences(owner.accountKey);
-  return isMobileAuthOwnerCurrent(owner)
+  return isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()
     ? preferences
     : { ...preferences, workingDirByDevice: {}, workspaceKindByDevice: {}, remoteAgentByDevice: {}, pluginEngineByDevice: {} };
 }
 
 function workingDirStorageKey(accountId: string): string {
-  return `${STORAGE_KEY}.working-directories.${encodeURIComponent(accountId)}`;
+  return `${STORAGE_KEY}.working-directories.v2.${encodeURIComponent(accountId)}.${coldStartRelayKey(getActiveSelfHostedRelay())}`;
 }
 
 function workspaceKindStorageKey(accountId: string): string {
@@ -67,6 +71,7 @@ function pluginEngineStorageKey(accountId: string): string {
 }
 
 async function loadNewSessionPreferences(accountId: string): Promise<NewSessionStoredPreferences> {
+  const scope = getColdStartScope();
   const [raw, directories, workspaceKinds, remoteAgents, pluginEngines] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
     accountId ? AsyncStorage.getItem(workingDirStorageKey(accountId)).catch(() => null) : null,
@@ -82,7 +87,19 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
   }
   // The old global map has no provable owner; never assign it to the next account.
   try {
-    if (directories) preferences.workingDirByDevice = normalizeWorkingDirByDevice(JSON.parse(directories));
+    if (directories) {
+      preferences.workingDirByDevice = normalizeWorkingDirByDevice(JSON.parse(directories));
+    } else if (scope?.accountKey === accountId && scope === getColdStartScope()) {
+      // Old per-account choices predate relay identity. Reuse a path only after this
+      // particular device on this relay has advertised it in its own project list.
+      const legacy = await AsyncStorage.getItem(`${STORAGE_KEY}.working-directories.${encodeURIComponent(accountId)}`);
+      if (legacy && scope === getColdStartScope()) {
+        preferences.workingDirByDevice = Object.fromEntries(
+          Object.entries(normalizeWorkingDirByDevice(JSON.parse(legacy))).filter(([id, dir]) =>
+            getColdStartValue('directories', id)?.some(item => item.workingDir === dir)),
+        );
+      }
+    }
   } catch {
     // A malformed directory map must not prevent loading the other preferences.
   }
@@ -109,7 +126,8 @@ let writeChain: Promise<void> = Promise.resolve();
 
 export function saveNewSessionPreferences(patch: NewSessionPreferencePatch): Promise<void> {
   const owner = getMobileAuthOwner();
-  const next = writeChain.then(() => writeNewSessionPreferences(patch, owner));
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const next = writeChain.then(() => writeNewSessionPreferences(patch, owner, relayGeneration));
   writeChain = next.catch(() => undefined);
   return next;
 }
@@ -117,7 +135,9 @@ export function saveNewSessionPreferences(patch: NewSessionPreferencePatch): Pro
 async function writeNewSessionPreferences(
   patch: NewSessionPreferencePatch,
   owner: MobileAuthOwnerGeneration,
+  relayGeneration: number,
 ): Promise<void> {
+  await waitForSelfHostedRelayRoute();
   const current = await loadNewSessionPreferences(owner.accountKey);
   const permissionPatch = patch.permissionModeForAgent;
   const unifiedPermissionMode =
@@ -129,7 +149,7 @@ async function writeNewSessionPreferences(
   const workingDirPatch = patch.workingDirForDevice;
   const workingDirDeviceId = workingDirPatch?.deviceId.trim() ?? '';
   // 路径原样保存(macOS / Linux 允许目录名首尾带空格,浏览器也原样返回);只用 trim 判空。
-  const workingDirValue = workingDirPatch && workingDirPatch.workingDir.trim() ? workingDirPatch.workingDir : '';
+  const workingDirValue = workingDirPatch && safeWorkspaceDirectory(workingDirPatch.workingDir.trim()) ? workingDirPatch.workingDir : '';
   const workspaceKindPatch = patch.workspaceKindForDevice;
   const workspaceKindDeviceId = workspaceKindPatch?.deviceId.trim() ?? '';
   const workspaceKindValue =
@@ -186,7 +206,7 @@ async function writeNewSessionPreferences(
       : (current.pluginEngineByDevice ?? {}),
   };
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(serializePreferences(next))).catch(() => undefined);
-  if (workingDirDeviceId && workingDirValue && owner.accountKey && isMobileAuthOwnerCurrent(owner)) {
+  if (workingDirDeviceId && workingDirValue && owner.accountKey && isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
     await AsyncStorage.setItem(workingDirStorageKey(owner.accountKey), JSON.stringify(next.workingDirByDevice)).catch(() => undefined);
   }
   if (workspaceKindByDeviceChanged && owner.accountKey && isMobileAuthOwnerCurrent(owner)) {
@@ -290,7 +310,7 @@ function normalizeWorkingDirByDevice(value: unknown): Record<string, string> {
   for (const [deviceId, workingDir] of Object.entries(record)) {
     const id = deviceId.trim();
     // 目录原样保留(首尾空格可能是路径的一部分),只剔除非字符串 / 纯空白。
-    if (id && typeof workingDir === 'string' && workingDir.trim()) out[id] = workingDir;
+    if (id && typeof workingDir === 'string' && safeWorkspaceDirectory(workingDir.trim())) out[id] = workingDir;
   }
   return out;
 }

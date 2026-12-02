@@ -694,18 +694,27 @@ export function trackPluginEngineSession(ghostId: string, session: PluginEngineT
 }
 
 /**
- * 该插件实例的引擎上是否有任务回合或回合间后台工作正在运行。只看活跃工作:任务空闲时
- * 引擎进程会保留一段时间,停掉它不丢工作(下一条消息会重新接上),不能因此无限期推迟插件更新。
+ * 统计该插件实例的引擎上当前正在运行回合（含回合间后台工作）的任务数量。只看活跃工作：
+ * 任务空闲时保留的引擎进程不算在跑，停掉它不丢工作，不能因此拦住或无限期推迟插件更新。
  */
-export function hasRunningPluginEngineTurn(ghostId: string): boolean {
+export function countRunningPluginEngineTurns(ghostId: string): number {
+  let count = 0;
   for (const session of liveEngineSessions.get(ghostId) ?? []) {
     try {
-      if (session.isTurnRunning?.() === true) return true;
+      if (session.isTurnRunning?.() === true) count += 1;
     } catch {
       // 已失效的会话不算在跑。
     }
   }
-  return false;
+  return count;
+}
+
+/**
+ * 该插件实例的引擎上是否有任务回合或回合间后台工作正在运行。只看活跃工作:任务空闲时
+ * 引擎进程会保留一段时间,停掉它不丢工作(下一条消息会重新接上),不能因此无限期推迟插件更新。
+ */
+export function hasRunningPluginEngineTurn(ghostId: string): boolean {
+  return countRunningPluginEngineTurns(ghostId) > 0;
 }
 
 export function resetPluginEngineSessionsForTests(): void {
