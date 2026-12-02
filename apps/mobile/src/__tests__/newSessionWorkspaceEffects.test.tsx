@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_NEW_SESSION_DRAFT,
+  buildNewSessionProjectOptions,
   buildRecentWorkspaceOptions,
   pickNewSessionDefaultDevice,
   resolveWorkspaceForDeviceSwitch,
@@ -122,7 +123,8 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       ...bindings, firstMessageRef, setDraft,
     }, patch), []);
     const actions = useNewSessionWorkspaceActions({ ...common, patchDraft });
-    useNewSessionInitialWorkspace({ ...common, recentWorkspaces, selectWorkingDir: actions.selectWorkingDir });
+    useNewSessionInitialWorkspace({ ...common, recentWorkspaces, registeredProjectsSettled: true,
+      selectWorkingDir: actions.selectWorkingDir });
     current = { draft, selectedDeviceId, newSessionPreferencesLoaded, firstMessageSelection, ...actions,
       switchDevice: deviceId => {
         userTouchedDeviceRef.current = true;
@@ -362,16 +364,17 @@ describe('new task page reads the host project catalog', () => {
     invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
     initial: { availability?: boolean | null } = {},
   ) {
-    let rows: RegisteredProjectRow[] = [];
+    let catalog = { rows: [] as RegisteredProjectRow[], settled: false };
     let availability = initial.availability ?? null;
     function Harness() {
-      rows = useRegisteredProjects('a', invoke, availability, 0);
+      catalog = useRegisteredProjects('a', invoke, availability, 0);
       return null;
     }
     root = createRoot(document.createElement('div'));
     await act(async () => { root!.render(createElement(Harness)); });
     return {
-      get rows() { return rows; },
+      get rows() { return catalog.rows; },
+      get settled() { return catalog.settled; },
       async setAvailability(next: boolean | null) {
         availability = next;
         await act(async () => { root!.render(createElement(Harness)); });
@@ -387,6 +390,7 @@ describe('new task page reads the host project catalog', () => {
 
     expect(invoke).toHaveBeenCalledExactlyOnceWith('a', 'local-db:recent-workdirs:list', []);
     expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    expect(page.settled).toBe(true);
   });
 
   it('leaves the session-derived projects in place when the host cannot answer', async () => {
@@ -396,6 +400,8 @@ describe('new task page reads the host project catalog', () => {
 
     expect(page.rows).toEqual([]);
     expect(invoke).toHaveBeenCalledTimes(1);
+    // 没有这个 channel = 已读到空清单,别让调用方一直等。
+    expect(page.settled).toBe(true);
   });
 
   it('retries a temporary failure instead of dropping the project list', async () => {
@@ -417,17 +423,82 @@ describe('new task page reads the host project catalog', () => {
 
   it('reads the catalog again after the computer comes back', async () => {
     // 离线打开新建页时读不到登记项目;电脑恢复后必须补读,否则归档掉的项目一直不出现。
-    const invoke = vi.fn(async (): Promise<unknown> => {
-      throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(async (): Promise<unknown> => {
+        throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+      });
+      const page = await mountRegisteredProjects(invoke, { availability: null });
+      await act(async () => { await vi.runAllTimersAsync(); });
+
+      expect(page.rows).toEqual([]);
+      expect(page.settled).toBe(true);
+
+      const callsBeforeRecovery = invoke.mock.calls.length;
+      invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      await page.setAvailability(true);
+
+      expect(invoke.mock.calls.length).toBeGreaterThan(callsBeforeRecovery);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not wait for a catalog the computer cannot deliver', async () => {
+    // 电脑已知不可达:这次读不会发生,不能让它一直「未落定」,否则初始工作区
+    // 既不选目录也不开浏览器。
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke, { availability: false });
+
+    expect(invoke).not.toHaveBeenCalled();
+    expect(page.settled).toBe(true);
+  });
+
+  it('waits for the catalog before choosing the initial workspace (#13362)', async () => {
+    // 项目下的任务全归档 → 会话推导的清单是空的。登记行到达前不能定初始工作区,
+    // 否则用户被推进目录浏览器,登记行到了也不会再选。
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(() => new Promise((resolve) => { resolveCatalog = resolve; }));
+    const selectWorkingDir = vi.fn();
+    const setBrowseOpen = vi.fn();
+    const loadBrowsePath = vi.fn(async () => {});
+    function Harness() {
+      const catalog = useRegisteredProjects('a', invoke, true, 0);
+      const recentWorkspaces = buildNewSessionProjectOptions({
+        sessions: [], deviceId: 'a', registered: catalog.rows,
+      });
+      useNewSessionInitialWorkspace({
+        selectedDeviceId: 'a',
+        draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+        newSessionPreferencesLoaded: true,
+        userTouchedDeviceRef: { current: false },
+        preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+        initialWorkingDir: null,
+        initialWorkspaceKeyRef: { current: null },
+        recentWorkspaces,
+        registeredProjectsSettled: catalog.settled,
+        newSessionPreferences: null,
+        selectWorkingDir,
+        setBrowseOpen,
+        loadBrowsePath,
+      });
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness)); });
+
+    // 登记行还没到:既不选目录,也不把用户推进目录浏览器。
+    expect(selectWorkingDir).not.toHaveBeenCalled();
+    expect(setBrowseOpen).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
     });
-    const page = await mountRegisteredProjects(invoke, { availability: null });
 
-    expect(page.rows).toEqual([]);
-
-    invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
-    await page.setAvailability(true);
-
-    expect(invoke).toHaveBeenCalledTimes(2);
-    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    expect(selectWorkingDir).toHaveBeenCalledWith('/projects/archived');
+    expect(setBrowseOpen).not.toHaveBeenCalled();
   });
 });

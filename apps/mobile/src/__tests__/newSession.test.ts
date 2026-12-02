@@ -2133,6 +2133,26 @@ describe('new session model', () => {
     })).toMatchObject([{ title: 'app' }]);
   });
 
+  it('feeds the host project catalog into the new-task page (#13362)', () => {
+    // 页面接线不变量(纯函数/hook 测试覆盖不到的部分):登记目录的行与「已落定」
+    // 都要进新建页,否则初始工作区会在登记行到达前被定案(Codex inline 4768544062)。
+    const source = newSessionPageSource;
+    const hookStart = source.indexOf('const registeredProjects = useRegisteredProjects(');
+    const optionsStart = source.indexOf('const projectOptions = useMemo(', hookStart);
+    expect(hookStart).toBeGreaterThan(-1);
+    // 电脑可用性 / 链路代次要进 hook:恢复后才会补读登记目录。
+    const hookBlock = source.slice(hookStart, optionsStart);
+    expect(hookBlock).toContain('deviceAvailable,');
+    expect(hookBlock).toContain('connectionEpoch,');
+
+    const optionsBlock = source.slice(optionsStart, source.indexOf('\n  );', optionsStart));
+    expect(optionsBlock).toContain('registered: registeredProjects.rows,');
+
+    const initialWorkspaceStart = source.indexOf('useNewSessionInitialWorkspace({');
+    const initialWorkspaceBlock = source.slice(initialWorkspaceStart, source.indexOf('\n  });', initialWorkspaceStart));
+    expect(initialWorkspaceBlock).toContain('registeredProjectsSettled: registeredProjects.settled,');
+  });
+
   it('normalizes create results and can synthesize a fallback session row', () => {
     const result = normalizeCreateSessionResult({
       sessionId: 's-new',

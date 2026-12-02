@@ -687,9 +687,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       sessions: sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
       deviceId: selectedDeviceId,
       projectAliases,
-      registered: registeredProjects,
+      registered: registeredProjects.rows,
     }),
-    [selectedDeviceId, sessions, projectAliases, registeredProjects],
+    [selectedDeviceId, sessions, projectAliases, registeredProjects.rows],
   );
   // 完整项目清单不被快捷项的 6 条上限截断;快捷选择另取前 6 条。
   const recentWorkspaces = projectOptions.length ? projectOptions : cachedWorkspaces ?? projectOptions;
@@ -4361,6 +4361,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     initialWorkingDir,
     initialWorkspaceKeyRef,
     recentWorkspaces,
+    registeredProjectsSettled: registeredProjects.settled,
     newSessionPreferences,
     selectWorkingDir,
     setBrowseOpen,

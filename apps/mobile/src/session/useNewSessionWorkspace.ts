@@ -412,6 +412,8 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
   | "loadBrowsePath"
 > {
   recentWorkspaces: ReturnType<typeof buildRecentWorkspaceOptions>;
+  /** 被控端登记项目目录这次读是否已落定;没落定时先别用清单定初始工作区。 */
+  registeredProjectsSettled: boolean;
   selectWorkingDir: (path: string) => void;
 }
 
@@ -434,6 +436,18 @@ export type RegisteredProjectsInvoke = (
   args?: unknown[],
   opts?: DeviceLinkInvokeOptions,
 ) => Promise<unknown>;
+
+/** 被控端登记的项目目录 + 这次读是否已经落定。 */
+export interface RegisteredProjectsCatalog {
+  /** 登记的项目目录(还没读到时是空的)。 */
+  rows: RegisteredProjectRow[];
+  /**
+   * 这次读是否已经落定:读到结果、老被控端没这个 channel、或电脑已知不可达
+   * (这次读不会发生)都算落定。落定前 rows 可能还是空的,别据此认定
+   * 「这台电脑没有项目」。
+   */
+  settled: boolean;
+}
 
 function parseRegisteredProjects(value: unknown): RegisteredProjectRow[] {
   if (!Array.isArray(value)) return [];
@@ -466,15 +480,22 @@ export function useRegisteredProjects(
   availability?: boolean | null,
   /** 链路重连代次;重连后补读一次。 */
   connectionEpoch?: number,
-): RegisteredProjectRow[] {
+): RegisteredProjectsCatalog {
   const [state, setState] = useState<{
     deviceId: string;
     rows: RegisteredProjectRow[];
+    settled: boolean;
   } | null>(null);
   useEffect(() => {
     if (!deviceId) return;
-    // 电脑不可达时这次读必然失败,等它恢复(availability 变 true)再读。
-    if (availability === false) return;
+    // 电脑不可达时这次读不会发生:标成已落定,别让调用方一直等(否则既不选目录
+    // 也不开浏览器,页面什么都不发生)。
+    if (availability === false) {
+      setState((previous) => previous?.deviceId === deviceId
+        ? { ...previous, settled: true }
+        : { deviceId, rows: [], settled: true });
+      return;
+    }
     let disposed = false;
     void withTransientRemoteRetry(
       async () => {
@@ -485,28 +506,35 @@ export function useRegisteredProjects(
       { maxAttempts: REGISTERED_PROJECTS_MAX_ATTEMPTS },
     ).then(
       (result) => {
-        if (!disposed) setState({ deviceId, rows: parseRegisteredProjects(result) });
+        if (!disposed) {
+          setState({ deviceId, rows: parseRegisteredProjects(result), settled: true });
+        }
       },
       (error) => {
         if (disposed) return;
         // 老被控端没有这个 channel:空列表兜底(会话推导出的项目仍在清单里)。
         // 其它失败是临时故障:保留上一次读到的行,等恢复后补读。
         if (isHostProjectOrderChannelMissing(error)) {
-          setState({ deviceId, rows: [] });
+          setState({ deviceId, rows: [], settled: true });
           return;
         }
-        setState((previous) =>
-          previous?.deviceId === deviceId ? previous : { deviceId, rows: [] },
-        );
+        setState((previous) => previous?.deviceId === deviceId
+          ? { ...previous, settled: true }
+          : { deviceId, rows: [], settled: true });
       },
     );
     return () => {
       disposed = true;
     };
   }, [deviceId, invoke, availability, connectionEpoch]);
-  // 换电脑时旧电脑的行不能留在清单里。
-  if (!state || state.deviceId !== deviceId) return NO_REGISTERED_PROJECTS;
-  return state.rows;
+  // 换电脑时旧电脑的行不能留在清单里;这台电脑还没读到时也别当成「没有项目」。
+  if (!state || state.deviceId !== deviceId) {
+    return {
+      rows: NO_REGISTERED_PROJECTS,
+      settled: !deviceId || availability === false,
+    };
+  }
+  return { rows: state.rows, settled: state.settled };
 }
 
 /** Apply the initial directory only after the default computer has settled. */
@@ -522,6 +550,7 @@ export function useNewSessionInitialWorkspace(
     initialWorkingDir,
     initialWorkspaceKeyRef,
     recentWorkspaces,
+    registeredProjectsSettled,
     newSessionPreferences,
     selectWorkingDir,
     setBrowseOpen,
@@ -544,13 +573,20 @@ export function useNewSessionInitialWorkspace(
 
     const key = `${selectedDeviceId}:${initialWorkingDir ?? ""}`;
     if (initialWorkspaceKeyRef.current === key) return;
-    initialWorkspaceKeyRef.current = key;
 
     // 先用该设备记住的上次显式选择(#4103),没有再取最近项目首项。
+    const rememberedWorkingDir =
+      newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null;
+    // 选项目要看清单:等被控端登记目录这次读落定。项目下的任务全归档时,会话推导的
+    // 清单是空的,此刻定案只会把用户推进目录浏览器,登记行到了也不会再选(#13362)。
+    // 记住目录不依赖清单,不用等。
+    if (!rememberedWorkingDir?.trim() && !registeredProjectsSettled) return;
+    initialWorkspaceKeyRef.current = key;
+
     const initialWorkspace = pickInitialNewSessionWorkspace(
       draft.workingDir,
       recentWorkspaces,
-      newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null,
+      rememberedWorkingDir,
     );
     if (initialWorkspace) {
       selectWorkingDir(initialWorkspace);
@@ -566,6 +602,7 @@ export function useNewSessionInitialWorkspace(
     initialWorkingDir,
     loadBrowsePath,
     recentWorkspaces,
+    registeredProjectsSettled,
     selectWorkingDir,
     newSessionPreferencesLoaded,
     newSessionPreferences?.workingDirByDevice,
