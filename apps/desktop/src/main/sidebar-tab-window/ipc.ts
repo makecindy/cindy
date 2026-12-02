@@ -15,7 +15,7 @@ import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAX_STATE_JSON_BYTES } from '../../shared/rightSidebarTabState.js';
-import { copyRemoteTerminalDraft, type RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
+import { copyRemoteTerminalDraft, hasOnlyTerminalDrafts, type RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
   SidebarTabReturnSnapshot,
   SidebarTabWindowContext,
@@ -105,7 +105,7 @@ function parseHandoff(raw: unknown): RsbWindowTabSnapshot | null {
     throwIpcError('INVALID_PARAMS', 'handoff.activeTabId is invalid');
   }
   const tabs = snapshot.tabs.map((rawTab, index) => parseTabRow(rawTab, `handoff.tabs[${index}]`));
-  if (snapshot.persistable && (tabs.length === 0 || tabs.some(tab => tab.kind !== 'terminal' || tab.state !== null || !('terminalDraft' in tab)))) {
+  if (snapshot.persistable && !hasOnlyTerminalDrafts(tabs)) {
     throwIpcError('INVALID_PARAMS', 'persistable handoff must contain only terminal runtime metadata');
   }
   return { sessionId, tabs, activeTabId, persistable: snapshot.persistable };
@@ -120,7 +120,7 @@ function parseReturnSnapshot(raw: unknown): SidebarTabReturnSnapshot | null {
   if (snapshot.persistable !== undefined && typeof snapshot.persistable !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'snapshot.persistable must be boolean');
   }
-  if (snapshot.persistable && (tab.kind !== 'terminal' || tab.state !== null || !('terminalDraft' in tab))) {
+  if (snapshot.persistable && !hasOnlyTerminalDrafts([tab])) {
     throwIpcError('INVALID_PARAMS', 'persistable snapshot must contain only terminal runtime metadata');
   }
   return { sessionId, tab, ...(snapshot.persistable ? { persistable: true } : {}) };

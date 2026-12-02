@@ -177,6 +177,10 @@ export interface RsbWindowTabSnapshot {
   persistable: boolean;
 }
 
+export function hasOnlyTerminalDrafts(tabs: readonly RsbWindowTabSnapshot['tabs'][number][]): boolean {
+  return tabs.length > 0 && tabs.every(tab => tab.kind === 'terminal' && tab.state === null && 'terminalDraft' in tab);
+}
+
 export interface RsbWindowTabHandoff {
   snapshots: RsbWindowTabSnapshot[];
 }

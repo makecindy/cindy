@@ -14,7 +14,7 @@
 import type { BrowserWindow } from 'electron';
 
 import { MAX_STATE_JSON_BYTES } from '../shared/rightSidebarTabState.js';
-import type { RsbWindowTabSnapshot } from '../shared/rightSidebarWindow.js';
+import { copyRemoteTerminalDraft, hasOnlyTerminalDrafts, type RsbWindowTabSnapshot } from '../shared/rightSidebarWindow.js';
 import {
   SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL,
   SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
@@ -72,8 +72,8 @@ function parseOptionalTabSnapshot(
 ): RsbWindowTabSnapshot | null {
   if (raw === null || raw === undefined) return null;
   const obj = requireObject(raw, 'snapshot');
-  if (obj.persistable !== false) {
-    throwIpcError('INVALID_PARAMS', 'snapshot must be non-persistable');
+  if (typeof obj.persistable !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'snapshot.persistable must be boolean');
   }
   if (typeof obj.sessionId !== 'string' || obj.sessionId !== expectedSessionId) {
     throwIpcError('INVALID_PARAMS', 'snapshot.sessionId must match sessionId');
@@ -104,13 +104,21 @@ function parseOptionalTabSnapshot(
         throwIpcError('INVALID_PARAMS', 'snapshot.tab.state exceeds size limit');
       }
     }
-    tabs.push({ id: tab.id, kind: tab.kind, state: tab.state });
+    tabs.push({
+      id: tab.id,
+      kind: tab.kind,
+      state: tab.state,
+      ...(tab.kind === 'terminal' && 'terminalDraft' in tab ? { terminalDraft: copyRemoteTerminalDraft(tab.terminalDraft) } : {}),
+    });
+  }
+  if (obj.persistable && !hasOnlyTerminalDrafts(tabs)) {
+    throwIpcError('INVALID_PARAMS', 'persistable snapshot must contain only terminal runtime metadata');
   }
   return {
     sessionId: expectedSessionId,
     tabs,
     activeTabId: obj.activeTabId as string | null,
-    persistable: false,
+    persistable: obj.persistable,
   };
 }
 
@@ -195,7 +203,7 @@ export class SecondaryWindowRightSidebarCoordinator {
       if (detached.win !== senderWin || detached.received) return false;
       detached.received = true;
       if (this.deps.getDetachedSidebarForSession?.(payload.sessionId) === senderWin) {
-        // The renderer captured its memory-only tabs before we hide their host.
+        // The renderer captured its tab snapshot before we hide its host.
         this.deps.closeDetachedSidebarForSession?.(payload.sessionId);
       }
     } else if (!this.deps.getLiveAppContentWindows().includes(senderWin)) {

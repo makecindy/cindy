@@ -24,6 +24,7 @@ import {
 } from '../../shared/rightSidebarTabState.js';
 import {
   copyRemoteTerminalDraft,
+  hasOnlyTerminalDrafts,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
@@ -411,11 +412,11 @@ function parseTabHandoff(raw: unknown): RsbWindowTabHandoff | undefined {
       if (typeof stateJson !== 'string' || Buffer.byteLength(stateJson, 'utf8') > MAX_STATE_JSON_BYTES) {
         throwIpcError('RIGHT_SIDEBAR_STATE_TOO_LARGE', 'tab handoff tab state is too large');
       }
-      if (snapshot.persistable && (tab.kind !== 'terminal' || tab.state !== null || !('terminalDraft' in tab))) {
-        throwIpcError('INVALID_PARAMS', 'persistable handoff must contain only terminal runtime metadata');
-      }
       return { id: tab.id, kind: tab.kind, state: tab.state, ...(tab.kind === 'terminal' && 'terminalDraft' in tab ? { terminalDraft: copyRemoteTerminalDraft(tab.terminalDraft) } : {}) };
     });
+    if (snapshot.persistable && !hasOnlyTerminalDrafts(tabs)) {
+      throwIpcError('INVALID_PARAMS', 'persistable handoff must contain only terminal runtime metadata');
+    }
     return { sessionId, tabs, activeTabId, persistable: snapshot.persistable };
   });
   return { snapshots };
