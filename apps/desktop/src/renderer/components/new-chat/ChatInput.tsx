@@ -5545,48 +5545,16 @@ export function ChatInput({
     if (!editor || !effectiveAt) return null;
     const { from } = effectiveAt;
 
-    // synthetic query 没有文档内触发符，替换范围由 transaction mapping 单独跟踪。
-    // 不能像 typed `@` 一样向后扫到空白，否则在已有单词中间激活并输入过滤词时
-    // 会把激活前就存在的单词后缀一起删除。
+    // Synthetic queries have no trigger in the document. Their range is
+    // tracked separately through transaction mapping.
     if (effectiveAt.activation === 'synthetic') {
       const to = syntheticAtRangeEndRef.current;
       return to !== null && to >= from ? { from, to } : null;
     }
 
-    // Extend replace-range to the end of the complete query run (up to
-    // whitespace / chip boundary / end of paragraph). The caret may sit
-    // inside either a typed `@query` or a synthetic `query`; selecting an
-    // entry must not leave the suffix after the caret behind.
-    let $from;
-    try {
-      $from = editor.state.doc.resolve(from);
-    } catch {
-      return null;
-    }
-    const parent = $from.parent;
-    const parentStart = $from.start();
-    const triggerOffset = 1;
-    let runEnd = from + triggerOffset;
-    const offset = from - parentStart + triggerOffset;
-    let stopped = false;
-    parent.forEach((child, childOffset) => {
-      if (stopped || childOffset + child.nodeSize <= offset) return;
-      if (child.type.name === 'mentionChip' || !child.isText) {
-        stopped = true;
-        return;
-      }
-      const localStart = Math.max(0, offset - childOffset);
-      const text = child.text ?? '';
-      for (let i = localStart; i < text.length; i++) {
-        if (/\s/.test(text[i])) {
-          runEnd = parentStart + childOffset + i;
-          stopped = true;
-          return;
-        }
-      }
-      runEnd = parentStart + childOffset + text.length;
-    });
-    return { from, to: runEnd };
+    // The query ends at the caret. Text after it may already belong to the
+    // draft, even when there is no whitespace between it and the query.
+    return { from, to: from + 1 + effectiveAt.query.length };
   }, [editor, effectiveAt]);
 
   const insertAtResource = useCallback(

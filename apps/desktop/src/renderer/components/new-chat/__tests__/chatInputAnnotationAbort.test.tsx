@@ -421,6 +421,8 @@ it('offers the task directory picker just before project settings in the + menu'
 // @ and +, then serialize the selected stable bot ID. Existing serializer tests
 // do not exercise roster assembly. Minimal input: one active local buddy and one
 // scanned task with the same name; host APIs/panel DOM remain test substitutes.
+// Draft-loss regression: type @ at the start of an existing unspaced draft.
+// Choosing the buddy must preserve all text after the caret in the real editor.
 it.each([
   { entry: '@', sessionId: 'ordinary-task' }, { entry: '+', sessionId: 'ordinary-task' },
   { entry: '@', sessionId: undefined }, { entry: '+', sessionId: undefined },
@@ -434,11 +436,12 @@ it.each([
     initialWorkingDir: '/synthetic-workspace', initialModel: 'roster-model',
     initialProviderId: 'roster-provider', onSend }, true);
   await waitFor(() => expect(h.editor).not.toBeNull());
+  const draft = '原有草稿';
   if (entry === '@') {
     await act(async () => {
-      h.editor!.commands.setContent('<p>@</p>');
-      h.editor!.commands.setTextSelection(2);
-      h.editor!.commands.insertContent('SyntheticRosa');
+      h.editor!.commands.setContent(`<p>${draft}</p>`);
+      h.editor!.commands.setTextSelection(1);
+      h.editor!.commands.insertContent('@SyntheticRosa');
     });
   } else {
     fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
@@ -452,6 +455,9 @@ it.each([
   expect(h.editor!.getJSON().content?.[0]?.content).toEqual(expect.arrayContaining([
     expect.objectContaining({ type: 'mentionChip', attrs: expect.objectContaining({ kind: 'bot', path: 'rosa' }) }),
   ]));
+  if (entry === '@') {
+    expect(h.editor!.state.doc.firstChild?.textContent).toBe(` ${draft}`);
+  }
   const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
   await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
   await act(async () => fireEvent.click(send));
