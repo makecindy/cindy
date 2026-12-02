@@ -1,6 +1,6 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -32,6 +32,7 @@ import {
 } from '@/platform/chrome';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+import { useStableValue } from '@/utils/useStableValue';
 import { useTheme, useThemedStyles, iconSize, iconStroke, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
@@ -125,13 +126,16 @@ function DeviceManagementContent() {
   const manager = useDeviceManagement(apiFetch, focused, 'management');
   const { getDeviceConnections } = useDeviceLink();
   const revoked = useRevokedDevices();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const guardedPush = useGuardedPush();
-  const rows = useMemo(() => toDeviceListItems(manager.devices, Date.now(), revoked), [manager.devices, revoked, i18n.language]);
-  const onlineIds = useMemo(() => rows.filter(row => row.device.online).map(row => row.device.deviceId), [rows]);
+  const rows = toDeviceListItems(manager.devices, Date.now(), revoked);
+  const onlineIds = useStableValue(
+    rows.filter(row => row.device.online).map(row => row.device.deviceId),
+    (previous, next) => previous.length === next.length && previous.every((id, index) => id === next[index]),
+  );
   const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
   const monitoring = useMultiDeviceLiveMonitoring(rows, focused);
 

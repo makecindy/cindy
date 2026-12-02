@@ -1,4 +1,6 @@
-import { createElement, type ReactNode } from "react";
+// @vitest-environment jsdom
+import { act, createElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceView } from "@cindy/device-link";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +14,11 @@ const captured = vi.hoisted(() => ({
   texts: [] as { children: unknown; style: Captured }[],
   official: undefined as Record<string, unknown> | undefined,
   readDeviceSettings: vi.fn(),
+  readConnections: vi.fn(() => new Map()),
+  appStateListeners: new Set<(state: string) => void>(),
+  appState: 'active',
+  devices: [{ deviceId: 'target', name: 'Test computer', online: true, platform: 'linux', remoteControlEnabled: true }] as DeviceView[],
+  revoked: new Set<string>(),
 }));
 
 function flatten(style: unknown): Captured {
@@ -21,7 +28,13 @@ function flatten(style: unknown): Captured {
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
-  AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) },
+  AppState: {
+    get currentState() { return captured.appState; },
+    addEventListener: (_event: string, change: (state: string) => void) => {
+      captured.appStateListeners.add(change);
+      return { remove: () => captured.appStateListeners.delete(change) };
+    },
+  },
   Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => (visible ? createElement("div", null, children) : null),
   Platform: { OS: "android" },
   Pressable: (props: Captured & { children?: ReactNode }) => {
@@ -146,8 +159,10 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
     status: "online",
     connectionEpoch: 1,
     invoke: vi.fn(async () => ({})),
+    getDeviceConnections: captured.readConnections,
   }),
 }));
+vi.mock("@/components/ErrorNotice", () => ({ ErrorNotice: () => null }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock("expo-router", () => ({
   useIsFocused: () => true, useLocalSearchParams: () => ({ deviceId: 'target' }), useRouter: () => ({}),
@@ -157,11 +172,9 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("@/device-link/DeviceManagementDialogs", () => ({ DeviceManagementDialogs: () => null }));
 vi.mock("@/device-link/useDeviceManagement", () => ({
-  useDeviceManagement: () => ({
-    devices: [{ deviceId: 'target', name: 'Test computer', online: true, platform: 'linux', remoteControlEnabled: true }],
-  }),
+  useDeviceManagement: () => ({ devices: captured.devices }),
 }));
-vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => new Set() }));
+vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => captured.revoked }));
 vi.mock("@/session/useRemoteCompanionQuery", () => ({
   useRemoteCompanionQuery: (...args: unknown[]) => {
     captured.readDeviceSettings(...args);
@@ -185,6 +198,7 @@ import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
 import { readDeviceConnections } from "@/device-link/deviceManagementConnection";
 import i18n from "@/i18n";
+import DeviceManagementScreen from "../../app/devices/manage";
 import DeviceInformationScreen from "../../app/devices/manage/[deviceId]";
 
 function device(id: string, online: boolean): DeviceView {
@@ -206,6 +220,45 @@ describe("Android device management follows iOS interactions", () => {
     captured.listItems = [];
     captured.pressables = [];
     captured.texts = [];
+  });
+
+  it('refreshes last seen on foreground with the same roster and keeps RTT sampling stable across renders', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousDevices = captured.devices;
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const now = new Date('2026-12-02T03:00:00Z');
+    vi.setSystemTime(now);
+    captured.devices = [
+      { ...device('offline', false), lastSeenAt: now.toISOString() },
+      { ...device('online', true), remoteControlEnabled: false },
+    ];
+    const changeAppState = (state: string) => {
+      captured.appState = state;
+      for (const change of captured.appStateListeners) change(state);
+    };
+
+    try {
+      await act(async () => root.render(createElement(DeviceManagementScreen)));
+      expect(container.textContent).toContain(i18n.t('devices.presentation.deviceList.lastSeen.justNow'));
+      captured.readConnections.mockClear();
+      await act(async () => root.render(createElement(DeviceManagementScreen)));
+      expect(captured.readConnections).not.toHaveBeenCalled();
+
+      await act(async () => changeAppState('background'));
+      vi.setSystemTime(now.getTime() + 120_000);
+      await act(async () => changeAppState('active'));
+      expect(container.textContent).toContain(i18n.t('devices.presentation.deviceList.lastSeen.minutesAgo', { count: 2 }));
+      expect(captured.readConnections).toHaveBeenCalledExactlyOnceWith(['online']);
+    } finally {
+      await act(async () => root.unmount());
+      captured.devices = previousDevices;
+      captured.appState = 'active';
+      captured.readConnections.mockClear();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it("uses icon-only swipe actions that keep screen-reader labels", () => {
