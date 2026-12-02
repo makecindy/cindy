@@ -98,7 +98,8 @@ export interface WorktreeDefaultSource {
 export interface CheckoutBranchView {
   cwd: string | null;
   deviceId: string | null;
-  displayedBranch: string;
+  /** The displayed branch when a Git repo is confirmed, or `null` when probe settled without a branch chip. */
+  displayedBranch: string | null;
   refresh: () => void;
 }
 
@@ -357,14 +358,27 @@ export function WorktreeChipsRow({
     }
   }, [detect.data?.supportsCheckout, checkout.refresh, branchListWanted, branches.refetch]);
   useLayoutEffect(() => {
+    if (!cwd || worktreeDisabled || detect.loading) {
+      onCheckoutBranchViewChange?.(null);
+      return;
+    }
     onCheckoutBranchViewChange?.({
       cwd,
       deviceId: deviceLinkDeviceId ?? null,
-      displayedBranch: actualBranch,
+      displayedBranch: gitEligible === true ? actualBranch : null,
       refresh: refreshDisplayedBranch,
     });
     return () => onCheckoutBranchViewChange?.(null);
-  }, [cwd, deviceLinkDeviceId, actualBranch, refreshDisplayedBranch, onCheckoutBranchViewChange]);
+  }, [
+    cwd,
+    worktreeDisabled,
+    detect.loading,
+    gitEligible,
+    deviceLinkDeviceId,
+    actualBranch,
+    refreshDisplayedBranch,
+    onCheckoutBranchViewChange,
+  ]);
 
   const defaultSourceBranch = branches.loading
     ? ''

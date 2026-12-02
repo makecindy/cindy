@@ -37,6 +37,7 @@ import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import {
   analyzePiExtensionCompatibility,
   evaluatePiRuntimeRequirements,
+  hasPiRuntimeRequirements,
 } from './pi-package-compatibility.js';
 import {
   assertStableTreeParent,
@@ -1515,7 +1516,7 @@ async function executePiNativeManagementCommand(
         await updateReadyPiBinary(command.force);
         execution = 'host-binary-update';
       } else if (command.kind === 'list') {
-        listedPackages = await runPiPackageListCommand();
+        listedPackages = await runPiPackageListCommand({ bypassCoalesce: true });
       } else {
         output = await runPiPackageCommand(piNativeManagementArgs(command));
       }
@@ -1587,22 +1588,52 @@ function parsePiPackageListOutput(output: string): ListedPackage[] {
   return packages;
 }
 
-async function runPiPackageListCommand(): Promise<ListedPackage[]> {
-  const decoder = new StringDecoder('utf8');
-  const packages: ListedPackage[] = [];
-  let current: ListedPackage | null = null;
-  let pendingLine = '';
-  const consume = (text: string, complete = false): void => {
-    const lines = `${pendingLine}${text}`.split(/\r?\n/);
-    pendingLine = complete ? '' : lines.pop() ?? '';
-    for (const line of lines) current = appendPiPackageListLine(line, packages, current);
-    if (complete && pendingLine) current = appendPiPackageListLine(pendingLine, packages, current);
+let inFlightPackageList:
+  | { home: string; binary: string; tokenIdentity: string; promise: Promise<ListedPackage[]> }
+  | undefined;
+
+async function runPiPackageListCommand(
+  options: { bypassCoalesce?: boolean; tokenIdentity?: string } = {},
+): Promise<ListedPackage[]> {
+  const run = async (): Promise<ListedPackage[]> => {
+    const decoder = new StringDecoder('utf8');
+    const packages: ListedPackage[] = [];
+    let current: ListedPackage | null = null;
+    let pendingLine = '';
+    const consume = (text: string, complete = false): void => {
+      const lines = `${pendingLine}${text}`.split(/\r?\n/);
+      pendingLine = complete ? '' : lines.pop() ?? '';
+      for (const line of lines) current = appendPiPackageListLine(line, packages, current);
+      if (complete && pendingLine) current = appendPiPackageListLine(pendingLine, packages, current);
+    };
+    await runPiPackageCommand(['list', '--no-approve'], COMMAND_TIMEOUT_MS, {
+      onStdoutChunk: (chunk) => consume(decoder.write(chunk)),
+    });
+    consume(decoder.end(), true);
+    return packages;
   };
-  await runPiPackageCommand(['list', '--no-approve'], COMMAND_TIMEOUT_MS, {
-    onStdoutChunk: (chunk) => consume(decoder.write(chunk)),
-  });
-  consume(decoder.end(), true);
-  return packages;
+  if (options.bypassCoalesce) return run();
+  const home = packageHome();
+  const binary = getReadyBinaryPath('pi') ?? '';
+  const tokenIdentity = options.tokenIdentity ?? await inspectionIdentity();
+  if (
+    inFlightPackageList
+    && inFlightPackageList.home === home
+    && inFlightPackageList.binary === binary
+    && inFlightPackageList.tokenIdentity === tokenIdentity
+  ) {
+    return inFlightPackageList.promise;
+  }
+  const entry = {
+    home,
+    binary,
+    tokenIdentity,
+    promise: run().finally(() => {
+      if (inFlightPackageList === entry) inFlightPackageList = undefined;
+    }),
+  };
+  inFlightPackageList = entry;
+  return entry.promise;
 }
 
 function hasGlob(value: string): boolean {
@@ -1636,7 +1667,7 @@ async function readUtf8FileBounded(
   );
   try {
     if (stat.size > maxBytes) throw new PiPackageInspectionLimitError('bytes');
-    const buffer = Buffer.alloc(maxBytes + 1);
+    const buffer = Buffer.allocUnsafe(Math.min(maxBytes + 1, stat.size + 1));
     let bytes = 0;
     while (bytes < buffer.length) {
       const result = await handle.read(buffer, bytes, buffer.length - bytes, bytes);
@@ -1645,6 +1676,7 @@ async function readUtf8FileBounded(
     }
     if (bytes > maxBytes) throw new PiPackageInspectionLimitError('bytes');
     const after = await handle.stat();
+    if (after.size > maxBytes) throw new PiPackageInspectionLimitError('bytes');
     if (!sameStableFileIdentity(stat, after) || bytes !== after.size) {
       throw new Error('Pi package metadata changed while reading');
     }
@@ -2233,16 +2265,18 @@ async function inspectPackage(
     const compatibilityStartedAt = Date.now();
     let runtimeRequirements;
     try {
-      runtimeRequirements = evaluatePiRuntimeRequirements(
-        manifest.peerDependencies,
-        await getCurrentPiVersion(),
-      ).map((requirement) => ({
-        ...requirement,
-        range: truncateDisplayField(requirement.range, MAX_DISPLAY_NAME_BYTES),
-        ...(requirement.currentVersion
-          ? { currentVersion: truncateDisplayField(requirement.currentVersion, MAX_DISPLAY_VERSION_BYTES) }
-          : {}),
-      }));
+      runtimeRequirements = hasPiRuntimeRequirements(manifest.peerDependencies)
+        ? evaluatePiRuntimeRequirements(
+            manifest.peerDependencies,
+            await getCurrentPiVersion(),
+          ).map((requirement) => ({
+            ...requirement,
+            range: truncateDisplayField(requirement.range, MAX_DISPLAY_NAME_BYTES),
+            ...(requirement.currentVersion
+              ? { currentVersion: truncateDisplayField(requirement.currentVersion, MAX_DISPLAY_VERSION_BYTES) }
+              : {}),
+          }))
+        : [];
     } catch (error) {
       startupTiming?.degradedStages.add('package-compatibility');
       throw error;
@@ -2448,6 +2482,8 @@ async function persistedSnapshotLimitProjection(
 async function inspectAllPackagesUncached(
   options: {
     startupTiming?: PiPackageStartupTiming;
+    identityAtStart?: string;
+    bypassListCoalesce?: boolean;
     skipFingerprint?: boolean;
   } = {},
 ): Promise<InspectedPackage[]> {
@@ -2455,7 +2491,10 @@ async function inspectAllPackagesUncached(
     measurePiPackageStartupStage(
       options.startupTiming,
       'package-list',
-      () => runPiPackageListCommand(),
+      () => runPiPackageListCommand({
+        ...(options.bypassListCoalesce ? { bypassCoalesce: true } : {}),
+        ...(options.identityAtStart ? { tokenIdentity: options.identityAtStart } : {}),
+      }),
     ),
     readState(),
   ]);
@@ -2555,6 +2594,7 @@ function invalidateInspectionCache(): void {
   inspectionPromise = undefined;
   advisoryInspectionCache = undefined;
   advisoryInspectionPromise = undefined;
+  inFlightPackageList = undefined;
 }
 
 /**
@@ -2610,8 +2650,9 @@ async function inspectionIdentity(): Promise<string> {
 
 async function inspectAllPackages(
   startupTiming?: PiPackageStartupTiming,
-  skipFingerprint = false,
+  options: { bypassListCoalesce?: boolean; skipFingerprint?: boolean } = {},
 ): Promise<InspectedPackage[]> {
+  const skipFingerprint = options.skipFingerprint === true;
   const currentPromise = skipFingerprint ? advisoryInspectionPromise : inspectionPromise;
   // Keep the handoff to in-flight work synchronous: a startup joining it must
   // account for the whole wait, not only for the time after token I/O resolves.
@@ -2627,7 +2668,12 @@ async function inspectAllPackages(
   if (joined) {
     return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => joined);
   }
-  const pending = inspectAllPackagesUncached({ startupTiming, skipFingerprint }).then(async (value) => {
+  const pending = inspectAllPackagesUncached({
+    startupTiming,
+    identityAtStart,
+    bypassListCoalesce: options.bypassListCoalesce,
+    skipFingerprint,
+  }).then(async (value) => {
     // A mutation or token edge during the walk must not let the stale result
     // become cacheable under the identity it started with.
     if (await inspectionIdentity() === identityAtStart) {
@@ -2653,6 +2699,8 @@ async function inspectAllPackages(
 async function inspectAllPackagesFreshUnderMutationLock(
   options: {
     startupTiming?: PiPackageStartupTiming;
+    /** Mutations must not reuse a list probe that began before the change. */
+    bypassListCoalesce?: boolean;
   } = {},
 ): Promise<InspectedPackage[]> {
   // A local inspection that began before another process changed the shared
@@ -2662,7 +2710,9 @@ async function inspectAllPackagesFreshUnderMutationLock(
   const staleInspection = inspectionPromise;
   if (staleInspection) await staleInspection.catch(() => undefined);
   invalidateInspectionCache();
-  return inspectAllPackages(options.startupTiming);
+  return inspectAllPackages(options.startupTiming, {
+    bypassListCoalesce: options.bypassListCoalesce ?? true,
+  });
 }
 
 async function projectNativePackageViews(
@@ -2698,7 +2748,12 @@ async function listPiPackagesNow(): Promise<PiPackageListResult> {
   // Settings is the one surface that must show the store as it is right now.
   // Bypass both inspection caches instead of reusing the palette's projection or
   // a snapshot taken seconds ago; the 30s budget still bounds one listing.
-  const inspected = await inspectAllPackagesFreshUnderMutationLock();
+  const inspected = await inspectAllPackagesFreshUnderMutationLock({
+    // A read may join a list probe that is already in flight: it is still the
+    // current store, and coalescing keeps a Settings open from spawning a second
+    // Pi process next to a palette refresh or a native path read.
+    bypassListCoalesce: false,
+  });
   return {
     available: true,
     packages: await projectNativePackageViews(inspected),
@@ -2956,12 +3011,14 @@ async function refreshInspectionProjection(
     });
   }
   projectionRefreshPromise = (async () => {
-    const inspected = await inspectAllPackages(options.startupTiming, true);
+    const identityAtStart = await durableInspectionIdentity();
+    const previous = await loadInspectionProjection();
+    const inspected = await inspectAllPackages(options.startupTiming, { skipFingerprint: true });
     const resources = projectManagedPackageResources(inspected);
     decorateStartupResourceTiming(options.startupTiming, inspected, resources);
     const projection: PersistedInspectionProjection = {
       savedAt: Date.now(),
-      identity: await durableInspectionIdentity(),
+      identity: identityAtStart,
       packageCount: inspected.length,
       resources,
       promptCommands: inspected.flatMap((pkg) => (
@@ -2969,26 +3026,49 @@ async function refreshInspectionProjection(
       )),
     };
     persistedInspectionProjection = projection;
-    // Nothing to serve yet (every package failed or exposes no resources):
-    // keep it in memory for this process but do not spend a state write.
+    // Check the edge synchronously after the walk: if the store moved while we
+    // read it, this walk must never become the projection, even if a token later
+    // returns to its old value.
+    if (await durableInspectionIdentity() !== identityAtStart) {
+      if (persistedInspectionProjection === projection) persistedInspectionProjection = undefined;
+      return resources;
+    }
     const emptyProjection = projection.promptCommands.length === 0
       && projection.resources.extensions.length === 0
       && projection.resources.skills.length === 0
       && projection.resources.promptTemplates.length === 0;
-    if (!emptyProjection) {
+    // Skip only the first empty projection (nothing to serve yet). A projection
+    // that became empty must still be written and published, or the palette and
+    // a restarted process keep showing commands whose files are gone.
+    const previousHadContent = previous !== null && (
+      previous.promptCommands.length > 0
+      || previous.resources.extensions.length > 0
+      || previous.resources.skills.length > 0
+      || previous.resources.promptTemplates.length > 0
+    );
+    if (!emptyProjection || previousHadContent) {
       void enqueueMutation(async () => {
+        // A peer install or disable while we walked must not stamp the older
+        // result with the newer identity: drop it from memory too, so a token
+        // that later returns to its old value cannot make the stale walk look
+        // current again.
+        if (await durableInspectionIdentity() !== identityAtStart) {
+          if (persistedInspectionProjection === projection) persistedInspectionProjection = undefined;
+          return;
+        }
         if (await persistInspectionProjection(projection)) {
           await publishPiPackagesChanged({ invalidateCache: false });
-          // The event we just wrote moves the inspection identity. Record the new
-          // identity so the next read does not re-walk or block for our own
-          // token, and so the palette keeps serving this projection until the
-          // store moves.
+          // Inside the package mutation lock our own event is the only token
+          // write, so the post-publish identity is safe to record. It keeps the
+          // next read from re-walking or blocking for the token we just wrote.
           const moved: PersistedInspectionProjection = {
             ...projection,
             identity: await durableInspectionIdentity(),
           };
           persistedInspectionProjection = moved;
-          rekeyAdvisoryInspectionCache(moved.identity);
+          // The in-memory lane is keyed by inspectionIdentity(), which also
+          // carries the process generation and observed tokens.
+          rekeyAdvisoryInspectionCache(await inspectionIdentity());
           await persistInspectionProjection(moved);
         }
       }, undefined, 0).catch(() => {
@@ -3327,7 +3407,8 @@ async function resolvePackageMutationTarget(
     if (!requireInstalled) return source;
     try {
       const aliases = new Set(sourceAliases(source));
-      const match = (await runPiPackageListCommand()).find((pkg) => aliases.has(pkg.source));
+      const match = (await runPiPackageListCommand({ bypassCoalesce: true }))
+        .find((pkg) => aliases.has(pkg.source));
       if (match) return match.source;
     } catch {
       // A toggle cannot safely create state for a target whose native roster is
@@ -3345,7 +3426,7 @@ async function resolvePackageMutationTarget(
   if (!requireInstalled) return mutationTarget;
   let listed: ListedPackage[];
   try {
-    listed = await runPiPackageListCommand();
+    listed = await runPiPackageListCommand({ bypassCoalesce: true });
   } catch {
     throw new PiPackageStateUnavailableError();
   }
@@ -3538,6 +3619,8 @@ interface SnapshotBudgetCounters {
 interface SnapshotCopyBudget extends SnapshotBudgetCounters {
   activeDirectories: Set<string>;
   aggregate?: SnapshotBudgetCounters;
+  /** Lazily allocated scratch buffer reused across sequential file copies. */
+  copyScratch?: Buffer;
 }
 
 function createSnapshotBudgetCounters(
@@ -3696,9 +3779,9 @@ async function fingerprintPiPackageTree(
     progress = false;
   };
 
-  // Only I/O is parallel. The returned chunks are copied out of a per-read
-  // scratch buffer because they are committed to the hash later; the scratch is
-  // sized to the file so a small file no longer allocates a full chunk.
+  // Only I/O is parallel; each chunk allocates exactly its bytes (Node's slab
+  // pool for small files) instead of a fixed scratch buffer plus a copy. Hash
+  // commits still follow the DFS sequence assigned at discovery.
   const readFile = async (
     canonical: string,
     relativePath: string,
@@ -3713,25 +3796,21 @@ async function fingerprintPiPackageTree(
       changedMessage,
     );
     try {
-      const scratch = Buffer.allocUnsafe(
-        Math.min(SNAPSHOT_COPY_CHUNK_BYTES, Math.max(1, before.size)),
-      );
       const chunks: Buffer[] = [];
       let position = 0;
-      for (;;) {
+      while (position < before.size) {
         // Bytes were reserved for `before.size`; never read past it. A writer
         // appending to the file mid-read must not inflate the buffered chunks
         // beyond the reserved byte budget.
         const remaining = before.size - position;
-        if (remaining <= 0) break;
-        const { bytesRead } = await handle.read(
-          scratch, 0, Math.min(scratch.length, remaining), position,
-        );
+        const chunkSize = Math.min(SNAPSHOT_COPY_CHUNK_BYTES, remaining);
+        const chunk = Buffer.allocUnsafe(chunkSize);
+        const { bytesRead } = await handle.read(chunk, 0, chunkSize, position);
         if (bytesRead === 0) break;
         // The byte budget is already reserved; only the duration and entry
         // budgets still need a check while streaming this file.
         assertSnapshotBudget(budget);
-        chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+        chunks.push(bytesRead === chunkSize ? chunk : Buffer.from(chunk.subarray(0, bytesRead)));
         position += bytesRead;
       }
       const after = await handle.stat();
@@ -4042,16 +4121,19 @@ async function copySnapshotEntryBounded(
       throw new Error('Pi extension package changed before copying snapshot');
     }
     targetHandle = await fs.open(targetPath, 'wx', sourceMode);
-    const chunk = Buffer.allocUnsafe(SNAPSHOT_COPY_CHUNK_BYTES);
     let position = 0;
-    for (;;) {
-      assertSnapshotBudget(budget);
-      const { bytesRead } = await sourceHandle.read(chunk, 0, chunk.length, position);
-      if (bytesRead === 0) break;
-      assertSnapshotBudget(budget, bytesRead);
-      await targetHandle.write(chunk, 0, bytesRead, position);
-      recordSnapshotBytes(budget, bytesRead);
-      position += bytesRead;
+    if (opened.size > 0) {
+      budget.copyScratch ??= Buffer.allocUnsafe(SNAPSHOT_COPY_CHUNK_BYTES);
+      const chunk = budget.copyScratch;
+      for (;;) {
+        assertSnapshotBudget(budget);
+        const { bytesRead } = await sourceHandle.read(chunk, 0, chunk.length, position);
+        if (bytesRead === 0) break;
+        assertSnapshotBudget(budget, bytesRead);
+        await targetHandle.write(chunk, 0, bytesRead, position);
+        recordSnapshotBytes(budget, bytesRead);
+        position += bytesRead;
+      }
     }
     const after = await sourceHandle.stat();
     if (!sameStableStat(opened, after) || position !== after.size) {
