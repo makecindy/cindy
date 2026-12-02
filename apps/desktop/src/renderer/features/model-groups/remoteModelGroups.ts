@@ -350,7 +350,7 @@ export async function bindDeviceModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
-  options: { taskEffort?: boolean } = {},
+  options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
 ): Promise<void> {
   const route = !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
   if (!route) return;
@@ -362,7 +362,8 @@ export async function bindDeviceModelGroupSession(
       ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
-    ...(options.taskEffort ? { taskEffort: true } : {}),
+    ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
+    ...(options.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
   }]).catch((err: unknown) => log.warn('device model group binding failed', err));
   if (!binding?.deferred && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
 }

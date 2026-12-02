@@ -6341,6 +6341,7 @@ export class PiAgent extends BaseAgent {
                   providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
                   model: sourceModel?.id ?? input.model,
                   ...(input.request ? { request: input.request } : {}),
+                  ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
                   ...(input.failure ? { failure: input.failure } : {}),
                 });
                 if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
@@ -9768,7 +9769,8 @@ export class PiAgent extends BaseAgent {
       readNativeFast?: (provider: string, model: string) => boolean;
       controlToolLifecycle?: (input: Omit<import('../shared/tool-lifecycle.js').ToolLifecycleEvent, 'engine'>) => Promise<import('../shared/tool-lifecycle.js').ToolLifecycleVerdict>;
       controlModelRequest?: (input: { phase: 'select' | 'payload'; provider: string; model: string;
-        request?: Record<string, unknown>; failure?: 'request-too-large' }) => Promise<unknown>;
+        request?: Record<string, unknown>; retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
+        failure?: 'request-too-large' }) => Promise<unknown>;
       workspaceRoots: string[];
       readRoots: string[];
       writableRoots: string[];

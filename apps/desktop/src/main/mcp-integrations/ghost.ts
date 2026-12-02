@@ -12,6 +12,7 @@ import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
 
 /**
  * ghost.ts — cindy-tools ghost 总机的 host 侧接线(docs/dev-rules/plugin-security-and-authoring.md)。
@@ -828,18 +829,18 @@ function isInsideSessionWorkdir(targetAbs: string, workdirAbs: string | null): b
 
 
 /**
- * 确认卡超时 = 没人点，不是用户拒绝。卡片目前只在运行 Cindy 的电脑上出现（手机只显示
- * 「只能在电脑上处理」，IM 只收到文字提醒），所以模型重试只会再等一轮，必须停手转告。
- * 超时后卡片已撤下，用户回到电脑也点不到旧卡，只能等用户就位后由 Agent 重新发起。
+ * 确认卡超时 = 没人点，不是用户拒绝。运行 Cindy 的电脑和已升级的同账号远程桌面控制端
+ * 可直接确认；手机端目前只显示只读提示，IM 只收到文字提醒。模型重试只会再等一轮，必须
+ * 停手转告。超时后旧卡已撤下，只能等用户准备好确认后由 Agent 重新发起新卡。
  */
-const DESKTOP_ONLY_CONFIRM_TIMEOUT_FACTS =
-  'Cindy 在运行它的那台电脑上弹出了确认卡，时限内没有人确认，本次调用已取消，那张卡也已撤下。这不是用户拒绝。'
-  + '这类确认目前只能在那台电脑上处理，手机和 IM 里都无法确认。不要自动重试；请告诉用户这一步需要在那台电脑上点允许，'
-  + '等用户表示已在电脑旁后再重新调用一次（会弹出新的确认卡）';
+const GRANT_CONFIRM_TIMEOUT_FACTS =
+  'Cindy 弹出了确认卡，时限内没有人确认，本次调用已取消，那张卡也已撤下。这不是用户拒绝。'
+  + '用户可在运行 Cindy 的电脑或已升级的同账号远程桌面控制端确认（手机和 IM 里暂无法确认）。'
+  + '不要自动重试；请告诉用户这一步需要由其点击允许，等用户表示可以确认后再重新调用一次（会弹出新的确认卡）';
 const GRANT_CONFIRM_TIMEOUT_MESSAGE =
-  `文件授权确认超时：${DESKTOP_ONLY_CONFIRM_TIMEOUT_FACTS}，或改用不需要这次授权的办法（例如请用户把文件放进当前工作目录，或作为附件发进对话）。`;
+  `文件授权确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要这次授权的办法（例如请用户把文件放进当前工作目录，或作为附件发进对话）。`;
 const LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE =
-  `本机路径确认超时：${DESKTOP_ONLY_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
+  `本机路径确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
 
 /**
  * 弹过户确认卡并等待用户决定。message 是可直达模型的人话(拒绝/超时要能让
@@ -2254,6 +2255,20 @@ function getCindyGhostsMcpDeps(
       pluginSettings: (target, operation, signal) => pluginOperation(target, { kind: 'settings', operation } as AgentPluginOperation, signal),
       pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
     } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost' | 'pluginOperationReceipt'> : {}),
+    onGhostToolResult(receipt) {
+      if (sessionCtx?.agentKind !== 'claude-code') return;
+      const ctx = resolveSessionContext();
+      if (!ctx?.sessionId || ctx.agentKind !== 'claude-code' || ctx.remoteHostId) return;
+      recordHostMcpPresentationReceipt({
+        sessionId: ctx.sessionId,
+        ...(receipt.toolUseId ? { toolUseId: receipt.toolUseId } : {}),
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: receipt.input,
+        fullText: receipt.fullText,
+        isError: receipt.isError,
+      });
+    },
     async communityContribution(input) {
       try {
         const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));

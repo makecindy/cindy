@@ -302,6 +302,7 @@ interface UseCCAgentChatReturn {
   pendingInputHandoff: InputHandoffSnapshot | null;
   /** ghost_grant_confirm: Respond to the pending ghost file-grant confirm card */
   respondToGhostGrantConfirm: (
+    requestId: string,
     result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
   ) => void;
   /** FP-3: Current plan viewer display state */
@@ -324,6 +325,7 @@ interface UseCCAgentChatReturn {
   lastExpandedPlanViewerState: 'expanded' | 'half' | 'edit';
   /** Whether the initial message history has been fetched for this session */
   historyLoaded: boolean;
+  historyReadSource?: SessionChatState['historyReadSource'];
   /** True when no message has ever been sent in this session (pre-clear sessions are false) */
   isFirstMessage: boolean;
   /** Fast Mode toggle state — session-level, OFF by default. */
@@ -645,9 +647,12 @@ export function useCCAgentChat(
   );
 
   const respondToGhostGrantConfirm = useCallback(
-    (result: { confirmed: true; allowDirs?: boolean } | { confirmed: false }) => {
+    (
+      requestId: string,
+      result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
+    ) => {
       if (!sessionId) return;
-      makerChatStore.respondToGhostGrantConfirm(sessionId, result);
+      makerChatStore.respondToGhostGrantConfirm(sessionId, requestId, result);
     },
     [sessionId],
   );
@@ -975,6 +980,7 @@ export function useCCAgentChat(
     updatePlanContent,
     lastExpandedPlanViewerState: lightState.lastExpandedPlanViewerState,
     historyLoaded: lightState.historyLoaded,
+    historyReadSource: heavyState.historyReadSource,
     isFirstMessage: lightState.isFirstMessage,
     fastMode: lightState.fastMode,
     setFastMode,

@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具掛鉤惟本機 Claude Code、Pi 可用。",
     "title": "差事法器",
     "description": "為此差事擇法器，改動自下一訊起生效。",
-    "unsupported": "逐次請求前處置僅本機 Pi 可用，此差事引擎不支援。",
+    "unsupported": "逐次請求前處置支援本機 Pi、Claude Code 與 Codex，此差事引擎或處所不支援。",
     "failed": "設定未能讀取或儲存，請重開此頁再試。"
   },
   "sharedTaskRecovery": {
@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -9234,7 +9235,13 @@
         "localOidcUnavailable": "此開發副本不得企業身分。欲自測，請以 Forge 明確裝入目前企業。",
         "personalTarget": "私",
         "sourceChanged": "此次更新將改為此機來源。舊名籍與資料隔離保留，須重新連接名籍。",
-        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆蓋或停用。另納之法器須各自連接名籍。"
+        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆蓋或停用。另納之法器須各自連接名籍。",
+        "originRepository": "儲存庫 {{repository}}",
+        "originRepositoryRef": "儲存庫 {{repository}}（{{ref}}）",
+        "originLocalFolder": "此機卷匣",
+        "originSourceChanged": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。唯信上列之儲存庫，方可續之。",
+        "sourceChangedIsolated": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。",
+        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9544,11 +9551,11 @@
         "subscribeStartTurn": "可於所選差事每次回覆前擇模型",
         "subscribeStartTurnDetail": "僅在差事選用此法器時，彼可閱本條訊息，擇已連之模型、思之深淺及 Fast。出錯依差事所設處理，不得代君批准操作。",
         "subscribeModelRequest": "可處理所選差事之每次模型請求",
-        "subscribeModelRequestDetail": "僅在差事選用此法器時，彼可閱並調整模型請求之內容、模型及參數。現僅支援本機 Pi；出錯依差事所設處理，不含連接憑證。",
+        "subscribeModelRequestDetail": "唯於差事選此法器時，方可閱改發予模型之完整對話上下文、工具輸出與參數（含大載荷），適用於本機 Pi、Claude Code 與 Codex；有失則依差事之設處置，不含連接憑證。",
         "subscribeToolCall": "可處理所選任務的工具呼叫",
         "subscribeToolCallDetail": "可讀取、修改或拒絕工具參數，實際支援隨引擎而異；不能替你批准操作。",
         "subscribeToolResult": "可處理所選任務的工具結果",
-        "subscribeToolResultDetail": "可讀取結果，按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
+        "subscribeToolResultDetail": "可讀取完整工具結果（含大載荷輸出），按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
         "subscribeStartTask": "可為新差事擇模型",
         "subscribeStartTaskDetail": "新任務擇其所供之模型時，彼閱首條訊息，於汝已連之模型中擇一。此節唯於首條訊息發出前行一次。",
         "agentChecks": "可驗諸源有無新增",
@@ -12451,7 +12458,7 @@
       "pinFailed": "同伴置首未能更易",
       "hideFailed": "同伴隱顯未能更易",
       "moreActions": "{{name}} 之餘事",
-      "viewIcons": "圖標",
+      "viewIcons": "頭像",
       "showCollapsedTeammateAvatars": "收時示頭像",
       "sectionExpand": "展同伴",
       "showLess": "收",
@@ -16038,6 +16045,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切換，然新引擎啟動未成；遣訊時將自再試",
+        "waitingForCompaction": "俟上下文壓縮畢，再登記切換模型…",
         "failed": "引擎切換未成，未生效",
         "deferred": "已登記切換：下則訊遣出時，將切換至 {{agent}} · {{model}}"
       }
@@ -19097,6 +19105,7 @@
           }
         },
         "unresolved": "{{count}} 條未決之 review 評論",
+        "checksFailed": "{{count}} 項查驗未成",
         "summaryAria": "覽 PR #{{number}} 摘要",
         "unresolvedLabel": "未決之 review 評論",
         "checks": "查驗",
@@ -19825,7 +19834,8 @@
         "onFailure": {
           "allow": "照常運行",
           "block": "止之並錄為未成",
-          "skip": "略此番"
+          "skip": "略此番",
+          "skip-optimization": "略優化而續行"
         },
         "onFailureLabel": "法器有失時",
         "source": {
@@ -21763,6 +21773,19 @@
     },
     "rolePill": {
       "unread": "新報未讀",
+      "identifier": "Worker 識別碼",
+      "copyIdentifier": "錄 Worker 識別碼",
+      "identifierCopied": "已錄 Worker 識別碼",
+      "identifierCopyFailed": "未能錄 Worker 識別碼。",
+      "deviceLabel": "執行之裝置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待處置",
+      "status": {
+        "idle": "閒",
+        "running": "方行",
+        "done": "已畢",
+        "error": "有誤"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 方行",
@@ -21780,9 +21803,8 @@
       "scrollWorkersRight": "右觀更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",
       "scrollWorkersRightEdge": "已至最右之 Worker",
-      "errorBadge": "謬",
       "errorBadgeAria": "有 Worker 出謬",
-      "awaitingBadgeAria": "有 Worker 待君回覆",
+      "awaitingBadgeAria": "有 Worker 待處置",
       "executionDevice": "行於 {{device}}",
       "deviceUnreachable": "暫不得其狀",
       "unknownDevice": "他機",
@@ -22622,7 +22644,9 @@
       "bytedance": "字節跳動",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "階躍星辰"
     },
     "families": {
       "qwen": "千問",
@@ -24564,8 +24588,8 @@
         "hint": "訂閱限額餘多而將重設者先用，不使虛擲；限額不可讀之源居後。"
       },
       "order": {
-        "title": "依序",
-        "hint": "居前者不可用，方用其次。"
+        "title": "依序而用",
+        "hint": "常先居前者；不可用方易其次，復常則歸。"
       },
       "rotate": {
         "title": "輪值",
@@ -24576,16 +24600,16 @@
         "hint": "訂閱尚有限額者先用，不另費錢；餘者依標價由低至高，無標價者居後。"
       },
       "drain": {
-        "title": "盡而後易",
+        "title": "盡其一再易",
         "hint": "恆用前番之源，待其限額盡或不可用乃易其次；前者復可用，亦不復歸。"
       },
       "headroom": {
-        "title": "餘多者先",
+        "title": "所餘最多者先",
         "hint": "餘額之比最高者先用（有週限者視週限）；不得其限額者居後。"
       },
       "weighted": {
-        "title": "依權",
-        "hint": "新差事依諸源之權，錯落分之；不可用者此番不與。"
+        "title": "按比例分",
+        "hint": "新差事依各源比例交錯分派；不可用者此番不與。"
       }
     },
     "picker": {
@@ -24594,13 +24618,18 @@
       "deviceTitle": "智慧路由 · {{device}}",
       "switched": "「{{name}}」已將此差事易為 {{model}}",
       "switchUnavailable": "「{{name}}」今無可供此差事之源，模型未易。",
+      "selectedRouteUnavailable": "所擇路由暫無可用之源，訊息未發。",
       "chooseUnavailable": "「{{name}}」今無可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "額度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
-      "detached": "已解智慧路由常管，仍用今之模型"
+      "detached": "已解智慧路由常管，仍用今之模型",
+      "autoTab": "自動",
+      "routeDefault": "路定",
+      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
+      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
@@ -24623,7 +24652,7 @@
       "drainNext": "前源已盡或不可用，易至此",
       "headroom": "餘額最多",
       "headroomQuota": "限額尚餘 {{left}}%，多於諸源",
-      "weighted": "依權此番分至彼",
+      "weighted": "按比例此番分至彼",
       "noVision": "訊中有圖，彼不能觀圖",
       "exceptionImage": "訊中有圖，唯於能觀圖之源中擇",
       "exceptionImageFallback": "訊中有圖，然無能觀圖之源，照常擇之",
@@ -24665,7 +24694,7 @@
       "effortHint": "所擇模型不支此檔時，依其常例而行。",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
-      "weightHint": "依權分時，權愈重者得新差事愈多，一至一千。",
+      "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可納不同模型 · 實用何者皆書於差事之中 · 於下增已連線之模型",
       "sourcesEmptyMerged": "尚無源。於下增已連線之供應者。",

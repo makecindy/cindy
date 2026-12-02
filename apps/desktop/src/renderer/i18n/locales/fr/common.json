@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Les hooks d’outils prennent uniquement en charge Claude Code et Pi en local.",
     "title": "Plugins de la tâche",
     "description": "Choisissez les plugins de cette tâche. Les changements prennent effet au prochain message.",
-    "unsupported": "Le traitement de chaque requête est disponible uniquement avec Pi en local. Le moteur de cette tâche ne le prend pas en charge.",
+    "unsupported": "Le traitement de chaque requête est pris en charge pour Pi, Claude Code et Codex en local. Le moteur ou l’emplacement de cette tâche ne le prend pas en charge.",
     "failed": "Impossible de charger ou d’enregistrer ces réglages. Rouvrez ce panneau pour réessayer."
   },
   "sharedTaskRecovery": {
@@ -2690,6 +2690,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -9354,7 +9355,13 @@
         "localOidcUnavailable": "Cette copie de développement ne peut pas utiliser l’identité de l’organisation. Pour la tester, installez-la explicitement dans votre organisation actuelle via Forge.",
         "personalTarget": "Personnel",
         "sourceChanged": "Cette mise à jour passe à une source locale. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour.",
-        "otherCopies": "Il existe {{count}} autres copies de ce plugin. Elles resteront installées et conserveront leur état d'activation actuel. Une copie distincte nécessite ses propres connexions de compte."
+        "otherCopies": "Il existe {{count}} autres copies de ce plugin. Elles resteront installées et conserveront leur état d'activation actuel. Une copie distincte nécessite ses propres connexions de compte.",
+        "originRepository": "Dépôt {{repository}}",
+        "originRepositoryRef": "Dépôt {{repository}} ({{ref}})",
+        "originLocalFolder": "Dossier local",
+        "originSourceChanged": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour. Continuez uniquement si vous faites confiance au dépôt indiqué ci-dessus.",
+        "sourceChangedIsolated": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour.",
+        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour."
       },
       "trust": {
         "official": "Plugin Cindy officiel",
@@ -9523,11 +9530,11 @@
         "subscribeStartTurn": "Peut choisir un modèle avant chaque réponse dans les tâches sélectionnées",
         "subscribeStartTurnDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent le message actuel. Il peut choisir un modèle connecté, l’effort de raisonnement et Fast. Les erreurs suivent le réglage de la tâche ; il ne peut pas approuver d’actions à votre place.",
         "subscribeModelRequest": "Peut traiter chaque requête au modèle dans les tâches sélectionnées",
-        "subscribeModelRequestDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent leurs requêtes au modèle. Il peut ajuster les modèles, les paramètres et le contenu des requêtes. Seul Pi local est actuellement pris en charge ; les erreurs suivent le réglage de la tâche. Les identifiants de connexion sont exclus.",
+        "subscribeModelRequestDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent leurs requêtes au modèle. Il peut lire et réécrire le contexte complet de la conversation, les sorties d’outils et les paramètres envoyés au modèle (y compris les contenus volumineux) avec Pi, Claude Code et Codex en local. Les erreurs suivent le réglage de la tâche. Les identifiants de connexion sont exclus.",
         "subscribeToolCall": "Peut traiter les appels d’outils des tâches sélectionnées",
         "subscribeToolCallDetail": "Peut lire, modifier ou refuser les paramètres selon les capacités du moteur. Ne peut pas approuver des opérations à votre place.",
         "subscribeToolResult": "Peut traiter les résultats d’outils des tâches sélectionnées",
-        "subscribeToolResultDetail": "Peut lire les résultats et ajouter du contexte ou les remplacer si le moteur le permet. N’annule pas les opérations déjà effectuées.",
+        "subscribeToolResultDetail": "Peut lire les résultats complets des outils (y compris les sorties volumineuses) et ajouter du contexte ou les remplacer si le moteur le permet. N’annule pas les opérations déjà effectuées.",
         "subscribeStartTask": "Peut choisir le modèle des nouvelles tâches",
         "subscribeStartTaskDetail": "Lorsqu’une nouvelle tâche utilise un modèle qu’il propose, il lit le premier message et choisit l’un de vos modèles connectés. Ce point intervient uniquement avant le premier message.",
         "card": "Affiche des cartes de message",
@@ -12595,7 +12602,7 @@
       "pinFailed": "Impossible de modifier l’épinglage de l’ami.",
       "hideFailed": "Impossible de masquer ou d’afficher l’ami.",
       "moreActions": "Plus d'actions pour {{name}}",
-      "viewIcons": "Icônes",
+      "viewIcons": "Avatars",
       "showCollapsedTeammateAvatars": "Afficher les avatars en mode réduit",
       "sectionExpand": "Développer les amis",
       "showLess": "Afficher moins",
@@ -16224,6 +16231,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Le moteur a été changé, mais le nouveau moteur n'a pas pu démarrer ; une nouvelle tentative aura lieu à l'envoi d'un message",
+        "waitingForCompaction": "En attente de la fin de la compression du contexte pour changer de modèle…",
         "failed": "Échec du changement de moteur ; non appliqué",
         "deferred": "Changement programmé : passage à {{agent}} · {{model}} à l'envoi de votre prochain message"
       }
@@ -19377,6 +19385,7 @@
           }
         },
         "unresolved": "Fils de revue non résolus : {{count}}",
+        "checksFailed": "Vérifications en échec : {{count}}",
         "summaryAria": "Voir le résumé de la PR #{{number}}",
         "unresolvedLabel": "Fils de revue non résolus",
         "checks": "Vérifications",
@@ -20100,7 +20109,8 @@
         "onFailure": {
           "allow": "Exécuter normalement",
           "skip": "Ignorer cette exécution",
-          "block": "Arrêter et marquer comme échouée"
+          "block": "Arrêter et marquer comme échouée",
+          "skip-optimization": "Ignorer l’optimisation et continuer"
         }
       },
       "validation": {
@@ -22064,6 +22074,19 @@
     },
     "rolePill": {
       "unread": "Mise à jour non lue",
+      "identifier": "ID du Worker",
+      "copyIdentifier": "Copier l’identifiant du Worker",
+      "identifierCopied": "Identifiant du Worker copié",
+      "identifierCopyFailed": "Impossible de copier l’identifiant du Worker.",
+      "deviceLabel": "Appareil d’exécution",
+      "modelLabel": "Modèle",
+      "statusAwaiting": "Action requise",
+      "status": {
+        "idle": "Inactif",
+        "running": "En cours",
+        "done": "Terminé",
+        "error": "Erreur"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en cours d'exécution",
@@ -22082,9 +22105,8 @@
       "scrollWorkersRight": "Faire défiler vers d'autres Workers",
       "scrollWorkersLeftEdge": "Vous êtes déjà au premier Worker",
       "scrollWorkersRightEdge": "Vous êtes déjà au dernier Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Un Worker a rencontré une erreur",
-      "awaitingBadgeAria": "Un Worker attend votre réponse",
+      "awaitingBadgeAria": "Un Worker nécessite une action",
       "executionDevice": "S'exécute sur {{device}}",
       "deviceUnreachable": "État indisponible",
       "unknownDevice": "Un autre ordinateur",
@@ -22939,7 +22961,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24909,7 +24933,7 @@
       },
       "order": {
         "title": "Dans l'ordre",
-        "hint": "Passe à la source suivante seulement si celle du dessus est inutilisable."
+        "hint": "Commence toujours par la première source ; passe à la suivante uniquement si elle est inutilisable, puis y revient dès son rétablissement."
       },
       "rotate": {
         "title": "À tour de rôle",
@@ -24920,7 +24944,7 @@
         "hint": "Utilise d'abord les abonnements qui ont encore du quota, sans coût supplémentaire ; le reste suit du prix affiché le plus bas au plus élevé, et les sources sans prix passent en dernier."
       },
       "drain": {
-        "title": "Épuiser puis passer",
+        "title": "Épuiser une source puis passer",
         "hint": "Continue d’utiliser la dernière source jusqu’à épuisement de son quota ou indisponibilité, puis passe à la suivante ; ne revient pas en arrière quand les précédentes se rétablissent."
       },
       "headroom": {
@@ -24928,8 +24952,8 @@
         "hint": "Utilise d’abord la source qui a la plus grande part de quota restant (le quota hebdomadaire s’il existe) ; les sources sans quota lisible passent en dernier."
       },
       "weighted": {
-        "title": "Par poids",
-        "hint": "Répartit les nouvelles tâches entre les sources selon leur poids, en alternance ; les sources indisponibles ne participent pas cette fois."
+        "title": "Répartir par ratio",
+        "hint": "Répartit les nouvelles tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
       }
     },
     "picker": {
@@ -24938,6 +24962,7 @@
       "deviceTitle": "Routage intelligent · {{device}}",
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : elle n’a pas été choisie.",
       "mergedLabel_many": "{{name}} · route ({{count}} sources)",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
@@ -24946,7 +24971,11 @@
       "quotaOf": "Quota : {{name}}",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
-      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé."
+      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
+      "autoTab": "Auto",
+      "routeDefault": "Défaut de route",
+      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
+      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
     },
     "why": {
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
@@ -24969,7 +24998,7 @@
       "drainNext": "La source précédente était épuisée ou indisponible, d’où le passage à celle-ci",
       "headroom": "Le plus de quota restant",
       "headroomQuota": "Il lui reste {{left}} % de quota, plus que toute autre source",
-      "weighted": "Son tour selon le poids",
+      "weighted": "Son tour selon le ratio",
       "noVision": "Le message contient des images et cette source ne peut pas les voir",
       "exceptionImage": "Le message contient des images : seules les sources capables de les voir ont été prises en compte",
       "exceptionImageFallback": "Le message contient des images, mais aucune source ne peut les voir : choix habituel",
@@ -25011,7 +25040,7 @@
       "effortHint": "Si le modèle choisi ne prend pas en charge ce niveau, il s'exécute avec sa valeur par défaut.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
-      "weightHint": "Avec « Par poids », un poids plus élevé reçoit plus de nouvelles tâches. 1–1000.",
+      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
       "sourcesEmptyMerged": "Aucune source pour l'instant. Ajoutez ci-dessous un fournisseur connecté.",

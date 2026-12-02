@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "ツールフックはローカルの Claude Code と Pi のみ対応しています。",
     "title": "タスクのプラグイン",
     "description": "このタスクで使うプラグインを選択します。変更は次のメッセージから反映されます。",
-    "unsupported": "リクエストごとの処理はローカルの Pi のみ対応しています。このタスクのエンジンでは利用できません。",
+    "unsupported": "リクエストごとの処理はローカルの Pi、Claude Code、Codex に対応しています。このタスクのエンジンまたは実行場所では利用できません。",
     "failed": "設定を読み込めないか保存できませんでした。このパネルを開き直して再試行してください。"
   },
   "sharedTaskRecovery": {
@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -9234,7 +9235,13 @@
         "localOidcUnavailable": "この開発用コピーでは組織の認証を利用できません。テストする場合は、Forge で現在の組織を明示してインストールしてください。",
         "personalTarget": "個人",
         "sourceChanged": "この更新でローカルソースに切り替わります。既存のアカウントとデータは別に保管されます。更新後にアカウントを接続し直してください。",
-        "otherCopies": "同名のプラグインがほかに {{count}} 個あります。上書きや無効化はされません。別のコピーには個別のアカウント接続が必要です。"
+        "otherCopies": "同名のプラグインがほかに {{count}} 個あります。上書きや無効化はされません。別のコピーには個別のアカウント接続が必要です。",
+        "originRepository": "リポジトリ {{repository}}",
+        "originRepositoryRef": "リポジトリ {{repository}}（{{ref}}）",
+        "originLocalFolder": "ローカルフォルダー",
+        "originSourceChanged": "この更新はインストール済みのバージョンとは別のソースから取得されています。既存のアカウントとデータは別に保管されるため、更新後にアカウントを接続し直してください。上に表示されたリポジトリを信頼できる場合のみ続けてください。",
+        "sourceChangedIsolated": "この更新はインストール済みのバージョンとは別のソースから取得されています。既存のアカウントとデータは別に保管されるため、更新後にアカウントを接続し直してください。",
+        "marketSourceChanged": "この更新でプラグインマーケットのバージョンに切り替わります。既存のアカウントとデータは別に保管されます。更新後にアカウントを接続し直してください。"
       },
       "trust": {
         "official": "Cindy 公式プラグイン",
@@ -9403,11 +9410,11 @@
         "subscribeStartTurn": "選択したタスクで返信前にモデルを選べます",
         "subscribeStartTurnDetail": "タスクでこのプラグインを選んだ場合のみ、現在のメッセージを読み、接続済みモデル、推論強度、Fast を選べます。エラー時はタスクの設定に従い、操作を代わりに承認することはできません。",
         "subscribeModelRequest": "選択したタスクの各モデルリクエストを処理できます",
-        "subscribeModelRequestDetail": "タスクでこのプラグインを選んだ場合のみ、モデルへのリクエストを読み、モデル、パラメーター、内容を調整できます。現在はローカルの Pi のみ対応し、エラー時はタスクの設定に従います。接続の認証情報は含まれません。",
+        "subscribeModelRequestDetail": "タスクでこのプラグインを選んだ場合のみ、ローカルの Pi・Claude Code・Codex でモデルへ送る会話コンテキスト全体、ツール出力、パラメーター（大容量データを含む）を読み取り・書き換えできます。エラー時はタスクの設定に従います。接続の認証情報は含まれません。",
         "subscribeToolCall": "選択したタスクのツール呼び出しを処理できます",
         "subscribeToolCallDetail": "エンジンが対応する範囲でツールの引数を読み取り、変更、拒否できます。代わりに操作を承認することはできません。",
         "subscribeToolResult": "選択したタスクのツール結果を処理できます",
-        "subscribeToolResultDetail": "結果を読み取り、エンジンが対応する範囲でコンテキストの追加や結果の置換ができます。実行済みの操作は取り消せません。",
+        "subscribeToolResultDetail": "大容量出力を含むツールの全結果を読み取り、エンジンが対応する範囲でコンテキストの追加や結果の置換ができます。実行済みの操作は取り消せません。",
         "subscribeStartTask": "新しいタスクのモデルを選べます",
         "subscribeStartTaskDetail": "新しいタスクでこのプラグインのモデルを選ぶと、最初のメッセージを読んで、接続済みのモデルから 1 つ選びます。この処理は最初のメッセージを送る前に一度だけ実行されます。",
         "card": "メッセージカードを描画",
@@ -12451,7 +12458,7 @@
       "pinFailed": "仲間の固定を変更できませんでした。",
       "hideFailed": "仲間の表示・非表示を変更できませんでした。",
       "moreActions": "{{name}} のその他の操作",
-      "viewIcons": "アイコン",
+      "viewIcons": "アバター",
       "showCollapsedTeammateAvatars": "折りたたみ時にアバターを表示",
       "sectionExpand": "仲間を展開",
       "showLess": "折りたたむ",
@@ -16038,6 +16045,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "エンジンは切り替わりましたが、新しいエンジンの起動に失敗しました。メッセージ送信時に自動的に再試行されます",
+        "waitingForCompaction": "コンテキストの圧縮が終わり次第、モデルの切り替えを予約します…",
         "failed": "エンジンの切り替えに失敗しました(未適用)",
         "deferred": "切り替えを予約しました:次のメッセージ送信時に {{agent}} · {{model}} に切り替わります"
       }
@@ -19097,6 +19105,7 @@
           }
         },
         "unresolved": "未解決のレビューコメント: {{count}} 件",
+        "checksFailed": "失敗したチェック: {{count}} 件",
         "summaryAria": "PR #{{number}} の概要を表示",
         "unresolvedLabel": "未解決のレビューコメント",
         "checks": "チェック",
@@ -19817,7 +19826,8 @@
         "onFailure": {
           "allow": "通常どおり実行",
           "skip": "今回はスキップ",
-          "block": "停止して失敗として記録"
+          "block": "停止して失敗として記録",
+          "skip-optimization": "最適化をスキップして続行"
         }
       },
       "validation": {
@@ -21763,6 +21773,19 @@
     },
     "rolePill": {
       "unread": "未読の更新",
+      "identifier": "Worker ID",
+      "copyIdentifier": "Worker ID をコピー",
+      "identifierCopied": "Worker ID をコピーしました",
+      "identifierCopyFailed": "Worker ID をコピーできませんでした。",
+      "deviceLabel": "実行デバイス",
+      "modelLabel": "モデル",
+      "statusAwaiting": "要対応",
+      "status": {
+        "idle": "待機中",
+        "running": "実行中",
+        "done": "完了",
+        "error": "エラー"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "Worker 合計 {{totalCount}} · 稼働中 {{activeCount}}",
@@ -21780,9 +21803,8 @@
       "scrollWorkersRight": "次の Worker を表示",
       "scrollWorkersLeftEdge": "すでに先頭の Worker を表示しています",
       "scrollWorkersRightEdge": "すでに末尾の Worker を表示しています",
-      "errorBadge": "エラー",
       "errorBadgeAria": "エラーが発生した Worker があります",
-      "awaitingBadgeAria": "返信を待っている Worker があります",
+      "awaitingBadgeAria": "対応が必要な Worker があります",
       "executionDevice": "{{device}} で実行",
       "deviceUnreachable": "状態を取得できません",
       "unknownDevice": "別のコンピューター",
@@ -22622,7 +22644,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24564,8 +24588,8 @@
         "hint": "残りが多く、もうすぐリセットされるサブスクリプションのクォータから使い、無駄にしません。クォータを読み取れないソースは後回しです。"
       },
       "order": {
-        "title": "順番どおり",
-        "hint": "上のソースが使えないときだけ、次のソースを使います。"
+        "title": "順番に使う",
+        "hint": "常に先頭のソースから使い、使えないときだけ次へ移ります。回復したら先頭に戻ります。"
       },
       "rotate": {
         "title": "交代で",
@@ -24576,7 +24600,7 @@
         "hint": "クォータが残っているサブスクリプションを先に使い、追加費用はかかりません。残りは定価の安い順で、定価のないソースは後回しです。"
       },
       "drain": {
-        "title": "使い切ってから次へ",
+        "title": "1つ使い切ってから次へ",
         "hint": "前回のソースをクォータがなくなるか使えなくなるまで使い続け、それから次へ移ります。前のソースが回復しても戻りません。"
       },
       "headroom": {
@@ -24584,8 +24608,8 @@
         "hint": "残りクォータの割合が最も高いソースを先に使います（週間クォータがあればそれを見ます）。クォータを読めないソースは後回しです。"
       },
       "weighted": {
-        "title": "重み付け",
-        "hint": "新しいタスクを各ソースの重みに比例して交互に割り振ります。使えないソースは今回は対象外です。"
+        "title": "比率で配分",
+        "hint": "新しいタスクを各ソースの比率に応じて交互に配分します。使えないソースは今回参加しません。"
       }
     },
     "picker": {
@@ -24594,13 +24618,18 @@
       "deviceTitle": "スマートルーティング · {{device}}",
       "switched": "「{{name}}」がこのタスクを {{model}} に切り替えました",
       "switchUnavailable": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。",
+      "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "mergedLabel_other": "{{name}} · ルート（ソース {{count}} 件）",
       "routeDecides": "このタスクで使うソースはルート「{{name}}」が決めます",
       "quotaOf": "クォータ：{{name}}",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
-      "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。"
+      "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
+      "autoTab": "自動",
+      "routeDefault": "ルート既定",
+      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
+      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
     },
     "why": {
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
@@ -24623,7 +24652,7 @@
       "drainNext": "前のソースを使い切ったか使えなくなったため、こちらに切り替え",
       "headroom": "残りクォータが最も多い",
       "headroomQuota": "残り {{left}}% で、ほかのどのソースよりも多い",
-      "weighted": "重みにより今回はこのソース",
+      "weighted": "比率により今回はこのソース",
       "noVision": "メッセージに画像があり、このソースは画像を扱えません",
       "exceptionImage": "メッセージに画像があるため、画像を扱えるソースの中から選択",
       "exceptionImageFallback": "メッセージに画像がありますが、画像を扱えるソースがないため通常どおり選択",
@@ -24665,7 +24694,7 @@
       "effortHint": "選ばれたモデルがこのレベルに対応していない場合は、そのモデルの既定で実行します。",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
-      "weightHint": "重み付けのとき、重みが大きいほど多くの新しいタスクを割り振ります。1–1000。",
+      "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",
       "sources": "使えるソース",
       "sourcesEmpty": "異なるモデルを一緒に入れられます · 実際に使ったものはタスクに表示されます · 下から接続済みのモデルを追加",
       "sourcesEmptyMerged": "ソースはまだありません。下から接続済みのプロバイダーを追加してください。",

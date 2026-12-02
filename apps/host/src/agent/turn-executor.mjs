@@ -259,7 +259,7 @@ export function createTurnExecutor(deps) {
   }
 
   // recoveryOwnsError: context recovery claimed this terminal error and writes its row if it fails.
-  function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null) {
+  function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
     // A stop the engine acknowledged without a terminal event: the engines' stop paths end in a
@@ -282,7 +282,12 @@ export function createTurnExecutor(deps) {
       // keeps it, with the turn's start for the clear cap, and writes it once if the resume gives up.
       if (event && deps.isSessionErrorSuppressed?.(sessionId, event) === true && deps.holdSuppressedError) {
         history.saveTurnStartedAtForDeferred(sessionId);
-        deps.holdSuppressedError(sessionId, { ...event.data, message: error });
+        const orcaTerminal = productOwner && isTerminalTurnErrorEvent(event)
+          ? deps.productTurn?.peekWorkerTerminal?.(productOwner) ?? null
+          : null;
+        if (deps.holdSuppressedError(sessionId, { ...event.data, message: error }, orcaTerminal) === true && productOwner && orcaTerminal) {
+          deps.productTurn?.markWorkerTerminalSettled?.(productOwner);
+        }
       } else {
         history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
         // A new terminal replaces an older interruption's replacement (sessionEventTerminal.ts).
@@ -762,7 +767,7 @@ export function createTurnExecutor(deps) {
         // The coordinator has this terminal already; finish then only wakes it once the rows settle.
         if (handedOver) turn.terminalHandedOver = true;
         if (productOwner) guardProductTurn(sessionId, () => settleProductTurn(session, event, productOwner, claim));
-        void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot);
+        void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
         if (claim !== 'idle') recovery.settle(recoveryTerminal, claim, () => turn.settlement);
       }
       recordTurnUsage(session, event, history, usageSlot.consumed);
