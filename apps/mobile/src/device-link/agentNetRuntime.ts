@@ -11,7 +11,7 @@ import { getOfficialAgentNetApiBaseUrl, getOfficialDeviceLinkApiBaseUrl } from '
 import { apiFetchRaw } from '@/api/client';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, isAgentNetOnlyRoute, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 import { MobileAgentNetEngine } from './agentNetNative';
-import { createMobileAgentNetWebRtc } from './agentNetWebRtc';
+import type { createMobileAgentNetWebRtc } from './agentNetWebRtc';
 import { ensureMobileAgentNetIdentity, clearMobileAgentNetIdentity, currentMobileAgentNetIdentity, type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption, setMobileAgentNetPreferences, subscribeMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery, refreshMobileAgentNetNotificationPreferences,
@@ -466,7 +466,9 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
           const base = identity.api.base;
           const cachedRelay = base && preferences.enabled ? relayInfo.get(base) : undefined;
           const privateNetwork = preferences.enabled && identity.api.certificate.networkId.startsWith('private:');
-          if (official && base && !privateNetwork && !cachedRelay?.selfHosted) {
+          if (!rtc && official && base && !privateNetwork && !cachedRelay?.selfHosted) {
+            const { createMobileAgentNetWebRtc } = await import('./agentNetWebRtc');
+            guard();
             rtc ??= createMobileAgentNetWebRtc(options.getAccessToken, guard, async () => !(await readRelayInfo(base)).selfHosted);
             mobileWebRtc = rtc;
           }
