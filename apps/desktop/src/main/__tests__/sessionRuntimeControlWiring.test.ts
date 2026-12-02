@@ -34,6 +34,9 @@ const registerSource = readFileSync(resolve(mainRoot, 'maker-ipc/register.ts'), 
   /\r\n?/g,
   '\n',
 );
+const hostRuntimeSelectionSource = readFileSync(
+  resolve(mainRoot, '../../../host/src/agent/runtime-selection.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
 const runtimePluginTaskBindingsSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/runtimePluginTaskBindings.ts'), 'utf8',
 ).replace(/\r\n?/g, '\n');
@@ -1229,6 +1232,11 @@ describe('session runtime control wiring', () => {
     // Agent catalog refreshes must still request confirmation.
     expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
     expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
+    // Node Host uses the same scheduler port; dropping this internal option there
+    // would reintroduce the unattended confirmation failure on the Host path.
+    expect(hostRuntimeSelectionSource).toContain(
+      "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
+    );
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
     // The agent switch deps' selectSameAgentModel (register.ts binds it from this file).
