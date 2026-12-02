@@ -477,8 +477,9 @@ describe('model selector display identity during switches', () => {
   });
 
   // #14535, unit: the real trigger must consume the host's deferred route binding.
-  // Existing intent tests never supply pendingSwitch without a runtime profile.
-  // Minimal input: current GPT-6 plus a staged route for a different model.
+  // Existing intent tests don't cover an accepted route coexisting with a stale
+  // runtime mutation, or ACP's lack of a built-in current selection.
+  // Minimal input: a staged route for Terra and a stale GPT-6 runtime mutation.
   it('shows the accepted route before sending, then restores current or settled model identity', () => {
     providersRef.providers = [{ ...provider, models: { codex: [...provider.models.codex,
       { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['high'] }] } }];
@@ -503,14 +504,32 @@ describe('model selector display identity during switches', () => {
       expect(trigger().getAttribute(attribute)).not.toContain('managedBy');
     }
     view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
-      currentSelection={currentSelection} modelGroups={modelGroups}
+      modelGroups={modelGroups}
       pluginEngineSession={{ providerId: 'acp-plugin:test:engine', engine: null, engineName: 'Test Plugin Engine',
         modelId: 'plugin-model', onSelectModel: vi.fn() }} />);
     expect(trigger().textContent).toContain('GPT-6.1 Terra');
-    expect(trigger().title).toContain('Test Plugin Engine');
-    expect(trigger().title).not.toContain('Codex');
+    for (const attribute of ['title', 'aria-label']) {
+      expect(trigger().getAttribute(attribute)).toContain('Test Plugin Engine');
+      expect(trigger().getAttribute(attribute)).toContain('→ GPT-6.1 Terra');
+      expect(trigger().getAttribute(attribute)).not.toContain('Codex');
+    }
+    const routeWithEffort = { ...modelGroups, managedMeta: { ...modelGroups.managedMeta, deferredEffort: 'high' } };
+    view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
+      currentSelection={currentSelection} modelGroups={routeWithEffort}
+      agentIdentity={{ vendorKey: 'codex', state: 'pending' }} />);
+    expect(trigger().textContent).toContain('GPT-6.1 Terra');
+    expect(trigger().querySelector('[data-model-group-trigger-effort]')?.textContent).toContain('最高');
+    for (const attribute of ['title', 'aria-label']) {
+      expect(trigger().getAttribute(attribute)).toContain('→ GPT-6.1 Terra · 最高');
+    }
     view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
       currentSelection={currentSelection} modelGroups={modelGroups}
+      selectionPreparation="pending"
+      agentIdentity={{ vendorKey: 'codex', state: 'pending' }} />);
+    expect(trigger().textContent).toContain('GPT-6');
+    expect(trigger().textContent).not.toContain('Terra');
+    view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
+      currentSelection={currentSelection} modelGroups={modelGroups} optimisticModelSelection
       agentIdentity={{ vendorKey: 'codex', state: 'pending' }} />);
     expect(trigger().textContent).toContain('GPT-6');
     expect(trigger().textContent).not.toContain('Terra');

@@ -1830,6 +1830,7 @@ export function ChatInput({
     effort: Effort;
     providerId: string | null;
     fastMode: boolean | 'ultrafast';
+    directModelPick?: true;
   } | null>(null);
   // device-link 远程切换的「禁用」只绑定隧道 await 进行中(被控端 ack 即解除),**不**等完整 mirror 回流。
   // 原因:providerId 等字段在控制端 mirror 上回流不可靠(远程会话 serverSession 恒空、mirrorSessionFields
@@ -8329,6 +8330,7 @@ export function ChatInput({
               effort: remoteSwitchEffort,
               providerId: selectedProviderId,
               fastMode: atomicFast,
+              directModelPick: true,
             });
             setRemoteSwitchInFlight(true);
             // 被控端可能返回 { deferred }(会话在跑,凭证切换登记为 pending、turn 结束生效);
@@ -8950,6 +8952,7 @@ export function ChatInput({
           effort: targetEffort,
           providerId: newProviderId,
           fastMode: restoredFast,
+          directModelPick: true,
         });
         setRemoteSwitchInFlight(true);
         // deferred 语义同 handleModelChange 远程分支(被控端会话在跑 → pending、turn 结束生效)。
@@ -10394,6 +10397,7 @@ export function ChatInput({
                         : undefined
                     }
                     selectionPreparation={storedAgentSwitchIntent ? storedAgentSwitchIntent.preparation ?? 'pending' : undefined}
+                    optimisticModelSelection={remoteSwitchInFlight && pendingRemoteSwitch?.directModelPick === true}
                     // 统一模型选择器(M5 新会话 / M6 会话内)。composer 是它的两个真实入口;
                     // 其余 7 个消费者(scheduler / IM / Hook / Subagent / Worker /
                     // GhostErrand / 设置)本版一律不开。
