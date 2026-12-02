@@ -11,7 +11,7 @@ Desktop 在用户同意产品统计后向 `POST /api/model-access/product-token-
 
 ## 执行端与兼容
 
-- SSH 由控制端归因可确认的回合用量。缺少计费来源证据时上报 `unknown`。从另一台 Cindy 电脑执行时沿用跨设备上报边界。
+- SSH 由控制端归因回合用量。缺少计费来源证据时，该维度上报 `unknown`。无法确认实际模型时保留 Token 数，模型上报 `unknown`。Pi 压缩回执复用可选的 `modelConfirmed` 字段区分结果回执与运行时模型；缺少该字段的旧回执沿用既有解析。从另一台 Cindy 电脑执行时沿用跨设备上报边界。
 - 已有授权文件、历史计数基线和模型选择键保持可读。含冒号的插件引擎键单独解析。`byok` 和 `other` 各自按公开家族去重。
 
 回归入口为 `apps/desktop/src/main/product-token-usage/__tests__/reporting.test.ts` 和 `apps/desktop/src/main/maker-ipc/__tests__/sessionEventPipeline.test.ts`。

@@ -220,7 +220,8 @@ export function recordSessionPiTurnUsage(
         const attributionFor = (model: string) => session.agentDeviceId ? undefined
           : {
             ...(session.remoteHostId ? sshTokenAttribution : tokenAttribution(piModelBilling(turnContext, model).billing, turnContext)),
-            ...(!piSegmentsReliable || !groupedSegments.get(model)?.segments.every(s => s.model)
+            ...(!piSegmentsReliable || !groupedSegments.get(model)?.segments.every(segment =>
+              segment.model && (!session.remoteHostId || segment.modelConfirmed !== false))
               ? { modelUnconfirmed: true } : {}),
           };
         const perModelTokens = piSegmentsReliable

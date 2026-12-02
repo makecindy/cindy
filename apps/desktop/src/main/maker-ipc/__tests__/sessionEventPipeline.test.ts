@@ -2817,32 +2817,42 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  it.each(['remoteHostId', 'agentDeviceId'] as const)('attributes Pi request receipts only on the reporting device (%s)', async location => {
+  it.each([
+    ['remoteHostId', undefined],
+    ['remoteHostId', false],
+    ['agentDeviceId', undefined],
+  ] as const)('attributes Pi request receipts only with model evidence on the reporting device (%s, %s)', async (location, modelConfirmed) => {
     const h = harness();
     pricing(false);
     Object.defineProperty(h.session, location, { value: 'remote-computer' });
     const write = vi.fn(async () => ({ changed: false }));
     effects.fn('getDbClient').mockReturnValue({ tx: write });
     h.emit(event('account_usage', { type: 'pi/request_usage', usage: {
-      settlementId: 'remote-settlement', receipts: [{ ...segment, id: 'pi:remote', recordedAt: Date.now(), unpriced: true }],
+      settlementId: 'remote-settlement',
+      receipts: [{ ...segment, modelConfirmed, id: 'pi:remote', recordedAt: Date.now(), unpriced: true }],
     } }, { source: 'pi' }));
     await flushSessionPiTurnUsage();
     expect(write).toHaveBeenCalledWith('usage.recordPiUsage', [expect.objectContaining({
       model: 'test-model', inputTokens: 100,
-      attribution: location === 'remoteHostId' ? { provider: 'unknown', billingSource: 'unknown' } : undefined,
+      attribution: location === 'remoteHostId'
+        ? { provider: 'unknown', billingSource: 'unknown', ...(modelConfirmed === false ? { modelUnconfirmed: true } : {}) }
+        : undefined,
     })]);
     await h.dispose();
   });
 
   // Unit, #14779: the done entry must keep a legacy Pi total without assigning it
   // to the selected model. The SSH request-receipt test has a model on every receipt.
-  it('marks SSH Pi aggregate usage without segments as unconfirmed', async () => {
+  it.each(['missing segments', 'unconfirmed segment'] as const)('marks SSH Pi aggregate usage with %s as unconfirmed', async evidence => {
     const h = harness();
     try {
       pricing(false);
       Object.defineProperty(h.session, 'remoteHostId', { value: 'ssh-host' });
       h.deps.readSessionModelForUsage.mockResolvedValue('selected-model');
-      h.emit(event('done', { usage: tokens }, { source: 'pi' }));
+      const turnUsage = evidence === 'missing segments' ? tokens : {
+        ...tokens, segmentsComplete: true, segments: [{ ...segment, model: 'selected-model', modelConfirmed: false }],
+      };
+      h.emit(event('done', { usage: turnUsage }, { source: 'pi' }));
       await flushSessionPiTurnUsage();
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
         agentKind: 'pi', model: 'selected-model', inputTokensDelta: 100,

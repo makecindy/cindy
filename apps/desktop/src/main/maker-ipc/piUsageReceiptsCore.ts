@@ -97,7 +97,10 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     const needsPricing = !unpriced && (route !== 'provider-api' || context.accessKind === 'managed');
     const row: PiUsageWrite = {
       attribution: execution === 'local' ? tokenAttribution(billing, context)
-        : execution === 'ssh' ? sshTokenAttribution : undefined,
+        : execution === 'ssh' ? {
+          ...sshTokenAttribution,
+          ...(segment.modelConfirmed === false ? { modelUnconfirmed: true } : {}),
+        } : undefined,
       sessionId, settlementId: usage.settlementId, receiptId: segment.id,
       recordedAt: Number(value.recordedAt), day: recovery?.day ?? localDayKey(Number(value.recordedAt)),
       model: subscription ? piSubscriptionUsageModelKey(model) : model, currency: tokenCurrency,

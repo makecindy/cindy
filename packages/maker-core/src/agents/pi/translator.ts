@@ -1601,10 +1601,8 @@ function translatePiEventInternal(
         const cost = compactUsage.cost?.total;
         const hasBillableCompactUsage = input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0;
         if (hasBillableCompactUsage) {
-          const compactModel =
-            (typeof result?.model === 'string' && result.model.trim().length > 0
-              ? result.model.trim()
-              : undefined) ?? (compact ? compact.model : ctx.currentModel);
+          const reportedModel = typeof result?.model === 'string' ? result.model.trim() : '';
+          const compactModel = reportedModel || (compact ? compact.model : ctx.currentModel);
           const recordedAt = Date.now();
           ctx.requestUsageTracker.ingest({
             model: compactModel,
@@ -1616,6 +1614,7 @@ function translatePiEventInternal(
           const compactSegment: UsageSegment = {
             id: appendToTurn ? `pi-compact:${++ctx.turnUsageSegmentSeq}` : 'pi-compact:1',
             ...(compactModel ? { model: compactModel } : {}),
+            modelConfirmed: Boolean(reportedModel),
             inputTokens: input,
             outputTokens: output,
             ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
