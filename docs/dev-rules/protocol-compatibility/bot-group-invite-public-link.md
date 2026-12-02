@@ -50,3 +50,28 @@ Chat Server 的 `/me.capabilities.groupMemberInvites=1` 表示支持群邀请配
 旧服务端隐藏开关，保持群主／管理员邀请；旧客户端忽略新字段，仍可正常邀请和使用群聊。
 先部署服务端，再更新客户端。滚动部署时旧副本仍拒绝普通成员邀请，需全部副本升级后再启用；
 回退旧服务端会恢复原有邀请限制，但保留配置值。自己的伙伴邀请保持原行为。
+
+## 群公开地址
+
+群公开地址是群自己的长期地址（`<shareBaseUrl>/g/<address>`，地址名 3–24 位 `[a-z0-9-]`、首尾非连字符），
+不属于任何人的邀请链接；申请、审核与停用归 Chat Server 与 Platform Console，客户端只消费。服务端合同见
+cindy-server `docs/chat-server-public-addresses.md`。
+
+- 能力与快照：`/me.capabilities.groupPublicAddress=1`；群快照追加可空 `public_address`（仅生效地址）。桌面投影
+  在能力位存在、群未归档未解散时追加 `publicAddress`，并让所有已加入成员 `canInvite=true`；手机按字段存在投影
+  （旧服务端不下发该字段）。旧客户端忽略两者，继续按原权限生成个人链接。
+- 分享：群有生效地址时，「邀请朋友」不调用 invite-links 与分享服务，直接给 `<本版本 shareBaseUrl>/g/<address>`，
+  `createInvite` 回 `{link, expiresAt:null, reusable:true, publicAddress:true}`；弹窗说明这是全体成员共用的
+  公开地址，不提供撤销（`revokeInvite` 对 `/g/` 链接拒绝 `INVALID_INPUT`）。
+- 解析：`@cindy/device-link` 新增 `parseGroupPublicAddress`，接受一条完整的 `https://<任意主机>/g/<address>`
+  （同 share 引用规则：无查询、片段、凭据，HTTP 仅回环）或 `cindy|cindycn|cindydev://public-group/<address>`；
+  主机只校验形状，从不作为请求目标。与 `parseChatInvitationShareId` / `parseChatInvitationToken` 互不接受对方链接。
+- 预览与加入：识别为地址时向自身 Chat Server `POST /v1/public-addresses/preview {address}`、
+  `POST /v1/public-addresses/join {address, operationId}`，不访问分享服务、不取口令；预览补
+  `expiresAt:null, reusable:true, publicAddress`，`inviterName` 缺省（`ChatInvitePreview.inviterName` 改为可选），
+  界面显示「公开群」而非邀请人。`ADDRESS_NOT_FOUND` / `ADDRESS_UNAVAILABLE` 与邀请失效同样处理。
+- 拉起：桌面深链新增 `{type:'public-group', address}`（main 解析、preload allowlist、renderer 类型同步），残缺地址
+  归为 `chat-invite-malformed`；与群邀请共用待处理队列与确认弹窗。手机 `+native-intent`、剪贴板与手动输入把两种
+  形式都归一为 `cindy://public-group/<address>`，沿用同一面板与内存意图，不进路由状态。
+- 兼容：纯追加，可独立升级。旧客户端打开分享页拉起 `cindy://public-group/...` 时无反应，分享页文案已注明需要
+  最新版；旧客户端粘贴 `/g/` 链接提示格式不对。新客户端连旧服务端时没有能力位与字段，行为不变。发布顺序为服务端先行。

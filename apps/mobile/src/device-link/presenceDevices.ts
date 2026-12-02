@@ -145,6 +145,9 @@ function deviceViewFromPresence(
     online: snapshot.online,
     busy: snapshot.online && snapshot.busy,
     remoteControlEnabled: snapshot.online && snapshot.remoteControlEnabled,
+    ...(snapshot.online && typeof snapshot.remoteDesktopEnabled === 'boolean'
+      ? { remoteDesktopEnabled: snapshot.remoteDesktopEnabled }
+      : {}),
     isSelf: previous?.isSelf ?? (selfDeviceId ? snapshot.deviceId === selfDeviceId : false),
   };
 }
@@ -161,6 +164,7 @@ function shallowDeviceViewEqual(a: DeviceView, b: DeviceView): boolean {
     && a.online === b.online
     && a.busy === b.busy
     && a.remoteControlEnabled === b.remoteControlEnabled
+    && a.remoteDesktopEnabled === b.remoteDesktopEnabled
     && a.isSelf === b.isSelf;
 }
 
@@ -172,4 +176,31 @@ function deviceInfoEqual(
     && (a?.memoryGb ?? null) === (b?.memoryGb ?? null)
     && (a?.osVersion ?? null) === (b?.osVersion ?? null)
     && (a?.modelLabel ?? null) === (b?.modelLabel ?? null);
+}
+
+/**
+ * Compares two presence snapshots for fields that affect device display or control state.
+ * Online heartbeat ticks that only advance `lastSeenAt` while every status/metadata field
+ * stays identical are considered materially equal so UI consumers do not churn on heartbeats.
+ */
+export function presenceSnapshotMateriallyEqual(
+  a: PresenceSnapshot,
+  b: PresenceSnapshot,
+): boolean {
+  if (
+    a.deviceId !== b.deviceId
+    || a.online !== b.online
+    || a.remoteControlEnabled !== b.remoteControlEnabled
+    || a.remoteDesktopEnabled !== b.remoteDesktopEnabled
+    || a.busy !== b.busy
+    || a.deviceName !== b.deviceName
+    || (a.selfName ?? null) !== (b.selfName ?? null)
+    || a.platform !== b.platform
+    || a.app !== b.app
+    || a.appVersion !== b.appVersion
+    || !deviceInfoEqual(a.deviceInfo, b.deviceInfo)
+  ) {
+    return false;
+  }
+  return a.online || a.lastSeenAt === b.lastSeenAt;
 }

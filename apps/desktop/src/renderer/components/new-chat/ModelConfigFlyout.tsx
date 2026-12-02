@@ -2,11 +2,7 @@ import { DisplayPricingDetails } from '@/components/DisplayPricingDetails';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
 import { useCodexContextWindow } from '@/hooks/useCodexContextWindow';
 import { localizedModelName } from '@/lib/modelDisplayNames';
-import { Star, Zap } from 'lucide-react';
-import { SpeedIcon } from './SpeedIcon';
-import {
-  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem,
-} from '@/components/ui/dropdown-menu';
+import { Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { formatContextWindow, type UnifiedModelEntry } from '@cindy/model-providers';
@@ -22,7 +18,7 @@ import { EFFORT_TIER_COLORS } from '@/themes/effortTierColors';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 
 import { ModelHarnessPicker } from './ModelHarnessPicker';
-import { EffortSlider } from '@/components/ui/effort-slider';
+import { EffortQuickMenu } from './EffortQuickMenu';
 import { Switch } from '@/components/ui/switch';
 import type { UnifiedEngine, UnifiedRowConfig } from './unifiedModelSelection';
 
@@ -48,6 +44,8 @@ export interface ModelConfigFlyoutProps {
   overlayContentClassName?: string;
   /** Same-engine views show the current harness without offering a cross-engine switch. */
   engineLocked?: boolean;
+  /** Choosing a Harness submits the row without editing model preferences. */
+  harnessOnly?: boolean;
   onEngineChange: (engine: UnifiedEngine) => void;
   onEffortChange: (effort: Effort) => void;
   onFastChange: (enabled: boolean | 'ultrafast') => void;
@@ -81,8 +79,8 @@ export function ModelConfigFlyout({
   effortLabelOf,
   justFavorited = false,
   disabled = false,
-  overlayContentClassName,
   engineLocked = false,
+  harnessOnly = false,
   onEngineChange,
   onEffortChange,
   onFastChange,
@@ -148,30 +146,32 @@ export function ModelConfigFlyout({
         >
           {displayName}
         </span>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => (state === 'favorite' ? onRemoveFavorite() : onAddFavorite())}
-          title={
-            state === 'favorite'
-              ? t('newChat.modelSelector.unified.removeFavorite')
-              : t('newChat.modelSelector.unified.addFavorite')
-          }
-          aria-label={
-            state === 'favorite'
-              ? t('newChat.modelSelector.unified.removeFavorite')
-              : t('newChat.modelSelector.unified.addFavorite')
-          }
-          className={cn(
-            'mt-[1px] flex h-5 w-5 shrink-0 items-center justify-center rounded-lg transition-colors',
-            starred
-              ? 'text-[var(--favorite-star)]'
-              : 'text-[var(--text-tertiary)] hover:text-[var(--favorite-star)]',
-            disabled && 'cursor-not-allowed opacity-50',
-          )}
-        >
-          <Star size={14} fill={starred ? 'currentColor' : 'none'} />
-        </button>
+        {!harnessOnly && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => (state === 'favorite' ? onRemoveFavorite() : onAddFavorite())}
+            title={
+              state === 'favorite'
+                ? t('newChat.modelSelector.unified.removeFavorite')
+                : t('newChat.modelSelector.unified.addFavorite')
+            }
+            aria-label={
+              state === 'favorite'
+                ? t('newChat.modelSelector.unified.removeFavorite')
+                : t('newChat.modelSelector.unified.addFavorite')
+            }
+            className={cn(
+              'mt-[1px] flex h-5 w-5 shrink-0 items-center justify-center rounded-lg transition-colors',
+              starred
+                ? 'text-[var(--favorite-star)]'
+                : 'text-[var(--text-tertiary)] hover:text-[var(--favorite-star)]',
+              disabled && 'cursor-not-allowed opacity-50',
+            )}
+          >
+            <Star size={14} fill={starred ? 'currentColor' : 'none'} />
+          </button>
+        )}
       </div>
 
       <div className="truncate border-b border-[var(--model-dropdown-border)] pb-2.5 pt-0.5 text-12 text-[var(--text-tertiary)]">
@@ -194,7 +194,7 @@ export function ModelConfigFlyout({
         </p>
       )}
 
-      {showThinking && thinking && (
+      {!harnessOnly && showThinking && thinking && (
         <div className="flex items-center justify-between gap-2 pt-3.5 text-13 text-[var(--text-primary)]">
           <span>{t('newChat.modelSelector.thinking')}</span>
           <Switch
@@ -205,81 +205,25 @@ export function ModelConfigFlyout({
           />
         </div>
       )}
-      {(showSlider || config.fastCapable) && (
+      {!harnessOnly && (showSlider || config.fastCapable) && (
+        // 与行尾强度标、输入框旁强度按钮同一份控件:拉杆 + 速度档(标准 / 快速 / 超快)。
         // 设计稿 .fly-ctrl:first-of-type:第一个控件行上距 14px。
-        <div className="flex items-center gap-2 pt-3.5">
-          {showSlider && config.effort && (
-            <EffortSlider
-              stops={config.efforts}
-              value={config.effort}
-              recommended={config.capability?.defaultEffort ?? null}
-              labelOf={(effort) => effortLabelOf(config.agent, effort)}
-              onChange={onEffortChange}
-              disabled={disabled}
-            />
-          )}
-          {config.fastCapable && config.capability?.supportsUltrafastMode && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  aria-label={t('newChat.modelSelector.speed.label')}
-                  title={t(`newChat.modelSelector.speed.${config.fast === 'ultrafast' ? 'ultrafast' : config.fast ? 'fast' : 'standard'}`)}
-                  className={cn(
-                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-colors',
-                    config.fast ? 'border-transparent text-[var(--fast-accent)]' : 'border-[var(--model-dropdown-border)] text-[var(--text-tertiary)]',
-                  )}
-                >
-                  <SpeedIcon mode={config.fast} />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className={overlayContentClassName}>
-                <DropdownMenuRadioGroup
-                  value={config.fast === 'ultrafast' ? 'ultrafast' : config.fast ? 'fast' : 'standard'}
-                  onValueChange={value => onFastChange(value === 'ultrafast' ? 'ultrafast' : value === 'fast')}
-                >
-                  {(['standard', 'fast', 'ultrafast'] as const).map(speed => (
-                    <DropdownMenuRadioItem key={speed} value={speed}>
-                      {t(`newChat.modelSelector.speed.${speed}`)}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-          {config.fastCapable && !config.capability?.supportsUltrafastMode && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => onFastChange(!config.fast)}
-              aria-pressed={!!config.fast}
-              title={t('newChat.modelSelector.unified.fastTip')}
-              aria-label={t('newChat.modelSelector.unified.fastTip')}
-              data-fast-toggle
-              className={cn(
-                'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-colors',
-                config.fast
-                  ? 'border-transparent'
-                  : 'border-[var(--model-dropdown-border)] text-[var(--text-tertiary)] hover:bg-[var(--model-item-hover)]',
-                disabled && 'cursor-not-allowed opacity-50',
-              )}
-              style={
-                config.fast
-                  ? {
-                      // Fast 开启态的蓝**只在浮层内**(外侧闪电保持中性色,规格 §1.3)。
-                      // 走语义 token(themes/colors.ts 的 `fast-accent`,light / dark 双值已注册),
-                      // 底色由同一个 var 经 color-mix 派生 —— 组件里不再持有第二份 hex。
-                      color: 'var(--fast-accent)',
-                      backgroundColor: 'color-mix(in srgb, var(--fast-accent) 16%, transparent)',
-                    }
-                  : undefined
+        <EffortQuickMenu
+          className="w-full pt-3.5"
+          efforts={showSlider ? config.efforts : []}
+          effort={config.effort}
+          recommended={config.capability?.defaultEffort ?? null}
+          labelOf={(effort) => effortLabelOf(config.agent, effort)}
+          onEffortChange={onEffortChange}
+          speed={config.fastCapable
+            ? {
+                value: config.fast,
+                ultrafast: config.capability?.supportsUltrafastMode === true,
+                onChange: onFastChange,
               }
-            >
-              <Zap size={14} fill="currentColor" />
-            </button>
-          )}
-        </div>
+            : null}
+          disabled={disabled}
+        />
       )}
 
       <ModelHarnessPicker
@@ -287,6 +231,7 @@ export function ModelConfigFlyout({
         value={config.engine}
         disabled={disabled}
         locked={engineLocked}
+        selectOnClick={harnessOnly}
         onChange={onEngineChange}
       />
 
@@ -342,38 +287,40 @@ export function ModelConfigFlyout({
       )}
 
       {/* 状态底栏三态等高:推荐配置 / 已自定义 · 恢复推荐 / 收藏配置 · 取消收藏。 */}
-      <div className="mt-2 flex min-h-[22px] items-center justify-between border-t border-[var(--model-dropdown-border)] pt-2 text-11">
-        <span
-          className={
-            state === 'recommended' ? 'text-[var(--text-tertiary)]' : 'text-[var(--text-secondary)]'
-          }
-        >
-          {state === 'favorite'
-            ? t('newChat.modelSelector.unified.favoriteConfig')
-            : state === 'customized'
-              ? t('newChat.modelSelector.unified.customized')
-              : t('newChat.modelSelector.unified.recommendedConfig')}
-        </span>
-        {state === 'favorite' ? (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={onRemoveFavorite}
-            className="shrink-0 text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+      {!harnessOnly && (
+        <div className="mt-2 flex min-h-[22px] items-center justify-between border-t border-[var(--model-dropdown-border)] pt-2 text-11">
+          <span
+            className={
+              state === 'recommended' ? 'text-[var(--text-tertiary)]' : 'text-[var(--text-secondary)]'
+            }
           >
-            {t('newChat.modelSelector.unified.removeFavorite')}
-          </button>
-        ) : state === 'customized' ? (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={onResetToRecommended}
-            className="shrink-0 text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {t('newChat.modelSelector.unified.reset')}
-          </button>
-        ) : null}
-      </div>
+            {state === 'favorite'
+              ? t('newChat.modelSelector.unified.favoriteConfig')
+              : state === 'customized'
+                ? t('newChat.modelSelector.unified.customized')
+                : t('newChat.modelSelector.unified.recommendedConfig')}
+          </span>
+          {state === 'favorite' ? (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={onRemoveFavorite}
+              className="shrink-0 text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t('newChat.modelSelector.unified.removeFavorite')}
+            </button>
+          ) : state === 'customized' ? (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={onResetToRecommended}
+              className="shrink-0 text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t('newChat.modelSelector.unified.reset')}
+            </button>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

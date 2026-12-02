@@ -1,6 +1,9 @@
 /** The Chat Server request function owned by chatServer.ts (account/endpoint bound). */
 export type CompanionApi = <T>(route: string, method?: string, data?: unknown, actorId?: string) => Promise<T>;
 
+export const companionAutomationRestoreIssues = ['agent-location', 'bound-model-selection', 'configuration'] as const;
+export type CompanionAutomationRestoreIssue = typeof companionAutomationRestoreIssues[number];
+
 export interface CompanionLog {
   warn: (message: string, meta?: Record<string, unknown>) => void;
   info?: (message: string, meta?: Record<string, unknown>) => void;

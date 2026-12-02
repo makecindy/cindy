@@ -21,9 +21,12 @@ import {
   type PluginEngineChoice,
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { providerAccountLabel, providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { ModelRouteSelector } from '@/components/new-chat/ModelRouteSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
+import { cn } from '@/lib/utils';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -169,6 +172,7 @@ export function BotModelChainEditor({
     for (const id of rememberedPluginEngineDevicesKey.split('\n')) readDevicePluginEngines(id);
   }, [rememberedPluginEngineDevicesKey, readDevicePluginEngines]);
 
+  const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!pluginEnginesAllowed) return [];
     if (deviceId) {
@@ -188,7 +192,13 @@ export function BotModelChainEditor({
       }
       return base;
     }
-    const remoteChoices = remotePluginEngineChoices(pluginEngineDevices, devicePluginEngines, deviceDisplayName, localPluginEngines);
+    const remoteChoices = remotePluginEngineChoices(
+      pluginEngineDevices,
+      devicePluginEngines,
+      deviceDisplayName,
+      localPluginEngines,
+      deviceId ? undefined : remoteDisable,
+    );
     return remoteChoices.length ? [...localPluginEngines, ...remoteChoices] : localPluginEngines;
   }, [
     pluginEnginesAllowed,
@@ -201,6 +211,7 @@ export function BotModelChainEditor({
     selectableDevices,
     providerShareDeviceName,
     pluginEngineDevices,
+    remoteDisable,
   ]);
   const hasLocalPluginEnginesRef = useRef(false);
   hasLocalPluginEnginesRef.current = localPluginEngines.length > 0;
@@ -305,13 +316,15 @@ export function BotModelChainEditor({
       modelGroup: selection.id,
     });
   };
-  const picker = (route: BotModelRoute, index: number, wrapperClassName = 'min-w-0 flex-1', triggerVariant: 'settings' | 'field' = 'settings') => {
+  // 选择框最窄 200px(MODEL_FIELD_MIN_WIDTH_CLASS)：和改回默认挤不下时换到下一行，不被压窄。
+  const picker = (route: BotModelRoute, index: number, wrapperClassName = cn('flex-[1_1_200px]', MODEL_FIELD_MIN_WIDTH_CLASS)) => {
     const routeIsPluginEngine = route.harness === 'acp' && !!route.providerId;
     const showPluginEngines = pluginEnginesAllowed
       && (pluginEngineChoices.length > 0 || pluginEngineDevices.length > 0 || routeIsPluginEngine);
     return (
       <div className={wrapperClassName}>
         <ModelRouteSelector
+          purpose="task-config"
           disabled={disabled}
           deviceId={deviceId}
           agentDeviceId={routeIsPluginEngine ? undefined : route.agentDeviceId}
@@ -322,7 +335,7 @@ export function BotModelChainEditor({
           currentProviderId={routeIsPluginEngine ? null : route.providerId}
           checkSavedSource={!!route.model && !remote && !deviceId && !route.agentDeviceId && !routeIsPluginEngine && !route.modelGroup}
           agentIdentity={{ vendorKey: vendorFor(route.harness), state: 'current' }}
-          triggerVariant={triggerVariant}
+          triggerVariant="field"
           popoverSide="bottom"
           ariaContext={t('bots.modelChain.routeLabel', { index: index + 1 })}
           excludeSubscriptionDirect={remote && !deviceId}
@@ -432,7 +445,7 @@ export function BotModelChainEditor({
           trailing={
             // 与同页 Subagent、辅助模型的选择框同一种带框字段，同一层级的控件长得一样。
             // 基础宽度 16rem：放不下时整行换到标题下面，不把模型名挤成两个字。
-            <div className="flex min-w-0 flex-[1_1_16rem] items-center gap-2">
+            <div className={cn('flex flex-[1_1_16rem] flex-wrap items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>
               {onRestoreDefault ? (
                 <DefaultOverrideControls
                   isCustomized
@@ -444,7 +457,7 @@ export function BotModelChainEditor({
                   }}
                 />
               ) : null}
-              {picker(primaryRoute, 0, 'min-w-0 flex-1', 'field')}
+              {picker(primaryRoute, 0)}
             </div>
           }
         />
@@ -454,7 +467,7 @@ export function BotModelChainEditor({
 
   return (
     <div className="min-w-0" data-testid="bot-model-chain-editor" data-setting-id={settingId}>
-      <div className="flex min-w-0 items-start gap-3">
+      <div className="flex min-w-0 flex-wrap items-start gap-3">
         {label ? (
           <span className="shrink-0 pt-1 text-12 leading-5 text-[var(--text-secondary)]">{label}</span>
         ) : null}

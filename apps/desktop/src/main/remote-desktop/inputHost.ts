@@ -2,6 +2,7 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { openLinuxDesktopInput } from './linuxInputHost';
 import type { LinuxDesktopInput } from './linuxX11Input';
 import { app, screen } from 'electron';
+import { linuxX11Modes } from './linuxX11Modes';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -14,7 +15,7 @@ import type {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { HumanDesktopInput } from './inputOwnership';
-import { resolveLinuxInputBinary, isX11Desktop, x11InputGeometry } from './linuxInput';
+import { resolveLinuxInputBinary, isX11Desktop, x11InputGeometry, x11PhysicalBounds } from './linuxInput';
 import { GNOME_DISPLAY } from './gnomeDesktop';
 import { readLinuxUnlockState } from './linuxCredentials';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
@@ -721,11 +722,26 @@ export async function isEditableDesktopPoint(displayId: string, x: number, y: nu
   }
 }
 
+/** RandR works in X11 pixels; Electron bounds are scaled (e.g. 1920x1080 for a
+ * 3840x2160 output at 200%). Mixed scale factors cannot be mapped. */
+function x11ModeBounds(displays: Parameters<typeof x11PhysicalBounds>[0], displayId: string) {
+  try {
+    return x11PhysicalBounds(displays, displayId);
+  } catch {
+    throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+  }
+}
+
 /** Native mode IDs come only from this computer's current display enumeration. */
 export async function readDesktopDisplayModes(
   displayId: string,
 ): Promise<RemoteDesktopDisplayMode[]> {
-  if (process.platform === 'linux') return readLinuxDisplayModes(displayId);
+  if (process.platform === 'linux') {
+    const displays = screen.getAllDisplays();
+    if (isX11Desktop() && displays.some(({ id }) => String(id) === displayId))
+      return linuxX11Modes.read(x11ModeBounds(displays, displayId));
+    return readLinuxDisplayModes(displayId);
+  }
   if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId))
     throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
   const { stdout } = await exec(await resolveBinary(), ['--display-modes', displayId], {
@@ -761,8 +777,12 @@ export async function setDesktopDisplayMode(
   if (changingResolution) throw new Error('DESKTOP_DISPLAY_BUSY');
   changingResolution = true;
   try {
-    if (process.platform === 'linux')
-      return await setLinuxDisplayMode(displayId, modeId, beforeChange);
+    if (process.platform === 'linux') {
+      const displays = screen.getAllDisplays();
+      return await (isX11Desktop() && displays.some(({ id }) => String(id) === displayId)
+        ? linuxX11Modes.set(x11ModeBounds(displays, displayId), modeId, beforeChange)
+        : setLinuxDisplayMode(displayId, modeId, beforeChange));
+    }
     if (
       process.platform !== 'darwin' ||
       !/^[0-9]{1,10}$/.test(displayId) ||

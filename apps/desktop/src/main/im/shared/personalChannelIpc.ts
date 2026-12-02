@@ -21,6 +21,7 @@ import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer
 import { throwIpcError } from '../../utils/ipcValidate';
 import { assertOwnerScopeSettledForWrite } from '../ownerScopedStorage.js';
 import { switchPersonalBotReplyTarget } from './botImPersonalAdoption';
+import { resolveImProjectRoute } from './chatOverrides';
 import { listProjectsForControl } from './controlProjects';
 import { imProjectAliasForDir, syncImProjectWorkspaces } from './imProjectPorts';
 import {
@@ -51,7 +52,11 @@ async function stateOf(channel: PersonalChannel, ownerKey = activeOwnerScopeKey(
   const projects = await listProjects();
   assertOwnerScopeSettledForWrite(ownerKey);
   const choice = readPersonalChannelChoice(channel);
-  return { channel, projectDir: choice.projectDir, companionBotId: choice.companionBotId, projects };
+  // 只解析选中的那一个项目(可能要问另一台电脑), 没选项目不发请求。
+  const alias = choice.projectDir ? imProjectAliasForDir(choice.projectDir) : null;
+  const projectModel = alias ? (await resolveImProjectRoute(alias))?.model ?? null : null;
+  assertOwnerScopeSettledForWrite(ownerKey);
+  return { channel, projectDir: choice.projectDir, companionBotId: choice.companionBotId, projects, projectModel };
 }
 
 async function broadcast(channel: PersonalChannel, ownerKey: string): Promise<PersonalChannelState> {

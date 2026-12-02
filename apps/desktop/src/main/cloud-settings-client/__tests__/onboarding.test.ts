@@ -97,114 +97,18 @@ describe('native cloud instance onboarding', () => {
     expect(result[0]).toMatchObject({ loginRequired: true, version: '0.1.108', maintenance: null });
     expect(JSON.stringify(result)).not.toMatch(/private|registry|owner-a|ownership|token/u);
   });
-  it('recovers the allocated record after LOGIN_REQUIRED or a lost create response', async () => {
-    const f = fixture();
-    expect(await f.api.claim(f.caller)).toMatchObject([
-      { instanceId: 'instance-a', loginRequired: true },
-    ]);
-    expect(f.request.mock.calls.map((v) => [v[1], v[2]])).toEqual([
-      [listPath, 'GET'],
-      [`${listPath}/wake`, 'POST'],
-      [listPath, 'GET'],
-    ]);
-    expect(f.request.mock.calls[1][3]).toEqual({});
-  });
-  it('an existing asleep instance is returned without waking or creating it', async () => {
-    const f = fixture();
-    f.target.status.desiredState = 'stopped';
-    f.setList([f.target]);
-    expect(await f.api.claim(f.caller)).toMatchObject([{ desiredState: 'stopped' }]);
-    expect(f.request).toHaveBeenCalledTimes(1);
-  });
-  it('does not turn a list failure into a first claim', async () => {
-    const f = fixture();
-    f.request.mockRejectedValueOnce(new CloudClientError('CLOUD_SETTINGS_UNAVAILABLE'));
-    await expect(f.api.claim(f.caller)).rejects.toThrow('UNAVAILABLE');
-    expect(f.request).toHaveBeenCalledTimes(1);
-  });
-  it('unknown creation is reported without automatic resubmission', async () => {
-    const f = fixture();
-    f.request
-      .mockResolvedValueOnce({ instances: [] })
-      .mockRejectedValueOnce(Error('lost'))
-      .mockResolvedValueOnce({ instances: [] });
-    await expect(f.api.claim(f.caller)).rejects.toThrow('SAVE_UNCONFIRMED');
-    expect(f.request.mock.calls.filter((v) => v[2] === 'POST')).toHaveLength(1);
-  });
+  // Claiming new cloud instances is closed in the client. The IPC stays, so a request from an
+  // outdated window must still create, wake and sign in nothing: it never reaches CIS.
   it.each([
-    'CLOUD_SETTINGS_ADMISSION_NOT_LISTED',
-    'CLOUD_SETTINGS_QUOTA_EXCEEDED',
-    'CLOUD_SETTINGS_MEMBER_SUSPENDED',
-  ] as const)('reports the refusal %s at once, without reading back or resubmitting', async (code) => {
+    ['a first instance', false, []],
+    ['another instance', true, ['target']],
+    ['a first instance beside an existing one', false, ['target']],
+  ] as const)('refuses %s before contacting CIS', async (_name, another, owned) => {
     const f = fixture();
-    f.request
-      .mockResolvedValueOnce({ instances: [] })
-      .mockRejectedValueOnce(new CloudClientError(code));
-    await expect(f.api.claim(f.caller)).rejects.toThrow(code);
-    expect(f.request.mock.calls.map((v) => [v[1], v[2]])).toEqual([
-      [listPath, 'GET'],
-      [`${listPath}/wake`, 'POST'],
-    ]);
-  });
-  it('offers another instance only below the limit CIS reports, and reads a new one back', async () => {
-    const f = fixture();
-    const second = { ...f.target, instanceId: 'instance-b', deviceId: 'cloud-device-bbbbbbbbbbbbbbbbbbbbbbbb',
-      nameSequence: 2, status: { ...f.target.status, instanceId: 'instance-b', deviceId: 'cloud-device-bbbbbbbbbbbbbbbbbbbbbbbb' } };
-    let list = [f.target];
-    let quota: { limit: number; used: number } | undefined = { limit: 3, used: 1 };
-    f.request.mockImplementation(async (_identity, path, method, _body, _signal, check) => {
-      check();
-      if (path === listPath && method === 'GET') return { instances: list, ...(quota ? { quota } : {}) };
-      if (path === listPath && method === 'POST') {
-        list = [f.target, second];
-        // As CIS answers when the new instance waits for its sign-in.
-        throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
-      }
-      throw Error('unexpected route');
-    });
-    expect(await f.api.capacity(f.caller)).toEqual({ limit: 3, used: 1 });
-    const next = await f.api.claim(f.caller, true);
-    expect(next.map((v) => v.deviceId)).toEqual([f.target.deviceId, second.deviceId]);
-    expect(f.request.mock.calls.filter((v) => v[2] === 'POST')).toHaveLength(1);
-    expect(f.request.mock.calls.find((v) => v[2] === 'POST')![3]).toEqual({});
-    // At the limit nothing is sent; an older CIS without a limit is not offered another either.
-    quota = { limit: 2, used: 2 };
-    await expect(f.api.claim(f.caller, true)).rejects.toThrow('CLOUD_SETTINGS_QUOTA_EXCEEDED');
-    quota = undefined;
-    expect(await f.api.capacity(f.caller)).toBeNull();
-    await expect(f.api.claim(f.caller, true)).rejects.toThrow('CLOUD_SETTINGS_UNSUPPORTED');
-    expect(f.request.mock.calls.filter((v) => v[2] === 'POST')).toHaveLength(1);
-  });
-  it('reports a refused or unconfirmed additional instance without resubmitting', async () => {
-    const f = fixture();
-    f.request
-      .mockResolvedValueOnce({ instances: [f.target], quota: { limit: 3, used: 1 } })
-      .mockRejectedValueOnce(new CloudClientError('CLOUD_SETTINGS_ADMISSION_CLOSED'));
-    await expect(f.api.claim(f.caller, true)).rejects.toThrow('CLOUD_SETTINGS_ADMISSION_CLOSED');
-    f.request.mockReset();
-    f.request
-      .mockResolvedValueOnce({ instances: [f.target], quota: { limit: 3, used: 1 } })
-      .mockRejectedValueOnce(Error('lost'))
-      .mockResolvedValueOnce({ instances: [f.target], quota: { limit: 3, used: 1 } });
-    await expect(f.api.claim(f.caller, true)).rejects.toThrow('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
-    expect(f.request.mock.calls.filter((v) => v[2] === 'POST')).toHaveLength(1);
-  });
-  it('serializes creation across windows for the same membership', async () => {
-    const f = fixture();
-    const first = f.api.claim(f.caller);
-    await expect(f.api.claim({ ...f.caller, id: 2 })).rejects.toThrow('BUSY');
-    await first;
-    expect(f.request.mock.calls.filter((v) => v[2] === 'POST')).toHaveLength(1);
-  });
-  it.each(['owner', 'window'])('discards a late claim when the %s changes', async (kind) => {
-    const f = fixture();
-    f.request.mockImplementationOnce(async () => {
-      if (kind === 'owner') f.revoke();
-      else f.api.invalidate(1);
-      return { instances: [] };
-    });
-    await expect(f.api.claim(f.caller)).rejects.toThrow('SCOPE_CHANGED');
-    expect(f.request).toHaveBeenCalledTimes(1);
+    f.setList(owned.map(() => f.target));
+    await expect(f.api.claim(f.caller, another)).rejects.toThrow('CLOUD_SETTINGS_ADMISSION_CLOSED');
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.openExternal).not.toHaveBeenCalled();
   });
   it('initializes only the owned device using the server-owned organization and reopens the same attempt', async () => {
     const f = fixture();
@@ -279,7 +183,7 @@ describe('native cloud instance onboarding', () => {
       const f = fixture();
       f.setList(kind === 'duplicate' ? [f.target, f.target] : [f.target]);
       if (kind === 'mismatch') f.target.status.instanceId = 'other';
-      await expect(f.api.claim(f.caller)).rejects.toThrow('INVALID_RESPONSE');
+      await expect(f.api.list(f.caller)).rejects.toThrow('INVALID_RESPONSE');
       expect(f.request).toHaveBeenCalledTimes(1);
     },
   );
