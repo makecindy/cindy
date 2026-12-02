@@ -4,7 +4,7 @@
 
 模拟器已验证附件收发、系统分享、离线语音转写和通知返回任务。各轮剩余依赖及验收条件见[跨阶段待办](v1-milestones.md#跨阶段待办)，推送错误码与投递证据见 [M3 验收记录](m3-validation.md)。
 
-输入区、消息与审批、登录与列表三批的操作结果见 [UI 验收记录](ui-validation.md)。正式签名、Host 与系统版本、权限披露和商店材料见 [M4 发行准备](m4-readiness.md)。
+输入区、消息与审批、登录与列表三批的操作结果见 [UI 验收记录](ui-validation.md)。设备分类、群聊、共享任务及管理功能的本轮覆盖见[鸿蒙与 Android 功能对照验收](android-parity-validation.md)。正式签名、Host 与系统版本、权限披露和商店材料见 [M4 发行准备](m4-readiness.md)。
 
 日常开发、CI、HAP 构建与公开验收材料按[鸿蒙开发与验收](../../../docs/dev-rules/harmony-development.md)执行。下文记录选型时的基线，当前能力与待验条件见 [M4 发行矩阵](m4-readiness.md)。
 
