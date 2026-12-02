@@ -8,7 +8,7 @@ import Svg, { Circle } from 'react-native-svg';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import type { AvatarConnection } from '@/session/homeAvatarConnection';
 import { useTheme } from '@/theme';
-import { motionDuration, motionEasing } from '@/theme/tokens';
+import { iconStroke, motionDuration, motionEasing } from '@/theme/tokens';
 import { AVATAR_DIMENSION, MobileUserAvatar } from './MobileUserAvatar';
 
 const ProgressCircle = Animated.createAnimatedComponent(Circle);
@@ -33,7 +33,7 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
   const reduceMotion = startupPreferenceNowDisabled ? ReduceMotion.Never : ReduceMotion.System;
   const diameter = AVATAR_DIMENSION[size];
   const center = diameter / 2;
-  const radius = center - 1;
+  const radius = center - iconStroke.regular / 2;
   const circumference = 2 * Math.PI * radius;
   const connected = connection === 'connected';
   const offline = connection === 'offline';
@@ -80,14 +80,14 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
     strokeDashoffset: circumference * (1 - sweep.value),
     opacity: sweep.value > 0 ? 1 : 0,
   }));
-  const circle = { cx: center, cy: center, r: radius, fill: 'none', strokeWidth: 2 } as const;
+  const circle = { cx: center, cy: center, r: radius, fill: 'none', strokeWidth: iconStroke.regular } as const;
   return (
     <Animated.View pointerEvents="none" accessible={false} accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants" style={[styles.avatar, { width: diameter, height: diameter }, response]}>
       <MobileUserAvatar size={size} name={name} imageUrl={imageUrl} inset={3.5} />
       <Svg width={diameter} height={diameter} style={StyleSheet.absoluteFill}>
         {offline ? (
-          <Circle {...circle} stroke={colors.textTertiary} strokeWidth={1.5} strokeLinecap="round"
+          <Circle {...circle} stroke={colors.textTertiary} strokeWidth={iconStroke.thin} strokeLinecap="round"
             strokeDasharray={[circumference * 0.065, circumference * 0.06]} />
         ) : (
           <Circle {...circle} stroke={colors.warningFg} opacity={0.28} />
