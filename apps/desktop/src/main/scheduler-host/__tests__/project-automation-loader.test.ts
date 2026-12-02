@@ -292,6 +292,30 @@ it.each(['.cindy-worktrees', '.xdt-worktrees'])('skips project automation import
   });
 });
 
+// Test value
+// - Production entry and visible result: listPendingImports shows the ordinary project's preview;
+//   reconcile imports its manual schedule only after the matching hash is confirmed.
+// - Bug / rule basis: PR #14971 review thread; worktreePaths.test.ts requires exact-case managed
+//   directory matching so a case variant remains grouping-only.
+// - Coverage gap: existing #11839 cases covered only canonical managed directory spellings.
+// - Minimum failing input: Windows path `C:/Repo/.CINDY-WORKTREES/topic` with a valid config.
+// - Tier: unit; in-memory DB and file fixtures exercise the production loader.
+// - Single-file command wall time: approximately 3.3 seconds.
+it('keeps case-variant worktree directories eligible for project automation imports', async () => {
+  await withConcurrentProject(async ({ dir, loader, stored, sessionDirs, files, fileKey }) => {
+    const workingDir = path.join(dir, '.CINDY-WORKTREES', 'intentional');
+    const config = projectConfig({ manual: true });
+    const content = JSON.stringify({ version: 1, schedules: [config] });
+    const configHash = loader.computeHash(content);
+    files.set(fileKey(path.join(workingDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    sessionDirs.push(workingDir);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([workingDir]);
+    expect(await loader.reconcile(workingDir, configHash)).toMatchObject({ inserted: 1 });
+    expect([...stored.values()]).toMatchObject([{ workingDir, manual: true, status: 'active' }]);
+  });
+});
+
 function deferredValidation() {
   let entered!: () => void;
   let release!: () => void;

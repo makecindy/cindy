@@ -16,6 +16,7 @@ import type {
 import { projectAutomationConsents, schedules, sessions } from '../localDb/schema';
 import { projectAutomationConsentToRow } from '../localDb/mapper';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
@@ -192,14 +193,15 @@ export class ProjectAutomationLoader {
   }
 
   private async reconcileUnlocked(workingDir: string, approvedHash?: string): Promise<ReconcileResult> {
-    const workingDirSpelling = workingDirKey(workingDir);
+    const workingDirSpelling = workingDirStoragePath(workingDir);
+    const workingDirKeyValue = workingDirKey(workingDir);
     // A managed copy can carry a snapshot of its project's definitions. Skip discovery
     // and stale confirmations, while leaving explicit editor operations available.
     if (getManagedWorktreeBasePath(workingDirSpelling)
-      || getManagedWorktreeBasePath(await physicalWorkingDir(workingDir))) {
+      || getManagedWorktreeBasePath(await physicalWorkingDir(workingDir, true))) {
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
     }
-    const teammateState = await this.deps.getTeammateProjectState?.(workingDirSpelling);
+    const teammateState = await this.deps.getTeammateProjectState?.(workingDirKeyValue);
     // The profile is removed before its directory. A queued discovery must not
     // recreate schedules from a file that cleanup has not removed yet.
     if (teammateState === 'deleted') {
@@ -585,8 +587,10 @@ export class ProjectAutomationLoader {
     const found = new Map<string, string>();
     const add = async (workingDir: string | null | undefined) => {
       if (!workingDir) return;
-      const key = await physicalWorkingDir(workingDir);
-      if (getManagedWorktreeBasePath(key) || getManagedWorktreeBasePath(workingDirKey(workingDir))) return;
+      const physicalPath = await physicalWorkingDir(workingDir, true);
+      if (getManagedWorktreeBasePath(physicalPath)
+        || getManagedWorktreeBasePath(workingDirStoragePath(workingDir))) return;
+      const key = process.platform === 'win32' ? physicalPath.toLowerCase() : physicalPath;
       if (!found.has(key)) found.set(key, workingDir);
     };
 
@@ -757,7 +761,7 @@ function sameWorkingDir(a: string | undefined, b: string): boolean {
  * the result is not cached: a retargeted link or a folder that appears later must not stay stale.
  * Missing folders keep their resolved spelling.
  */
-async function physicalWorkingDir(workingDir: string): Promise<string> {
+async function physicalWorkingDir(workingDir: string, preserveCase = false): Promise<string> {
   let physical: string;
   try {
     physical = await fs.realpath(workingDir);
@@ -765,7 +769,12 @@ async function physicalWorkingDir(workingDir: string): Promise<string> {
     // Unreadable or already gone: the resolved spelling is the best identity we have.
     physical = path.resolve(workingDir);
   }
-  return process.platform === 'win32' ? physical.toLowerCase() : physical;
+  const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
+  return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;
+}
+
+function workingDirStoragePath(workingDir: string): string {
+  return normalizeWorkingDirForStorage(path.resolve(workingDir)) ?? path.resolve(workingDir);
 }
 
 function workingDirKey(workingDir: string): string {
