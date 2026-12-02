@@ -50,6 +50,7 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({
 }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
+  cacheDirectory: 'file:///cache/',
   deleteAsync: runtime.deleteFile,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
@@ -516,6 +517,162 @@ it('keeps the pipeline sign-in prompt instead of collapsing it to generic copy',
   expect(harness.options.onError).toHaveBeenCalledWith(
     signInPrompt, { uploadLocalId: expect.any(String) },
   );
+});
+
+// Regression: addPastedImages reused beginPick/pickerBusyRef, so a slow paste arriving while the
+// photo or document picker modal was open cleared its placeholder, hit pickerBusyRef, and silently
+// deleted the pasted temp file without error.
+// Gap: existing tests never overlapped addPastedImages with an in-flight addImages/addDocument.
+// Minimal failing input: beginPastePlaceholders(1) + open picker + addPastedImages([ownedUri]).
+// Unit tier via the real useMobileLocalAttachments hook.
+describe('pasted images arriving while a picker is open', () => {
+  it.each(['library', 'document'] as const)('enqueues slow-pasted images without dropping them or unlocking the open %s picker', async (source) => {
+    const harness = mount('session-a');
+    let finishPicker!: (value: unknown) => void;
+    const picker = source === 'library' ? runtime.pickPhotos : runtime.pickDocument;
+    picker.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+
+    act(() => harness.first.beginPastePlaceholders(1));
+    let picking!: Promise<void>;
+    await act(async () => {
+      picking = source === 'library' ? harness.latest().addImages('library') : harness.latest().addDocument();
+    });
+    expect(picker).toHaveBeenCalledOnce();
+
+    const pastedUri = 'file:///cache/cindy-composer-paste-slow.png';
+    await act(async () => {
+      await harness.latest().addPastedImages([pastedUri]);
+      await flush();
+    });
+
+    expect(harness.latest().pastePlaceholderCount).toBe(0);
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+    expect(runtime.deleteFile).not.toHaveBeenCalledWith(pastedUri, expect.anything());
+
+    // Even if the pasted image finishes uploading while the picker is still open,
+    // pickerBusyRef must remain locked for re-entry guard and hasAttachmentInput.
+    await act(async () => {
+      runtime.uploads[0].resolve();
+      await harness.latest().waitForPendingUploads();
+    });
+    expect(harness.options.onUploaded).toHaveBeenCalledOnce();
+    expect(harness.latest().hasAttachmentInput()).toBe(true);
+    await act(async () => {
+      await (source === 'library' ? harness.latest().addImages('library') : harness.latest().addDocument());
+    });
+    expect(picker).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      finishPicker(source === 'library'
+        ? [imageCandidate('picked.jpg', vi.fn())]
+        : { canceled: false, assets: [{ uri: 'file:///docs/spec.pdf', name: 'spec.pdf', size: 1000 }] });
+      await picking;
+    });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual([
+      source === 'library' ? 'picked.jpg' : 'spec.pdf',
+    ]);
+  });
+
+  it('re-checks live remaining slots and reports maxAttachments on both full and partial truncation after a concurrent paste', async () => {
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => 18;
+    harness.rerender('session-a');
+    let finishPicker!: (value: unknown) => void;
+    runtime.pickPhotos.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+
+    let picking!: Promise<void>;
+    await act(async () => { picking = harness.latest().addImages('library'); });
+    await act(async () => {
+      await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-one.png']);
+    });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+
+    // Partial truncation: 2 slots were free at open, paste took 1, so only 1 of 2 picked photos fits.
+    const keptAbandoned = vi.fn();
+    const overflowAbandoned = vi.fn();
+    await act(async () => {
+      finishPicker([imageCandidate('kept.jpg', keptAbandoned), imageCandidate('overflow.jpg', overflowAbandoned)]);
+      await picking;
+    });
+    expect(keptAbandoned).not.toHaveBeenCalled();
+    expect(overflowAbandoned).toHaveBeenCalledOnce();
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png', 'kept.jpg']);
+    expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
+  });
+});
+
+// PR #14679 / discussion_r4765090007: native picker copies rejected after a slow paste
+// must not accumulate in cache. Existing overlap tests only checked accepted items.
+// Unit: real addDocument/addImages; one returned cache copy after capacity/scope changes.
+describe('rejected native picker copies', () => {
+  it.each(['document', 'library', 'camera'] as const)('cleans %s cache copies when the last slot is filled, but preserves source URIs', async (source) => {
+    runtime.platform = 'android';
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => 19;
+    harness.rerender('session-a');
+    const picker = source === 'document' ? runtime.pickDocument : source === 'camera' ? runtime.pickCamera : runtime.pickLibrary;
+    let finishPicker!: (value: unknown) => void;
+    picker.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+    let picking!: Promise<void>;
+    await act(async () => { picking = source === 'document' ? harness.latest().addDocument() : harness.latest().addImages(source); });
+    await act(async () => { await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-one.png']); });
+    const directory = source === 'document' ? 'DocumentPicker' : 'ImagePicker';
+    const uri = `file:///cache/${directory}/rejected.png`;
+    await act(async () => {
+      finishPicker({ canceled: false, assets: [
+        { uri, name: 'rejected.png', fileName: 'rejected.png', size: 1000 },
+        { uri: 'file:///docs/original.png', name: 'original.png' },
+        { uri: 'content://photos/original', name: 'original.png' },
+        ...['', '../outside.png', '%2e%2e%2foutside.png'].map((leaf) => ({
+          uri: `file:///cache/${directory}/${leaf}`, name: 'unowned.png',
+        })),
+      ] });
+      await picking;
+    });
+    expect(runtime.deleteFile).toHaveBeenCalledExactlyOnceWith(uri, { idempotent: true });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+    expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
+    expect(harness.options.onPicked).not.toHaveBeenCalled();
+  });
+
+  it.each(['document', 'library'] as const)('cleans late %s results after changing attachment scope', async (source) => {
+    runtime.platform = 'android';
+    const harness = mount('session-a');
+    const picker = source === 'document' ? runtime.pickDocument : runtime.pickLibrary;
+    let finishPicker!: (value: unknown) => void;
+    picker.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+    let picking!: Promise<void>;
+    await act(async () => { picking = source === 'document' ? harness.latest().addDocument() : harness.latest().addImages(source); });
+    harness.rerender('session-b');
+    const uri = `file:///cache/${source === 'document' ? 'DocumentPicker' : 'ImagePicker'}/late.png`;
+    await act(async () => {
+      finishPicker({ canceled: false, assets: [{ uri, name: 'late.png', fileName: 'late.png', size: 1000 }] });
+      await picking;
+    });
+    expect(runtime.deleteFile).toHaveBeenCalledExactlyOnceWith(uri, { idempotent: true });
+    expect(harness.latest().pendingUploads).toEqual([]);
+    expect(harness.options.onPicked).not.toHaveBeenCalled();
+  });
+
+  it('cleans only overflow library copies, keeping the accepted preview alive', async () => {
+    runtime.platform = 'android';
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => 18;
+    harness.rerender('session-a');
+    let finishPicker!: (value: unknown) => void;
+    runtime.pickLibrary.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+    let picking!: Promise<void>;
+    await act(async () => { picking = harness.latest().addImages('library'); });
+    await act(async () => { await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-one.png']); });
+    await act(async () => {
+      finishPicker({ canceled: false, assets: ['kept', 'overflow'].map((name) => ({
+        uri: `file:///cache/ImagePicker/${name}.jpg`, fileName: `${name}.jpg`, fileSize: 1000,
+      })) });
+      await picking;
+    });
+    expect(runtime.deleteFile).toHaveBeenCalledExactlyOnceWith('file:///cache/ImagePicker/overflow.jpg', { idempotent: true });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png', 'kept.jpg']);
+  });
 });
 
 it('releases deferred candidate.cleanupLocalUris when preview is dropped or on unmount without deleting unowned URIs directly', async () => {
