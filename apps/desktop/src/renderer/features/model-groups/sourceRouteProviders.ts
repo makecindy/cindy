@@ -335,6 +335,10 @@ export interface SourceRoutePluginEngines {
   engines: PluginEngineChoice[];
   hit(providerId: string | null | undefined, modelId: string): SourceRouteHit | null;
   shownAs(providerId: string | null | undefined, activeRouteId?: string | null, deviceId?: string | null): string | null;
+  /** 选着的那条展开的路由在合并插件引擎条目里对应的代表 modelId；没选路由返回 null。 */
+  shownModelId(activeRouteId?: string | null): string | null;
+  /** 一个成员插件引擎的模型并在哪个合并插件引擎条目里、在那里是哪一行；不在任何合并条目里返回 null。 */
+  mergedOf(providerId: string, modelId: string, deviceId?: string | null): { providerId: string; modelId: string } | null;
   shortName(providerId: string): string | null;
 }
 
@@ -351,10 +355,20 @@ export function withSourceRoutePluginEngines(
   _keepMembers = false,
 ): SourceRoutePluginEngines {
   const routes = (config?.sourceRoutes ?? []).filter((route) => !route.hidden);
-  const none: SourceRoutePluginEngines = { engines: [...engines], hit: () => null, shownAs: () => null, shortName: () => null };
+  const none: SourceRoutePluginEngines = {
+    engines: [...engines],
+    hit: () => null,
+    shownAs: () => null,
+    shownModelId: () => null,
+    mergedOf: () => null,
+    shortName: () => null,
+  };
   if (!config || routes.length === 0 || engines.length === 0) return none;
   const hits = new Map<string, SourceRouteHit>();
   const byRoute = new Map<string, string>();
+  const routeRepModel = new Map<string, string>();
+  const memberOf = new Map<string, string>();
+  const candidateRepModel = new Map<string, { routeProviderId: string; modelId: string }>();
   const shortNames = new Map<string, string>();
   const virtual: PluginEngineChoice[] = [];
   for (const route of routes) {
@@ -406,14 +420,22 @@ export function withSourceRoutePluginEngines(
       }
       if (!picked) continue;
       if (isMemberUsable(picked.member)) hasUsableCandidate = true;
+      const repModelId = picked.model ? picked.model.id : PLUGIN_ENGINE_DEFAULT_MODEL;
       if (picked.model) {
         models.push({ ...picked.model, displayName: child.name });
-        hits.set(`${id}\u0000${picked.model.id}`, { route: child, candidate: picked.candidate });
       } else {
         allowDefault = true;
-        hits.set(`${id}\u0000${PLUGIN_ENGINE_DEFAULT_MODEL}`, { route: child, candidate: picked.candidate });
       }
+      hits.set(`${id}\u0000${repModelId}`, { route: child, candidate: picked.candidate });
       byRoute.set(child.id, id);
+      routeRepModel.set(child.id, repModelId);
+      for (const candidate of child.candidates) {
+        if (candidate.off || candidate.agentKind !== 'acp') continue;
+        const key = `${memberKey(candidate.agentDeviceId, candidate.providerId)}\u0000${candidate.model}`;
+        if (!candidateRepModel.has(key)) {
+          candidateRepModel.set(key, { routeProviderId: id, modelId: repModelId });
+        }
+      }
     }
     const children = config.routes.filter((child) => child.parent?.id === route.id);
     if (models.length === 0 && !allowDefault && !(children.length > 0 && children.every((child) => child.hidden))) continue;
@@ -442,12 +464,22 @@ export function withSourceRoutePluginEngines(
       hidden: undefined,
       suspended: undefined,
     });
+    for (const member of members) memberOf.set(memberKey(member.deviceId, member.providerId), id);
   }
   if (virtual.length === 0) return none;
   return {
     engines: [...virtual, ...engines],
     hit: (providerId, modelId) => (providerId ? hits.get(`${providerId}\u0000${modelId}`) ?? null : null),
     shownAs: (_providerId, activeRouteId) => (activeRouteId ? byRoute.get(activeRouteId) ?? null : null),
+    shownModelId: (activeRouteId) => (activeRouteId ? routeRepModel.get(activeRouteId) ?? null : null),
+    mergedOf: (providerId, modelId, deviceId) => {
+      const merged = memberOf.get(memberKey(deviceId, providerId));
+      if (!merged) return null;
+      const mapped = candidateRepModel.get(`${memberKey(deviceId, providerId)}\u0000${modelId}`);
+      return mapped?.routeProviderId === merged
+        ? { providerId: merged, modelId: mapped.modelId }
+        : null;
+    },
     shortName: (providerId) => shortNames.get(providerId) ?? null,
   };
 }

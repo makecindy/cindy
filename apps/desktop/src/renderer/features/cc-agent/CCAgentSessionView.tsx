@@ -3195,8 +3195,8 @@ function CCAgentSessionContent({
   }, [sessionId, sessionManagedKey, modelGroupsTaskDeviceId, t]);
   const switchTaskByModelGroup = useCallback(async (
     selection: ModelGroupSelection,
-    /** 在合并条目下点的那一行：用户在那里选的思考深度与 Fast(成员支持时带上)。 */
-    context?: { effort?: string; fastMode?: true | 'ultrafast' },
+    /** 在合并条目下点的那一行：用户在那里选的思考深度与 Fast(成员支持时带上)；显式调档时带 taskEffort 覆盖路由默认。 */
+    context?: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   ): Promise<boolean> => {
     if (!sessionId) return false;
     // 和在选择器里点一行同一个顺序保证：已经点了发送就不再换；选路期间占住这个任务的切换门，
@@ -3253,8 +3253,11 @@ function CCAgentSessionContent({
       if (!applied) return false;
       setDetachedBindingKey(null);
       // 记下是经哪个智能路由切入的：之后每轮按该路由持续托管(预检、图片切视觉、缓存过期重评、故障接替)。
-      // 用户从选择器主动选路由（含重选同一路由）时显式清掉旧的任务级思考强度覆盖，恢复路由默认。
-      const bindOptions = { taskEffort: false };
+      // 用户从选择器主动选路由（含重选同一路由）时显式清掉旧的任务级思考强度覆盖，恢复路由默认；
+      // 在合并路由行上显式调整思考强度（context.taskEffort）时保留这次指定的任务级覆盖。
+      const bindOptions = context?.taskEffort && context.effort
+        ? { taskEffort: true as const, taskEffortLevel: context.effort }
+        : { taskEffort: false as const };
       if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions);
       else await bindModelGroupSession(sessionId, selection, result, bindOptions);
       toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
@@ -3272,7 +3275,7 @@ function CCAgentSessionContent({
         onSelect: (selection: ModelGroupSelection) => { void switchTaskByModelGroup(selection); },
         // 合并整个供应商的路由也像一个供应商列出来(SSH 除外)：点其中一个模型 = 按这条路由挑成员换过去并纳入持续托管。
         ...(session?.remoteHostId ? {} : {
-          onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; fastMode?: true | 'ultrafast' }) =>
+          onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' }) =>
             switchTaskByModelGroup(selection, context),
         }),
         // 管理入口只在本机：另一台电脑的模式在那台上改。

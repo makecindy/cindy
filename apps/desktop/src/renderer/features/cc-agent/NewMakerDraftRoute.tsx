@@ -1506,7 +1506,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           onSelect: (selection: PluginEngineSelection) => {
             if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
               const currentDraft = getDraft();
-              if (currentDraft.agentDeviceId || currentDraft.modelGroup) {
+              if (currentDraft.agentDeviceId || currentDraft.modelGroup || !currentDraft.sourcePinned) {
                 if (currentDraft.agentDeviceId) {
                   setDlSel(null);
                   dlSeedKeyRef.current = null;
@@ -1517,6 +1517,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 patchDraft({
                   ...(currentDraft.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
                   ...(currentDraft.modelGroup ? { modelGroup: null } : {}),
+                  sourcePinned: true,
                 });
               }
               setRemoteDraftPluginEngine((prev) => {
@@ -1563,6 +1564,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
               pluginModel: null,
               modelGroup: null,
+              sourcePinned: true,
               ...(leavesAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
             });
           },
@@ -1618,19 +1620,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   );
   const activeModelGroup = useMemo(() => {
     const selection = draft.modelGroup;
-    if (!modelGroupsAllowed || activePluginModel || !!dlPluginEngine || !selection) return null;
+    if (!modelGroupsAllowed || activePluginModel || !selection) return null;
     if (selection.deviceId) {
       // 远程控制草稿只认被控那台的模式，不带位置；本机草稿里那台还没答复时先保留，发送时由那台决定。
-      if (isDeviceLinkDraft) return null;
+      if (isDeviceLinkDraft || dlPluginEngine) return null;
       const snapshot = devicesModelGroups.get(selection.deviceId);
       if (!snapshot || snapshot.unsupported) return null;
       return !snapshot.config || findModelGroupRoute(snapshot.config, selection) ? selection : null;
     }
-    return findModelGroupRoute(modelGroupsConfig, selection) ? selection : null;
+    const route = findModelGroupRoute(modelGroupsConfig, selection);
+    if (!route) return null;
+    // 远程控制草稿选中插件引擎时，只有附挂的合并供应商路由(route.parent)保留，自定义路由已让位。
+    if (dlPluginEngine && !route.parent) return null;
+    return selection;
   }, [modelGroupsAllowed, activePluginModel, dlPluginEngine, modelGroupsConfig, draft.modelGroup, isDeviceLinkDraft, devicesModelGroups]);
-  // 非 SSH 草稿、没在用插件模型或插件引擎时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
+  // 非 SSH 草稿、没在用插件模型时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
   // 用户在某一家自己那一格里选的(draft.sourcePinned)不算：那是「只用这一家」。没有这个标记的旧草稿照旧交给路由。
-  const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel && !dlPluginEngine
+  const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel
     && !draft.sourcePinned;
   /** 组里没有能用的模型时，说明里写用户原来选的那个模型的显示名。 */
   const localProvidersForGroupNoteRef = useRef<ReturnType<typeof useProviders>['providers']>([]);
@@ -6017,7 +6023,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 context: {
                   hasImages: !!files?.some((file) => file.category === 'image'),
                   effort: routeTaskEffortAtSend || activePluginEngine?.effort || sendBaseRoute.submittedEffort || undefined,
-                  ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
+                  ...(routeTaskEffortAtSend || (pluginSourceRoute && activePluginEngine?.effort) ? { taskEffort: true as const } : {}),
                   ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                 },
               })

@@ -70,7 +70,7 @@ export interface ModelGroupsPickerProps {
    */
   onPickMerged?(
     selection: ModelGroupSelection,
-    context: { effort?: string; fastMode?: true | 'ultrafast' },
+    context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   ): void | boolean | Promise<void | boolean>;
   /**
    * 合并的供应商和它的成员都列出来(与 onPickMerged 一起用)：路由编辑器里选来源时，既能选整个合并的供应商的模型，

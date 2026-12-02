@@ -1612,4 +1612,193 @@ describe('saved user routes', () => {
     await act(async () => fireEvent.keyDown(pluginSlider, { key: 'ArrowRight' }));
     expect(onPluginEffort).toHaveBeenCalledWith('high');
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 ModelSelector 在待用跨引擎合并内置路由（pendingSwitch:true, isSourceRoute:true）下，
+  //   面板里对应路由行展示待用档位且调档直走 onEffortChange（不读旧模型档位）；草稿合并插件引擎路由从触发器右侧快捷调档
+  //   后仍保持路由附挂（onAttach）。
+  // - 规则/Bug 依据：2026-12-02 排查智能路由调思考强度失效时发现跨引擎待用源路由 liveAgentKind/selectedEffort 仍停在旧模型，
+  //   且草稿插件引擎快捷调档未重挂合并路由。
+  // - 现有覆盖缺口：此前 pendingSwitch 用例仅测收起态文案，未测展开态待用内置路由行调档及草稿插件引擎快捷调档。
+  // - 最小失败输入：Codex 任务待切到 Anthropic 合并路由（deferredEffort:'high'）；草稿合并插件引擎从触发器调档。
+  // - tier：unit（jsdom）。
+  it('uses deferred effort for pending cross-engine built-in source routes and keeps draft plugin source route attached on trigger effort edit', async () => {
+    const codexProvider = {
+      id: 'openai',
+      name: 'OpenAI',
+      source: 'builtin',
+      agents: ['codex'],
+      auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: {} },
+      models: {
+        codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }],
+      },
+    } as unknown as ProviderView;
+    const anthropicProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      connected: true,
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [{ id: 'claude-opus-5', name: 'Claude Opus 5', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' }],
+      },
+    } as unknown as ProviderView;
+    providersRef.providers = [codexProvider, anthropicProvider];
+    const onEffortChange = vi.fn(async () => true);
+    const selection = { type: 'route' as const, id: 'src:anthropic-opus' };
+    const cfg = {
+      sourceRoutes: [{
+        id: 'auto:anthropic',
+        name: 'Anthropic',
+        strategy: 'expiring' as const,
+        auto: true as const,
+        sources: [{ providerId: 'anthropic' }],
+      }],
+      routes: [{
+        id: selection.id,
+        name: 'Claude Opus 5',
+        strategy: 'expiring' as const,
+        parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }],
+      }],
+    };
+    const pendingView = renderSelector({
+      modelId: 'gpt-6',
+      currentProviderId: 'openai',
+      vendorKey: 'codex',
+      unifiedAgents: ['claude-code', 'codex'],
+      effort: 'low',
+      onEffortChange,
+      actualRoute: true,
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      sessionEngineFilter: {
+        currentAgent: 'codex',
+        onCrossEngineSelect: vi.fn(),
+      },
+      modelGroups: {
+        config: cfg,
+        active: selection,
+        managedMeta: {
+          selection,
+          routeName: 'Anthropic',
+          parentId: 'auto:anthropic',
+          parentName: 'Anthropic',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'high',
+        },
+        onSelect: vi.fn(),
+        onPickMerged: vi.fn(),
+      },
+    });
+    const pendingTrigger = screen.getByRole('button', { name: /Claude Opus 5/ });
+    expect(pendingTrigger.querySelector('[data-route-source-mark]')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(pendingTrigger);
+    });
+    const opusRow = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>('[data-unified-anchor="model::sroute:auto:anthropic::claude-opus-5"]');
+      expect(row).toBeTruthy();
+      return row!;
+    });
+    expect(opusRow.getAttribute('aria-selected')).toBe('true');
+    expect(opusRow.querySelector('[data-route-source-mark]')).toBeTruthy();
+    expect(document.querySelector('[data-picker-sub-tab="sroute:auto:anthropic"] [data-route-source-mark]')).toBeTruthy();
+    // 行上显示待用路由的 high，而非旧 Codex 会话的 low；打开行尾快捷调档向右滑到 max 直走 onEffortChange。
+    const rowQuickBtn = opusRow.querySelector<HTMLElement>('[data-row-quick-config]');
+    expect(rowQuickBtn).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(rowQuickBtn!);
+    });
+    const rowSlider = await waitFor(() => {
+      const sliders = document.querySelectorAll<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      const slider = sliders[sliders.length - 1];
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    expect(rowSlider.getAttribute('aria-valuenow')).toBe('2');
+    await act(async () => {
+      fireEvent.keyDown(rowSlider, { key: 'ArrowRight' });
+    });
+    expect(onEffortChange).toHaveBeenCalledWith('max', expect.anything());
+    pendingView.unmount();
+
+    // 草稿合并插件引擎路由：从胶囊右侧快捷调档后仍通过 onAttach 保持路由附挂。
+    const agyEngine = {
+      key: 'agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:agy:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: false,
+    };
+    const onAttach = vi.fn();
+    const onPluginSelect = vi.fn();
+    const draftRouteSelection = { type: 'route' as const, id: 'src:agy-neon' };
+    renderSelector({
+      modelId: 'gpt-6',
+      currentProviderId: 'openai',
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect: onPluginSelect,
+      },
+      modelGroups: {
+        config: {
+          sourceRoutes: [{
+            id: 'auto:antigravity',
+            name: 'Antigravity',
+            strategy: 'expiring',
+            auto: true,
+            sources: [{ providerId: agyEngine.providerId }],
+          }],
+          routes: [{
+            id: draftRouteSelection.id,
+            name: 'Gemini 4 Neon',
+            strategy: 'expiring',
+            parent: { id: 'auto:antigravity', name: 'Antigravity' },
+            candidates: [{ agentKind: 'acp', providerId: agyEngine.providerId, model: 'gemini-4-neon' }],
+          }],
+        },
+        active: draftRouteSelection,
+        onSelect: vi.fn(),
+        onAttach,
+      },
+    });
+    expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeTruthy();
+    const effortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(effortBtn).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(effortBtn!);
+    });
+    const triggerSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => {
+      fireEvent.keyDown(triggerSlider, { key: 'ArrowRight' });
+    });
+    expect(onPluginSelect).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onAttach).toHaveBeenCalledWith(draftRouteSelection);
+  });
 });

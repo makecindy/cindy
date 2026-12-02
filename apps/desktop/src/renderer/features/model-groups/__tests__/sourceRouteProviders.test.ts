@@ -15,6 +15,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
 import { visiblePluginEngineChoices, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
+import { resolvePluginEngineFavorite } from '@/lib/pluginEngineFavorites';
 import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { accountsRouteOf, refreshModelGroups, saveModelGroups } from '../modelGroupsClient';
 import {
@@ -31,6 +32,8 @@ import {
   resolveModelSelectorDeviceGroups,
   resolveModelSelectorRoutingMode,
   resolveModelSelectorTriggerRouting,
+  resolveStoredPluginEngineAlias,
+  resolveStoredPluginEngineIdentity,
   resolveStoredSourceRouteIdentity,
 } from '../../../components/new-chat/modelSelectorSmartRouting';
 
@@ -771,6 +774,123 @@ describe('modelSelectorSmartRouting', () => {
     expect(listed.shortName('sroute:manual:team')).toBe('团队主力');
     expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队主力 · 路由（2 个来源）');
     expect(listed.shortName('xai')).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：withSourceRoutePluginEngines(shownModelId / mergedOf)、resolveStoredPluginEngineIdentity /
+  //   resolveStoredPluginEngineAlias 与 resolvePluginEngineFavorite(resolveAlias)。
+  // - 规则/Bug 依据：2026-12-02 用户反馈「智能路由 Antigravity 路由下改思考强度无反应且没有收藏功能」——合并插件引擎
+  //   缺少代表模型反查(shownModelId)与成员别名(mergedOf)，导致待用路由投影落空、收藏无法去虚拟化落盘或回映到路由行。
+  // - 现有覆盖缺口：此前 withSourceRoutePluginEngines 仅覆盖 engines/hit/shownAs/shortName。
+  // - 最小失败输入：1 个本地 + 1 个远端 Antigravity 合并为 sroute:auto:antigravity；本地成员暂不可用时收藏仍应落在路由行上。
+  // - tier：unit（纯函数，Node 环境）。
+  it('resolves merged plugin engine model identity, de-virtualizes favorites, and aliases stored member favorites onto the merged route', () => {
+    const providerId = 'acp-plugin:agy:agy';
+    const localEngine: PluginEngineChoice = {
+      key: 'agy:agy',
+      providerId,
+      ghostId: 'agy',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+        { id: 'only-direct', displayName: 'Only Direct', efforts: ['low', 'high'], defaultEffort: 'high' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'default',
+      defaultModelAllowed: false,
+    };
+    const remoteEngine: PluginEngineChoice = {
+      ...localEngine,
+      deviceId: 'mac-studio',
+      deviceName: 'Mac Studio',
+    };
+    const offEngine: PluginEngineChoice = {
+      ...localEngine,
+      deviceId: 'mac-off',
+      deviceName: 'Mac Off',
+    };
+    const cfg: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId },
+          { providerId, agentDeviceId: 'mac-studio' },
+          { providerId, agentDeviceId: 'mac-off', off: true },
+        ],
+      }],
+      routes: [{
+        id: 'src:agy-neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp', providerId, model: 'gemini-4-neon', agentDeviceId: 'mac-studio' },
+          { agentKind: 'acp', providerId, model: 'gemini-4-neon' },
+        ],
+      }],
+    };
+    const merged = withSourceRoutePluginEngines([remoteEngine, localEngine, offEngine], cfg, null, (name, count) => `${name} · 路由 (${count})`);
+    expect(merged.shownAs(null, 'src:agy-neon')).toBe('sroute:auto:antigravity');
+    expect(merged.shownModelId('src:agy-neon')).toBe('gemini-4-neon');
+    expect(merged.shownModelId('missing')).toBeNull();
+
+    // 成员别名：并入路由的本地与远端成员都映射到合并行；取消参与(off)的成员与未进路由的模型返回 null。
+    expect(merged.mergedOf(providerId, 'gemini-4-neon', null)).toEqual({ providerId: 'sroute:auto:antigravity', modelId: 'gemini-4-neon' });
+    expect(merged.mergedOf(providerId, 'gemini-4-neon', 'mac-studio')).toEqual({ providerId: 'sroute:auto:antigravity', modelId: 'gemini-4-neon' });
+    expect(merged.mergedOf(providerId, 'gemini-4-neon', 'mac-off')).toBeNull();
+    expect(merged.mergedOf(providerId, 'only-direct', null)).toBeNull();
+
+    // 去虚拟化落盘：尽管首位候选是远端成员，仍优先保存真实本地成员身份，绝不把 sroute: 写进收藏。
+    expect(resolveStoredPluginEngineIdentity(merged, 'sroute:auto:antigravity', 'gemini-4-neon')).toEqual({
+      providerId,
+      modelId: 'gemini-4-neon',
+    });
+    expect(resolveStoredPluginEngineIdentity(merged, providerId, 'gemini-4-neon')).toBeNull();
+
+    // 仅含远端成员时回退为该远端成员身份，依然不泄漏 sroute:。
+    const remoteOnlyCfg: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [{ providerId, agentDeviceId: 'mac-studio' }],
+      }],
+      routes: [{
+        id: 'src:agy-neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [{ agentKind: 'acp', providerId, model: 'gemini-4-neon', agentDeviceId: 'mac-studio' }],
+      }],
+    };
+    const remoteOnly = withSourceRoutePluginEngines([remoteEngine], remoteOnlyCfg);
+    expect(resolveStoredPluginEngineIdentity(remoteOnly, 'sroute:auto:antigravity', 'gemini-4-neon')).toEqual({
+      providerId,
+      modelId: 'gemini-4-neon',
+      deviceId: 'mac-studio',
+    });
+
+    // 即使落盘记录指向的本地成员暂时不可用，只要合并路由还有可用成员，收藏依然落在合并路由行上。
+    const localDown = withSourceRoutePluginEngines(
+      [{ ...localEngine, availability: { state: 'unavailable', message: 'offline' } }, remoteEngine],
+      cfg,
+    );
+    const resolved = resolvePluginEngineFavorite(
+      { uid: 'fav-1', providerId, modelId: 'gemini-4-neon', agent: 'cc', effort: 'xhigh' },
+      localDown.engines,
+      { resolveAlias: (pid, mid, dev) => resolveStoredPluginEngineAlias(localDown, true, pid, mid, dev) },
+    );
+    expect(resolved?.engine.providerId).toBe('sroute:auto:antigravity');
+    expect(resolved?.row.id).toBe('gemini-4-neon');
+    expect(resolved?.effort).toBe('xhigh');
+    // 未列出源路由时（浏览它机目录）不做别名映射。
+    expect(resolveStoredPluginEngineAlias(localDown, false, providerId, 'gemini-4-neon', null)).toBeNull();
   });
 });
 
