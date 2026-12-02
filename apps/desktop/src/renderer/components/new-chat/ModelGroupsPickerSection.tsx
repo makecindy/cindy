@@ -6,6 +6,7 @@
  * 本机选择器「其他电脑」那几段各有一格列那台电脑自己的模式(model-groups.md §6.3)：选中后由那台选来源，
  * 这些行不带 ☆(收藏只记本机的模式)，也没有管理入口(那台的模式在那台上改)。
  */
+import { useEffect, useRef } from 'react';
 import { Settings2, Sparkles, Star } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -25,7 +26,11 @@ export interface ModelGroupsPickerProps {
   config: ModelGroupsConfig;
   /** 当前选中的模式；null = 用普通模型(进行中的任务在处于持续托管时也会带上当前托管的路由)。 */
   active: ModelGroupSelection | null;
-  onSelect(selection: ModelGroupSelection): void;
+  /**
+   * 选中某条智能路由。支持异步解析（如插件卡片/弹窗先预检或解析路由再提交）；
+   * 返回 `false` 或 reject 表示取消/失败，保持面板打开不触发 `onPicked`。
+   */
+  onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
   /**
    * 进行中的任务处于智能路由持续托管时的元信息：按钮显示实际运行的模型 + 路由标记，
    * 选择器顶部显示当前托管路由并提供显式「解除托管」入口(2026-11-27)。
@@ -152,6 +157,14 @@ export function ModelGroupsPickerSection({
   deviceId?: string;
 }) {
   const { t } = useTranslation();
+  const selectionInFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const device = deviceId ? picker.devices?.find((item) => item.deviceId === deviceId) : undefined;
   const rows = useModelGroupPickerRows(device?.config ?? picker.config, device?.deviceId);
   const starEnabled = !device;
@@ -223,8 +236,23 @@ export function ModelGroupsPickerSection({
               ? t('newChat.modelSelector.unified.removeFavorite')
               : t('newChat.modelSelector.unified.addFavorite');
             const choose = () => {
-              picker.onSelect(row.selection);
-              onPicked();
+              if (selectionInFlight.current) return;
+              const result = picker.onSelect(row.selection);
+              if (result && typeof result === 'object' && 'then' in result) {
+                selectionInFlight.current = true;
+                void Promise.resolve(result)
+                  .then(
+                    (applied) => {
+                      if (applied !== false && mountedRef.current) onPicked();
+                    },
+                    () => {},
+                  )
+                  .finally(() => {
+                    selectionInFlight.current = false;
+                  });
+                return;
+              }
+              if (result !== false) onPicked();
             };
             return (
               <div

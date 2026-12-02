@@ -27,8 +27,11 @@ export interface BotWorkspaceRuntimeDeps {
 export async function privateBotWorkspace(botId: string, projectMode: boolean, deps: BotWorkspaceRuntimeDeps = {}) {
   const root = (deps.ownerUserDataPath ?? ownerScopedUserDataPath)();
   if (projectMode) {
-    const projectDir = await (deps.registeredProject ?? registeredTaskProject)(teammateWorkspaceDir(root, botId));
-    return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir: projectDir ?? undefined };
+    const workspace = teammateWorkspaceDir(root, botId);
+    const projectDir = await (deps.registeredProject ?? registeredTaskProject)(workspace);
+    // Native engines load the teammate's rules from cwd even when its project is hidden.
+    const workingDir = projectDir ?? (await (deps.isDirectory ?? isExistingDirectory)(workspace) ? workspace : undefined);
+    return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir };
   }
   const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(root, botId, (deps.legacyUserDataPath ?? getUserDataDir)());
   return { projectDir: null, workspaceKind: 'dialogue' as const, workingDir };

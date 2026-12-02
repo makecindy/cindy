@@ -92,6 +92,7 @@ import {
   activateLightboxLayer,
   isLightboxCovered,
   lightboxOwnsShortcutTarget,
+  useLightboxLayerPresence,
 } from '@/lib/lightboxLayer';
 import { extractIpcError } from '@/utils/ipcError';
 import { getMimeType, extractExt, type AttachedFile } from '@/lib/fileTypes';
@@ -339,6 +340,7 @@ function isMacPlatform(): boolean {
 }
 
 interface ImageLightboxProps {
+  trackPresence?: boolean;
   src: string;
   filename?: string;
   onClose: () => void;
@@ -872,6 +874,7 @@ function ImageLightboxContent({
   onLeaveSettled,
   pendingSourceRef,
   draftOwnedByParent = false,
+  trackPresence = true,
 }: ImageLightboxContentProps) {
   const { t } = useTranslation();
   // 会话全量图片列表(MessageStream 下发);非聊天场景无 Provider 时为 null。
@@ -963,6 +966,7 @@ function ImageLightboxContent({
   const [isDragging, setIsDragging] = useState(false);
   const [isWheeling, setIsWheeling] = useState(false);
   const overlayRef = useRef<HTMLDivElement>(null);
+  useLightboxLayerPresence(trackPresence);
   // viewportRef 与 React state 同步写(applyViewport 是唯一写入口),让只绑一次的
   // native wheel listener / 拖拽 handler 读到的永远是最新视口,不受闭包过期影响。
   const viewportRef = useRef<LightboxViewport>(FIT_VIEWPORT);

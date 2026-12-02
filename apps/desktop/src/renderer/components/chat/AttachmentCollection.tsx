@@ -18,9 +18,10 @@ export {
 import { ImageLightbox, type ImageSourceSnapshot } from './ImageLightbox';
 import { VideoLightbox } from './VideoLightbox';
 import { createPortal } from 'react-dom';
-import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewScrim } from './PreviewChrome';
+import { LoadingPreview, PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewScrim } from './PreviewChrome';
 import { Spinner } from '@/components/ui/spinner';
 import { lightboxOwnsShortcutTarget } from '@/lib/lightboxLayer';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 const TextLightbox = lazy(() =>
   import('./TextLightbox').then((module) => ({ default: module.TextLightbox })),
 );
@@ -53,6 +54,7 @@ export function AttachmentCollectionPreview({
   pendingSourceRef?: { current: ImageSourceSnapshot | null };
   onLeaveSettled?: () => void;
 }) {
+  useLightboxLayerPresence();
   const [snapshot] = useState(() => [...openingItems]);
   // Keep the opening order and identity, but read live annotation metadata for
   // those stable ids so returning to an item does not restore a stale draft.
@@ -138,19 +140,7 @@ export function AttachmentCollectionPreview({
           <ActivePreviewCollection.Provider value={{ items, index, select, beforeLeave, scopeRef, restoreFocus }}>
             <Suspense
               key={item.id}
-              fallback={createPortal(
-                <>
-                  <PreviewScrim onClose={close} />
-                  <div
-                    className={`z-fullscreen flex items-center justify-center ${PREVIEW_PANEL_CLASS}`}
-                    style={PREVIEW_PANEL_STYLE}
-                  >
-                    <PreviewHeader name={item.name} onClose={close} />
-                    <Spinner />
-                  </div>
-                </>,
-                document.body,
-              )}
+              fallback={<LoadingPreview name={item.name} onClose={close} />}
             >
               {index === start && initial ? (
                 typeof initial === 'function'
@@ -161,6 +151,7 @@ export function AttachmentCollectionPreview({
                   src={item.source}
                   filename={item.name}
                   {...item.image}
+                  trackPresence={false}
                   onClose={close}
                   pendingSourceRef={pendingSourceRef}
                   onLeaveSettled={onLeaveSettled}
@@ -170,6 +161,7 @@ export function AttachmentCollectionPreview({
                   src={item.source}
                   filename={item.name}
                   kind={item.kind}
+                  trackPresence={false}
                   onClose={close}
                 />
               ) : (
@@ -177,6 +169,7 @@ export function AttachmentCollectionPreview({
                   filePath={item.source}
                   fileName={item.name}
                   initialLine={index === start ? initialLine : undefined}
+                  trackPresence={false}
                   onClose={close}
                 />
               )}

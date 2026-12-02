@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Les hooks d’outils prennent uniquement en charge Claude Code et Pi en local.",
     "title": "Plugins de la tâche",
     "description": "Choisissez les plugins de cette tâche. Les changements prennent effet au prochain message.",
-    "unsupported": "Le traitement de chaque requête est disponible uniquement avec Pi en local. Le moteur de cette tâche ne le prend pas en charge.",
+    "unsupported": "Le traitement de chaque requête est pris en charge pour Pi, Claude Code et Codex en local. Le moteur ou l’emplacement de cette tâche ne le prend pas en charge.",
     "failed": "Impossible de charger ou d’enregistrer ces réglages. Rouvrez ce panneau pour réessayer."
   },
   "sharedTaskRecovery": {
@@ -33,7 +33,7 @@
       "denied": "L’accès a été refusé ou le contrôle à distance désactivé. Réessayer ne contourne pas cette restriction.",
       "model": "Le fournisseur partagé ou le modèle n’est pas autorisé pour cette tâche.",
       "budget": "Le fournisseur a signalé une limite d’utilisation ou un quota insuffisant. Un autre ordinateur peut utiliser le même quota.",
-      "capacity": "La capacité des tâches ou des connexions est atteinte. Fermez les tâches inutilisées ou choisissez un autre ordinateur.",
+      "capacity": "La capacité de tâches ou de connexions du fournisseur partagé est saturée. Réessayez plus tard ou passez à un autre fournisseur, modèle ou ordinateur.",
       "unsupported": "L’exécuteur ne prend pas en charge les capacités de tâche partagée requises.",
       "authorization": "Les droits d’exécution n’ont pas pu être installés. Cela ne prouve pas que l’exécuteur est hors ligne.",
       "history": "L’emplacement de la tâche d’origine est inutilisable. Son historique natif ne peut pas être ouvert directement sur un autre ordinateur.",
@@ -4797,6 +4797,7 @@
         "enableProvider": "Activer ce fournisseur",
         "icon": "Icône de connexion",
         "appearance": "Nom et icône",
+        "resetName": "Rétablir le nom par défaut",
         "ownImage": "Choisir une image",
         "imageError": "Choisissez une image PNG, JPG ou WebP de moins de 10 Mo.",
         "connectionIcon": {
@@ -8981,7 +8982,6 @@
         "search": "Rechercher des plugins",
         "clearSearch": "Effacer la recherche de plugins",
         "secondaryTabsAria": "Sections de la page des plugins",
-        "overviewTab": "Vue d'ensemble",
         "addPlugin": "Ajouter un plugin",
         "addPluginAria": "Options d'ajout de plugin",
         "githubInstall": {
@@ -9354,7 +9354,13 @@
         "localOidcUnavailable": "Cette copie de développement ne peut pas utiliser l’identité de l’organisation. Pour la tester, installez-la explicitement dans votre organisation actuelle via Forge.",
         "personalTarget": "Personnel",
         "sourceChanged": "Cette mise à jour passe à une source locale. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour.",
-        "otherCopies": "Il existe {{count}} autres copies de ce plugin. Elles resteront installées et conserveront leur état d'activation actuel. Une copie distincte nécessite ses propres connexions de compte."
+        "otherCopies": "Il existe {{count}} autres copies de ce plugin. Elles resteront installées et conserveront leur état d'activation actuel. Une copie distincte nécessite ses propres connexions de compte.",
+        "originRepository": "Dépôt {{repository}}",
+        "originRepositoryRef": "Dépôt {{repository}} ({{ref}})",
+        "originLocalFolder": "Dossier local",
+        "originSourceChanged": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour. Continuez uniquement si vous faites confiance au dépôt indiqué ci-dessus.",
+        "sourceChangedIsolated": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour.",
+        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour."
       },
       "trust": {
         "official": "Plugin Cindy officiel",
@@ -9435,6 +9441,8 @@
         "hostTools_handoffDetail": "Utiliser les outils de Cindy pour envoyer des messages aux tâches existantes. Une opération nécessitant le contexte de la tâche actuelle exige une cible explicite.",
         "hostTools_usage": "Lire l’utilisation et l’état des groupes d'ordinateurs",
         "hostTools_usageDetail": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex locaux connectés à votre compte Cindy. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages. Lire aussi le quota des tâches accessibles, y compris sur un ordinateur autorisé du même compte ou via un fournisseur partagé qui autorise l’affichage du quota.",
+        "hostTools_github": "PR GitHub et associations aux tâches",
+        "hostTools_githubDetail": "Sur cet ordinateur ou sur d’autres ordinateurs connectés au même compte Cindy, lire l’état, les changements et les détails des pull requests GitHub, et rechercher ou gérer leurs associations aux tâches.",
         "hostTools_settings": "Paramètres de l’application",
         "hostTools_settingsDetail": "Utiliser les outils de Cindy pour lire et modifier la configuration. Aucun secret n’est renvoyé et les saisies confidentielles restent à votre charge.",
         "hostTools_scheduler": "Gestion des automatisations",
@@ -9521,11 +9529,11 @@
         "subscribeStartTurn": "Peut choisir un modèle avant chaque réponse dans les tâches sélectionnées",
         "subscribeStartTurnDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent le message actuel. Il peut choisir un modèle connecté, l’effort de raisonnement et Fast. Les erreurs suivent le réglage de la tâche ; il ne peut pas approuver d’actions à votre place.",
         "subscribeModelRequest": "Peut traiter chaque requête au modèle dans les tâches sélectionnées",
-        "subscribeModelRequestDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent leurs requêtes au modèle. Il peut ajuster les modèles, les paramètres et le contenu des requêtes. Seul Pi local est actuellement pris en charge ; les erreurs suivent le réglage de la tâche. Les identifiants de connexion sont exclus.",
+        "subscribeModelRequestDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent leurs requêtes au modèle. Il peut lire et réécrire le contexte complet de la conversation, les sorties d’outils et les paramètres envoyés au modèle (y compris les contenus volumineux) avec Pi, Claude Code et Codex en local. Les erreurs suivent le réglage de la tâche. Les identifiants de connexion sont exclus.",
         "subscribeToolCall": "Peut traiter les appels d’outils des tâches sélectionnées",
         "subscribeToolCallDetail": "Peut lire, modifier ou refuser les paramètres selon les capacités du moteur. Ne peut pas approuver des opérations à votre place.",
         "subscribeToolResult": "Peut traiter les résultats d’outils des tâches sélectionnées",
-        "subscribeToolResultDetail": "Peut lire les résultats et ajouter du contexte ou les remplacer si le moteur le permet. N’annule pas les opérations déjà effectuées.",
+        "subscribeToolResultDetail": "Peut lire les résultats complets des outils (y compris les sorties volumineuses) et ajouter du contexte ou les remplacer si le moteur le permet. N’annule pas les opérations déjà effectuées.",
         "subscribeStartTask": "Peut choisir le modèle des nouvelles tâches",
         "subscribeStartTaskDetail": "Lorsqu’une nouvelle tâche utilise un modèle qu’il propose, il lit le premier message et choisit l’un de vos modèles connectés. Ce point intervient uniquement avant le premier message.",
         "card": "Affiche des cartes de message",
@@ -10048,8 +10056,6 @@
         "skip": "Ignorer"
       },
       "publish": {
-        "section": "Mes publications",
-        "action": "Publier un plugin…",
         "confirmTitle": "Publier {{name}}",
         "confirmDescription": "Après votre confirmation, le paquet est envoyé à l'organisation actuelle.",
         "org": "Organisation",
@@ -10058,33 +10064,25 @@
         "size": "Taille",
         "confirm": "Publier",
         "cancel": "Annuler",
-        "disabled": "Cette organisation n'a pas activé la publication par les membres. Contactez un administrateur.",
-        "loadFailed": "Impossible de charger vos publications",
-        "startFailed": "Impossible de lancer la publication",
-        "empty": "Aucune publication",
-        "unknownPlugin": "Plugin",
-        "uploading": "Publication en cours",
-        "badge": {
-          "validating": "Vérification",
-          "processing": "Traitement",
-          "pending": "En attente de revue",
-          "approved": "Publié",
-          "rejected": "Refusé",
-          "failed": "Échec",
-          "expired": "Expiré"
+        "denied": {
+          "title": "Impossible de publier ce plugin",
+          "forbidden": "La publication par les membres est désactivée dans votre organisation, ou vous n'avez pas l'autorisation de publier. Contactez un administrateur.",
+          "archived": "Ce plugin est archivé et ne peut plus recevoir de nouvelles versions.",
+          "commonManaged": "Ce plugin est géré par vos administrateurs et ne peut pas être publié ni modifié ici.",
+          "repositoryManaged": "Ce plugin est publié depuis son dépôt de code. Publiez les nouvelles versions depuis ce dépôt."
         },
-        "stage": {
-          "confirming": "En attente de confirmation",
-          "hashing": "Vérification du fichier",
-          "preparing": "Création de l'envoi",
-          "uploading": "Envoi",
-          "committing": "Soumission",
-          "processing": "Traitement",
-          "succeeded": "Terminé",
-          "failed": "Échec",
-          "expired": "Expiré",
-          "cancelled": "Annulé",
-          "cancelledTracking": "Suivi arrêté. Le serveur poursuit le traitement."
+        "progress": {
+          "title": "Publications pour l'équipe",
+          "dismiss": "Masquer ce résultat",
+          "publishing": "Publication de {{name}}…",
+          "uploading": "Envoi de {{name}} · {{percent}} %",
+          "submitted": "{{name}} {{version}} a été soumis à la revue",
+          "published": "{{name}} {{version}} a été publié",
+          "failed": "Impossible de publier {{name}}. Réessayez plus tard.",
+          "networkUnreachable": "Impossible de publier {{name}} : pas de connexion réseau. Vous pouvez réessayer.",
+          "versionExists": "{{name}} {{version}}: Cette version a déjà été soumise. Changez le numéro de version et installez le plugin mis à jour avant de le soumettre à nouveau pour revue.",
+          "notAllowed": "{{name}} n'a pas été publié : ce plugin ne peut pas être publié pour le moment",
+          "expired": "L'envoi de {{name}} a expiré. Publiez-le à nouveau."
         }
       },
       "retirement": {
@@ -10243,7 +10241,8 @@
           "superseded": "Remplacé par une soumission ultérieure",
           "legacy_unverified": "Révision historique indisponible",
           "current": "Résultat non confirmé",
-          "cancelled": "Annulé"
+          "cancelled": "Annulé",
+          "failed": "Échec de l’envoi"
         },
         "reason": "Motif",
         "rejectionReason": "Motif du rejet",
@@ -10319,7 +10318,15 @@
           "RELEASE_NOTES_REQUIRED": "Non soumis pour revue : complétez ghost.json.releaseNotes dans la source du plugin, installez le plugin mis à jour, puis soumettez-le pour revue.",
           "VERSION_ALREADY_SUBMITTED": "Cette version a déjà été soumise. Changez le numéro de version et installez le plugin mis à jour avant de le soumettre à nouveau pour revue.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Une autre version est en cours de revue. Consultez ou annulez d'abord cette revue.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "Le plugin installé a changé après l'affichage du récapitulatif. Actualisez et vérifiez-le à nouveau."
+          "CONTRIBUTION_PACKAGE_CHANGED": "Le plugin installé a changé après l'affichage du récapitulatif. Actualisez et vérifiez-le à nouveau.",
+          "PLUGIN_DISABLED_BY_ADMIN": "Retiré par un administrateur. Seul un administrateur peut le republier.",
+          "PLUGIN_REVIEW_REQUIRED": "Aucune version n'a encore été approuvée, il ne peut donc pas être publié.",
+          "PLUGIN_REVIEW_FINAL": "Cette version a déjà été examinée, sa revue ne peut plus être annulée.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "Le statut de revue a changé. Actualisez puis réessayez.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "Impossible de vérifier la visibilité pour le moment. Réessayez plus tard.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "Impossible de confirmer ce membre pour le moment. Réessayez plus tard.",
+          "PLUGIN_MAINTAINER_EXISTS": "Ce membre est déjà mainteneur.",
+          "COMMON_PLUGIN_MANAGED": "Ce plugin est géré par vos administrateurs et ne peut pas être publié ni modifié ici."
         },
         "installForAccount": "L'installation du plugin sélectionnée initialement est introuvable. Sélectionnez à nouveau le plugin dans le compte actuel et vérifiez-le avant de le soumettre pour revue.",
         "releaseSha": "SHA-256 du paquet de version",
@@ -10336,7 +10343,9 @@
           "approvalRequired": "Les autorisations du plugin n'ont pas été approuvées. Effectuez d'abord la vérification des autorisations dans ces détails.",
           "installationUnavailable": "Cette installation du plugin est indisponible. Rouvrez les détails du plugin d'origine.",
           "sourceUnverified": "La source d'installation de ce plugin n'a pas pu être vérifiée. Ouvrez un plugin local que vous avez développé.",
-          "publishingPermissionRequired": "Ce compte n'est pas autorisé à soumettre ce plugin."
+          "publishingPermissionRequired": "Ce compte n'est pas autorisé à soumettre ce plugin.",
+          "teamReviewing": "Cette version est en cours de revue",
+          "teamOtherReviewing": "{{version}} est en cours de revue"
         },
         "intro": "Gérez les versions, mises à jour et revues des plugins du marketplace public",
         "pluginColumn": "Plugin",
@@ -10367,7 +10376,45 @@
         "cancelReviewCompleted": "Revue annulée. La version actuellement référencée est inchangée.",
         "cancelReviewAlreadyFinal": "La revue était déjà terminée : elle n'a donc pas été annulée. Le résultat réel est affiché ci-dessous.",
         "submitFailed": "Échec de la soumission",
-        "viewDetails": "Voir les détails"
+        "viewDetails": "Voir les détails",
+        "publishTo": "Publier sur",
+        "pluginList": "Plugins",
+        "target": {
+          "team": "Partagé avec l'équipe",
+          "teamHint": "Les membres de {{org}} peuvent l'installer",
+          "publicHint": "Tous les utilisateurs de Cindy peuvent l’installer",
+          "public": "Marketplace public"
+        },
+        "next": "Suivant",
+        "teamStartFailed": "Impossible de lancer la publication. Réessayez plus tard.",
+        "team": {
+          "delist": "Retirer",
+          "list": "Publier",
+          "delistTitle": "Retirer « {{name}} » de la liste ?",
+          "delistDescription": "Les membres ne verront plus ce plugin et ne pourront plus l’installer. Les installations existantes continuent de fonctionner, sans mises à jour. Vous pourrez le republier plus tard.",
+          "delistedVersion": "Retiré de la liste · {{version}}",
+          "delistedByAdminVersion": "Retiré de la liste · {{version}}. Un administrateur l’a retiré ; seul un administrateur peut le republier.",
+          "listTitle": "Publier le plugin",
+          "listDescription": "Publier ce plugin ? Une fois publié, les membres autorisés par la politique d’utilisation pourront l’utiliser.",
+          "edit": "Modifier",
+          "localDevelopment": "{{version}} · Développement local",
+          "save": "Enregistrer",
+          "editAudienceTitle": "Modifier la visibilité",
+          "saveImpact": "Après l’enregistrement, {{audience}} pourra l’installer. Les membres hors de la visibilité gardent le plugin installé, mais ne reçoivent plus de mises à jour.",
+          "audienceChangedElsewhere": "La visibilité a été modifiée ailleurs et affiche maintenant le dernier réglage. Vérifiez-la à nouveau.",
+          "maintainers": "Mainteneurs",
+          "self": " (vous)",
+          "addMaintainer": "Ajouter un mainteneur",
+          "add": "Ajouter",
+          "searchMaintainer": "Rechercher un membre ou un service",
+          "removeMaintainer": "Retirer",
+          "removeMaintainerTitle": "Retirer le mainteneur {{name}} ?",
+          "removeMaintainerDescription": "Vous pourrez l'ajouter à nouveau plus tard.",
+          "role": {
+            "creator": "Créateur",
+            "maintainer": "Mainteneur"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "Lecture de fichiers",
@@ -10376,6 +10423,61 @@
         "importing": "Importation de fichiers",
         "finished": "Opération sur le fichier terminée",
         "importFinished": "Importation du fichier terminée"
+      },
+      "audience": {
+        "title": "Visibilité",
+        "all": "Tous les membres",
+        "allMembersOf": "Tous les membres de {{org}}",
+        "specified": "Services et membres précis",
+        "choose": "Choisir des services ou des membres",
+        "add": "Ajouter",
+        "keepCurrent": "Conserver la visibilité actuelle",
+        "requireOne": "Choisissez au moins un service ou un membre",
+        "tooMany": "{{kind}} : {{max}} au maximum, {{count}} sélectionnés. Retirez-en d’abord.",
+        "notFound": "Introuvable",
+        "ambiguous": "Plusieurs personnes portent ce nom. Choisissez dans le sélecteur.",
+        "unresolvedLabel": "Noms non reconnus",
+        "selectedLabel": "Périmètre sélectionné",
+        "roleLabels": {
+          "owner": "Propriétaire",
+          "admin": "Administrateur",
+          "finance": "Finance",
+          "department_manager": "Administrateur de service",
+          "member": "Membre"
+        },
+        "picker": {
+          "title": "Choisir la visibilité",
+          "search": "Rechercher un service, un nom de membre ou un e-mail",
+          "departments": "Services",
+          "members": "Membres",
+          "emails": "Adresses e-mail",
+          "roles": "Rôles",
+          "included": "Inclus",
+          "loadMore": "Charger plus",
+          "retry": "Réessayer",
+          "loading": "Chargement…",
+          "loadFailed": "Échec du chargement",
+          "noMembers": "Aucun membre correspondant",
+          "addEmail": "Ajouter par e-mail {{email}}",
+          "selected": "{{count}} sélectionné(s)",
+          "clear": "Effacer",
+          "noneSelected": "Rien de sélectionné",
+          "remove": "Retirer {{name}}",
+          "unknownDepartment": "Service supprimé",
+          "memberId": "Membre {{id}}",
+          "searchMembersOnly": "Rechercher des membres par nom ou e-mail",
+          "expand": "Développer {{name}}",
+          "collapse": "Réduire {{name}}",
+          "cancel": "Annuler",
+          "done": "Terminé",
+          "confirm": "Utiliser la sélection"
+        },
+        "namesMore": "{{names}} et {{count}} au total",
+        "separator": ", ",
+        "blocked": "Impossible de publier avec la visibilité demandée",
+        "blockedLocked": "Vous ne pouvez pas modifier la visibilité de ce plugin, ou elle n'a pas pu être lue pour le moment. Annulez et publiez sans la définir, ou demandez à l'auteur du plugin de la modifier.",
+        "blockedLegacyRoles": "La visibilité actuelle de ce plugin comporte d'anciennes conditions de rôle et ne peut pas être modifiée lors de la publication. Annulez et publiez sans la définir, puis modifiez-la dans les détails du plugin.",
+        "legacyRolesNote": "La visibilité actuelle comporte d'anciennes conditions de rôle. Modifiez-la dans les détails du plugin après la publication."
       }
     },
     "mcp": {
@@ -12271,6 +12373,7 @@
       "scanToOpen": "Scannez pour ouvrir l'application Cindy et vous connecter avec le même compte",
       "scanAnother": "Scanner un autre appareil",
       "scanAnotherHint": "Ouvrir Cindy sur un autre téléphone",
+      "scanAnotherToLogin": "Se connecter sur un autre appareil",
       "myDevices": "Mes appareils",
       "deviceOffline": "Hors ligne",
       "allowControl": "Autoriser les appareils du même compte à contrôler cette machine",
@@ -16127,6 +16230,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Le moteur a été changé, mais le nouveau moteur n'a pas pu démarrer ; une nouvelle tentative aura lieu à l'envoi d'un message",
+        "waitingForCompaction": "En attente de la fin de la compression du contexte pour changer de modèle…",
         "failed": "Échec du changement de moteur ; non appliqué",
         "deferred": "Changement programmé : passage à {{agent}} · {{model}} à l'envoi de votre prochain message"
       }
@@ -19280,6 +19384,7 @@
           }
         },
         "unresolved": "Fils de revue non résolus : {{count}}",
+        "checksFailed": "Vérifications en échec : {{count}}",
         "summaryAria": "Voir le résumé de la PR #{{number}}",
         "unresolvedLabel": "Fils de revue non résolus",
         "checks": "Vérifications",
@@ -19782,6 +19887,16 @@
       "boundPluginEngineTaskLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin de la tâche liée. Déplacez le moteur de la tâche vers un ordinateur pris en charge ou liez une tâche compatible.",
       "boundPluginEngineModelRecovery": "Les réglages du modèle de l’automatisation sont incompatibles avec le moteur de plugin de la tâche liée. Configurez l’automatisation pour qu’elle utilise le modèle de la tâche.",
       "queueWaitTimeoutRecovery": "L’attente a expiré avant l’envoi du message. Une fois la session cible libre, choisissez {{action}} pour l’exécuter.",
+      "automationHost": {
+        "notSelected": "Aucun ordinateur d’automatisation n’a été sélectionné pour ce plugin.",
+        "mismatch": "Cet ordinateur n’est pas l’ordinateur d’automatisation sélectionné.",
+        "leaseDenied": "L’autorisation d’exécuter cette tâche sur l’ordinateur d’automatisation n’a pas pu être obtenue.",
+        "unavailable": "L’ordinateur d’automatisation n’a pas pu être confirmé.",
+        "targetInvalid": "Exécutez cette tâche sur l’ordinateur d’automatisation sélectionné.",
+        "contextChanged": "L’environnement d’exécution a changé avant le démarrage.",
+        "selectedDevice": "Ordinateur sélectionné : {{name}}",
+        "attemptedDevice": "Ordinateur où l’exécution a été tentée : {{id}}"
+      },
       "status": {
         "running": "En cours",
         "success": "Réussie",
@@ -19993,7 +20108,8 @@
         "onFailure": {
           "allow": "Exécuter normalement",
           "skip": "Ignorer cette exécution",
-          "block": "Arrêter et marquer comme échouée"
+          "block": "Arrêter et marquer comme échouée",
+          "skip-optimization": "Ignorer l’optimisation et continuer"
         }
       },
       "validation": {
@@ -21957,6 +22073,19 @@
     },
     "rolePill": {
       "unread": "Mise à jour non lue",
+      "identifier": "ID du Worker",
+      "copyIdentifier": "Copier l’identifiant du Worker",
+      "identifierCopied": "Identifiant du Worker copié",
+      "identifierCopyFailed": "Impossible de copier l’identifiant du Worker.",
+      "deviceLabel": "Appareil d’exécution",
+      "modelLabel": "Modèle",
+      "statusAwaiting": "Action requise",
+      "status": {
+        "idle": "Inactif",
+        "running": "En cours",
+        "done": "Terminé",
+        "error": "Erreur"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en cours d'exécution",
@@ -21975,9 +22104,8 @@
       "scrollWorkersRight": "Faire défiler vers d'autres Workers",
       "scrollWorkersLeftEdge": "Vous êtes déjà au premier Worker",
       "scrollWorkersRightEdge": "Vous êtes déjà au dernier Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Un Worker a rencontré une erreur",
-      "awaitingBadgeAria": "Un Worker attend votre réponse",
+      "awaitingBadgeAria": "Un Worker nécessite une action",
       "executionDevice": "S'exécute sur {{device}}",
       "deviceUnreachable": "État indisponible",
       "unknownDevice": "Un autre ordinateur",
@@ -23930,6 +24058,7 @@
     },
     "viewLimit": "Trop de pages sont ouvertes. Faites défiler ou repliez une autre page pour que celle-ci s’ouvre automatiquement.",
     "pluginRevoked": "Le plugin a été désactivé ou modifié. Cette page n'est plus disponible.",
+    "invalidCspDomain": "L’aperçu a été bloqué car la politique de sécurité du contenu de l’application contient un domaine invalide.",
     "pluginCspRejected": "La page a demandé un domaine non déclaré et a été bloquée.",
     "filesOnExecutionComputer": "Afficher le contenu du fichier sur l'ordinateur d'exécution",
     "awaitingApproval": "En attente de votre approbation",
@@ -24021,7 +24150,9 @@
         "offline": "Hors ligne. Ouvrez Cindy sur cet ordinateur-là pour lancer le transfert depuis celui-ci",
         "remote-control-off": "Activez d'abord « Autoriser les appareils du même compte à contrôler cette machine » sur cet ordinateur-là",
         "control-disabled": "Le contrôle de cet ordinateur-là est désactivé ici. Réactivez-le dans Connexion à distance"
-      }
+      },
+      "thisComputer": "cet ordinateur",
+      "refresh": "Actualiser"
     },
     "reading": "Lecture des réglages de « {{name}} »…",
     "errors": {
@@ -24106,7 +24237,9 @@
       "sshDescription": "Cet ordinateur crée une nouvelle clé SSH, « {{name}} » l'ajoute à ces serveurs une fois autorisé là-bas, puis chaque serveur est testé. Les clés privées ne quittent jamais leur ordinateur.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · Les identifiants peuvent être copiés avec Clés",
-      "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste."
+      "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste.",
+      "partialSections": "Une partie du contenu de cet ordinateur-là n'a pas pu être lue cette fois ({{sections}}). Seul ce qui a été lu est listé ci-dessous.",
+      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)"
     },
     "permissions": {
       "title": "Confirmer les autorisations des plugins",
@@ -24158,7 +24291,16 @@
       "SSH_HOST_NOT_FOUND": "Ce serveur n'existe plus sur l'autre ordinateur",
       "SSH_AUTH_FAILED": "La clé a été ajoutée, mais le serveur a refusé cet ordinateur",
       "SSH_CONNECT_FAILED": "Cet ordinateur ne peut pas joindre le serveur ; il n'est peut-être accessible que depuis le réseau de l'autre ordinateur",
-      "SSH_KEY_FILE_NOT_FOUND": "Le nouveau fichier de clé est introuvable sur cet ordinateur"
+      "SSH_KEY_FILE_NOT_FOUND": "Le nouveau fichier de clé est introuvable sur cet ordinateur",
+      "SKILL_TOO_LARGE": "L'archive du Skill dépasse la limite de 10 Mo ; copiez-le manuellement",
+      "SKILL_NOT_FOUND": "Ce Skill n'est plus sur l'autre ordinateur",
+      "SKILL_INVALID": "Le paquet du Skill est invalide et n'a pas pu être importé",
+      "SKILL_INVALID_NAME": "Le nom du Skill ne peut pas être importé automatiquement ; copiez-le manuellement",
+      "SKILL_INVALID_FRONTMATTER": "Les métadonnées de SKILL.md sont incomplètes ; copiez-le manuellement",
+      "SKILL_MISSING_SKILL_MD": "SKILL.md est absent du paquet du Skill",
+      "SKILL_CONFLICT_USER_OWNED": "Un Skill du même nom existe déjà ici",
+      "SKILL_TRANSFER_FAILED": "Impossible de transférer ce Skill depuis l'autre ordinateur ; copiez-le manuellement",
+      "SKILL_BUSY": "Ce Skill est occupé par une autre installation ; réessayez bientôt"
     },
     "checklist": {
       "done": "Terminé",
@@ -24239,7 +24381,17 @@
       },
       "startAll_one": "Parcourir {{count}} élément",
       "startAll_other": "Parcourir {{count}} éléments",
-      "startAll_many": "Parcourir {{count}} éléments"
+      "startAll_many": "Parcourir {{count}} éléments",
+      "local-mcp": {
+        "title": "Configurer le MCP local « {{name}} » sur cet ordinateur",
+        "detail": "Les serveurs MCP locaux tournent sur l'ordinateur d'origine ; configurez-le séparément sur cet ordinateur",
+        "action": "Ouvrir les outils"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Apparence",
@@ -24261,7 +24413,16 @@
       "modelCatalogOverrides": "Paramètres de modèle modifiés",
       "modelPriceOverrides": "Prix des modèles",
       "autoUpdate": "Installer les mises à jour en cas d'inactivité",
-      "updateChannel": "Canal bêta"
+      "updateChannel": "Canal bêta",
+      "displayLanguage": "Langue d'affichage",
+      "appShortcuts": "Raccourcis clavier",
+      "screenshotTranslation": "Langue de traduction des captures",
+      "browserBackend": "Moteur de navigateur",
+      "lspMode": "Analyse de code LSP",
+      "sharedGlobalSkills": "Partager les Skills globaux entre Agents",
+      "pluginEnginePrefs": "Moteurs de plugins et modèles",
+      "providerFastPolicy": "Mode rapide",
+      "pluginConcurrency": "Limites de concurrence des plugins"
     },
     "settings": {
       "title": "Assistant de migration",
@@ -24293,8 +24454,21 @@
         "notice": "Si vous n'êtes pas vous-même en train de configurer un nouvel ordinateur, refusez.",
         "more": "et {{count}} de plus",
         "allow": "Autoriser",
-        "deny": "Refuser"
+        "deny": "Refuser",
+        "skills": "Skills locaux (copie chiffrée vers cet ordinateur-là ; les Skills ici restent inchangés) :"
       }
+    },
+    "sections": {
+      "settings": "Réglages",
+      "rendererPrefs": "Préférences d'interface",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Fournisseurs de modèles",
+      "builtinTools": "Outils intégrés",
+      "access": "Réglages d'accès",
+      "hints": "Indications de connexion",
+      "sshHosts": "Serveurs SSH"
     }
   },
   "featureIntro": {
