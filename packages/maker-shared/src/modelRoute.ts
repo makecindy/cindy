@@ -83,6 +83,19 @@ export function normalizeCompanionModelRoute(value: unknown): CompanionModelRout
   };
 }
 
+/** Same ACP engine and execution location: choosing a different model can
+ * update the running task in place, without a next-send harness switch.
+ * Locations must be relative to the task's owning computer on both sides.
+ */
+export function isSameAcpModelRoute(
+  current: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null } | null | undefined,
+  target: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null },
+): boolean {
+  return current?.agentKind === 'acp' && target.agentKind === 'acp'
+    && !!current.providerId && current.providerId === target.providerId
+    && (current.agentDeviceId ?? null) === (target.agentDeviceId ?? null);
+}
+
 export function modelRouteLocationKey(agentDeviceId: string | null | undefined): string {
   return agentDeviceId ? `\u0000${agentDeviceId}` : '';
 }

@@ -1,12 +1,14 @@
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
-  SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, classifyNatMapping, formatTransportDiagnosticsLog,
+  SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
+  formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
   type PeerChannel, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
 } from './types.js';
 import { PathRouter } from './pathRouter.js';
 import { concatBytes, decodeUtf8, fromBase64Url, keyHex, toBase64Url, utf8 } from './portableBytes.js';
+import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 
 export interface NativeEnginePort {
   command<T = unknown>(command: Record<string, unknown>): Promise<T>;
@@ -50,8 +52,10 @@ interface Poll {
   udpTraffic?: [number, number] | null;
   /** `udp-rebind` builds: the engine's current bound UDP port. */
   udpPort?: number | null;
+  /** `ipv6-udp` builds: the engine's current bound IPv6 UDP port. */
+  udpPortV6?: number | null;
   /** `udp-rebind` builds: monotonic generation + port + reason whenever the engine rebound its UDP socket. */
-  udpRebind?: { gen: number; port: number; reason: string } | null;
+  udpRebind?: { gen: number; port: number; portV6?: number | null; reason: string } | null;
 }
 /** A poll as the engine reports it: bytes as base64 `data` (`poll`), or as the `len` of the next bytes after the header (`io`). */
 type WireBytes = { data?: string; len?: number };
@@ -113,12 +117,14 @@ function readRoute(value: unknown): RelayRoute | null {
     ? { reason: suspension.reason, cooldownMs: suspension.cooldownMs } : undefined;
   return route.via === 'udp' ? { via: 'udp', rttMs } : { via: 'websocket', rttMs: null, ...(udpSuspension ? { udpSuspension } : {}) };
 }
-interface NativeIdentity { deviceId: string; transportKey: string; udpPort: number | null; features?: string[]; }
+interface NativeIdentity { deviceId: string; transportKey: string; udpPort: number | null; udpPortV6?: number | null; features?: string[]; }
 interface Waiting { resolve(channel: PeerChannel): void; reject(error: Error): void; deadline: number; }
 /** This side's local addresses for its candidates: a fixed list, or read again on every network change. */
 export type NativeAddresses = string[] | (() => Promise<string[]>);
 const MAX_PENDING = 16 * 1024 * 1024;
 const MAX_CANDIDATES = 16;
+const MAX_LOCAL_IPV6_PUBLIC_CANDIDATES = 2;
+const MAX_LOCAL_IPV6_PRIVATE_CANDIDATES = 1;
 /** `path-routing`: probe the candidates again this often while relayed, as the WASM transport (`DEFAULT_REPROBE_MS`). */
 const NATIVE_REPROBE_MS = 10_000;
 /** Same as the Desktop driver (transport.ts): at most this many STUN servers are asked. */
@@ -245,6 +251,8 @@ export class NativeTransport implements Transport {
   private stunObservations: Address[] | null = null;
   private portMapped: PortMappingEntry | null = null;
   private readonly portMapper: PortMapController | null = null;
+  /** Last local IPv4 UDP port passed to `portMapper.refresh(...)` so rebinds refresh only on real port/network changes. */
+  private portMapPort: number | null = null;
   private lastLoggedDiagnostics = '';
   private candidateList: Address[] = [];
   /** The relay UDP credentials last given to the engine (`undefined`: none given yet). */
@@ -271,6 +279,9 @@ export class NativeTransport implements Transport {
   /** `udp-rebind`: last rebind generation observed from `poll` so each rebind notifies discovery/logs once. */
   private lastRebindGen = 0;
   private refreshingAddresses = false;
+  readonly webrtcOverlay: AgentNetWebRtcOverlay | null;
+  private webrtcRevision = 0;
+  private mirroredWebRtcRevision = 0;
   private constructor(
     private readonly engine: NativeEnginePort,
     private readonly options: TransportOptions,
@@ -285,6 +296,19 @@ export class NativeTransport implements Transport {
     this.waits = enhanced && this.features.has('native-wait') && typeof engine.wait === 'function';
     this.binary = enhanced && this.features.has('binary-io') && typeof engine.io === 'function';
     this.bodies = enhanced && this.features.has('probe-grants');
+    // Only enable WebRTC datagram overlay on native engines that support per-peer outbound
+    // relay UDP suppression while keeping inbound `relay_links` intact (`relay-udp-outbound-control`),
+    // or when relay UDP cannot be configured, even after late relay discovery.
+    const canUseRelayUdp = options.relayUdpServer ||
+      (this.features.has('relay-udp-v2') && identity.udpPort && options.relay?.udpCredentials);
+    const canRouteWebRtc = !enhanced || !canUseRelayUdp || this.features.has('relay-udp-outbound-control');
+    this.webrtcOverlay = options.webrtcRuntime && canRouteWebRtc
+      ? new AgentNetWebRtcOverlay({
+          runtime: options.webrtcRuntime,
+          role: options.webrtcRole ?? 'responder',
+          onLog: options.onLog,
+        })
+      : null;
     // With `resolveUdpServer` the engine gets no server until it answered (`resolveUdpServers`): relayed datagrams stay on the
     // WebSocket meanwhile, and the engine never looks the name up itself first (a Fake-IP).
     this.relayUdpServer = options.resolveUdpServer ? undefined : options.relayUdpServer;
@@ -300,15 +324,25 @@ export class NativeTransport implements Transport {
     }
     this.candidateList = this.computeCandidates();
     options.relay?.uplink.onDatagram((deviceId, bytes) => {
-      if (this.closed) return;
-      const link = this.links.get(deviceId);
-      if (!link) return;
-      if (this.binary) {
-        if (this.relayed.length >= MAX_RELAYED) this.relayed.shift();
-        this.relayed.push({ link, bytes });
-      } else void this.call({ op: 'datagram', from: { link }, data: toBase64Url(bytes) }).catch(() => undefined);
-      this.wake();
+      this.deliverLinkDatagram(deviceId, bytes);
     });
+  }
+  deliverLinkDatagram(deviceId: string, bytes: Uint8Array): void {
+    if (this.closed) return;
+    const link = this.links.get(deviceId);
+    if (!link) return;
+    if (this.binary) {
+      if (this.relayed.length >= MAX_RELAYED) this.relayed.shift();
+      this.relayed.push({ link, bytes });
+    } else void this.call({ op: 'datagram', from: { link }, data: toBase64Url(bytes) }).catch(() => undefined);
+    this.wake();
+  }
+  relayIdFor(remoteId: string): string | undefined {
+    return this.options.relayIdOf?.(remoteId);
+  }
+  noteWebRtcStateChanged(): void {
+    this.webrtcRevision += 1;
+    this.wake();
   }
   static async create(engine: NativeEnginePort, options: TransportOptions, addresses: NativeAddresses = [], enhanced = true): Promise<NativeTransport> {
     if (!options.admittedPeers) throw new Error('NATIVE_PEER_LIST_REQUIRED');
@@ -322,7 +356,7 @@ export class NativeTransport implements Transport {
       // that can already reach peers over the relay WebSocket or the LAN.
       if (options.resolveUdpServer) void transport.resolveUdpServers();
       else await transport.startStun(transport.stunServers);
-      if (identity.udpPort) transport.portMapper?.refresh(identity.udpPort);
+      if (identity.udpPort) transport.refreshPortMap(identity.udpPort, true);
       if (transport.waits) transport.drive(); else transport.schedule();
       return transport;
     } catch (error) { await engine.destroy().catch(() => undefined); throw error; }
@@ -347,24 +381,68 @@ export class NativeTransport implements Transport {
     const deviceId = this.options.relayIdOf?.(remoteId);
     return (deviceId && this.links.get(deviceId)) || null;
   }
+  private refreshPortMap(port: number | null, force = false): boolean {
+    if (!port || !this.portMapper) return false;
+    const portChanged = this.portMapPort !== port;
+    if (!force && !portChanged) return false;
+    this.portMapPort = port;
+    const cleared = portChanged && this.portMapped !== null;
+    if (portChanged) this.portMapped = null;
+    this.portMapper.refresh(port);
+    return cleared;
+  }
+  logPeerRelayDiagnostics(
+    remoteId: string,
+    info: { reason: import('./types.js').DirectConnectBlocker; peerPublicCandidates: number; peerLocalCandidates: number; directRttMs: number | null; relayRttMs: number | null },
+  ): void {
+    if (!this.options.onLog) return;
+    const peer = this.options.relayIdOf?.(remoteId) ?? remoteId;
+    const local = this.diagnostics();
+    this.options.onLog('info', formatPeerRelayDiagnosticsLog({
+      peer,
+      reason: info.reason,
+      peerPublicCandidates: info.peerPublicCandidates,
+      peerLocalCandidates: info.peerLocalCandidates,
+      localPublicCandidates: local.publicCandidates,
+      localLocalCandidates: local.localCandidates,
+      directRttMs: info.directRttMs,
+      relayRttMs: info.relayRttMs,
+    }));
+  }
   private computeCandidates(): Address[] {
     const port = this.identity.udpPort;
-    if (!port) return [];
+    const portV6 = typeof this.identity.udpPortV6 === 'number' && this.identity.udpPortV6 > 0 ? this.identity.udpPortV6 : null;
+    if (!port && !portV6) return [];
     // Benchmarks and tests that force the relay path offer public addresses only, as the WASM transport does (`publicCandidatesOnly`).
     const allowed = (address: string) => address.length <= 128 && (!this.options.publicCandidatesOnly || !isPrivate(address));
-    const local = this.localAddresses.filter(allowed).map(address => ({ address, port }));
-    if (!this.enhanced) return local.slice(0, MAX_CANDIDATES);
+    const localV4: Address[] = [];
+    const localV6Public: Address[] = [];
+    const localV6Private: Address[] = [];
+    for (const address of this.localAddresses) {
+      if (!allowed(address)) continue;
+      if (address.includes(':')) {
+        if (!portV6 || !isUsableIpv6Candidate(address)) continue;
+        if (isPrivate(address)) {
+          if (localV6Private.length < MAX_LOCAL_IPV6_PRIVATE_CANDIDATES) localV6Private.push({ address, port: portV6 });
+        } else if (localV6Public.length < MAX_LOCAL_IPV6_PUBLIC_CANDIDATES) {
+          localV6Public.push({ address, port: portV6 });
+        }
+      } else if (port) {
+        localV4.push({ address, port });
+      }
+    }
+    if (!this.enhanced) return [...localV4, ...localV6Public, ...localV6Private].slice(0, MAX_CANDIDATES);
     const seen = new Set<string>();
     const portMapped = this.portMapped && allowed(this.portMapped.address)
       ? [{ address: this.portMapped.address, port: this.portMapped.port }]
       : [];
-    return [...local, ...this.mapped.filter(candidate => allowed(candidate.address)), ...portMapped]
-      .filter(candidate => { const key = `${candidate.address}:${candidate.port}`; if (seen.has(key)) return false; seen.add(key); return true; })
-      .sort((a, b) => Number(isPrivate(a.address)) - Number(isPrivate(b.address))).slice(0, MAX_CANDIDATES);
+    return [...localV4, ...localV6Public, ...localV6Private, ...this.mapped.filter(candidate => allowed(candidate.address)), ...portMapped]
+      .filter(candidate => { const key = `${candidate.address}|${candidate.port}`; if (seen.has(key)) return false; seen.add(key); return true; })
+      .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address)).slice(0, MAX_CANDIDATES);
   }
   diagnostics(): TransportDiagnostics {
     const observations = this.stunObservations ?? this.mapped;
-    const { natMapping, portPreserving } = classifyNatMapping(observations, this.identity.udpPort);
+    const { natMapping, portPreserving } = classifyNatMapping(observations, this.identity.udpPort, this.identity.udpPortV6);
     let localCandidates = 0;
     let publicCandidates = 0;
     for (const candidate of this.candidateList) {
@@ -506,11 +584,23 @@ export class NativeTransport implements Transport {
   }
   private async synchronizeAdmission(): Promise<void> {
     const version = this.options.admissionVersion?.();
+    const rtcRev = this.webrtcRevision;
     const entries = this.options.admittedPeers!().map(peer => {
       if (!/^[a-f0-9]{64}$/.test(peer.id) || !this.options.admit(peer.id)) throw new Error('INVALID_NATIVE_PEER');
       const key = Uint8Array.from(peer.id.match(/../g)!, part => parseInt(part, 16));
       // `relayId` tags the peer in relay UDP packets; builds without relay UDP ignore it.
-      return { key: toBase64Url(key), link: this.linkFor(peer.relayId), ...(this.enhanced ? { relayId: peer.relayId } : {}) };
+      // Always keep `relayId` so inbound relay UDP receive (`relay_links`) stays intact when the peer
+      // falls back to Relay. Set `relayUdpSend: false` so only outbound packets route to JS -> WebRTC.
+      const suppressOutboundRelayUdp =
+        this.enhanced &&
+        this.supports('relay-udp-outbound-control') &&
+        this.webrtcOverlay?.isActive(peer.relayId) === true;
+      return {
+        key: toBase64Url(key),
+        link: this.linkFor(peer.relayId),
+        ...(this.enhanced ? { relayId: peer.relayId } : {}),
+        ...(suppressOutboundRelayUdp ? { relayUdpSend: false } : {}),
+      };
     }).sort((a, b) => a.link - b.link);
     const serialized = JSON.stringify(entries);
     if (serialized !== this.lastAdmission) {
@@ -519,6 +609,7 @@ export class NativeTransport implements Transport {
     }
     this.admissionAt = now();
     this.mirroredVersion = version;
+    this.mirroredWebRtcRevision = rtcRev;
   }
   async connect(entry: RosterEntry): Promise<PeerChannel> {
     if (!this.options.admit(entry.id)) throw new Error('UNAUTHORIZED_PEER');
@@ -560,12 +651,33 @@ export class NativeTransport implements Transport {
    */
   networkChanged(): void {
     if (this.closed || !this.enhanced) return;
-    void this.call({ op: 'migrate' }).catch(() => undefined);
+    this.webrtcOverlay?.networkChanged();
+    const genBeforeMigrate = this.lastRebindGen;
+    const migrate = this.call<{ udpPort?: unknown; udpPortV6?: unknown; rebound?: unknown }>({ op: 'migrate' });
+    if (this.supports('udp-rebind')) {
+      // Wait for `migrate` to report whether the native socket rebound to a fresh ephemeral port before refreshing
+      // router port mapping; otherwise NAT-PMP/UPnP renews the closed old port instead of the live rebound port.
+      void migrate.then((res) => {
+        if (this.closed) return;
+        const nextPort = typeof res?.udpPort === 'number' && Number.isInteger(res.udpPort) && res.udpPort > 0 && res.udpPort <= 65535
+          ? res.udpPort : this.identity.udpPort;
+        if (res?.rebound === true && nextPort) {
+          const forceSamePort = nextPort === this.portMapPort && this.lastRebindGen === genBeforeMigrate;
+          if (this.refreshPortMap(nextPort, forceSamePort)) this.updateCandidates();
+        } else if (nextPort) {
+          this.refreshPortMap(nextPort, true);
+        }
+      }).catch(() => {
+        if (!this.closed && this.identity.udpPort) this.refreshPortMap(this.identity.udpPort, true);
+      });
+    } else {
+      void migrate.catch(() => undefined);
+      if (this.identity.udpPort) this.refreshPortMap(this.identity.udpPort, true);
+    }
     for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
     // Everything in flight goes again from the new address: poll for it now.
     this.wake();
     void this.refreshUdpServer();
-    if (this.identity.udpPort) this.portMapper?.refresh(this.identity.udpPort);
     if (!this.readAddresses || this.refreshingAddresses) return;
     this.refreshingAddresses = true;
     void this.readAddresses().then(addresses => {
@@ -655,7 +767,7 @@ export class NativeTransport implements Transport {
     await this.applyParked();
     if (this.closed) return;
     const version = this.options.admissionVersion?.();
-    const changed = version === undefined || version !== this.mirroredVersion;
+    const changed = version === undefined || version !== this.mirroredVersion || this.webrtcRevision !== this.mirroredWebRtcRevision;
     if (changed) await this.synchronizeAdmission();
     await this.synchronizeRelayUdp();
     const datagrams: [number, number][] = [], parts: Uint8Array[] = [];
@@ -773,6 +885,7 @@ export class NativeTransport implements Transport {
   }
   private mirrorChanged(): boolean {
     return this.options.admissionVersion?.() !== this.mirroredVersion
+      || this.webrtcRevision !== this.mirroredWebRtcRevision
       || (this.options.relay?.udpCredentials?.() ?? null) !== (this.relayCredentials ?? null)
       || (this.relayUdpServer !== undefined && this.relayUdpServer !== this.relaySyncedServer);
   }
@@ -782,7 +895,12 @@ export class NativeTransport implements Transport {
     // ADMISSION_RECHECK_MS for what lapses with time (a certificate, a grant). Working them out on every poll took about
     // 8 ms of the phone's JS thread with 28 devices in the account (2026-11-21), more than the poll itself.
     const version = this.options.admissionVersion?.();
-    if (version === undefined || version !== this.mirroredVersion || this.polledAt - this.admissionAt >= ADMISSION_RECHECK_MS) {
+    if (
+      version === undefined ||
+      version !== this.mirroredVersion ||
+      this.webrtcRevision !== this.mirroredWebRtcRevision ||
+      this.polledAt - this.admissionAt >= ADMISSION_RECHECK_MS
+    ) {
       await this.synchronizeAdmission();
     }
     await this.synchronizeRelayUdp();
@@ -799,7 +917,9 @@ export class NativeTransport implements Transport {
   private async applyPoll(result: Poll, waitingAtPoll: Map<number, Waiting>, flush: boolean): Promise<void> {
     for (const packet of result.packets) {
       const deviceId = this.deviceForLink.get(packet.link);
-      if (deviceId) this.options.relay?.uplink.send(deviceId, packet.data);
+      if (deviceId && !this.webrtcOverlay?.send(deviceId, packet.data)) {
+        this.options.relay?.uplink.send(deviceId, packet.data);
+      }
     }
     // What the engine reports is about the credentials it was given; newer ones seen meanwhile are not up yet.
     this.relayUdpUp = result.relayUdp === true && this.relayUdpFor === this.relayCredentials;
@@ -810,23 +930,41 @@ export class NativeTransport implements Transport {
       Atomics.store(traffic, 0, BigInt(result.udpTraffic[0])); Atomics.store(traffic, 1, BigInt(result.udpTraffic[1]));
     }
     const rebind = result.udpRebind;
+    const validPort = (value: unknown): number | null =>
+      typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 65535 ? value : null;
+    const nextPortV6 = validPort(rebind?.portV6) ?? validPort(result.udpPortV6);
     if (rebind && Number.isInteger(rebind.gen) && rebind.gen > this.lastRebindGen
       && Number.isInteger(rebind.port) && rebind.port > 0 && rebind.port <= 65535) {
       const reason = readRebindReason(rebind.reason);
       if (reason) {
         this.lastRebindGen = rebind.gen;
         this.identity.udpPort = rebind.port;
+        if (nextPortV6 !== null || result.udpPortV6 === null) this.identity.udpPortV6 = nextPortV6;
         this.dial.udp = { address: '0.0.0.0', port: rebind.port };
         this.mapped = [];
+        this.stunObservations = [];
+        this.lastLoggedDiagnostics = '';
+        this.refreshPortMap(rebind.port, false);
         this.updateCandidates();
         for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
         this.options.onLocalPortChanged?.(rebind.port, reason);
       }
-    } else if (typeof result.udpPort === 'number' && Number.isInteger(result.udpPort) && result.udpPort > 0 && result.udpPort <= 65535
-      && result.udpPort !== this.identity.udpPort) {
-      this.identity.udpPort = result.udpPort;
-      this.dial.udp = { address: '0.0.0.0', port: result.udpPort };
-      this.updateCandidates();
+    } else {
+      const nextPort = validPort(result.udpPort);
+      const portChanged = nextPort !== null && nextPort !== this.identity.udpPort;
+      const portV6Changed = result.udpPortV6 !== undefined && nextPortV6 !== (this.identity.udpPortV6 ?? null);
+      if (portChanged || portV6Changed) {
+        if (portChanged && nextPort !== null) {
+          this.identity.udpPort = nextPort;
+          this.dial.udp = { address: '0.0.0.0', port: nextPort };
+          this.mapped = [];
+          this.stunObservations = [];
+          this.lastLoggedDiagnostics = '';
+          this.refreshPortMap(nextPort, false);
+        }
+        if (portV6Changed) this.identity.udpPortV6 = nextPortV6;
+        this.updateCandidates();
+      }
     }
     const readAddresses = (raw: Address[]): Address[] => raw.filter(value => value && typeof value.address === 'string'
       && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535).slice(0, MAX_STUN_SERVERS);
@@ -907,17 +1045,22 @@ export class NativeTransport implements Transport {
     this.waiting.clear();
     this.parked = []; this.relayed = [];
     for (const done of [...this.relayUdpWaiters]) done();
-    for (const channel of [...this.channels.values()]) channel.close({ drain: false });
-    this.channels.clear();
     if (this.enhanced && ids.length) {
-      // The socket has already closed its WebSocket. Flush native UDP close packets
-      // while the engine is current, then destroy it.
+      // The socket has already closed its WebSocket. Flush native UDP and active WebRTC close
+      // packets while the engine and overlay are still live, then tear down channels and overlay.
       try {
         this.engine.assertCurrent?.();
         for (const id of ids) await this.engine.command({ op: 'close', id });
-        await this.engine.command({ op: 'poll' });
+        const polled = readPoll(await this.engine.command<WirePoll>({ op: 'poll' }), null);
+        for (const packet of polled.packets) {
+          const deviceId = this.deviceForLink.get(packet.link);
+          if (deviceId) this.webrtcOverlay?.send(deviceId, packet.data);
+        }
       } catch { /* Another account or a failed engine: nothing more may be sent. */ }
     }
+    for (const channel of [...this.channels.values()]) channel.close({ drain: false });
+    this.channels.clear();
+    this.webrtcOverlay?.close();
     await this.engine.destroy();
   }
 }
@@ -979,6 +1122,12 @@ class NativeChannel implements PeerChannel {
   private readonly drainHandlers: Array<() => void> = [];
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
   private reportedPath = '';
+  private webrtcDeviceId: string | null = null;
+  private webrtcPort: AgentNetRtcPeerPort | null = null;
+  private lastUnderlyingDirectUdp = false;
+  private controlReady = false;
+  private adopted = false;
+  private earlyRtcControls: Record<string, unknown>[] = [];
   /**
    * `path-routing` engines: direct or relayed, and when to probe or measure which path, the same as on the WASM transport
    * (pathRouter.ts), with the peer's preference synced on the control stream. Older engines probe the candidates every 10 s.
@@ -988,15 +1137,18 @@ class NativeChannel implements PeerChannel {
     const fire = (command: Record<string, unknown>) => { void owner.call({ ...command, id }).catch(() => undefined); };
     this.router = owner.enhanced && owner.supports('path-routing') ? new PathRouter<{ link: number }>({
       closed: () => this.events.closed || this.disposed,
-      path: () => this.path(),
+      path: () => (this.events.closed || !this.state?.path ? null : 'link' in this.state.path ? 'relay' : 'direct'),
       directAddress: () => this.directAddress(),
-      activeRttMs: () => (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null,
+      activeRttMs: () => (this.state?.path && 'link' in this.state.path && this.webrtcDeviceId && this.owner.webrtcOverlay?.isActive(this.webrtcDeviceId))
+        ? null
+        : ((this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null),
       relayAddress: () => { const link = owner.linkOf(remoteId); return link ? { link } : null; },
       probe: (address) => fire({ op: 'probe', address }),
       measure: (address) => fire({ op: 'measure', address }),
       setPreferRelay: (prefer) => fire({ op: 'preferRelay', prefer }),
       writeControl: (line) => { this.control.push(utf8(line)); owner.wake(); },
       localRelayVia: () => owner.relayRoute()?.via ?? null,
+      onRelayDiagnostics: (info) => owner.logPeerRelayDiagnostics(remoteId, info),
     }, NATIVE_REPROBE_MS) : null;
     this.router?.start();
   }
@@ -1007,7 +1159,53 @@ class NativeChannel implements PeerChannel {
     const bytes = concatBytes([Uint8Array.of(CONTROL), utf8(JSON.stringify({ candidates: this.owner.candidates() }) + '\n')]);
     await this.owner.call({ op: 'write', id: this.id, stream: this.control.stream, data: toBase64Url(bytes) });
     // Only after the stream's first byte went out: queued control lines are written behind it.
+    this.controlReady = true;
     this.router?.announceRelayVia();
+    if (this.adopted) this.attachWebRtc();
+  }
+  onAdopted(): void {
+    this.adopted = true;
+    if (this.controlReady) this.attachWebRtc();
+  }
+  private attachWebRtc(): void {
+    const overlay = this.owner.webrtcOverlay;
+    if (!overlay || this.webrtcPort || this.events.closed || this.disposed) return;
+    const deviceId = this.owner.relayIdFor(this.remoteId);
+    if (!deviceId) return;
+    this.webrtcDeviceId = deviceId;
+    const port: AgentNetRtcPeerPort = {
+      sendControl: (message) => {
+        if (this.events.closed || this.disposed) return;
+        this.control.push(utf8(`${JSON.stringify(message)}\n`));
+        this.owner.wake();
+      },
+      deliverDatagram: (datagram) => this.owner.deliverLinkDatagram(deviceId, datagram),
+      relayRttMs: () => (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null,
+      isDirectUdp: () => Boolean(this.state?.path && !('link' in this.state.path)),
+      isRelayPreferred: () => this.router?.effectivePreferRelay() === true,
+      isDirectPreferred: () => this.router?.effectivePreferDirect() === true,
+      onActiveChanged: () => {
+        this.owner.noteWebRtcStateChanged();
+        if (!this.events.closed && !this.disposed) {
+          const current = this.path();
+          const rtcRoute = this.owner.webrtcOverlay?.webrtcRoute(deviceId) ?? null;
+          const tag = rtcRoute
+            ? `webrtc:${rtcRoute}`
+            : this.state?.path
+              ? ('link' in this.state.path ? 'relay' : `${this.state.path.address}:${this.state.path.port}`)
+              : '';
+          if (tag !== this.reportedPath) {
+            this.reportedPath = tag;
+            for (const handler of this.pathHandlers) handler(current);
+          }
+        }
+      },
+    };
+    this.webrtcPort = port;
+    overlay.attachPeer(deviceId, port);
+    for (const queued of this.earlyRtcControls.splice(0)) {
+      overlay.onControl(deviceId, queued, port);
+    }
   }
   /** This side's candidates changed (STUN answered, another network): tell the peer, as the Desktop re-announces. */
   announceCandidates(): void {
@@ -1236,7 +1434,16 @@ class NativeChannel implements PeerChannel {
   receive(state: NativeState): void {
     this.state = state;
     if (!this.events.closed && state.path) {
-      const tag = 'link' in state.path ? 'relay' : `${state.path.address}:${state.path.port}`;
+      const isLink = 'link' in state.path;
+      const isDirectUdp = !isLink;
+      if (isDirectUdp !== this.lastUnderlyingDirectUdp) {
+        this.lastUnderlyingDirectUdp = isDirectUdp;
+        if (this.webrtcDeviceId && this.webrtcPort) {
+          this.owner.webrtcOverlay?.setDirectUdp(this.webrtcDeviceId, isDirectUdp, this.webrtcPort);
+        }
+      }
+      const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
+      const tag = rtcRoute ? `webrtc:${rtcRoute}` : 'link' in state.path ? 'relay' : `${state.path.address}:${state.path.port}`;
       if (tag !== this.reportedPath) {
         this.reportedPath = tag;
         const current = this.path();
@@ -1280,12 +1487,15 @@ class NativeChannel implements PeerChannel {
       const lane = !this.owner.enhanced || stream.kind === null ? undefined : LANE_BY_KIND.get(stream.kind);
       if (lane) { if (data.length) this.sessionData(lane, data); if (this.disposed) return; continue; }
       if (stream.kind === CONTROL) {
+        if (data.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES * 4) { this.close({ drain: false }); return; }
         stream.text += decodeUtf8(data);
-        if (stream.text.length > 8192) { this.close({ drain: false }); return; }
         for (let end = stream.text.indexOf('\n'); end >= 0; end = stream.text.indexOf('\n')) {
+          if (end > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close({ drain: false }); return; }
           this.onControl(stream.text.slice(0, end));
           stream.text = stream.text.slice(end + 1);
+          if (this.disposed) return;
         }
+        if (stream.text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close({ drain: false }); return; }
       } else if (stream.kind !== null) { this.close({ drain: false }); return; }
     }
     for (const event of state.events) if (event.kind === 'finish') {
@@ -1320,25 +1530,96 @@ class NativeChannel implements PeerChannel {
     if (Array.isArray(value?.candidates)) {
       const candidates = value.candidates.filter((a: Address) => a && typeof a.address === 'string' && a.address.length <= 128
         && Number.isInteger(a.port) && a.port > 0 && a.port <= 65535 && (!this.owner.publicOnly || !isPrivate(a.address)));
-      if (this.owner.enhanced) candidates.sort((a: Address, b: Address) => Number(isPrivate(a.address)) - Number(isPrivate(b.address)));
+      if (this.owner.enhanced) candidates.sort((a: Address, b: Address) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address));
       this.candidates = candidates.slice(0, MAX_CANDIDATES);
       this.candidateCursor = 0; this.nextProbe = 0;
       this.router?.setCandidates(this.candidates);
     }
-    if (value) this.router?.onPeerPreference(value);
-    if (value && typeof value === 'object') this.router?.onPeerRelayVia(value);
+    if (value) {
+      this.router?.onPeerPreference(value);
+      if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.router) {
+        this.owner.webrtcOverlay?.setRelayPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferRelay(),
+          this.webrtcPort,
+        );
+        this.owner.webrtcOverlay?.setDirectPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferDirect(),
+          this.webrtcPort,
+        );
+      }
+    }
+    if (value && typeof value === 'object') {
+      this.router?.onPeerRelayVia(value);
+      const record = value as Record<string, unknown>;
+      if (record.rtc !== undefined || record.rtcSignal !== undefined) {
+        if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort) {
+          this.owner.webrtcOverlay?.onControl(this.webrtcDeviceId, record, this.webrtcPort);
+        } else if (!this.events.closed && this.earlyRtcControls.length < 8) {
+          this.earlyRtcControls.push(record);
+        }
+      }
+    }
   }
   /** Both paths' round trips as last measured and this side's preference (types.ts `PeerPathMetrics`). */
   pathMetrics(): PeerPathMetrics {
-    if (this.router) return this.router.pathMetrics();
-    const path = this.path(), rtt = (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null;
-    return { directRttMs: path === 'direct' ? rtt : null, relayRttMs: path === 'relay' ? rtt : null, preference: 'auto' };
+    const isLink = Boolean(this.state?.path && 'link' in this.state.path);
+    const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
+    const webrtcRtt = isLink && this.webrtcDeviceId ? this.owner.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
+    const coreRtt = (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null;
+    if (this.router) {
+      const base = this.router.pathMetrics();
+      if (rtcRoute === 'direct') {
+        return { ...base, directRttMs: webrtcRtt ?? coreRtt ?? base.directRttMs, directTransport: 'webrtc' };
+      }
+      if (rtcRoute === 'turn') {
+        return { ...base, peerRelayVia: 'webrtc' };
+      }
+      return base;
+    }
+    const path = this.path();
+    return {
+      directRttMs: path === 'direct' ? (rtcRoute === 'direct' ? (webrtcRtt ?? coreRtt) : coreRtt) : null,
+      relayRttMs: path === 'relay' && rtcRoute !== 'turn' ? coreRtt : null,
+      preference: 'auto',
+      ...(rtcRoute === 'turn' ? { peerRelayVia: 'webrtc' as const } : {}),
+      ...(rtcRoute === 'direct' ? { directTransport: 'webrtc' as const } : {}),
+    };
   }
   /** Prefer the direct or the relay path, or choose by round trip (`auto`); the peer is told and follows. */
-  setPathPreference(preference: PathPreference): void { this.router?.setPathPreference(preference); }
+  setPathPreference(preference: PathPreference): void {
+    this.router?.setPathPreference(preference);
+    if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.router) {
+      this.owner.webrtcOverlay?.setRelayPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferRelay(),
+        this.webrtcPort,
+      );
+      this.owner.webrtcOverlay?.setDirectPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferDirect(),
+        this.webrtcPort,
+      );
+    }
+  }
   onData(handler: (bytes: Uint8Array) => void): void { this.events.onData(handler); }
   onClose(handler: () => void): void { this.events.onClose(handler); }
-  path(): 'direct' | 'relay' | null { return this.events.closed || !this.state?.path ? null : 'link' in this.state.path ? 'relay' : 'direct'; }
+  path(): 'direct' | 'relay' | null {
+    if (this.events.closed || !this.state?.path) return null;
+    if ('link' in this.state.path) {
+      // Only report 'direct' for true P2P (LAN/STUN) WebRTC; TURN-relayed WebRTC stays 'relay'
+      // so Desktop topology does not mislabel TURN over TCP/TLS as direct UDP.
+      return this.webrtcDeviceId && this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) === 'direct'
+        ? 'direct'
+        : 'relay';
+    }
+    return 'direct';
+  }
+  usesSharedRelay(): boolean {
+    if (this.events.closed || !this.state?.path || !('link' in this.state.path)) return false;
+    return !(this.webrtcDeviceId && this.owner.webrtcOverlay?.isActive(this.webrtcDeviceId));
+  }
   directAddress(): Address | null { return this.events.closed || !this.state?.path || 'link' in this.state.path ? null : this.state.path; }
   onPathChange(handler: (path: 'direct' | 'relay' | null) => void): void { this.pathHandlers.push(handler); }
   stats(): Record<string, number> | null {
@@ -1347,6 +1628,9 @@ class NativeChannel implements PeerChannel {
   close(options?: { drain?: boolean }): void {
     if (this.disposed) return;
     this.events.close();
+    // Keep `webrtcPort` attached during graceful drain so Noise FIN/close packets can still go
+    // out over WebRTC; `dispose()` detaches it once drain finishes (and replacement `attachPeer`
+    // immediately supersedes the old port on adoption, while `!this.events.closed` guards control).
     if (options?.drain !== false) { this.closeDeadline ||= now() + 2_000; this.owner.wake(); return; }
     this.dispose();
   }
@@ -1354,6 +1638,10 @@ class NativeChannel implements PeerChannel {
     if (this.disposed) return;
     this.disposed = true;
     this.router?.stop();
+    if (this.webrtcDeviceId && this.webrtcPort) {
+      this.owner.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+      this.webrtcPort = null;
+    }
     for (const item of this.data.items) this.owner.release(item.bytes.length - item.offset);
     for (const outgoing of [this.data, this.control, ...(this.lanes ? Object.values(this.lanes) : []), ...this.bodies]) { outgoing.items = []; outgoing.queued = 0; }
     this.bodies = [];
@@ -1361,9 +1649,5 @@ class NativeChannel implements PeerChannel {
   }
 }
 
-/** Private addresses: LAN, carrier NAT, link-local (as transport.ts). */
-function isPrivate(address: string): boolean {
-  if (address.includes(':')) return /^(fe80:|fc|fd)/i.test(address);
-  const [a, b] = address.split('.').map(Number);
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254);
-}
+/** Private addresses: LAN, carrier NAT, ULA, loopback, link-local (shared with types.ts). */
+const isPrivate = isPrivateCandidateAddress;

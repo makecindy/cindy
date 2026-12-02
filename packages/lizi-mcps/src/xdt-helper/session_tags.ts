@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { TASK_TAG_COLORS, type TaskTagRequest, type TaskTagResult } from '@cindy/maker-shared';
 import type { LiziMcpSessionContext } from '../types.js';
@@ -7,7 +8,7 @@ import { stringArrayParam } from './_array-param.js';
 import { encodeConfirmationToken, decodeConfirmationToken } from './_confirmation_token.js';
 
 export type SessionTagsCallback = (
-  callerSessionId: string,
+  callerSessionId: string | undefined,
   request: TaskTagRequest,
 ) => Promise<TaskTagResult>;
 export function registerSessionTagTools(
@@ -20,11 +21,14 @@ export function registerSessionTagTools(
   const id = z.string().trim().min(1).max(128);
   const sessionIds = stringArrayParam(z.array(id).min(1).max(100)).optional();
   const tagIds = stringArrayParam(z.array(id).min(1).max(32));
-  const invoke = async (request: TaskTagRequest) => {
-    const caller = deps.getSessionContext().sessionId;
-    if (!caller) throw new Error('[NO_SESSION_CONTEXT] No current Cindy task');
-    return deps.execute(caller, request);
+  // Plugins act on the account without a current task; they name every target.
+  const targets = (sessionIds: string[] | undefined) => {
+    if (sessionIds) return sessionIds;
+    const current = deps.getSessionContext().sessionId;
+    if (!current) throw new Error('[INVALID_ARGS] session_ids is required without a current task');
+    return [current];
   };
+  const invoke = async (request: TaskTagRequest) => deps.execute(deps.getSessionContext().sessionId, request);
   const register = (
     name: string,
     category: 'history' | 'control',
@@ -37,11 +41,12 @@ export function registerSessionTagTools(
       category,
       description:
         description +
-        ' Scope: the owner database on the computer hosting the current task. IDs from another computer are not accepted. Only change tags when requested by the user.',
+        ' Scope: the owner database on the computer executing this tool. IDs from another computer are not accepted. Plugins must supply session_ids for task-specific operations. Only change tags when requested by the user.',
       inputShape,
       handler: async (args) => {
         try {
-          if (!deps.getSessionContext().sessionId)
+          const context = deps.getSessionContext();
+          if (!context.sessionId && context.hostCaller?.kind !== 'plugin')
             return errorPayload('NO_SESSION_CONTEXT', 'No current Cindy task');
           return okPayload({ ...(await handler(args)) });
         } catch (error) {
@@ -65,7 +70,7 @@ export function registerSessionTagTools(
     (a) =>
       invoke({
         action: 'get',
-        sessionIds: a.session_ids ?? [deps.getSessionContext().sessionId!],
+        sessionIds: targets(a.session_ids),
       }),
   );
   register(
@@ -130,7 +135,7 @@ export function registerSessionTagTools(
         invoke({
           action,
           tagIds: a.tag_ids,
-          sessionIds: a.session_ids ?? [deps.getSessionContext().sessionId!],
+          sessionIds: targets(a.session_ids),
         }),
     );
   register(
@@ -161,13 +166,18 @@ export function registerSessionTagTools(
     'delete_task_tag(tag_id: string, confirmation_token?: string): First omit token to preview affected task count. After the user explicitly approves deleting this label globally, repeat with returned token. Removes label associations, including archived tasks; keeps tasks/messages. Token expires in 10 minutes; changed data requires a new preview.',
     { tag_id: id, confirmation_token: z.string().max(4096).optional() },
     async (a) => {
-      const caller = deps.getSessionContext().sessionId!;
+      const { sessionId, hostCaller } = deps.getSessionContext();
+      const confirmer = hostCaller?.kind === 'plugin'
+        ? `plugin:${createHash('sha256').update(JSON.stringify([
+          hostCaller.pluginId, hostCaller.dataOwnerId, hostCaller.ownerGeneration,
+        ])).digest('hex')}`
+        : sessionId;
       if (!a.confirmation_token) {
         const r = await invoke({ action: 'previewDelete', tagId: a.tag_id });
         return {
           preview: r.deletion,
           confirmation_token: encodeConfirmationToken('delete_task_tag', {
-            caller,
+            caller: confirmer,
             ...r.deletion,
             expires: Date.now() + 600_000,
           }),
@@ -180,7 +190,7 @@ export function registerSessionTagTools(
       );
       if (
         !payload ||
-        payload.caller !== caller ||
+        payload.caller !== confirmer ||
         payload.tagId !== a.tag_id ||
         payload.expires < Date.now()
       )

@@ -299,7 +299,7 @@ export function makeExemptChecker(list) {
  *    英文也用省略号字符「…」而非三个半角点。原先漏掉 en,等于让门禁替既有违规背书。
  */
 export const HALFWIDTH_PUNCT_LOCALES = new Set(['zh-CN', 'zh-TW', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
-export const ELLIPSIS_LOCALES = new Set(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
+export const ELLIPSIS_LOCALES = new Set(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
 
 /**
  * 中文正文里的半角标点。两种形态:
@@ -500,6 +500,68 @@ export function makeEnglishCopyExemptChecker(exempt) {
  * @param {string} text
  * @returns {string}
  */
+/**
+ * DESIGN.md §11.2:es / fr / de / pt-PT / pt-BR 的正文引用必须用本语言的引号形态,不得引入
+ * ASCII 直引号。只数**成对的正文引用**:
+ *  - 插值、标签先按 stripNonProse 剥离;
+ *  - 整条是 shell / 命令示例(`$ echo "…"`)时整条跳过;
+ *  - 整条是 JSON / 代码示例(含 `{"` 的对象样板)时整条跳过——那里的引号必须保持 ASCII,
+ *    说明文字会被原样显示,用户还会照它复制;
+ *  - 引号内是代码字面量时不计(见 isCodeLiteral)。
+ * 计数口径按「成对引用」而非引号字符数,便于 baseline 指纹稳定。
+ *
+ * 代码字面量的判定不再用「小写单词就是代码」这种粗规则:那样 `"somente"` 这类正文引用
+ * 会被漏检,而 `"openai-chat"` 这类带连字符的协议名又会被误报。
+ */
+export function countStraightProseQuotes(text) {
+  const raw = String(text ?? '');
+  const trimmed = raw.trimStart();
+  if (trimmed.startsWith('$ ') || trimmed.startsWith('`')) return 0;
+  if (trimmed.includes('{"')) return 0;
+  const prose = stripNonProse(raw);
+  let count = 0;
+  for (const match of prose.matchAll(/"([^"]*)"/g)) {
+    if (!isCodeLiteral(match[1].trim())) count += 1;
+  }
+  return count;
+}
+
+/**
+ * 正文里出现的代码字面量白名单。这些值在说明文字里指代字段值 / 命令 / 类型名,
+ * 保持 ASCII 引号是刻意的,不属于 §11.2 要治理的「正文引用」。
+ * 新增条目等同于放宽门禁,所以要写明它是什么——不要往这里塞人话。
+ */
+const CODE_LITERALS = new Set([
+  'custom', // settings.providers.import 的 profile 类型名
+  'codex', // 引擎名
+  'pi', // 引擎名
+  'providers', // 清单字段名
+  'include', // 本地主题清单的 include 字段
+  'cindy', // 标识符
+  'local', // 清单 source 值
+  'source', // 清单字段名
+  'default',
+  'auto',
+  'true',
+  'false',
+  'null',
+  'none',
+  'json',
+  'yaml',
+]);
+
+/**
+ * 引号内是不是代码字面量:白名单、camelCase / PascalCase,或带技术符号的标识符
+ * (`openai-chat`、`*.md`、`a/b`、`user@host`、`v1.2`)。
+ * 纯小写单词(如 `somente`)不算,它是正文引用。
+ */
+function isCodeLiteral(inner) {
+  if (!inner) return false;
+  if (CODE_LITERALS.has(inner.toLowerCase())) return true;
+  if (/[a-z][A-Z]/.test(inner)) return true;
+  if (/^[A-Za-z][\w.+/@:-]*$/.test(inner) && /[-_.+/@:]/.test(inner)) return true;
+  return false;
+}
 export function textDigest(text) {
   return createHash('sha256').update(text ?? '').digest('hex').slice(0, 12);
 }

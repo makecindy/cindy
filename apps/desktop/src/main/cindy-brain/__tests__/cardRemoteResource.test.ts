@@ -547,4 +547,62 @@ describe('plugin-card-rich projection', () => {
     await supersededProvider.get!(context, { ...request, client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] } });
     expect(supersededPrStatus).not.toHaveBeenCalled();
   });
+
+  // Scoped PR settings projection + model clear action invocation over remote device-link.
+  // Minimal sanitized card markup with data-ghost-pr-settings, data-ghost-selected and clear-action.
+  it('projects scoped PR settings cleanly and allows invoking declared model clear actions', async () => {
+    const html = [
+      '<div>#42 Fix</div>',
+      '<div>o/r</div>',
+      '<div data-ghost-pr-settings="PR 设置">',
+      '<div>生效范围</div>',
+      '<button data-ghost-selected="" data-ghost-action="prset:scope:pr" aria-label="本 PR（当前）"><span>本 PR</span></button>',
+      '<button data-ghost-action="prset:scope:repo" aria-label="本仓库"><span>本仓库</span></button>',
+      '<div>仅对 #42 生效</div>',
+      '<button data-ghost-action="prset:modelPick" data-ghost-model-select="{&quot;agentKind&quot;:&quot;codex&quot;,&quot;providerId&quot;:&quot;openai&quot;,&quot;model&quot;:&quot;m&quot;,&quot;effort&quot;:&quot;high&quot;,&quot;fastMode&quot;:false}" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="跟随当前任务" aria-label="跟进模型"><span>m</span></button>',
+      '</div>',
+    ].join('');
+    const dispatch = vi.fn(async () => true);
+    const provider = createGhostCardRemoteProvider({
+      readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'cindy-github', html, v: 2, height: 220 }),
+      authorize: async () => {},
+      captureScope: () => () => true,
+      interactions: { externalLinks: () => true, dispatch },
+    });
+    const richClient = { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] };
+    const res = await provider.get!(context, { ...request, client: richClient });
+    const textBlock = res.blocks?.find(b => b.id === 'text')?.fallbackMarkdown ?? '';
+    expect(textBlock).toContain('PR 设置');
+    expect(textBlock).not.toContain('仅对 #42 生效');
+    const actionsData = res.blocks?.find(b => b.id === 'actions')?.data as {
+      prSettings?: { title?: string; lines: string[] };
+      items: Array<{ id: string; selected?: boolean; clearAction?: { id: string; label: string; selected: boolean } }>;
+    };
+    expect(actionsData.prSettings).toEqual({ title: 'PR 设置', lines: ['生效范围', '仅对 #42 生效'] });
+    expect(actionsData.items.find(i => i.id === 'prset:scope:pr')?.selected).toBe(true);
+    expect(actionsData.items.find(i => i.id === 'prset:scope:repo')?.selected).toBeUndefined();
+    expect(actionsData.items.find(i => i.id === 'prset:modelPick')?.clearAction).toEqual({
+      id: 'prset:modelTask', label: '跟随当前任务', selected: false,
+    });
+    await provider.invoke!(context, {
+      client: richClient,
+      collectionId: 'plugin-results',
+      resourceRef: request.ref,
+      actionId: 'prset:modelTask',
+      input: { revision: res.revision, pageId: 'page' },
+    });
+    expect(dispatch).toHaveBeenCalledWith('c', 'prset:modelTask', undefined, 'page', 'cindy-github', context.controllerDeviceId, undefined);
+    // Clear action must not accept a modelSelection payload.
+    await expect(provider.invoke!(context, {
+      client: richClient,
+      collectionId: 'plugin-results',
+      resourceRef: request.ref,
+      actionId: 'prset:modelTask',
+      input: {
+        revision: res.revision,
+        pageId: 'page',
+        modelSelection: { agentKind: 'codex', providerId: 'openai', model: 'm', effort: 'high', fastMode: false },
+      },
+    })).rejects.toThrow();
+  });
 });

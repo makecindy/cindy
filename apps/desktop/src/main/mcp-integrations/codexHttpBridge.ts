@@ -22,7 +22,12 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createCatalogTransport, type ObservedMcpToolCallResult } from './antigravityToolCatalog.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { runWithLiziMcpSessionContext, type LiziMcpSessionContext } from '@cindy/mcps';
+import {
+  getLiziMcpSessionContext,
+  runWithLiziMcpSessionContext,
+  type LiziMcpSessionContext,
+} from '@cindy/mcps';
+import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
 
 import {
   createMcpToolResultBucket,
@@ -122,6 +127,8 @@ export interface StartCodexHttpBridgeOptions {
   appServerNames?: readonly string[];
   /** Optional overrides for bounded transport cleanup & body limits (primarily for tests). */
   maxTransportsPerOwner?: number;
+  maxOrphanTransportsPerServer?: number;
+  maxTotalOrphanTransports?: number;
   ownedDuplicateIdleTimeoutMs?: number;
   orphanTransportIdleTimeoutMs?: number;
   sweepIntervalMs?: number;
@@ -160,7 +167,7 @@ interface DispatchOpts {
   onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void;
   maxRequestBodyBytes: number;
   prepareOwnedTransportSlot?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => boolean;
-  onTransportInitialized?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => void;
+  onTransportInitialized?: (transports: Map<string, SessionTransport>, ownerKey: string | null, sessionId: string) => void;
   onTransportRequestSettled?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => void;
 }
 
@@ -170,6 +177,7 @@ interface SessionTransport {
   ownerSessionId?: string;
   ownerSessionInstanceId?: string;
   lastActivityAt: number;
+  lastActivitySeq: number;
   activeRequests: number;
 }
 
@@ -224,7 +232,9 @@ const ORPHAN_TRANSPORT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const OWNED_DUPLICATE_TRANSPORT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const ORPHAN_TRANSPORT_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_ORPHAN_TRANSPORTS = 256;
+const MAX_TOTAL_ORPHAN_TRANSPORTS = 256;
 const MAX_TRANSPORTS_PER_OWNER = 8;
+let nextTransportActivitySeq = 0;
 
 /**
  * 「gate 集合 → 远端注入名单」的唯一合成规则:协同段 = available ∩ 协同白名单
@@ -370,6 +380,14 @@ async function startCodexHttpBridge(
   const ownedDuplicateIdleTimeoutMs =
     opts.ownedDuplicateIdleTimeoutMs ?? OWNED_DUPLICATE_TRANSPORT_IDLE_TIMEOUT_MS;
   const maxTransportsPerOwner = Math.max(1, opts.maxTransportsPerOwner ?? MAX_TRANSPORTS_PER_OWNER);
+  const maxOrphanTransportsPerServer = Math.max(
+    1,
+    opts.maxOrphanTransportsPerServer ?? MAX_ORPHAN_TRANSPORTS,
+  );
+  const maxTotalOrphanTransports = Math.max(
+    1,
+    opts.maxTotalOrphanTransports ?? MAX_TOTAL_ORPHAN_TRANSPORTS,
+  );
   const sweepIntervalMs = opts.sweepIntervalMs ?? ORPHAN_TRANSPORT_SWEEP_INTERVAL_MS;
   const maxRequestBodyBytes = opts.maxRequestBodyBytes ?? POST_INIT_BODY_MAX_BYTES;
 
@@ -436,22 +454,61 @@ async function startCodexHttpBridge(
     }
   };
 
-  const sweepOrphanTransports = (): void => {
-    const now = Date.now();
+  const compareTransportActivity = (a: SessionTransport, b: SessionTransport): number =>
+    a.lastActivityAt - b.lastActivityAt || a.lastActivitySeq - b.lastActivitySeq;
+
+  /**
+   * Bound unowned (orphan) transports both per server and across the entire bridge so
+   * N MCP servers cannot multiply MAX_ORPHAN_TRANSPORTS into thousands of McpServer
+   * instances between periodic sweeps. Never evicts a transport with in-flight JSON-RPC
+   * requests or the transport currently being initialized.
+   */
+  const pruneOrphanTransports = (
+    now: number,
+    evictIdleExpired: boolean,
+    protectedSessionId?: string,
+  ): void => {
+    const remainingOrphans: Array<{
+      transports: Map<string, SessionTransport>;
+      sessionId: string;
+      entry: SessionTransport;
+    }> = [];
     for (const transports of transportsByServer.values()) {
       const orphaned = [...transports.entries()]
         .filter(([, entry]) => !entry.ownerSessionId && !entry.ownerSessionInstanceId)
-        .sort(([, a], [, b]) => a.lastActivityAt - b.lastActivityAt);
-      let orphanOverflow = Math.max(0, orphaned.length - MAX_ORPHAN_TRANSPORTS);
+        .sort(([, a], [, b]) => compareTransportActivity(a, b));
+      let orphanOverflow = Math.max(0, orphaned.length - maxOrphanTransportsPerServer);
       for (const [sessionId, entry] of orphaned) {
-        if (entry.activeRequests > 0) continue;
+        if (entry.activeRequests > 0 || sessionId === protectedSessionId) {
+          remainingOrphans.push({ transports, sessionId, entry });
+          continue;
+        }
         const exceedsCap = orphanOverflow > 0;
-        const idleExpired = now - entry.lastActivityAt >= orphanIdleTimeoutMs;
-        if (!exceedsCap && !idleExpired) continue;
+        const idleExpired = evictIdleExpired && now - entry.lastActivityAt >= orphanIdleTimeoutMs;
+        if (!exceedsCap && !idleExpired) {
+          remainingOrphans.push({ transports, sessionId, entry });
+          continue;
+        }
         closeTransport(transports, sessionId);
         if (exceedsCap) orphanOverflow -= 1;
       }
+    }
 
+    let globalOverflow = Math.max(0, remainingOrphans.length - maxTotalOrphanTransports);
+    if (globalOverflow <= 0) return;
+    remainingOrphans.sort((a, b) => compareTransportActivity(a.entry, b.entry));
+    for (const { transports, sessionId, entry } of remainingOrphans) {
+      if (globalOverflow <= 0) break;
+      if (entry.activeRequests > 0 || sessionId === protectedSessionId) continue;
+      closeTransport(transports, sessionId);
+      globalOverflow -= 1;
+    }
+  };
+
+  const sweepOrphanTransports = (): void => {
+    const now = Date.now();
+    pruneOrphanTransports(now, true);
+    for (const transports of transportsByServer.values()) {
       // Also bound superseded / stale duplicate transports owned by the same
       // (serverName, ownerSessionInstanceId|ownerSessionId), while leaving the newest
       // active transport per owner untouched.
@@ -660,19 +717,33 @@ async function startCodexHttpBridge(
           remoteBotHelper: isScopedRemoteToken && serverName === REMOTE_BOT_HELPER_SERVER_NAME,
           maxRequestBodyBytes,
           prepareOwnedTransportSlot,
-          onTransportInitialized: (serverTransports, ownerKey) => {
+          onTransportInitialized: (serverTransports, ownerKey, sessionId) => {
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, Date.now(), false);
+            else pruneOrphanTransports(Date.now(), false, sessionId);
           },
           onTransportRequestSettled: (serverTransports, ownerKey) => {
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, Date.now(), false);
+            else pruneOrphanTransports(Date.now(), false);
           },
-          ...(sessionQuery && findReceiptBucket(sessionQuery, ownerSessionInstanceId)
-            ? {
-                onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
-                  findReceiptBucket(sessionQuery, ownerSessionInstanceId)?.record(receipt);
-                },
-              }
-            : {}),
+          onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
+            const alsCtx = getLiziMcpSessionContext();
+            const targetSessionId = sessionQuery ?? alsCtx?.sessionId;
+            const targetInstanceId = ownerSessionInstanceId ?? alsCtx?.sessionInstanceId;
+            if (!targetSessionId) return;
+            const acpBucket = findReceiptBucket(targetSessionId, targetInstanceId);
+            if (acpBucket) {
+              acpBucket.record(receipt);
+              return;
+            }
+            recordHostMcpPresentationReceipt({
+              sessionId: targetSessionId,
+              serverName: receipt.serverName,
+              toolName: receipt.toolName,
+              input: receipt.input,
+              fullText: receipt.fullText,
+              isError: receipt.isError,
+            });
+          },
         });
       } finally {
         if (handshake && handshakeInstance !== undefined && --handshake.pending === 0) {
@@ -981,6 +1052,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
       return;
     }
     existing.lastActivityAt = Date.now();
+    existing.lastActivitySeq = ++nextTransportActivitySeq;
     // A cindy transport created with a concrete task may expose its private
     // startup catalog. The transport ID alone does not identify that task.
     if (serverName === 'cindy' && existing.ownerSessionInstanceId &&
@@ -1135,6 +1207,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
       return;
     } finally {
       existing.lastActivityAt = Date.now();
+    existing.lastActivitySeq = ++nextTransportActivitySeq;
       if (trackActiveRequest) {
         existing.activeRequests = Math.max(0, existing.activeRequests - 1);
         if (existing.activeRequests === 0 && transports.get(sessionId) === existing) {
@@ -1210,9 +1283,10 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
         ownerSessionId,
         ownerSessionInstanceId,
         lastActivityAt: Date.now(),
+        lastActivitySeq: ++nextTransportActivitySeq,
         activeRequests: 0,
       });
-      opts.onTransportInitialized?.(transports, ownerKey);
+      opts.onTransportInitialized?.(transports, ownerKey, newId);
       log.debug('mcp session initialized', { serverName, sessionId: newId });
     },
   }, opts.onToolCallResult);

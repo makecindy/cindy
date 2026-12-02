@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { deriveModelList } from '@cindy/model-providers/model-list';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,6 +62,39 @@ afterEach(() => {
 });
 
 describe('mobile provider visibility readiness', () => {
+  // P1-4: the existing reconnect cases retain RAM. Here a mounted picker receives
+  // disk before the host and must show the model without unlocking the submit guard. Unit.
+  it('renders a late disk snapshot immediately and marks only the live response ready', async () => {
+    const disk = await import('@/session/mobileColdStartCache');
+    let saved: string | null = null;
+    const read = vi.fn(async () => saved);
+    disk.installColdStartStorage({ getItem: read, setItem: async (_, value) => { saved = value; },
+      removeItem: async () => { saved = null; }, getAllKeys: async () => [] });
+    try {
+      await disk.activateColdStartScope('picker-owner', 'official');
+      disk.putColdStartValue('providers', 'host', { providers: [{ id: 'cached', name: 'Cached',
+        agents: ['codex'], source: 'user', connected: true, routing: { codex: {} }, models: { codex: [{ id: 'model', name: 'Model' }] } }] });
+      await disk.flushColdStartCache();
+      await disk.activateColdStartScope('', '');
+      let resolveHost!: (value: unknown) => void;
+      let resolveDisk!: (value: string | null) => void;
+      read.mockImplementationOnce(() => new Promise(done => { resolveDisk = done; }));
+      transport.listProviders.mockImplementation(() => new Promise(done => { resolveHost = done; }));
+      const restoring = disk.activateColdStartScope('picker-owner', 'official');
+      await act(async () => { root.render(createElement(Probe)); });
+      expect(state.providers).toEqual([]);
+      await act(async () => { resolveDisk(saved); await restoring; });
+      expect(deriveModelList({ providers: state.providers, agent: 'codex', providerScope: 'connected-for-agent' }).map(m => m.id)).toEqual(['model']);
+      expect(state.ready).toBe(false);
+      await act(async () => { resolveHost({ providers: [{ id: 'fresh' }] }); });
+      expect(state.providers.map(p => p.id)).toEqual(['fresh']);
+      expect(state.ready).toBe(true);
+      expect(transport.listProviders).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { await disk.activateColdStartScope('', ''); });
+    }
+  });
+
   it('retires cached routes and overrides after reconnecting to an older host, including remount', async () => {
     transport.listProviders.mockResolvedValue({ providers: [{ id: 'old-route' }],
       modelVisibilityOverrides: { 'codex:old-route:old-model': false } });

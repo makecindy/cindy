@@ -329,7 +329,9 @@ describe('remote file references on the task computer', () => {
 
   // 远程供应商(尤其 macOS 宿主)的影子目录含空格(Library/Application Support/...)，模型输出
   // 未编码空格的 `[文件名](file:///...)`、`<file:///...>` 或裸 `file:///...` 时，旧逻辑在空格处
-  // 截断 URL 导致影子路径原样露出且 Markdown 链接失效。tier：unit(内存与临时目录)。
+  // 截断 URL 导致影子路径原样露出且 Markdown 链接失效。插件引擎(Antigravity)还会把绝对路径直接接在
+  // `file:///` 后，写成 `file:////Users/...`，旧逻辑把多出的斜杠当成路径的一部分而漏掉还原。
+  // tier：unit(内存与临时目录)。
   describe.each([['完整回复', true], ['逐字流式', false]])('file:// links with bare spaces (%s)', (_delivery, final) => it.each([
     ['macOS 影子目录', '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/run-1/fs/workspace'],
     ['Windows 影子目录', 'C:\\Users\\Agent Name\\Cindy\\workspaces\\run-1\\fs\\workspace'],
@@ -339,6 +341,7 @@ describe('remote file references on the task computer', () => {
     const native = virtual.startsWith('C:') ? path.win32 : path.posix;
     const prefix = 'file://' + (virtual.startsWith('C:') ? '/' : '');
     const spell = (rel: string) => prefix + native.join(virtual, ...rel.split('/')).replace(/\\/g, '/');
+    const extraSlash = (rel: string) => spell(rel).replace(/^file:\/\//, 'file:///');
     const fileA = path.join(real, 'Client', 'CursorSystem_InputMode.cs');
     const fileB = path.join(real, 'Client', 'Gamepad (1).cs');
     fs.mkdirSync(path.dirname(fileA), { recursive: true });
@@ -351,6 +354,7 @@ describe('remote file references on the task computer', () => {
       `1. M1 ([CursorSystem_InputMode.cs](${spell('Client/CursorSystem_InputMode.cs')})、[Gamepad (1).cs](${spell('Client/Gamepad (1).cs')}#L10-L20))`,
       `标题：[双引号](${spell('Client/CursorSystem_InputMode.cs')} "章节)说明")、[单引号](${spell('Client/CursorSystem_InputMode.cs')} '章节)说明')、[括号](${spell('Client/CursorSystem_InputMode.cs')} (报告标题))、[空白]( ${spell('Client/CursorSystem_InputMode.cs')} )`,
       `尖括号：[A](<${spell('Client/CursorSystem_InputMode.cs')}#L3>)`,
+      `多一个斜杠：[A](${extraSlash('Client/CursorSystem_InputMode.cs')})、${extraSlash('Client/CursorSystem_InputMode.cs')}`,
       `裸链接：${spell('Client/CursorSystem_InputMode.cs')}，保持：[原样](${unmapped})`,
     ].join('\n');
     const output = await eventsFrom(controller, final ? [
@@ -363,6 +367,7 @@ describe('remote file references on the task computer', () => {
       `1. M1 ([CursorSystem_InputMode.cs](${encodeLink(fileA)})、[Gamepad (1).cs](${encodeLink(fileB, '#L10-L20')}))`,
       `标题：[双引号](${encodeLink(fileA)} "章节)说明")、[单引号](${encodeLink(fileA)} '章节)说明')、[括号](${encodeLink(fileA)} (报告标题))、[空白]( ${encodeLink(fileA)} )`,
       `尖括号：[A](<${pathToFileURL(fileA).href}#L3>)`,
+      `多一个斜杠：[A](${encodeLink(fileA)})、${pathToFileURL(fileA).href}`,
       `裸链接：${pathToFileURL(fileA).href}，保持：[原样](${unmapped})`,
     ].join('\n'));
     expect(fs.readFileSync(fileURLToPath(encodeLink(fileA)), 'utf8')).toBe('input-mode');
@@ -611,4 +616,105 @@ it('preserves native image bytes and marks source-local paths across the control
   } };
   const [output] = await eventsFrom(controller, [input]);
   expect(output.data).toEqual({ ...(input.data as object), pathOrigin: 'remote-agent' });
+});
+
+/**
+ * 远程文件变更事件含约 10 万字符单行 Base64（ASCII JSON 编码后几乎不含 `/`）时，旧 `URL_TEXT` 正则
+ * `[a-z][a-z0-9+.-]*://` 会在每个字母位置重复扫描整段，同步阻塞主进程数秒；`splitMarkdownLinkTarget`
+ * 的尾部空白与括号标题正则在长水平空白上亦有同类二次方回溯。
+ * - 生产入口：createRemoteAgentHandle().onEvent -> RemoteEventProjection.project -> localValue -> localText
+ * - 现有覆盖缺口：相邻用例均为短文本，未覆盖长 Base64 diff（含/不含 URL）、长空白 Markdown 链接与 scheme 边界
+ * - 最小失败输入：约 100k 单行 ASCII JSON Base64 的 Codex file_change diff，以及 80k 空格的 file:// Markdown 链接
+ * - tier：unit（内存与临时目录，无真实等待）
+ */
+describe('linear-time URL scanning in remote event projection', () => {
+  const longBase64 = Buffer.from(
+    JSON.stringify({ items: Array.from({ length: 1600 }, (_, index) => ({ id: index, status: 'ok', text: 'receipt-' + index })) }),
+    'utf8',
+  ).toString('base64');
+
+  it.each([
+    ['without URLs', false],
+    ['with URLs and shadow paths alongside Base64', true],
+  ] as const)('projects a 100k single-line Base64 file_change diff linearly (%s)', async (_label, withUrls) => {
+    const virtual = '/Users/agent/workspace';
+    const { real, controller } = setup(virtual);
+    const receiptVirtual = virtual + '/receipt.json';
+    const receiptLocal = path.join(real, 'receipt.json');
+    const externalUrl = 'https://example.com/a(b)' + virtual + '/untouched.txt';
+    const diff = withUrls
+      ? ['+' + externalUrl, '+' + longBase64, '+' + remoteFileUrl(receiptVirtual), '+' + virtual + '/notes.txt'].join('\n')
+      : '+' + longBase64;
+    const expectedDiff = withUrls
+      ? ['+' + externalUrl, '+' + longBase64, '+' + pathToFileURL(receiptLocal).href, '+' + written(path.join(real, 'notes.txt'))].join('\n')
+      : '+' + longBase64;
+    const event: AgentEvent = {
+      type: 'tool_use',
+      source: 'codex',
+      data: {
+        toolUseId: 'fc-1',
+        toolName: 'file_change',
+        input: { changes: [{ kind: { type: 'add' }, path: receiptVirtual, diff }] },
+      },
+    };
+    const started = performance.now();
+    controller.onEvent(event);
+    const elapsed = performance.now() - started;
+    controller.onClosed('closed');
+    const output: AgentEvent[] = [];
+    for await (const item of controller.handle.events()) output.push(item);
+    expect(output[0]?.data).toMatchObject({
+      toolUseId: 'fc-1',
+      toolName: 'file_change',
+      input: { changes: [{ kind: { type: 'add' }, path: receiptLocal, diff: expectedDiff }] },
+    });
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('preserves URL scheme and punctuation boundaries during linear URL scanning', async () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, controller } = setup(virtual);
+    const remoteFile = virtual + '/report.txt';
+    const localFileUrl = pathToFileURL(path.join(real, 'report.txt')).href;
+    const remoteUrl = remoteFileUrl(remoteFile);
+    const nestedExternal = 'https://example.com/?u=' + remoteUrl;
+    const parenExternal = 'https://example.com/doc(v1)' + virtual + '/stay.txt';
+    const prefixedScheme = 'afile://' + remoteFile;
+    const reply = [
+      '+' + remoteUrl,
+      '123' + remoteUrl,
+      prefixedScheme,
+      remoteUrl + '，中文',
+      parenExternal,
+      nestedExternal,
+      'file:// ' + remoteUrl,
+    ].join('\n');
+    const [output] = await eventsFrom(controller, [
+      { type: 'text', source: 'codex', data: { text: reply, isFinal: true } },
+    ]);
+    expect(text(output)).toBe([
+      '+' + localFileUrl,
+      '123' + localFileUrl,
+      prefixedScheme,
+      localFileUrl + '，中文',
+      parenExternal,
+      nestedExternal,
+      'file:// ' + localFileUrl,
+    ].join('\n'));
+  });
+
+  it('avoids trailing-space backtracking in Markdown file link target splitting', async () => {
+    const virtual = '/Users/agent/workspace';
+    const { controller } = setup(virtual);
+    const spaces = ' '.repeat(80_000);
+    const reply = `[a](file:///other/path${spaces}x)\n[b](file:///other/path${spaces}))`;
+    const started = performance.now();
+    controller.onEvent({ type: 'text', source: 'codex', data: { text: reply, isFinal: true } });
+    const elapsed = performance.now() - started;
+    controller.onClosed('closed');
+    const output: AgentEvent[] = [];
+    for await (const item of controller.handle.events()) output.push(item);
+    expect(text(output[0]!)).toBe(reply);
+    expect(elapsed).toBeLessThan(1000);
+  });
 });
