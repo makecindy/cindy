@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
   handleDrop: undefined as undefined | ((event: unknown, payload: unknown) => Promise<void>),
   invoke: vi.fn(),
   open: vi.fn(),
+  allowCindyLinks: vi.fn(),
   dispatch: vi.fn(),
   action: vi.fn(),
   plugin: undefined as { host: GhostHostUi; config: AppServerConfig } | undefined,
@@ -70,6 +71,7 @@ vi.mock('../host.js', () => ({
   McpAppsHost: class {
     redeemComposerAttachmentDrag = state.redeem;
     open = state.open;
+    allowCindyLinks = state.allowCindyLinks;
     dispatch = state.dispatch;
     callPluginAction = state.action;
     constructor(deps: McpAppsHostDeps) {
@@ -576,15 +578,20 @@ describe('MCP App persistence and IPC wiring', () => {
     await state.deps!.authorizeTool('task', record.tool, {}, new AbortController().signal);
     expect(request).not.toHaveBeenCalled();
   });
-  it('checks a real local sender, refuses shared-task guests, and returns only public errors', async () => {
+  it('checks a real local sender and keeps ordinary cards owner-only for shared-task guests', async () => {
     await expect(
       state.handle!({ sender: { id: 1 } }, 'task', { op: 'unknown', secret: 'must-not-return' }),
     ).rejects.toThrow('[PRECONDITION_FAILED] MCP_APP_INVALID_REQUEST');
     expect(state.trusted).toHaveBeenCalledOnce();
-    state.remote = { controllerDeviceId: 'guest', sharedTask: {} };
+    state.remote = { controllerDeviceId: 'guest', sharedTask: {
+      author: { sessionId: 'task' },
+      isCurrent: () => true,
+      authorize: (operation: string) => operation === 'history.read',
+    } };
     await expect(state.handle!({}, 'task', { op: 'open', clientId: 'card' })).rejects.toThrow(
-      'MCP_APP_OWNER_ONLY',
+      '[PERMISSION_DENIED] SharedTask task access denied',
     );
+    expect(state.open).not.toHaveBeenCalled();
   });
   it('routes remote cards through the dedicated Main control boundary and forbids remote relay pivots', async () => {
     const event = { sender: { id: 1 } };
@@ -628,8 +635,10 @@ describe('MCP App persistence and IPC wiring', () => {
     state.open.mockResolvedValue(document);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card' })).toEqual(document);
     expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined);
-    expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', sdkCacheHashes })).toEqual(document);
+    expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', sdkCacheHashes,
+      context: { 'cindy/open-link': true } })).toEqual(document);
     expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function));
+    expect(state.allowCindyLinks).toHaveBeenLastCalledWith('device:phone', 'task', 'remote-view', expect.any(Function));
     await state.handle!({}, 'task', { op: 'message', viewId: 'remote-view', message });
     expect(state.dispatch).toHaveBeenCalledWith('device:phone', 'task', 'remote-view', message);
   });

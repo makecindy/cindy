@@ -73,7 +73,7 @@ import { invokePlugin } from "./pluginClient";
 import { PluginModelPicker } from "./PluginModelPicker";
 import { PluginNativeIntent } from "./PluginNativeIntent";
 import { FileTypeIcon } from '@/components/FileTypeIcon';
-import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, Settings, ChevronDown } from 'lucide-react-native';
+import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw, Settings, ChevronDown } from 'lucide-react-native';
 import { prStatusVisual } from '@/session/prStatusVisual';
 import { MessageListItemViewableContext } from '@/session/messageListVisibility';
 import { taskAutoArchive } from './taskAutoArchive';
@@ -88,12 +88,16 @@ interface Action {
   submit?: boolean;
   /** Rich hints from hosts that honour `plugin-card-rich`. */
   primary?: boolean;
+  selected?: boolean;
   toggle?: { on: boolean; title: string; hint?: string };
   /** Visible text parts inside a labelled button (e.g. model name + effort) from rich hosts. */
   displayParts?: string[];
+  /** Optional clear/reset action paired with a model-select button (e.g. "Follow task model"). */
+  clearAction?: { id: string; label: string; selected: boolean };
   /** The linked PR's current state (desktop hosts that know the task's PRs). */
   prState?: PrStatusKind;
 }
+interface PrSettingsMeta { title?: string; lines: string[] }
 const PR_STATES: readonly PrStatusKind[] = ["open", "draft", "merged", "closed"];
 interface PrStatusSlot { key: string; fallback: string[]; status?: Extract<PrStatusResult, { ok: true }> }
 /** The host's word that every PR of the task is merged (the card's archive button); `auto`: archive on leaving. */
@@ -128,6 +132,15 @@ function parsePrStatusSlots(value: unknown): PrStatusSlot[] {
     return [{ key: s.key, fallback, ...(status ? { status } : {}) }];
   });
 }
+function parsePrSettingsMeta(value: unknown): PrSettingsMeta | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const v = value as Record<string, unknown>;
+  const title = typeof v.title === "string" && v.title.trim() && v.title.length <= 64 ? v.title.trim() : undefined;
+  const lines = Array.isArray(v.lines)
+    ? v.lines.filter((line): line is string => typeof line === "string" && line.length > 0 && line.length <= 240).slice(0, 24)
+    : [];
+  return title || lines.length ? { ...(title ? { title } : {}), lines } : undefined;
+}
 function parse(value: unknown): {
   pluginId: string;
   revision: string;
@@ -138,6 +151,7 @@ function parse(value: unknown): {
   legacyMail?: boolean;
   mailUpload?: boolean;
   live?: string;
+  prSettings?: PrSettingsMeta;
   prStatus: PrStatusSlot[];
   taskArchive?: TaskArchive;
 } | null {
@@ -163,6 +177,7 @@ function parse(value: unknown): {
         (item.submit === undefined || typeof item.submit === "boolean") &&
         (item.url === undefined || typeof item.url === "string") &&
         (item.primary === undefined || typeof item.primary === "boolean") &&
+        (item.selected === undefined || typeof item.selected === "boolean") &&
         (item.prState === undefined || PR_STATES.includes(item.prState)) &&
         (item.toggle === undefined || (typeof item.toggle === "object" && item.toggle !== null &&
           typeof item.toggle.on === "boolean" && typeof item.toggle.title === "string" && item.toggle.title.length <= 200 &&
@@ -173,8 +188,20 @@ function parse(value: unknown): {
       const displayParts = Array.isArray(rawParts)
         ? rawParts.filter((part): part is string => typeof part === "string" && part.length > 0 && part.length <= 200).slice(0, 4)
         : undefined;
-      return displayParts?.length ? { ...item, displayParts } : { ...item, displayParts: undefined };
+      const rawClear = (item as { clearAction?: unknown }).clearAction as Record<string, unknown> | undefined;
+      const clearAction = rawClear && typeof rawClear === "object" &&
+        typeof rawClear.id === "string" && rawClear.id.length > 0 && rawClear.id.length <= 128 &&
+        typeof rawClear.label === "string" && rawClear.label.length > 0 && rawClear.label.length <= 64 &&
+        typeof rawClear.selected === "boolean"
+        ? { id: rawClear.id, label: rawClear.label, selected: rawClear.selected }
+        : undefined;
+      return {
+        ...item,
+        displayParts: displayParts?.length ? displayParts : undefined,
+        ...(clearAction ? { clearAction } : { clearAction: undefined }),
+      };
     });
+  const prSettings = parsePrSettingsMeta(data.prSettings);
   return {
     mail: parseMailCard(data.mail),
     legacyMail: data.legacyMail === true,
@@ -186,6 +213,7 @@ function parse(value: unknown): {
     changeAction:
       typeof data.changeAction === "string" ? data.changeAction : undefined,
     live: typeof data.live === "string" && data.live.length <= 64 ? data.live : undefined,
+    ...(prSettings ? { prSettings } : {}),
     prStatus: parsePrStatusSlots(data.prStatus),
     ...(isTaskArchive(data.taskArchive) ? { taskArchive: { auto: data.taskArchive.auto } } : {}),
   };
@@ -235,6 +263,7 @@ function CardControls({
   revision,
   items,
   live,
+  prSettings,
   prStatus,
   taskArchive,
   deviceId,
@@ -246,6 +275,7 @@ function CardControls({
 }: {
   text?: string;
   live?: string;
+  prSettings?: PrSettingsMeta;
   prStatus: PrStatusSlot[];
   taskArchive?: TaskArchive;
   form: GhostCardFormField[] | null;
@@ -276,9 +306,25 @@ function CardControls({
   const hasLegacySettings = items.some(action => ['prset:rename', 'prset:follow', 'prset:archive'].includes(action.id) && !action.toggle);
   const settingsAction = compact && !hasLegacySettings && projectedLines.length > 0 && ['cindy-github', 'cindy-gitlab', '_root__cindy-github', '_root__cindy-gitlab'].includes(pluginId ?? '')
     ? items.find(action => action.id === 'prui:settings') : undefined;
-  const settingsOpen = !!settingsAction && items.some(action => action.toggle);
-  const rawModelChoices = settingsAction ? items.filter(action => ['prset:modelTask', 'prset:model'].includes(action.id)) : [];
+  const scopeTabs = settingsAction ? items.filter(action => action.id.startsWith('prset:scope:')) : [];
+  const hasScopedSettings = scopeTabs.length > 0;
+  const settingsOpen = !!settingsAction && (hasScopedSettings || items.some(action => action.toggle));
+  const rawModelChoices = settingsAction && !hasScopedSettings ? items.filter(action => ['prset:modelTask', 'prset:model'].includes(action.id)) : [];
   const rawModelPicker = settingsAction ? items.find(action => action.id === 'prset:modelPick') : undefined;
+  const scopedModelReset = settingsOpen && hasScopedSettings ? items.find(action => action.id === 'prset:modelTask') : undefined;
+  const resetAllAction = settingsOpen && hasScopedSettings ? items.find(action => action.id === 'prset:resetAll') : undefined;
+  const resetByKey = new Map(
+    (settingsOpen && hasScopedSettings ? items.filter(action => action.id.startsWith('prset:reset:')) : [])
+      .map(action => [action.id.slice('prset:reset:'.length), action]),
+  );
+  const followModeChoices = settingsOpen && hasScopedSettings ? items.filter(action => action.id.startsWith('prset:followMode:')) : [];
+  const autoMergeConfirmActions = settingsOpen && hasScopedSettings
+    ? items.filter(action => action.id === 'prset:autoMergeConfirm' || action.id === 'prset:autoMergeCancel')
+    : [];
+  const settingsNotes = prSettings?.lines.slice(hasScopedSettings ? 2 : 0) ?? [];
+  // The scoped panel places the confirmation explanation immediately after its scope context.
+  const confirmationNote = autoMergeConfirmActions.length ? settingsNotes[0] : undefined;
+  const remainingSettingsNotes = confirmationNote ? settingsNotes.slice(1) : settingsNotes;
   // Rich projection removes control text but retains panel headings and model descriptions in
   // document order (at the end of the settings panel, or between header and footer on older
   // cindy-github 1.5.44–1.5.55 builds that emitted an inline model row before follow starts).
@@ -299,7 +345,14 @@ function CardControls({
   // other links end with a quiet external-link mark.
   const titleKey = titleLink?.url && cardPrLinkKey(titleLink.url);
   const titlePr = titleKey ? prStatusVisual(titleLink?.prState ?? prStatus.find(slot => slot.key === titleKey)?.status?.status ?? null, colors) : undefined;
-  const buttons = (history ? [] : items).filter((action) => !action.toggle && action !== titleLink && action !== settingsAction && !rawModelChoices.includes(action) && action !== rawModelPicker);
+  const buttons = (history ? [] : items).filter((action) =>
+    !action.toggle &&
+    action !== titleLink &&
+    action !== settingsAction &&
+    !rawModelChoices.includes(action) &&
+    action !== rawModelPicker &&
+    !(settingsAction && hasScopedSettings && action.id.startsWith('prset:')),
+  );
   const { getAccessToken } = useAuth();
   const readonly = history || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '');
   const [countdownNow, setCountdownNow] = useState(Date.now);
@@ -369,6 +422,8 @@ function CardControls({
   useEffect(() => () => releaseGhostCardFormDelivery(JSON.stringify([deviceId, sessionId]), callId),
     [deviceId, sessionId, callId, formKey, formRetired]);
   const changeQueue = useRef(Promise.resolve(true));
+  const changeGeneration = useRef(0);
+  const unconfirmedChange = useRef(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const incoming = Object.fromEntries(
     (form ?? []).map((field) => [field.name, field.value]),
@@ -397,14 +452,17 @@ function CardControls({
   const dismissedPreviews = useRef(new Set<string>());
   const [busyAction, setBusyAction] = useState<string>(),
     [unknown, setUnknown] = useState(false),
+    [actionFailed, setActionFailed] = useState(false),
     [answering, setAnswering] = useState(false);
   const busy = busyAction !== undefined;
   const current = () =>
     lifetime.current.active && isMobileAuthOwnerCurrent(lifetime.current.owner);
   useEffect(() => {
     sending.current = false;
+    unconfirmedChange.current = false;
     setBusyAction(undefined);
     setUnknown(false);
+    setActionFailed(false);
   }, [revision]);
   useEffect(() => {
     const token = { active: true, owner: getMobileAuthOwner() };
@@ -504,6 +562,7 @@ function CardControls({
       return false;
     const token = lifetime.current,
       expectedRevision = revision;
+    const expectedChangeGeneration = changeGeneration.current;
     const valid = () =>
       token.active &&
       lifetime.current === token &&
@@ -511,17 +570,28 @@ function CardControls({
     if (!passive) {
       sending.current = true;
       setBusyAction(action.id);
+      setActionFailed(false);
     }
+    let leaseFailed = false;
     try {
-      if (!passive && action.submit && !(await changeQueue.current))
-        throw new Error("CARD_FORM_SYNC_FAILED");
+      if (!passive && action.submit) {
+        await changeQueue.current;
+        if (unconfirmedChange.current)
+          throw new Error("CARD_FORM_SYNC_FAILED");
+      }
       if (!page.current) {
-        const opened = await invokePlugin<{ pageId: string }>(
-          invoke,
-          deviceId,
-          pluginId,
-          "open-interaction",
-        );
+        let opened: { pageId: string };
+        try {
+          opened = await invokePlugin<{ pageId: string }>(
+            invoke,
+            deviceId,
+            pluginId,
+            "open-interaction",
+          );
+        } catch (error) {
+          leaseFailed = true;
+          throw error;
+        }
         if (!valid()) {
           if (isMobileAuthOwnerCurrent(token.owner))
             void invokePlugin(
@@ -586,12 +656,30 @@ function CardControls({
           setBusyAction(undefined);
         }
       }
-      if (passive && valid()) setUnknown(false);
+      if (valid()) {
+        setActionFailed(false);
+        if (passive) {
+          unconfirmedChange.current = false;
+          setUnknown(false);
+        } else if (expectedChangeGeneration === changeGeneration.current) {
+          releaseGhostCardFormDelivery(
+            JSON.stringify([deviceId, sessionId]),
+            callId,
+          );
+        }
+      }
       return true;
       // A known delivery permits a new deliberate click, never an automatic replay.
     } catch {
       if (valid()) {
-        setUnknown(true);
+        if (leaseFailed) {
+          // open-interaction failed before any card write was dispatched; keep actions retryable.
+          setActionFailed(true);
+        } else {
+          if (passive) unconfirmedChange.current = true;
+          setActionFailed(false);
+          setUnknown(true);
+        }
         if (!passive) {
           setBusyAction(undefined);
           sending.current = false;
@@ -655,7 +743,8 @@ function CardControls({
     const values = { ...formValues, ...related, [name]: value };
     setFormState({ key: formKey, values, base: incoming });
     if (changeAction) {
-      changeQueue.current = changeQueue.current.then(() =>
+      changeGeneration.current += 1;
+      const delivery = changeQueue.current.then(() =>
         submit(
           {
             id: changeAction,
@@ -667,10 +756,22 @@ function CardControls({
           values,
         ),
       );
+      let trackedDelivery!: Promise<boolean>;
+      trackedDelivery = delivery.then(ok => {
+        if (ok) {
+          releaseGhostCardFormDelivery(
+            JSON.stringify([deviceId, sessionId]),
+            callId,
+            trackedDelivery,
+          );
+        }
+        return ok;
+      });
+      changeQueue.current = trackedDelivery;
       trackGhostCardFormDelivery(
         JSON.stringify([deviceId, sessionId]),
         callId,
-        changeQueue.current,
+        trackedDelivery,
       );
     }
   };
@@ -699,7 +800,7 @@ function CardControls({
   return (
     <View style={[styles.root, mail && !history && styles.mailCard]}>
       {modelRequest && lease && focused && foreground && status === 'online' && current() && !previewIntent && !confirm && !prompt ? (
-        <PluginModelPicker key={modelRequest.requestId} request={modelRequest} deviceId={deviceId}
+        <PluginModelPicker key={modelRequest.requestId} request={modelRequest} deviceId={deviceId} pushRefreshActive={focused}
           onAnswer={async route => {
             if (!current() || page.current !== lease || !focusedRef.current || AppState.currentState !== 'active')
               return { handled: false, accepted: false };
@@ -720,6 +821,7 @@ function CardControls({
           key={previewIntent.id}
           intent={previewIntent}
           deviceId={deviceId}
+          pushRefreshActive={focused}
           onClose={() => {
             const token = lifetime.current;
             const intentId = previewIntent.id;
@@ -769,18 +871,21 @@ function CardControls({
                 <Text key={index} selectable style={styles.note}>{line}</Text>
               ))}
             </View>
-            {settingsAction ? <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={settingsAction.label}
-              accessibilityState={{ expanded: settingsOpen, busy: busyAction === settingsAction.id }}
-              disabled={settingsAction.disabled || busy || unknown || status !== "online"}
-              onPress={() => choose(settingsAction)}
-              hitSlop={6}
-              style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
-            >
-              {settingsOpen ? <View pointerEvents="none" style={styles.settingsButtonActive} /> : null}
-              {busyAction === settingsAction.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <Settings size={iconSize.md} strokeWidth={iconStroke.regular} color={settingsOpen ? colors.textPrimary : colors.textTertiary} />}
-            </Pressable> : null}
+            {settingsAction ? (() => {
+              const disabled = settingsAction.disabled || busy || unknown || status !== "online";
+              return <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={settingsAction.label}
+                accessibilityState={{ expanded: settingsOpen, busy: busyAction === settingsAction.id, disabled }}
+                disabled={disabled}
+                onPress={() => choose(settingsAction)}
+                hitSlop={6}
+                style={({ pressed }) => [styles.settingsButton, disabled && styles.disabled, pressed && !disabled && styles.pressed]}
+              >
+                {settingsOpen ? <View pointerEvents="none" style={styles.settingsButtonActive} /> : null}
+                {busyAction === settingsAction.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <Settings size={iconSize.md} strokeWidth={iconStroke.regular} color={settingsOpen ? colors.textPrimary : colors.textTertiary} />}
+              </Pressable>;
+            })() : null}
           </View>
           {prDetailLines.length ? (
             <View style={styles.detailBlock}>
@@ -812,18 +917,20 @@ function CardControls({
           if (field.kind === 'mail-attachments') {
             const files = visibleMailAttachments(formValues, field.name);
             if (!files.length && (readonly || !mailUpload) && !uploadError) return null;
+            const attachDisabled = busy || uploading || unknown || status !== 'online';
+            const removeDisabled = busy || uploading;
             return <View key={field.name} style={styles.fullField}>
-            {mailUpload && !readonly && <Pressable accessibilityRole="button" disabled={busy || uploading || unknown || status !== 'online'} style={styles.attachButton} onPress={() => void attach()}><Text style={styles.note}>{uploading ? t('plugins.mailAttaching') : t('plugins.mailAttach')}</Text></Pressable>}
+            {mailUpload && !readonly && <Pressable accessibilityRole="button" accessibilityState={{ disabled: attachDisabled }} disabled={attachDisabled} style={({ pressed }) => [styles.attachButton, attachDisabled && styles.disabled, pressed && !attachDisabled && styles.pressed]} onPress={() => void attach()}><Text style={styles.note}>{uploading ? t('plugins.mailAttaching') : t('plugins.mailAttach')}</Text></Pressable>}
             {files.map(file => <View key={file.key} style={styles.attachment}>
               <Pressable accessibilityRole="button" accessibilityLabel={file.filename} disabled={!file.previewUrl || !onOpenAttachment} style={styles.attachmentOpen} onPress={() => file.previewUrl && onOpenAttachment?.(file.previewUrl, file.filename)}>
                 <FileTypeIcon name={file.filename} mimeType={file.mimeType} />
                 <View style={styles.attachmentText}><Text numberOfLines={1} style={styles.note}>{file.filename}</Text><Text style={styles.note}>{file.filename.split('.').pop()?.toUpperCase()}{file.bytes !== undefined ? ' · ' + formatByteSize(file.bytes) : ''}</Text></View>
               </Pressable>
-              {!readonly && canInsertMailImage(formValues, file) && <Pressable accessibilityRole="button" disabled={busy || uploading || unknown || status !== 'online'} style={styles.attachButton} onPress={() => {
+              {!readonly && canInsertMailImage(formValues, file) && <Pressable accessibilityRole="button" accessibilityState={{ disabled: attachDisabled }} disabled={attachDisabled} style={({ pressed }) => [styles.attachButton, attachDisabled && styles.disabled, pressed && !attachDisabled && styles.pressed]} onPress={() => {
                 const next = insertMailImage(formValues, field.name, file.key);
                 changeField(field.name, next[field.name], next);
               }}><Text style={styles.note}>{t('plugins.mailInsertImage')}</Text></Pressable>}
-              {!readonly && <Pressable accessibilityRole="button" disabled={busy || uploading} style={styles.attachButton} accessibilityLabel={t('plugins.mailRemoveAttachment', { name: file.filename })} onPress={() => {
+              {!readonly && <Pressable accessibilityRole="button" accessibilityState={{ disabled: removeDisabled }} disabled={removeDisabled} style={({ pressed }) => [styles.attachButton, removeDisabled && styles.disabled, pressed && !removeDisabled && styles.pressed]} accessibilityLabel={t('plugins.mailRemoveAttachment', { name: file.filename })} onPress={() => {
                 const next = removeMailAttachment(formValues, field.name, file.key);
                 changeField(field.name, next[field.name], next);
               }}><Text style={styles.note}>×</Text></Pressable>}
@@ -890,7 +997,7 @@ function CardControls({
           );
         })}
       </View> : null}
-      {(mail && !history) || prStatus.length || buttons.length || live || taskArchive || items.some((action) => action.toggle) || modelChoices.length || modelPicker ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
+      {(mail && !history) || prStatus.length || buttons.length || live || taskArchive || settingsOpen || items.some((action) => action.toggle) || modelChoices.length || modelPicker ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
         {mail && !history ? (
           <View style={styles.mailInfo}>
             <Text style={styles.note}>{mail.fromLabel}: {mail.from}</Text>
@@ -901,24 +1008,179 @@ function CardControls({
           </View>
         ) : null}
         {prStatus.map((slot) => <PrStatusRow key={slot.key} slot={slot} />)}
-        {items.some(action => action.toggle) || modelChoices.length || modelPicker ? <View style={settingsOpen ? styles.settingsPanel : styles.root}>
-        {settingsHeading ? <Text style={styles.sectionLabel}>{settingsHeading}</Text> : null}
-        {(history ? [] : items).filter((action) => action.toggle).map((action) => (
-          <View key={action.id} style={[styles.toggleRow, settingsOpen && styles.settingRow]}>
-            <View style={styles.toggleText}>
-              <Text style={styles.label}>{action.toggle!.title}</Text>
-              {action.toggle!.hint ? <Text style={styles.note}>{action.toggle!.hint}</Text> : null}
+        {settingsOpen || items.some(action => action.toggle) || modelChoices.length || modelPicker ? <View style={settingsOpen ? styles.settingsPanel : styles.root}>
+        {hasScopedSettings ? (
+          <View style={styles.scopeHeader}>
+            {prSettings?.lines[0] ? <Text style={styles.sectionLabel}>{prSettings.lines[0]}</Text> : null}
+            <View style={styles.modelChoices}>
+              {scopeTabs.map((tab) => {
+                const selected = tab.selected === true;
+                const tabDisabled = tab.disabled || busy || unknown || status !== "online";
+                return (
+                  <Pressable
+                    key={tab.id}
+                    accessibilityRole="tab"
+                    accessibilityLabel={tab.label}
+                    accessibilityState={{ selected, busy: busyAction === tab.id, disabled: tabDisabled }}
+                    disabled={tabDisabled}
+                    hitSlop={{ top: 5, bottom: 5 }}
+                    onPress={() => choose(tab)}
+                    style={({ pressed }) => [styles.modelChoice, selected && styles.modelChoiceSelected, tabDisabled && styles.disabled, pressed && !tabDisabled && styles.pressed]}
+                  >
+                    <View style={styles.buttonContent}>
+                      {busyAction === tab.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : null}
+                      <Text numberOfLines={1} style={[styles.modelChoiceLabel, styles.buttonText, !selected && styles.quietLabel]}>
+                        {modelChoiceLabel(tab)}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
             </View>
-            {busyAction === action.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : null}
-            <Switch
-              accessibilityState={{ busy: busyAction === action.id }}
-              accessibilityLabel={action.toggle!.title}
-              value={action.toggle!.on}
-              disabled={action.disabled || busy || unknown || status !== "online"}
-              onValueChange={() => choose(action)}
-            />
+            {(prSettings?.lines[1] || resetAllAction) ? (
+              <View style={styles.scopeContextRow}>
+                {prSettings?.lines[1] ? <Text style={[styles.note, styles.scopeContextText]}>{prSettings.lines[1]}</Text> : <View style={styles.scopeContextText} />}
+                {resetAllAction ? (() => {
+                  const resetAllDisabled = resetAllAction.disabled || busy || unknown || status !== "online";
+                  return (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={resetAllAction.label}
+                      accessibilityState={{ busy: busyAction === resetAllAction.id, disabled: resetAllDisabled }}
+                      disabled={resetAllDisabled}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      onPress={() => choose(resetAllAction)}
+                      style={({ pressed }) => [styles.resetLinkButton, resetAllDisabled && styles.disabled, pressed && !resetAllDisabled && styles.pressed]}
+                    >
+                      {busyAction === resetAllAction.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : null}
+                      <Text style={styles.resetLinkLabel}>{resetAllAction.displayParts?.[0] ?? resetAllAction.label}</Text>
+                    </Pressable>
+                  );
+                })() : null}
+              </View>
+            ) : null}
           </View>
-        ))}
+        ) : settingsHeading ? <Text style={styles.sectionLabel}>{settingsHeading}</Text> : null}
+        {(history ? [] : items).filter((action) => action.toggle).map((action) => {
+          const resetKey = TOGGLE_RESET_KEY[action.id];
+          const resetAction = resetKey ? resetByKey.get(resetKey) : undefined;
+          return (
+            <View key={action.id}>
+              <View style={[styles.toggleRow, settingsOpen && styles.settingRow]}>
+                <View style={styles.toggleText}>
+                  <Text style={styles.label}>{action.toggle!.title}</Text>
+                  {action.toggle!.hint ? <Text style={styles.note}>{action.toggle!.hint}</Text> : null}
+                </View>
+                {resetAction ? (() => {
+                  const resetDisabled = resetAction.disabled || busy || unknown || status !== "online";
+                  return (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={resetAction.label}
+                      accessibilityState={{ busy: busyAction === resetAction.id, disabled: resetDisabled }}
+                      disabled={resetDisabled}
+                      hitSlop={6}
+                      onPress={() => choose(resetAction)}
+                      style={({ pressed }) => [styles.resetIconButton, resetDisabled && styles.disabled, pressed && !resetDisabled && styles.pressed]}
+                    >
+                      {busyAction === resetAction.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <RotateCcw size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
+                    </Pressable>
+                  );
+                })() : null}
+                {busyAction === action.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : null}
+                <Switch
+                  accessibilityState={{ busy: busyAction === action.id }}
+                  accessibilityLabel={action.toggle!.title}
+                  value={action.toggle!.on}
+                  disabled={action.disabled || busy || unknown || status !== "online"}
+                  onValueChange={() => choose(action)}
+                />
+              </View>
+              {action.id === 'prset:autoMerge' && autoMergeConfirmActions.length > 0 ? (
+                <View style={styles.confirmBanner}>
+                  {confirmationNote ? <Text style={styles.note}>{confirmationNote}</Text> : null}
+                  <View style={styles.actions}>
+                    {autoMergeConfirmActions.map((confirmAction) => {
+                      const confirmDisabled = confirmAction.disabled || busy || unknown || status !== "online";
+                      return (
+                        <Pressable
+                          key={confirmAction.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={confirmAction.label}
+                          accessibilityState={{ busy: busyAction === confirmAction.id, disabled: confirmDisabled }}
+                          disabled={confirmDisabled}
+                          onPress={() => choose(confirmAction)}
+                          style={({ pressed }) => [
+                            styles.button,
+                            styles.compactButton,
+                            confirmAction.primary ? styles.sendButton : styles.prSecondaryButton,
+                            confirmDisabled && styles.disabled,
+                            pressed && !confirmDisabled && styles.pressed,
+                          ]}
+                        >
+                          <View style={styles.buttonContent}>
+                            {busyAction === confirmAction.id ? <ActivityIndicator size="small" color={confirmAction.primary ? colors.ctaText : colors.textPrimary} /> : null}
+                            <Text style={[styles.label, styles.compactLabel, confirmAction.primary && styles.sendLabel]}>
+                              {confirmAction.displayParts?.[0] ?? confirmAction.label}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+              {action.id === 'prset:follow' && followModeChoices.length > 0 ? (
+                <View style={styles.followSubRow}>
+                  <View style={styles.followSubControls}>
+                    <View style={[styles.modelChoices, styles.followSubSegment]}>
+                      {followModeChoices.map((choice) => {
+                        const selected = choice.selected === true;
+                        const choiceDisabled = choice.disabled || busy || unknown || status !== "online";
+                        return (
+                          <Pressable
+                            key={choice.id}
+                            accessibilityRole="radio"
+                            accessibilityLabel={choice.label}
+                            accessibilityState={{ checked: selected, busy: busyAction === choice.id, disabled: choiceDisabled }}
+                            disabled={choiceDisabled}
+                            hitSlop={{ top: 5, bottom: 5 }}
+                            onPress={() => choose(choice)}
+                            style={({ pressed }) => [styles.modelChoice, selected && styles.modelChoiceSelected, choiceDisabled && styles.disabled, pressed && !choiceDisabled && styles.pressed]}
+                          >
+                            <View style={styles.buttonContent}>
+                              {busyAction === choice.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : null}
+                              <Text numberOfLines={1} style={[styles.modelChoiceLabel, styles.buttonText, !selected && styles.quietLabel]}>
+                                {modelChoiceLabel(choice)}
+                              </Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    {resetByKey.get('independentFollow') ? (() => {
+                      const resetFollowMode = resetByKey.get('independentFollow')!;
+                      const resetFollowDisabled = resetFollowMode.disabled || busy || unknown || status !== "online";
+                      return (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={resetFollowMode.label}
+                          accessibilityState={{ busy: busyAction === resetFollowMode.id, disabled: resetFollowDisabled }}
+                          disabled={resetFollowDisabled}
+                          hitSlop={6}
+                          onPress={() => choose(resetFollowMode)}
+                          style={({ pressed }) => [styles.resetIconButton, resetFollowDisabled && styles.disabled, pressed && !resetFollowDisabled && styles.pressed]}
+                        >
+                          {busyAction === resetFollowMode.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <RotateCcw size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
+                        </Pressable>
+                      );
+                    })() : null}
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          );
+        })}
         {modelChoices.length || modelPicker ? <View style={styles.modelSection}>
           {modelHeading || modelHint ? (
             <View style={styles.modelHeadingGroup}>
@@ -929,12 +1191,13 @@ function CardControls({
           {modelChoices.length ? <View style={styles.modelChoices}>
             {modelChoices.map(action => {
               const selected = action.id === (modelPicker ? 'prset:model' : 'prset:modelTask');
+              const choiceDisabled = action.disabled || busy || unknown || status !== 'online';
               return <Pressable key={action.id} accessibilityRole="radio"
-                accessibilityLabel={action.label} accessibilityState={{ checked: selected, busy: busyAction === action.id }}
-                disabled={action.disabled || busy || unknown || status !== 'online'}
+                accessibilityLabel={action.label} accessibilityState={{ checked: selected, busy: busyAction === action.id, disabled: choiceDisabled }}
+                disabled={choiceDisabled}
                 hitSlop={{ top: 5, bottom: 5 }}
                 onPress={() => choose(action)}
-                style={({ pressed }) => [styles.modelChoice, selected && styles.modelChoiceSelected, pressed && styles.pressed]}>
+                style={({ pressed }) => [styles.modelChoice, selected && styles.modelChoiceSelected, choiceDisabled && styles.disabled, pressed && !choiceDisabled && styles.pressed]}>
                 <View style={styles.buttonContent}>
                   {busyAction === action.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : null}
                   <Text numberOfLines={1} style={[styles.modelChoiceLabel, styles.buttonText, !selected && styles.quietLabel]}>{modelChoiceLabel(action)}</Text>
@@ -944,26 +1207,72 @@ function CardControls({
           </View> : null}
           {modelPicker ? (() => {
             const picker = modelPickerDisplay(modelPicker);
-            return <Pressable accessibilityRole="button" accessibilityLabel={modelPicker.label}
-              accessibilityState={{ busy: busyAction === modelPicker.id }}
-              disabled={modelPicker.disabled || busy || unknown || status !== 'online'}
-              onPress={() => choose(modelPicker)}
-              style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}>
-              <View style={styles.modelPickerBody}>
-                <View style={styles.modelPickerPrimaryRow}>
-                  <Text numberOfLines={1} style={[styles.settingLabel, styles.modelPickerName]}>{picker.primary}</Text>
-                  {picker.extras.length ? (
-                    <Text numberOfLines={1} style={styles.note}>{picker.extras.join(" · ")}</Text>
-                  ) : null}
+            const resetModel = resetByKey.get('followModel') ?? scopedModelReset;
+            const clearTaskAction = modelPicker.clearAction;
+            const showClearAction = clearTaskAction && !clearTaskAction.selected
+              && resetModel?.id !== clearTaskAction.id
+              && !modelChoices.some(choice => choice.id === clearTaskAction.id);
+            const pickerDisabled = modelPicker.disabled || busy || unknown || status !== 'online';
+            const clearDisabled = busy || unknown || status !== 'online';
+            return (
+              <View style={styles.modelPickerGroup}>
+                <View style={styles.modelPickerRow}>
+                  <Pressable accessibilityRole="button" accessibilityLabel={modelPicker.label}
+                    accessibilityState={{ busy: busyAction === modelPicker.id, disabled: pickerDisabled }}
+                    disabled={pickerDisabled}
+                    onPress={() => choose(modelPicker)}
+                    style={({ pressed }) => [styles.modelPicker, styles.modelPickerFlex, pickerDisabled && styles.disabled, pressed && !pickerDisabled && styles.pressed]}>
+                    <View style={styles.modelPickerBody}>
+                      <View style={styles.modelPickerPrimaryRow}>
+                        <Text numberOfLines={1} style={[styles.settingLabel, styles.modelPickerName]}>{picker.primary}</Text>
+                        {picker.extras.length ? (
+                          <Text numberOfLines={1} style={styles.note}>{picker.extras.join(" · ")}</Text>
+                        ) : null}
+                      </View>
+                      {picker.secondary ? (
+                        <Text numberOfLines={1} style={styles.note}>{picker.secondary}</Text>
+                      ) : null}
+                    </View>
+                    {busyAction === modelPicker.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <ChevronDown size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
+                  </Pressable>
+                  {resetModel ? (() => {
+                    const resetModelDisabled = resetModel.disabled || busy || unknown || status !== 'online';
+                    return (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={resetModel.label}
+                        accessibilityState={{ busy: busyAction === resetModel.id, disabled: resetModelDisabled }}
+                        disabled={resetModelDisabled}
+                        hitSlop={6}
+                        onPress={() => choose(resetModel)}
+                        style={({ pressed }) => [styles.resetIconButton, resetModelDisabled && styles.disabled, pressed && !resetModelDisabled && styles.pressed]}
+                      >
+                        {busyAction === resetModel.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <RotateCcw size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
+                      </Pressable>
+                    );
+                  })() : null}
                 </View>
-                {picker.secondary ? (
-                  <Text numberOfLines={1} style={styles.note}>{picker.secondary}</Text>
+                {showClearAction ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={clearTaskAction.label}
+                    accessibilityState={{ busy: busyAction === clearTaskAction.id, disabled: clearDisabled }}
+                    disabled={clearDisabled}
+                    hitSlop={{ top: 4, bottom: 4 }}
+                    onPress={() => choose({ id: clearTaskAction.id, label: clearTaskAction.label, disabled: false })}
+                    style={({ pressed }) => [styles.resetLinkButton, styles.modelClearLink, clearDisabled && styles.disabled, pressed && !clearDisabled && styles.pressed]}
+                  >
+                    {busyAction === clearTaskAction.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : null}
+                    <Text style={styles.resetLinkLabel}>{clearTaskAction.label}</Text>
+                  </Pressable>
                 ) : null}
               </View>
-              {busyAction === modelPicker.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <ChevronDown size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
-            </Pressable>;
+            );
           })() : null}
         </View> : null}
+        {settingsOpen ? remainingSettingsNotes.map((note, index) => (
+          <Text key={index} style={styles.note}>{note}</Text>
+        )) : null}
         </View> : null}
         {archiveHint ? <View ref={noticeRef} onLayout={checkNoticeSeen} style={styles.archiveHint} accessibilityLiveRegion="polite">
           <Text style={[styles.note, styles.archiveHintText]}>{t(archiveHint === "pending" ? "plugins.taskArchive.pending" : "plugins.taskArchive.cancelled")}</Text>
@@ -982,13 +1291,14 @@ function CardControls({
             const host = action.url && !ghostCardSessionLinkId(action.url) ? linkHost(action.url) : undefined;
             const label = host ? t("plugins.openLinkHost", { host }) : action.label;
             const prSecondary = !!settingsAction && !primary && !host && !sendNow;
+            const disabled = action.disabled || busy || uploading || unknown || status !== "online" || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
             return (
               <Pressable
                 key={action.id}
                 accessibilityRole={action.url ? "link" : "button"}
-                accessibilityState={{ busy: busyAction === action.id }}
+                accessibilityState={{ busy: busyAction === action.id, disabled }}
                 accessibilityLabel={sendNow && mail ? `${action.label}, ${mailCardStatus(mail, countdownNow)}` : host ? `${label}: ${action.label}` : action.label}
-                disabled={action.disabled || busy || uploading || unknown || status !== "online" || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'))}
+                disabled={disabled}
                 hitSlop={compact ? { top: spacing.xs, bottom: spacing.xs } : undefined}
                 style={({ pressed }) => [
                   styles.button,
@@ -997,7 +1307,8 @@ function CardControls({
                   primary && styles.sendButton,
                   sendNow && styles.sendNowButton,
                   host && styles.quietButton,
-                  pressed && styles.pressed,
+                  disabled && styles.disabled,
+                  pressed && !disabled && styles.pressed,
                 ]}
                 onPress={() => choose(action)}
               >
@@ -1013,18 +1324,24 @@ function CardControls({
               </Pressable>
             );
           })}
-          {taskArchive && !history ? <Pressable accessibilityRole="button" accessibilityLabel={t("plugins.taskArchive.now")}
-            disabled={status !== "online"}
-            hitSlop={compact ? { top: spacing.xs, bottom: spacing.xs } : undefined}
-            style={({ pressed }) => [styles.button, compact && styles.compactButton, styles.prSecondaryButton, pressed && styles.pressed]}
-            onPress={() => taskAutoArchive.requestArchive(sessionId)}>
-            <Text style={[styles.label, compact && styles.compactLabel]}>{t("plugins.taskArchive.now")}</Text>
-          </Pressable> : null}
+          {taskArchive && !history ? (() => {
+            const archiveDisabled = status !== "online";
+            return <Pressable accessibilityRole="button" accessibilityLabel={t("plugins.taskArchive.now")}
+              accessibilityState={{ disabled: archiveDisabled }}
+              disabled={archiveDisabled}
+              hitSlop={compact ? { top: spacing.xs, bottom: spacing.xs } : undefined}
+              style={({ pressed }) => [styles.button, compact && styles.compactButton, styles.prSecondaryButton, archiveDisabled && styles.disabled, pressed && !archiveDisabled && styles.pressed]}
+              onPress={() => taskAutoArchive.requestArchive(sessionId)}>
+              <Text style={[styles.label, compact && styles.compactLabel]}>{t("plugins.taskArchive.now")}</Text>
+            </Pressable>;
+          })() : null}
           {live ? <View style={compact && styles.liveEnd}><LiveStatus label={live} /></View> : null}
         </View> : null}
       </View> : null}
-      {unknown ? (
-        <Text style={styles.note}>{t("plugins.pageUnconfirmed")}</Text>
+      {unknown || actionFailed ? (
+        <Text style={styles.note}>
+          {t(unknown ? "plugins.pageUnconfirmed" : "plugins.actionFailed")}
+        </Text>
       ) : null}
       <Modal
         visible={Boolean(focused && foreground && (prompt || confirm))}
@@ -1055,7 +1372,9 @@ function CardControls({
             )}
             <View style={styles.actions}>
               <Pressable
-                style={styles.button}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: answering }}
+                style={({ pressed }) => [styles.button, answering && styles.disabled, pressed && !answering && styles.pressed]}
                 disabled={answering}
                 onPress={() => {
                   if (confirm) void answer(false);
@@ -1066,20 +1385,25 @@ function CardControls({
                   {confirm?.cancelText ?? t("plugins.cancel")}
                 </Text>
               </Pressable>
-              <Pressable
-                style={styles.button}
-                disabled={
-                  answering || (!confirm && (!draft.trim() || busy || unknown))
-                }
-                onPress={() => {
-                  if (confirm) void answer(true);
-                  else if (prompt) void submit(prompt, draft.trim());
-                }}
-              >
-                <Text style={[styles.label, confirm?.danger && styles.danger]}>
-                  {confirm?.confirmText ?? t("plugins.confirm")}
-                </Text>
-              </Pressable>
+              {(() => {
+                const confirmDisabled = answering || (!confirm && (!draft.trim() || busy || unknown));
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: confirmDisabled }}
+                    style={({ pressed }) => [styles.button, confirmDisabled && styles.disabled, pressed && !confirmDisabled && styles.pressed]}
+                    disabled={confirmDisabled}
+                    onPress={() => {
+                      if (confirm) void answer(true);
+                      else if (prompt) void submit(prompt, draft.trim());
+                    }}
+                  >
+                    <Text style={[styles.label, confirm?.danger && styles.danger]}>
+                      {confirm?.confirmText ?? t("plugins.confirm")}
+                    </Text>
+                  </Pressable>
+                );
+              })()}
             </View>
           </View>
         </KeyboardAvoidingView>
@@ -1087,6 +1411,13 @@ function CardControls({
     </View>
   );
 }
+const TOGGLE_RESET_KEY: Record<string, string> = {
+  'prset:autoMerge': 'autoMerge',
+  'prset:follow': 'autoFollow',
+  'prset:rename': 'autoRename',
+  'prset:archive': 'autoArchive',
+};
+
 /**
  * Separate PR/MR card header & context lines from settings/model headings retained in text order.
  * - Settings open: trailing [PR settings heading, follow-up model heading, optional task-model hint].
@@ -1313,11 +1644,25 @@ const makeStyles = (c: ThemeColors) =>
     settingsButton: { width: 32, height: 32, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
     settingsButtonActive: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: radius.pill, backgroundColor: c.textPrimary, opacity: 0.07 },
     settingsPanel: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.border, paddingTop: spacing.md },
+    scopeHeader: { gap: spacing.xs, paddingBottom: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.border },
+    scopeContextRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+    scopeContextText: { flex: 1, minWidth: 0 },
+    resetLinkButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingVertical: 2 },
+    resetLinkLabel: { color: c.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
+    resetIconButton: { width: 32, height: 32, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
+    confirmBanner: { gap: spacing.xs, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.control, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, backgroundColor: c.surface, marginBottom: spacing.sm },
+    followSubRow: { paddingLeft: spacing.md, paddingBottom: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.border },
+    followSubControls: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    followSubSegment: { flex: 1 },
     sectionLabel: { color: c.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, marginBottom: spacing.xs },
     settingRow: { paddingVertical: spacing.md, alignItems: 'flex-start', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.border },
     settingLabel: { color: c.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium },
     modelHeadingGroup: { gap: 2 },
     modelSection: { gap: spacing.sm, paddingTop: spacing.md },
+    modelPickerGroup: { gap: spacing.xs },
+    modelPickerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    modelPickerFlex: { flex: 1, minWidth: 0 },
+    modelClearLink: { alignSelf: 'flex-start' },
     modelChoices: { flexDirection: 'row', padding: spacing.xs, gap: spacing.xs, backgroundColor: c.surfaceListExpanded, borderRadius: radius.pill },
     // Visible height stays compact inside chat cards; hitSlop restores the 44pt touch target.
     modelChoice: { flex: 1, minWidth: 0, minHeight: 34, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent' },
@@ -1334,6 +1679,7 @@ const makeStyles = (c: ThemeColors) =>
     titleMark: { marginTop: (lineHeight.body - iconSize.md) / 2 },
     titleIcon: { marginTop: (lineHeight.body - iconSize.sm) / 2 },
     pressed: { opacity: 0.72 },
+    disabled: { opacity: 0.45 },
     sendButton: { backgroundColor: c.cta },
     quietButton: { backgroundColor: "transparent", paddingHorizontal: spacing.sm },
     quietLabel: { color: c.textSecondary },

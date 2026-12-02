@@ -1,9 +1,9 @@
+import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection.js';
 import { isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
 import { normalizeCompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
-  DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
@@ -40,6 +40,8 @@ export interface NewMakerDraftSnapshot {
   /** Model picker preferences captured in the same owner-fenced envelope. */
   providerModelMemory?: ProviderModelMemorySnapshot;
   selectedRoute?: ModelRoute;
+  selectedModelGroup?: ModelGroupSelection;
+  permissionMode?: string;
   selectedPluginEngine?: NewTaskPluginEngineSelection;
   lastByVendor: Partial<Record<VendorKey, VendorPrefsSnapshot>>;
   /** 每个 vendor 是否由用户在 New Maker picker 明确选过模型；旧 renderer 缺省不提供。 */
@@ -63,7 +65,7 @@ export function subscribeNewMakerDefaults(listener: (confirmedRequestId?: string
 }
 
 export interface WorkerCreationPrefsSnapshot {
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode | null;
   selection?: WorkerCreationSelection | null;
   /** 当前账号的角色清单与每个角色的记忆；供手机与远程控制的电脑读取。 */
   roles?: OrcaWorkerRoles | null;
@@ -115,6 +117,8 @@ export function syncNewMakerDraftCache(
       providerId: route.providerId, modelId: route.model, deviceId: route.agentDeviceId ?? undefined,
     } : undefined),
     selectedRoute: route && route.harness !== 'acp' ? route : undefined,
+    selectedModelGroup: sanitizeModelGroupSelection(p.selectedModelGroup) ?? undefined,
+    permissionMode: isPluginEnginePermissionModeId(p.permissionMode) ? p.permissionMode : undefined,
     ...(record(p.providerModelMemory) ? { providerModelMemory: p.providerModelMemory } : {}),
     lastByVendor: p.lastByVendor!,
     ...(record(p.modelChosenByVendor) ? { modelChosenByVendor: p.modelChosenByVendor } : {}),
@@ -131,13 +135,18 @@ export function setWorkerCreationPrefsCache(snapshot: WorkerCreationPrefsSnapsho
   workerCreationPrefsCache = {
     ...workerCreationPrefsCache,
     ...snapshot,
-    workerPermissionMode: resolveOrcaWorkerPermissionMode(snapshot.workerPermissionMode),
   };
 }
 
 /** 缓存未就绪时使用产品默认 Full access。 */
 export function getWorkerPermissionModeFromCreationPrefs(): OrcaWorkerPermissionMode {
-  return workerCreationPrefsCache?.workerPermissionMode ?? DEFAULT_ORCA_WORKER_PERMISSION_MODE;
+  return resolveOrcaWorkerPermissionMode(workerCreationPrefsCache?.workerPermissionMode);
+}
+
+export function getWorkerPermissionOverrideMirror(owner: DataOwnerPushStamp): OrcaWorkerPermissionMode | null | undefined {
+  const stamp = workerCreationPrefsCache?.ownerStamp;
+  if (stamp?.dataOwnerId === owner.dataOwnerId && stamp?.ownerGeneration === owner.ownerGeneration)
+    return workerCreationPrefsCache?.workerPermissionMode;
 }
 
 /** Renderer push handler 调; 整体替换 providerModelMemory 镜像。 */
@@ -376,6 +385,14 @@ export function getRemoteNewMakerDefaultsByVendor(): {
 /** Read only the active owner’s current selection; never reuse another account’s mirror. */
 export function getSelectedNewMakerRoute(ownerScope: string): ModelRoute | undefined {
   return selectedRouteOwner === ownerScope ? cache?.selectedRoute : undefined;
+}
+
+export function getSelectedNewMakerPermissionMode(ownerScope: string): string | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.permissionMode : undefined;
+}
+
+export function getSelectedNewMakerModelGroup(ownerScope: string): ModelGroupSelection | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.selectedModelGroup : undefined;
 }
 
 /** The new-task engine lives on another computer; the group's Cindy runs on the claiming one. */

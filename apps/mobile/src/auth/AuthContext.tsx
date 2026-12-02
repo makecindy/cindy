@@ -127,6 +127,7 @@ import { unregisterPushTokenBestEffort } from '@/notifications/pushNotifications
 import { unregisterActivityPush } from '@/widgets/agentActivityPush';
 import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import { resetComposerPaletteCache } from '@/session/composerPaletteCache';
+import { clearMobileMarkdownDocumentCache } from '@/session/messageMarkdown';
 import { clearPluginResultCardCache, hydratePluginResultCardCache } from '@/session/pluginResultCardCache';
 import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
@@ -936,6 +937,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ]);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearMobileMarkdownDocumentCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });
   }, []);
 
@@ -1796,14 +1798,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!initialized) return;
     if (!user?.id) { void clearTapdbUser(); return; }
-    const bind = () => { void setTapdbUser(user.tapdbChargeAlias, user.tapdbUsageAlias); };
+    const bind = () => { void setTapdbUser(user.tapdbUsageAlias); };
     if (AppState.currentState === 'active') bind();
     else void clearTapdbUser();
     const foreground = AppState.addEventListener('change', state => {
       if (state === 'active') bind();
     });
     return () => foreground.remove();
-  }, [initialized, user?.id, user?.tapdbChargeAlias, user?.tapdbUsageAlias]);
+  }, [initialized, user?.id, user?.tapdbUsageAlias]);
 
   useEffect(() => {
     if (!initialized) return;
@@ -3251,6 +3253,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await clearPluginResultCardCache().catch(() => undefined);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearMobileMarkdownDocumentCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });
     await clearCanaryChannel().catch(() => undefined);
     // 使用统计的同意记录也随登出清除。手机端没有游客模式:登出后 NavigationGate 会

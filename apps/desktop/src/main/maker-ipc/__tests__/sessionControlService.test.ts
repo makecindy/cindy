@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
@@ -5,8 +7,13 @@ import { handlePluginHostToolRequest } from '../../cindy-brain/hostToolSlot.js';
 import { authorizePluginHostToolCall, getPluginHostToolCaller } from '../../mcp-integrations/hostToolCaller.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import * as schema from '../../localDb/schema.js';
+import { readCanonicalSessionActivity } from '../sessionActivityProjection.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { admitPluginTaskAction, admitTaskAction } from '../taskActionAuthorization.js';
+import { createLocalSessionRuntimeReader } from '../localSessionRuntimeReader.js';
 import {
   authorizeSessionQueueReorder,
   createSessionControlService,
@@ -23,6 +30,41 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+// #13832: unit, via the real helper tool. The existing service fixtures only describe built-in profiles.
+it('reads the current live ACP task and a persisted child through get_session_runtime', async () => {
+  const { deps, live, service } = setup({ exists: false, live: false });
+  const getSessionRuntime = createLocalSessionRuntimeReader({
+    readAcpTask: async id => ['parent', 'child'].includes(id) ? {
+      model: 'saved', effort: 'high', permissionMode: 'ask',
+      providerId: id === 'parent' ? 'acp-plugin:_root__antigravity:agy' : 'invalid private value',
+    } : null,
+    readActivity: async id => ({
+      ...await deps.getSessionActivitySnapshot(), sessionId: id,
+      phase: id === 'parent' ? 'running' : 'completed', source: id === 'parent' ? 'live' : 'persisted',
+    }),
+    live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model' } : undefined,
+    readControl: async () => ({ runtimeGeneration: 4, fallbackEnabled: true }),
+    ownerGuard: () => () => true, readOther: service.getSessionRuntime,
+  });
+  const server = createXdtHelperMcpServer({ sessionControl: { ...service, getSessionRuntime } },
+    { agentKind: 'codex', workingDir: '', sessionId: 'parent' });
+  async function query(id?: string) {
+    const response = await server.hostTools.call('get_session_runtime', id ? { session_id: id } : {});
+    const part = response.content[0];
+    return JSON.parse(part.type === 'text' ? part.text : '{}');
+  }
+  try {
+    expect(await query()).toMatchObject({ ok: true, session_id: 'parent', phase: 'running',
+      turn_generation: 3, generation: 4, fallback_enabled: true, baseline: { model: 'saved' },
+      effective: { harness: 'acp', model: 'running-model', effort: 'high', provider_id: 'acp-plugin:_root__antigravity:agy' } });
+    expect(await query('child')).toMatchObject({ ok: true, phase: 'completed', source: 'persisted',
+      turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', provider_id: null } });
+    expect(await query('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+  } finally {
+    await server.close();
+  }
+});
 
 function item(origin?: AgentInputQueuedMessage['origin']): AgentInputQueuedMessage {
   return {
@@ -816,6 +858,46 @@ describe('session control domain service', () => {
         }),
       },
     );
+  });
+
+  it('returns idle from get_session_runtime for a deleted task with a retained error', async () => {
+    const sqlite = new Database(':memory:');
+    const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+    const { deps } = setup({ live: false });
+    const control = createSessionControlService({
+      ...deps,
+      getSessionActivitySnapshot: readCanonicalSessionActivity,
+    });
+    const server = createXdtHelperMcpServer({ sessionControl: control },
+      { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+    try {
+      sqlite.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY, status TEXT, title TEXT, active_turn_started_at INTEGER,
+          last_turn_ended_at INTEGER, cleared_at INTEGER
+        );
+        CREATE TABLE messages (
+          session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER
+        );
+        INSERT INTO sessions VALUES ('target', 'deleted', 'Deleted Worker', 100, 200, NULL);
+        INSERT INTO messages VALUES ('target', 'error', '{"message":"historical"}', 200, NULL);
+      `);
+      setCurrentDbClient(client, 'test-owner');
+
+      const result = await server.hostTools.call('get_session_runtime', { session_id: 'target' });
+      const payload = result.content[0];
+      expect(JSON.parse(payload.type === 'text' ? payload.text : '{}')).toMatchObject({
+        ok: true, record_status: 'deleted', phase: 'idle', active: false, attention: false,
+        current_action_summary: null, last_activity_at: new Date(200).toISOString(),
+      });
+      expect(sqlite.prepare('SELECT role, content FROM messages').get()).toEqual({
+        role: 'error', content: '{"message":"historical"}',
+      });
+    } finally {
+      clearCurrentDbClient(client);
+      sqlite.close();
+      await server.close();
+    }
   });
 
   it('forwards an atomic runtime patch only after the target is known to exist', async () => {

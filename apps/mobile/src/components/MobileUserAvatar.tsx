@@ -1,20 +1,21 @@
 import { Image, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, lineHeight, radius, typeScale } from '@/theme/tokens';
+import { fontWeight, iconSize, lineHeight, radius, typeScale } from '@/theme/tokens';
 
 /**
  * 账号头像(设置页头部、左侧抽屉、账号切换列表共用)。
  * - 有图:圆形裁切;
  * - 无图:取名称首字母(大写),同一套字重 600 + textPrimary,只随尺寸换字号档;
- * - 尺寸两档:`large`(56,设置页账号头部)与 `regular`(44,抽屉 / 列表行)。
+ * - 设置页头部 56、抽屉 / 列表行 44、首页顶栏 32。
  * 浮起面按规范带 1px 描边,不靠 surfaceElevated 的色差分层。
  */
-export type MobileUserAvatarSize = 'large' | 'regular';
+export type MobileUserAvatarSize = 'large' | 'regular' | 'compact';
 
-const AVATAR_DIMENSION: Record<MobileUserAvatarSize, number> = {
+export const AVATAR_DIMENSION: Record<MobileUserAvatarSize, number> = {
   large: 56,
-  regular: 44,
+  regular: iconSize.hero,
+  compact: iconSize.display,
 };
 
 function mobileUserAvatarInitial(name: string | null | undefined): string {
@@ -26,15 +27,17 @@ export function MobileUserAvatar({
   imageUrl,
   name,
   size = 'regular',
+  inset = 0,
   testID,
 }: {
   imageUrl?: string | null;
   name: string | null | undefined;
   size?: MobileUserAvatarSize;
+  inset?: number;
   testID?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const dimension = AVATAR_DIMENSION[size];
+  const dimension = AVATAR_DIMENSION[size] - 2 * inset;
   return (
     <View
       accessibilityElementsHidden
@@ -45,7 +48,7 @@ export function MobileUserAvatar({
       {imageUrl ? (
         <Image source={{ uri: imageUrl }} style={{ height: dimension, width: dimension }} />
       ) : (
-        <Text style={size === 'large' ? styles.initialLarge : styles.initialRegular}>
+        <Text style={{ large: styles.initialLarge, regular: styles.initialRegular, compact: styles.initialCompact }[size]}>
           {mobileUserAvatarInitial(name)}
         </Text>
       )}
@@ -76,5 +79,11 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.subtitle,
       fontWeight: fontWeight.semibold,
       lineHeight: lineHeight.subtitle,
+    },
+    initialCompact: {
+      color: colors.textPrimary,
+      fontSize: typeScale.bodySmall,
+      fontWeight: fontWeight.semibold,
+      lineHeight: lineHeight.bodySmall,
     },
   });

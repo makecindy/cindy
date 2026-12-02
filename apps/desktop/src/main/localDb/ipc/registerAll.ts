@@ -226,6 +226,7 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
     }));
 
   registerSessionIpc(getCurrentDbClientUserId, {
+    isBusyForArchive: isTaskBusyForArchive,
     isBusyForProjectArchive: isTaskBusyForArchive,
     resolveContextWindow: opts.resolveContextWindow,
     closeIdleSessionForMove: opts.closeIdleSessionForMove,

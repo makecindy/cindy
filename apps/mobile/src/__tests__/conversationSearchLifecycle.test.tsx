@@ -32,12 +32,14 @@ const { searchConversationsAcrossDevices: realSearch } = await vi.importActual<t
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let search: ReturnType<typeof useConversationSearch>;
-function Probe({ count = 1, reachable = true, retainedState, origins }: {
+function Probe({ count = 1, reachable = true, retainedState, origins, pluginSources }: {
+  pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   count?: number; reachable?: boolean; retainedState?: HomeViewSession;
   origins?: ConversationSearchDeviceOrigin[];
 }) {
   search = useConversationSearch({
     enabled: true,
+    pluginSources,
     retainedState,
     origins: origins ?? [{ deviceId: 'mac', deviceName: 'Mac', reachable }],
     projects: [
@@ -107,6 +109,33 @@ async function start() {
     await vi.advanceTimersByTimeAsync(250);
   });
 }
+// Review P1, unit: real mobile hook and fan-out, one uncached result behind the device's page limit.
+it('propagates a changed source before the executing device ranks and limits matches', async () => {
+  vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
+  const match = page.results[0]!;
+  const rows = [
+    ...Array.from({ length: 24 }, (_, index) => ({
+      ...match, rankScore: 100 - index, session: { ...match.session, id: 'ordinary-' + index, source: 'desktop' },
+    })),
+    { ...match, session: { ...match.session, id: 'page', source: 'plugin-page', pluginSession: { instanceId: 'editor', name: 'Editor' } } },
+  ];
+  invoke.mockImplementation(async (_device, _channel, args: [ConversationSearchRequest]) => {
+    const request = args[0];
+    const source = request.filters?.pluginSource;
+    const results = source === 'ordinary' ? rows.filter(row => row.session.source !== 'plugin-page')
+      : Array.isArray(source) ? rows.filter(row => row.session.source === 'plugin-page') : rows;
+    return { ...page, results: results.slice(0, request.limit ?? 24) };
+  });
+  await start();
+  expect(search.results).toHaveLength(24);
+  await act(async () => root.render(createElement(Probe, {
+    pluginSources: [{ instanceId: 'editor', name: 'Editor' }],
+  })));
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(search.results.map(result => result.session.id)).toEqual(['page']);
+  expect(invoke.mock.calls.at(-1)?.[2][0].filters.pluginSource).toEqual(['editor']);
+});
+
 describe('mobile search scope refresh', () => {
   // Test value (unit): mount the real hook and fan-out, mocking only the network.
   // Final-only mock pages miss partial result visibility and request invalidation.
