@@ -4,6 +4,10 @@
  * （模式同 providerDiagnostics.test.ts）。
  */
 
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { configureCodexCatalogBinary } from '../../agent-binaries/codexCatalogVersion.js';
 import { describe, it, expect, vi } from 'vitest';
 import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
@@ -43,6 +47,29 @@ describe('implicit Codex model manifests', () => {
       expect(result).toMatchObject({ ok: true, models: [{ id: 'gpt-6.2-sol' }] });
       expect(fetcher).toHaveBeenCalledTimes(1);
     });
+  // #14715: an independently updated managed package can be newer than the application.
+  it('discovers current models after the selected Codex package changes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'cindy-codex-catalog-'));
+    try {
+      await writeFile(path.join(root, 'codex-package.json'), JSON.stringify({ version: '0.167.2', entrypoint: 'bin/codex' }));
+      configureCodexCatalogBinary(() => path.join(root, 'bin', 'codex'));
+      const fetcher = vi.fn(async url => fakeResponse(200, JSON.stringify({
+        models: [{ slug: new URL(String(url)).searchParams.get('client_version') === '0.167.2' ? 'gpt-6.2-sol' : 'gpt-5.6-sol' }],
+      })));
+      for (const route of [
+        { agent: 'codex' as const },
+        { agent: 'pi' as const, catalogPresetId: 'sub2api' },
+        { agent: 'claude-code' as const, catalogPresetId: 'sub2api', modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0' },
+      ]) {
+        const result = await fetchProviderModels(spec({ ...route, baseUrl: 'https://relay.example/v1' }), fetcher);
+        expect(result.models?.map(model => model.id)).toEqual(['gpt-6.2-sol']);
+      }
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally {
+      configureCodexCatalogBinary(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('requests the Codex capability view only for an implicit Codex Responses catalog', () => {
     expect(buildModelsFetchRequest(spec({ agent: 'codex', wireProtocol: 'openai-responses' })).url)
       .toBe(`https://api.acme.example/anthropic/v1/models?client_version=${codexPackage.version}`);

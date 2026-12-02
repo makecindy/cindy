@@ -12,6 +12,10 @@ function installCindyCacheRecovery(pi) {
   let pendingInput;
   let directInput = false;
   let memory = Object.create(null);
+  // #14305: only a successful contrast after an exact pre-model rejection may
+  // relax mixed strict tools. Process-local, bounded and keyed by the complete
+  // request identity; catalog defaults and other endpoints remain untouched.
+  const mixedStrictRoutes = new Set();
   const pendingReleases = new Map();
   let routeRules = new Map();
   function rules() {
@@ -267,8 +271,8 @@ function installCindyCacheRecovery(pi) {
     for (const field of fields) delete next[field];
     return next;
   }
-  function fingerprint(payload) {
-    return createHash('sha256').update(JSON.stringify(withoutCache(payload), (_key, value) =>
+  function fingerprint(payload, omitCache = true) {
+    return createHash('sha256').update(JSON.stringify(omitCache ? withoutCache(payload) : payload, (_key, value) =>
       value && typeof value === 'object' && !Array.isArray(value)
         ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)).digest('hex');
   }
@@ -276,6 +280,32 @@ function installCindyCacheRecovery(pi) {
     // Request-only digest stays in memory, including any credential/header state.
     return fingerprint({ api: model?.api, provider: model?.provider, id: model?.id, baseUrl: model?.baseUrl,
       modelHeaders: model?.headers, headers: options?.headers, apiKey: options?.apiKey });
+  }
+  function mixedStrictTools(payload) {
+    return Array.isArray(payload.tools)
+      && payload.tools.some(tool => tool?.type === 'function' && tool.function?.strict === true)
+      && payload.tools.some(tool => tool?.type === 'function' && tool.function?.strict !== true);
+  }
+  function withoutStrict(payload) {
+    if (!mixedStrictTools(payload)) return payload;
+    return { ...payload, tools: payload.tools.map(tool => {
+      if (tool?.type !== 'function' || !tool.function || !Object.hasOwn(tool.function, 'strict')) return tool;
+      const { strict, ...definition } = tool.function;
+      return { ...tool, function: definition };
+    }) };
+  }
+  function strictRejection(message, provider) {
+    const text = message?.errorMessage;
+    if (typeof text !== 'string' || text.length > 64 * 1024 || message.stopReason !== 'error'
+      || message.content?.length || (message.usage?.output ?? 0) > 0) return false;
+    const prefix = text.startsWith('400:') ? '400:' : provider + ' API error (400):';
+    if (!text.startsWith(prefix)) return false;
+    let data;
+    try { data = JSON.parse(text.slice(prefix.length).trim()); } catch { return false; }
+    const error = data?.error ?? data;
+    return error && typeof error === 'object' && !Array.isArray(error)
+      && (error.param == null || error.param === '' || error.param === 'tools')
+      && error.message === 'Cannot use strict tool with non-strict tool in the same request';
   }
   function rejectedFieldList(text) {
     let rest = text.trimStart().replace(/^\[\s*/, '');
@@ -446,53 +476,90 @@ function installCindyCacheRecovery(pi) {
         const owner = turn;
         const startedAt = Date.now();
         const learned = owner.learned.has(key);
+        let strictIdentity;
+        let learnedStrict = false;
         let originalFingerprint;
+        let originalStrictFingerprint;
         let originalIdentity;
         let hasCache = false;
+        let hasMixedStrict = false;
+        let strictProjection = false;
         let skipped = false;
         const sameInput = () => turn === owner && owner.valid && owner.safe && !options?.signal?.aborted;
+        const learnStrict = (event) => {
+          if (strictProjection && event.type === 'done' && turn === owner && owner.valid
+            && !options?.signal?.aborted && ['stop', 'toolUse'].includes(event.message?.stopReason)) {
+            if (mixedStrictRoutes.size >= 128) mixedStrictRoutes.delete(mixedStrictRoutes.values().next().value);
+            mixedStrictRoutes.add(strictIdentity);
+          }
+        };
         const requestOptions = (trial) => ({ ...options,
           onPayload: async (payload, requestModel) => {
             const replacement = await options?.onPayload?.(payload, requestModel);
             const finalPayload = replacement === undefined ? payload : replacement;
             if (!finalPayload || typeof finalPayload !== 'object' || Array.isArray(finalPayload)) return finalPayload;
+            const currentIdentity = requestIdentity(requestModel, options);
             if (trial) {
-              if (!sameInput() || fingerprint(finalPayload) !== originalFingerprint
-                || requestIdentity(requestModel, options) !== originalIdentity) {
+              if (!sameInput() || (trial === 'strict'
+                ? fingerprint(finalPayload, false) !== originalStrictFingerprint
+                : fingerprint(finalPayload) !== originalFingerprint)
+                || currentIdentity !== originalIdentity) {
                 skipped = true;
                 throw new Error('CINDY_CACHE_RETRY_CONTEXT_CHANGED');
               }
-              return withoutCache(finalPayload);
+              if (trial === 'strict') {
+                // Preserve only this confirmed projection across Pi's native
+                // retries; a failed contrast must not teach other inputs.
+                owner.strictTrial = { identity: strictIdentity, fingerprint: originalStrictFingerprint };
+                strictProjection = true;
+              }
+              const next = trial === 'strict' ? withoutStrict(finalPayload) : withoutCache(finalPayload);
+              const cached = learned ? withoutCache(next) : next;
+              return hasMixedStrict && learnedStrict ? withoutStrict(cached) : cached;
             }
             hasCache = fields.some(field => Object.hasOwn(finalPayload, field));
-            if (hasCache && sameInput() && !owner.attempted && requestModel?.id === model.id
+            hasMixedStrict = model.api === 'openai-completions' && model.compat?.supportsStrictMode === true
+              && mixedStrictTools(finalPayload);
+            strictIdentity = JSON.stringify([key, currentIdentity]);
+            learnedStrict = hasMixedStrict && mixedStrictRoutes.has(strictIdentity);
+            strictProjection = hasMixedStrict && sameInput() && owner.strictTrial?.identity === strictIdentity
+              && owner.strictTrial.fingerprint === fingerprint(finalPayload, false);
+            if ((hasCache || hasMixedStrict) && sameInput() && !owner.attempted && requestModel?.id === model.id
               && requestModel?.api === model.api && requestModel?.baseUrl === model.baseUrl) {
               originalFingerprint = fingerprint(finalPayload);
-              originalIdentity = requestIdentity(requestModel, options);
+              if (hasMixedStrict) originalStrictFingerprint = fingerprint(finalPayload, false);
+              originalIdentity = currentIdentity;
             }
-            return learned || owner.trialKey === key ? withoutCache(finalPayload) : finalPayload;
+            const next = learned || owner.trialKey === key ? withoutCache(finalPayload) : finalPayload;
+            return hasMixedStrict && (learnedStrict || strictProjection) ? withoutStrict(next) : next;
           },
         });
         for await (const event of invoke(requestOptions(false))) {
           if (event.type !== 'error') {
+            learnStrict(event);
             // A successful response start rules out retrying an in-stream failure.
             owner.safe = false;
             yield event;
             continue;
           }
-          const evidence = failureKind(event.error, provider);
-          if (!evidence || learned || !hasCache || !originalFingerprint || !sameInput() || owner.attempted) {
+          const rejectsStrict = strictRejection(event.error, provider);
+          const strictTrial = rejectsStrict && hasMixedStrict && !learnedStrict;
+          // A named tools rejection is not evidence about optional cache fields.
+          const evidence = rejectsStrict ? undefined : failureKind(event.error, provider);
+          if ((!strictTrial && (!evidence || learned || !hasCache))
+            || !originalFingerprint || !sameInput() || owner.attempted) {
             yield { ...event, error: { ...event.error, cindyCacheRecoveryHandled: true } };
             continue;
           }
           owner.attempted = true;
-          owner.trialKey = key;
-          for await (const retried of invoke(requestOptions(true))) {
+          if (!strictTrial) owner.trialKey = key;
+          for await (const retried of invoke(requestOptions(strictTrial ? 'strict' : 'cache'))) {
             if (skipped) {
               yield options?.signal?.aborted ? retried : { ...event, error: { ...event.error, cindyCacheRecoveryHandled: true } };
               return;
             }
-            if (retried.type === 'done' && turn === owner && owner.valid && !options?.signal?.aborted
+            learnStrict(retried);
+            if (!strictTrial && retried.type === 'done' && turn === owner && owner.valid && !options?.signal?.aborted
               && ['stop', 'toolUse'].includes(retried.message?.stopReason)) {
               const record = remember(key, evidence, startedAt);
               if (record) owner.learned.add(key);

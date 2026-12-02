@@ -12,6 +12,7 @@ import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
 
 /**
  * ghost.ts — cindy-tools ghost 总机的 host 侧接线(docs/dev-rules/plugin-security-and-authoring.md)。
@@ -2254,6 +2255,20 @@ function getCindyGhostsMcpDeps(
       pluginSettings: (target, operation, signal) => pluginOperation(target, { kind: 'settings', operation } as AgentPluginOperation, signal),
       pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
     } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost' | 'pluginOperationReceipt'> : {}),
+    onGhostToolResult(receipt) {
+      if (sessionCtx?.agentKind !== 'claude-code') return;
+      const ctx = resolveSessionContext();
+      if (!ctx?.sessionId || ctx.agentKind !== 'claude-code' || ctx.remoteHostId) return;
+      recordHostMcpPresentationReceipt({
+        sessionId: ctx.sessionId,
+        ...(receipt.toolUseId ? { toolUseId: receipt.toolUseId } : {}),
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: receipt.input,
+        fullText: receipt.fullText,
+        isError: receipt.isError,
+      });
+    },
     async communityContribution(input) {
       try {
         const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));

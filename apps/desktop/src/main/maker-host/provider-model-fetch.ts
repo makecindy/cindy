@@ -1,5 +1,5 @@
 import { issueModelSourceSnapshot, modelSourceRequestSignature } from './model-source-snapshots.js';
-import codexPackage from '../../../../../tools/codex-package/latest.json';
+import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
 import { isLegacySub2apiCatalog } from '../../shared/sub2apiCatalog.js';
 import { copilotModelsRequest, resolveCopilotAccountUrl } from './copilot-account-url.js';
 import { collectModelDiscoveryPagesWithStatus } from './model-discovery-pages.js';
@@ -41,7 +41,6 @@ const FETCH_TIMEOUT_MS = 10_000;
 /** 失败响应体最多读取的字节数（分类只看前几 KB）。 */
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 const INVALID_DISCOVERY_URL = 'model discovery requires HTTP(S) URLs without embedded credentials';
-const CODEX_MODELS_CLIENT_VERSION = codexPackage.version;
 const OPENAI_MODELS_URL = 'https://api.openai.com/v1/models';
 const OPENAI_MODEL_LIST_TTL_MS = 5 * 60_000;
 const openAiModelLists = new WeakMap<typeof fetch, Map<string, {
@@ -49,7 +48,8 @@ const openAiModelLists = new WeakMap<typeof fetch, Map<string, {
 }>>();
 
 function officialOpenAiModelsKey(url: string, init: RequestInit): string | undefined {
-  if (url !== OPENAI_MODELS_URL && url !== `${OPENAI_MODELS_URL}?client_version=${CODEX_MODELS_CLIENT_VERSION}`) return;
+  if (!url.startsWith(OPENAI_MODELS_URL)) return;
+  if (url !== OPENAI_MODELS_URL && url !== `${OPENAI_MODELS_URL}?client_version=${codexCatalogVersion()}`) return;
   if (!/^Bearer \S+$/i.test(new Headers(init.headers).get('authorization') ?? '')
     || isAppSessionBoundaryPending()) return;
   // The official generic and Codex catalog URLs are equivalent. All effective
@@ -271,7 +271,7 @@ export function buildModelsFetchRequest(spec: ProviderModelsFetchSpec): {
   const configuredDiscoveryUrl = googleCatalog
     ? `${baseUrl.origin}${baseUrl.pathname.replace(/\/openai\/?$/, '').replace(/\/+$/, '')}/models`
     : sub2apiDefault
-    ? deriveModelsDiscoveryUrl(spec.baseUrl, { clientVersion: CODEX_MODELS_CLIENT_VERSION })
+    ? deriveModelsDiscoveryUrl(spec.baseUrl, { clientVersion: codexCatalogVersion() })
     : explicit && modelsUrl?.origin === baseUrl.origin
     ? explicit : spec.wireProtocol === 'google-generative-ai'
       ? `${spec.baseUrl.replace(/\/+$/, '')}/models` : deriveModelsDiscoveryUrl(
@@ -281,7 +281,7 @@ export function buildModelsFetchRequest(spec: ProviderModelsFetchSpec): {
           && !isLoopbackProviderUrl(spec.baseUrl)
           && baseUrl.origin !== 'https://api.elevenlabs.io'
           && !isOpenRouterModelsUrl(deriveModelsDiscoveryUrl(spec.baseUrl))
-          ? { clientVersion: CODEX_MODELS_CLIENT_VERSION }
+          ? { clientVersion: codexCatalogVersion() }
           : undefined,
       );
   const copilot = copilotModelsRequest(configuredDiscoveryUrl);
