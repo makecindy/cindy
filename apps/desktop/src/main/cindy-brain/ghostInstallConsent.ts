@@ -77,7 +77,7 @@ export type GhostInstallConsentPolicy =
 
 /** 求得的确认结论；随安装请求一路交到安装锁内复核。 */
 export type GhostInstallConsentDecision =
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number }
   /** 求确认时判定无需确认；落位前必须仍然无需确认。 */
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' };
@@ -306,6 +306,7 @@ export async function obtainGhostInstallConsent(
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),
+    ...(runningEngineTurnCount > 0 ? { confirmedEngineTurnCount: runningEngineTurnCount } : {}),
     key: ghostInstallConsentKey(
       facts,
       packageSha256,
@@ -349,6 +350,17 @@ export function assertGhostInstallConsent(
   }
   if (decision.mode === 'unprompted') throw new GhostInstallConsentRequiredError(facts);
   throwIpcError('PRECONDITION_FAILED', '插件内容在确认后发生了变化，请重新安装');
+}
+
+export function assertGhostEngineInterruptionConsent(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost,
+): void {
+  if (decision.mode === 'exempt') return;
+  const confirmedCount = decision.mode === 'confirmed' ? decision.confirmedEngineTurnCount ?? 0 : 0;
+  if (countRunningPluginEngineTurns(installedGhostStoragePart(installed)) > confirmedCount) {
+    throwIpcError('PRECONDITION_FAILED', '插件有未经确认的运行中任务，请重新发起更新并确认中断，或等任务结束后再更新');
+  }
 }
 
 /** Main-confirmed facts or the verified server default-delivery policy grant pages. */

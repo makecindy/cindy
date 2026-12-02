@@ -1031,6 +1031,31 @@ describe('remote plugin management receipt boundaries', () => {
     expect(committed).toBe(false);
     expect((await f.invoke('operation', { operationId: 'update' })).phase).toBe('failed');
   });
+  it.each([false, true])('requires an explicit interruption acknowledgement from remote controllers (ack=%s)', async (acknowledged) => {
+    const f = fixture();
+    f.deps.market.install = vi.fn(async (_id, _options, prompt, current) => {
+      const accepted = await prompt({
+        initiator: 'user', origin: 'market', runningEngineTurnCount: 2,
+        facts: { kind: 'install', name: 'Weather', version: '2.0.0', permissions: [] },
+      });
+      if (!accepted) throw { code: 'MUTATION_CANCELLED' };
+      current();
+      return { ghost: f.ghosts[0] };
+    });
+    const operationId = 'interrupt-update';
+    await f.invoke('begin', {
+      operationId, kind: 'install', pluginId: 'weather-market', expectedReleaseId: 'r2',
+      expectedInstalledApproval: ghostInstallApprovalToken(f.ghosts[0].approval),
+    }, undefined, installedGhostStoragePart(f.ghosts[0]));
+    const receipt = await f.invoke('operation', { operationId });
+    expect(receipt.consent?.runningEngineTurnCount).toBe(2);
+    await f.invoke('answer', {
+      operationId, requestId: receipt.consent!.requestId, confirmed: true,
+      ...(acknowledged ? { interruptEngineTurns: true } : {}),
+    });
+    await flush();
+    expect((await f.invoke('operation', { operationId })).phase).toBe(acknowledged ? 'succeeded' : 'cancelled');
+  });
   it('routes a transferred file to the original peer and physical instance without treating it as a host path', async () => {
     const f = fixture();
     f.deps.installFile = vi.fn(async (_peer, _attachment, _target, _approval, _prompt, current) => {

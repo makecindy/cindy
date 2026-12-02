@@ -27,6 +27,7 @@ import {
   GHOST_INSTALL_CONSENT_TEXT_CLASS,
   GhostInstallConsentContent,
   ghostInstallConsentSourceLabel,
+  validRunningEngineTurnCount,
 } from '@/cindy-brain/GhostInstallConsentHost';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -396,6 +397,7 @@ export function RemotePluginCatalogSource({
         dialog.current = abort;
         try {
           const consent = next.consent;
+          const interruptEngineTurns = validRunningEngineTurnCount(consent.runningEngineTurnCount) > 0;
           const confirmed = await confirm(
             {
               title: t('settings.ghosts.remote.confirmOn', {
@@ -412,11 +414,10 @@ export function RemotePluginCatalogSource({
                   originSource={consent.originSource} runningEngineTurnCount={consent.runningEngineTurnCount} />
               </>,
               confirmText: t(
-                consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : consent.facts.kind === 'install'
+                consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : interruptEngineTurns
+                  ? 'settings.ghosts.installConsent.confirmUpdateRunningEngine' : consent.facts.kind === 'install'
                   ? 'settings.ghosts.installConsent.confirmInstall'
-                  : typeof consent.runningEngineTurnCount === 'number' && Number.isSafeInteger(consent.runningEngineTurnCount) && consent.runningEngineTurnCount > 0
-                    ? 'settings.ghosts.installConsent.confirmUpdateRunningEngine'
-                    : 'settings.ghosts.installConsent.confirmUpdate',
+                  : 'settings.ghosts.installConsent.confirmUpdate',
               ),
               cancelText: t('settings.ghosts.installConsent.cancel'),
               maxWidth: 460,
@@ -431,6 +432,7 @@ export function RemotePluginCatalogSource({
               operationId: next.operationId,
               requestId: consent.requestId,
               confirmed,
+              ...(confirmed && interruptEngineTurns ? { interruptEngineTurns: true } : {}),
             });
           }
         } catch {

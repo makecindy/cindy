@@ -11,6 +11,7 @@ import {
 import { evaluateGhostInstallConsent } from '../../../shared/ghostInstallConsent.js';
 import {
   abortAllGhostInstallConsentPrompts,
+  assertGhostEngineInterruptionConsent,
   assertGhostInstallConsent,
   confirmedControlPoints,
   confirmedAutoTools,
@@ -507,13 +508,30 @@ describe('obtainGhostInstallConsent', () => {
         next,
         reviewedDigest,
       );
-      expect(decision).toMatchObject({ mode: 'confirmed', forced: true });
+      expect(decision).toMatchObject({ mode: 'confirmed', forced: true, confirmedEngineTurnCount: 2 });
+      expect(() => assertGhostEngineInterruptionConsent(decision, current)).not.toThrow();
       // Even if the running turns finish before entering the install lock, lock-time verification still succeeds
       // without granting any unexpected permissions.
       runningA = false;
       runningB = false;
       const verified = verifyGhostPackageApproval(decision, current, next, reviewedDigest);
       expect(verified.approvedHarnesses).toEqual([]);
+
+      const quietUpdate = await obtainGhostInstallConsent(
+        { mode: 'prompt', prompt: acceptPrompt, initiator: 'user', origin: 'market' }, current, next, reviewedDigest,
+      );
+      const otherConfirmation = vi.fn<GhostInstallConsentPrompt>(async () => {
+        runningA = true;
+        return true;
+      });
+      const withoutInterruption = await obtainGhostInstallConsent(
+        { mode: 'prompt', force: true, prompt: otherConfirmation, initiator: 'user', origin: 'market' }, current, next, reviewedDigest,
+      );
+      expect(otherConfirmation.mock.calls[0][0].runningEngineTurnCount).toBeUndefined();
+      for (const staleDecision of [quietUpdate, withoutInterruption]) {
+        expect(() => verifyGhostPackageApproval(staleDecision, current, next, reviewedDigest)).not.toThrow();
+        expect(() => assertGhostEngineInterruptionConsent(staleDecision, current)).toThrow('未经确认的运行中任务');
+      }
     } finally {
       stopA();
       stopB();

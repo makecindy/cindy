@@ -194,6 +194,8 @@
     "uninstallBody": "将自 {{device}} 除此法器、其凭证与私有设置。作品库及旧有差事之内容皆存。",
     "reject": "罢",
     "allow": "许而续之",
+    "confirmUpdateRunningEngine": "中断差事并更新",
+    "runningEngineTasksWarning": "目下有 {{count}} 桩差事正用此法器之引擎。更新将重启引擎并中断诸差事。",
     "review": "观其源与权",
     "versionChange": "{{previous}} → {{next}}",
     "switchVersion": "将纳之版：{{version}}",

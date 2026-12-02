@@ -278,7 +278,7 @@ function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInsta
   );
 }
 
-function validRunningEngineTurnCount(value: unknown): number {
+export function validRunningEngineTurnCount(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
@@ -443,12 +443,11 @@ export function GhostInstallConsentHost() {
                 contentSelectable: true,
                 describeContent: true,
                 confirmText:
-                  capabilityOnly ? t('settings.ghosts.connections.confirmAllow') : replacement
+                  capabilityOnly ? t('settings.ghosts.connections.confirmAllow') : activeEngineTurns > 0
+                    ? t('settings.ghosts.installConsent.confirmUpdateRunningEngine') : replacement
                     ? t('sharing.localReplaceButton') : facts.kind === 'install'
                     ? t('settings.ghosts.installConsent.confirmInstall')
-                    : activeEngineTurns > 0
-                      ? t('settings.ghosts.installConsent.confirmUpdateRunningEngine')
-                      : t('settings.ghosts.installConsent.confirmUpdate'),
+                    : t('settings.ghosts.installConsent.confirmUpdate'),
                 cancelText: t('settings.ghosts.installConsent.cancel'),
               },
               abort.signal,
