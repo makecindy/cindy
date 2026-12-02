@@ -7,7 +7,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike } from '../client.js';
 import {
   PROTOCOL_VERSION,
   DeviceLinkError,
@@ -13126,6 +13126,54 @@ describe('repeated link-open on the controlled device', () => {
       expect(accepts()).toHaveLength(2);
       expect(accepts()[1]).toEqual(accepts()[0]);
       expect(replayed).toEqual([false, true]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：控制端 DeviceLinkClient 收到本机 Agent-Net socket 的 LINK_OPEN_LOST 通知后写出的 link-open。
+ * - Bug／规则依据：2026-12-01 Nara SYNC_TIMEOUT：link-open 写在对端重拨换掉的连接上随它丢了，被控端把可靠帧当作
+ *   建链前丢弃，直到 30 秒请求超时。
+ * - 现有覆盖缺口：没有覆盖 link-open 本身丢失后的重发。
+ * - 最小失败输入：一次 openLink 后收到通知；对照：对端发来的同码帧、已重发过、已取消和睡眠后按墙钟已过期的不重发。
+ * - tier：unit，真实 DeviceLinkClient，fake socket 与 fake 计时器。 */
+describe('link-open lost with a replaced connection', () => {
+  const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
+  const opens = (h: Harness) => h.current().sent.filter(e => e.kind === 'link-open').map(e => e.id);
+  const lost = (h: Harness, id: string, src?: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id,
+    ...(src ? { src } : {}), payload: { code: LINK_OPEN_LOST, message: 'lost', dst: 'desktop' } });
+
+  it('re-sends it once with its id while the caller still waits, never after a cancel or timeout', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 1_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack(); await vi.advanceTimersByTimeAsync(1);
+      const waiting = h.client.openLink('desktop', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const [first] = opens(h);
+      lost(h, first!, 'desktop');
+      expect(opens(h)).toEqual([first]);
+      lost(h, first!); lost(h, first!);
+      expect(opens(h)).toEqual([first, first]);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: first, src: 'desktop', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(waiting).resolves.toMatchObject({ appVersion: '1' });
+
+      const cancelled = h.client.openLink('desktop', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const second = opens(h).at(-1)!;
+      h.client.closeLink('desktop', 'user');
+      lost(h, second);
+      expect(opens(h).filter(id => id === second)).toHaveLength(1);
+      expect(await cancelled).toMatchObject({ code: 'LINK_NOT_OPEN' });
+
+      // 设备睡眠：墙钟已过请求期限，超时计时器还没来得及触发。
+      const slept = h.client.openLink('desktop', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const third = opens(h).at(-1)!;
+      vi.setSystemTime(Date.now() + 1_500);
+      lost(h, third);
+      expect(opens(h).filter(id => id === third)).toHaveLength(1);
+      expect(await slept).toMatchObject({ code: 'INVOKE_TIMEOUT' });
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 });
