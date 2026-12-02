@@ -230,6 +230,7 @@ import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleS
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { countWorkingBashTasks, useBackgroundBashTasks } from '@/hooks/useBackgroundBashTasks';
 import { useSessionBackgroundActivity } from '@/hooks/useSessionBackgroundActivity';
+import { useBackgroundCommandWorkSessionIds } from '@/lib/sessionBackgroundActivityStore';
 import { useRemoteSessionBackgroundTasks } from '@/hooks/useRemoteSessionBackgroundTasks';
 import { workflowAgentVisualState } from '@/features/right-sidebar/plugins/background-tasks/workflowProgressModel';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
@@ -462,7 +463,11 @@ import {
 } from './deferredUiAssignment';
 import { shouldFallbackVendorModel } from './lib/vendorModelFallback';
 import { hasTurnResponse, localizeAgentStatus, remoteResponsePendingStatus, statusAgentLocation } from './lib/localizeAgentStatus';
-import { hasUnpausedQueuedInput, resolveComposerRuntimeStatus } from './lib/queuedInputStatus';
+import {
+  hasUnpausedQueuedInput,
+  resolveComposerBackgroundWork,
+  resolveComposerRuntimeStatus,
+} from './lib/queuedInputStatus';
 import { getStartingInputClientId, hasStartingTerminal, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
@@ -2875,17 +2880,24 @@ function CCAgentSessionContent({
     ? remoteBackground.active
     : backgroundActivity.active;
   const backgroundBashTasks = remoteDeviceId ? remoteBackground.tasks : backgroundBash.tasks;
+  // Agent 在另一台电脑上运行时,后台 Bash 经 cindy_exec 在本机跑:没有本机任务事件,只有 main 按
+  // 执行器上报广播的「后台命令仍在工作」(跑完会自动唤醒会话续跑)。
+  const backgroundCommandWorkSessionIds = useBackgroundCommandWorkSessionIds();
   // 与运行态互斥(turn 一开跑 main 即广播熄灭,这里再加一道渲染守卫防瞬时竞态):
-  // 只在「无 turn 在跑」时才把状态栏切到后台子任务模式。
-  const backgroundTasksActive =
-    (backgroundModelActive || backgroundBashTasks.length > 0) &&
-    !agentStatus.isRunning &&
-    !isStreaming &&
-    Boolean(sessionId);
-  // 插件引擎回答完仍在自己干活:状态栏用插件引擎文案,消息流按进行中显示
-  // (Agent 还没报完成的工具调用带转圈)。内置引擎的后台子任务 / 命令不走这里。
-  const pluginEngineBackgroundWork =
-    backgroundTasksActive && backgroundModelActive && isPluginEngineKind(session?.agentKind);
+  // 只在「无 turn 在跑」时才把状态栏切到后台子任务模式。插件引擎回答完仍在自己干活、或
+  // cindy_exec 后台命令还在跑时,状态栏写「正在后台继续工作」;插件引擎那种消息流还按进行中显示
+  // (Agent 还没报完成的工具调用带转圈)。
+  const composerBackground = resolveComposerBackgroundWork({
+    hasSession: Boolean(sessionId),
+    foregroundRunning: agentStatus.isRunning || isStreaming,
+    modelActive: backgroundModelActive,
+    bashTaskCount: backgroundBashTasks.length,
+    pluginEngine: isPluginEngineKind(session?.agentKind),
+    agentOnAnotherComputer: Boolean(session?.agentDeviceId) && !remoteDeviceId,
+    commandWorkActive: Boolean(sessionId && backgroundCommandWorkSessionIds.has(sessionId)),
+  });
+  const backgroundTasksActive = composerBackground.active;
+  const pluginEngineBackgroundWork = composerBackground.pluginEngineWork;
   // SSH 与 device-link 镜像的 task 终态都可能在断连窗口丢失，不能用本地事件永久撑住状态栏。
   const runningWorkflow = useMemo(
     () => (isRemoteSession || remoteDeviceId ? null : summarizeRunningWorkflow(taskUpdates)),
@@ -7184,7 +7196,7 @@ function CCAgentSessionContent({
                   inputWidth={inputWidth}
                   sideTaskRunning={agentStatus.sideTaskRunning ?? false}
                   backgroundTasksRunning={backgroundTasksActive}
-                  backgroundPluginEngine={pluginEngineBackgroundWork}
+                  backgroundPluginEngine={composerBackground.continuingWork}
                   workflowStatus={runningWorkflow ? composerStatus : undefined}
                   // 仅后台 Bash 在跑(无模型调用)时换专属文案 + 温和停止语义:
                   // 逐任务 stopTask,不关常驻子进程。proxy 信号在时维持原语义
@@ -7204,7 +7216,9 @@ function CCAgentSessionContent({
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
-                    else if (backgroundActivity.active) void backgroundActivity.stopAll();
+                    // cindy_exec 后台命令没有逐个停止的本机任务:与插件引擎一样关闭任务进程,执行器随之
+                    // 结束这些命令(任务可继续)。
+                    else if (backgroundActivity.active || composerBackground.executorWork) void backgroundActivity.stopAll();
                     else void backgroundBash.stopAll();
                   }}
                   rightLeadingSlot={
@@ -8093,8 +8107,9 @@ export function RunningStatusBar({
    */
   backgroundTasksRunning?: boolean;
   /**
-   * 后台模式来自插件引擎:Agent 回答完自己接着干活(不是子任务)。左段换成「正在后台继续工作」
-   * 文案,停止语义不变(关闭插件进程,任务可继续)。
+   * 后台模式是 Agent 自己接着干活(不是子任务):插件引擎回答完仍在工作,或 Agent 在另一台电脑上
+   * 运行时经 cindy_exec 在本机起的后台命令还在跑(跑完会自动续跑)。左段换成「正在后台继续工作」
+   * 文案,停止语义不变(关闭任务进程,任务可继续)。
    */
   backgroundPluginEngine?: boolean;
   /** 本机 Workflow 在运行时的专属状态文案；保留后台停止语义，但优先解释等待进度。 */

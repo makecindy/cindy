@@ -129,6 +129,8 @@ export interface DeviceAgentServiceDeps {
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
   /** 远程执行器（cindy_exec）工作类后台命令自然退出时的自动续跑通道（动态读取，兼容延迟注册）。 */
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
+  /** 远程执行器上仍会唤醒会话的后台命令有没有(见 StartRemoteAgentDeps.backgroundCommandWork)。 */
+  backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   logger: Logger;
 }
 
@@ -866,6 +868,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               },
               cancelQueued: (sid, cid) => deps.backgroundContinuation?.()?.cancelQueued?.(sid, cid) ?? false,
             },
+            ...(deps.backgroundCommandWork
+              ? {
+                  backgroundCommandWork: (sid: string, reporterId: string, working: boolean) =>
+                    deps.backgroundCommandWork?.(sid, reporterId, working),
+                }
+              : {}),
           }
         : {}),
       invoke: poller.invoke,

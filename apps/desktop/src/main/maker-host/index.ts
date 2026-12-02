@@ -272,6 +272,7 @@ import {
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
+import { noteExecutorBackgroundCommandWork } from './claude-session-background-activity.js';
 import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
@@ -2633,6 +2634,8 @@ export function getMaker(): Maker {
         ensureWorktreeReady: (sessionId, signal) =>
           WorktreeManager.ensureBackgroundCheckoutReady(sessionId, signal),
         backgroundContinuation: () => _remoteExecBackgroundContinuation,
+        // 回合先结束、cindy_exec 后台命令还在本机跑：任务列表与状态栏显示仍在后台工作。
+        backgroundCommandWork: noteExecutorBackgroundCommandWork,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),

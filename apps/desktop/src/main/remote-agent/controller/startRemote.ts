@@ -193,6 +193,12 @@ export interface StartRemoteAgentDeps {
   /** 远程执行器（cindy_exec）工作类后台命令自然退出时自动唤醒当前会话。 */
   backgroundContinuation?: RemoteExecBackgroundContinuation;
   /**
+   * 本任务的执行器上「仍在运行、退出时会唤醒会话」的后台命令有没有(与 backgroundContinuation 一起生效)。
+   * 回合在命令跑完前就结束，界面据此显示任务仍在后台工作。`reporterId` 区分同一任务先后的执行器，
+   * 旧执行器关闭时的熄灭不会盖掉新执行器的点亮。
+   */
+  backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
+  /**
    * 在本机抓取网页的出站通道：给 Claude Code 提供 WebFetch(供应商分享的受邀者任务，自带的
    * WebFetch 在对方电脑上已关闭)。缺省时不提供。
    */
@@ -564,6 +570,13 @@ async function prepareAndStartRemoteAgentSession(
         log: deps.log,
       })
     : undefined;
+  // 后台命令就在这台电脑上跑，退出、被结束、执行器关闭都由本机进程事件确定，与和对方的连接断开、
+  // 让出名额、连回无关：指示只跟着它亮灭，不会因断线留在点亮状态。
+  const backgroundWorkReporterId = backgroundNotifier && deps.backgroundCommandWork ? deps.newId() : undefined;
+  const reportBackgroundWork = backgroundWorkReporterId
+    ? (workingCount: number) =>
+        deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
+    : undefined;
   const executor = new RemoteExecutor({
     // tools/list is stateless; use the task's current engine on each request.
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
@@ -579,6 +592,7 @@ async function prepareAndStartRemoteAgentSession(
           backgroundNotificationEpoch: () => backgroundNotifier.currentEpoch(),
           onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier.onJobExited(event, startedEpoch),
           onBackgroundJobObserved: (id) => backgroundNotifier.onJobObserved(id),
+          ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
         }
       : {}),
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
@@ -1442,7 +1456,11 @@ async function prepareAndStartRemoteAgentSession(
         getExecutorCwd: () => executor.getCwd(),
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
-        onAbort: () => backgroundNotifier?.onAbort(),
+        onAbort: () => {
+          backgroundNotifier?.onAbort();
+          // 停止前启动的后台命令跑完也不再唤醒会话，不再算作仍在工作。
+          executor.syncBackgroundWork();
+        },
         onInvalidResumeSession: opts.onInvalidResumeSession,
         // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名；但引擎若省略了 MCP
         // `tool_call_update` 的输出正文，从本机 MCP 桥回填 `tool_result_full`（如 PR 卡片令牌）。
