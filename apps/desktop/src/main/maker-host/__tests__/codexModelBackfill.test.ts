@@ -34,9 +34,24 @@ describe('maybeBackfillCodexModels', () => {
 
   it('已有 codex 模型 → 跳过,不重复起 app-server', async () => {
     const refreshLive = vi.fn(async () => true);
-    const r = await maybeBackfillCodexModels(makeDeps({ hasCodexModels: () => true, refreshLive }));
+    const r = await maybeBackfillCodexModels(
+      makeDeps({ hasCodexModels: () => true, isModelListStale: async () => false, refreshLive }),
+    );
     expect(r).toBe('skipped-has-models');
     expect(refreshLive).not.toHaveBeenCalled();
+  });
+
+  it('已有模型但清单过期 → 仍 live 拉取并广播', async () => {
+    // 回归:更新 Cindy 后启动读到过期的 cache(没有 gpt-6.2),旧实现因「已有模型」
+    // 跳过补拉,gpt-6.2 任务一直显示「模型信息暂不可用」,直到用户手动刷新。
+    const refreshLive = vi.fn(async () => true);
+    const onApplied = vi.fn();
+    const r = await maybeBackfillCodexModels(
+      makeDeps({ hasCodexModels: () => true, isModelListStale: async () => true, refreshLive, onApplied }),
+    );
+    expect(r).toBe('applied');
+    expect(refreshLive).toHaveBeenCalledOnce();
+    expect(onApplied).toHaveBeenCalledOnce();
   });
 
   it('已登录 + 无模型 + live applied → 广播', async () => {
@@ -117,6 +132,22 @@ describe('createCodexModelBackfillCoordinator', () => {
 
     // 边界收口把快照清空(不重置 coordinator)—— 下一次请求必须真的再拉一次。
     hasModels = false;
+    await expect(coordinator.request()).resolves.toBe('applied');
+    expect(refreshLive).toHaveBeenCalledTimes(2);
+  });
+
+  it('过期清单本代拉过一次后,cache 尚未回写也不重复拉;换代后再判过期', async () => {
+    // 测试版实测:model/list 返回早于 models_cache 回写,紧随其后的 auth 事件曾再起一次 app-server。
+    const refreshLive = vi.fn(async () => true);
+    const coordinator = createCodexModelBackfillCoordinator(
+      makeDeps({ hasCodexModels: () => true, isModelListStale: async () => true, refreshLive }),
+    );
+
+    await expect(coordinator.request()).resolves.toBe('applied');
+    await expect(coordinator.request()).resolves.toBe('skipped-has-models');
+    expect(refreshLive).toHaveBeenCalledOnce();
+
+    coordinator.reset();
     await expect(coordinator.request()).resolves.toBe('applied');
     expect(refreshLive).toHaveBeenCalledTimes(2);
   });

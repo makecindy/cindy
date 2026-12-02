@@ -2,6 +2,7 @@ import { app } from 'electron';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { CatalogModel } from '@cindy/model-providers';
+import { isBinaryVersionNotOlder, normalizeBinaryVersion } from '../agent-binaries/binary-version-probe.js';
 import { shouldSuppressLocalCodexAuth } from './codex-auth-invalidation.js';
 import { isNativeProviderAuthBound } from './nativeProviderAuthBinding.js';
 import { mapCodexModelsToCatalog } from './codexModelMapping.js';
@@ -47,6 +48,48 @@ export async function readCodexDiscoveredModels(): Promise<CatalogModel[] | null
     return mapCodexModelsToCatalog(raw);
   } catch {
     return null;
+  }
+}
+
+/** 超过这个时长的 models_cache 不再代表账号当前可用的模型（上游会随时上新）。 */
+export const CODEX_MODELS_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 这份 models_cache 是否需要向上游重新读取。
+ *
+ * 上游持续上新型号，请求还带着 Codex 版本（client_version）：很久以前或由更旧的 Codex
+ * 写下的 cache 可能缺少之后才可用的型号（例如 10 月写下的 cache 没有 gpt-6.2）。账号清单
+ * 是 OpenAI 订阅三个 Harness 唯一的成员来源；cache 过期但里面还有模型时，启动补拉原先会
+ * 直接跳过，新型号要等用户跑一次 Codex 任务或手动刷新才回来。缺少版本或时间、版本早于
+ * 当前 Codex、超过一天都按过期处理。
+ */
+export function isCodexModelsCacheStale(
+  raw: unknown,
+  currentCodexVersion: string,
+  now: number = Date.now(),
+): boolean {
+  if (!raw || typeof raw !== 'object') return true;
+  const { client_version: clientVersion, fetched_at: fetchedAt } = raw as {
+    client_version?: unknown;
+    fetched_at?: unknown;
+  };
+  const cacheVersion =
+    typeof clientVersion === 'string' ? normalizeBinaryVersion(clientVersion) : null;
+  const current = normalizeBinaryVersion(currentCodexVersion);
+  if (!cacheVersion || (current && !isBinaryVersionNotOlder(cacheVersion, current))) return true;
+  const fetched = typeof fetchedAt === 'string' ? Date.parse(fetchedAt) : Number.NaN;
+  return !Number.isFinite(fetched) || now - fetched > CODEX_MODELS_CACHE_MAX_AGE_MS;
+}
+
+/** Cindy 自管 Codex home 的 models_cache 是否过期；读不到也按过期处理，交给补拉判定。 */
+export async function isDesktopCodexModelsCacheStale(currentCodexVersion: string): Promise<boolean> {
+  try {
+    const raw: unknown = JSON.parse(
+      await fsp.readFile(path.join(desktopCodexHome(), 'models_cache.json'), 'utf-8'),
+    );
+    return isCodexModelsCacheStale(raw, currentCodexVersion);
+  } catch {
+    return true;
   }
 }
 
