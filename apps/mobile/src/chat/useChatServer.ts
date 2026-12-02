@@ -53,6 +53,7 @@ interface ChatAccountSession {
   owner: string; realm: ReturnType<typeof getActiveMobileSessionRealm>; authOwner: ReturnType<typeof getMobileAuthOwner>; storeEpoch: number;
   auth: ChatAuth; identity: ChatAccountIdentity;
   current(): boolean; baseUrl(): string; endpoint(): Promise<string>; request: ChatRequest;
+  interruptDiscovery(): void;
   history(human: string): Promise<ChatHistory>;
   peekHistory(human: string): ChatHistory | undefined;
   noteRateLimit(error: unknown): number | undefined;
@@ -87,11 +88,11 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const endpoint = async () => {
     check();
     try { return baseUrl(); } catch { /* An older snapshot may predate the chat endpoint. */ }
-    discovering ??= loadMobileEndpointsForRealm(realm, { refresh: true })
+    const pending = discovering ??= loadMobileEndpointsForRealm(realm, { refresh: true })
       .then(() => { check(); return baseUrl(); })
       .catch(() => { check(); throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); })
-      .finally(() => { discovering = undefined; });
-    return discovering;
+      .finally(() => { if (discovering === pending) discovering = undefined; });
+    return pending;
   };
   const request: ChatRequest = async <T,>(path: string, method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: unknown, actorId?: string, signal?: AbortSignal) => {
     check();
@@ -111,6 +112,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const userId = auth.user?.id ?? '';
   const peekHistory = (human: string) => resolvedHistories.get(human);
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
+    interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
     history(human) {
       let opened = histories.get(human);
@@ -204,7 +206,7 @@ export function useChatClient() {
         await putMobileAttachmentUploadFromFile(url, uri, file.mimeType, {}, { signedHeaders: headers });
       },
     }, file);
-    return { owner, realm, userId: auth.user?.id ?? '', current, baseUrl, endpoint, request, client, upload, uploadAvatar,
+    return { interruptDeliveryReads() { session.interruptDiscovery(); client.interruptPendingReads(); }, owner, realm, userId: auth.user?.id ?? '', current, baseUrl, endpoint, request, client, upload, uploadAvatar,
       knownSelfId: () => session.identity.known?.id,
       rateLimitRemainingMs: session.rateLimitRemainingMs,
       noteRateLimit: session.noteRateLimit,

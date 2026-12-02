@@ -771,6 +771,7 @@ export function chatDegradableMetadataError(error: unknown): boolean {
 export interface ChatAccountIdentity {
   request?: ChatRequest;
   known?: { id: string; at: number; capabilities: ChatMe['capabilities'] };
+  readGeneration?: number;
   reading?: Promise<{ id: string; capabilities: ChatMe['capabilities'] }>;
   peekHistory?: (human: string) => ChatHistory | undefined;
   /** The newest 「群里的 Cindy」 value this account has read for each group, by room revision, keyed by
@@ -807,6 +808,11 @@ export interface ThreadBackfill {
 
 export function createChatServerClient(request: ChatRequest, personalList = createConversationListState(),
   openHistory?: (human: string) => Promise<ChatHistory>, inviteShares?: ChatInviteShares, account: ChatAccountIdentity = {}) {
+  function postMessage(roomId: string, body: ChatSendBody, signal?: AbortSignal) {
+    const path = `/conversations/${chatId(roomId)}/messages`;
+    return signal ? request<ChatMessage>(path, 'POST', body, undefined, signal)
+      : request<ChatMessage>(path, 'POST', body);
+  }
   const threadFailures = new Map<string, { attempts: number; at: number }>();
   /**
    * Newest main-chat page per room for its list row, read only while the snapshot holds nothing said
@@ -917,8 +923,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   if (account.known) adopt(account.known.capabilities);
   async function identity() {
     if (openHistory && account.known && Date.now() - account.known.at < 60_000) { adopt(account.known.capabilities); return account.known.id; }
+    const generation = account.readGeneration;
     const reading = account.reading ??= (async () => {
       const me = await (account.request ?? request)<ChatMe>('/me');
+      if (generation !== account.readGeneration) throw new Error('CHAT_READ_INTERRUPTED');
       if (me.actor.kind !== 'human') throw new Error('INVALID_CHAT_IDENTITY');
       const id = chatId(me.actor.id);
       // As on Desktop, the group's Cindy needs both the capability and a valid actor.
@@ -1124,6 +1132,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const result = await request<{ revoked?: unknown }>(`/conversations/${chatId(roomId)}/invite-links/revoke`, 'POST', { token, operationId }, chatId(managerId));
       if (result?.revoked !== true) throw new Error('CHAT_RESPONSE_INVALID');
       if (shareId) await inviteShares!.revoked(shareId);
+    },
+    interruptPendingReads() {
+      if (account.reading) { account.readGeneration = (account.readGeneration ?? 0) + 1; account.reading = undefined; }
+      personalList.interruptPendingSync();
     },
     async syncListState(force = false) {
       await identity();
@@ -1835,7 +1847,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         operationId, threadRootId: chatId(rootId), readSeq, following,
       });
     },
-    async shareToMain(roomId: string, messageId: string, threadRootId: string, durable?: { body?: ChatSendBody; save(body: ChatSendBody): Promise<void> }) {
+    async shareToMain(roomId: string, messageId: string, threadRootId: string, durable?: { body?: ChatSendBody; signal?: AbortSignal; save(body: ChatSendBody): Promise<void> }) {
       const room = chatId(roomId);
       let body = durable?.body;
       if (body) {
@@ -1863,7 +1875,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         await durable?.save(body);
       }
       try {
-        const result = await request<{ id: string }>(`/conversations/${room}/messages`, 'POST', body);
+        const result = await postMessage(room, body, durable?.signal);
         return { messageId: chatId(result.id), alreadyShared: false };
       } catch (error) {
         if ((error as { code?: string })?.code === 'OPERATION_CONFLICT' || (error instanceof Error && error.message === 'OPERATION_CONFLICT')) {
@@ -1922,9 +1934,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     },
     async send(roomId: string, input: ChatSendInput, durable?: {
       body?: ChatSendBody;
+      signal?: AbortSignal;
       save(body: ChatSendBody): Promise<void>;
     }) {
-      if (durable?.body) return request<ChatMessage>(`/conversations/${chatId(roomId)}/messages`, 'POST', durable.body);
+      if (durable?.body) return postMessage(roomId, durable.body, durable.signal);
       const self = input.mentions.all || input.mentions.allBots ? await identity() : undefined;
       if (input.mentions.allBots && (!supportsMentionAudiences || input.conversationKind === 'direct')) throw new Error('ALL_BOTS_MENTION_DISABLED');
       const key = JSON.stringify([roomId, input.clientId, input.text, input.mentions, input.quote?.messageId, input.threadRootId, input.attachments]);
@@ -1970,7 +1983,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         // The exact body is durable before POST. A lost response/restart must not
         // rebuild its quote or recipients under the same operationId.
         await durable?.save(body);
-        const result = await request<ChatMessage>(`/conversations/${chatId(roomId)}/messages`, 'POST', body);
+        const result = await postMessage(roomId, body, durable?.signal);
         postedQuotes.delete(key);
         return result;
       } catch (error) {

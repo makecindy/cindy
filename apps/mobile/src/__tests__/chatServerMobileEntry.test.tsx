@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   history: new Map<string, string>(),
   historyWriteFails: false,
   focused: true,
+  appState: 'active',
   foreground: new Set<(state: string) => void>(),
   put: vi.fn(async (..._args: unknown[]) => {}),
 }));
@@ -29,7 +30,7 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ putMobileAttachmentUploadFromFile: (...args: unknown[]) => h.put(...args) }));
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
+vi.mock('react-native', () => ({ AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useIsFocused: () => h.focused, useFocusEffect: (fn: any) => useEffect(() => h.focused ? fn() : undefined, [fn, h.focused]) }; });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
@@ -46,6 +47,7 @@ import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
 import { enqueueChatMessage } from '@/chat/chatOutbox';
+import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
 import { createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
@@ -1429,6 +1431,78 @@ it.each([
   expect(posted).toHaveLength(2); expect(posted[1]).toEqual(posted[0]); expect(memberReads).toBe(1);
   expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', chat: { messageId: self } });
   await store.activate('other-account'); expect(store.getSnapshot()).toEqual([]);
+});
+
+// Integration: drive the mounted bridge, real account client and durable store. Manual runner
+// tests miss shared reads across foregrounds and enqueues during an outstanding pass.
+it.each(['identity', 'list', 'post', 'enqueue', 'history'])('drains the mounted outbox with a held %s request', async stage => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  h.auth.accountGeneration = 20 + ['identity', 'list', 'post', 'enqueue', 'history'].indexOf(stage);
+  const account = getMobileAuthOwner().accountKey;
+  const enqueue = (clientId: string) => enqueueChatMessage(mobileDurableOutbox, account, id,
+    { clientId, text: clientId, mentions: { all: false, botIds: [] } }, 0);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const committed = new Map<string, unknown>();
+  const attempts: { operationId: string }[] = [];
+  let paused = false;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    const post = options.method === 'POST' && path.endsWith('/messages');
+    if (post) {
+      const body = options.body;
+      attempts.push(body);
+      committed.set(body.operationId, body);
+    }
+    if (!paused && (stage === 'identity' && path === '/v1/me'
+      || stage === 'list' && path.includes('/conversation-list-state?')
+      || stage === 'history' && path.endsWith('/snapshot')
+      || (stage === 'enqueue' || stage === 'post') && post)) {
+      paused = true;
+      await held;
+      if (stage === 'list') return [{ conversationId: id, revision: 100, hidden: true }];
+      if (stage === 'post') throw new Error('lost response');
+    }
+    if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+    if (path.includes('/conversation-list-state?') || path.includes('/actors')) return [];
+    return original(path, options);
+  });
+  await enqueue('first');
+  if (stage === 'post') await enqueue('second');
+  if (stage === 'history') {
+    const first = mobileDurableOutbox.getSnapshot()[0];
+    await mobileDurableOutbox.update(first, { state: 'confirming', chat: { ...first.chat!, messageId: self } });
+  }
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await render(Bridge);
+    expect(paused).toBe(true);
+    if (stage !== 'post') await act(async () => { await enqueue('second'); });
+    if (stage === 'enqueue') release();
+    else if (stage !== 'history') {
+      for (const state of ['background', 'active']) {
+        h.appState = state;
+        await act(async () => h.foreground.forEach(fn => fn(state)));
+      }
+    }
+    await act(async () => {});
+    const expected = stage === 'history' ? ['second'] : ['first', 'second'];
+    expect([...committed.keys()]).toEqual(expected);
+    if (stage === 'post') {
+      expect(attempts.map(body => body.operationId)).toEqual(['first', 'first', 'second']);
+      expect(attempts[1]).toEqual(attempts[0]);
+    }
+    await act(async () => release());
+    expect(attempts).toHaveLength(expected.length + Number(stage === 'post'));
+    expect(mobileDurableOutbox.getSnapshot().every(row => !!row.chat?.messageId)).toBe(true);
+    if (stage === 'list') {
+      await act(async () => { await enqueue('after-stale-list'); });
+      expect(attempts.at(-1)?.operationId).toBe('after-stale-list');
+    }
+  } finally {
+    h.appState = 'active';
+    await act(async () => release());
+  }
 });
 
 // Review regression (integration): a definitive first-POST rejection is safe to cancel,
