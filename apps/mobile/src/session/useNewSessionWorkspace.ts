@@ -486,6 +486,12 @@ export function useRegisteredProjects(
     rows: RegisteredProjectRow[];
     settled: boolean;
   } | null>(null);
+  // 可用性由「还没定论」翻转成「可达」时 effect 会重跑,但已经发出去的那次读取消不了。
+  // 同一台电脑的重跑接上在途读,不再向被控端发第二份(那份读要 stat 每条登记路径、
+  // 还会扫会话行)。
+  const inFlightRef = useRef<{ deviceId: string; promise: Promise<unknown> } | null>(
+    null,
+  );
   useEffect(() => {
     if (!deviceId) return;
     // 电脑不可达时这次读不会发生:标成已落定,别让调用方一直等(否则既不选目录
@@ -497,14 +503,29 @@ export function useRegisteredProjects(
       return;
     }
     let disposed = false;
-    void withTransientRemoteRetry(
-      async () => {
-        // 换电脑或恢复后重读时,上一轮的重试必须停下,别再打这条读通道。
-        if (disposed) throw new Error("registered projects read superseded");
-        return invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []);
-      },
-      { maxAttempts: REGISTERED_PROJECTS_MAX_ATTEMPTS },
-    ).then(
+    const readRegisteredProjects = (): Promise<unknown> => {
+      const existing = inFlightRef.current;
+      if (existing?.deviceId === deviceId) return existing.promise;
+      const entry: { deviceId: string; promise: Promise<unknown> } = {
+        deviceId,
+        promise: Promise.resolve(),
+      };
+      inFlightRef.current = entry;
+      entry.promise = withTransientRemoteRetry(
+        async () => {
+          // 换电脑时旧电脑的读要停下,别再打这条读通道。
+          if (inFlightRef.current !== entry) {
+            throw new Error("registered projects read superseded");
+          }
+          return invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []);
+        },
+        { maxAttempts: REGISTERED_PROJECTS_MAX_ATTEMPTS },
+      ).finally(() => {
+        if (inFlightRef.current === entry) inFlightRef.current = null;
+      });
+      return entry.promise;
+    };
+    readRegisteredProjects().then(
       (result) => {
         if (!disposed) {
           setState({ deviceId, rows: parseRegisteredProjects(result), settled: true });

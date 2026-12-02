@@ -570,6 +570,8 @@ export function buildNewSessionProjectOptions(input: {
   for (const row of input.registered ?? []) {
     const path = row.path?.trim();
     if (!path) continue;
+    // 与上面会话推导那条路同一个谓词:队友工作区只从队友进入,不进项目选择器。
+    if (isTeammateProjectPath(path)) continue;
     const lastActivityAt = typeof row.lastUsedAt === 'string' ? row.lastUsedAt : '';
     const key = normalizeProjectOrderPath(path);
     const current = byPath.get(key);

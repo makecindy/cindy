@@ -2110,6 +2110,20 @@ describe('new session model', () => {
     expect(buildNewSessionProjectOptions({ sessions: [], registered })).toHaveLength(8);
   });
 
+  it('skips a teammate workspace among the registered projects (#13362)', () => {
+    // 队友工作区只从队友进入,不进项目选择器(与上面会话推导那条路同一个谓词);
+    // 被控端登记表里还留着有活跃任务的队友工作区。
+    const options = buildNewSessionProjectOptions({
+      sessions: [],
+      registered: [
+        { path: '/data/owners/me/bots/teammate/workspace', lastUsedAt: '2026-01-01T00:09:00.000Z' },
+        { path: '/repo/app', lastUsedAt: '2026-01-01T00:05:00.000Z' },
+      ],
+    });
+
+    expect(options.map((option) => option.workingDir)).toEqual(['/repo/app']);
+  });
+
   it('names a registered project by its alias even without sessions (#13362)', () => {
     // 用户改过项目名:任务全部归档后新建页要显示改过的名字,不能退回原始目录名。
     const projectAliases = parseHostProjectAliases('mac-a', [

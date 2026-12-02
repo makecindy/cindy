@@ -457,6 +457,25 @@ describe('new task page reads the host project catalog', () => {
     expect(page.settled).toBe(true);
   });
 
+  it('joins the read already in flight instead of asking the host twice', async () => {
+    // 可用性由「还没定论」翻成「可达」时 effect 重跑,但上一次读已经发出去了:
+    // 接上它,别让被控端把整份登记目录再扫一遍。
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(
+      () => new Promise((resolve) => { resolveCatalog = resolve; }),
+    );
+    const page = await mountRegisteredProjects(invoke, { availability: null });
+
+    await page.setAvailability(true);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    });
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    expect(page.settled).toBe(true);
+  });
+
   it('waits for the catalog before choosing the initial workspace (#13362)', async () => {
     // 项目下的任务全归档 → 会话推导的清单是空的。登记行到达前不能定初始工作区,
     // 否则用户被推进目录浏览器,登记行到了也不会再选。
