@@ -3836,7 +3836,7 @@ describe('mobile group threads', () => {
     h.chat.server = true;
     const reply = message('reply', 2, { threadRootId: rootId, authorKind: 'bot', content: 'Thread reply' });
     await render(threadGroup({ messages: [reply, rootMessage(), message('other', 3, { content: 'Unrelated main message' })] }), 'ready', rootId, '');
-    expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', rootId);
+    expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', rootId, undefined);
     expect(node.textContent).toContain('Original question');
     expect(node.textContent).toContain('Thread reply');
     expect(node.textContent).not.toContain('Unrelated main message');
@@ -5205,4 +5205,54 @@ it.each([
   for (const key of calledKeys) {
     expect(i18n.exists(key, { lng }), `${lng} missing key ${key}`).toBe(true);
   }
+});
+
+// Regression: tapping a group push notification opens with cached history before the fresh read lands.
+// Production entry: BotGroupChatScreen messageId/notificationResponse locate effect; tier: unit/component.
+it('waits for a verified read before alerting or paging backwards when locating a pushed message', async () => {
+  const pushedId = '22222222-2222-4222-8222-222222222222';
+  const missingId = '33333333-3333-4333-8333-333333333333';
+  const loadOlder = vi.fn(async () => {});
+  const cached = group({
+    serverBacked: true,
+    hasMoreBefore: true,
+    messages: [message('m1', 1, { serverSequence: '1', content: 'Cached message' })],
+  });
+  h.chat = {
+    ...h.chat,
+    server: true,
+    verified: false,
+    loadOlder,
+    state: { kind: 'ready', group: cached },
+  };
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: pushedId, notificationResponse: 'id:push-1' }))));
+
+  // Unverified cache must neither alert "no longer available" nor page backwards for a brand-new message.
+  expect(h.alert).not.toHaveBeenCalled();
+  expect(loadOlder).not.toHaveBeenCalled();
+  expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', undefined, 'id:push-1');
+
+  // Fresh network read arrives with the pushed message: locate succeeds with zero alerts or backward paging.
+  const fresh = group({
+    serverBacked: true,
+    hasMoreBefore: false,
+    messages: [
+      message('m1', 1, { serverSequence: '1', content: 'Cached message' }),
+      message(pushedId, 2, { serverSequence: '2', content: 'Just pushed' }),
+    ],
+  });
+  h.chat = { ...h.chat, verified: true, state: { kind: 'ready', group: fresh } };
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: pushedId, notificationResponse: 'id:push-1' }))));
+
+  expect(h.alert).not.toHaveBeenCalled();
+  expect(loadOlder).not.toHaveBeenCalled();
+  expect(h.scrollToItem).toHaveBeenCalled();
+
+  // If a target message is still absent after a verified read with no older history, alert as before.
+  h.alert.mockClear();
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: missingId, notificationResponse: 'id:push-2' }))));
+  expect(h.alert).toHaveBeenCalledWith('groupChat.quote.unavailable');
 });
