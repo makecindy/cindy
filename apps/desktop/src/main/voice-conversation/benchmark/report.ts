@@ -30,16 +30,24 @@ export function formatVoiceConductorMarkdown(report: VoiceConductorBenchmarkRepo
   lines.push('## Model Summary');
   lines.push('');
   lines.push(
-    '| Model | Protocol | Score | Connect | Total Time | Avg Turn | Tools | Final Input / Cache Hit |',
+    '| Model | Protocol | Score | Connect | Total Time | Avg Turn (TTFB) | Tools | Final Input / Cache Hit |',
   );
   lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |');
   for (const m of report.models) {
+    const thoughtsSuffix =
+      m.tokens.totalThoughtsTokens > 0
+        ? `, ${m.tokens.totalThoughtsTokens.toLocaleString()} thoughts`
+        : '';
     const cacheStr =
       m.tokens.finalInputTokens > 0
-        ? `${m.tokens.finalInputTokens.toLocaleString()} (${fmtPct(m.tokens.finalCacheHitPct)})`
+        ? `${m.tokens.finalInputTokens.toLocaleString()} (${fmtPct(m.tokens.finalCacheHitPct)}${thoughtsSuffix})`
         : '-';
+    const turnStr =
+      typeof m.avgFirstAudioMs === 'number'
+        ? `${fmtMs(m.avgTurnMs)} (${fmtMs(m.avgFirstAudioMs)})`
+        : fmtMs(m.avgTurnMs);
     lines.push(
-      `| \`${m.modelId}\` | \`${m.protocol}\` | **${scoreLabel(m)}** | ${fmtMs(m.connectMs)} | ${fmtMs(m.totalDurationMs)} | ${fmtMs(m.avgTurnMs)} | ${m.totalToolCalls} | ${cacheStr} |`,
+      `| \`${m.modelId}\` | \`${m.protocol}\` | **${scoreLabel(m)}** | ${fmtMs(m.connectMs)} | ${fmtMs(m.totalDurationMs)} | ${turnStr} | ${m.totalToolCalls} | ${cacheStr} |`,
     );
   }
 
@@ -129,12 +137,18 @@ export function formatVoiceConductorTerminal(report: VoiceConductorBenchmarkRepo
     `\n=== Voice Conductor Benchmark (${report.mode}, target=${report.targetKind}) ===`,
   );
   for (const m of report.models) {
+    const thoughtsSuffix =
+      m.tokens.totalThoughtsTokens > 0
+        ? ` / ${m.tokens.totalThoughtsTokens} thoughts`
+        : '';
     const cacheStr =
       m.tokens.finalInputTokens > 0
-        ? `${m.tokens.finalInputTokens} in / ${fmtPct(m.tokens.finalCacheHitPct)} cached`
+        ? `${m.tokens.finalInputTokens} in / ${fmtPct(m.tokens.finalCacheHitPct)} cached${thoughtsSuffix}`
         : 'n/a';
+    const ttfbStr =
+      typeof m.avgFirstAudioMs === 'number' ? `, avg TTFB ${fmtMs(m.avgFirstAudioMs)}` : '';
     lines.push(
-      `\nModel: ${m.modelId} [${m.protocol}]  Score: ${scoreLabel(m)}  Total: ${fmtMs(m.totalDurationMs)} (connect ${fmtMs(m.connectMs)}, avg turn ${fmtMs(m.avgTurnMs)})  Tools: ${m.totalToolCalls}  Tokens: ${cacheStr}`,
+      `\nModel: ${m.modelId} [${m.protocol}]  Score: ${scoreLabel(m)}  Total: ${fmtMs(m.totalDurationMs)} (connect ${fmtMs(m.connectMs)}, avg turn ${fmtMs(m.avgTurnMs)}${ttfbStr})  Tools: ${m.totalToolCalls}  Tokens: ${cacheStr}`,
     );
     for (const t of m.turns) {
       if (t.skipped) {
@@ -146,8 +160,10 @@ export function formatVoiceConductorTerminal(report: VoiceConductorBenchmarkRepo
         ? t.toolCalls.map((tc) => tc.name).join('->')
         : 'none';
       const spoken = t.transcripts.join(' / ').slice(0, 96);
+      const turnTtfb =
+        typeof t.firstAudioMs === 'number' ? `, ttfb=${fmtMs(t.firstAudioMs)}` : '';
       lines.push(
-        `  [${status}] ${t.id} (${fmtMs(t.durationMs)}, tools=${tools}) ${t.title}`,
+        `  [${status}] ${t.id} (${fmtMs(t.durationMs)}${turnTtfb}, tools=${tools}) ${t.title}`,
       );
       if (spoken) lines.push(`         Spoken: ${spoken}`);
       for (const c of t.checks) {

@@ -1,6 +1,6 @@
 # Voice Conductor Benchmark
 
-Repeatable text-driven evaluation suite for realtime voice models (`cindy/realtime`, `cindy/realtime-pro`, Qwen Audio Realtime, GLM Realtime, and future realtime providers).
+Repeatable text-driven evaluation suite for realtime voice models (`cindy/realtime`, `cindy/realtime-pro`, Qwen Audio Realtime, GLM Realtime, Gemini Live `BidiGenerateContent`, and future realtime providers).
 
 Unlike audio-only manual tests, this benchmark injects user turns over the live WebSocket via `RealtimeVoiceSession.sendTextTurn(...)` (`conversation.item.create` + `response.create`) and executes the **exact production** `RealtimeVoiceSession`, `RealtimeProtocolAdapter`, `nativeVoiceCallInstructions`, and `matchesVoiceTaskQuery` code paths.
 
@@ -46,6 +46,20 @@ pnpm benchmark:voice-conductor --live \
 ```
 
 You can also pass an explicit full WebSocket URL via `--url` / `CINDY_REALTIME_URL` when benchmarking a single model.
+
+### 2b. Live Gemini Live (`BidiGenerateContent`, e.g. `gemini-4-live`)
+
+Sweep thinking levels (`minimal`, `low`, `medium`, `high`) directly against Google's `BidiGenerateContent` WebSocket API without persisting any key:
+
+```bash
+GEMINI_API_KEY="$GEMINI_API_KEY" \
+pnpm benchmark:voice-conductor --live \
+  --protocol gemini-live \
+  --models gemini-4-live \
+  --thinking-levels minimal,low,high \
+  --out /tmp/gemini-bench.json \
+  --md /tmp/gemini-bench.md
+```
 
 ### 3. Live Cindy Gateway via Isolated Desktop Dev Sandbox (`--cdp`)
 

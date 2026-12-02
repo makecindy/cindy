@@ -8,15 +8,16 @@ import {
 } from '../index.js';
 
 describe('Voice Conductor Benchmark suite', () => {
-  it('runs deterministic offline loopback benchmark across sequential, parallel, and compact GLM profiles', async () => {
+  it('runs deterministic offline loopback benchmark across sequential, parallel, compact GLM, and Gemini Live profiles', async () => {
     const report = await runOfflineVoiceConductorBenchmark({ targetKind: 'companion' });
     expect(report.suite).toBe('voice-conductor-benchmark');
     expect(report.mode).toBe('offline');
-    expect(report.models).toHaveLength(3);
+    expect(report.models).toHaveLength(4);
 
     const mini = report.models.find((m) => m.modelId === 'offline/sequential-mini')!;
     const pro = report.models.find((m) => m.modelId === 'offline/parallel-pro')!;
     const glm = report.models.find((m) => m.modelId === 'offline/glm-compact')!;
+    const gemini = report.models.find((m) => m.modelId === 'offline/gemini-live (LOW)')!;
 
     expect(mini.passed).toBe(8);
     expect(mini.failed).toBe(0);
@@ -41,11 +42,24 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(glm.skipped).toBe(1);
     expect(glm.turns.find((t) => t.id === 'S3')?.skipped).toBe(true);
 
+    expect(gemini.protocol).toBe('gemini-live');
+    expect(gemini.thinkingLevel).toBe('LOW');
+    expect(gemini.passed).toBe(8);
+    expect(gemini.failed).toBe(0);
+    expect(gemini.tokens.totalThoughtsTokens).toBeGreaterThan(0);
+    expect(gemini.turns.find((t) => t.id === 'S3')?.toolCalls.map((tc) => tc.name)).toEqual([
+      'list_tasks',
+      'open_task',
+      'get_chat_state',
+    ]);
+
     const md = formatVoiceConductorMarkdown(report);
     expect(md).toContain('# Voice Conductor Benchmark Report');
     expect(md).toContain('`offline/sequential-mini`');
     expect(md).toContain('`offline/parallel-pro`');
     expect(md).toContain('`offline/glm-compact`');
+    expect(md).toContain('`offline/gemini-live (LOW)`');
+    expect(md).toContain('thoughts');
     expect(md).toContain('SKIP (compact 4-tool tier on glm-realtime)');
 
     const term = formatVoiceConductorTerminal(report);

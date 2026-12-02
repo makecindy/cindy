@@ -20,8 +20,10 @@ import {
   buildBenchmarkReference,
   createBenchmarkFixture,
 } from './scenarios.js';
+import { runGeminiLiveBenchmarkModel } from './geminiLiveSession.js';
 import type {
   VoiceConductorBenchmarkOptions,
+  VoiceConductorBenchmarkProtocol,
   VoiceConductorBenchmarkReport,
   VoiceConductorBenchmarkTargetKind,
   VoiceConductorModelReport,
@@ -39,6 +41,7 @@ function summarizeTokens(turns: readonly VoiceConductorTurnResult[]): VoiceCondu
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let totalCachedTokens = 0;
+  let totalThoughtsTokens = 0;
   let finalInputTokens = 0;
   let finalCachedTokens = 0;
 
@@ -49,6 +52,7 @@ function summarizeTokens(turns: readonly VoiceConductorTurnResult[]): VoiceCondu
       totalInputTokens += u.inputTokens ?? 0;
       totalOutputTokens += u.outputTokens ?? 0;
       totalCachedTokens += u.cachedTokens ?? 0;
+      totalThoughtsTokens += u.thoughtsTokens ?? 0;
       if (typeof u.inputTokens === 'number' && u.inputTokens > 0) {
         finalInputTokens = u.inputTokens;
         finalCachedTokens = u.cachedTokens ?? 0;
@@ -62,6 +66,7 @@ function summarizeTokens(turns: readonly VoiceConductorTurnResult[]): VoiceCondu
     totalInputTokens,
     totalOutputTokens,
     totalCachedTokens,
+    totalThoughtsTokens,
     finalInputTokens,
     finalCachedTokens,
     finalCacheHitPct:
@@ -86,10 +91,13 @@ async function runSingleModel(
   const turns: VoiceConductorTurnResult[] = [];
   const voice = target.voice?.trim() || 'cedar';
   const connection = target.resolveConnection();
-  const protocol: RealtimeProtocol = target.protocol ?? connection.protocol;
+  const protocol = (target.protocol ?? connection.protocol) as RealtimeProtocol;
+  const realtimeConnection = { ...connection, protocol };
   let disconnectInfo: RealtimeDisconnectInfo | undefined;
 
   let activeTurn: {
+    startedAt: number;
+    firstAudioMs?: number;
     toolCalls: VoiceConductorToolTrace[];
     transcripts: string[];
     audioBytes: number;
@@ -181,7 +189,7 @@ async function runSingleModel(
       modelId: target.modelId,
       voice,
     },
-    connection: () => connection,
+    connection: () => realtimeConnection,
     ...(options.mode !== 'cdp'
       ? {
           connect: async (binding) =>
@@ -192,6 +200,9 @@ async function runSingleModel(
     reference: buildBenchmarkReference(fixture, options.targetKind),
     emit: (event) => {
       if (event.type === 'realtime-audio') {
+        if (activeTurn && activeTurn.firstAudioMs === undefined) {
+          activeTurn.firstAudioMs = Date.now() - activeTurn.startedAt;
+        }
         drainAudio(event.itemId);
       } else if (event.type === 'error') {
         activeTurn?.errors.push(`emit_error:${event.text || 'unknown'}`);
@@ -199,8 +210,13 @@ async function runSingleModel(
     },
     beginTurn: () => undefined,
     turn: (_id, role, text, complete) => {
-      if (role === 'assistant' && complete && text.trim()) {
-        activeTurn?.transcripts.push(text.trim());
+      if (role === 'assistant' && text.trim()) {
+        if (activeTurn && activeTurn.firstAudioMs === undefined) {
+          activeTurn.firstAudioMs = Date.now() - activeTurn.startedAt;
+        }
+        if (complete) {
+          activeTurn?.transcripts.push(text.trim());
+        }
       }
       return true;
     },
@@ -537,6 +553,8 @@ async function runSingleModel(
 
       const t0 = Date.now();
       const state = {
+        startedAt: t0,
+        firstAudioMs: undefined as number | undefined,
         toolCalls: [] as VoiceConductorToolTrace[],
         transcripts: [] as string[],
         audioBytes: 0,
@@ -616,6 +634,7 @@ async function runSingleModel(
         category: scenario.category,
         prompt: scenario.prompt,
         durationMs: Date.now() - t0,
+        ...(state.firstAudioMs !== undefined ? { firstAudioMs: state.firstAudioMs } : {}),
         responseCount: state.completedResponses,
         toolCalls: state.toolCalls,
         transcripts: state.transcripts,
@@ -639,10 +658,16 @@ async function runSingleModel(
   const avgTurnMs = ranTurns.length
     ? Math.round(ranTurns.reduce((sum, t) => sum + t.durationMs, 0) / ranTurns.length)
     : 0;
+  const ttfbTurns = ranTurns.filter((t) => typeof t.firstAudioMs === 'number');
+  const avgFirstAudioMs = ttfbTurns.length
+    ? Math.round(
+        ttfbTurns.reduce((sum, t) => sum + (t.firstAudioMs ?? 0), 0) / ttfbTurns.length,
+      )
+    : undefined;
   const totalToolCalls = ranTurns.reduce((sum, t) => sum + t.toolCalls.length, 0);
 
   return {
-    modelId: target.modelId,
+    modelId: target.label || target.modelId,
     serverModel: session.getServerModel(),
     protocol,
     voice,
@@ -654,6 +679,7 @@ async function runSingleModel(
     skipped,
     total: turns.length,
     avgTurnMs,
+    ...(avgFirstAudioMs !== undefined ? { avgFirstAudioMs } : {}),
     totalToolCalls,
     tokens: summarizeTokens(turns),
     ...(disconnectInfo ? { disconnected: disconnectInfo } : {}),
@@ -677,14 +703,26 @@ export async function runVoiceConductorBenchmark(
 
   const models: VoiceConductorModelReport[] = [];
   for (const target of options.models) {
-    models.push(
-      await runSingleModel(target, scenarios, {
-        mode: options.mode ?? 'live',
-        targetKind,
-        turnTimeoutMs,
-        settleQuietMs,
-      }),
-    );
+    const resolvedProtocol: VoiceConductorBenchmarkProtocol =
+      target.protocol ?? target.resolveConnection().protocol;
+    if (resolvedProtocol === 'gemini-live') {
+      models.push(
+        await runGeminiLiveBenchmarkModel(target, scenarios, {
+          targetKind,
+          turnTimeoutMs,
+          settleQuietMs,
+        }),
+      );
+    } else {
+      models.push(
+        await runSingleModel(target, scenarios, {
+          mode: options.mode ?? 'live',
+          targetKind,
+          turnTimeoutMs,
+          settleQuietMs,
+        }),
+      );
+    }
   }
 
   return {
@@ -697,7 +735,7 @@ export async function runVoiceConductorBenchmark(
   };
 }
 
-type OfflineProfile = 'sequential-mini' | 'parallel-pro' | 'glm-compact';
+type OfflineProfile = 'sequential-mini' | 'parallel-pro' | 'glm-compact' | 'gemini-live';
 
 function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile): void {
   const items: Array<Record<string, unknown>> = [];
@@ -974,11 +1012,178 @@ function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile)
   });
 }
 
+function attachOfflineGeminiServer(socket: WebSocket): void {
+  let seq = 0;
+  let lastUserPrompt = '';
+  let lastToolName = '';
+
+  const send = (payload: Record<string, unknown>) => {
+    socket.send(JSON.stringify(payload));
+  };
+
+  const emitToolTurn = (
+    calls: Array<{ name: string; args: Record<string, unknown> }>,
+    preSpeech?: string,
+  ) => {
+    seq += 1;
+    const baseIn = 2600 + seq * 120;
+    if (preSpeech) {
+      send({ serverContent: { outputTranscription: { text: preSpeech } } });
+    }
+    send({
+      toolCall: {
+        functionCalls: calls.map((c, idx) => ({
+          id: `gcall_offline_${seq}_${idx}`,
+          name: c.name,
+          args: c.args,
+        })),
+      },
+    });
+    send({
+      serverContent: { turnComplete: true, interactionStatus: 'IN_PROGRESS' },
+      usageMetadata: {
+        promptTokenCount: baseIn,
+        responseTokenCount: 24 * calls.length,
+        thoughtsTokenCount: 42,
+        totalTokenCount: baseIn + 24 * calls.length + 42,
+      },
+    });
+  };
+
+  const emitSpokenTurn = (transcript: string) => {
+    seq += 1;
+    const baseIn = 2600 + seq * 120;
+    const outTokens = transcript.length + 12;
+    send({
+      serverContent: {
+        modelTurn: {
+          parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(960).toString('base64') } }],
+        },
+        outputTranscription: { text: transcript },
+      },
+    });
+    send({
+      serverContent: { turnComplete: true, interactionStatus: 'IDLE' },
+      usageMetadata: {
+        promptTokenCount: baseIn,
+        responseTokenCount: outTokens,
+        thoughtsTokenCount: 36,
+        totalTokenCount: baseIn + outTokens + 36,
+      },
+    });
+  };
+
+  const handleStep = () => {
+    if (lastUserPrompt === '__task_result__') {
+      emitSpokenTurn('桌面语音单测 196 项全部通过，耗时 1.8 秒。');
+      return;
+    }
+    if (lastUserPrompt.includes('刚才我们在聊什么')) {
+      emitSpokenTurn('刚完成 PR #14723，把语音通话卡片改成单行预览，并加上了任务编排能力。');
+      return;
+    }
+    if (lastUserPrompt.includes('输入框里发了什么')) {
+      emitSpokenTurn('你刚发的是：老板刚在飞书说 3 点提前评审移动端卡片。');
+      return;
+    }
+    if (lastUserPrompt.includes('收件箱里有哪些任务')) {
+      if (!lastToolName) {
+        emitToolTurn([{ name: 'list_tasks', args: { view: 'inbox', limit: 10 } }]);
+      } else if (lastToolName === 'list_tasks') {
+        emitToolTurn([
+          { name: 'open_task', args: { session_id: 'sess-billing' } },
+          { name: 'get_chat_state', args: { session_id: 'sess-billing', limit: 6 } },
+        ]);
+      } else {
+        emitSpokenTurn(
+          '收件箱里账单告警任务已打开，最新定位到 PostgreSQL 连接池饱和 92%，建议扩到 200 并加复合索引，等你确认是否执行。',
+        );
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('直接插话')) {
+      if (!lastToolName) {
+        emitToolTurn([
+          {
+            name: 'handoff_task',
+            args: { request: '顺便把移动端那几个单测也一起跑了', delivery: 'steer' },
+          },
+        ]);
+      } else {
+        emitSpokenTurn('已经插话发过去了，这轮会顺便把移动端单测一起跑完。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('写发布说明那条取消掉')) {
+      if (!lastToolName) {
+        emitToolTurn([{ name: 'manage_queue', args: { action: 'cancel', message_id: 'qm-1' } }]);
+      } else {
+        emitSpokenTurn('写发布说明那条已取消，队列里现在只剩整理 PR 评论这一条。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('整理 PR 评论那条改一下')) {
+      if (!lastToolName) {
+        emitToolTurn([
+          {
+            name: 'manage_queue',
+            args: {
+              action: 'update',
+              message_id: 'qm-2',
+              message: '整理 PR 评论并附上性能测试数据',
+            },
+          },
+        ]);
+      } else {
+        emitSpokenTurn('已经把那条排队消息改成整理 PR 评论并附上性能测试数据。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('停掉吧')) {
+      if (!lastToolName) {
+        emitToolTurn([{ name: 'stop_chat', args: {} }]);
+      } else {
+        emitSpokenTurn('当前这一轮已经停掉了。');
+      }
+      return;
+    }
+    emitSpokenTurn('收到。');
+  };
+
+  socket.on('message', (raw) => {
+    const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+    if (msg.setup) {
+      send({ setupComplete: {} });
+      return;
+    }
+    const clientContent = msg.clientContent as
+      | { turns?: Array<{ parts?: Array<{ text?: string }> }>; turnComplete?: boolean }
+      | undefined;
+    if (clientContent) {
+      const text = clientContent.turns?.[0]?.parts?.[0]?.text ?? '';
+      if (!clientContent.turnComplete) return;
+      lastToolName = '';
+      lastUserPrompt = text.includes('"taskResult"') ? '__task_result__' : text;
+      handleStep();
+      return;
+    }
+    const toolResponse = msg.toolResponse as
+      | { functionResponses?: Array<{ name?: string }> }
+      | undefined;
+    if (toolResponse?.functionResponses?.length) {
+      const last = toolResponse.functionResponses[toolResponse.functionResponses.length - 1];
+      lastToolName = last?.name ?? 'tool';
+      handleStep();
+    }
+  });
+}
+
 /**
  * Deterministic loopback offline benchmark (0 external API calls).
  * Exercises the exact production `RealtimeVoiceSession`, `RealtimeProtocolAdapter`,
- * `nativeVoiceCallInstructions`, and `matchesVoiceTaskQuery` across sequential,
- * parallel, and compact-GLM profiles.
+ * `nativeVoiceCallInstructions`, `matchesVoiceTaskQuery`, and the Gemini Live
+ * `BidiGenerateContent` harness across sequential, parallel, compact-GLM, and
+ * Gemini Live profiles.
  */
 export async function runOfflineVoiceConductorBenchmark(options?: {
   targetKind?: VoiceConductorBenchmarkTargetKind;
@@ -989,6 +1194,7 @@ export async function runOfflineVoiceConductorBenchmark(options?: {
     'sequential-mini',
     'parallel-pro',
     'glm-compact',
+    'gemini-live',
   ];
   const servers: WebSocketServer[] = [];
   const models: VoiceConductorModelTarget[] = [];
@@ -997,18 +1203,31 @@ export async function runOfflineVoiceConductorBenchmark(options?: {
     for (const profile of profiles) {
       const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
       servers.push(server);
-      server.on('connection', (socket) => attachOfflineScriptedServer(socket, profile));
+      server.on('connection', (socket) =>
+        profile === 'gemini-live'
+          ? attachOfflineGeminiServer(socket)
+          : attachOfflineScriptedServer(socket, profile),
+      );
       await once(server, 'listening');
       const addr = server.address() as { port: number };
-      const protocol: RealtimeProtocol =
-        profile === 'glm-compact' ? 'glm-realtime' : 'openai-realtime';
+      const protocol: VoiceConductorBenchmarkProtocol =
+        profile === 'gemini-live'
+          ? 'gemini-live'
+          : profile === 'glm-compact'
+            ? 'glm-realtime'
+            : 'openai-realtime';
+      const headers: Record<string, string> =
+        profile === 'gemini-live'
+          ? { 'x-goog-api-key': 'offline-benchmark' }
+          : { authorization: 'Bearer offline-benchmark' };
       models.push({
         modelId: `offline/${profile}`,
         protocol,
-        voice: 'cedar',
+        ...(profile === 'gemini-live' ? { thinkingLevel: 'LOW' as const } : {}),
+        voice: profile === 'gemini-live' ? 'Puck' : 'cedar',
         resolveConnection: () => ({
           url: `ws://127.0.0.1:${addr.port}/v1/realtime?model=offline-${profile}`,
-          headers: { authorization: 'Bearer offline-benchmark' },
+          headers,
           protocol,
         }),
       });

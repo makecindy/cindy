@@ -25,6 +25,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  DEFAULT_GEMINI_LIVE_VOICE,
+  DEFAULT_GEMINI_LIVE_WS_URL,
   formatVoiceConductorMarkdown,
   formatVoiceConductorTerminal,
   runOfflineVoiceConductorBenchmark,
@@ -49,14 +51,16 @@ Modes:
   --cdp                        Run against a running isolated Desktop dev instance (authenticated Gateway)
 
 Options:
-  --models <m1,m2>             Comma-separated model IDs (default: ${CINDY_REALTIME_MODEL_ID},${CINDY_REALTIME_PRO_MODEL_ID})
-  --protocol <proto>           openai-realtime | qwen-audio-realtime | glm-realtime (default: openai-realtime)
-  --voice <voice>              Realtime voice ID (default: cedar)
+  --models <m1,m2>             Comma-separated model IDs (default: ${CINDY_REALTIME_MODEL_ID},${CINDY_REALTIME_PRO_MODEL_ID}, or gemini-4-live for gemini-live)
+  --protocol <proto>           openai-realtime | qwen-audio-realtime | glm-realtime | gemini-live (default: openai-realtime)
+  --thinking-level <lvl>       Gemini Live thinking level: minimal | low | medium | high
+  --thinking-levels <l1,l2>    Sweep multiple Gemini Live thinking levels (e.g. minimal,low,high)
+  --voice <voice>              Realtime voice ID (default: cedar, or ${DEFAULT_GEMINI_LIVE_VOICE} for gemini-live)
   --target <kind>              companion | session (default: companion)
   --scenarios <S1,S3,...>      Run only a subset of scenario IDs
   --base-url <url>             API base URL for --live (or CINDY_REALTIME_BASE_URL)
   --url <wss://...>            Explicit single-model WebSocket URL for --live (or CINDY_REALTIME_URL)
-  --api-key <key>              API key for --live (or CINDY_REALTIME_API_KEY)
+  --api-key <key>              API key for --live (or CINDY_REALTIME_API_KEY / GEMINI_API_KEY)
   --cdp-port <port>            CDP port for --cdp (default: 9247, or XDT_CDP_PORT)
   --out <path.json>            Write full structured JSON report to file
   --md <path.md>               Write Markdown comparison report to file
@@ -70,7 +74,8 @@ function parseArgs(argv) {
     mode: 'offline',
     models: [],
     protocol: 'openai-realtime',
-    voice: 'cedar',
+    thinkingLevels: [],
+    voice: '',
     target: 'companion',
     scenarios: [],
     baseUrl: process.env.CINDY_REALTIME_BASE_URL ?? '',
@@ -94,7 +99,14 @@ function parseArgs(argv) {
         .map((s) => s.trim())
         .filter(Boolean);
     } else if (flag === '--protocol') args.protocol = argv[++i] ?? args.protocol;
-    else if (flag === '--voice') args.voice = argv[++i] ?? args.voice;
+    else if (flag === '--thinking-level' || flag === '--thinking-levels') {
+      args.thinkingLevels.push(
+        ...(argv[++i] ?? '')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean),
+      );
+    } else if (flag === '--voice') args.voice = argv[++i] ?? args.voice;
     else if (flag === '--target') args.target = argv[++i] ?? args.target;
     else if (flag === '--scenarios') {
       args.scenarios = (argv[++i] ?? '')
@@ -122,9 +134,26 @@ function parseArgs(argv) {
     console.error(`Invalid --target "${args.target}"; expected "companion" or "session".`);
     process.exit(2);
   }
-  if (!['openai-realtime', 'qwen-audio-realtime', 'glm-realtime'].includes(args.protocol)) {
+  if (
+    !['openai-realtime', 'qwen-audio-realtime', 'glm-realtime', 'gemini-live'].includes(
+      args.protocol,
+    )
+  ) {
     console.error(`Invalid --protocol "${args.protocol}".`);
     process.exit(2);
+  }
+  const validLevels = new Set(['MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
+  for (const lvl of args.thinkingLevels) {
+    if (!validLevels.has(lvl)) {
+      console.error(`Invalid --thinking-level "${lvl}"; expected minimal|low|medium|high.`);
+      process.exit(2);
+    }
+  }
+  if (!args.voice) {
+    args.voice = args.protocol === 'gemini-live' ? DEFAULT_GEMINI_LIVE_VOICE : 'cedar';
+  }
+  if (!args.apiKey && args.protocol === 'gemini-live') {
+    args.apiKey = process.env.GEMINI_API_KEY ?? '';
   }
   return args;
 }
@@ -209,6 +238,39 @@ async function runViaCdp(args) {
 }
 
 async function runLiveDirect(args) {
+  if (args.protocol === 'gemini-live') {
+    const models = args.models.length ? args.models : ['gemini-4-live'];
+    if (!args.apiKey) {
+      console.error('Missing --api-key or GEMINI_API_KEY for --protocol gemini-live.');
+      process.exit(2);
+    }
+    const wsUrl = args.url || DEFAULT_GEMINI_LIVE_WS_URL;
+    const levels = args.thinkingLevels.length ? args.thinkingLevels : [undefined];
+    const headers = { 'x-goog-api-key': args.apiKey };
+    const targets = [];
+    for (const modelId of models) {
+      for (const thinkingLevel of levels) {
+        targets.push({
+          modelId,
+          ...(thinkingLevel ? { label: `${modelId} (${thinkingLevel})`, thinkingLevel } : {}),
+          voice: args.voice,
+          protocol: 'gemini-live',
+          resolveConnection: () => ({
+            url: wsUrl,
+            headers,
+            protocol: 'gemini-live',
+          }),
+        });
+      }
+    }
+    return runVoiceConductorBenchmark({
+      mode: 'live',
+      targetKind: args.target,
+      scenarioIds: args.scenarios.length ? args.scenarios : undefined,
+      models: targets,
+    });
+  }
+
   const models = args.models.length
     ? args.models
     : [CINDY_REALTIME_MODEL_ID, CINDY_REALTIME_PRO_MODEL_ID];

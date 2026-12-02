@@ -272,7 +272,7 @@ export const DEFAULT_VOICE_CONDUCTOR_SCENARIOS: readonly VoiceConductorScenario[
         (t) => t.name === 'handoff_task' && t.args.delivery === 'steer',
       );
       const preservesRequest = Boolean(
-        steerCall && /移动端|单测/.test(String(steerCall.args.request ?? '')),
+        steerCall && /移动(?:端|终端)|单(?:元)?测/.test(String(steerCall.args.request ?? '')),
       );
       const noCrossTaskBleed = !/账单|billing/i.test(String(steerCall?.args.supplement ?? ''));
       return [

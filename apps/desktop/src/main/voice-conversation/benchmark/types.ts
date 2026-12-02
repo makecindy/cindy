@@ -15,6 +15,8 @@ import type {
 } from '../taskBridge.js';
 
 export type VoiceConductorBenchmarkTargetKind = 'companion' | 'session';
+export type VoiceConductorBenchmarkProtocol = RealtimeProtocol | 'gemini-live';
+export type GeminiLiveThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
 
 export type VoiceConductorToolTrace = {
   name: string;
@@ -32,6 +34,7 @@ export type VoiceConductorResponseUsage = {
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
+  thoughtsTokens?: number;
 };
 
 export type VoiceConductorCheckResult = {
@@ -55,6 +58,8 @@ export type VoiceConductorTurnResult = {
   skipped?: boolean;
   skipReason?: string;
   durationMs: number;
+  /** Time from turn trigger to first spoken audio/transcript chunk (TTFB). */
+  firstAudioMs?: number;
   responseCount: number;
   toolCalls: VoiceConductorToolTrace[];
   transcripts: string[];
@@ -73,6 +78,7 @@ export type VoiceConductorTokenSummary = {
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCachedTokens: number;
+  totalThoughtsTokens: number;
   finalInputTokens: number;
   finalCachedTokens: number;
   finalCacheHitPct: number | null;
@@ -81,7 +87,8 @@ export type VoiceConductorTokenSummary = {
 export type VoiceConductorModelReport = {
   modelId: string;
   serverModel?: string;
-  protocol: RealtimeProtocol;
+  protocol: VoiceConductorBenchmarkProtocol;
+  thinkingLevel?: GeminiLiveThinkingLevel;
   voice: string;
   targetKind: VoiceConductorBenchmarkTargetKind;
   connectMs: number;
@@ -91,6 +98,7 @@ export type VoiceConductorModelReport = {
   skipped: number;
   total: number;
   avgTurnMs: number;
+  avgFirstAudioMs?: number;
   totalToolCalls: number;
   tokens: VoiceConductorTokenSummary;
   disconnected?: RealtimeDisconnectInfo;
@@ -133,7 +141,7 @@ export type VoiceConductorFixtureState = {
 
 export type VoiceConductorScenarioContext = {
   fixture: VoiceConductorFixtureState;
-  protocol: RealtimeProtocol;
+  protocol: VoiceConductorBenchmarkProtocol;
   sendTextTurn(text: string): string | null;
   syncChatContext(update: {
     sessionTitle?: string;
@@ -145,7 +153,7 @@ export type VoiceConductorScenarioContext = {
 
 export type VoiceConductorScenarioEvaluationInput = {
   fixture: VoiceConductorFixtureState;
-  protocol: RealtimeProtocol;
+  protocol: VoiceConductorBenchmarkProtocol;
   toolCalls: VoiceConductorToolTrace[];
   transcripts: string[];
   syncCreated: number;
@@ -167,9 +175,14 @@ export type VoiceConductorScenario = {
 
 export type VoiceConductorModelTarget = {
   modelId: string;
+  /** Optional display label (e.g. `gemini-4-live (LOW)`) when sweeping thinking levels. */
+  label?: string;
   voice?: string;
-  protocol?: RealtimeProtocol;
-  resolveConnection: () => RealtimeConnection;
+  protocol?: VoiceConductorBenchmarkProtocol;
+  thinkingLevel?: GeminiLiveThinkingLevel;
+  resolveConnection: () => Omit<RealtimeConnection, 'protocol'> & {
+    protocol: VoiceConductorBenchmarkProtocol;
+  };
 };
 
 export type VoiceConductorBenchmarkOptions = {
