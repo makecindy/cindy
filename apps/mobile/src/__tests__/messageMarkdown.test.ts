@@ -2446,6 +2446,39 @@ describe('root reference links and images', () => {
     expect(parseMobileMarkdown(ordinaryParagraph)[0]).toMatchObject({ inlines: [{ type: 'text', text: '[site][s]' }] });
   });
 
+  it('retains the physical line of a raw-element tag after a cached prose prefix', () => {
+    const prefix = 'word '.repeat(300);
+    const before = prefix + '<pre>[site][s]</pre>';
+    const source = before + '\n\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks[0]).toMatchObject({ inlines: [
+      { type: 'text', text: prefix + '<pre>' },
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+      { type: 'text', text: '</pre>' },
+    ] });
+    const streamed = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(before));
+    expect(streamed.blocks).toEqual(full.blocks);
+    expect(streamed.ranges).toEqual(full.ranges);
+    const raw = prefix + '\n<pre>[hidden][s]</pre>\n\n[site][s]\n\n[s]: https://example.com/';
+    const links = parseMobileMarkdown(raw).flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link') : []);
+    expect(links.map(link => link.text)).toEqual(['site']);
+  });
+
+  it.each(['- item\n  # title', '>     code', '> quoted\n>\n>     code'])('collects a deindented definition after a closed container continuation (%j)', container => {
+    const before = '[site][s]\n\n' + container;
+    const source = before + '\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(JSON.stringify(full.blocks)).not.toContain('[s]:');
+    const streamed = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(before));
+    expect(streamed.blocks).toEqual(parseMobileMarkdownDocument(source).blocks);
+    expect(streamed.ranges).toEqual(full.ranges);
+  });
+
+  it.each(['- item\n  # title\n  [s]: https://example.com/', '> ordinary\n>     continued\n[s]: https://example.com/'])('does not promote a container definition or interrupt lazy prose (%j)', container => {
+    expect(parseMobileMarkdown('[site][s]\n\n' + container)[0]).toMatchObject({ inlines: [{ type: 'text', text: '[site][s]' }] });
+  });
+
   it.each(['    ', '\t'])('keeps indented reference syntax literal at blank lines, EOF and deindent (%j)', indent => {
     const prefix = '[s]: https://example.com/\n[p]: https://example.com/a.png\n\n';
     const code = indent + '[site][s]\n' + indent + '![pic][p]';
