@@ -6,7 +6,7 @@ const logInfo = vi.hoisted(() => vi.fn());
 vi.mock('../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
 }));
-import { readTaskResultsForReply } from '../botTaskReplyResults';
+import { findLatestCompletionWakeInCurrentRound, readTaskResultsForReply } from '../botTaskReplyResults';
 import type { DbClient } from '../localDb/client/DbClient';
 import { BOT_DELEGATION_CLIENT_ID as ids, type BotCollaborationMeta } from '../../shared/botCollaboration';
 let sqlite: Database.Database;
@@ -170,6 +170,34 @@ it('keeps only the wake that arrived after a zero-text failure', async () => {
   receipt('a'); row('err', 'error', 'Turn failed');
   receipt('b'); row('final', 'assistant', 'Both ready');
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
+});
+
+it('keeps the wake when a background turn error lands between the wake and the reply', async () => {
+  receipt(); row('bg-err', 'error', { message: 'Background turn failed', turnScope: 'background' });
+  row('final', 'assistant', 'Both reports are ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card()]);
+});
+
+it('still cuts the wake at a foreground turn error', async () => {
+  receipt(); row('fg-err', 'error', { message: 'Turn failed' });
+  row('final', 'assistant', 'Later answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+it('finds only the completion wake of the current round', async () => {
+  receipt('old'); row('old-final', 'assistant', 'First answer', { turnCompleted: true });
+  receipt('new');
+  expect(await findLatestCompletionWakeInCurrentRound('chat', db)).toEqual([ids.completionRun('new', 1)]);
+  row('new-final', 'assistant', 'Second answer', { turnCompleted: true });
+  expect(await findLatestCompletionWakeInCurrentRound('chat', db)).toEqual([]);
+});
+
+it('reads the current round through the (session_id, created_at) index', async () => {
+  receipt(); row('final', 'assistant', 'Both reports are ready');
+  await findLatestCompletionWakeInCurrentRound('chat', db);
+  const plan = recoveryPlan.join('\n');
+  expect(plan).toMatch(/SEARCH input USING INDEX idx_messages_session_created/);
+  expect(plan).not.toMatch(/uniq_messages_session_client/);
 });
 
 it('does not recover a wake that a text-less turn already consumed', async () => {

@@ -357,6 +357,7 @@ export function finishSessionTerminalEvent(
           } | null,
           eventAgentMeta,
           persistId,
+          event.turnScope === 'background' ? 'background' : 'turn',
         );
       }
     } else if (persistId) {

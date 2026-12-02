@@ -530,7 +530,18 @@ describe('production Session event pipeline', () => {
       expect(h.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
         event: expect.objectContaining({ type: 'error', data }),
       }));
-      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith('task', data, null, 'error-row');
+      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith('task', data, null, 'error-row', 'turn');
+    } finally { await h.dispose(); }
+  });
+
+  it('keeps the background attribution on a background turn error', async () => {
+    const h = harness();
+    try {
+      h.emit(event('error', { message: 'background boom' }, { turnScope: 'background' }));
+      await microtasks();
+      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith(
+        'task', { message: 'background boom' }, null, 'error-row', 'background',
+      );
     } finally { await h.dispose(); }
   });
 
@@ -1741,6 +1752,7 @@ describe('production Session event pipeline', () => {
       { message: 'provider secret', reason: 'sdk_crash' },
       null,
       'error-row',
+      'turn',
     );
     await h.dispose();
   });

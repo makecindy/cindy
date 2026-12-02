@@ -6,7 +6,7 @@ import {
   type ProcessMediaRef,
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
-import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { findLatestCompletionWakeInCurrentRound, readTaskResultsForReply } from './botTaskReplyResults.js';
 import { recordBotCompletionWakeSnapshot } from './botCompletionWakeDiagnostics.js';
 import { taskResultClientIdForInput } from '../shared/botCollaboration.js';
 
@@ -631,7 +631,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!sessionId || inputClientIds === undefined) return Promise.resolve();
     const consumed = inputClientIds.filter(id => taskResultClientIdForInput(id) !== null);
     return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
-      const targets = consumed.length ? consumed : await findLatestCompletionWakeClientId(sessionId);
+      const targets = consumed.length ? consumed : await findLatestCompletionWakeInCurrentRound(sessionId, getDbClient());
       if (targets.length) {
         recordBotCompletionWakeSnapshot({
           sessionId,
@@ -646,17 +646,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         if (patched) await broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
       }
     });
-  }
-
-  async function findLatestCompletionWakeClientId(sessionId: string): Promise<string[]> {
-    const rows = await getDbClient().query<{ clientId: string }>(`
-      SELECT client_id AS clientId FROM messages
-      WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL
-        AND client_id GLOB 'bot-delegation-completion:*'
-      ORDER BY created_at DESC, rowid DESC
-      LIMIT 1
-    `, [sessionId]);
-    return rows.map(row => row.clientId);
   }
 
   function isSuccessfulCodexDoneEventData(data: unknown): boolean {
@@ -3006,8 +2995,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
     reservedPersistId?: string,
+    turnScope: 'turn' | 'background' = 'turn',
   ): string | undefined {
-    return persistTurnError(sessionId, data, agentMeta, { reservedPersistId });
+    return persistTurnError(sessionId, data, agentMeta, { reservedPersistId, turnScope });
   }
 
   function recordStartupError(sessionId: string, message: string, requestId: string, category?: { source: string; reason: string }): void {
@@ -3018,7 +3008,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null,
-    { reservedPersistId, standalone = false, category }: { reservedPersistId?: string; standalone?: boolean; category?: { source: string; reason: string } },
+    { reservedPersistId, standalone = false, category, turnScope = 'turn' }: { reservedPersistId?: string; standalone?: boolean; category?: { source: string; reason: string }; turnScope?: 'turn' | 'background' },
   ): string | undefined {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
     if (!message) return undefined;
@@ -3049,7 +3039,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const blockCreatedAt = standalone ? undefined : assistantBlocks.get(sessionId)?.createdAt;
     if (!standalone) flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
-      content: { ...buildTurnErrorContent(sessionId, data, message), ...category },
+      content: { ...buildTurnErrorContent(sessionId, data, message, turnScope), ...category },
       errorInstanceId: typeof data?.errorInstanceId === 'string' ? data.errorInstanceId : undefined,
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
@@ -3066,8 +3056,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     data: TurnErrorData | null | undefined,
     message: string,
+    turnScope: 'turn' | 'background',
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
+    if (turnScope === 'background') content.turnScope = 'background';
     if (typeof data?.reason === 'string' && data.reason) content.reason = data.reason;
     if (typeof data?.sdkError === 'string' && data.sdkError) {
       content.sdkError = redactSensitiveText(data.sdkError);

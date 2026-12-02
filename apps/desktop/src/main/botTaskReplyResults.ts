@@ -12,6 +12,15 @@ function toResultInputs(inputClientIds: readonly string[]): ResultInput[] {
   });
 }
 
+const COMPLETION_ROUND_BOUNDARY_CONDITIONS = `((b.role = 'user'
+            AND (b.client_id NOT GLOB 'bot-delegation-completion:*'
+              OR json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.botCompletionRoundEnded') = 1))
+          OR (b.role = 'error'
+            AND json_extract(CASE WHEN json_valid(b.content) THEN b.content ELSE '{}' END, '$.turnScope') IS NULL)
+          OR (b.role = 'assistant'
+            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
+            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.failedSamplingAttempt') IS NULL))`;
+
 async function recoverCompletionInputIds(
   sessionId: string,
   reply: { createdAt: number; rowid: number },
@@ -25,13 +34,7 @@ async function recoverCompletionInputIds(
       WHERE b.session_id = ? AND b.rewind_at IS NULL
         AND b.created_at <= ?
         AND NOT (b.created_at = ? AND b.rowid >= ?)
-        AND ((b.role = 'user'
-            AND (b.client_id NOT GLOB 'bot-delegation-completion:*'
-              OR json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.botCompletionRoundEnded') = 1))
-          OR b.role = 'error'
-          OR (b.role = 'assistant'
-            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
-            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.failedSamplingAttempt') IS NULL))
+        AND ${COMPLETION_ROUND_BOUNDARY_CONDITIONS}
       ORDER BY b.created_at DESC, b.rowid DESC
       LIMIT 1
     )
@@ -56,6 +59,35 @@ async function recoverCompletionInputIds(
   return rows.map(row => row.clientId);
 }
 
+export async function findLatestCompletionWakeInCurrentRound(
+  sessionId: string,
+  db: Pick<DbClient, 'query'>,
+  now: number = Date.now(),
+): Promise<string[]> {
+  const rows = await db.query<{ clientId: string }>(`
+    WITH boundary AS (
+      SELECT b.created_at AS createdAt, b.rowid AS rowid
+      FROM messages b
+      WHERE b.session_id = ? AND b.rewind_at IS NULL
+        AND b.created_at <= ?
+        AND ${COMPLETION_ROUND_BOUNDARY_CONDITIONS}
+      ORDER BY b.created_at DESC, b.rowid DESC
+      LIMIT 1
+    )
+    SELECT input.client_id AS clientId
+    FROM messages input
+    LEFT JOIN boundary ON 1 = 1
+    WHERE input.session_id = ? AND input.role = 'user' AND input.rewind_at IS NULL
+      AND input.created_at >= COALESCE((SELECT createdAt FROM boundary), 0)
+      AND input.created_at <= ?
+      AND (boundary.rowid IS NULL OR input.created_at > boundary.createdAt
+        OR (input.created_at = boundary.createdAt AND input.rowid > boundary.rowid))
+      AND input.client_id GLOB 'bot-delegation-completion:*'
+    ORDER BY input.created_at DESC, input.rowid DESC
+    LIMIT 1
+  `, [sessionId, now, sessionId, now]);
+  return rows.map(row => row.clientId);
+}
 export async function readTaskResultsForReply(
   sessionId: string, replyClientId: string, inputClientIds: readonly string[],
   db: Pick<DbClient, 'queryOne' | 'query'> = getDbClient(),
