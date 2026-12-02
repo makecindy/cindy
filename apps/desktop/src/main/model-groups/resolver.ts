@@ -98,6 +98,8 @@ export interface ModelGroupResolverDeps {
    * 是否可用（已登录、未暂停、支持此模型）以及给用户看的账号显示名。
    */
   localAccount?(providerId: string, accountId: string, model: string, agent: AgentKind | 'acp'): ModelGroupLocalAccountFact | null;
+  /** Unflattened local plugin engine sources check whether their account pool has at least one usable account for this model. */
+  localPluginEngineAvailable?(providerId: string, model: string): boolean;
   /** Unqualified local sources use their own connection's current health. */
   localCandidateAvailable?(view: ProviderView, agent: AgentKind): boolean;
   /**
@@ -358,6 +360,16 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const localPluginEngines = route.candidates.some((c) => c.agentKind === 'acp' && !c.agentDeviceId)
       ? (deps.pluginEngines?.() ?? [])
       : [];
+    const localPluginPoolCache = new Map<string, boolean>();
+    const checkLocalPluginEngine = (providerId: string, model: string): boolean => {
+      if (!deps.localPluginEngineAvailable) return true;
+      const cacheKey = `${providerId}\u0000${model}`;
+      const cached = localPluginPoolCache.get(cacheKey);
+      if (cached !== undefined) return cached;
+      const next = deps.localPluginEngineAvailable(providerId, model);
+      localPluginPoolCache.set(cacheKey, next);
+      return next;
+    };
     const locations = remote ? await remote.locations : null;
     const heldProviders = new Set<string>();
     if (context?.scheduled && !sshHostId && deps.billingUnavailable) {
@@ -410,7 +422,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
         const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed
-          && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
+          && (candidate.accountId
+            ? (!deps.localAccount || accountFact?.available === true)
+            : (!!agentDeviceId || checkLocalPluginEngine(candidate.providerId, candidate.model)));
         const sourceRunning = candidate.accountId
           ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
           : running;

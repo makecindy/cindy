@@ -264,7 +264,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
   const state = currentRuntime();
   const pool = effectivePluginEnginePool(ref.engineKey);
   const raw = providerAccounts(pool, ref.suffix);
-  if (raw.length === 0) return null;
+  if (raw.length === 0) return [];
   return raw.map((account) => {
     const key = accountKey(ref.engineKey, account.id);
     const snapshot = state.status.get(key);
@@ -272,15 +272,16 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const fingerprint = snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
       ? snapshot.status.fingerprint
       : undefined;
-    const models = snapshot?.status?.state === 'signed-in' && snapshot.status.models?.length
+    const models = snapshot?.status?.state === 'signed-in' && Array.isArray(snapshot.status.models)
       ? new Set(snapshot.status.models)
       : undefined;
+    const loggingIn = [...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id);
     return {
       id: account.id,
       label,
       ...(fingerprint ? { accountKey: fingerprint } : {}),
       paused: account.paused,
-      usable: !account.paused && admissibleFor(snapshot, account)
+      usable: !account.paused && !loggingIn && admissibleFor(snapshot, account)
         && (model === undefined || (offersModel(snapshot, model) && !accountBlocked(state, ref.engineKey, account, model))),
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
@@ -323,6 +324,24 @@ export function displayIdentity(status: GhostHarnessAccountStatus | null | undef
   return status?.identity?.email ?? status?.identity?.name ?? status?.identity?.detail;
 }
 
+function reportedModelSet(status: GhostHarnessAccountStatus | null | undefined): Set<string> | undefined {
+  return status?.state === 'signed-in' && Array.isArray(status.models) ? new Set(status.models) : undefined;
+}
+
+function sameReportedModels(
+  left: GhostHarnessAccountStatus | null | undefined,
+  right: GhostHarnessAccountStatus | null | undefined,
+): boolean {
+  const a = reportedModelSet(left);
+  const b = reportedModelSet(right);
+  if (!a && !b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const model of a) {
+    if (!b.has(model)) return false;
+  }
+  return true;
+}
+
 async function readStatus(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
@@ -350,8 +369,16 @@ async function readStatus(
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
     state.status.set(key, snapshot);
-    if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
-      || needsVerification(previous) !== needsVerification(snapshot)))
+    const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
+    const admissibilityChanged = poolAccount
+      ? admissibleFor(previous, poolAccount) !== admissibleFor(snapshot, poolAccount)
+      : (previous ? previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed : snapshot.status?.state === 'signed-in');
+    if (
+      admissibilityChanged
+      || (previous !== undefined && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
+      || needsVerification(previous) !== needsVerification(snapshot)
+      || !sameReportedModels(previous?.status, snapshot.status)
+    )
       changed(ref.engineKey);
     // Verified in the browser: the quota the plugin could not read before is readable now.
     if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')

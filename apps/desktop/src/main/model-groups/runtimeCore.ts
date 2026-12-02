@@ -51,6 +51,7 @@ export interface ModelGroupRuntimePorts {
   localAccounts?(views: readonly ProviderView[], pluginEngines?: readonly PluginEngineView[]): ReadonlyMap<string, readonly SourceCatalogAccount[]>;
   warmLocalAccounts?(views: readonly ProviderView[], pluginEngines?: readonly PluginEngineView[]): Promise<void>;
   localAccount?: ModelGroupResolverDeps['localAccount'];
+  localPluginEngineAvailable?: ModelGroupResolverDeps['localPluginEngineAvailable'];
   localCandidateAvailable?: ModelGroupResolverDeps['localCandidateAvailable'];
   /** 任务在本机账号池里实际绑定的账号(订阅账号池的任务绑定)。 */
   taskAccount?(sessionId: string, providerId: string): string | undefined;
@@ -278,6 +279,9 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     quotaWindows: (options) => ports.quotaWindows(options),
     localCandidateAvailable: ports.localCandidateAvailable ? (view, agent) => ports.localCandidateAvailable!(view, agent) : undefined,
     localAccount: ports.localAccount ? (providerId, accountId, model, agent) => ports.localAccount!(providerId, accountId, model, agent) : undefined,
+    localPluginEngineAvailable: ports.localPluginEngineAvailable
+      ? (providerId, model) => ports.localPluginEngineAvailable!(providerId, model)
+      : undefined,
     innerQuota: ports.innerQuota ? (source) => ports.innerQuota!(source) : undefined,
     usageProfile: ports.usageProfile ? (options) => ports.usageProfile!(options) : undefined,
     runningSourceCounts: () => {

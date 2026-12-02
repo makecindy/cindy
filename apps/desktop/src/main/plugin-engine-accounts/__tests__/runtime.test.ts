@@ -824,6 +824,78 @@ describe('plugin engine account pool', () => {
     expect(failover?.accountId).toBe(B);
     failover?.release();
   });
+
+  // 2026-12-02 智能路由跳过空池与登录在途槽位：所有账号被移出为独立连接后，原根连接返回 [] 而非 null，
+  // 无账号池能力的旧插件与已合并删除的独立连接仍返回 null。Tier: unit。
+  it('distinguishes emptied pooled plugin providers from unpooled or removed providers in listPluginEnginePoolSources', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { ab12cd34: { strategy: 'order' } },
+      placement: { default: 'ab12cd34', [A]: 'ab12cd34', [B]: 'ab12cd34' },
+    }));
+    expect(listPluginEnginePoolSources(PROVIDER)).toEqual([]);
+    expect(listPluginEnginePoolSources(`${PROVIDER}~ab12cd34`)?.map(item => item.id)).toEqual(['default', A, B]);
+    expect(listPluginEnginePoolSources(`${PROVIDER}~deadbeef`)).toBeNull();
+
+    h.harnesses = [{
+      key: 'legacy:acp',
+      ghostId: 'legacy',
+      harnessId: 'acp',
+      name: 'Legacy',
+      protocol: 'acp',
+      availability: { state: 'available' },
+    }];
+    expect(listPluginEnginePoolSources('acp-plugin:legacy:acp')).toBeNull();
+  });
+
+  it('preserves empty reported model sets, notifies on first explicit model report, and ignores order-only model diffs', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry =>
+        entry.id === A ? { ...entry, lastConfirmedIdentity: 'a@example.com' } : entry,
+      ),
+    }));
+    const firstReportEvents: Array<{ providerId: string; change?: string }> = [];
+    const offFirst = onPluginEngineAccountsChanged((providerId, change) => {
+      firstReportEvents.push({ providerId, ...(change ? { change } : {}) });
+    });
+    try {
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: [] });
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['gemini-4-neon', 'claude-sonnet-4-6'] });
+      await runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER }, true));
+      // Even though A already had matching lastConfirmedIdentity and no prior cached status snapshot,
+      // its first explicit models: [] report emits a structural notification.
+      expect(firstReportEvents.some(item => item.providerId === PROVIDER && !item.change)).toBe(true);
+    } finally {
+      offFirst();
+    }
+
+    const initial = listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon');
+    const slotA = initial?.find(item => item.id === A);
+    const slotB = initial?.find(item => item.id === B);
+    expect(slotA?.supportedModelIds).toEqual(new Set());
+    expect(slotA?.usable).toBe(false);
+    expect(slotB?.supportedModelIds).toEqual(new Set(['gemini-4-neon', 'claude-sonnet-4-6']));
+    expect(slotB?.usable).toBe(true);
+
+    const events: Array<{ providerId: string; change?: string }> = [];
+    const off = onPluginEngineAccountsChanged((providerId, change) => {
+      events.push({ providerId, ...(change ? { change } : {}) });
+    });
+    try {
+      // Reordered identical model set on B emits 0 structural notifications.
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['claude-sonnet-4-6', 'gemini-4-neon'] });
+      await runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: B }, true));
+      expect(events).toEqual([]);
+
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['gemini-4-neon'] });
+      await runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A }, true));
+      expect(events).toEqual([{ providerId: PROVIDER }]);
+      expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')?.find(item => item.id === A)?.usable).toBe(true);
+    } finally {
+      off();
+    }
+  });
 });
 
 // plugin-security-and-authoring.md §5（存量升级无感）＋ provider-groups.md「选择方式」：旧版本存下的选法名字

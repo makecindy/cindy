@@ -147,7 +147,7 @@ function readLocalAccounts(
   for (const engine of pluginEngines ?? []) {
     if (engine.suspended || engine.availability.state === 'unavailable' || !engine.accounts?.methods.length) continue;
     const raw = listPluginEnginePoolSources(engine.providerId);
-    if (!raw || raw.length === 0) continue;
+    if (!raw) continue;
     map.set(engine.providerId, raw.map((item, index) => ({
       ...item,
       label: accountDisplayLabel(item.label, index),
@@ -319,6 +319,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localCandidateAvailable: (view, agent) => !!view.subscriptionAccountPool
     || !isOpenAiGroupAccountUnavailable(view.id, agent) || !!readProviderGroup(view.id),
   localAccount: readLocalAccountFact,
+  localPluginEngineAvailable: (providerId, model) => {
+    const list = listPluginEnginePoolSources(providerId, model);
+    return list === null || list.some((item) => item.usable);
+  },
   taskAccount: (sessionId, providerId) => (
     pluginEngineKeyFromProviderId(providerId)
       ? readSessionBoundPluginEngineAccount(sessionId, providerId)

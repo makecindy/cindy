@@ -32,6 +32,8 @@ const host = vi.hoisted(() => ({
   poolScheduling: vi.fn<(...args: unknown[]) => Promise<{ accounts: number; full: boolean } | null>>()
     .mockResolvedValue(null),
   engines: [] as PluginEngineView[],
+  pluginPoolSources: new Map<string, { id: string; label: string; paused: boolean; usable: boolean; running: number; supportedModelIds?: ReadonlySet<string> }[] | null>(),
+  pluginPoolReads: 0,
   quotaSources: [] as ReturnType<typeof pluginEngineSource>[],
 }));
 
@@ -71,6 +73,15 @@ vi.mock('../../quota-overview/service.js', () => ({
   }),
 }));
 vi.mock('../../scheduler-host/billingHolds.js', () => ({}));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  listPluginEnginePoolSources: (providerId: string, model?: string) => {
+    if (model !== undefined) host.pluginPoolReads += 1;
+    return host.pluginPoolSources.has(providerId) ? (host.pluginPoolSources.get(providerId) ?? null) : null;
+  },
+  onPluginEngineAccountsChanged: () => () => {},
+  readPluginEnginePoolView: async () => null,
+  readSessionBoundPluginEngineAccount: () => undefined,
+}));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   isSubscriptionPoolAccountCooling: (providerId: string, accountId: string) =>
     host.coolingAccounts.has(`${providerId}:${accountId}`),
@@ -104,6 +115,8 @@ afterEach(() => {
   host.coolingAccounts.clear();
   host.poolScheduling.mockReset().mockResolvedValue(null);
   host.engines = [];
+  host.pluginPoolSources.clear();
+  host.pluginPoolReads = 0;
   host.quotaSources = [];
   host.activities.mockReset().mockReturnValue([]);
   desktopModelGroupRuntime.dispose();
@@ -233,4 +246,88 @@ it('routes by the plugin window model IDs and applies shared windows to every mo
   const shared = await resolver.resolve({ selection });
   expect(shared).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
   expect(shared.trace.slice(0, 3).map(row => row.why)).toEqual(['limited', 'limited', 'limited']);
+});
+
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：desktopResolver.resolver.resolve 对未拆平的本机插件引擎候选(自定义按模型路由、单账号池、
+ *   移出后空根池、无账号池旧插件)按实时账号池可用性跳过不可用来源并落到备用来源，同一次解析内对同一 provider+model 复用快照。
+ * - Bug／规则依据：2026-12-02 用户反馈(本机 Antigravity-HH 唯一账号已暂停/不可用时智能路由仍命中它触发 AGENT_NOT_READY)；
+ *   subscription-account-pools.md「插件引擎的账号」。
+ * - 现有覆盖缺口：此前 resolver 只对拆平的 candidate.accountId 读 localAccount，未覆盖无 accountId 的本机 ACP 候选。
+ * - 最小失败输入：自定义路由首候选为本机 ACP 引擎(单账号 paused/usable: false 或空池 [])，次候选为备用源。tier: unit。
+ */
+it('skips unflattened local plugin engines whose account pool has no usable account while keeping non-pooled engines', async () => {
+  const pooledEngine: PluginEngineView = {
+    key: 'agy:agy',
+    providerId: 'acp-plugin:agy:agy',
+    ghostId: 'agy',
+    harnessId: 'agy',
+    name: 'Antigravity-HH',
+    availability: { state: 'available' },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+    accounts: { methods: [{ id: 'oauth', label: 'Google', kind: 'browser' }] },
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const legacyEngine: PluginEngineView = {
+    key: 'legacy:acp',
+    providerId: 'acp-plugin:legacy:acp',
+    ghostId: 'legacy',
+    harnessId: 'acp',
+    name: 'Legacy ACP',
+    availability: { state: 'available' },
+    models: [{ id: 'legacy-1', displayName: 'Legacy 1' }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  host.engines = [pooledEngine, legacyEngine];
+  host.route = {
+    ...route,
+    id: 'unflattened-plugin-pool',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'acp', providerId: pooledEngine.providerId, model: 'gemini-4-neon' },
+      { agentKind: 'acp', providerId: pooledEngine.providerId, model: 'gemini-4-neon', effort: 'medium' },
+      { agentKind: 'acp', providerId: legacyEngine.providerId, model: 'legacy-1' },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  const selection = { type: 'route', id: 'unflattened-plugin-pool' } as const;
+
+  // 1. 单账号暂停或冷却(usable: false)：跳过两个同 provider+model 候选，落到无池 legacyEngine，且同一轮只读一次池状态。
+  host.pluginPoolSources.set(pooledEngine.providerId, [
+    { id: 'default', label: 'hh@example.test', paused: true, usable: false, running: 0 },
+  ]);
+  host.pluginPoolSources.set(legacyEngine.providerId, null);
+  host.pluginPoolReads = 0;
+  const skippedPaused = await resolver.resolve({ selection, dryRun: true });
+  expect(skippedPaused).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId: legacyEngine.providerId, model: 'legacy-1' },
+  });
+  expect(skippedPaused.trace.slice(0, 2)).toMatchObject([
+    { providerId: pooledEngine.providerId, state: 'skipped', why: 'unavailable' },
+    { providerId: pooledEngine.providerId, state: 'skipped', why: 'unavailable' },
+  ]);
+  // 2 次读取：pooledEngine 缓存复用 1 次 + legacyEngine 1 次。
+  expect(host.pluginPoolReads).toBe(2);
+
+  // 2. 移出全部账号后的已知空池([])：同样不可用，不误当无池放行。
+  host.pluginPoolSources.set(pooledEngine.providerId, []);
+  const skippedEmpty = await resolver.resolve({ selection, dryRun: true });
+  expect(skippedEmpty).toMatchObject({
+    outcome: 'routed',
+    route: { providerId: legacyEngine.providerId },
+  });
+
+  // 3. 账号恢复可用(usable: true)：重新优先选中本机 pooledEngine。
+  host.pluginPoolSources.set(pooledEngine.providerId, [
+    { id: 'default', label: 'hh@example.test', paused: false, usable: true, running: 0 },
+  ]);
+  const recovered = await resolver.resolve({ selection, dryRun: true });
+  expect(recovered).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId: pooledEngine.providerId, model: 'gemini-4-neon' },
+  });
 });

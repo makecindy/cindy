@@ -151,6 +151,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
+    // Node Host 不承载本机 ACP 插件引擎任务(plugin-engines-and-models §4)。
+    localPluginEngineAvailable: () => false,
     harnessInstalled: async (agent, agentDeviceId) => {
       if (agentDeviceId) return false;
       const makerAgent = agent === 'cc' ? 'claude-code' : agent;

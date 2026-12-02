@@ -79,6 +79,7 @@ vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
 });
 
 import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow } from '../ModelGroupsAutoRoutes';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
@@ -88,26 +89,82 @@ afterEach(() => cleanup());
 // 2026-11-29 用户裁决后，别家插件引擎里同名的模型是 Anthropic、OpenAI 合并路由的来源(model-groups.md §3.5)；2026-11-30 自审：
 // 界面只在供应商变了时重读路由，引擎晚于界面就绪、或用户在引擎里停用了 Claude 之后，选择器和关系图一直停在旧的一份。
 // 生产入口：useModelGroups(选择器、设置页、关系图读路由的同一个 hook)。覆盖缺口：此前只有「供应商变了重读」这一条路。
-// 最小失败输入：挂着的界面收到一次「插件引擎变了」。卸载后不再读。
-it('reads the routes again when plugin engines change, and stops once unmounted', async () => {
-  const get = vi.fn(async () => ({ routes: [] }));
+// 最小失败输入：挂着的界面收到一次「插件引擎变了」，以及首读尚未返回时收到账号池暂停/恢复推送。卸载后不再读。
+it('reads the routes again when plugin engines or account pools change, coalesces in-flight refreshes, and stops once unmounted', async () => {
+  let resolveSlowGet!: (value: ModelGroupsConfig) => void;
+  let latestConfig: ModelGroupsConfig = { routes: [{ id: 'before-pause', name: 'Before', strategy: 'order', candidates: [] }] };
+  const get = vi.fn(async () => latestConfig)
+    .mockImplementationOnce(() => new Promise<ModelGroupsConfig>((resolve) => { resolveSlowGet = resolve; }));
   const engineListeners = new Set<() => void>();
+  const accountListeners = new Set<(event: { providerId: string; change?: string }) => void>();
   const previous = window.electronAPI;
-  Object.assign(window, { electronAPI: { modelGroups: { get }, maker: {
-    onProvidersChanged: () => () => {},
-    onPluginEnginesChanged: (listener: () => void) => { engineListeners.add(listener); return () => { engineListeners.delete(listener); }; },
-  } } });
+  setDataOwnerGeneration('owner-a', 1);
+  Object.assign(window, { electronAPI: {
+    modelGroups: { get },
+    maker: {
+      onProvidersChanged: () => () => {},
+      onPluginEnginesChanged: (listener: () => void) => { engineListeners.add(listener); return () => { engineListeners.delete(listener); }; },
+    },
+    subscriptionAccounts: {
+      onChanged: (listener: (event: { providerId: string; change?: string }) => void) => {
+        accountListeners.add(listener);
+        return () => { accountListeners.delete(listener); };
+      },
+    },
+  } });
   try {
-    const Probe = () => { useModelGroups(); return null; };
+    let observedIds: string[] = [];
+    const Probe = () => {
+      const { config } = useModelGroups();
+      observedIds = config.routes.map((route) => route.id);
+      return null;
+    };
     const view = render(<Probe />);
     await act(async () => { await Promise.resolve(); });
-    const before = get.mock.calls.length;
+    const firstCallCount = get.mock.calls.length;
+    expect(firstCallCount).toBe(1);
     expect(engineListeners.size).toBe(1);
+    expect(accountListeners.size).toBe(1);
+
+    // 首读在途期间：usage/load 不排队补读；连续两次结构变更推送(暂停+移出)合并为首读结束后的 1 次尾随重读，发布最新快照。
+    latestConfig = { routes: [{ id: 'after-pause', name: 'After', strategy: 'order', candidates: [] }] };
+    await act(async () => {
+      for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy', change: 'usage' });
+      for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy', change: 'load' });
+      for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy' });
+      for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy' });
+      resolveSlowGet({ routes: [{ id: 'stale-before-pause', name: 'Stale', strategy: 'order', candidates: [] }] });
+      await Promise.resolve();
+    });
+    expect(get.mock.calls.length).toBe(firstCallCount + 1);
+    expect(observedIds).toEqual(['after-pause']);
+
+    const before = get.mock.calls.length;
     await act(async () => { for (const listener of engineListeners) listener(); await Promise.resolve(); });
     expect(get.mock.calls.length).toBe(before + 1);
+
+    // 空闲期额度/并发计数的 change 推送及非 ACP 订阅池事件同样不触发重读；换账号后不混淆旧缓存。
+    await act(async () => {
+      for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy', change: 'usage' });
+      for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy', change: 'load' });
+      for (const listener of accountListeners) listener({ providerId: 'anthropic' });
+      await Promise.resolve();
+    });
+    expect(get.mock.calls.length).toBe(before + 1);
+
+    latestConfig = { routes: [{ id: 'owner-b-route', name: 'Owner B', strategy: 'order', candidates: [] }] };
+    await act(async () => {
+      setDataOwnerGeneration('owner-b', 1);
+      for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy' });
+      await Promise.resolve();
+    });
+    expect(observedIds).toEqual(['owner-b-route']);
+
     view.unmount();
     expect(engineListeners.size).toBe(0);
+    expect(accountListeners.size).toBe(0);
   } finally {
+    setDataOwnerGeneration(null, 0);
     Object.assign(window, { electronAPI: previous });
   }
 });

@@ -26,6 +26,7 @@ import {
   type ModelGroupLocationName,
 } from '../../../shared/modelGroupRouteNoteText';
 import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 
 import {
   MODEL_GROUPS_DEFAULTS,
@@ -50,7 +51,7 @@ const log = createLogger('model-groups');
  * 上一个账号迟到的读取或排队中的保存也不落到新账号上。
  */
 let cached: { owner: string | null; config: ModelGroupsConfig; visible: ModelGroupsConfig } | null = null;
-let loading: { owner: string | null; promise: Promise<void> } | null = null;
+let loading: { owner: string | null; promise: Promise<void>; dirty: boolean } | null = null;
 let saving: Promise<unknown> = Promise.resolve();
 const listeners = new Set<() => void>();
 
@@ -68,28 +69,41 @@ function publish(owner: string | null, next: ModelGroupsConfig): void {
 
 export function refreshModelGroups(): Promise<void> {
   const owner = ownerNow();
-  if (loading?.owner === owner) return loading.promise;
-  const pendingSave = saving;
-  // 读不到(含桥接还没有这个接口)只记日志：选择器照常显示其余内容，不让挂载它的页面报错。
-  const promise = pendingSave.then(async () => {
-    if (owner !== ownerNow()) return;
-    const next = await window.electronAPI.modelGroups.get();
-    if (owner !== ownerNow()) return;
-    if (pendingSave === saving) {
-      publish(owner, next);
-      return;
-    }
-    // 保存与这次读取交错时，待已排队的编辑完成后合并补读一次；随后提交的编辑复用同一队列。
-    const reload = saving.then(async () => {
-      if (owner !== ownerNow()) return;
-      publish(owner, await window.electronAPI.modelGroups.get());
-    });
-    saving = reload.catch(() => undefined);
-    await reload;
-  })
-    .catch((err: unknown) => log.warn('model groups unavailable', err))
-    .finally(() => { if (loading?.promise === promise) loading = null; });
-  loading = { owner, promise };
+  if (loading?.owner === owner) {
+    loading.dirty = true;
+    return loading.promise;
+  }
+  const state = { owner, promise: Promise.resolve(), dirty: false };
+  // 读不到(含桥接还没有这个接口)只记日志：选择器照常显示其余内容，不让挂载它的页面报错；
+  // 在途读取期间又收到结构变更推送时，合并补读一次最新快照，避免直接返回旧 promise 吞掉暂停/恢复通知。
+  const promise = (async () => {
+    do {
+      state.dirty = false;
+      try {
+        const pendingSave = saving;
+        await pendingSave;
+        if (owner !== ownerNow()) return;
+        const next = await window.electronAPI.modelGroups.get();
+        if (owner !== ownerNow()) return;
+        if (pendingSave === saving) {
+          publish(owner, next);
+        } else {
+          // 保存与这次读取交错时，待已排队的编辑完成后合并补读一次；随后提交的编辑复用同一队列。
+          const reload = saving.then(async () => {
+            if (owner !== ownerNow()) return;
+            state.dirty = false;
+            publish(owner, await window.electronAPI.modelGroups.get());
+          });
+          saving = reload.catch(() => undefined);
+          await reload;
+        }
+      } catch (err: unknown) {
+        log.warn('model groups unavailable', err);
+      }
+    } while (state.dirty && owner === ownerNow());
+  })().finally(() => { if (loading === state) loading = null; });
+  state.promise = promise;
+  loading = state;
   return promise;
 }
 
@@ -150,6 +164,13 @@ export function useModelGroups(enabled = true, options: { includeHidden?: boolea
     const offEngines = maker?.onPluginEnginesChanged?.(() => { void refreshModelGroups(); });
     // 收到的分享(含别人分享的插件引擎)增删、启停或目录更新时同步重读路由。
     const api = window.electronAPI as typeof window.electronAPI | undefined;
+    // 本机插件引擎账号池暂停、恢复、登录或移出时主进程已先刷新目录；忽略额度和并发计数推送及非插件订阅池事件，只重读插件账号池结构变化。
+    const offAccounts = api?.subscriptionAccounts?.onChanged?.((event) => {
+      const payload = event as { providerId?: unknown; change?: unknown } | undefined;
+      if (!payload?.change && typeof payload?.providerId === 'string' && pluginEngineKeyFromProviderId(payload.providerId)) {
+        void refreshModelGroups();
+      }
+    });
     const offShares = api?.providerShare?.onReceivedChanged?.(() => { void refreshModelGroups(); });
     const offShareCatalog = api?.deviceLink?.onRemotePush?.((push) => {
       if (push.channel === 'maker:provider:changed' && push.deviceId.startsWith('share:')) {
@@ -159,6 +180,7 @@ export function useModelGroups(enabled = true, options: { includeHidden?: boolea
     return () => {
       if (typeof offProviders === 'function') offProviders();
       if (typeof offEngines === 'function') offEngines();
+      if (typeof offAccounts === 'function') offAccounts();
       if (typeof offShares === 'function') offShares();
       if (typeof offShareCatalog === 'function') offShareCatalog();
     };
