@@ -403,7 +403,6 @@
     "forkConfirm": "Mulai sesi baru",
     "forkCancel": "Batal",
     "modelSwitchPreparation": {
-      "pending": "Pesan berikutnya",
       "preparing": "Menyiapkan…",
       "failed": "Pergantian gagal",
       "usingPrevious": "Pesan ini memakai {{actual}}; {{target}} belum siap."
