@@ -14,8 +14,10 @@ const CLEARED_MOODS = [
   { id: 'music', Icon: Headphones },
 ] as const satisfies readonly { id: string; Icon: LucideIcon }[];
 
-export function randomClearedMood(random = Math.random): string {
-  return CLEARED_MOODS[Math.floor(random() * CLEARED_MOODS.length) % CLEARED_MOODS.length].id;
+export function randomClearedMood(random = Math.random, exclude?: string): string {
+  const pool = exclude ? CLEARED_MOODS.filter(item => item.id !== exclude) : CLEARED_MOODS;
+  const list = pool.length > 0 ? pool : CLEARED_MOODS;
+  return list[Math.floor(random() * list.length) % list.length].id;
 }
 
 export function TaskInboxClearedState({ moodId }: { moodId: string }) {

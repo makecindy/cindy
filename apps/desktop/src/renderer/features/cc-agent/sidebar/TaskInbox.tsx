@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -24,7 +24,16 @@ import {
 } from '@/lib/silencedSessionDoneStore';
 import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import type { Session } from '@/lib/ccAgent.types';
-import { forgetInboxDisposition, markInboxDisposition, recordInboxKeyboard, recordInboxPointer, settleInboxDisposition, subscribeInboxDispositions, takeInboxClear, type InboxClearOrigin } from './inboxClearCelebration';
+import {
+  markInboxDisposition,
+  observeInboxClear,
+  recordInboxKeyboard,
+  recordInboxPointer,
+  settleInboxDisposition,
+  subscribeInboxDispositions,
+  type InboxClearOrigin,
+  type InboxDisposition,
+} from './inboxClearCelebration';
 import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
@@ -47,6 +56,10 @@ export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'>
   sessions: readonly Session[];
   now?: number;
   contentFiltered?: boolean;
+  /** True while the sidebar search overlay hides the inbox list. */
+  searchActive?: boolean;
+  /** Serialized scope (owner / selected machines / hide switches); changes reset clear tracking. */
+  celebrationScope?: string;
   priorityContext: MainListPriorityContext;
   /** A teammate's task is listed only while it needs the user or runs. */
   isTeammateTask?: (session: Session) => boolean;
@@ -83,6 +96,8 @@ export function TaskInbox({
   sessions,
   now = Date.now(),
   contentFiltered,
+  searchActive = false,
+  celebrationScope,
   localUrgentSessionIds = EMPTY_KEYS,
   priorityContext,
   isTeammateTask,
@@ -196,12 +211,15 @@ export function TaskInbox({
   // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
   // cancelled at the archive confirmation or blocked remotely must not celebrate.
   const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
+  const celebrationEligible = !contentFiltered && !searchActive;
+  const effectiveCelebrationScope = JSON.stringify([celebrationScope ?? '', celebrationEligible]);
+  const lastCelebrationScope = useRef(effectiveCelebrationScope);
   const lastPendingKeys = useRef(pendingKeys);
-  const departedPendingKeys = useRef<string[]>([]);
+  const departures = useRef(new Map<string, InboxDisposition | null>());
   const pendingHeaderRef = useRef<HTMLButtonElement>(null);
   const [celebration, setCelebration] = useState<{ nonce: number; origin: InboxClearOrigin } | null>(null);
   const [dispositionRevision, setDispositionRevision] = useState(0);
-  const [clearedMood, setClearedMood] = useState(randomClearedMood);
+  const [clearedMood, setClearedMood] = useState(() => randomClearedMood());
   useEffect(() => {
     // Input modality comes from the actual press/keystroke, including an archive confirmation dialog.
     const onPointerDown = (event: PointerEvent) => recordInboxPointer(event.clientX, event.clientY);
@@ -216,41 +234,32 @@ export function TaskInbox({
   useEffect(() => {
     return subscribeInboxDispositions(() => setDispositionRevision(value => value + 1));
   }, []);
-  useEffect(() => {
-    if (contentFiltered) {
+  useLayoutEffect(() => {
+    const scopeChanged = lastCelebrationScope.current !== effectiveCelebrationScope;
+    if (scopeChanged || !celebrationEligible) {
+      lastCelebrationScope.current = effectiveCelebrationScope;
       lastPendingKeys.current = pendingKeys;
-      departedPendingKeys.current = [];
+      departures.current.clear();
+      if (scopeChanged) setCelebration(null);
       return;
     }
-    for (const key of lastPendingKeys.current) {
-      if (!pendingKeys.includes(key) && !departedPendingKeys.current.includes(key)) departedPendingKeys.current.push(key);
+    const previousKeys = lastPendingKeys.current;
+    if (pendingKeys.length > 0 && previousKeys.length === 0) {
+      // Pre-roll the next cleared mood while the empty state is unmounted so clearing
+      // optimistically never swaps moods mid-transition once the write settles.
+      setClearedMood(previous => randomClearedMood(Math.random, previous));
     }
-    if (pendingKeys.length > 0) {
-      for (const key of pendingKeys) {
-        if (!lastPendingKeys.current.includes(key)) {
-          forgetInboxDisposition(key);
-          departedPendingKeys.current = departedPendingKeys.current.filter(departed => departed !== key);
-        }
-      }
-      lastPendingKeys.current = pendingKeys;
-      return;
-    }
-    lastPendingKeys.current = [];
-    // Keep all departures in this clearing cycle, including earlier partial moves. An unrelated
-    // background move among them makes the whole cycle ineligible for a celebration.
-    const clear = takeInboxClear(departedPendingKeys.current);
-    if (clear.status === 'waiting') return;
-    departedPendingKeys.current = [];
-    if (clear.status !== 'success') return;
+    lastPendingKeys.current = pendingKeys;
+    const clear = observeInboxClear(departures.current, previousKeys, pendingKeys);
+    if (clear?.status !== 'success') return;
     let origin = clear.origin;
     if (!origin) {
       const rect = pendingHeaderRef.current?.getBoundingClientRect();
       if (!rect) return;
       origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     }
-    setClearedMood(randomClearedMood());
     setCelebration(previous => ({ nonce: (previous?.nonce ?? 0) + 1, origin }));
-  }, [pendingKeys, contentFiltered, dispositionRevision]);
+  }, [pendingKeys, celebrationEligible, effectiveCelebrationScope, dispositionRevision]);
   const rootRef = useRef<HTMLDivElement>(null);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);

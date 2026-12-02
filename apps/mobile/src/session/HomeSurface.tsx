@@ -156,6 +156,7 @@ import { HomeDisplayMenu } from '@/session/HomeDisplayMenu';
 import type { NativePullDownAction } from '@/platform/chrome/NativePullDownMenu';
 import {
   activeContentFilterCount,
+  activeNarrowFilterCount,
   DEFAULT_HOME_TASK_INFO_FIELDS,
   isPluginHarnessKey,
   sessionHarnessKey,
@@ -4054,13 +4055,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     : (headerHeight ?? (embedded ? spacing.lg : edgePadding.paddingTop)
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
   const inboxPendingHeaderRef = useRef<ViewInstance>(null);
-  const inboxContentFiltered = contentFilterCount > 0 || Boolean(searchQuery.trim());
-  const inboxCelebrationEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxContentFiltered
+  const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
+  const inboxCelebrationEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxNarrowFiltered
     && screenFocused && active && homeAppActive;
   const inboxCelebrationScope = JSON.stringify([
     selectedDeviceId,
     preferenceOwner,
     accountGeneration,
+    hideAutomations,
+    hideTaskCreated,
+    effectiveTeammateFilter === 'none',
     inboxCelebrationEligible,
   ]);
   const lastInboxCelebrationScopeRef = useRef(inboxCelebrationScope);
@@ -4364,7 +4368,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }}
         renderSectionFooter={({ section }) => {
           if (section.key === 'inbox-inbox' && !inboxCollapsed.has('inbox-inbox') && section.count === 0 && !initialHomeLoading) {
-            return inboxContentFiltered ? (
+            return inboxNarrowFiltered ? (
               <View style={styles.inboxEmptyFilterRow} testID="home.inboxFilterEmpty">
                 <Text style={styles.inboxEmptyFilterText}>{t('devices.presentation.sessionList.context.noResults')}</Text>
               </View>

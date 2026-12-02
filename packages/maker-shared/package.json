@@ -59,6 +59,7 @@
     "./internal-citation": "./src/internalCitation.ts",
     "./task-snooze-options": "./src/taskSnoozeOptions.ts",
     "./offline-inbox-intent": "./src/offlineInboxIntent.ts",
+    "./inbox-clear-celebration": "./src/inboxClearCelebration.ts",
     "./live-task-priority": "./src/liveTaskPriority.ts",
     "./math-markdown": "./src/mathMarkdown.ts",
     "./markdown-carousel": "./src/markdownCarousel.ts",

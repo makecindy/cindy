@@ -113,29 +113,45 @@ describe('inboxClearCelebration state machine', () => {
   });
 
   it.each(['background', 'failed', 'confirmed', 'returned'] as const)(
-    'accounts for a %s earlier departure when the last row is completed', (outcome) => {
+    'does not let an earlier %s departure while Pending stays non-empty block clearing the last row', (outcome) => {
       const departures = new Map();
       const first = 'inbox:d:first';
       const last = 'inbox:d:last';
       const attempt = outcome === 'background' ? null : markInboxDisposition(first, null, 1_000);
       observeInboxClear(departures, [first, last], [last], 1_000);
-      if (attempt) settleInboxDisposition(first, attempt, outcome === 'confirmed');
+      if (attempt) settleInboxDisposition(first, attempt, outcome === 'confirmed', undefined, 1_005);
       observeInboxClear(departures, [last], [last], 1_010);
 
       const lastAt = 1_000 + INBOX_DISPOSITION_TTL_MS + 1;
       if (outcome === 'returned') {
         observeInboxClear(departures, [last], [first, last], lastAt);
-        settleInboxDisposition(first, markInboxDisposition(first, null, lastAt), true);
+        settleInboxDisposition(first, markInboxDisposition(first, null, lastAt), true, undefined, lastAt);
       }
       const origin = { x: 32, y: 64 };
       const lastAttempt = markInboxDisposition(last, origin, lastAt);
-      settleInboxDisposition(last, lastAttempt, true);
+      settleInboxDisposition(last, lastAttempt, true, undefined, lastAt);
       const beforeClear = outcome === 'returned' ? [first, last] : [last];
-      expect(observeInboxClear(departures, beforeClear, [], lastAt)).toEqual(
-        outcome === 'confirmed' || outcome === 'returned' ? { status: 'success', origin } : { status: 'invalid' },
-      );
+      expect(observeInboxClear(departures, beforeClear, [], lastAt)).toEqual({
+        status: 'success',
+        origin,
+      });
     },
   );
+
+  it('rejects a simultaneous background departure or failed rapid-fire write during the clearing transition', () => {
+    const departures = new Map();
+    const bAttempt = markInboxDisposition('inbox:d:b', { x: 10, y: 20 }, 1_000);
+    settleInboxDisposition('inbox:d:b', bAttempt, true, undefined, 1_000);
+    expect(observeInboxClear(departures, ['inbox:d:a', 'inbox:d:b'], [], 1_050)).toEqual({
+      status: 'invalid',
+    });
+
+    const first = markInboxDisposition('inbox:d:1', { x: 1, y: 1 }, 2_000);
+    observeInboxClear(departures, ['inbox:d:1', 'inbox:d:2'], ['inbox:d:2'], 2_000);
+    expect(observeInboxClear(departures, ['inbox:d:2'], [], 2_050)).toEqual({ status: 'invalid' });
+    settleInboxDisposition('inbox:d:1', first, true, undefined, 2_100);
+    expect(observeInboxClear(departures, [], [], 2_100)).toBeNull();
+  });
 
   it('waits while pending, succeeds once settled true, and consumes touch origin', () => {
     const key = inboxCelebrationRowKey({ id: 'task-1', deviceLinkDeviceId: 'mac-1' });
@@ -146,7 +162,7 @@ describe('inboxClearCelebration state machine', () => {
     const attempt = markInboxDisposition(key, undefined, 1_000);
     expect(takeInboxClear([key], 1_100)).toEqual({ status: 'waiting' });
 
-    settleInboxDisposition(key, attempt, true);
+    settleInboxDisposition(key, attempt, true, undefined, 1_200);
     expect(listener).toHaveBeenCalledOnce();
     expect(takeInboxClear([key], 1_200)).toEqual({ status: 'success', origin: { x: 320, y: 240 } });
 
@@ -164,15 +180,15 @@ describe('inboxClearCelebration state machine', () => {
     expect(second.origin).toBeNull();
 
     // Failed write invalidates the clearing cycle.
-    settleInboxDisposition('inbox:d:1', first, false);
-    settleInboxDisposition('inbox:d:2', second, true);
+    settleInboxDisposition('inbox:d:1', first, false, undefined, 1_020);
+    settleInboxDisposition('inbox:d:2', second, true, undefined, 1_020);
     expect(takeInboxClear(['inbox:d:1', 'inbox:d:2'], 1_100)).toEqual({ status: 'invalid' });
 
     // Background row departing without a disposition invalidates the cycle.
     expect(takeInboxClear(['inbox:d:2', 'inbox:d:background'], 1_100)).toEqual({ status: 'invalid' });
 
     // TTL expiration invalidates stale disposition.
-    expect(takeInboxClear(['inbox:d:2'], 1_010 + INBOX_DISPOSITION_TTL_MS + 1)).toEqual({ status: 'invalid' });
+    expect(takeInboxClear(['inbox:d:2'], 1_020 + INBOX_DISPOSITION_TTL_MS + 1)).toEqual({ status: 'invalid' });
   });
 
   it('forgets prior success when a task returns to Pending', () => {

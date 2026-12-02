@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
+import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
 
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
@@ -330,10 +331,11 @@ describe('archive preserves the current task until preflight and confirmation fi
         rowVisible = false;
         if (options.prepareArchive && !(await options.prepareArchive(() => true))) {
           rowVisible = true;
-          return;
+          return false;
         }
         const { prepareArchive: _, ...confirmedOptions } = options;
         runSessionAction(id, action, confirmedOptions);
+        return true;
       }, setConfirm, CONFIRM_INITIAL: { open: false },
       beginRemoteArchive, cancelRemoteArchive: vi.fn(),
       closeOwnedSharedTask: async () => true,
@@ -341,6 +343,10 @@ describe('archive preserves the current task until preflight and confirmation fi
       confirm: { sessionId: 'task', action: 'archive' },
       session, sessionId: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: undefined,
       confirmDialog,
+      taskListMode: 'inbox',
+      sessionRowKey,
+      markInboxDisposition: vi.fn(() => ({ at: 0, originAt: 0, status: 'pending', origin: null })),
+      settleInboxDisposition: vi.fn(),
     };
     return {
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
