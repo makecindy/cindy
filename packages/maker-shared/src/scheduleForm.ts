@@ -76,6 +76,8 @@ export interface MobileScheduleDraft {
   persistentSession: boolean;
   maxConcurrency: number;
   sourceMaxConcurrency?: number;
+  /** Read-only marker for schedules driven by webhook/PR triggers (not edited in Mobile form). */
+  sourceHasEventTrigger?: boolean;
   silentWhenIdle: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
 }
@@ -230,6 +232,7 @@ export function createMobileScheduleDraft(
     ...(typeof schedule.maxConcurrency === 'number' && schedule.maxConcurrency > 1
       ? { sourceMaxConcurrency: schedule.maxConcurrency }
       : {}),
+    ...(schedule.webhookTrigger || schedule.prTrigger ? { sourceHasEventTrigger: true } : {}),
     silentWhenIdle: !!schedule.silentWhenIdle,
     ...(schedule.preRunHook === undefined ? {} : { preRunHook: schedule.preRunHook }),
   };
@@ -439,7 +442,7 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     : rawTargetSessionId;
   const allowConcurrency =
     draft.executionMode !== 'script' &&
-    recurring &&
+    (recurring || Boolean(draft.sourceHasEventTrigger)) &&
     !draft.persistentSession &&
     !targetSessionId;
   const resolvedMaxConcurrency = allowConcurrency && Number.isInteger(draft.maxConcurrency) && draft.maxConcurrency >= 1 && draft.maxConcurrency <= 8

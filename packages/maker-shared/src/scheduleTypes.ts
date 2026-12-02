@@ -115,6 +115,8 @@ export interface RemoteSchedule {
   manual?: boolean;
   /** 存在 = 开启了 Webhook 触发；旧版本电脑不返回。 */
   webhookTrigger?: { endpointId: string; events?: string[] };
+  /** 存在 = 开启了 PR/MR 触发；旧版本电脑不返回。 */
+  prTrigger?: { url: string; change: string } | null;
   intervalMs?: number;
   agentKind?: RemoteScheduleAgentKind;
   modelAgentKind?: RemoteScheduleAgentKind;

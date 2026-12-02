@@ -3,7 +3,16 @@ import { primaryHostTargetIsRemote, withPluginAutomationHost } from './pluginAut
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
-import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type Notifier } from '@cindy/maker-scheduler';
+import {
+  Scheduler,
+  effectiveScheduleMaxConcurrency,
+  type Logger,
+  type FireContext,
+  type PreRunPluginConfig,
+  type Schedule,
+  type ScheduleRunner,
+  type Notifier,
+} from '@cindy/maker-scheduler';
 import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
@@ -131,7 +140,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     };
     const baseRunner: ScheduleRunner = {
       fire: (schedule, ctx) =>
-        withScheduleLock(schedule.id, ctx.signal, async () => {
+        withScheduleLock(
+          schedule.id,
+          ctx.signal,
+          async () => {
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
           // Reconciliation and the merge decision share the same fresh response.
@@ -174,7 +186,11 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           return schedule.executionMode === 'script'
             ? scriptRunner.fire(schedule, ctx)
             : promptRunner.fire(schedule, ctx);
-        }),
+        },
+          !schedule.targetSessionId && !schedule.persistentSession
+            ? effectiveScheduleMaxConcurrency(schedule)
+            : 1,
+        ),
     };
     const primaryGuard = withPluginAutomationHost(baseRunner, runtime.automationAccount);
     const runner = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;

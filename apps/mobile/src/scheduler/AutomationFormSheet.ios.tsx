@@ -602,7 +602,11 @@ export function AutomationFormSheet({
                   modifiers={[tint(colors.inputCaret), disabled(saving)]}
                   testID="automations.form.silentWhenIdle"
                 />
-                {!isScriptMode && cadence.preset !== 'manual' && !draft.persistentSession && !draft.targetSessionId.trim() ? (
+                {!isScriptMode &&
+                !draft.persistentSession &&
+                !draft.targetSessionId.trim() &&
+                ((cadence.preset !== 'manual' && !(cadence.preserveOneShot && !cadenceTouched)) ||
+                  Boolean(draft.sourceHasEventTrigger)) ? (
                   <Picker<string>
                     label={t('automations.form.maxConcurrency')}
                     selection={String(draft.maxConcurrency)}

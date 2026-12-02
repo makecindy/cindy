@@ -2602,7 +2602,7 @@ export class Scheduler extends EventEmitter {
     const automaticRunNow = Boolean(
       options?.webhook || (options?.deferToCaller && options?.trigger?.source === 'pr-status'),
     );
-    const perScheduleMax = effectiveScheduleMaxConcurrency(this.activeSchedules.get(id));
+    const perScheduleMax = effectiveScheduleMaxConcurrency(this.currentScheduleSnapshot(id));
     if (automaticRunNow && (this.countInflightForSchedule(id) >= perScheduleMax
       || this.countSlotsInUse() >= this.maxConcurrentRuns)) return { runId, deferred: true };
     this.beginInflightAttempt({

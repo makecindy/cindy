@@ -754,4 +754,12 @@ it('serializes maxConcurrency when > 1 and emits explicit reset to 1 when lowere
   expect(editDraft.maxConcurrency).toBe(5);
   expect(buildMobileScheduleInput({ ...editDraft, maxConcurrency: 1 }).maxConcurrency).toBe(1);
   expect(buildMobileScheduleInput({ ...editDraft, persistentSession: true }).maxConcurrency).toBe(1);
+
+  // Pure event-triggered schedule (manual: true, recurring: false, webhookTrigger present) keeps maxConcurrency.
+  const eventDraft = createMobileScheduleDraft(
+    schedule({ manual: true, recurring: false, webhookTrigger: { endpointId: 'ep-1' }, maxConcurrency: 3 }),
+  );
+  expect(eventDraft.sourceHasEventTrigger).toBe(true);
+  expect(eventDraft.maxConcurrency).toBe(3);
+  expect(buildMobileScheduleInput({ ...eventDraft, name: 'Renamed event' }).maxConcurrency).toBe(3);
 });

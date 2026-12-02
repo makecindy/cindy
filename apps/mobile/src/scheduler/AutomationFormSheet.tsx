@@ -788,7 +788,11 @@ export function AutomationFormSheet({
                   testID="automations.form.silentWhenIdle"
                 />
               </Pressable>
-              {!isScriptMode && cadence.preset !== 'manual' && !draft.persistentSession && !draft.targetSessionId.trim() ? (
+              {!isScriptMode &&
+              !draft.persistentSession &&
+              !draft.targetSessionId.trim() &&
+              ((cadence.preset !== 'manual' && !(cadence.preserveOneShot && !cadenceTouched)) ||
+                Boolean(draft.sourceHasEventTrigger)) ? (
                 <>
                   <View style={styles.divider} />
                   <FormDropdownRow

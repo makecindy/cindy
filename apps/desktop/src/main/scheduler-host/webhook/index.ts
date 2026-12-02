@@ -194,7 +194,7 @@ export class ScheduleWebhookHost {
       load: async () => loadState(stateFile),
       save: async (state) => writeAtomically(stateFile, JSON.stringify(state)),
       getSchedule: (id) => scheduler.get(id),
-      isBusy: (id) => scheduler.getInflightCount(id) > 0,
+      isBusy: (id, maxConcurrency = 1) => scheduler.getInflightCount(id) >= maxConcurrency,
       fire: async (id, webhook, onRunCreated) => {
         // Plugin events never pass the server; they only need the local queue and scheduler.
         if (this.remote && !this.options.local && !isPluginSource(await scheduler.get(id))) {

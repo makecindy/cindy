@@ -9,7 +9,7 @@
  */
 import type { PrStatusResult } from '@cindy/maker-shared';
 import { parseSessionPrUrl, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
-import { schedulePrTriggers, type PrChange } from '@cindy/maker-scheduler';
+import { effectiveScheduleMaxConcurrency, schedulePrTriggers, type PrChange } from '@cindy/maker-scheduler';
 import type { MrRunObservation, Schedule, ScheduleRunTrigger } from '@cindy/maker-scheduler';
 import { runTaskActionRequest } from '../maker-ipc/taskActionAuthorization';
 
@@ -371,7 +371,7 @@ export class PrFollowWatch {
       if (schedule.webhookTrigger?.source?.preset === 'github-app') continue;
       const retry = () => this.trigger(url, changes, isCurrent, schedule.id, mergedAt, mrRecovery);
       const last = this.lastTriggered.get(schedule.id);
-      if (this.deps.inflight(schedule.id) > 0 || (last !== undefined && now - last < MIN_RETRIGGER_MS) || !this.deps.hasCapacity()) {
+      if (this.deps.inflight(schedule.id) >= effectiveScheduleMaxConcurrency(schedule) || (last !== undefined && now - last < MIN_RETRIGGER_MS) || !this.deps.hasCapacity()) {
         this.defer(schedule.id, retry);
         continue;
       }
