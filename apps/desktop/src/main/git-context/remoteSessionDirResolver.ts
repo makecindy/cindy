@@ -99,8 +99,7 @@ export async function probeRemoteGitDir(
   const guard = savedWorktrees.length
     ? `for saved in ${savedWorktrees.map(shellQuote).join(' ')}; do ` +
       `common=$(git -C "$saved" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && ` +
-      `common=$(cd -- "$common" 2>/dev/null && pwd -P) && ` +
-      `[ "$common" = ${expectedCommon} ] && break; done; [ "$common" = ${expectedCommon} ] || exit 0; `
+      `[ "$common" -ef ${expectedCommon} ] && break; done; [ "$common" -ef ${expectedCommon} ] || exit 0; `
     : '';
   const git = guard ? 'git --git-dir="$common"' : `git -C ${shellQuote(workdir)}`;
   const command =

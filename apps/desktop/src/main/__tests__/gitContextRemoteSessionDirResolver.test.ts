@@ -133,7 +133,7 @@ describe('readSshDraftGitHead', () => {
     const command = exec.mock.calls[0][0];
     expect(command).toContain(`'${saved.workingDir}'`);
     expect(command).toContain('rev-parse --path-format=absolute --git-common-dir');
-    expect(command).toContain("'/srv/project/.git'");
+    expect(command).toContain("-ef '/srv/project/.git'");
     expect(command).toContain('git --git-dir=');
   });
 
