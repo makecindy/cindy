@@ -140,6 +140,7 @@ function ScopedSubagentsBody({
   const [transcriptRefreshVersion, setTranscriptRefreshVersion] = useState(0);
   const transcriptTargetRef = useRef<string | null>(null);
   /** Byte offset the last read stopped at; the resume point for tail reads. */
+  const transcriptRevisionRef = useRef<string | undefined>(undefined);
   const transcriptTailRef = useRef<string | null>(null);
   /** Refresh version already consumed, so one push causes exactly one read. */
   const transcriptSyncedVersionRef = useRef<number>(-1);
@@ -155,15 +156,11 @@ function ScopedSubagentsBody({
    */
   const detailReadsInFlightRef = useRef(0);
   const transcriptReadsInFlightRef = useRef(0);
-  const selectedProviderHint = state.selectedProvider === 'pi' ? 'pi' : null;
-  const selectedRunAlias = state.selectedProvider && state.selectedProvider !== 'pi'
-    ? null
-    : (state.selectedRunId ?? null);
+  const selectedProviderHint = state.selectedProvider ?? null;
+  const selectedRunAlias = state.selectedRunId ?? null;
   const remoteDevice = ctx.deviceLinkDeviceId !== null;
-
-  // Product surface is Pi-only. Claude Code/Codex collection remains an
-  // internal compatibility layer and never participates in UI selection.
-  const selectedProvider: SubagentProvider | null = selectedRunAlias ? 'pi' : null;
+  // Tabs persisted before provider-scoped selections belonged to Pi.
+  const selectedProvider: SubagentProvider | null = selectedRunAlias ? selectedProviderHint ?? 'pi' : null;
   const selectedDetail = detail && runMatchesSelection(detail, selectedProvider, selectedRunAlias)
     ? detail
     : null;
@@ -190,7 +187,7 @@ function ScopedSubagentsBody({
           setLoadState('unsupported');
           return;
         }
-        const visibleRuns = response.runs.filter((run) => run.provider === 'pi');
+        const visibleRuns = response.runs;
         setRuns((current) => {
           if (!append) return visibleRuns;
           const byId = new Map(current.map((run) => [run.id, run]));
@@ -408,6 +405,7 @@ function ScopedSubagentsBody({
       const targetRunId = run.id;
       const append = fromCursor !== undefined;
       transcriptTargetRef.current = targetRunId;
+      transcriptRevisionRef.current = run.transcriptRevision;
       setTranscriptLoading(true);
       transcriptReadsInFlightRef.current += 1;
       try {
@@ -419,6 +417,7 @@ function ScopedSubagentsBody({
           if (
             !isCurrentSubagentReadOwner(requestOwner)
             || transcriptTargetRef.current !== targetRunId
+            || transcriptRevisionRef.current !== run.transcriptRevision
           ) return;
           if (!response.supported) {
             if (!append) {
@@ -436,6 +435,11 @@ function ScopedSubagentsBody({
         transcriptTailRef.current = tail;
         setTranscriptCursor(cursor ?? null);
         setTranscript((current) => {
+          if (run.provider === 'acp' || run.provider === 'codex') {
+            const byId = new Map((append ? current : []).map(entry => [entry.id, entry]));
+            for (const entry of collected) byId.set(entry.id, entry);
+            return Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
+          }
           if (!append) return collected;
           if (collected.length === 0) return current;
           const seen = new Set(current.map((entry) => entry.id));
@@ -446,12 +450,14 @@ function ScopedSubagentsBody({
         if (
           !isCurrentSubagentReadOwner(requestOwner)
           || transcriptTargetRef.current !== targetRunId
+          || transcriptRevisionRef.current !== run.transcriptRevision
         ) return;
         // A tail read can fail on a cursor the host now rejects (the record was
         // rewritten, so the offset is past its end). Drop the cursor instead of
         // keeping it: the refresh version is already consumed, so retrying the
         // same bad cursor on every later change would silently freeze the
         // conversation. Clearing it makes the next change do a full read.
+        transcriptRevisionRef.current = undefined;
         transcriptTailRef.current = null;
         if (!append) {
           setTranscript([]);
@@ -462,6 +468,7 @@ function ScopedSubagentsBody({
         if (
           isCurrentSubagentReadOwner(requestOwner)
           && transcriptTargetRef.current === targetRunId
+          && (transcriptRevisionRef.current === run.transcriptRevision || transcriptReadsInFlightRef.current === 0)
         ) setTranscriptLoading(false);
       }
     },
@@ -486,6 +493,11 @@ function ScopedSubagentsBody({
       setTranscriptCursor(null);
       setTranscriptForRunId(detail.id);
       void loadTranscript(detail);
+      return;
+    }
+    // Claude edits existing rows. A rowid cursor only advances within one revision.
+    if (detail.transcriptRevision !== undefined) {
+      if (transcriptRevisionRef.current !== detail.transcriptRevision) void loadTranscript(detail);
       return;
     }
     if (transcriptSyncedVersionRef.current === transcriptRefreshVersion) return;
@@ -614,7 +626,7 @@ function ScopedSubagentsBody({
       <DetailView
         key={detailKey}
         detail={selectedDetail}
-        loading={detailLoading || selectedDetail === null}
+        loading={detailLoading}
         workdir={ctx.workdir}
         allowPrivilegedLinks={ctx.deviceLinkDeviceId === null && !ctx.remoteHostId}
         stopping={selectedDetail !== null && stoppingRunId === selectedDetail.id}

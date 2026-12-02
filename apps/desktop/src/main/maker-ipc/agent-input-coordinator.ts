@@ -534,9 +534,6 @@ export interface AgentInputCoordinatorDeps {
     signals: InterruptedTurnErrorSignals,
     item: AgentInputQueuedMessage,
   ) => AutoResumeAgentSwitchCause | null;
-  /** Narrow local mixed-pool exception to the direct Worker failure boundary.
-   * Pure synchronous hint; actual same-model admission remains in group recovery. */
-  isLocalMixedPoolWorkerInput?: (sessionId: string, item: AgentInputQueuedMessage) => boolean;
   /** Shared bounded budget for provider-group recovery, which has no normal auto-resume token. */
   claimExternalAutomaticRecovery?: (sessionId: string) => boolean;
   /**
@@ -3302,12 +3299,9 @@ export class AgentInputCoordinator {
         } } : {}),
         ...(appMessageGuard ? { [MCP_APP_MESSAGE_GUARD]: appMessageGuard } : {}),
         ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
-        // Queue entry already handles ordinary user supersession. Direct steering
-        // needs this host classification; a generic Session send/steer is not proof of user input.
-        [SUPERSEDE_ASYNC_QUESTIONS]: !opts?.removeFromQueue && !sharedTask && !item.autoResume
-          && !isAutomaticOriginItem(item) && !isUiContinuationItem(item)
-          && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) })
-          && !item.clientId.startsWith('question-reply:') ? true : undefined,
+        // Ordinary chat (owner or guest) and automatic turns must not wipe pending
+        // async questions; questions settle only via explicit answer, skip/close,
+        // model withdrawal with reason, or session close/clear.
         [ASYNC_QUESTION_ANSWER]: item.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(item),
         ...(verifiedOwnerRequestText(item.autoReviewUserText) !== undefined ? {
@@ -4284,7 +4278,8 @@ export class AgentInputCoordinator {
     if (
       !continueItem &&
       retryItem &&
-      isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError)
+      // Claude's Messages error explains how the user can recover with their attachment intact.
+      isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError, { includeAnthropicFeature: false })
     ) {
       retryItem = stripQueuedMessageImages(retryItem);
       if (!hasRetryableQueuedContent(retryItem)) {
@@ -5246,8 +5241,7 @@ export class AgentInputCoordinator {
             } else {
               directCanContinue = true;
             }
-          } else if (isUnexpectedWorkerStreamEnd(directSignals)
-            || this.canRecoverDirectWorkerAccountFailure(sessionId, receipt.item, message, signals))
+          } else if (this.canRecoverDirectWorkerTurn(sessionId, receipt.item, message, signals))
             directItem = receipt.item;
           else directCanContinue = true;
         }
@@ -5301,8 +5295,7 @@ export class AgentInputCoordinator {
         runtime === steerRecovery.runtime &&
         meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime) &&
         meta.sessionTurnGeneration === active.vendorTurnGeneration &&
-        (isUnexpectedWorkerStreamEnd({ ...signals, message })
-          || this.canRecoverDirectWorkerAccountFailure(sessionId, steerRecovery.item, message, signals))
+        this.canRecoverDirectWorkerTurn(sessionId, steerRecovery.item, message, signals)
           ? steerRecovery.item : undefined;
       const activePastDispatchHooks =
         Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
@@ -5353,16 +5346,31 @@ export class AgentInputCoordinator {
         // 接管时刻意不设 state.error —— 红横幅只留给"最终没救回来",自愈过程在聊天流里
         // 用低调提示表达(autoResumePending)。两种结果都只 emit 一次,不让用户先看到一帧
         // 红横幅再被撤掉。
-        const takeover =
+        const previousError = state.error;
+        const preferProviderGroup =
           outcome === 'kept' && item
-            ? this.notifyResumableTurnError(sessionId, item, message, signals)
+            ? this.isProviderGroupPreferredError(sessionId, item, message, signals)
+            : false;
+        let takeover =
+          outcome === 'kept' && item && !preferProviderGroup
+            ? this.notifyResumableTurnError(sessionId, item, message, signals, false)
             : null;
+        // 供应商组会先试着换电脑/同池换号时，在 emit 之前登记先不呈现；若未能登记 hold
+        // （例如外部预算已满但智能路由仍有剩余候选预算），立刻回退交给自动续跑/智能路由。
+        if (!takeover && outcome === 'kept' && item) {
+          state.error = message ?? state.error;
+          this.holdForProviderGroupSwitch(sessionId, state, item, message, signals);
+          if (preferProviderGroup && !state.providerGroupSwitchHold) {
+            takeover = this.notifyResumableTurnError(sessionId, item, message, signals, false);
+          }
+        }
         if (takeover) {
           state.autoResumePending = takeover;
           state.autoResumeAttemptToken = takeover.sessionTotal;
+          state.error = null;
           clearErrorProjectionSignals(state);
         } else {
-          state.error = message ?? state.error;
+          state.error = message ?? previousError;
           // 限额失败保留 Retry 与等待；其它确定性错误仍交给 runner 收口。
           if (schedulerItem && !scheduledQuota) {
             this.setActiveTurnRecovery(state, item, { persistedFailure: true });
@@ -5374,10 +5382,6 @@ export class AgentInputCoordinator {
             );
             return;
           }
-        }
-        // 供应商组会先试着换电脑时，在 emit 之前登记先不呈现：不让用户先看到一帧红横幅。
-        if (!takeover && outcome === 'kept' && item) {
-          this.holdForProviderGroupSwitch(sessionId, state, item, message, signals);
         }
         this.emit(sessionId);
         if (!takeover && outcome === 'kept' && item) {
@@ -8613,6 +8617,16 @@ export class AgentInputCoordinator {
    * state.error,红横幅留给最终失败。host 未注入、抛异常或拒绝接管都返回 false，退回
    * 常规错误呈现 —— 自愈是增强,不能因为它的实现问题让失败无声无息。
    */
+  private isProviderGroupPreferredError(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    message?: string,
+    signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
+  ): boolean {
+    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false);
+    return cause === 'overload' || cause === 'usage-limit';
+  }
+
   private notifyResumableTurnError(
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -8630,9 +8644,8 @@ export class AgentInputCoordinator {
     // 容量/额度错误到达终态时先交给供应商组；组异步拒绝后，
     // resumeAfterProviderGroupDeclined 以 preferProviderGroup=false 回到原有恢复。
     // 其他中断仍先走自愈(如断线后在原电脑恢复)；不能交给组的输入也保持原有处理。
-    if (preferProviderGroup) {
-      const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false);
-      if (cause === 'overload' || cause === 'usage-limit') return null;
+    if (preferProviderGroup && this.isProviderGroupPreferredError(sessionId, item, message, signals)) {
+      return null;
     }
     try {
       const recovery = this.states.get(sessionId)?.recovery;
@@ -8936,15 +8949,17 @@ export class AgentInputCoordinator {
     };
   }
 
-  private canRecoverDirectWorkerAccountFailure(
+  private canRecoverDirectWorkerTurn(
     sessionId: string,
     item: AgentInputQueuedMessage,
     message?: string,
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
-    if (this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) !== true) return false;
-    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals);
-    return cause === 'usage-limit' || cause === 'overload';
+    // Plain account usage limits still stay with the Lead (no delayed quota wait);
+    // transient disconnects, stream EOF, smart-routing, and provider-group/pool switches recover.
+    return isUnexpectedWorkerStreamEnd({ ...signals, message })
+      || this.isResumableTurnErrorCandidate(sessionId, message, signals, item)
+      || this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false) !== null;
   }
 
   /** 只查询可由组接管的输入；判定不可用时保留通用重试与错误呈现。 */
@@ -9679,15 +9694,44 @@ export class AgentInputCoordinator {
       // 下自愈会静默失效、或者先闪一帧红横幅。
       // 候选窗口里用户已经自己接手 → **不问接管**(连额度都不消耗),回落成常规错误呈现:
       // 横幅 + 「继续任务」交回用户,由他决定要不要续跑(greptile P1)。
-      const deferredTakeover =
-        outcome === 'kept' && active.item && terminalEvent.supersededByUser !== true
-          ? this.notifyResumableTurnError(
+      const previousError = state.error;
+      const canRecoverDeferred =
+        outcome === 'kept' && Boolean(active.item) && terminalEvent.supersededByUser !== true;
+      const preferProviderGroup =
+        canRecoverDeferred
+          ? this.isProviderGroupPreferredError(
               sessionId,
-              active.item,
+              active.item!,
               terminalEvent.message,
               terminalEvent.signals,
             )
+          : false;
+      let deferredTakeover =
+        canRecoverDeferred && !preferProviderGroup
+          ? this.notifyResumableTurnError(
+              sessionId,
+              active.item!,
+              terminalEvent.message,
+              terminalEvent.signals,
+              false,
+            )
           : null;
+      if (!deferredTakeover && canRecoverDeferred) {
+        state.error = terminalEvent.message ?? state.error;
+        // 先登记换电脑/同池换号，再移交候选期暂存的错误；若未能登记 hold，立刻回退交给自动续跑/智能路由。
+        this.holdForProviderGroupSwitch(
+          sessionId, state, active.item!, terminalEvent.message, terminalEvent.signals,
+        );
+        if (preferProviderGroup && !state.providerGroupSwitchHold) {
+          deferredTakeover = this.notifyResumableTurnError(
+            sessionId,
+            active.item!,
+            terminalEvent.message,
+            terminalEvent.signals,
+            false,
+          );
+        }
+      }
       if (deferredTakeover) {
         state.autoResumePending = deferredTakeover;
         state.autoResumeAttemptToken = deferredTakeover.sessionTotal;
@@ -9698,13 +9742,7 @@ export class AgentInputCoordinator {
         state.error = null;
         clearErrorProjectionSignals(state);
       } else {
-        state.error = terminalEvent.message ?? state.error;
-        // 先登记换电脑，再移交候选期暂存的错误；否则 host 会先放出错误卡与 Worker 失败回报。
-        if (outcome === 'kept' && active.item && terminalEvent.supersededByUser !== true) {
-          this.holdForProviderGroupSwitch(
-            sessionId, state, active.item, terminalEvent.message, terminalEvent.signals,
-          );
-        }
+        state.error = terminalEvent.message ?? previousError;
         if (deferredPersistSuppressed) {
           const holdId = this.getProviderGroupSwitchHoldId(sessionId);
           const reconnectHandoff = state.recovery && this.reconnectRecoveries.get(state.recovery);

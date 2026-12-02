@@ -136,6 +136,7 @@ import {
   takeComposerSubmitRequest,
 } from '@/lib/composerActionsBus';
 import { resolveComposerModelSelection } from './composerModelSelection';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiSlot, usePluginUiComposerCandidates } from '@/cindy-brain/PluginUiContributions';
 import { usePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { PluginUiCompletionBridge, type PluginUiCompletionResult, type PluginUiCompletionRequest } from '@/cindy-brain/PluginUiCompletionBridge';
@@ -455,7 +456,7 @@ import { VoiceInputButton, VOICE_INPUT_LONG_PRESS_MS } from '@/voice-input/Voice
 import { useVoiceMicrophonePermissionPrompt } from '@/voice-input/useVoiceMicrophonePermissionPrompt';
 import { useVoiceInput } from '@/voice-input/useVoiceInput';
 import { retainDictationInputContext } from '@/voice-input/retainDictationInputContext';
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { VoiceInputStatusNotice } from '@/voice-input/VoiceInputStatusNotice';
 import type { VoiceInputState } from '@cindy/voice-input-core';
@@ -708,6 +709,7 @@ interface ChatInputProps {
   preserveDraftModel?: boolean;
   /** Freeze model/provider/effort/permission controls for audit-only tasks. */
   settingsLocked?: boolean;
+  manualCompacting?: boolean;
   /** When true, shows Stop button instead of Send button. */
   isStreaming?: boolean;
   /**
@@ -1270,6 +1272,7 @@ export function ChatInput({
   draftModelUnavailable,
   preserveDraftModel = false,
   settingsLocked: settingsLockedProp = false,
+  manualCompacting = false,
   isStreaming = false,
   isAgentBusy,
   onStop,
@@ -2898,6 +2901,7 @@ export function ChatInput({
 
         // ESC — back out of the topmost thing the user is interacting with.
         if (event.key === 'Escape') {
+          if (hasOpenLightboxLayer()) return false;
           if (
             queueEditingClientIdRef.current &&
             queueEditCancelAllowedRef.current &&
@@ -3749,11 +3753,11 @@ export function ChatInput({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       const currentState = voiceInputStateRef.current;
-      // 文档预览 / 权限菜单 / 确认框是当前顶层交互面，应先消费 Esc；它们的 capture handler
-      // 注册在 document 或组件层，晚于本 window capture handler 执行。
+      // 预览浮层（图片 / 视频 / 3D / 文档 / Mermaid / Diff 等）/ 权限菜单 / 确认框是当前顶层交互面，
+      // 应先消费 Esc；它们的 handler 注册在 document 或组件层，晚于本 window capture handler 执行。
       if (
         event.key === 'Escape' &&
-        (getTextPreviewHost() || (
+        (hasOpenLightboxLayer() || (
           event.target instanceof Element &&
           event.target.closest('[role="alertdialog"], [data-morph-side]')
         ))
@@ -8693,6 +8697,16 @@ export function ChatInput({
     };
   }, []);
 
+  const [shortcutModelPickerToggleRequest, setShortcutModelPickerToggleRequest] = useState(0);
+  useEffect(() => {
+    if (!ownsHardwareComposerActions) return;
+    return subscribeDesktopShortcutCommand((command) => {
+      if (command.type !== 'open-model-picker') return false;
+      setShortcutModelPickerToggleRequest((n) => n + 1);
+      return true;
+    });
+  }, [ownsHardwareComposerActions]);
+
   useEffect(() => {
     if (!ownsHardwareComposerActions) {
       workLouderVoiceGestureRef.current?.cancelHeldPress();
@@ -10281,6 +10295,7 @@ export function ChatInput({
                     purpose="chat"
                     draftModelPending={draftModelPending}
                     openRequest={modelPickerRequest}
+                    toggleRequest={shortcutModelPickerToggleRequest}
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
                     sshCodex={sshCodexCatalog}
                     // 选中态一律是会话 / 草稿持有的 **wire model id**(sessions.model 或
@@ -10503,6 +10518,7 @@ export function ChatInput({
                     onNavigateToProviders={handleNavigateToProviders}
                     onReconnectSource={handleReconnectSource}
                     switching={remoteSwitchInFlight}
+                    switchWaitingForCompaction={manualCompacting && agentSwitchInFlight}
                     disabled={
                       disabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
                     }

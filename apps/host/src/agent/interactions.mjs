@@ -168,6 +168,19 @@ export function createInteractionBroker(deps) {
         if (decision.inProgress === true) return entry.request.isBlocking === false;
         if (!decision.answers || typeof decision.answers !== 'object' || Array.isArray(decision.answers)
           || Object.values(decision.answers).some(answer => typeof answer !== 'string')) return false;
+        if (decision.skippedKeys !== undefined && (!Array.isArray(decision.skippedKeys)
+          || decision.skippedKeys.some(key => typeof key !== 'string'))) return false;
+        const { answeredBy: _ignoredClientResponder, skippedKeys: rawSkipped, ...sanitized } = decision;
+        const skippedKeys = Array.isArray(rawSkipped)
+          ? [...new Set(rawSkipped.map(key => key.trim()).filter(Boolean))]
+          : undefined;
+        const emptyWithoutSkips = Object.keys(sanitized.answers).length === 0 && !skippedKeys?.length;
+        return settle(entry, {
+          ...sanitized,
+          kind,
+          ...(skippedKeys?.length ? { skippedKeys } : {}),
+          ...(emptyWithoutSkips ? { dismissed: true } : {}),
+        }, 'resolved');
       } else if (decision.behavior !== 'allow' && decision.behavior !== 'deny') return false;
       return settle(entry, { ...decision, kind }, 'resolved');
     },

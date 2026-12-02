@@ -4,7 +4,7 @@ import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests } from '../../../worktree/worktreeStore.js';
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
-import { withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
+import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 /**
@@ -29,6 +29,8 @@ import type { InvokeResultPayload } from '@cindy/device-link';
 import { isAutoResumeFailureSupersededBySession } from '@cindy/maker-shared/schedule-model';
 
 import * as schema from '../../schema';
+import type { DbClient } from '../../client/DbClient';
+import { createDrizzleProxy } from '../../client/drizzleProxy';
 import { createDbClientForHandle } from '../../client/createDbClientForHandle';
 import { tx as runDbTransaction } from '../../worker/opHandlers/tx';
 import type { SessionRouteLock } from '../../sessionRouteLock';
@@ -220,6 +222,7 @@ import {
   deleteBotProfileAndDetachSessionsInDb,
   patchSessionMetaInDb,
   promoteSideChatLeadInDb,
+  renameSessionTitlesInDb,
   setSideChatArchiveCleanup,
   restoreArchivedSessionForSend,
   persistSessionFields,
@@ -2178,6 +2181,58 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
 
+  // #14452 P1, unit with SQLite: a busy writer can delay a bulk rename or
+  // move past revocation. Earlier checks cover only pre-enqueue revocation.
+  // One task per write must retain its title and project and emit no patch.
+  it.each(['rename', 'move'] as const)('blocks a queued plugin %s before dispatch', async (kind) => {
+    const sqlite = h.sqlite!;
+    const queued = Promise.withResolvers<void>();
+    const dispatch = Promise.withResolvers<void>();
+    let enabled = true;
+    let didQueue = false;
+    const assertCurrent = () => { if (!enabled) throw new Error('Plugin disabled'); };
+    const gate = async (preSend?: () => void) => {
+      didQueue = true;
+      queued.resolve();
+      await dispatch.promise;
+      preSend?.();
+    };
+    const proxy = (preSend?: () => void) => createDrizzleProxy({
+      send: async <R>(op: string, args?: unknown) => {
+        const { sql, params } = args as { sql: string; params: unknown[] };
+        const stmt = sqlite.prepare(sql);
+        if (op === 'rawAll') return stmt.raw().all(...params) as R;
+        if (op !== 'run') throw new Error(`Unexpected operation: ${op}`);
+        await gate(preSend);
+        return stmt.run(...params) as R;
+      },
+    });
+    const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+    const tx = client.tx;
+    client.drizzleWithPreSend = proxy;
+    client.tx = (async (...[name, args, transfer, preSend]: Parameters<DbClient['tx']>) => {
+      await gate(preSend);
+      return tx(name, args, transfer);
+    }) as DbClient['tx'];
+    h.client = { ...client, drizzle: proxy() };
+    const taskState = () => sqlite.prepare('SELECT title, working_dir FROM sessions WHERE id = ?').get('codex-local');
+    const original = taskState();
+    const pending = kind === 'rename'
+      ? renameSessionTitlesInDb([{ sessionId: 'codex-local', title: 'New title' }], false, async () => assertCurrent(), assertCurrent)
+      : updateSessionInDb('codex-local', { workingDir: '/new/dir' }, undefined, {
+          assertCurrent, beforeUpdate: async () => {}, preSend: assertCurrent,
+        });
+    const result = pending.catch((error: Error) => error);
+    await Promise.race([queued.promise, result]);
+    enabled = false;
+    dispatch.resolve();
+
+    expect(didQueue).toBe(true);
+    expect(await result).toBeInstanceOf(Error);
+    expect(taskState()).toEqual(original);
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
   // #6399, unit: a mutable authorization check must precede runtime close, not
   // just the final DB write; previous coverage only revoked after that close.
   it.each(['codex-local', 'pi-local'])('does not close %s when the pre-mutation check rejects', async (id) => {
@@ -2683,6 +2738,62 @@ it.each([true, false])('publishes a local ACP task only after successful checkou
     ? { working_dir: storedPath, worktree_path: storedPath, agent_kind: 'acp',
         provider_id: 'acp-plugin:fixture:marker', model: 'fixture-model' }
     : undefined);
+});
+
+// 2026-12-01 regression (DB tier): holding sendToSessionLock across a slow localPluginWorktree
+// checkout triggered 30s lock warnings and 300s watchdog bail-outs, silently dropping mutual
+// exclusion before the final DB insert. Basis: real local-db:sessions:create + withSendToSessionLock.
+// Minimal failing input: slow localPluginWorktree create + concurrent duplicate create + racing
+// external claim before checkout resolves.
+it('releases sendToSessionLock during slow local ACP worktree checkout while fencing duplicates and racing claims', async () => {
+  const baseRepo = path.join(h.userDataDir!, 'repo-unlocked-checkout');
+  const managedPath = path.join(baseRepo, '.cindy-worktrees', 'fixture');
+  await mkdir(baseRepo);
+  const request = { sessionId: 'acp-slow-checkout', baseRepo, name: 'fixture', sourceBranch: 'main' };
+  const checkoutStarted = Promise.withResolvers<void>();
+  const checkout = Promise.withResolvers<CreateWorktreeResp>();
+  const create = vi.fn(() => {
+    checkoutStarted.resolve();
+    return checkout.promise;
+  });
+  const discard = vi.fn(async (_sid: string, _path: string, canRemove: () => Promise<boolean>) => canRemove());
+  setSessionRouteLockImplementation(withSendToSessionLock);
+  registerSessionIpc(undefined, { localPluginWorktrees: { create, discard } });
+  const body = {
+    id: request.sessionId, agentKind: 'acp', providerId: 'acp-plugin:fixture:marker',
+    model: 'fixture-model', workspaceKind: 'project', workingDir: baseRepo,
+    localPluginWorktree: { name: request.name, sourceBranch: request.sourceBranch },
+  };
+  const creation = invokeCreate(body);
+  try {
+    await Promise.race([checkoutStarted.promise, creation]);
+    // Route lock must NOT stay held during the long worktree checkout: another caller
+    // can acquire and release it immediately while worktrees.create is still blocked.
+    await expect(
+      withSendToSessionLock(request.sessionId, async () => 'acquired-while-checkout-in-flight'),
+    ).resolves.toBe('acquired-while-checkout-in-flight');
+    await vi.waitFor(() => expect(hasSendToSessionLock(request.sessionId)).toBe(false), { interval: 1 });
+    // Duplicate concurrent create for the same id is fenced before a second checkout starts.
+    await expect(invokeCreate(body)).rejects.toThrow('The task already exists');
+    expect(create).toHaveBeenCalledOnce();
+    // Simulate a racing non-worktree create claiming the same session id in a different dir.
+    await invokeCreate({
+      id: request.sessionId, agentKind: 'codex', model: 'm',
+      workspaceKind: 'dialogue', workingDir: path.join(h.userDataDir!, 'other-dir'),
+    });
+    checkout.resolve({
+      ok: true,
+      meta: { ...request, path: managedPath, branch: 'cindy/fixture', createdAt: '2026-01-01T00:00:00.000Z' },
+    });
+    await expect(creation).rejects.toThrow('The task already exists');
+    expect(discard).toHaveBeenCalledOnce();
+    expect(await discard.mock.results[0].value).toBe(true);
+    await vi.waitFor(() => expect(hasSendToSessionLock(request.sessionId)).toBe(false), { interval: 1 });
+  } finally {
+    checkout.resolve({ ok: false, error: { kind: 'unknown', message: 'cleanup' } });
+    await creation.catch(() => undefined);
+    setSessionRouteLockImplementation(null);
+  }
 });
 
 // 2026-11-25: an engine on another computer of the same account still works in this computer's files,

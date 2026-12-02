@@ -115,12 +115,26 @@ it('selects a supported native detent when opening and rotating a menu', () => {
     expect(state.sheet.isPresented).toBe(true);
     state.width = 402; state.height = 874; render();
     expect(presentationDetents).toHaveBeenLastCalledWith(['medium', 'large'], { selection: 'medium' });
+    act(() => root.render(<CompanionSheet visible initialSnap="full" title="Transcript" onClose={onClose} onClosed={onClosed}><span>Conversation</span></CompanionSheet>));
+    expect(presentationDetents).toHaveBeenLastCalledWith(['medium', 'large'], { selection: 'large' });
     expect(onClose).not.toHaveBeenCalled();
     act(() => state.sheet.onIsPresentedChange(false));
     expect(onClose).toHaveBeenCalledOnce();
     expect(onClosed).not.toHaveBeenCalled();
     act(() => state.sheet.onDismiss());
     expect(onClosed).toHaveBeenCalledOnce();
+  } finally { act(() => root.unmount()); }
+});
+
+// iOS re-check (#12684): at the medium detent an upward swipe expands the sheet instead of scrolling, so a plugin
+// consent with high-risk items could not be read to the end. largeOnly opens large; omitting it keeps both detents.
+it('opens only at the large detent when asked, and keeps medium and large by default', () => {
+  const root = createRoot(document.createElement('div'));
+  try {
+    act(() => root.render(<ComposerSheet visible title="" nativeContent largeOnly onClose={() => {}} footer={<span>Allow</span>}><span>List</span></ComposerSheet>));
+    expect(presentationDetents).toHaveBeenLastCalledWith(['large'], { selection: 'large' });
+    act(() => root.render(<ComposerSheet visible title="" nativeContent onClose={() => {}} footer={<span>Allow</span>}><span>List</span></ComposerSheet>));
+    expect(presentationDetents).toHaveBeenLastCalledWith(['medium', 'large'], { selection: 'medium' });
   } finally { act(() => root.unmount()); }
 });
 

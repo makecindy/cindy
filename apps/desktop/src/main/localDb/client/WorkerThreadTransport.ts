@@ -1111,6 +1111,9 @@ function messageDelete(readyDb, args) {
             ).all(sessionId, subagentTurnWindow.startedAtInclusive, subagentTurnWindow.startedAtExclusive);
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
+      const deleteTranscript = readyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()
+        ? readyDb.prepare('DELETE FROM subagent_transcript_entries WHERE run_id = ?')
+        : null;
       const scrubSubagent = readyDb.prepare(
         "UPDATE subagent_runs SET title = NULL, description = NULL, summary = NULL, activity = '[]', updated_at = MAX(updated_at, ?), deleted_at = ? WHERE id = ? AND session_id = ? AND rewind_at IS NULL AND deleted_at IS NULL",
       );
@@ -1121,6 +1124,7 @@ function messageDelete(readyDb, args) {
             code: 'PRECONDITION_FAILED',
           });
         }
+        deleteTranscript?.run(runId);
       }
     }
 
@@ -2651,6 +2655,7 @@ function elapsedMs(from: number, to: number): number {
 
 interface QueuedRpc {
   replan?: ReplanRpcLimit;
+  preSend?: () => void;
   enqueuedAt: number;
   req: RpcRequest;
   transferList: unknown[];
@@ -2753,7 +2758,7 @@ export class WorkerThreadTransport implements DbTransport {
     this.worker = this.spawnWorker();
   }
 
-  send<R = unknown>(op: string, args?: unknown, transferList?: unknown[]): Promise<R> {
+  send<R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void): Promise<R> {
     if (this.closed || this.closing) {
       return Promise.reject(
         createDbTransportError(DB_TRANSPORT_NOT_SENT, 'db worker transport is closed'),
@@ -2769,6 +2774,7 @@ export class WorkerThreadTransport implements DbTransport {
     return new Promise<R>((resolve, reject) => {
       const queued: QueuedRpc = {
         replan,
+        preSend,
         enqueuedAt: performance.timeOrigin + performance.now(),
         req,
         transferList: transferList ?? [],
@@ -2925,6 +2931,12 @@ export class WorkerThreadTransport implements DbTransport {
   private dispatch(item: QueuedRpc): void {
     const { id, op } = item.req;
     if (item.queueTimeout) clearTimeout(item.queueTimeout);
+    try {
+      item.preSend?.();
+    } catch (error) {
+      item.reject(toError(error));
+      return;
+    }
     if (item.replan) {
       const { scheduleId, limit } = item.replan;
       const count = this.replanCounts.get(scheduleId) ?? 0;

@@ -48,6 +48,7 @@ import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } 
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -137,13 +138,12 @@ function botTaskDispatchSlice(): string {
     ',\n    prepareAttachments:',
     registerSource.indexOf('const botGroupChatDeps: BotGroupChatServiceDeps = {'),
   );
-  const pluginSource = slice('function hostPluginInputSource()', '  const sessionControlService = createSessionControlService(');
+  const pluginSource = slice('function hostPluginInputSource()', '  const keepSessionTaskChoice = createKeepSessionTaskChoice(');
   const sendToSession = slice('sendToSession: async (params', ',\n    enableOrca: enableOrcaInternal,')
     .replace('sendToSession:', 'const sendToSession =');
   return ts.transpileModule(
     `${sendWithBaseline}
 ${sendToSessionInternal}
-${slice('const toTaskFile = (attachment:', '  const dispatchBotSessionMessage =')}
 ${dispatchBotSessionMessage}
 ${pluginSource}
 ${sendToSession};
@@ -217,6 +217,10 @@ function botTaskDispatchHarness(
     getPluginHostToolCaller: () => undefined,
     getSessionActiveInputClientIds: () => [],
     withPluginTaskService: asyncNoop,
+    activeModelGroupBinding: async () => null,
+    modelGroupSessionStart: null,
+    pinRoutedLocalSource: asyncNoop,
+    markModelGroupSessionTaskEffort: () => false,
     sanitizeSourceName,
     getInstalledGhostName: () => 'Dashboard',
     captureDataOwnerBroadcastScope: () => ({}),
@@ -279,6 +283,7 @@ function botTaskDispatchHarness(
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
+    toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
     extractPlainText: (value: unknown) => String(value ?? ''),
@@ -1222,6 +1227,141 @@ describe('idle forwarded request authorization', () => {
     }));
     expect(h.sendOptions).toHaveLength(0);
     expect(h.readAutoReviewHistory).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-01 回归：send_to_session 新建任务未覆盖路由时须继承来源任务的本机模型组，
+  // 显式传 modelGroup 时按模型组选路并钉住本机账号槽位，无可用来源时 fail-closed 返回 PROVIDER_ROUTE_UNAVAILABLE。
+  // 生产入口：sendToSessionInternal create 分支；最小输入：带活跃模型组绑定的 dispatcher；tier: guard。
+  it('inherits dispatcher local model group on send_to_session create and fails closed when explicit modelGroup is unavailable', async () => {
+    const parentRow = {
+      id: 'parent-1',
+      title: 'Parent',
+      agentKind: 'codex',
+      model: 'gpt-6',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+      permissionMode: 'auto',
+      planModeEnabled: false,
+    };
+    const childRow = {
+      id: 'child-mg',
+      workspaceKind: 'project',
+      workingDir: '/tmp/fixture/parent-1',
+      model: 'gpt-6',
+      effort: 'high',
+      fastMode: false,
+      providerId: 'openai',
+      agentDeviceId: null,
+      permissionMode: 'auto',
+      planModeEnabled: false,
+    };
+    const dbChain = {
+      from: () => dbChain,
+      innerJoin: () => dbChain,
+      where: () => dbChain,
+      limit: async () => [parentRow],
+    };
+    const prepare = vi.fn(async (groupId: string) => groupId === 'empty-group'
+      ? { token: 'mg-unavailable-token' }
+      : {
+          token: 'mg-start-token',
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6',
+            providerId: 'openai',
+            accountId: 'second',
+            effort: 'medium',
+            agentDeviceId: null,
+          },
+        });
+    const prepareHandoffWorktree = vi.fn(async () => ({ ok: false, message: 'worktree fixture' }));
+    const pinRoutedLocalSource = vi.fn(async () => undefined);
+    const markModelGroupSessionTaskEffort = vi.fn();
+    const h = botTaskDispatchHarness({ 'parent-1': parentRow, 'child-mg': childRow }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => ({ set: () => ({ where: async () => undefined }) }) } }),
+      activeModelGroupBinding: vi.fn(async () => ({
+        selection: { type: 'route' as const, id: 'frontline' },
+        pickedKey: 'codex\u0000openai\u0000gpt-6',
+        at: 1,
+      })),
+      maker: {
+        getSession: () => undefined,
+        getSessionMeta: async () => ({
+          id: 'parent-1', agentKind: 'claude-code', model: 'claude-opus-fixture',
+          workDir: '/tmp/fixture/parent-1', workspaceKind: 'project',
+        }),
+        getCapabilities: () => ({ availableModels: [{ id: 'gpt-6', efforts: ['medium', 'high'] }] }),
+      },
+      readClaudeApiKey: () => 'fixture-key',
+      getProviderRoutingContext: async () => ({
+        availability: { codex: [{ id: 'openai', name: 'OpenAI', models: ['gpt-6'], fastModels: [] }] },
+        resolveDefaultProviderIdForModel: () => 'openai',
+      }),
+      worktreeManager: {}, resolveFreshSourceBranch: vi.fn(), prepareHandoffWorktree,
+      modelGroupSessionStart: { prepare, attach: vi.fn(), dispatched: vi.fn() },
+      pinRoutedLocalSource,
+      markModelGroupSessionTaskEffort,
+      openSession: async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>
+        ({ row: childRow, value: await create(childRow, async () => {}) }),
+      broadcastSessionCreated: vi.fn(),
+      refineCreatedTaskTitle: vi.fn(),
+      persistUserTurnMessage: vi.fn(async () => undefined),
+      notifyAgentIslandUserPrompt: vi.fn(),
+      dispatchAgentIslandUserPrompt: vi.fn(),
+      commitAgentIslandUserPrompt: vi.fn(),
+      rollbackAgentIslandUserPrompt: vi.fn(),
+      assertDesktopSendDispatched,
+    });
+
+    const unsupportedEffort = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent-1', message: 'Delegate work', useWorktree: true,
+      execution: { effort: 'max' },
+    });
+    expect(unsupportedEffort).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: expect.stringContaining('effort') });
+    const unsupportedFast = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent-1', message: 'Delegate work', useWorktree: true,
+      modelGroup: 'frontline', execution: { fastMode: true },
+    });
+    expect(unsupportedFast).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: expect.stringContaining('fast mode') });
+    expect(prepareHandoffWorktree).not.toHaveBeenCalled();
+    expect(h.bootstrapped).toHaveLength(0);
+    expect(pinRoutedLocalSource).not.toHaveBeenCalled();
+
+    const inherited = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent-1',
+      message: 'Delegate work',
+      execution: { effort: 'high' },
+    });
+    expect(inherited).toMatchObject({
+      ok: true,
+      targetSessionId: 'child-mg',
+      wakeKind: 'created',
+      modelGroup: 'frontline',
+      providerId: 'openai',
+    });
+    expect(prepare).toHaveBeenCalledWith('frontline', expect.objectContaining({ keptModelName: 'claude-opus-fixture' }));
+    expect(h.bootstrapped[0]).toMatchObject({ effort: 'high' });
+    expect(pinRoutedLocalSource).toHaveBeenCalledWith('child-mg', 'openai', 'second');
+    expect(h.bootstrapped[0]).toMatchObject({ id: 'child-mg', modelGroupStart: 'mg-start-token' });
+    expect(markModelGroupSessionTaskEffort).toHaveBeenCalledWith('child-mg');
+
+    // Explicit modelGroup with no available candidate must fail closed.
+    const unavailable = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent-1',
+      message: 'Delegate work',
+      modelGroup: 'empty-group',
+    });
+    expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+
+    // Explicit modelGroup combined with a concrete model override returns INVALID_ARGS.
+    const conflict = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent-1',
+      message: 'Delegate work',
+      modelGroup: 'frontline',
+      execution: { model: 'gpt-6' },
+    });
+    expect(conflict).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
 });
 

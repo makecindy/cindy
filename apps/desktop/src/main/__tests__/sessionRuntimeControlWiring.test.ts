@@ -680,6 +680,9 @@ describe('session runtime control wiring', () => {
     expect(syncLibrary).toContain(
       '!remote && grantRoot && sessionId === focused ? grantRoot : null',
     );
+    // A merged caller keeps the focus snapshot its coalescing key was built from; the queued run must not re-read it.
+    expect(syncLibrary).toContain('queueLibraryReadonlyExtraDirSync(grantRoot, focused)');
+    expect(syncLibrary.slice(syncLibrary.indexOf('const run = async'))).not.toContain('getFocusedGhostSessionId()');
     expect(syncLibrary).toContain("return 'superseded'");
     expect(syncLibrary).not.toContain("throw new Error('library extraDirs sync superseded')");
     expect(syncLibrary).toContain(

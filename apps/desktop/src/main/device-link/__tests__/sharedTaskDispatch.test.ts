@@ -351,4 +351,22 @@ describe('sharedTask dispatch scope', () => {
     expect(captureSharedTaskPush(sharedTaskGuestPeer('m', 'g', 'd'), 'maker:event', { sessionId: 'task' })).toBeNull();
     expect(captureSharedTaskPush('my-phone', 'maker:provider:changed', {})?.()).toBe(true);
   });
+
+  // Security regression: shared-task guest must never forge answeredBy or inject invalid skippedKeys.
+  // Entry: assertSharedTaskInvoke on maker:resolve-interaction; tier: unit.
+  it('rejects client-forged answeredBy and malformed skippedKeys on ask_user_question resolve', () => {
+    setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'ask_user_question' }));
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['ask-1', { kind: 'ask_user_question', answers: { Q1: 'A' }, skippedKeys: ['Q2'] }],
+    })).not.toThrow();
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['ask-1', { kind: 'ask_user_question', answers: { Q1: 'A' }, answeredBy: { kind: 'owner' } }],
+    })).toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['ask-1', { kind: 'ask_user_question', answers: { Q1: 'A' }, skippedKeys: [123] }],
+    })).toThrow('PERMISSION_DENIED');
+  });
 });
