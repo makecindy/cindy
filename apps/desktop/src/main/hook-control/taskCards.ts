@@ -24,6 +24,16 @@ export function submitOfficialCardOperation(session: FeishuBotHostSession, input
   check();
   return operateTaskCard(sessionId, { ...caller, assertCurrent: check }, input);
 }
+function officialCardFailure(error?: string) {
+  switch (error) {
+    case 'CARD_PERMISSION_MISSING_STORE_APP':
+    case 'CARD_PERMISSION_MISSING_ORG_APP':
+    case 'FEISHU_99991672':
+      return error;
+    default:
+      return 'CARD_OPERATION_REJECTED';
+  }
+}
 /** One registry per authenticated hook manager, never shared by accounts/connections. */
 export function createOfficialCardRequests() {
   const waiting = new Map<string, (result: FeishuCardResult) => void>();
@@ -39,7 +49,7 @@ export function createOfficialCardRequests() {
         timer.unref?.();
         waiting.set(req.operationId, res => {
           if (res.cardId === req.cardId && res.revision === req.revision && res.requestId === req.requestId)
-            finish(res.ok ? undefined : 'CARD_OPERATION_REJECTED');
+            finish(res.ok ? undefined : officialCardFailure(res.error));
         });
         if (!send(makeFeishuCardRequest(req))) finish('CARD_CONNECTION_UNAVAILABLE');
       });

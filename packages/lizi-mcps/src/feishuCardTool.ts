@@ -21,14 +21,33 @@ const input = z.strictObject({
     z.strictObject({ kind: z.literal('members'), openIds: z.array(z.string()).min(1).max(100) })]).optional(),
 });
 export type FeishuCardToolInput = z.infer<typeof input>;
+function permissionMessage(code: string) {
+  let notice: string;
+  switch (code) {
+    case 'FEISHU_99991672':
+    case 'CARD_PERMISSION_MISSING_STORE_APP':
+      notice = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
+      break;
+    case 'CARD_PERMISSION_MISSING_ORG_APP':
+      notice = '这个飞书机器人还没开通“创建与更新卡片”权限，请企业管理员在飞书开发者后台开通，如有提示再发布新版本。';
+      break;
+    case 'CARD_PERMISSION_MISSING_PERSONAL_APP':
+      notice = '你的飞书机器人还没开通“创建与更新卡片”权限，请在飞书开发者后台开通，如有提示再发布新版本。';
+      break;
+    default:
+      return undefined;
+  }
+  return '请改用文字完成这次回复，并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。';
+}
+
 export function registerFeishuCardTool(registry: FeishuBotToolRegistry, run: (v: FeishuCardToolInput) => Promise<unknown>) {
   registry.register({ name: 'task_card', category: 'bot', inputShape: input.shape,
     description: '仅向本轮飞书会话发卡；桌面任务仅在用户要求发到其飞书时，发给已绑定的机器人主人。其他 IM 会话调用会被拒绝。需要对方点选、填写表单或用户明确要求卡片时才用；普通回复、进度和通知直接发文字。展示、链接、独立或可重复按钮、具名表单可组合。流式先 create(streaming=true)，再 stream、close，关闭成功后 update 同一卡片添加表单。默认本轮应答人，提交作为原任务普通输入。',
     handler: async args => {
       try { return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data: await run(args) }) }] }; }
       catch (err) {
-        const code = err instanceof Error && /^[A-Z_]+$/.test(err.message) ? err.message : 'CARD_DELIVERY_UNKNOWN';
-        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code }) }] };
+        const code = err instanceof Error && (err.message === 'FEISHU_99991672' || /^[A-Z_]+$/.test(err.message)) ? err.message : 'CARD_DELIVERY_UNKNOWN';
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: permissionMessage(code) }) }] };
       }
     },
   });
