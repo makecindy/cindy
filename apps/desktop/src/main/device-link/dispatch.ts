@@ -1616,6 +1616,8 @@ const acceptedLinkControllers = new Map<string, {
   background: boolean;
   catalogInvalidations: boolean;
   githubPluginOrigin: boolean;
+  /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
+  openKey?: string;
   pendingCatalog?: LatestStatePushStage;
   pendingPluginCatalog?: LatestStatePushStage;
 }>();
@@ -3881,10 +3883,16 @@ function handleLinkOpen(
     topicSubscriptionControllers.has(src)
     || rememberedModernTopics
     || capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
+  // 控制端在连接被换掉后会以原 id 重发 link-open，原件也可能已送到：该控制端仍是这条请求建起的活动链路、client 也只是
+  // 原样重发了这条入站链路的应答时，这里不清历史视图、不重装订阅。不比链路代次：互控时本机出站方向的 accept 也会推进它。
+  // 链路已失活（如 presence 下线）或 client 已重建入站链路则照常重新激活。
+  const openKey = `${requestId}\u0000${JSON.stringify(payload ?? null)}`;
+  const repeated = acceptedLinkControllers.get(src)?.openKey === openKey;
+  let replayedAccept: boolean;
   // 先确认 link-accept 已经进入 socket/可靠层，再提交本地订阅状态。弱网背压下
   // accept 发送失败时不能留下“控制端未连上、被控端却显示已受控”的幽灵订阅。
   try {
-    client.sendLinkAccept(src, requestId, {
+    replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
       capabilities: ports.sameAccountCapabilities?.() ?? [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1],
@@ -3898,7 +3906,13 @@ function handleLinkOpen(
     scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
     return;
   }
+  if (repeated && replayedAccept) {
+    log.info(`control link re-accepted for a repeated link-open from ${shortId(src)}`);
+    return;
+  }
   markControllerLinkActive(client, src, capabilities);
+  const link = acceptedLinkControllers.get(src);
+  if (link) link.openKey = openKey;
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {

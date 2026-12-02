@@ -356,6 +356,33 @@ describe('history detail interest', () => {
     expect(subscriptions.hasHistoryView('ctrl', 's1')).toBe(true);
     __testing.reset();
   });
+  /** 测试价值
+   * - 生产入口与可观察结果：Desktop `handleLinkOpen`；同一 link-open 再到一份、client 只原样重发了 accept 时，不清掉该控制端
+   *   已建立的历史视图。
+   * - Bug／规则依据：2026-12-01 Nara SYNC_TIMEOUT；控制端在连接被换掉后以原 id 重发 link-open，原件也可能已送到。
+   * - 现有覆盖缺口：只测了 accept 失败与换新 link 时的历史视图，没有同 id 重复 open。
+   * - 最小失败输入：open-1 建链并建好历史视图，本机再向同一对端建好出站链路（互控，共享链路代次 +1），然后又收到 open-1；
+   *   对照：client 已重建入站链路（没有重发）时的 open-1 与新 id open-2 仍清历史视图。
+   * - tier：unit，真实 dispatch 与订阅表，假 client。 */
+  it('keeps working history when the same link-open arrives again on its active link', () => {
+    let generation = 1;
+    const client = { ...mkClient(), getPeerLinkGeneration: vi.fn(() => generation) };
+    const historyAfter = (requestId: string, replayedAccept: boolean) => {
+      subscriptions.subscribe('ctrl', ['session:s1']);
+      subscriptions.prepareHistoryView('ctrl', 's1')!.update(['work']);
+      client.sendLinkAccept.mockReturnValueOnce(replayedAccept);
+      __testing.handleLinkOpen(client as never, 'ctrl', requestId, undefined);
+      return subscriptions.hasHistoryView('ctrl', 's1');
+    };
+    client.sendLinkAccept.mockReturnValueOnce(false);
+    __testing.handleLinkOpen(client as never, 'ctrl', 'open-1', undefined);
+    generation = 2; // An outbound accept to the same peer advanced the shared generation; the inbound link is unchanged.
+    expect(historyAfter('open-1', true)).toBe(true);
+    expect(client.sendLinkAccept).toHaveBeenCalledTimes(2);
+    expect(historyAfter('open-1', false)).toBe(false); // The client reset the inbound link and opened a new one.
+    expect(historyAfter('open-2', false)).toBe(false);
+    __testing.reset();
+  });
   it.each([false, true])('restores full pushes on a replacement link (offline first=%s)', (offline) => {
     const client = mkClient();
     __testing.setActiveClient(client as never);

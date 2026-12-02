@@ -913,6 +913,11 @@ interface PeerTransportState {
   lastReplayRemoteStreamId: string | null;
   /** Latest duplicate accept whose confirmation may prove a receive gap. */
   duplicateOpenRepair: { requestId: string; headSeq: number; throughSeq: number } | null;
+  /**
+   * 当前入站链路应答过的 link-open 与原样的 accept 帧；同 id 再到时原样重发（sendLinkAccept）。链路断开即清掉；不看
+   * linkGeneration：互控时出站方向的 accept 也会推进它。
+   */
+  acceptedInboundLinkOpen: { requestId: string; envelope: Envelope } | null;
   /** ACK-paced repair, bounded to the backlog captured by the accepted open. */
   confirmedGapRepair: { awaitingSeq: number; throughSeq: number } | null;
   /** One extra repair per sequence, retained across link resets of this stream. */
@@ -2564,8 +2569,19 @@ export class DeviceLinkClient {
     if (allowClosedLegacyResponse) peer?.unlinkedLegacyResponseIds.delete(requestId);
   }
 
-  /** 被控端:回 link-accept */
-  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): void {
+  /** 被控端:回 link-accept。返回 true 表示这是当前入站链路已应答过的同一 link-open，只原样重发了那个 accept。 */
+  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
+    // 同一 link-open 又到一份（控制端在对端重拨换掉连接后以原 id 重发，原件也送到了）：当前入站链路已为它应答过，
+    // 原样重发那个 accept，不新开链路代次、不丢可丢弃前缀、不再等新的确认。否则 accept 的 transportBaseSeq 被推高，
+    // 控制端只认第一份应答，本端会一直等不到对新基准的确认。
+    const accepted = this.peerTransport.get(dst);
+    const previousAccept = accepted?.acceptedInboundLinkOpen;
+    if (accepted && previousAccept?.requestId === requestId && accepted.linkAcceptedInbound) {
+      if (this.pendingInboundLinkOffers.get(dst)?.requestId === requestId) this.pendingInboundLinkOffers.delete(dst);
+      this.sendBestEffortRoutedEnvelope(previousAccept.envelope);
+      this.log.info(`device-link re-sent link-accept for a repeated link-open src=${shortDeviceRef(dst)} request=${requestId.slice(0, 8)}`);
+      return true;
+    }
     // 只有控制端在 link-open 明确声明过能力时才回显；否则新被控端若
     // 单方面包 transport，旧控制端会把 wrapper 当成普通 InvokeResult/Push。
     const offer = this.pendingInboundLinkOffers.get(dst);
@@ -2591,7 +2607,7 @@ export class DeviceLinkClient {
     }
     this.beginRecoveryTrace(dst, requestId);
     const linkGeneration = peer.linkGeneration + 1;
-    const linkAcceptId = this.sendRoutedEnvelope({
+    const accept: Envelope = {
       v: PROTOCOL_VERSION,
       kind: 'link-accept',
       id: requestId,
@@ -2620,7 +2636,8 @@ export class DeviceLinkClient {
             }
           : {}),
       },
-    }, linkGeneration);
+    };
+    const linkAcceptId = this.sendRoutedEnvelope(accept, linkGeneration);
     this.markPeerRouteOnline(dst, linkGeneration);
     this.logRecoveryStage(dst, 'link-accept-sent');
     if (!peerSupportsLinkConfirm && linkAcceptId) {
@@ -2643,6 +2660,7 @@ export class DeviceLinkClient {
     }
     peer.linkAcceptedInbound = true;
     peer.duplicateOpenRepair = null;
+    peer.acceptedInboundLinkOpen = { requestId, envelope: accept };
     if (peerSupportsReliable) {
       const resume = this.planReliableSendResume(peer);
       this.commitReliableReceiveReady(dst, peer);
@@ -2653,6 +2671,7 @@ export class DeviceLinkClient {
         this.commitReliableSendResume(dst, peer, resume);
       }
     }
+    return false;
   }
 
   /** 被控端:广播转发 push 帧(fire-and-forget;失败由上层缓冲策略兜底) */
@@ -6040,6 +6059,7 @@ export class DeviceLinkClient {
       break;
     }
     peer.duplicateOpenRepair = null;
+    peer.acceptedInboundLinkOpen = null;
     peer.confirmedGapRepair = null;
     if (peer.pendingLinkConfirmation?.timer) {
       clearTimeout(peer.pendingLinkConfirmation.timer);
@@ -6081,6 +6101,7 @@ export class DeviceLinkClient {
         lastReplayEpoch: this.connEpoch,
         lastReplayRemoteStreamId: null,
         duplicateOpenRepair: null,
+        acceptedInboundLinkOpen: null,
         confirmedGapRepair: null,
         lastDuplicateOpenRepairSeq: 0,
         lastDuplicateOpenRepairAt: Number.NEGATIVE_INFINITY,

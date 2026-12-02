@@ -13084,6 +13084,52 @@ describe('confirmed duplicate-open gap repair', () => {
   });
 });
 
+/** 测试价值
+ * - 生产入口与可观察结果：被控端 DeviceLinkClient 对同一 link-open 再到一份时写出的 link-accept 与链路状态。
+ * - Bug／规则依据：2026-12-01 Nara SYNC_TIMEOUT 的修复会让控制端以原 id 重发 link-open，原件也可能送到；第二次应答若
+ *   推高 transportBaseSeq，控制端只认第一份，被控端等不到确认，发往控制端的推送停住。
+ * - 现有覆盖缺口：只覆盖了换 id 的重复 open，没有同 id 的重复 link-open。
+ * - 最小失败输入：open-1 建链确认、排一条 push、本机再向对端建好出站链路（互控）后，又收到 open-1；第二次应答须与第一次相同，并向调用方报告是重发。
+ * - tier：unit，真实 DeviceLinkClient，fake socket 与 fake 计时器。 */
+describe('repeated link-open on the controlled device', () => {
+  const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
+
+  it('answers a repeated link-open with the accept it already sent, without moving its baseline', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack();
+      const replayed: boolean[] = [];
+      h.client.onFrame(e => {
+        if (e.kind === 'link-open' && e.id && e.src) replayed.push(h.client.sendLinkAccept(e.src, e.id, { appVersion: '1', allowlistHash: 'hash' }));
+      });
+      const open = async (id: string) => {
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'link-open', id, src: 'phone', payload: {
+          ...payload, transportStreamId: 'phone-stream', transportBaseSeq: 1,
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM],
+        } });
+        await vi.advanceTimersByTimeAsync(1);
+      };
+      const accepts = () => h.current().sent.filter(e => e.kind === 'link-accept');
+      await open('open-1');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'push', src: 'phone', payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: (accepts()[0]!.payload as { transportStreamId: string }).transportStreamId, ackSeq: 0, linkRequestId: 'open-1' } } });
+      h.client.sendPush('phone', 'test:state', { n: 1 });
+      // 互控：本机对 phone 的出站链路在两份之间建好，也推进同一个 peer 的链路代次。
+      const outbound = h.client.openLink('phone', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const outboundId = h.current().sent.filter(e => e.kind === 'link-open').at(-1)!.id;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: outboundId, src: 'phone', payload: { appVersion: '1', allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'phone-stream', transportBaseSeq: 1 } });
+      await outbound;
+      await open('open-1');
+      expect(accepts()).toHaveLength(2);
+      expect(accepts()[1]).toEqual(accepts()[0]);
+      expect(replayed).toEqual([false, true]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
 describe('host-triggered recovery of previously reliable links', () => {
   it.each([1006, 1012])('recovers from relay close %s without replaying writes or disturbing the healthy controller', async (closeCode) => {
     vi.useFakeTimers();
