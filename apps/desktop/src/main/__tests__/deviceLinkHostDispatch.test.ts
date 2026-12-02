@@ -251,6 +251,64 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
     expect(probeSshWorkingDirectory).not.toHaveBeenCalled();
   });
 
+  // #14675:电脑→电脑设备互联 + 远程 Agent(agentDeviceId) + SSH 项目目录。
+  // 执行层不变量:SSH 会话的 Agent 跑在 SSH 主机上(maker-core 与 remoteHostId 互斥),
+  // 本机 UI 选 SSH 项目时同样把 agentDeviceId 置 null。被控端守卫发现目录唯一归属
+  // SSH 主机时按 SSH 优先收敛:回填 remoteHostId、剥掉属于远端设备目录的 agentDeviceId
+  // 与 providerId,不再把 SSH 路径当本机路径误报「目录不存在」。
+  it('#14675:远程 Agent 载荷建 SSH 项目任务 → SSH 优先,回填主机并剥离设备路由', async () => {
+    findSshHosts.mockResolvedValue(['wsl-host']);
+    probeSshWorkingDirectory.mockResolvedValue('/home/user/canonical-project');
+    registerHandler('maker:create-session', (opts: unknown) => opts);
+    const opts = {
+      id: 'new-task', workingDir: '/home/user/project',
+      agentDeviceId: 'agent-device', providerId: 'remote-catalog-provider',
+    };
+    expect(await runInvoke(SRC, { channel: 'maker:create-session', args: [opts] })).toEqual({
+      ok: true,
+      result: { id: 'new-task', workingDir: '/home/user/canonical-project', remoteHostId: 'wsl-host' },
+    });
+    expect(probeSshWorkingDirectory).toHaveBeenCalledWith('wsl-host', '/home/user/project');
+  });
+
+  it('#14675:无远程 Agent 时 SSH 回填保留被控端来源选择', async () => {
+    findSshHosts.mockResolvedValue(['wsl-host']);
+    registerHandler('maker:create-session', (opts: unknown) => opts);
+    const opts = { workingDir: '/home/user/project', providerId: 'controlled-provider' };
+    expect(await runInvoke(SRC, { channel: 'maker:create-session', args: [opts] })).toEqual({
+      ok: true,
+      result: { ...opts, remoteHostId: 'wsl-host' },
+    });
+  });
+
+  it('#14675:远程 Agent + 目录不在任何 SSH 主机 → 仍按本地不存在拒绝', async () => {
+    findSshHosts.mockResolvedValue([]);
+    const handler = registerHandler('maker:create-session', () => 'must not create');
+    expect(await runInvoke(SRC, {
+      channel: 'maker:create-session',
+      args: [{ workingDir: '/home/user/project', agentDeviceId: 'agent-device' }],
+    })).toEqual({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: expect.stringContaining('[REMOTE_WORKDIR_NOT_FOUND]') },
+    });
+    expect(handler).not.toHaveBeenCalled();
+    expect(probeSshWorkingDirectory).not.toHaveBeenCalled();
+  });
+
+  it('#14675:远程 Agent + 多台 SSH 主机同路径 → 拒绝猜测执行位置', async () => {
+    findSshHosts.mockResolvedValue(['wsl-host', 'another-host']);
+    const handler = registerHandler('maker:create-session', () => 'must not create');
+    expect(await runInvoke(SRC, {
+      channel: 'maker:create-session',
+      args: [{ workingDir: '/home/user/project', agentDeviceId: 'agent-device' }],
+    })).toEqual({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: expect.stringContaining('[REMOTE_WORKDIR_INVALID]') },
+    });
+    expect(handler).not.toHaveBeenCalled();
+    expect(probeSshWorkingDirectory).not.toHaveBeenCalled();
+  });
+
   it('Bug1:create-session 的 workingDir 是真实存在的新目录 → 放行到 handler', async () => {
     const handler = registerHandler('maker:create-session', () => ({ sessionId: 's-new' }));
     const res = (await runInvoke(SRC, {

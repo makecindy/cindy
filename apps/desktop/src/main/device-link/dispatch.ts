@@ -6538,7 +6538,16 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       }
       if (guardResult !== true && guardResult.allowed && guardResult.source === 'ssh'
         && payload.channel === 'maker:create-session') {
-        args = [{ ...options, remoteHostId: guardResult.remoteHostId, workingDir: guardResult.workingDir }, ...args.slice(1)];
+        // SSH 归属优先(#14675):执行层里 SSH 与远程 Agent 互斥。agentDeviceId 存在时
+        // model/providerId 属于那台设备的目录,随设备路由一并剥离,任务按被控端 SSH 默认路由创建。
+        const resolved: Record<string, unknown> = {
+          ...options, remoteHostId: guardResult.remoteHostId, workingDir: guardResult.workingDir,
+        };
+        if (options?.agentDeviceId != null) {
+          delete resolved.agentDeviceId;
+          delete resolved.providerId;
+        }
+        args = [resolved, ...args.slice(1)];
       }
       if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)
         || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
