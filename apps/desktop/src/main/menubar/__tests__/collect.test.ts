@@ -1074,7 +1074,7 @@ describe('plugin engine quota collection', () => {
       family: 'plugin',
       brand: 'DeepSeek Harness',
       consuming: true,
-      windows: [{ kind: 'custom', label: 'Weekly', usedPercent: 28, resetsAtMs: NOW + 86_400_000 }],
+      windows: [{ kind: 'week', label: 'Weekly', usedPercent: 28, resetsAtMs: NOW + 86_400_000 }],
       balances: [{ currency: 'CNY', amount: 18.5 }],
     });
     expect(gemSource).toMatchObject({
@@ -1097,6 +1097,34 @@ describe('plugin engine quota collection', () => {
     ['other', 'acp-plugin:other:cli', 'Another engine', monogramLogo('Another engine')],
   ])('uses the correct quota card logo for %s / %s', (ghostId, providerId, name, logoSvg) => {
     expect(pluginEngineSource({ key: providerId, providerId, ghostId, name }, null, NOW).logoSvg).toBe(logoSvg);
+  });
+
+  // #14509:插件窗口必须按周期分类(周/会话),主数字才能读周窗口;时长要保留供节奏计算。
+  it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 7 * 24 * 3_600_000, windowMinutes: 10080 },
+        { label: 'weekly', remainingPercent: 90, resetsAt: NOW + 7 * 24 * 3_600_000 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => [w.kind, w.windowMinutes])).toEqual([
+      ['session', 300], ['week', 10080], ['week', 0],
+    ]);
+  });
+
+  it('#14509: windows without duration or period label stay custom for the tightest-window fallback', () => {
+    const source = pluginEngineSource(
+      { key: 'dsh:dsh', providerId: 'acp-plugin:dsh:dsh', name: 'DeepSeek Harness' },
+      { updatedAt: NOW, windows: [
+        { label: 'Pro quota', remainingPercent: 75, resetsAt: NOW + 2 * 24 * 3_600_000 },
+        { label: 'Daily lane', remainingPercent: 40, resetsAt: NOW + 24 * 3_600_000, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
   });
 
   it('keeps distinct plugin engines separate even with identical window percentages and collects remote offered engines', async () => {

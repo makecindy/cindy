@@ -28,6 +28,7 @@ import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
+import { pluginWindowKind } from '../../shared/pluginQuotaWindow.js';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
@@ -1063,14 +1064,19 @@ export function pluginEngineSource(
 ): MenubarSubscriptionInput {
   const windows: MenubarWindowInput[] = (usage?.windows ?? [])
     .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs)
-    .map((row) => ({
-      kind: 'custom',
-      label: row.label,
-      ...(row.models !== undefined ? { models: row.models } : {}),
-      usedPercent: clampPercent(100 - row.remainingPercent),
-      resetsAtMs: row.resetsAt ?? null,
-      windowMinutes: 0,
-    }));
+    .map((row) => {
+      const classified = pluginWindowKind(row.label, row.windowMinutes);
+      return {
+        // 'scoped' 在菜单栏语义里保留给内置 harness 的按模型窗口;插件的账号级窗口
+        // (含未知周期/中间时长)保持 custom,沿用「无周窗口取最紧」的回落(#14509)。
+        kind: classified === 'scoped' ? 'custom' : classified,
+        label: row.label,
+        ...(row.models !== undefined ? { models: row.models } : {}),
+        usedPercent: clampPercent(100 - row.remainingPercent),
+        resetsAtMs: row.resetsAt ?? null,
+        windowMinutes: row.windowMinutes ?? 0,
+      };
+    });
   const balances = (usage?.balances ?? []).flatMap((row) => {
     const amount = Number(row.amount);
     return Number.isFinite(amount) ? [{ currency: row.currency, amount }] : [];
