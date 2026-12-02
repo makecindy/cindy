@@ -42,6 +42,7 @@ import { Cloud, Laptop, Monitor, Server } from 'lucide-react-native';
 import {
   buildDeviceManagementSections,
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
+  deviceManagementDotToken,
   deviceManagementStatusText,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
@@ -125,11 +126,7 @@ export function DeviceManagementList({
     const liveHeadline = liveStatus ? formatDeviceListLiveHeadline(liveStatus, t) : null;
     const highLoadAlert = liveStatus ? formatDeviceListHighLoadAlert(liveStatus, t) : null;
     const isLiveBusy = resolveLiveDeviceBusy(liveStatus, row.state === 'busy');
-    const dotColor = !row.canOpen
-      ? colors.borderStrong
-      : isLiveBusy
-        ? colors.statusAccent
-        : colors.statusReady;
+    const dotColor = colors[deviceManagementDotToken(row, isLiveBusy)];
     const statusLine = liveHeadline ?? deviceManagementStatusText(row);
     const onBattery = liveStatus?.onBattery === true;
     // 更新入口与探测用同一资格判断:远控关闭、开发版等不可更新的设备不显示缓存的版本胶囊。
@@ -250,7 +247,6 @@ export function DeviceManagementList({
                   {name}
                 </Text>
                 <HStack spacing={spacing.xs} alignment="center">
-                  {/* 状态点:运行中用橙、可控就绪用品牌 teal,其余(离线 / 未开远控 / 已撤销)用 borderStrong。 */}
                   <Circle
                     modifiers={[
                       frame({ width: 6, height: 6 }),
