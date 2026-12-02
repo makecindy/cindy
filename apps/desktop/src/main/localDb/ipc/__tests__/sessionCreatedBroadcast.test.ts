@@ -48,6 +48,20 @@ describe('emitSessionCreated', () => {
     expect(h.tap).toHaveBeenCalledWith('local-db:sessions:created', { sessionId: 's1' });
     expect(h.send).toHaveBeenCalledWith('local-db:sessions:created', { sessionId: 's1' });
   });
+
+  // Unit regression (PR #14408): non-active reveal/import paths must propagate includeArchived so
+  // sessionsStore refreshes the loaded archived bucket instead of skipping it.
+  it('forwards includeArchived when the list change may affect archived sessions', () => {
+    emitSessionCreated('s2', { includeArchived: true });
+    expect(h.tap).toHaveBeenCalledWith('local-db:sessions:created', {
+      sessionId: 's2',
+      includeArchived: true,
+    });
+    expect(h.send).toHaveBeenCalledWith('local-db:sessions:created', {
+      sessionId: 's2',
+      includeArchived: true,
+    });
+  });
 });
 
 describe('sessions:created 唯一出口', () => {

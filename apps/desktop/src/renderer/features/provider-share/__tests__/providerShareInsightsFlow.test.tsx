@@ -5,11 +5,12 @@
  * 最小失败输入：一份获准的分享，默认折叠却查历史；展开→收起/隐藏/离页期间迟到的回包。
  * 既有测试仅验证显示折叠，未检查真实 host 读取与传输。unit runner；集成场景。
  * Electron、传输、账号关系快照、上游额度和账本为替身，不是真实跨账号/跨电脑 E2E。
+ * #14612 Linux CI 超时：本流程保留真实筛选和明细表，热力图绘制由 usageHeatmapMetric.test.tsx 覆盖。
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ipcMain } from 'electron';
 import {
@@ -31,6 +32,8 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../../../main/appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'isolated-owner',
+  getDataOwnerLifetime: () => 0,
+  getActiveAppSession: () => null,
   isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (file: string) => `${state.root}/${file}`,
 }));
@@ -61,6 +64,7 @@ vi.mock('../../../../main/device-link/index.js', () => ({ remoteBackgroundInvoke
 vi.mock('../../../../main/device-link/providerShareApi.js', () => ({
   providerShareApi: {},
   providerShareOwnerKey: () => 'isolated-owner',
+  isAgentNetProviderShare: () => false,
   fetchIdentityCard: vi.fn(),
   sha256Hex: (v: string) => v,
 }));
@@ -208,6 +212,8 @@ vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
   useLocalProviderGroups: () => ({}),
 }));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
+// 热力图的半年日期网格与权限/查询生命周期无关，不在本流程反复绘制及遍历它的日期按钮。
+vi.mock('@/components/new-chat/UsageHeatmap', () => ({ UsageHeatmap: () => null }));
 
 import {
   registerProviderShareIpc,
@@ -299,7 +305,9 @@ it('round-trips permissions, private projection and live revocation through the 
     ok: true,
     result: { capabilities: { usage: true }, status: { usage: 'not-requested' }, usage: null },
   });
-  const toggle = () => screen.getByRole('button', { name: 'providerShare.insights.usageTitle' });
+  // 先按预期展开状态筛选，不让同页其他按钮参与开关的无障碍名称匹配。
+  const toggle = (expanded = false) =>
+    screen.getByRole('button', { name: 'providerShare.insights.usageTitle', expanded });
   await act(async () => {
     fireEvent.click(toggle());
   });
@@ -309,7 +317,7 @@ it('round-trips permissions, private projection and live revocation through the 
   fireEvent.click(screen.getByRole('tab', { name: 'providerGroup.usage.stack.model' }));
   expect(screen.getAllByTestId('provider-usage-model')).toHaveLength(2);
   fireEvent.click(screen.getByRole('tab', { name: 'providerGroup.usage.stack.party' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Guest Alice' }));
+  fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('button', { name: 'Guest Alice' }));
   fireEvent.click(screen.getByRole('tab', { name: 'providerGroup.usage.stack.model' }));
   expect(screen.getAllByTestId('provider-usage-model')).toHaveLength(1);
   expect(screen.getByTestId('provider-usage-model').textContent).toContain('model-b');
@@ -326,7 +334,7 @@ it('round-trips permissions, private projection and live revocation through the 
   );
   // 折叠后即使越过缓存有效期仍不读历史，额度继续刷新且模型区域不被明细占据。
   await act(async () => {
-    fireEvent.click(toggle());
+    fireEvent.click(toggle(true));
   });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(20_000);
@@ -348,7 +356,7 @@ it('round-trips permissions, private projection and live revocation through the 
   const lateUsage = release;
   holdResponse = null;
   await act(async () => {
-    fireEvent.click(toggle());
+    fireEvent.click(toggle(true));
     lateUsage();
   });
   expect(toggle().getAttribute('aria-expanded')).toBe('false');

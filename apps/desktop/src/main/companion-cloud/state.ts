@@ -3,9 +3,38 @@
  * mirror cursors and uploaded preference hashes. Never authoritative data; losing
  * it only costs a re-check against the server.
  */
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { userDataPath } from '../userDataPath.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import type { CompanionLog } from './types.js';
+
+/** One id per Cindy installation, shared by the desktop and Node Host assemblies. */
+export function companionInstallationId(): string {
+  const file = userDataPath('companion-installation-id');
+  try {
+    const stored = readAtomicFileSync(file)?.trim();
+    if (stored && /^[0-9a-f-]{36}$/.test(stored)) return stored;
+  } catch { /* regenerate below */ }
+  const created = randomUUID();
+  atomicWriteFileSync(file, created);
+  return created;
+}
+
+/** Owner-scoped list of demoted companions, read before the server answers. */
+export function companionShadowStore() {
+  const file = () => ownerScopedUserDataPath('companion-cloud', 'shadowed.json');
+  return {
+    read(): string[] {
+      try {
+        const value = JSON.parse(readAtomicFileSync(file()) ?? '[]');
+        return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+      } catch { return []; }
+    },
+    write(ids: string[]) { atomicWriteFileSync(file(), JSON.stringify([...ids].sort())); },
+  };
+}
 
 const pref = z.object({
   hash: z.string(),
@@ -42,6 +71,8 @@ const bot = z.object({
   storeSeeded: z.boolean().optional(),
   /** Local restore failed for these cloud keys. No local value or deletion may replace them. */
   restoreBlockedKeys: z.array(z.string()).optional(),
+  /** Last take-over's unsupported project schedules. Keep future reasons on downgrade so the ledger still loads. */
+  automationRestoreIssues: z.record(z.string(), z.string()).optional(),
   /** This computer gave the companion away; never re-register it as home here. */
   demoted: z.boolean().optional(),
   /** Cloud history was added while the canonical Session was busy; rebuild at the next idle point. */

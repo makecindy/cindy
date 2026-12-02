@@ -16,13 +16,14 @@ type PluginHost = ReturnType<typeof createRuntimePluginHost>;
 type RuntimeSelection = ReturnType<typeof createHostRuntimeSelection>;
 
 export function createHostTaskRuntimePlugins({
-  getMaker, pluginHost, selection, publish, log,
+  getMaker, pluginHost, selection, publish, log, readClaudeApiKey,
 }: {
   getMaker(): Pick<Maker, 'getSession' | 'createSession' | 'closeSession'>;
   pluginHost: PluginHost;
   selection: Pick<RuntimeSelection, 'readSessionRuntimeProfiles' | 'applyPluginRoute'>;
   publish(event: Record<string, unknown>): void;
   log: Pick<Logger, 'info'>;
+  readClaudeApiKey?(): string | null;
 }) {
   const maker: ReturnType<typeof getMaker> = {
     getSession: id => getMaker().getSession(id),
@@ -33,7 +34,7 @@ export function createHostTaskRuntimePlugins({
   const turnGuard = new AsyncLocalStorage<() => void>();
   const prepare = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles: selection.readSessionRuntimeProfiles,
-    isPluginModelRouteAvailableNow: pluginHost.isPluginModelRouteAvailableNow, log,
+    isPluginModelRouteAvailableNow: pluginHost.isPluginModelRouteAvailableNow, log, readClaudeApiKey,
     applyRoute(id, route, assertVerdict) {
       const assertTurn = turnGuard.getStore();
       if (!assertTurn) throw new Error('Plugin route has no originating Host turn');

@@ -12,6 +12,26 @@ import { withProviderAppAttribution } from './provider-app-attribution.js';
 
 export const PI_PROVIDER_HEADER = 'x-cindy-pi-provider-id';
 
+/** StepFun's Messages API uses adaptive thinking plus output_config.effort. */
+function usesStepFunAdaptiveThinking(
+  baseUrl: string,
+  modelId: string,
+  api: string | undefined,
+): boolean {
+  if (api !== 'anthropic-messages' || modelId !== 'step-5') return false;
+  try {
+    const endpoint = new URL(baseUrl);
+    if (endpoint.origin !== 'https://api.stepfun.com') return false;
+    // Pi strips the /v1 suffix before appending /v1/messages. Accept both the
+    // configured endpoint and the normalized base used by the Anthropic SDK.
+    return new Set(['', '/v1', '/step_plan', '/step_plan/v1']).has(
+      endpoint.pathname.replace(/\/+$/, ''),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export interface PiBundledModelInfo {
   id: string;
   api: PiNativeApi;
@@ -224,6 +244,8 @@ export function buildPiNativeProvidersFromConfigs(
         models: Array<{
           id: string;
           name?: string;
+          /** 用户显式命名过该行；缺省（预设名）允许活动目录覆盖。 */
+          nameExplicit?: boolean;
           contextWindow?: number;
           supportsImageInput?: boolean;
           reasoning?: boolean;
@@ -437,7 +459,11 @@ export function buildPiNativeProvidersFromConfigs(
         const resolvedProvider = runtimeModel ? runtimeProvider : catalogProvider;
         const m = resolved ? {
           ...configuredModel,
-          name: resolved.name,
+          // 用户显式命名过的模型不被活动目录改写：目录里的名字只补强未显式命名的行。
+          // 预设名不带 nameExplicit，仍走目录覆盖（#12928）。
+          name: configuredModel.nameExplicit === true || !resolved.name
+            ? configuredModel.name
+            : resolved.name,
           contextWindow: resolved.contextWindow,
           // A same-id built-in row is only a fallback. A user projection already
           // includes form edits and the higher-priority local catalog overrides.
@@ -562,6 +588,28 @@ export function buildPiNativeProvidersFromConfigs(
             ? { samplingParams: structuredClone(bundledModel.samplingParams) }
             : {}),
         };
+        // StepFun's Messages API does not consume Anthropic's
+        // thinking.budget_tokens. Pi's adaptive compat emits
+        // thinking.type=adaptive plus output_config.effort instead.
+        if (
+          !explicitRoute?.requestPath &&
+          !rt.requestPath &&
+          usesStepFunAdaptiveThinking(
+            modelBaseUrl ?? rt.baseUrl,
+            m.selectedInterface?.wireModelId ?? m.id,
+            modelApi,
+          )
+        ) {
+          spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
+          // StepFun declares low/medium/high/max, not Pi's minimal/xhigh aliases.
+          if (spec.thinkingLevelMap) {
+            spec.thinkingLevelMap = {
+              ...spec.thinkingLevelMap,
+              minimal: spec.thinkingLevelMap.minimal ? 'low' : null,
+              xhigh: spec.thinkingLevelMap.xhigh ? 'max' : null,
+            };
+          }
+        }
         // Google's Chat endpoint rejects even store:false (#10200). Dynamic
         // models may have no bundled compat; apply this to the final endpoint,
         // without changing the selected API, other compat, or custom proxies.

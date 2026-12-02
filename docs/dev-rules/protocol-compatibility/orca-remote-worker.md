@@ -2,6 +2,106 @@
 
 > 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
 
+同账号插件引擎派活（#13225）：`…:caps` 可选返回 `pluginEngines: true`，仅在目标声明支持时送 `…:open.agentKind = acp`。
+`providerId`、`model` 指明插件提供的引擎与模型，`agentDeviceId` 仍相对工作电脑解释；`…:models` 可选附 `pluginEngines`，不改变内置引擎目录；插件目录暂不可读时回 `pluginEngineCatalogUnavailable: true`，与无可用插件的成功结果区分。
+工作电脑复用创建与权限校验，模型来源电脑仍按现有远控和引擎开放状态放行。首条派活沿既有输入通道，仅实际关联的 Lead 电脑可带 ACP 入队，
+完成回复走原有自动回报。旧端不声明能力时停止创建，不切换引擎或工作电脑。
+不新增 channel 或中转帧，自建中转无需升级。回归见 `orcaRemoteWorkers.test.ts`、`orcaRemoteWorkerHost.test.ts` 和 `orcaRemoteWorkerRuntime.test.ts`。
+
+## 云端 Cindy 作为运行设备
+
+桌面 Lead 使用现有版本 1 的 `caps`、`models`、`open`、`archive` 和 `release`。
+云端沿用同账号 Device Link 授权，来源电脑取传输层盖章的设备号。任务与来源标记同一次写入。
+打开或更新的回执写后失联时以原任务 ID 核对。明确返回 `DELIVERY_UNKNOWN` 时，Lead 保留创建收据，
+由已有恢复流程核对归属或释放未关联标记。普通创建通道拒绝远端 Worker 标记及复用其任务 ID。
+
+工作目录以运行设备为准，显式目录使用 Device Link 目录守卫并核对目录存在。未指定时由云端分配对话目录。
+云端公布本地模型组和 ACP 能力，解析所选路线后核对运行位置、引擎、模型和权限。需要把 Agent 再放到另一台
+电脑的选择会在创建前拒绝。明确选择运行设备自己的 Agent 仍可创建。派活附件沿用桌面对跨电脑 Worker 的限制。
+Worker 的权限沿用 Lead 创建时给出的档位，云端的本机 Worker 创建偏好独立保存。
+本机 ACP Worker 首次启动和恢复时均凭活跃的来源绑定为工具调用盖章，主动回报复用桌面 Lead 的桥接。
+旧桌面 Lead 对 ACP Worker 的主动回报仍会拒绝；Worker 随后按原有流程在完成时自动回报，回报去重保持恰好一次。
+
+云端保存 Lead 来源与派活输入的关联。相同输入 ID 回读既有回执。已释放的来源拒绝新的派活，
+排队中的同类输入在执行前复核归属，用户输入队列保留。归档先停止 Worker 运行，再保存关闭回执。
+任务与目录保留，用于查看原有记录。主动回报复用现有桥接，反向远控不可用时由桌面 Lead
+沿已有投影及历史回读自动回报。恢复只影响这次 Worker 调用，复用当前连接与相同输入 ID 进行核对。
+
+旧执行端对 `caps` 返回 `CHANNEL_NOT_ALLOWED`，桌面沿现有流程提示更新。
+请求、回包和 relay 帧沿用已发布协议。自建中转可继续按现有 invoke、reply、push 转发。
+两端生产接收处理器、桌面自动回报及反向桥接回归见 [云端 Orca 回环](../../../apps/host/src/agent/orca.test.mjs)。
+
+## Auto 审批的模型目录查证
+
+同账号执行电脑通过原有 `maker:orca:remote-worker:models` 回包可选声明
+`modelCatalogInvalidations: true`，表示本机内置模型目录的既有通知能力。桌面执行端查询本机时保留
+该字段，云端执行端当前省略。新版桌面和云端 Lead 在既有 `link-open` 声明
+`orca-catalog-invalidations-v1`，表示能接收组目录失效。执行端在同一条已接受的
+`background-link-v1` 链路上完成本机模型读取、并复核该控制端可接收四类失效时，才随原回包
+附加 `backgroundCatalogInvalidations: true`。新版 Lead 用这个字段核实完整通知，并要求本轮已接纳输入的
+设备、模型位置与 ID 精确匹配。旧执行端、未经后台链路协商的调用、撤权后的链路均不能提供完整查证；
+模型读取仍按原路径，审批按普通输入处理。旧 Lead 忽略新增能力和字段。
+
+已有 `maker:provider:changed`、`maker:agents:changed`、`maker:model-catalog:changed` 沿用
+`sessions` 路由，已接受同账号后台链路也可接收空对象失效通知。已通过同账号认证的链路才能进入后台
+投递，逐设备撤权、账号代次和连接代次在投递时复核，分享受邀者及共享任务访客不在该路径内。
+受控目录转发时排除变更来源，来源 ID 留在执行端。Orca 目录读取与审批不为这些通知新建链接或
+订阅，也不轮询。云端 Lead 的普通读取可能复用未完成后台协商的路径，这时保留普通审批。
+打开链接时已有控制订阅的 Lead（例如正在远控执行端的桌面），若该链接未协商
+`background-link-v1`，仍可读取目录，创建 Worker 走普通审批。
+
+`provider-group:changed` 登记为 `sessions` 的只读失效事件。组设置变更、本机账号状态变化和转分享
+状态变化接入既有广播旁路；本机窗口仍接收自己的 `providerId`。新远端事件的业务载荷为 `{}`，
+同一目标同时持有订阅与后台链路时也只发一次。已有组设置通知对不识别新事件的同账号控制端
+沿用 `maker:provider:changed`；新版 Mobile 消费组目录失效，桌面收到一种通知后沿现有目录刷新。
+既有会话订阅与受控横幅判据保持原样。通知只使该设备的查证失效；在途旧结果不得进入审批，通知
+正文和能力字段均不进入模型或 Agent 工具结果。
+
+能够使用查证的控制端也走同一条可靠投递路径，即使已经订阅 `sessions`。写入窗口拥塞时，用现有的
+队列暂存该对端尚未送出的失效，每类只留最后一条。窗口恢复后补送，已经进入传输层的帧仍由原传输负责。
+暂存未清时，模型读取继续返回目录，但省略完整通知声明。撤权、换账号或旧链路结束时销毁暂存。
+不能恢复的推送错误关闭该对端的被控方向，使用现有断链信号让 Lead 作废查证。健康对端照常收发，目录查证
+不增加请求、订阅或中转帧类型。
+
+此增量使用既有 `link-open` 能力列表、invoke 回包和 `push` 信封。自建中转按现有规则转发不透明
+正文和签名，现有版本可用。签名互通覆盖 `scripts/device-link/interop.test.ts`，业务回环和审批
+覆盖 `dispatchWeakNetwork.test.ts`、Host `device-link.test.mjs`、`orca.test.mjs` 与
+`hostReviewContextParity.test.ts`。
+
+### Mobile 目录刷新
+
+新版 Mobile 仅在同账号、非 scoped 的 `link-open` 和 `subscribe` 同时声明 `background-link-v1` 和
+`orca-catalog-invalidations-v1`，用于接收目录失效，不参与 Orca Auto 审批查证。分享和其他 scoped 链路
+不声明这两项，Mobile 也不消费 scoped 来源的 `provider-group:changed`。支持这两项的被控端在建链时不装
+legacy `'*'`，被控横幅仍由原有显式订阅决定；已接受的同账号链路通过既有可靠失效路径收到一次空对象通知。
+
+Mobile 按来源设备合并 50 ms 内的通知，只补读仍在使用的模型组或供应商摘要；没有消费者时只标过期，不发 RPC。
+软失效保留模型组展示快照，迟到的旧回包不写入。旧版 Mobile 继续用既有通知和按需读取；新版 Mobile 连接不推送
+组失效的旧主机时仍按需读取：成功结果复用 15 秒，确认不支持则 5 分钟后可重试。此行为不新增帧、topic 或中转要求。
+实现见 [`controllerCapabilitiesFor`](../../../apps/mobile/src/device-link/DeviceLinkContext.tsx) 和
+[`hostModelGroups.ts`](../../../apps/mobile/src/session/hostModelGroups.ts)，回归见
+[`historyViewProvider.test.tsx`](../../../apps/mobile/src/__tests__/historyViewProvider.test.tsx)。
+
+## 云端 Cindy 作为 Lead
+
+云端 Lead 选择另一台同账号电脑作为 Worker 运行设备时，复用桌面的
+`orcaRemoteWorkers` 创建、派活、历史核对、回报与释放流程。控制端仍向 Lead 所在的云端
+发送已有协同请求；云端再以自己的 Device Link 身份调用运行设备，不让控制端自报来源设备号。
+反向 `maker:orca:remote-worker:bridge` 只认传输层盖章的调用设备：它必须对应云端 active team
+中的 Worker、远端任务 ID 与 Lead ID。共享任务访客、scoped peer 和载荷里伪造的设备号均不能授权。
+
+设备目录读取不完整时不开放新的运行设备选择；选定后仍按目标 `caps` 核验旧端能力。
+新云端 Lead 连旧桌面执行端，缺少 `caps` 或 `open` 时明确提示更新，不借普通新建任务通道降级。
+旧控制端连新云端 Lead 继续使用既有能力位和请求字段。工作目录、附件、模型组、Agent 位置与
+插件引擎沿桌面的逐项协商；不额外修改协议版本、invoke 载荷外壳或 relay 帧，自建中转无须更新。
+远端写入后断联时保留原 clientId 和 `DELIVERY_UNKNOWN`，只查询投递回执及历史，不自动重派。
+归档先取得运行设备的停止回执，再保存释放状态；任务记录和目录保留。
+控制端的授权在创建和派活请求发送前复核。已接纳派活的后台轮询和自动回报使用云端当前账号与团队绑定，
+撤销原控制端不影响执行电脑继续回报。Lead 的诊断复用运行设备目录、轮询状态和远端最后一条回复。
+云端生产入口回归见 `apps/host/src/agent/orca.test.mjs`，投递不明与恢复细节回归见
+`apps/desktop/src/main/maker-ipc/__tests__/orcaRemoteWorkers.test.ts` 和
+`orcaRemoteWorkerRuntime.test.ts`。
+
 `read_lead_history` 通过已有 Worker bridge 的 `args` 接受可选 `order`，显式指定时由支持的 Lead
 原样返回该字段。省略仍按时间正序。旧 Lead 会忽略新参数并返回原有正序分页，响应没有
 `order` 时按旧行为解释。游标须沿用同一排序方向，Worker 的归属校验沿用原通道。

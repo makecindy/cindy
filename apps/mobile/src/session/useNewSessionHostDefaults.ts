@@ -1,3 +1,5 @@
+import { subscribeColdStart } from './mobileColdStartCache';
+import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
@@ -23,6 +25,11 @@ export function useNewSessionHostDefaults({
   );
   const hostDraftDefaultsRef = useRef(hostDraftDefaults);
   hostDraftDefaultsRef.current = hostDraftDefaults;
+  useEffect(() => subscribeColdStart(() => {
+    const next = getNewSessionHostDefaults(selectedDeviceId);
+    hostDraftDefaultsRef.current = next;
+    setHostDraftDefaults(next);
+  }), [selectedDeviceId]);
   // 在途读取:切 agent 时等它读完再选模型,避免先落目录默认、又因已手动切换而再也补不回来。
   const hostDraftDefaultsLoadRef = useRef<{
     deviceId: string;
@@ -31,13 +38,14 @@ export function useNewSessionHostDefaults({
   useEffect(() => {
     const deviceId = selectedDeviceId;
     const owner = getMobileAuthOwner();
+    const relayGeneration = getSelfHostedRelayRouteGeneration();
     const cached = getNewSessionHostDefaults(deviceId);
     hostDraftDefaultsRef.current = cached;
     setHostDraftDefaults(cached);
     if (!deviceId || deviceLinkStatus !== 'online' || !owner.accountKey) return undefined;
     let cancelled = false;
     const successfulAgents = new Set<NewSessionAgentKind>();
-    const isCurrent = () => !cancelled && isMobileAuthOwnerCurrent(owner);
+    const isCurrent = () => !cancelled && isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration();
     const readAgent = async (agentKind: NewSessionAgentKind) => {
       for (let attempt = 0; ; attempt += 1) {
         const defaults = await withTransientRemoteRetry(async () => {

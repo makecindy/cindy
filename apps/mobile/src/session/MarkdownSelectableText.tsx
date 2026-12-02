@@ -100,6 +100,8 @@ export function MarkdownSelectableText({
  * 可选正文及需要段落排版的流式正文共用此家族，不能与 RN Text 根混用。
  */
 export function MarkdownSelectableSpan(props: ComponentProps<typeof Text> & {
+  referenceChipMaxWidth?: number;
+  referenceChipBorderColor?: string;
   paragraphIndent?: number;
   paragraphFirstLineIndent?: number;
 }) {

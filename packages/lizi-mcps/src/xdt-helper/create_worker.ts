@@ -32,7 +32,13 @@ type CreateWorkerErrorCode =
   | 'REMOTE_AGENT_SHARE_REMOVED'
   | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
   | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
-  | 'UNSUPPORTED_CAPABILITY';
+  | 'UNSUPPORTED_CAPABILITY'
+  | 'BUSY'
+  | 'REMOTE_WORKDIR_NOT_FOUND'
+  | 'REMOTE_WORKDIR_NOT_DIRECTORY'
+  | 'REMOTE_WORKDIR_INVALID'
+  | 'REMOTE_WORKDIR_UNAVAILABLE'
+  | 'DELIVERY_UNKNOWN';
 
 /** agent_device_id 里表示「这台电脑」(任务所在电脑)的取值。 */
 export const LOCAL_AGENT_DEVICE = 'local';
@@ -43,10 +49,35 @@ export function toHostAgentDeviceId(value: string | undefined): { agentDeviceId?
   return { agentDeviceId: value === LOCAL_AGENT_DEVICE ? null : value };
 }
 
+/**
+ * Resolve `provider_device_id` + compat alias `agent_device_id` into host `agentDeviceId`
+ * (`"local"` → `null`; omitted → `undefined`). Rejects blank strings or conflicting values.
+ */
+export function resolveProviderDevicePatch(
+  providerDeviceId: string | undefined,
+  agentDeviceId: string | undefined,
+): { ok: true; agentDeviceId?: string | null } | { ok: false; message: string } {
+  const p = providerDeviceId?.trim();
+  const a = agentDeviceId?.trim();
+  if (providerDeviceId !== undefined && !p) {
+    return { ok: false, message: 'provider_device_id 不能为空。' };
+  }
+  if (agentDeviceId !== undefined && !a) {
+    return { ok: false, message: 'agent_device_id 不能为空。' };
+  }
+  if (p !== undefined && a !== undefined && p !== a) {
+    return { ok: false, message: 'provider_device_id 与 agent_device_id 同时提供时必须一致。' };
+  }
+  const chosen = p ?? a;
+  if (chosen === undefined) return { ok: true };
+  return { ok: true, agentDeviceId: chosen === LOCAL_AGENT_DEVICE ? null : chosen };
+}
+
 export interface WorkerCreationResolved {
   agent: ControlWorkerEngine;
   model: string;
   providerId: string | null;
+  modelGroup?: string;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
   effort: string | null;
@@ -88,6 +119,7 @@ export interface CreateWorkerDeps {
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
+    modelGroup?: string;
     effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
     fast?: boolean | 'ultrafast';
     label: string;
@@ -137,7 +169,7 @@ export const createWorkerSpecSchema = z.object({
   agent: z
     .enum(['claude-code', 'codex', 'pi', 'acp'])
     .optional()
-    .describe('可选，省略按用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。记忆不可用且无法确定 agent 时，指定 agent 后重试。acp = 本机插件提供的执行引擎(list_available_models 的 plugin_engines)，须同时传 provider_id。'),
+    .describe('可选，省略按用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。记忆不可用且无法确定 agent 时，指定 agent 后重试。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
   model: z
     .string()
     .optional()
@@ -149,6 +181,13 @@ export const createWorkerSpecSchema = z.object({
     .max(128)
     .optional()
     .describe('可选, 模型来源 provider id; 应使用 list_available_models 返回的 provider_id, 不传使用适用的手工组合，否则由 host 按原策略解析'),
+  model_group: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe('可选，智能路由 / 模型组 id(取 list_available_models 的 model_groups[].id)。按模型组自动选路并持续托管该 Worker；不能与 agent / model / provider_id / agent_device_id / execution_device_id 同传，可搭配 effort / fast。'),
   effort: z
     .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
     .optional()
@@ -189,6 +228,37 @@ export const createWorkerSpecSchema = z.object({
 
 export type CreateWorkerSpec = z.infer<typeof createWorkerSpecSchema>;
 
+/** 校验 create_worker / create_workers 里的 model_group 互斥约束。 */
+export function validateCreateWorkerModelGroup(
+  spec: Pick<CreateWorkerSpec, 'model_group' | 'agent' | 'model' | 'provider_id' | 'agent_device_id' | 'execution_device_id'>,
+): string | null {
+  if (spec.model_group === undefined) return null;
+  if (
+    spec.agent !== undefined
+    || spec.model !== undefined
+    || spec.provider_id !== undefined
+    || spec.agent_device_id !== undefined
+    || spec.execution_device_id !== undefined
+  ) {
+    return 'model_group 与 agent / model / provider_id / agent_device_id / execution_device_id 不能同时提供。';
+  }
+  return null;
+}
+
+/** 满载时可行动作：批量与单条创建共用同一份建议，避免两套口径。 */
+export function hardLimitSuggestions(): string[] {
+  return [
+    '在协同设置中提高 Worker hard limit 后，只重试未创建项。',
+    '复用已有 Worker，通过 send_to_worker 继续派发任务。',
+    '归档不再需要的 Worker 释放名额，或把剩余任务分批执行。',
+  ];
+}
+
+/** 满载创建失败时给用户的现成句子：既有 Worker 不受影响，说明剩余与可行动作。 */
+export function hardLimitUserReport(limit: WorkerLimitSnapshot): string {
+  return `已到 Worker 数量上限 ${limit.workerHardLimit}（已占用 ${limit.occupiedSlots} 个槽位，剩余 ${limit.remainingSlots} 个）。既有 Worker 不受影响，可以继续通过 send_to_worker 派活；要再加 Worker，需在协同设置里提高上限，或归档不再需要的 Worker 释放名额。`;
+}
+
 /** MCP payload 使用 snake_case，host 内部继续使用 camelCase。 */
 export function toWorkerLimitPayload(limit: WorkerLimitSnapshot | undefined): Record<string, number> | undefined {
   if (!limit) return undefined;
@@ -207,9 +277,10 @@ const DESCRIPTION = [
   '',
   '参数:',
   '- role: worker 角色 (developer / reviewer / tester / merger 或自定义 string)',
-  '- agent: 可选 (codex / claude-code / pi / acp)。acp = 本机插件提供的执行引擎：取 list_available_models 的 plugin_engines，provider_id 传该项 provider_id，model 传其 models[].id(default = 由引擎自己选)；只在本机运行，不能配 execution_device_id 或远程 agent_device_id，不使用创建偏好；new_worktree 与内置 Worker 相同。不传按用户在创建 Worker 面板手工提交过的组合；没有适用记忆时需指定 agent。记忆整条不可用且未能确定 agent 时返回 INVALID_PARAMS，指定 agent 后重试即可。显式来源或位置完全禁用记忆，agent/model/effort/fast 都走原策略。',
+  '- agent: 可选 (codex / claude-code / pi / acp)。acp = 插件提供的引擎：取同一 execution_device_id / agent_device_id 查询的 list_available_models.plugin_engines，传其 provider_id 与 models[].id（default = 由引擎自己选）。跨电脑工作设备须为同账号电脑；模型来源由工作电脑按其可用目录和权限校验。选择插件引擎时不使用创建偏好。不传按用户在创建 Worker 面板手工提交过的组合；没有适用记忆时需指定 agent。记忆整条不可用且未能确定 agent 时返回 INVALID_PARAMS，指定 agent 后重试即可。显式来源或位置完全禁用记忆，agent/model/effort/fast 都走原策略。',
   '- model: 可选，Worker 模型 id；不传优先使用适用的手工组合，否则走原默认策略。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。',
   '- provider_id: 可选, 模型来源 provider id。优先使用 list_available_models 对应模型返回的 provider_id；显式传入后 host 会严格校验该来源已连接且提供所选模型。',
+  '- model_group: 可选，智能路由 / 模型组 id（取 list_available_models 的 model_groups[].id）。由模型组自动选路并持续托管该 Worker（撞配额/故障自动接替）；不能与 agent / model / provider_id / agent_device_id / execution_device_id 同传，可搭配 effort / fast。',
   '- effort: 可选, reasoning/thinking 强度 (low / medium / high / xhigh / max / ultra)。Codex: 映射 OpenAI reasoning effort(max/ultra 仅部分模型如 GPT-5.6 Sol 支持); Claude Code: 映射 extended thinking token 预算(无 ultra,自动降级为 max)。显式传入时必须匹配所选 model 能力；当前 worker 模型都不把 minimal 作为可选思考档。',
   '- fast: 可选 boolean 或 "ultrafast"（仅支持该档位的 Codex 模型）, 是否给 worker 开启 Fast 模式 (更快输出)。用户明确说「fast / 快速 / 开/关 fast」时显式传。对 codex 与 pi worker 生效 (且需所选模型声明 supportsFastMode; 否则自动降级为关); claude-code worker 忽略此参数 (其 fast mode 在 agent 层为 no-op)。不传优先用适用的手工组合，否则按原策略用 New Maker 面板默认或 Lead 的 fastMode。',
   '- label: worker 短标识, 1-32 chars, 只能含字母、数字、-、_, 同 workflow 内唯一, 用于 switch_focus 定位',
@@ -218,13 +289,13 @@ const DESCRIPTION = [
   '- execution_device_id: 可选，运行设备(同账号另一台电脑)的 device_id，只能取 get_workspace_info 的 execution_devices 里 supported=true 的值；指定后 Worker 的任务、目录、命令与文件都在那台电脑，结果仍自动回报给你。用户没有要求放到别的电脑时不要传。',
   '- agent_device_id: 可选，Agent 使用哪台电脑的远程供应商；"local" 为 Worker 工作电脑。指定 execution_device_id 时先用同参数的 list_available_models 查 model / provider_id / locations；省略位置优先使用适用的手工组合，否则按原策略跟 Lead（运行设备使用工作电脑默认）。',
   '- initial_task 的正文要自包含：目标、背景、边界与交付要求写进正文，文件只作补充并给绝对路径。返回的 file_access 说明这个 worker 能看到什么：lead_working_directory = 与你同一目录；own_worktree / explicit_directory = 同一台电脑的另一个目录（没有你未提交的文件，代码用提交或分支交接）；other_computer = 另一台电脑，读不到这台电脑的任何文件。',
-  '- 返回的 initial_task_state 说明首条任务的真实状态：delivered = 已送达并开始处理；queued = 已排队、尚未开始；not_delivered = worker 已创建但任务没送到；none = 没有附任务。创建成功不等于任务已完成，向用户汇报时按这个状态如实说。',
-  "- initial_task: 可选, 创建后立即派给 worker 的第一条消息；dispatch_outcome.wakeKind=queued 表示首条任务已成功入队(此时回传 queued_message_id, 被消费前可用 get_worker_queue_status / update_queued_message / cancel_queued_message / merge_queued_messages 管理)；dispatch_outcome.kind='session-dispatch' 且 dispatched=false，或 kind='host-send' 且 accepted=false，表示 worker 已创建但首条任务未送达 / 派发失败",
+  '- 返回的 initial_task_state 说明首条任务的真实状态：delivered = 已送达并开始处理；queued = 已排队、尚未开始；unknown = 送达未确认、正在核对，请勿重复派发；not_delivered = worker 已创建但任务没送到；none = 没有附任务。创建成功不等于任务已完成，向用户汇报时按这个状态如实说。',
+  "- initial_task: 可选, 创建后立即派给 worker 的第一条消息；dispatch_outcome.wakeKind=queued 表示首条任务已成功入队(此时回传 queued_message_id, 被消费前可用 get_worker_queue_status / update_queued_message / cancel_queued_message / merge_queued_messages 管理)；dispatch_outcome.kind='session-dispatch' 且 dispatched=false，或 kind='host-send' 且 accepted=false（DELIVERY_UNKNOWN 除外），表示 worker 已创建但首条任务未送达 / 派发失败",
   "- images: 可选, 随 initial_task 发的图片(最多 8 张, 仅本机 worker)。用户在对话里贴的图, 把上下文 <cindy-host-image-references> 里的 uri 原样传入; Lead 自己落盘的文件传本机绝对路径。",
   '',
   '【硬边界】',
   '- worker 数量达软上限 → 创建仍成功, payload.warning = WORKER_LIMIT_SOFT_EXCEEDED',
-  '- worker 数量达硬上限 → 返 WORKER_LIMIT_HARD_EXCEEDED (拒绝创建)',
+  '- worker 数量达硬上限 → 返 WORKER_LIMIT_HARD_EXCEEDED (拒绝创建)；payload.user_report 是面向用户的现成句子（含剩余槽位与可行动作），逐字转告，不要只报错误码',
   '- label 与团队里现有的 worker 重复 → 返 DUPLICATE_LABEL（已归档 worker 的名字可以直接重新使用）',
   '- 同 label 的另一个 Worker 正在创建 → 返 WORKER_CREATION_IN_PROGRESS',
   '- 当前 lead session 不存在或没有 active team → 返 NOT_FOUND',
@@ -244,7 +315,7 @@ export function registerCreateWorkerTool(
     category: 'control',
     description: DESCRIPTION,
     inputShape: createWorkerSpecSchema.shape,
-    handler: async ({ role, agent, model, provider_id, effort, fast, label, initial_task, images, working_dir, new_worktree, execution_device_id, agent_device_id }) => {
+    handler: async ({ role, agent, model, provider_id, model_group, effort, fast, label, initial_task, images, working_dir, new_worktree, execution_device_id, agent_device_id }) => {
       const ctx = deps.getSessionContext?.() ?? deps;
       if (!ctx.sessionId) {
         return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
@@ -255,12 +326,24 @@ export function registerCreateWorkerTool(
           'create_worker 是 Orca Lead 创建 worker session 的入口,不是 subagent 入口。若用户明确要求 subagent / 子代理,请使用你自己的原生 subagent 机制(如 Codex 的 spawn_agent、Claude Code 的 Task/Agent 工具),不要使用 Orca create_worker / start_team。没有原生 subagent 机制时如实告知用户,Orca worker 不是它的替代品。',
         );
       }
+      const modelGroupError = validateCreateWorkerModelGroup({
+        model_group,
+        agent,
+        model,
+        provider_id,
+        agent_device_id,
+        execution_device_id,
+      });
+      if (modelGroupError) {
+        return errorPayload('INVALID_PARAMS', modelGroupError);
+      }
       const result = await deps.createWorker({
         leadSessionId: ctx.sessionId,
         role,
         agent,
         model,
         providerId: provider_id,
+        ...(model_group !== undefined ? { modelGroup: model_group } : {}),
         effort,
         fast,
         label,
@@ -277,6 +360,12 @@ export function registerCreateWorkerTool(
         }
         return errorPayload(result.errorCode, result.message, {
           ...(result.limit ? { limit: toWorkerLimitPayload(result.limit) } : {}),
+          ...(result.errorCode === 'WORKER_LIMIT_HARD_EXCEEDED' && result.limit
+            ? {
+                user_report: hardLimitUserReport(result.limit),
+                suggestions: hardLimitSuggestions(),
+              }
+            : {}),
         });
       }
       return okPayload({
@@ -299,7 +388,7 @@ export function registerCreateWorkerTool(
 }
 
 /** 首条任务的真实状态；创建成功不等于任务已经在跑，更不等于完成。 */
-export type InitialTaskState = 'none' | 'delivered' | 'queued' | 'not_delivered';
+export type InitialTaskState = 'none' | 'delivered' | 'queued' | 'unknown' | 'not_delivered';
 
 export function initialTaskState(
   hasInitialTask: boolean,
@@ -307,6 +396,7 @@ export function initialTaskState(
 ): InitialTaskState {
   if (!hasInitialTask) return 'none';
   const outcome = result.dispatchOutcome;
+  if (outcome?.kind === 'host-send' && outcome.code === 'DELIVERY_UNKNOWN') return 'unknown';
   const sessionDispatched = outcome?.kind === 'session-dispatch' && outcome.dispatched;
   if (result.queuedMessageId || (sessionDispatched && outcome.wakeKind === 'queued')) return 'queued';
   if (result.dispatched === true || sessionDispatched) return 'delivered';
@@ -361,6 +451,7 @@ export function workerCreationRoutePayload(result: CreateWorkerSuccessData, requ
       source: result.worktreeSource.source,
       ...(result.worktreeSource.fallbackReason ? { fallback_reason: result.worktreeSource.fallbackReason } : {}) } } : {}),
     ...(result.resolved ? { model: result.resolved.model, provider_id: result.resolved.providerId,
+      ...(result.resolved.modelGroup ? { model_group: result.resolved.modelGroup } : {}),
       agent_device_id: result.resolved.agentDeviceId ?? LOCAL_AGENT_DEVICE,
       ...(result.resolved.remoteHostId ? { remote_host_id: result.resolved.remoteHostId } : {}),
       effort: result.resolved.effort, fast: result.resolved.fastMode } : {}),

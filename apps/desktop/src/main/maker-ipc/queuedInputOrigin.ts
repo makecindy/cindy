@@ -1,8 +1,12 @@
 /** Host-owned input provenance; shared by desktop and headless queue execution. */
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
+import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { extractPlainText } from './agentHandoff.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
+
+export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
+  return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);
+}
 
 export const TRUSTED_DESKTOP_QUEUE_ORIGIN = Symbol('trusted-desktop-queue-origin');
 export const TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT = 'trustedDesktopPiCommandAuthorization';

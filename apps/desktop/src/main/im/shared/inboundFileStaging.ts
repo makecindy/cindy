@@ -26,7 +26,7 @@ import path from 'node:path';
 import type { IMAttachment, IMHostFileStaging } from '@cindy/im';
 
 import { createLogger } from '../../logger';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 
 const log = createLogger('im/inbound-file-staging');
 

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildNoProviderMessage,
+  buildOrcaLeadSessionSnapshot,
   createOrcaWorkerCreationService,
   orcaWorkerTitle,
   providerRouteRequiresExplicitSelection,
@@ -20,6 +21,8 @@ import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 import { deviceAvailableModels, deviceWorkerRoutingContext, sshCodexWorkerRoutingContext } from '../orcaProviderRoutingContext';
 import type { ProviderView } from '@cindy/model-providers';
 import { resolveSessionGitDir, resolveWorkerInheritedDirectory } from '../../git-context/sessionDirResolver';
+import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
+import type { PluginEngineView } from '../../../shared/pluginEngines';
 
 vi.mock('electron-store', () => ({ default: class {} }));
 
@@ -543,10 +546,50 @@ it('boots a Worker with the selected group route and leaves the first dispatch r
     leadSessionId: 'lead-1', role: 'developer', label: 'developer-1',
     agent: 'codex', model: 'gpt-5.5', effort: 'low', modelGroup: 'coding',
   });
-  expect(result).toMatchObject({ ok: true, resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'high' } });
+  expect(result).toMatchObject({ ok: true, resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'high', modelGroup: 'coding' } });
   expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
     id: WORKER_SESSION_ID, agentKind: 'claude-code', model: 'claude-sonnet-4-6', modelGroupStart: 'group-receipt',
   }));
+});
+
+// 2026-12-01 回归：MCP create_worker 只传 model_group（不传 concrete agent，useCreationPrefs: true）时，
+// 须绕过手工创建偏好校验直接走 modelGroupStart、尊重显式 effort，并在模型组无可用候选时 fail-closed 返回 PROVIDER_ROUTE_UNAVAILABLE。
+// 生产入口：createOrcaWorkerCreationService.createWorker；最小输入：无创建偏好的 modelGroup 创建；tier: unit。
+it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit effort, and fails closed when unavailable', async () => {
+  const prepare = vi.fn()
+    .mockResolvedValueOnce({
+      token: 'mg-token-1',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+    })
+    .mockResolvedValueOnce({ token: 'mg-empty-token' });
+  const { deps } = createDeps({
+    getCreationSelection: vi.fn(() => null),
+    modelGroupStart: { prepare },
+  });
+  const service = createOrcaWorkerCreationService(deps);
+
+  const ok = await service.createWorker({
+    leadSessionId: 'lead-1',
+    role: 'developer',
+    label: 'mg-dev',
+    modelGroup: 'coding',
+    effort: 'medium',
+    useCreationPrefs: true,
+  });
+  expect(ok).toMatchObject({
+    ok: true,
+    resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium', modelGroup: 'coding' },
+  });
+  expect(deps.getCreationSelection).not.toHaveBeenCalled();
+
+  const unavailable = await service.createWorker({
+    leadSessionId: 'lead-1',
+    role: 'reviewer',
+    label: 'mg-rev',
+    modelGroup: 'coding',
+    useCreationPrefs: true,
+  });
+  expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
 });
 
 function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
@@ -779,6 +822,22 @@ describe('plugin engine Worker', () => {
     expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
   });
 
+  // #13225: the Worker stays in the Lead's workspace, with only its engine running elsewhere.
+  it('starts with the explicitly selected plugin source without looking up a local namesake', async () => {
+    const admit = admitted();
+    const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp',
+      providerId: PROVIDER, model: 'dsh-pro', agentDeviceId: 'model-computer',
+    });
+    expect(result).toMatchObject({ ok: true, workerSessionId: WORKER_SESSION_ID });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp', providerId: PROVIDER, model: 'dsh-pro',
+      workingDir: 'C:\\repo', agentDeviceId: 'model-computer',
+    }));
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: 'model-computer' }));
+  });
+
   it('reports the plugin refusal (turned off or removed) and creates nothing', async () => {
     const { deps, service } = createDeps({
       admitPluginEngineWorker: vi.fn(() => { throw new Error('插件已停用或卸载'); }),
@@ -834,6 +893,115 @@ describe('plugin engine Worker', () => {
       providerId: PROVIDER,
       model: 'dsh-pro',
     }));
+  });
+
+  // 2026-11-28: register.ts 曾把 acp Lead 的 model/providerId 清空，导致真实生产路径里
+  // acp Lead 省略 provider_id 创建同引擎其他模型（如 Neon Lead 派发 Hydrogen xhigh）必败。
+  it.each([
+    {
+      name: 'explicit model + effort without providerId',
+      input: { model: 'gemini-4-hydrogen', effort: 'xhigh' as const },
+      expectedModel: 'gemini-4-hydrogen',
+      expectedEffort: 'xhigh',
+    },
+    {
+      name: 'omitted model and providerId',
+      input: {},
+      expectedModel: 'gemini-4-neon',
+      expectedEffort: null,
+    },
+  ])('preserves acp Lead providerId/model through buildOrcaLeadSessionSnapshot and real plugin admission ($name)', async ({ input, expectedModel, expectedEffort }) => {
+    const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';
+    const agyView: PluginEngineView = {
+      key: 'cindy-antigravity-acp:agy',
+      providerId: agyProvider,
+      ghostId: 'cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available', version: '1.5.18' },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+      ],
+      permissionModes: [
+        { id: 'default', displayName: 'Default' },
+        { id: 'bypassPermissions', displayName: 'Allow all' },
+      ],
+      defaultPermissionMode: 'default',
+    };
+    const snapshot = buildOrcaLeadSessionSnapshot({
+      id: 'lead-1',
+      agentKind: 'acp',
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+      permissionMode: 'default',
+      fastMode: true,
+      providerId: agyProvider,
+      remoteHostId: null,
+    }, { providerGroupEntry: { agentDeviceId: null, providerId: 'group-1' } });
+    expect(snapshot).toMatchObject({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: agyProvider,
+      effort: '',
+      fastMode: false,
+    });
+    expect(snapshot.providerGroupEntry).toBeUndefined();
+
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [agyView]),
+      getLeadSessionRow: vi.fn(async () => snapshot),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      label: 'developer',
+      agent: 'acp',
+      ...input,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      workerSessionId: WORKER_SESSION_ID,
+      resolved: { agent: 'acp', providerId: agyProvider, model: expectedModel, effort: expectedEffort },
+    });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      providerId: agyProvider,
+      model: expectedModel,
+      effort: expectedEffort,
+    }));
+  });
+
+  // 即使上游快照保留了 acp Lead 的 effort/fastMode/model/providerId，内置 Worker 也绝不能误继承。
+  it.each(['claude-code', 'codex'] as const)('never leaks acp Lead model/provider/effort/fastMode onto built-in %s Worker', async (targetAgent) => {
+    const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';
+    const base = await createDeps().deps.getLeadSessionRow('lead-1');
+    const { deps, service } = createDeps({
+      getLeadSessionRow: vi.fn(async () => ({
+        ...base!,
+        agentKind: 'acp' as const,
+        model: 'gemini-4-neon',
+        effort: 'xhigh',
+        fastMode: true,
+        providerId: agyProvider,
+      })),
+      getWorkerDefaults: vi.fn(() => ({})),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      label: 'developer',
+      agent: targetAgent,
+    });
+    expect(result).toMatchObject({ ok: true, workerSessionId: WORKER_SESSION_ID });
+    const opts = vi.mocked(deps.bootstrapSession).mock.calls[0]?.[0];
+    expect(opts?.agentKind).toBe(targetAgent);
+    expect(opts?.model).not.toBe('gemini-4-neon');
+    expect(opts?.providerId).not.toBe(agyProvider);
+    expect(opts?.effort).not.toBe('xhigh');
+    expect(opts?.fastMode).toBe(false);
   });
 });
 

@@ -43,7 +43,7 @@ vi.mock('@/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip', 
 }));
 
 vi.mock('@/features/cc-agent/embeddedSessionNavigation', () => ({
-  useSidebarPanelReachable: () => false,
+  useSidebarPanelReachable: () => true,
 }));
 
 vi.mock('@/components/ui/collapse', () => ({
@@ -125,7 +125,7 @@ describe('AgentTaskCard codex subagent live state', () => {
     expect(text).not.toContain('chat.agentTask.status.running');
   });
 
-  it('surfaces live tool activity on running codex cards and recent steps inline without opening the Pi sidebar', () => {
+  it('surfaces live tool activity on running codex cards and recent steps inline with a direct link to the selected run', () => {
     const { container } = render(
       <AgentTaskCard
         sessionId="s-1"
@@ -173,7 +173,7 @@ describe('AgentTaskCard codex subagent live state', () => {
     expect(steps?.textContent).toContain('Permission denied');
     expect(steps?.textContent).toContain('pnpm --filter @cindy/maker-core test');
 
-    // Pi-only right-sidebar subagents jump stays strictly absent for Codex.
-    expect(container.querySelector('[data-agent-task-open-subagents="true"]')).toBeNull();
+    // A reachable sidebar opens the Codex run directly from its live card.
+    expect(container.querySelector('[data-agent-task-open-subagents="true"]')).toBeTruthy();
   });
 });

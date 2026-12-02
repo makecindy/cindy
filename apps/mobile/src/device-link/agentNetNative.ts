@@ -27,6 +27,16 @@ export class MobileAgentNetEngine implements NativeEnginePort {
   ) {}
 
   static available(): boolean { return agentNetNative !== null; }
+  static supportsLocalIpAddresses(): boolean { return typeof agentNetNative?.localIpAddresses === 'function'; }
+  static async localIpAddresses(): Promise<string[] | null> {
+    if (typeof agentNetNative?.localIpAddresses !== 'function') return null;
+    return agentNetNative.localIpAddresses();
+  }
+  static supportsResolveHost(): boolean { return typeof agentNetNative?.resolveHost === 'function'; }
+  static async resolveHost(host: string): Promise<string | null> {
+    if (typeof agentNetNative?.resolveHost !== 'function') return null;
+    return agentNetNative.resolveHost(host);
+  }
   static async create(options: NativeAgentNetOptions, routeGuard: () => void): Promise<MobileAgentNetEngine> {
     if (!agentNetNative) throw new Error('AGENT_NET_NATIVE_BINARY_REQUIRED');
     const owner = getMobileAuthOwner();

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { toast } from '@/lib/toast';
 
 import type { BotProfile } from './botStore';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
@@ -38,13 +39,16 @@ export function BotDeleteDialog({
     setBusy(true);
     setFailed(false);
     try {
-      await target.lifecycle.run({
+      const result = await target.lifecycle.run({
         botId: bot.id,
         action: 'delete',
         confirmName: bot.name,
         keepTaskHistory: true,
         worktreeDisposition: 'retain',
       });
+      if (target.kind === 'local' && result.warnings?.includes('COMPANION_LOCAL_COPY_DELETED')) {
+        toast.info(t('bots.lifecycle.localCopyDeleted'), { duration: 8000 });
+      }
       onOpenChange(false);
       onDeleted(bot.id);
     } catch {
