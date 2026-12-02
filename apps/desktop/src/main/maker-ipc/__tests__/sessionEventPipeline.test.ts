@@ -2194,6 +2194,8 @@ describe('production Session event pipeline', () => {
     expect(h.activity.isSessionInTurn('task')).toBe(false);
     expect(effects.fn('noteTurnStarted')).not.toHaveBeenCalled();
     expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
+    // 回合外状态不开启新回合：Worker 的回合外补发资格不会被新回合清掉。
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTurnStarted).not.toHaveBeenCalled();
     expect(effects.fn('broadcast')).toHaveBeenCalledTimes(2);
     await h.dispose();
   });
