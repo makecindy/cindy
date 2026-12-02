@@ -803,6 +803,27 @@ describe('plugin engine account pool', () => {
     expect(lease?.accountId).toBe(B);
     lease?.release();
   });
+
+  // 测试价值：与内置订阅账号池一致，其余账号暂停时唯一启用插件账号不应因冷却被锁死。
+  // 生产入口 acquirePluginEngineAccount；最小失败输入：池内其余账号 paused、唯一启用账号处于冷却；tier: unit。
+  it('does not lock out the sole unpaused plugin account with cooling when siblings are paused', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => ({ ...account, paused: account.id !== A })),
+    }));
+    h.cooling = { [ENGINE]: { [A]: { '': Date.now() + 60_000 } } };
+    const solo = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', []);
+    expect(solo?.accountId).toBe(A);
+    solo?.release();
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === B ? { ...account, paused: false } : account),
+    }));
+    const failover = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', []);
+    expect(failover?.accountId).toBe(B);
+    failover?.release();
+  });
 });
 
 // plugin-security-and-authoring.md §5（存量升级无感）＋ provider-groups.md「选择方式」：旧版本存下的选法名字

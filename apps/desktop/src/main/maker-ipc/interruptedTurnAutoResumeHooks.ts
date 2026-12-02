@@ -201,6 +201,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const requireRouteChange = modelGroupPolicy !== undefined
         ? groupSwitch
         : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
+      // A source switch runs at once; same-source retries back off (or expedite to 500ms if a sibling account is ready).
+      const scheduledDelayMs = groupSwitch ? 0 : decision.delayMs;
       log.info('interrupted-turn auto-resume scheduled', {
         sessionId,
         attempt: decision.attempt,
@@ -209,7 +211,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         maxEpisodeAttempts: decision.maxEpisodeAttempts,
         sessionTotal: decision.sessionTotal,
         attemptToken: decision.attemptToken,
-        delayMs: decision.delayMs,
+        delayMs: scheduledDelayMs,
       });
       autoResumeBookkeeping.beginAttempt(sessionId, decision.attemptToken);
       const schedulerRunId =
@@ -230,8 +232,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       autoResumeBookkeeping.schedule(
         sessionId,
         decision.attemptToken,
-        // A source switch runs at once; same-source retries back off (or expedite to 500ms if a sibling account is ready).
-        groupSwitch ? 0 : decision.delayMs,
+        scheduledDelayMs,
         (attempt) => {
           return (async () => {
             let fallbackRebuildSession: RuntimeSession | null = null;

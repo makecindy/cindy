@@ -65,6 +65,7 @@
     "label": "Menciona a un amigo",
     "avatarHint": "Menciona a este amigo al final del borrador.",
     "allBots": "Todos los amigos",
+    "groupBuddyTag": "Amigo del grupo",
     "allBotsHint": "Solo amigos"
   },
   "composer": {
