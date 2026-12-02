@@ -405,6 +405,39 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertEqual(queue.items.map(\.requestId), ["req-risk"])
   }
 
+  func testSessionApprovalFollowsLiveQueueAcrossSubmissionAndRefresh() {
+    let queue = CindyWatchApprovalQueue()
+    func approval(requestId: String, deviceId: String) -> CindyWatchApprovalCardModel {
+      CindyWatchApprovalCardModel(
+        requestId: requestId,
+        sessionId: "shared-session",
+        deviceId: deviceId,
+        sessionTitle: "Build App",
+        toolName: "Bash",
+        title: "Run tests",
+        detail: "pnpm test",
+        riskSummary: nil,
+        canAlwaysAllow: false
+      )
+    }
+    let local = approval(requestId: "local-request", deviceId: "local-mac")
+    let other = approval(requestId: "other-request", deviceId: "other-mac")
+    queue.replace(with: [other, local])
+
+    XCTAssertEqual(queue.firstPending(deviceId: local.deviceId, sessionId: local.sessionId), local)
+    XCTAssertNotNil(queue.beginSubmit(requestId: local.requestId, decision: .allowOnce))
+    queue.finishSubmit(requestId: local.requestId, remove: false)
+    XCTAssertEqual(queue.firstPending(deviceId: local.deviceId, sessionId: local.sessionId), local)
+
+    XCTAssertNotNil(queue.beginSubmit(requestId: local.requestId, decision: .allowOnce))
+    queue.finishSubmit(requestId: local.requestId, remove: true)
+    XCTAssertNil(queue.firstPending(deviceId: local.deviceId, sessionId: local.sessionId))
+    XCTAssertEqual(queue.firstPending(deviceId: other.deviceId, sessionId: other.sessionId), other)
+
+    queue.replace(with: [])
+    XCTAssertNil(queue.firstPending(deviceId: other.deviceId, sessionId: other.sessionId))
+  }
+
   func testStandaloneCredentialLifecycleExpiryRefreshAndRevocation() throws {
     let storage = CindyWatchMemoryCredentialStore()
     let manager = CindyWatchStandaloneAuthManager(storage: storage)

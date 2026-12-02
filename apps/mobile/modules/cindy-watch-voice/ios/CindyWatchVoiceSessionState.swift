@@ -676,6 +676,10 @@ public final class CindyWatchApprovalQueue {
 
   public init() {}
 
+  public func firstPending(deviceId: String, sessionId: String) -> CindyWatchApprovalCardModel? {
+    items.first { $0.deviceId == deviceId && $0.sessionId == sessionId }
+  }
+
   @discardableResult
   public func replace(with next: [CindyWatchApprovalCardModel]) -> Bool {
     let prevIds = Set(items.map(\.requestId))

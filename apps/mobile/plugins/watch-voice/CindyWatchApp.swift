@@ -247,7 +247,7 @@ struct WatchSessionDetailView: View {
             .foregroundStyle(.secondary)
         }
 
-        if let pending = detail?.pendingApprovals.first ?? controller.approvals.first(where: { $0.sessionId == session.id }) {
+        if let pending = controller.pendingApproval(deviceId: session.deviceId, sessionId: session.id) {
           WatchInlineApprovalCard(controller: controller, item: pending)
         }
 

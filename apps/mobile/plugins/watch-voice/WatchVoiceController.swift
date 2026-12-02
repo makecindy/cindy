@@ -45,10 +45,8 @@ struct WatchSessionDetailModel: Equatable {
   let deviceId: String
   let title: String
   let hostName: String?
-  let status: CindyWatchSessionStatus
   let companionId: String?
   let messages: [WatchSessionMessageItem]
-  let pendingApprovals: [CindyWatchApprovalCardModel]
 }
 
 struct WatchVoiceSettingVoice: Identifiable, Equatable {
@@ -628,6 +626,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     ])
   }
 
+  func pendingApproval(deviceId: String, sessionId: String) -> CindyWatchApprovalCardModel? {
+    approvalQueue.firstPending(deviceId: deviceId, sessionId: sessionId)
+  }
+
   func resolveApproval(requestId: String, decision: CindyWatchApprovalDecision) {
     guard core.canSendCommands else { return }
     guard let pending = approvalQueue.beginSubmit(requestId: requestId, decision: decision) else {
@@ -639,12 +641,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     if core.state.transportMode == .standaloneDirect {
       Task {
         let ok = await self.resolveStandaloneApproval(item: pending.item, decision: pending.decision)
-        self.approvalQueue.finishSubmit(requestId: requestId, remove: ok)
-        self.approvals = self.approvalQueue.items
-        self.submittingApprovalIds = self.approvalQueue.submittingIds
-        if self.approvals.isEmpty { self.showApprovalSheet = false }
-        WKInterfaceDevice.current().play(ok ? .success : .failure)
-        self.publishComplicationSnapshot()
+        self.finishApproval(requestId: requestId, resolved: ok)
       }
       return
     }
@@ -748,13 +745,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       )
     }
     sessions = nextSessions
-    let hasNew = approvalQueue.replace(with: nextApprovals)
-    approvals = approvalQueue.items
-    submittingApprovalIds = approvalQueue.submittingIds
-    if hasNew {
-      WKInterfaceDevice.current().play(.notification)
-      showApprovalSheet = true
-    }
+    replaceApprovals(with: nextApprovals)
     publishComplicationSnapshot()
   }
 
@@ -780,16 +771,13 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
     let title = sessions.first(where: { $0.id == sessionId })?.title ?? "Session"
     let hostName = sessions.first(where: { $0.id == sessionId })?.hostName
-    let matchingApprovals = approvals.filter { $0.sessionId == sessionId }
     activeSessionDetail = WatchSessionDetailModel(
       sessionId: sessionId,
       deviceId: deviceId,
       title: title,
       hostName: hostName,
-      status: matchingApprovals.isEmpty ? .idle : .waitingApproval,
       companionId: sessions.first(where: { $0.id == sessionId })?.companionId,
-      messages: items,
-      pendingApprovals: matchingApprovals
+      messages: items
     )
   }
 
@@ -1245,22 +1233,18 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
          let sessionId = d["sessionId"] as? String,
          let deviceId = d["deviceId"] as? String,
          let title = d["title"] as? String {
-        let status = CindyWatchSessionStatus(rawValue: (d["status"] as? String) ?? "idle") ?? .idle
         let rawMsgs = (d["messages"] as? [[String: Any]]) ?? []
         let msgs: [WatchSessionMessageItem] = rawMsgs.compactMap { row in
           guard let id = row["id"] as? String, let role = row["role"] as? String, let text = row["text"] as? String else { return nil }
           return WatchSessionMessageItem(id: id, role: role, text: text, time: row["time"] as? String)
         }
-        let pending = ((d["pendingApprovals"] as? [[String: Any]]) ?? []).compactMap(Self.parseApprovalItem)
         activeSessionDetail = WatchSessionDetailModel(
           sessionId: sessionId,
           deviceId: deviceId,
           title: title,
           hostName: d["hostName"] as? String,
-          status: status,
           companionId: d["companionId"] as? String,
-          messages: msgs,
-          pendingApprovals: pending
+          messages: msgs
         )
       }
     case "session_created":
@@ -1286,13 +1270,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     case "approval_result":
       if let requestId = payload["requestId"] as? String,
          let outcome = payload["outcome"] as? String {
-        let remove = outcome == "resolved" || outcome == "already_resolved"
-        approvalQueue.finishSubmit(requestId: requestId, remove: remove)
-        approvals = approvalQueue.items
-        submittingApprovalIds = approvalQueue.submittingIds
-        if approvals.isEmpty { showApprovalSheet = false }
-        WKInterfaceDevice.current().play(remove ? .success : .failure)
-        publishComplicationSnapshot()
+        finishApproval(requestId: requestId, resolved: outcome == "resolved" || outcome == "already_resolved")
       }
     case "voice_settings":
       isLoadingSettings = false
@@ -1324,16 +1302,29 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   private func applyApprovalsArray(_ raw: [[String: Any]]) {
-    let parsed = raw.compactMap(Self.parseApprovalItem)
-    let hasNew = approvalQueue.replace(with: parsed)
-    approvals = approvalQueue.items
-    submittingApprovalIds = approvalQueue.submittingIds
+    replaceApprovals(with: raw.compactMap(Self.parseApprovalItem))
+  }
+
+  private func replaceApprovals(with items: [CindyWatchApprovalCardModel]) {
+    let hasNew = approvalQueue.replace(with: items)
+    publishApprovalQueue()
     if hasNew {
       WKInterfaceDevice.current().play(.notification)
       showApprovalSheet = true
-    } else if approvals.isEmpty {
-      showApprovalSheet = false
     }
+  }
+
+  private func finishApproval(requestId: String, resolved: Bool) {
+    approvalQueue.finishSubmit(requestId: requestId, remove: resolved)
+    publishApprovalQueue()
+    WKInterfaceDevice.current().play(resolved ? .success : .failure)
+    publishComplicationSnapshot()
+  }
+
+  private func publishApprovalQueue() {
+    approvals = approvalQueue.items
+    submittingApprovalIds = approvalQueue.submittingIds
+    if approvals.isEmpty { showApprovalSheet = false }
   }
 
   private func applyVoiceSettingsDictionary(_ s: [String: Any], companionId: String, deviceId: String) {
