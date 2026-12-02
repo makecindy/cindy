@@ -32,6 +32,7 @@ const MAX_ROOM_PAGES = 10;
 const MAX_FALLBACK_ROOMS = 6;
 const MAX_FALLBACK_IDS_CONCURRENCY = 6;
 const MAX_BATCH_READ_IDS = 50;
+const MAX_IDEMPOTENT_SEND_CACHE = 64;
 const seqParam = z.string().regex(/^\d+$/, 'seq 必须是非负整数字符串');
 
 class AgentGroupToolError extends Error {
@@ -260,6 +261,26 @@ function mapShareFailure(error: unknown, shareOperationId: string): Record<strin
 }
 
 export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): GroupChatAgentService {
+  const idempotentSendCache = new Map<
+    string,
+    {
+      signature: string;
+      quotedMessageId: string | null;
+      body: Record<string, unknown>;
+    }
+  >();
+  const rememberIdempotentSend = (
+    key: string,
+    entry: { signature: string; quotedMessageId: string | null; body: Record<string, unknown> },
+  ) => {
+    idempotentSendCache.delete(key);
+    idempotentSendCache.set(key, entry);
+    if (idempotentSendCache.size > MAX_IDEMPOTENT_SEND_CACHE) {
+      const oldest = idempotentSendCache.keys().next().value;
+      if (oldest !== undefined) idempotentSendCache.delete(oldest);
+    }
+  };
+
   const attachmentLabel = (block: Message['content'][number]) =>
     ports.projection.attachmentName
       ? ports.projection.attachmentName(block)
@@ -952,14 +973,24 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           return {
             group_id: roomId,
             group_name: s.room.name,
-            threads: threadRows.map(item => ({
-              thread_root_id: item.root.id,
-              reply_count: item.replyCount,
-              last_reply_seq: item.lastReplySeq,
-              last_reply_at: item.lastReplyAt,
-              root_message: projectMessage(roomId, item.root, s.members, assistantDevice),
-              latest_reply: projectMessage(roomId, item.latestReply, s.members, assistantDevice),
-            })),
+            threads: threadRows.flatMap(item => {
+              const visibleRoot = ports.projection.shownMessages([item.root], s.members, assistantDevice)[0];
+              if (!visibleRoot) return [];
+              const visibleLatest =
+                ports.projection.shownMessages([item.latestReply], s.members, assistantDevice)[0] ?? null;
+              return [
+                {
+                  thread_root_id: visibleRoot.id,
+                  reply_count: item.replyCount,
+                  last_reply_seq: item.lastReplySeq,
+                  last_reply_at: item.lastReplyAt,
+                  root_message: projectMessage(roomId, visibleRoot, s.members, assistantDevice),
+                  latest_reply: visibleLatest
+                    ? projectMessage(roomId, visibleLatest, s.members, assistantDevice)
+                    : null,
+                },
+              ];
+            }),
             next_before_seq: res.nextBefore ?? null,
           };
         }
@@ -1006,21 +1037,61 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const s = await ports.recentSnapshot(roomId);
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
         const text = z.string().trim().min(1).max(8000).parse(input.text);
+        const quotedId = input.quoteMessageId ? chatId.parse(input.quoteMessageId) : null;
         const operationId = input.idempotencyKey ?? randomUUID();
-        const quote = input.quoteMessageId
-          ? await ports.quoteSnapshot(roomId, chatId.parse(input.quoteMessageId), Promise.resolve(s.members), false)
+        const cacheKey = input.idempotencyKey ? `${ports.selfId()}:${roomId}:${operationId}` : null;
+        const signature = cacheKey
+          ? JSON.stringify({
+              text,
+              quoteMessageId: quotedId,
+              mentionActorIds: input.mentionActorIds ?? [],
+              mentionAll: input.mentionAll === true,
+            })
           : null;
-        const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, input.mentionAll);
-        const caps = ports.caps();
+        const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+        let postBody: Record<string, unknown>;
+        let quotedMessageId: string | null;
+        if (cached && cached.signature === signature) {
+          postBody = cached.body;
+          quotedMessageId = cached.quotedMessageId;
+        } else {
+          const quote = quotedId
+            ? await ports.quoteSnapshot(roomId, quotedId, Promise.resolve(s.members), false)
+            : null;
+          const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, input.mentionAll);
+          const caps = ports.caps();
+          quotedMessageId = quote?.messageId ?? null;
+          postBody = {
+            operationId,
+            content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), { type: 'text', text }],
+            mentions: mentionPayload.recipients,
+            ...(mentionPayload.namedMentions ? { namedMentions: mentionPayload.namedMentions } : {}),
+            ...(mentionPayload.mentionAudience ? { mentionAudience: mentionPayload.mentionAudience } : {}),
+            ...(caps.independentReplies ? { independentReplies: true } : {}),
+          };
+        }
         await assertBeforeWrite(input.beforeWrite);
-        const posted = await ports.api<{ id: string; seq?: string }>(`/conversations/${roomId}/messages`, 'POST', {
-          operationId,
-          content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), { type: 'text', text }],
-          mentions: mentionPayload.recipients,
-          ...(mentionPayload.namedMentions ? { namedMentions: mentionPayload.namedMentions } : {}),
-          ...(mentionPayload.mentionAudience ? { mentionAudience: mentionPayload.mentionAudience } : {}),
-          ...(caps.independentReplies ? { independentReplies: true } : {}),
-        });
+        const insertedCacheEntry = Boolean(cacheKey && signature && !cached);
+        if (insertedCacheEntry && cacheKey && signature) {
+          rememberIdempotentSend(cacheKey, { signature, quotedMessageId, body: postBody });
+        }
+        let posted: { id: string; seq?: string };
+        try {
+          posted = await ports.api<{ id: string; seq?: string }>(`/conversations/${roomId}/messages`, 'POST', postBody);
+        } catch (error) {
+          if (
+            insertedCacheEntry &&
+            cacheKey &&
+            error instanceof ChatResponseError &&
+            error.status >= 400 &&
+            error.status < 500 &&
+            error.status !== 429 &&
+            error.status !== 409
+          ) {
+            idempotentSendCache.delete(cacheKey);
+          }
+          throw error;
+        }
         ports.changed(roomId);
         return {
           group_id: roomId,
@@ -1028,7 +1099,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           message_id: posted.id,
           ...(posted.seq ? { seq: posted.seq } : {}),
           author_actor_id: ports.selfId(),
-          quoted_message_id: quote?.messageId ?? null,
+          quoted_message_id: quotedMessageId,
         };
       }),
 

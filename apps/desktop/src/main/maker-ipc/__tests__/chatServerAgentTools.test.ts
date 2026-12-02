@@ -194,6 +194,10 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       legacySearchOverride?: (roomId: string, url: URL) => Message[];
       extraMessages?: Record<string, Message[]>;
       listMessagesOverride?: (roomId: string, url: URL) => Message[] | undefined;
+      threadsOverride?: (
+        roomId: string,
+      ) => Array<{ replyCount: number; lastReplySeq: string; lastReplyAt: string; root: Message; latestReply: Message }> | undefined;
+      onPostMessage?: (roomId: string, payload: Record<string, unknown>) => { id: string; seq: string } | void;
     } = {},
   ) {
     let supportsMessageSearch = opts.supportsMessageSearch ?? true;
@@ -296,7 +300,12 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
 
       const threadsMatch = /^\/conversations\/([^/]+)\/threads$/.exec(url.pathname);
       if (method === 'GET' && threadsMatch) {
-        const list = messagesByRoom.get(threadsMatch[1]!) ?? [];
+        const roomId = threadsMatch[1]!;
+        const override = opts.threadsOverride?.(roomId);
+        if (override) {
+          return { threads: override, hasMore: false, nextBefore: null } as unknown as T;
+        }
+        const list = messagesByRoom.get(roomId) ?? [];
         const root = list.find(m => m.id === MSG_MAIN_USER)!;
         const reply = list.find(m => m.id === MSG_THREAD_REPLY_1)!;
         return {
@@ -355,6 +364,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         };
         const isShare = payload.operationId.startsWith('thread-share:');
         if (isShare) opts.onSharePost?.();
+        const customReply = opts.onPostMessage?.(roomId, body as Record<string, unknown>);
+        if (customReply) return customReply as unknown as T;
         const nextNum = ++postCounter;
         const id = isShare ? MSG_SHARED : `30000000-0000-4000-8000-${String(nextNum).padStart(12, '0')}`;
         const created = makeMessage({
@@ -433,6 +444,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       requests,
       snapshotCalls,
       changed,
+      messagesByRoom,
       setSupportsMessageSearch: (v: boolean) => {
         supportsMessageSearch = v;
       },
@@ -960,5 +972,113 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         expect.objectContaining({ message: expect.objectContaining({ id: ownLegacyNotice.id }) }),
       ]),
     });
+
+    // 9. Cloud list_group_threads applies shownMessages visibility filtering to both root and latestReply.
+    const visibleRoot = makeMessage({
+      id: MSG_MAIN_USER,
+      seq: '10',
+      authorId: PEER_HUMAN_ID,
+      content: [{ type: 'text', text: '公开话题根消息' }],
+      replyCount: 2,
+    });
+    const privateLatestNotice = makeMessage({
+      id: '30000000-0000-4000-8000-000000000101',
+      seq: '101',
+      authorId: ASSISTANT_ID,
+      threadRootId: MSG_MAIN_USER,
+      content: [
+        {
+          type: 'card',
+          namespace: 'cindy.group-assistant',
+          schemaRevision: 1,
+          fallback: 'Peer private notice fallback',
+          data: { type: 'executor_unavailable', reason: 'offline', sourceMessageId: MSG_MAIN_USER, requesterId: PEER_HUMAN_ID },
+        },
+      ],
+    });
+    const threadVisibilityHarness = createHarness({
+      supportsMessageSearch: true,
+      threadsOverride: () => [
+        {
+          replyCount: 2,
+          lastReplySeq: '101',
+          lastReplyAt: '2026-04-12T10:00:00.000Z',
+          root: visibleRoot,
+          latestReply: privateLatestNotice,
+        },
+        {
+          replyCount: 1,
+          lastReplySeq: '100',
+          lastReplyAt: '2026-04-12T09:59:00.000Z',
+          root: hiddenNotice,
+          latestReply: privateLatestNotice,
+        },
+      ],
+    });
+    const threadVisRes = await threadVisibilityHarness.callbacks.listThreads({
+      callerSessionId: 'cindy-group-session',
+    });
+    expect(threadVisRes).toMatchObject({
+      ok: true,
+      threads: [
+        {
+          thread_root_id: MSG_MAIN_USER,
+          latest_reply: null,
+        },
+      ],
+    });
+
+    // 10. send_group_message preserves the first-submitted quote payload by idempotency_key so retries
+    //     after a lost receipt recover even if the quoted message is later deleted or edited, while
+    //     re-checking live authorization and never replaying for a conflicting text.
+    const seenPosts: Array<Record<string, unknown>> = [];
+    let failNextPost = true;
+    const idemHarness = createHarness({
+      onPostMessage: (_roomId, payload) => {
+        seenPosts.push(payload);
+        if (failNextPost) {
+          failNextPost = false;
+          throw new Error('ECONNRESET');
+        }
+        return { id: '30000000-0000-4000-8000-000000000777', seq: '777' };
+      },
+    });
+    const idemKey = 'idem-quote-retry-1';
+    const firstAttempt = await idemHarness.callbacks.sendMessage({
+      callerSessionId: 'cindy-group-session',
+      text: '确认引用回复',
+      quoteMessageId: MSG_MAIN_USER,
+      idempotencyKey: idemKey,
+    });
+    expect(firstAttempt.ok).toBe(false);
+    expect(seenPosts).toHaveLength(1);
+
+    // Delete the quoted message before retrying with the same idempotency_key.
+    const alphaMsgs = idemHarness.messagesByRoom.get(ROOM_ALPHA)!;
+    const quotedIdx = alphaMsgs.findIndex(m => m.id === MSG_MAIN_USER);
+    alphaMsgs[quotedIdx] = makeMessage({ ...alphaMsgs[quotedIdx]!, deleted: true, content: [] });
+
+    const retryRes = await idemHarness.callbacks.sendMessage({
+      callerSessionId: 'cindy-group-session',
+      text: '确认引用回复',
+      quoteMessageId: MSG_MAIN_USER,
+      idempotencyKey: idemKey,
+    });
+    expect(retryRes).toMatchObject({
+      ok: true,
+      message_id: '30000000-0000-4000-8000-000000000777',
+      quoted_message_id: MSG_MAIN_USER,
+    });
+    expect(seenPosts).toHaveLength(2);
+    expect(seenPosts[1]).toEqual(seenPosts[0]);
+
+    // Conflicting text with the same idempotency_key must NOT replay the old payload.
+    const conflictAttempt = await idemHarness.callbacks.sendMessage({
+      callerSessionId: 'cindy-group-session',
+      text: '换了完全不同的内容',
+      quoteMessageId: MSG_MAIN_USER,
+      idempotencyKey: idemKey,
+    });
+    expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'QUOTE_UNAVAILABLE' });
   });
 });
