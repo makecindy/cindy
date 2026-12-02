@@ -2655,6 +2655,7 @@ function elapsedMs(from: number, to: number): number {
 
 interface QueuedRpc {
   replan?: ReplanRpcLimit;
+  preSend?: () => void;
   enqueuedAt: number;
   req: RpcRequest;
   transferList: unknown[];
@@ -2757,7 +2758,7 @@ export class WorkerThreadTransport implements DbTransport {
     this.worker = this.spawnWorker();
   }
 
-  send<R = unknown>(op: string, args?: unknown, transferList?: unknown[]): Promise<R> {
+  send<R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void): Promise<R> {
     if (this.closed || this.closing) {
       return Promise.reject(
         createDbTransportError(DB_TRANSPORT_NOT_SENT, 'db worker transport is closed'),
@@ -2773,6 +2774,7 @@ export class WorkerThreadTransport implements DbTransport {
     return new Promise<R>((resolve, reject) => {
       const queued: QueuedRpc = {
         replan,
+        preSend,
         enqueuedAt: performance.timeOrigin + performance.now(),
         req,
         transferList: transferList ?? [],
@@ -2929,6 +2931,12 @@ export class WorkerThreadTransport implements DbTransport {
   private dispatch(item: QueuedRpc): void {
     const { id, op } = item.req;
     if (item.queueTimeout) clearTimeout(item.queueTimeout);
+    try {
+      item.preSend?.();
+    } catch (error) {
+      item.reject(toError(error));
+      return;
+    }
     if (item.replan) {
       const { scheduleId, limit } = item.replan;
       const count = this.replanCounts.get(scheduleId) ?? 0;
