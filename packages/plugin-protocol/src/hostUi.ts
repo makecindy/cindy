@@ -19,6 +19,8 @@ export interface GhostHostUiView {
   title: string;
   resourceUri: string;
   scope?: 'global' | 'task';
+  /** Only for a task's primary page. Omit to wait for SDK initialization. */
+  readyWhen?: 'document-load';
   [key: string]: unknown;
 }
 export interface GhostHostUiAction {
@@ -122,6 +124,7 @@ export function parseGhostHostUi(
   raw: unknown,
   resources: ReadonlySet<string>,
   tools: ReadonlySet<string>,
+  source: 'package' | 'stored' = 'package',
 ): GhostHostUi | null {
   if (!object(raw)) return null;
   const views = new Set<string>();
@@ -131,6 +134,8 @@ export function parseGhostHostUi(
       if (!object(view) || !id(view.id) || views.has(view.id) || !title(view.title) ||
           typeof view.resourceUri !== 'string' || !resources.has(view.resourceUri) ||
           (view.scope !== undefined && view.scope !== 'global' && view.scope !== 'task')) return null;
+      if (source === 'package' && view.readyWhen !== undefined &&
+          (view.scope !== 'task' || view.readyWhen !== 'document-load')) return null;
       views.add(view.id);
     }
   }
@@ -236,24 +241,25 @@ export function parseStoredGhostHostUi(
   resources: ReadonlySet<string>,
   tools: ReadonlySet<string>,
 ): GhostHostUi | null {
-  const strict = parseGhostHostUi(raw, resources, tools);
+  const parse = (value: unknown) => parseGhostHostUi(value, resources, tools, 'stored');
+  const strict = parse(raw);
   if (strict || !object(raw)) return strict;
   const compatible = { ...raw };
   delete compatible.settings;
   if (Array.isArray(raw.contributions)) {
     compatible.contributions = raw.contributions.filter(item => !object(item) ||
       !(EXTENDED_HOST_UI_POSITIONS as readonly unknown[]).includes(item.position) ||
-      parseGhostHostUi({ views: raw.views, contributions: [item] }, resources, tools));
+      parse({ views: raw.views, contributions: [item] }));
   }
   if (Array.isArray(raw.settings)) {
     const ids = new Set<string>();
     compatible.settings = raw.settings.filter(field => {
-      if (!parseGhostHostUi({ settings: [field] }, resources, tools) || ids.has(field.id)) return false;
+      if (!parse({ settings: [field] }) || ids.has(field.id)) return false;
       ids.add(field.id);
       return true;
     });
   }
-  return parseGhostHostUi(compatible, resources, tools);
+  return parse(compatible);
 }
 
 /** Stable approval subjects include only understood authority, never future data or translated titles. */

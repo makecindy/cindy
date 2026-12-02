@@ -10,7 +10,8 @@
 本文治理 Cindy 连接 Claude／Codex／Pi／ACP（插件执行引擎）等 Agent 的编排核心
 `packages/maker-core`。它是所有 Agent 会话的事件流与 prompt 组装中枢，这里的改动会在用户
 无感知的情况下影响线上行为与质量。启动失败清理、事件流暂停、上下文溢出续接、后台命令与
-usage 计量须同时兼顾内置三引擎与第四种引擎 `acp`（ACP 不接入 Cindy system prompt，专用
+usage 计量须同时兼顾内置三引擎与第四种引擎 `acp`（ACP 不接入 Cindy system prompt，只经 ACP
+`systemPrompt` 协商交出启动时冻结的用户自定义提示词，专用
 协议扩展与不变量见 [`acp-plugin-harness.md`](acp-plugin-harness.md)）。进程边界与 IPC 另见
 [`electron-security-and-process-boundaries.md`](electron-security-and-process-boundaries.md)，
 Orca 多 Agent 协同另见 [`orca-team-architecture.md`](orca-team-architecture.md)。
@@ -215,6 +216,8 @@ UI、usage 与 digest 投影，不再向 Pi 注入 host 自动 compact RPC。
 宿主按实际目标 Harness、模型、供应商和执行电脑核实窗口。目录条目须标记 `contextWindowVerified: true`，
 任务和模型级工作预算只在已核实路由上参与窗口收敛。旧版目录缺字段、供应商未申报窗口、远程目录只剩缓存、
 分享组尚未确定执行电脑、SSH 无可核实路由或读取失败时，走 16,000 字符预算。
+
+跨引擎切换到本机 ACP 时，目标窗口来自此前同供应商、同模型的运行期报告，不从目录推断；远程和分享执行没有这个窗口，仍按 16,000 字符回退。验证范围见[插件引擎交接](acp-plugin-harness.md#5-briefing斜杠指令与协议扩展不变量)。
 
 已核实的重放预算为目标窗口的 30%，最多 100,000 估算 token 和 250,000 字符。ASCII 按每字符
 0.4 token 计，为常见英文和代码留出余量。非 ASCII 按每 UTF-16 单元 1 token 计，emoji 的代理对计两个单元。
@@ -825,7 +828,7 @@ Auto 优先效率，定位是防止严重后果，不是第二次任务规划或
 Cindy 审核向 Codex／Claude 原生审核看齐：先判动作本身的风险（low／medium／high／critical），
 低、中风险直接放行（只受明确限制、访客身份与无关的不可信指令约束），低风险只回
 `{"verdict":"allow"}` 以缩短耗时；只有高风险才看授权，未授权但与任务相关才 `ask`，
-越界或有更安全做法则 `block`；critical 一律 `block`。没有任何用户原话也没有委派时只放行读取。
+越界或有更安全做法则 `block`；critical 一律 `block`。2026-11-30 用户裁决：没有任何已核实用户原话也没有委派时（`hasNoUserIntent`），读取以外的动作由审阅器返回 `ask`（`hostReason: true`）交宿主弹确认卡问一次，不再静默 `block` 死锁（无交互通道的后台环境仍由 harness 安全兜底拒绝）。
 相关、有限、可恢复的操作以及同任务截图/文档交付、临时输出路径按完成任务所需步骤判断；
 重点拦重大不可逆损失、凭据泄露、私密数据外发、大额资金、生产破坏与长期安全削弱。
 明确禁止、撤权、访客身份、只读授权和委派范围仍严格生效。审阅器以用户原话为授权依据，
@@ -837,6 +840,21 @@ Cindy 审核向 Codex／Claude 原生审核看齐：先判动作本身的风险�
 IM 与官方 Hook 确认卡统一显示为「自动审批需要你决定：…」，故障降级仍只显示固定文案。共用规则在
 `agents/shared/continuation-policy.ts`，真实模型配对比较入口为 `scripts/eval-auto-approval.mts`
 的 `--baseline-bundle`（隔离打包的旧审核器）；只审核合成操作，不执行副作用。
+
+Orca 的 `verifiedOrcaWorkerRoute` 由宿主基于同账号、同一个 Lead 的当前已接纳输入核实，
+只在本轮第一方设备查询和模型查询均精确匹配时附到 `<review_input>` 顶层。两项事实只确认
+执行电脑在当前目录内，以及确切的模型和供应商在这台电脑的目录内。用户原话、明确限制、
+请求人权限和操作实际风险仍逐项裁决。除顶层查证对象外，`<review_input>` 任何位置
+（包括工具参数、用户文字、Agent 说明和插件委派文本），以及 `<referenced_content>`
+中的同名内容都不能证明路由；查证事实也不构成授权。审阅器只在有顶层查证时追加规则，
+普通请求的完整提示词逐字节保持稳定。
+作用域复核使用 `withAutoReviewContext` 的指纹，目录的本地修订号不送进模型。
+
+Lead 通过既有 Device Link 的 `onFrame` 接收供应商、Agent 名册、受控模型目录和供应商组变化。
+执行端沿已接受的同账号后台链路发送空对象失效通知，Lead 无需订阅任务列表。模型回包只有在本次
+查询链路支持完整通知时才提供查证所需的声明。旧端、未协商的链路和越过连接或账号代次的回包
+只走普通审批。详细兼容规则见 [协同远端 Worker](protocol-compatibility/orca-remote-worker.md#auto-审批的模型目录查证)。
+准备审批无需额外网络读取，执行端在实际创建时仍复核准入。
 
 审阅证据只算**一份**。MCP 工具调用的证据取原始调用（server、tool name、原始参数、工具标题
 与描述），不得再带确认卡那份渲染副本：codex 会把同一份 `tool_params` 再渲染一份

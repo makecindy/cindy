@@ -81,8 +81,9 @@ Cindy 主进程**从不执行插件写的命令**，只启动插件包里声明�
 | `acp-agent.ts`（第 3 步） | `AcpAgent extends BaseAgent`，按「插件 Agent 标识」分派到宿主注册的端点 |
 
 第 1 步自写最小 JSON-RPC 客户端，不新增依赖、不改锁文件；只实现 v1，v2 草案不接。
-不经 ACP 向 Agent 注入 Cindy 的 system prompt（v1 已支持客户端 system prompt）；以后要注入，
-按 [Agent 行为规则](../dev-rules/maker-core-and-agent-behavior.md)的 system prompt 门禁单独评审。
+个性化设置里的用户提示词按 ACP v1 的 `sessionCapabilities.systemPrompt` 协商，在新建、加载或恢复会话时
+以 `append` 追加，正文只取启动时冻结的个性化（`hostStartupPreferences.userPrompt`），没有冻结值的入口不发。隔离 Buddy 与只读 `/review` 不转发。替另一台电脑运行的任务（同账号远程供应商与分享受邀者）用任务所在电脑随任务发来的
+`userPrompt`，从不用执行端自己保存的个性化（托管启动不经过执行端的启动准备，见 `Maker.startHostedAgentSession`）。清空时不再传个性化正文，插件恢复会话时仍可能使用自己此前保存的提示词。Cindy 产品提示词与任务插件静态提示词继续由各自的既有路径处理。
 
 **行为映射**
 
@@ -438,7 +439,8 @@ Node Host（`apps/host`）。插件引擎任务的消息按 `agent_kind = 'acp'`
   与内置引擎一样关掉溢出的会话、用 Cindy 记录写交接并重放这条消息，任务在同一插件引擎、同一来源的全新会话里继续。
   `getLiveSession` 看不到插件引擎的运行时，忙碌检查与关闭改用 `getRuntimeSession`；宿主没有这个读取口时什么都不
   重建（此前会在旧会话仍开着时提交重建、挂上交接，重放又被拒绝）。发送前的换会话（含插件引擎账号切换）同一规则。
-  重建记录写 `sourceAgentKind = acp`。插件引擎不会自己压缩上下文，Cindy 也不能截断它的历史，主动换窗不适用。
+  重建记录写 `sourceAgentKind = acp`。插件引擎的自动压缩由对端自己负责（Cindy 不注入），Cindy 也不能截断它的历史，
+  主动换窗不适用；手动压缩见下文「插件引擎原生压缩（2026-11-30）」。
   IM 消息的重试由原渠道负责，以便保留每轮权限和审批入口；Desktop 可以准备交接，但不会通用重放 IM 消息。
   实现见 `maker-ipc/contextOverflowRollover.ts`、`contextRecoveryAssembly.ts`，回归见 `contextOverflowRollover.test.ts`。
 - **/learn**：蒸馏任务开在同一个插件引擎上，与在它上面新建任务同一准入（停用、卸载、不可用或模型关闭时本次 /learn
@@ -500,10 +502,10 @@ Cindy 不能复制或截断，所以这三项都只用 Cindy 自己的记录。
   历史，不开原生分叉（`sdk_session_id = null`），写一条待发送的交接（`context_rebuild`，
   `reason = native-session-recovery`，`sourceAgentKind = acp`），子任务第一条消息启动全新会话并带上它。
   在第一条消息上分叉时没有可交接的内容，不写空交接。目标在内置引擎的段落里时照旧原生分叉。
-  只限本机插件引擎：那一段跑在另一台电脑或收到的分享上时，分叉会绕过执行端对每个任务的准入，仍明确拒绝
-  （见[插件引擎协议记录](../dev-rules/protocol-compatibility/plugin-harnesses.md)「暂未开放」）。
+  跑在另一台电脑或直连分享（`share:<id>`）上的插件引擎同样走这条记录交接路径（子任务继承 `agentDeviceId`、
+  `sdk_session_id = null`，首条消息启动新会话时由执行端完整复核准入；非法 peer 标识仍拒绝）。
   实现见 `maker-orchestration/fork.ts`（`resolveForkNativeSource`），回归见 `__tests__/fork.test.ts`。
-  侧聊走同一条路径。`[Fork·已剥离]`（剥离加密思考块）只针对 Claude，仍拒绝。手机不需改动。
+  侧聊走同一条路径（含侧聊内切换插件引擎/切回内置引擎）。`[Fork·已剥离]`（剥离加密思考块）只针对 Claude，仍拒绝。手机不需改动。
 - **起名**：自动起名、插件建的任务起名与「AI 重命名」都走辅助模型。辅助模型不可用时不借用任何内置引擎
   兜底（以前普通任务按 Claude Code 读，会回落到 Claude 的一次性请求），标题保留用户原话的截断版；
   「AI 重命名」此时提示生成失败。实现见 `maker-ipc/title.ts`、`maker-host/auxiliary-title-one-shot.ts`
@@ -569,4 +571,65 @@ Cindy 不能复制或截断，所以这三项都只用 Cindy 自己的记录。
   校验的 `read` / `search`（拒绝写/删/移动/命令执行/联网请求、凭据路径与逃逸通配符），即使处于「全部允许」也不可绕过。
 - **共享任务（2026-11-27）**：插件引擎任务可开放共享并接受访客协作；访客消息由宿主按任务记录盖章保留 `agentKind = acp`、`providerId`、
   `model`、`effort`、`agentDeviceId` 与权限档，并保持既有访客权限过滤、仅用户确认项拦截、撤权隔离与不泄露宿主插件目录等边界。
+
+## 全系统放开插件模型（2026-11-27）
+
+用户要求插件模型与内置模型在 Cindy 所有系统及所有模型选择器里一致可用。以下入口已全部打通，仅保留安全与技术硬边界（复核任务 `review`、共享任务访客 `sharedTask`、SSH 工作区、非法原始转发 peer ID，以及未声明 `permissionGate` 时的 IM 强确认策略 fail-closed）：
+
+- **任意来源任务的引擎切换**：去除 `sessionAgentSwitchHandler`、`agentSwitchRows`、Desktop `CCAgentSessionView` 与 Mobile `[sessionId]` 对 IM（Telegram / 飞书 / Discord 等）、多 Agent 协同（Lead / Worker）和自动化（`scheduler`）任务的插件引擎白名单限制；切换与交接语义与普通桌面任务一致。
+- **IM 渠道与飞书群新对话默认设置**：`ImDefaultSettings` 与 `FeishuGroupRoute` 新增可选 `'acp'` 槽位（仅在选中插件引擎时落盘 `agents.acp`，未选用时磁盘 JSON 与指纹与旧版逐字节一致）；设置页与飞书群设置接入 `usePickerPluginEngines`（本机 + 同账号其他电脑 + 已收到分享），并联动权限选择器与 `/settings` 展示。远程云设置只读投影（`additionalIm.ts`）遇到 `'acp'` 路由时降级返回 `unavailable`，避免旧云端或旧控制端误覆盖。
+- **项目与模型（Hook Workspace Preferences）**：`HookWorkspacePrefsEditor` 与 `hook-control/session-runner.ts` 支持直接配置和运行本机与远程/分享插件引擎（沿用 `bypassPermissions` 默认，不静默放宽显式权限档）；`additionalWorkspaces.ts` 遇到 `'acp'` 行时同样降级返回 `unavailable`。
+- **智能路由 / 模型组（Model Groups）**：`ModelGroupAgentKind` 扩展 `'acp'`，本地与远程/分享插件引擎均可作为候选参与解析、新建任务、目标创建、任务内切换、撞配额提议、定时任务启动、伙伴候选链及手机端选路；`switchOffer` 将不同插件引擎（不同 `providerId`）按跨引擎处理。
+- **自动化 / 定时任务与项目自动化**：放开持续会话（`persistentSession`）、伙伴例行任务（`source = 'bot'`）、IM / 协同绑定任务及项目自动化（`.cindy/automations/schedules.json`）对插件引擎的支持。
+- **多 Agent 协同（Orca Worker）**：`CreateWorkerPopover` 接入 `usePickerPluginEngines`，支持本机、同账号其他电脑、跨账号分享及跨设备执行（`executionDeviceId`）的插件引擎 Worker；`orcaRemoteWorkerBridge` 与 `ORCA_REMOTE_WORKER_AGENT_KINDS` 放开 `'acp'`（远端回报 MCP 上下文沿用与 `acp-agent.ts` 相同的 `'pi'` 口径）。
+- **明确不适用插件引擎的两个非 ACP 机制**：
+  - `SubagentModelSection`（Claude Code CLI 的 `CLAUDE_CODE_SUBAGENT_MODEL` Anthropic 模型 ID 透传，不是独立 ACP 进程）；
+  - `AuxiliaryModelSection` / `OneshotModelPinPicker`（主进程直连 HTTP 一次性轻量请求，不拉起完整 ACP CLI 进程）；
+  两者消费模型组时自动过滤 `'acp'` 候选，不会错把插件引擎送入直连 HTTP 或 Claude 环境变量。
+
+## 插件引擎原生压缩（2026-11-30）
+
+群友反馈：Antigravity（agy）任务点一键压缩，会把原 agy 会话关掉、换成 Cindy 机械拼接的交接摘要，引擎自己的
+上下文和提示缓存都丢了。维护者决定：引擎自己支持压缩时走引擎的原生压缩，不拆会话；不支持时保持原有交接重建；
+Claude Code、Codex、Pi 的压缩逻辑一点不变。
+
+- **判定**：`manualCompact` 只在对端最近一次 `available_commands_update` 含 `compact` 时为支持，随上报变化
+  （`capabilities.ts` 的 `ACP_COMPACT_COMMAND`）。同名的 Cindy Skill 不算：Skill 名单与对端命令分开记。
+  agy 1.5.20 在 `session/new`、`session/resume` 回复后约 10 ms 内上报 16 个命令，其中
+  `{"name":"compact","description":"Compact the conversation now (summarize history to free up the context window)."}`。
+  刚打开会话 3 秒内（`ACP_COMMAND_LIST_GRACE_MS`）发起的压缩先等这份名单，免得恢复后立刻判定为不支持。
+- **执行**：`AcpSession.compactSession` 在同一原生会话里发裸 `/compact` 作为宿主回合（不带首轮说明、目录说明与
+  每轮权限闸），不 `session/close`、不写交接。这一轮的回复、思考与工具输出不展示也不保存；期间的权限请求与提问
+  直接答取消，插话按「下一轮再发」处理，期间发来的消息排在压缩之后。事件与 Pi 空闲手动压缩同形，全部带
+  `turnScope: 'background'`：「Compacting context…」状态 → `trigger: 'manual'` 的 `compact_boundary` → `Done` 状态，
+  不发 `done`，所以不算一轮回复、不触发完成提醒。超过 10 分钟（`ACP_COMPACT_TIMEOUT_MS`）只取消这次压缩，
+  排队的消息保留；失败、取消与超时都不出压缩边界，也不回退到交接重建。
+- **聚焦指令**：一律拒绝（`UNSUPPORTED_CAPABILITY`），不拼到命令后面。agy 更新日志写明 `/compact <message>`
+  是「压缩后再回答这条消息」，不是聚焦指令；ACP 也没有规定命令后文字的含义。
+- **前后 token**：压缩前取引擎最近一次 `usage_update.used`；刚恢复、引擎还没报过时由宿主补上任务里保存的上一轮
+  用量。ACP 规定 `used` 是当前上下文用量，但 agy 在压缩这一轮报的是压缩请求本身的大小（实测：压缩前 10,289，
+  这一轮报 11,816），所以只有比压缩前小的读数才当作压缩后用量；否则压缩后未知，上下文环保持原值，等下一轮的
+  上报更新（同一实测下一轮为 10,916，此时对话太短，摘要比原文还长）。压缩状态与收尾状态只在会话已知用量时带上
+  用量：刚恢复的会话在下一轮上报前没有用量，压缩这一轮报来的窗口也不算，任务里保存的用量不会被清零。
+- **没有可压缩的内容**：新会话还没跑过一轮时直接返回「暂无可压缩内容」，不发命令。实测 agy 在空会话里收到
+  `/compact` 会当普通消息让模型回答（约 10,000 token）。
+- **宿主分流**（`maker-ipc/acpNativeCompaction.ts`，在 `register.ts` 的 `compactAcpSessionFromHost` 原有交接重建之前）：
+  上下文环、任务里输入的 `/compact` 与 Agent 的 `control_session(compact)` 都经 `compactSessionFromHost`，在任务的
+  发送锁内走这一条路径。任务不在内存时先按现有方式（`getOrResumeSessionForHistory(id, 'compact')`，现在也恢复
+  插件引擎）接回原生会话再判断，用完即关，下次发送照常恢复。以下情形原样交回交接重建：引擎未上报 `/compact`、
+  原生会话恢复失败、有待发送的交接（刚换引擎、分叉或重建过，原生会话还没有这段历史）、任务还没有原生会话；
+  任务不存在、已归档、在另一台电脑或 SSH 上、正在运行一轮时，错误仍由原路径给出。
+- **不变**：Claude Code 仍走输入协调器的 `/compact`；Codex、Pi 仍要求自己声明的 `manualCompact`
+  （`Session.compactSession` 只对 `acp` 交给句柄自行判断，见 `acp-session.test.ts` 的内置引擎用例）。不改插件清单、
+  跨端协议与权限边界；界面入口不变（本机插件引擎任务一直显示压缩入口）。
+- **Node Host**：代码未改。它的 `control_session(compact)`（`apps/host/src/agent/input-queue.mjs` 的 `compactControl`）
+  按会话的 `manualCompact` 放行，所以在线且已上报 `/compact` 的插件引擎会话在 Host 上同样原生压缩；其余情形仍报
+  不支持（Host 没有交接重建），刚恢复、命令名单还没到的会话也可能报不支持。
+- **未覆盖**：压缩这一轮自己消耗的 token 不进 Cindy 的用量统计（只有一轮结束的 `done` 才记账，压缩不发 `done`）。
+  引擎在另一台电脑上、分享与 SSH 的插件引擎任务仍不支持手动压缩。
+- **验证**：`acp-session.test.ts` 的「native compaction」用例与 `acpNativeCompaction.test.ts`。2026-11-30 用本机
+  agy 1.5.20 实测：直连 `agy acp` 两轮短对话后发 `/compact`，同一会话 `end_turn`，下一轮仍记得前两轮的内容；
+  再用 maker-core 的 `AcpSession` 连本机 agy，先发约 7,000 token 的填充文字，`compactSession()` 后会话 ID 不变，
+  只出三条后台压缩事件，下一轮上下文由 21,016 降到 14,141 并仍记得内容。完整桌面界面未实测。
+
 

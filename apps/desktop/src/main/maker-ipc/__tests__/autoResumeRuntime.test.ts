@@ -24,6 +24,7 @@ function runtime(restored = true) {
     bookkeeping: {
       persistSuppressedError: vi.fn(),
       surfaceSuppressedError: vi.fn(),
+      finalizeOrcaSuppressedTerminal: vi.fn(),
       markOutcome: vi.fn(),
       abandonTakeover: vi.fn(),
       onAutoResumeFailed: vi.fn(),
@@ -113,7 +114,7 @@ describe('auto-resume runtime', () => {
 
     expect(rt.ports.restoreAutoResumeRecovery).toHaveBeenCalledWith(SID, 'quota', null);
     expect(rt.ports.finishScheduledUsageLimitWait).toHaveBeenCalledWith(SID, 'quota');
-    expect(rt.ports.settleProviderGroupContinuation).toHaveBeenCalledWith(SID, false);
+    expect(rt.ports.settleProviderGroupContinuation).toHaveBeenCalledWith(SID, false, true);
     expect(rt.ports.bookkeeping.markOutcome).not.toHaveBeenCalled();
   });
 
@@ -124,5 +125,22 @@ describe('auto-resume runtime', () => {
     rt.autoResumeBookkeeping.teardown(SID);
 
     expect(rt.interruptedTurnAutoResumeGuard.onInterruptedTurn(SID, Date.now()).action).toBe('resume');
+  });
+
+  it('passes restoredRecovery to finalizeOrcaSuppressedTerminal only when coordinator restored recovery', () => {
+    const orcaTerminal = { status: 'error' as const, finalText: '', diagnostic: 'eof', capture: { sessionId: SID } };
+    const restored = runtime(true);
+    const restoredToken = grantedRetry(restored, 'retry');
+    restored.autoResumeBookkeeping.stashOrcaSuppressedTerminal(SID, orcaTerminal);
+
+    expect(restored.settleUndispatchedInterruptedAutoResume(SID, queued('retry', { sessionTotal: restoredToken }))).toBe(true);
+    expect(restored.ports.bookkeeping.finalizeOrcaSuppressedTerminal).toHaveBeenCalledWith(SID, orcaTerminal, true);
+
+    const superseded = runtime(false);
+    const supersededToken = grantedRetry(superseded, 'retry');
+    superseded.autoResumeBookkeeping.stashOrcaSuppressedTerminal(SID, orcaTerminal);
+
+    expect(superseded.settleUndispatchedInterruptedAutoResume(SID, queued('retry', { sessionTotal: supersededToken }))).toBe(true);
+    expect(superseded.ports.bookkeeping.finalizeOrcaSuppressedTerminal).not.toHaveBeenCalled();
   });
 });

@@ -1,17 +1,3 @@
-import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
-import { captureChannelAccount } from './openChannelSession';
-import { beginTemporaryImPermission } from './temporaryTurnPermission';
-import { imText } from './imText';
-import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
-import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
-import { BOT_INACTIVE_INPUT_MESSAGE } from '../../maker-ipc/botSessionInputGuard';
-import { readImRemoteProviderRoute } from '../remoteProviderRoute';
-import {
-  createLocalImSource,
-  imChannelDisplayName,
-  type ImContextSnapshot,
-  type ImMessageOrigin,
-} from '../../../shared/imMessageSource';
 /**
  * main/im/shared/turnRunner.ts
  * ---------------------------------------------------------------------------
@@ -44,6 +30,20 @@ import {
  * 语义一致)。
  */
 
+import { getImMaker as getMaker, listImProviders, readImRuntimePorts } from './runtimePorts.js';
+import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
+import { captureChannelAccount } from './openChannelSession';
+import { beginTemporaryImPermission } from './temporaryTurnPermission';
+import { imText } from './imText';
+import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
+import { BOT_INACTIVE_INPUT_MESSAGE } from '../../maker-ipc/botSessionInputGuard';
+import {
+  createLocalImSource,
+  imChannelDisplayName,
+  type ImContextSnapshot,
+  type ImMessageOrigin,
+} from '../../../shared/imMessageSource';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isImAccountScopeClosedError } from '../accountBoundary';
@@ -73,8 +73,6 @@ import {
   isProductTurnDoneEvent,
   isTurnContinuationBoundaryEvent,
 } from '@cindy/maker-shared/turn-continuation';
-import { getMaker } from '../../maker-host';
-import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService';
 import { isCredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 import {
   sanitizeSendOutcomeError,
@@ -87,9 +85,6 @@ import { getSessionProvider, hydrateSessionProvider } from '../../maker-host/ses
 import { setSessionEffort, setSessionFastMode } from '../../maker-host/session-effort-store';
 import { hasCustomProviderKey } from '../../maker-host/provider-route';
 import { createLogger } from '../../logger';
-import { t } from '../../i18n.desktop';
-import { resolveSafe as resolveXdtImageUrl } from '../../imageCacheStore.desktop';
-import { resolveSafe as resolveCindyMediaUrl } from '../../cindy-media/blobStore.desktop';
 import { beginHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface.js';
 
 import {
@@ -122,20 +117,11 @@ import { transformXdtRefs } from '@cindy/im';
 import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 
 import { readImPluginEngine } from './pluginEngineCatalog';
-import { persistUserMessage } from '../messagePersistence';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import { imAutoReviewReferences } from './autoReviewReferences';
 import { bindingStore } from '../binding';
 import { buildImUserMessage } from './inboundMessage';
 import { buildImChannelNote, type ImChannelNoteSource } from './channelNote';
-import {
-  beginTurnChangeSetAtDispatch,
-  wireSessionToIpcExternal,
-  takePendingInteractionsForSession,
-  noteSilentStopUserSend,
-  stopSessionTurnExplicitly,
-  onSilentStopSettled,
-} from '../../maker-ipc/register';
 import { clearPendingTurnChangeSets } from '../../turn-change-set/store';
 import {
   beginInteractionRoute,
@@ -143,7 +129,6 @@ import {
 } from '../../maker-ipc/interactionRouter';
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
 import { beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
-import { agentHandoffPending } from '../../maker-ipc/agentHandoffPendingSingleton';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import { buildPlanReconcileNote, summarizeOpenPlan } from '../../maker-ipc/planReconcile';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
@@ -151,11 +136,7 @@ import { isSilencedSchedulerTurn } from '../../scheduler-host/silent-output';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { isRelayedChannelTurnSource, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
-import { listMessagesForAgentHandoff } from '../../localDb/ipc/messages';
-import {
-  enqueueDurableWrite,
-  redactToolInputForUntrustedBoundary,
-} from '../../messagePersistBroadcaster.desktop';
+import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
 import {
   cancelPending,
   registerPending,
@@ -163,7 +144,6 @@ import {
   rejectAllPending,
 } from './pendingInteractions';
 import { checkChannelDestructiveToolCall } from './channelToolPolicy';
-import { readXdGatewayApiKey } from './apiKey';
 import {
   hasAuthForImRoute,
   checkImRouteAuthDetailed,
@@ -407,6 +387,8 @@ interface QueuedSend {
   onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
   /** 调用方在拼群上下文之前已落库的 user 行(见 ImRunAgentTurnArgs 同名字段)。 */
   prePersistedUserMessage?: { sessionId: string; clientId: string };
+  /** 个人机器人的群成员轮次(deps.personalGuests): 渠道策略不可跳过。 */
+  guestCapped?: boolean;
 }
 
 type DetachDrainOutcome = 'rewire' | 'cancelled';
@@ -712,6 +694,7 @@ export interface ImTurnRunner {
     text: string;
     attachments?: readonly IMAttachment[];
     protectedContent?: boolean;
+    requesterIsOwner?: boolean;
     messageOrigin?: ImMessageOrigin;
   }) => Promise<{ sessionId: string; clientId: string } | null>;
   /**
@@ -736,6 +719,8 @@ export interface ImTurnRunner {
   prewireAttachedSession(botContextId: string, userId: string, scopeKey?: string): Promise<void>;
   /** 接管 detach 清理(原 detachFeishuFromSession)— binding cleanup hook 调用。 */
   detachFromSession(sessionId: string): void;
+  /** 这个渠道此刻是否有正在执行、排队、接线或仍在回传中的消息(切「谁来回复」前用于拦截)。 */
+  hasActiveWork(): boolean;
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
@@ -836,6 +821,12 @@ export interface ImTurnRunnerDeps {
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
   ) => Promise<void>;
+  /**
+   * 设置页那份个人机器人(由 Cindy 自己回复时)的群成员轮次(「群成员也能提问」, guestGate.ts):
+   * 每个任务最多排队 `queueLimit` 条群成员的提问, 再多的不回答; 不进主人 `/ctr` 接管的桌面任务;
+   * 渠道的群轮次策略不因会话是完全访问而被跳过(最高按自动审批)。伙伴连接不传。
+   */
+  personalGuests?: { queueLimit: number };
 }
 
 export function createTurnRunner(
@@ -845,9 +836,38 @@ export function createTurnRunner(
   deps: ImTurnRunnerDeps = {},
 ): ImTurnRunner {
   const { im, output, ui, channel } = adapter;
+  const runtime = readImRuntimePorts();
+  const { persistUserMessage, enqueueDurableWrite, redactToolInputForUntrustedBoundary, resolveImageUrl, translate: t } = runtime;
+  const { pendingHandoff: agentHandoffPending, readGatewayKey: readXdGatewayApiKey } = runtime;
+  const {
+    beginTurnChangeSetAtDispatch, wireSessionToIpcExternal, takePendingInteractionsForSession,
+    noteSilentStopUserSend, stopSessionTurnExplicitly, onSilentStopSettled,
+  } = runtime.sessionControl;
   const pendingOwner = Symbol('im-runner-pending');
   const cardExpirations = new Set<{ done: Promise<void>; cancel(): void }>();
   const richIm = output.kind === 'rich-card' ? output.im : null;
+
+  async function sendWithDirectTurn<T extends { accepted: boolean }>(
+    sessionId: string,
+    send: (prepare: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    const prepared: { abandon?: () => Promise<void> } = {};
+    let accepted = false;
+    try {
+      const result = await send(async () => {
+        prepared.abandon = (await runtime.prepareDirectTurn?.(sessionId)) || undefined;
+      });
+      accepted = result.accepted;
+      return result;
+    } finally {
+      // Core sends no terminal when the provider did not take this attempt.
+      // Settle before the caller handles rejection or releases the send lock.
+      if (!accepted && prepared.abandon) {
+        try { await prepared.abandon(); }
+        catch { log.warn('Could not settle an undispatched IM turn'); }
+      }
+    }
+  }
 
   function sendTextClaimingOpener(
     userId: string,
@@ -1108,19 +1128,21 @@ export function createTurnRunner(
     botContextId: string,
     userId: string,
     scopeKey?: string,
+    opts: { skipBinding?: boolean } = {},
   ): Promise<RouteTarget | null> {
-    return routeTargetOnly(await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey));
+    return routeTargetOnly(await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, opts));
   }
 
   async function resolveExistingRouteOrUnavailable(
     botContextId: string,
     userId: string,
     scopeKey?: string,
-    opts: { createCompanion?: boolean } = {},
+    opts: { createCompanion?: boolean; skipBinding?: boolean } = {},
   ): Promise<RouteTarget | CompanionRouteUnavailable | null> {
     // 优先查 binding 是否命中 — bindingStore.get 走进程内 Map, 同步且 O(1)。
     // threadScoped 渠道的 binding 按 (identity, scopeKey) 维度存(多重接管)。
-    const targetSessionId = bindingStore.get({
+    // 个人机器人的群成员轮次不进主人 `/ctr` 接管的桌面任务, 落在群自己的任务上。
+    const targetSessionId = opts.skipBinding ? undefined : bindingStore.get({
       channel,
       botContextId,
       userId,
@@ -1199,6 +1221,11 @@ export function createTurnRunner(
     return dispatchAgentTurnInternal(args);
   }
 
+  function isPersonalGuest(args: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId' | 'requesterIsOwner' | 'notificationSessionId'>): boolean {
+    return deps.personalGuests !== undefined && args.requesterIsOwner !== true
+      && !args.notificationSessionId && !companionBotIdFor(args.botContextId, args.userId);
+  }
+
   async function dispatchAgentTurnInternal(
     args: ImRunAgentTurnArgs & {
       queueMode: 'internal' | 'external';
@@ -1206,12 +1233,20 @@ export function createTurnRunner(
     },
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
+    // 个人机器人的群成员轮次(交给伙伴回复时按伙伴规则, 不算)。
+    const guestCapped = isPersonalGuest(args);
+    // 群成员的轮次必须带渠道的群轮次策略(最高自动审批); 渠道漏挂时不按会话档位放行。
+    if (guestCapped && !args.turnPermissionPolicy) {
+      log.warn(`dropped group member turn without a permission policy channel=${channel}`);
+      await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+      return { kind: 'rejected', reason: 'guest_policy_missing' };
+    }
 
     // 路由分流 — 先查 binding: 命中走 desktop session (接管模式 C),
     // 未命中走渠道默认 session (B' 行为)。这是 /ctr 接管能生效的关键入口。
     const routed = args.notificationSessionId
       ? await resolveNotificationTarget(args.notificationSessionId, scopeKey)
-      : await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, { createCompanion: true });
+      : await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, { createCompanion: true, skipBinding: guestCapped });
     if (routed && 'kind' in routed) {
       // 伙伴连接上伙伴解析不出: 与已有专线的发送前守卫同一口径拒绝, 不建渠道自己的任务。
       const notice = companionUnavailableText(routed);
@@ -1242,6 +1277,16 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: 'missing_auth' };
       }
       target = created.target;
+    }
+    // 同一个群最多排队 personalGuests.queueLimit 条群成员的提问, 再多的不回答(静默, 同微信插件)。
+    if (guestCapped) {
+      const queuedGuests = sessionStates.get(target.row.id)?.sendQueue
+        .filter((item) => item.guestCapped === true).length ?? 0;
+      if (queuedGuests >= deps.personalGuests!.queueLimit) {
+        log.info(`dropped group member turn: queue full session=${target.row.id.slice(-8)}`);
+        await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+        return { kind: 'busy', reason: 'guest_queue_full' };
+      }
     }
     // A cold companion task must reconcile its saved model before starting an
     // agent. Otherwise a disconnected old provider can prevent both wiring and
@@ -1344,6 +1389,9 @@ export function createTurnRunner(
     cold?: { row: ImSessionRow; release(): void },
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
+    // 个人机器人的群成员轮次(落在伙伴任务上的按伙伴规则): 排队时记下, 渠道策略不可跳过。
+    const guestCapped = deps.personalGuests !== undefined && args.requesterIsOwner !== true
+      && !args.notificationSessionId && !target.botOwned;
     // Keep the entry row for title/new-conversation decisions; use the refreshed execution
     // row for authentication and wiring after a recovery clears its native id.
     const row = target.row;
@@ -1677,6 +1725,7 @@ export function createTurnRunner(
         && args.requesterIsOwner === true && target.botOwned)
         ? { turnPermissionPolicy: args.turnPermissionPolicy } : {}),
       ...(args.requesterIsOwner === true ? { requesterIsOwner: true } : {}),
+      ...(guestCapped ? { guestCapped: true } : {}),
       ...(args.onEarlyReject ? { onEarlyReject: args.onEarlyReject } : {}),
       ...(args.protectedContent === true ? { protectedContent: true } : {}),
       ...(args.groupHistoryAccess ? { groupHistoryAccess: args.groupHistoryAccess } : {}),
@@ -1840,7 +1889,7 @@ export function createTurnRunner(
   async function resolveEffectiveTurnPolicy(
     item: QueuedSend,
   ): Promise<TurnPermissionPolicy | undefined> {
-    if (!item.turnPermissionPolicy || !adapter.turnPolicyOptionalForMode) {
+    if (!item.turnPermissionPolicy || !adapter.turnPolicyOptionalForMode || item.guestCapped === true) {
       return item.turnPermissionPolicy;
     }
     try {
@@ -2040,7 +2089,7 @@ export function createTurnRunner(
         try {
           // 与 register.ts 同口径:读排在持久化 FIFO 之后,不然会读到终态章/失败
           // 印记尚未落库的旧快照(review P2)。
-          const rows = await enqueueDurableWrite(`plan-reconcile-read:${rowId}`, () =>
+          const rows = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
             listMessagesForAgentHandoff(rowId, 1000),
           );
           const summary = summarizeOpenPlan(rows);
@@ -2057,7 +2106,7 @@ export function createTurnRunner(
         : withHandoff;
       // 目标状态说明:与 makerSendTransaction 同语义,目标已不在运行时提醒模型别再
       // 吐裁决块、别承诺自动续跑。读库失败静默跳过。
-      const goalInactiveNote = await enqueueDurableWrite(`goal-inactive-read:${rowId}`, () =>
+      const goalInactiveNote = await enqueueDurableWrite(rowId, `goal-inactive-read:${rowId}`, () =>
         peekGoalInactiveNote(rowId),
       ).catch(() => null);
       const outgoingMessage = goalInactiveNote
@@ -2138,7 +2187,7 @@ export function createTurnRunner(
       }
 
       failureSource = 'session.send';
-      const sendResult = await state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         // IM owns successful replies, including turns in an attached desktop task.
         origin: channel === 'telegram' && ownsChannelOutput(state) && !item.turn.notificationReply
@@ -2271,6 +2320,7 @@ export function createTurnRunner(
                     ),
                 });
           await item.beforeProviderStart?.();
+          await prepare();
           acceptedAt = Date.now();
         },
         // B' 阶段: 把渠道用户消息也写本地 messages 表 — 跟 desktop renderer
@@ -2298,7 +2348,7 @@ export function createTurnRunner(
             turnChangeSetStarted = true;
           }
         },
-      });
+      }));
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
@@ -2504,7 +2554,7 @@ export function createTurnRunner(
       // Maker retries the retired instance's close before publishing its replacement.
       // Keep this turn's observer alive across that exact instance's close event.
       rebuildingRuntimeCloses.add(current ?? previous);
-      current = await maker.createSession({
+      current = await runtime.createSession({
         id: sessionId,
         agentKind,
         workingDir: row.workingDir,
@@ -2821,11 +2871,11 @@ export function createTurnRunner(
 
   function authCheckDeps(): ImAuthCheckDeps {
     return {
-      checkRemoteRoute: readImRemoteProviderRoute,
+      checkRemoteRoute: runtime.readRemoteProviderRoute,
       readXdGatewayApiKey,
       hasCustomProviderKey,
       getAgentAuthState: (agentKind) => getMaker().getAgentAuthState(agentKind),
-      listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: true }),
+      listProviders: () => listImProviders(),
       warn: (message) => log.warn(message),
     };
   }
@@ -2870,7 +2920,7 @@ export function createTurnRunner(
     // "总结当前状态" 就变成总结空会话, agent 输出短促/无内容; 用户看到渠道卡片
     // 停在 "灵感正在路上..." 然后秒收 finalize, 像是没回应 (Bug 2)。
     // 非接管路径 (渠道默认 session) 也带上, 进程重启后能继续之前的会话。
-    const makerSession = await maker.createSession({
+    const makerSession = await runtime.createSession({
       id: row.id,
       agentKind: row.agentKind,
       workingDir: row.workingDir,
@@ -3567,9 +3617,7 @@ export function createTurnRunner(
     const extraAbsPaths: string[] = [];
     for (const url of urls) {
       try {
-        const { absPath } = url.startsWith('cindy-media://')
-          ? resolveCindyMediaUrl(url)
-          : resolveXdtImageUrl(url);
+        const absPath = resolveImageUrl(url);
         if (!mediaAbsPaths.includes(absPath)) {
           mediaAbsPaths.push(absPath);
           extraAbsPaths.push(absPath);
@@ -4551,7 +4599,7 @@ export function createTurnRunner(
       if (!isStillCurrent()) return;
       // 即将真正发出新一轮 attempt：清除 pending 标志，使新轮若再次过载仍可继续进入退避判断。
       turn.overloadRetryPending = false;
-      const sendResult = await state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
           ? telegramOriginForTurn(state, userId, turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy)
@@ -4659,6 +4707,7 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
+          await prepare();
         },
         onAccepted: async () => {
           if (!markAttachedImTurnHeadlessDispatched(turn, rowId, turn.reusesExistingSession === true)) return;
@@ -4684,7 +4733,7 @@ export function createTurnRunner(
             retryTurnChangeSetStarted = true;
           }
         },
-      });
+      }));
       if (retryPendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
@@ -5391,10 +5440,13 @@ export function createTurnRunner(
     text: string;
     attachments?: readonly IMAttachment[];
     protectedContent?: boolean;
+    requesterIsOwner?: boolean;
     messageOrigin?: ImMessageOrigin;
   }): Promise<{ sessionId: string; clientId: string } | null> {
     // 受保护群的触发消息永不进存档(与 onAccepted 同一条边界)。
     if (args.protectedContent === true) return null;
+    // Persist guest input only after dispatch validates its permission policy and group route.
+    if (isPersonalGuest(args)) return null;
     if (args.text.length === 0 && (args.attachments?.length ?? 0) === 0) return null;
     let target: RouteTarget | null;
     try {
@@ -5649,6 +5701,21 @@ export function createTurnRunner(
     getAuthStatusForRoute: (row) => checkImRouteAuthDetailed(row, undefined, authCheckDeps()),
     prewireAttachedSession,
     detachFromSession,
+    hasActiveWork() {
+      if (wiringInFlight.size > 0 || runtimePreparations.size > 0) return true;
+      for (const state of sessionStates.values()) {
+        if (
+          state.queue.length > 0 ||
+          state.sendQueue.length > 0 ||
+          state.scheduledTranspond !== null ||
+          state.pendingTranspondFinals > 0 ||
+          state.dispatchRetryTimer !== null
+        ) {
+          return true;
+        }
+      }
+      return false;
+    },
     disposeAllSessions,
     detachIdleCompanionGroup(botContextId, chatId) {
       if (bindingStore.get({ channel, botContextId, userId: chatId })) throw new Error('GROUP_HAS_TASK_BINDING');

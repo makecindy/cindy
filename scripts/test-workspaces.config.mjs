@@ -110,6 +110,8 @@ const desktopE2eInclude = [
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
 ];
 const mobileGuardInclude = [
+  // Metro resolution order: a generic file must never hide a platform file (reads the directory and Metro config).
+  'src/__tests__/platformFileResolution.test.ts',
   // Swift/delegate authorization, recording lifecycle, and native clipping are cross-runtime contracts.
   'src/__tests__/mobileNativeBoundaryContracts.test.ts',
   'src/__tests__/messageNativeLifecycleContracts.test.ts',
@@ -191,6 +193,10 @@ const desktopGuardInclude = [
   'src/main/maker-ipc/__tests__/orcaDeliveryWiring.contract.test.ts',
   // Orca auto-bridge batching: host-only stamping and wire-mark stripping are trust boundaries.
   'src/main/maker-ipc/__tests__/orcaAutoBridgeBatch.contract.test.ts',
+  // Desktop team close binds the shared recovery and worktree lifecycle ports.
+  'src/main/__tests__/disableOrcaStrandedLead.test.ts',
+  // Worker limits gate creation only; reads must not reappear in send/dispatch/wake paths.
+  'src/main/maker-ipc/__tests__/workerLimitScope.contract.test.ts',
   'src/main/localDb/ipc/__tests__/sessionCreatedBroadcast.test.ts',
   'src/renderer/__tests__/promptRecommendationBadge.test.ts',
   'src/renderer/__tests__/sessionHeaderMenuParity.test.ts',

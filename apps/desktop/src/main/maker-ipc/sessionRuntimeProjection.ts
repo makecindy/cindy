@@ -33,7 +33,7 @@ export interface SessionRuntimeProjectionPorts {
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
   projectModelGroupBinding?: (
     sessionId: string,
-    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
+    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
   ) => ModelGroupSessionBindingView | null | undefined;
 }
 
@@ -46,11 +46,23 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
     baselineOverride?: SessionRuntimeProfile,
   ): Promise<void> => {
     const [saved] = await getDbClient().drizzle
-      .select({ value: sessions.scheduledModelBaseline }).from(sessions)
+      .select({ value: sessions.scheduledModelBaseline, pendingModelChoice: sessions.pendingModelChoice }).from(sessions)
       .where(eq(sessions.id, sessionId)).limit(1);
     const scheduledBaseline = parseScheduledModelBaseline(saved?.value);
     if (scheduledBaseline) {
-      broadcastSessionPatched(sessionId, projectScheduledPreferences(sessionId, scheduledBaseline));
+      const projected = projectScheduledPreferences(sessionId, scheduledBaseline) as Record<string, unknown>;
+      const effective = projected.runtimeEffective as SessionRuntimeProfile | undefined;
+      const binding = projectModelGroupBinding?.(sessionId, {
+        pendingModelChoice: saved?.pendingModelChoice,
+        agentKind: effective ? makerToDbAgentKind(effective.agentKind) : (projected.agentKind as string | null | undefined),
+        providerId: effective ? effective.providerId : (projected.providerId as string | null | undefined),
+        model: effective ? effective.model : (projected.model as string | null | undefined),
+        agentDeviceId: (effective?.agentDeviceId ?? (projected.agentDeviceId as string | null | undefined)) ?? null,
+      });
+      broadcastSessionPatched(
+        sessionId,
+        binding === undefined ? projected : { ...projected, modelGroupBinding: binding },
+      );
       return;
     }
     let baseline = baselineOverride;
@@ -68,8 +80,23 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
-      // Plugin-engine tasks have no catalog runtime profile to project.
-      if (!row || row.agentKind === 'acp') return;
+      if (!row) return;
+      // Plugin-engine tasks have no catalog runtime profile, but they still carry smart-routing
+      // binding state (e.g. pending switch into a route, ACP member in a route, or detaching after
+      // switching to ACP) so the renderer refreshes its managed-route indicator immediately.
+      if (row.agentKind === 'acp') {
+        const binding = projectModelGroupBinding?.(sessionId, {
+        pendingModelChoice: saved?.pendingModelChoice,
+          agentKind: row.agentKind,
+          providerId: row.providerId?.trim() || null,
+          model: row.model,
+          agentDeviceId: row.agentDeviceId ?? null,
+        });
+        if (binding !== undefined) {
+          broadcastSessionPatched(sessionId, { modelGroupBinding: binding });
+        }
+        return;
+      }
       agentDeviceId = row.agentDeviceId;
       baseline = {
         agentKind: dbToMakerAgentKind(row.agentKind),
@@ -82,6 +109,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
     const projected = projectSessionRuntimeControl(sessionId, baseline, agentDeviceId) as Record<string, unknown>;
     const effective = (projected.runtimeEffective as SessionRuntimeProfile | undefined) ?? baseline;
     const binding = projectModelGroupBinding?.(sessionId, {
+        pendingModelChoice: saved?.pendingModelChoice,
       agentKind: makerToDbAgentKind(effective.agentKind),
       providerId: effective.providerId,
       model: effective.model,
@@ -141,7 +169,7 @@ export interface SessionRuntimeProjectorPorts {
   /** Optional smart-routing binding view; omitted when undefined (e.g. guest/shared viewer or unbound). */
   projectModelGroupBinding?(
     sessionId: string,
-    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
+    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
   ): ModelGroupSessionBindingView | null | undefined;
 }
 
@@ -159,7 +187,16 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
     const pending = ports.pendingWorkerQuestion?.(session.id);
     const status = { runtimePluginsSelected, ...(pending === undefined ? {} : { orcaHasPendingQuestion: pending }) };
     const baseline = parseScheduledModelBaseline(session.scheduledModelBaseline);
-    if (!baseline && isPluginEngineKind(session.agentKind)) return status;
+    if (!baseline && isPluginEngineKind(session.agentKind)) {
+      const binding = projectModelGroupBinding?.(session.id, {
+      pendingModelChoice: session.pendingModelChoice,
+        agentKind: session.agentKind,
+        providerId: session.providerId?.trim() || null,
+        model: session.model,
+        agentDeviceId: session.agentDeviceId ?? null,
+      });
+      return { ...status, ...(binding ? { modelGroupBinding: binding } : {}) };
+    }
     const projection = baseline ? projectScheduledPreferences(session.id, baseline) : projectSessionRuntimeControl(session.id, {
       agentKind: dbToMakerAgentKind(session.agentKind),
       model: session.model,
@@ -169,6 +206,7 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
     }, session.agentDeviceId);
     const effective = projection.runtimeEffective;
     const binding = projectModelGroupBinding?.(session.id, {
+      pendingModelChoice: session.pendingModelChoice,
       agentKind: effective ? makerToDbAgentKind(effective.agentKind) : session.agentKind,
       providerId: effective ? effective.providerId : session.providerId,
       model: effective ? effective.model : session.model,
@@ -179,8 +217,11 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
 }
 
 export interface SessionRuntimeCleanupPorts {
+  forgetPendingModelSelection?: (sessionId: string) => void;
   /** A start of the task still in progress on another computer (remote-agent startRemote.ts). */
   cancelPendingRemoteStart(sessionId: string): void;
+  /** Cancel any in-flight asynchronous worktree provisioning and clear its lock/state. */
+  cancelWorktreeProvisioning?(sessionId: string): void;
   /** The working-directory recovery's memory of the task (workingDirectoryRecovery.discard). */
   discardWorkingDirectoryRecovery(sessionId: string): void;
   clearDeferredCredentialSelection(sessionId: string): void;
@@ -199,10 +240,12 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
   return (sessionId) => {
     // 任务在另一台电脑上还没启动完：让那台停下，不再迟到地启动、跑完这一轮。
     cancelPendingRemoteStart(sessionId);
+    ports.cancelWorktreeProvisioning?.(sessionId);
     ports.discardWorkingDirectoryRecovery(sessionId);
     ports.clearDeferredCredentialSelection(sessionId);
     clearSessionRuntimeControlState(sessionId);
     clearModelGroupSessionState(sessionId);
+    ports.forgetPendingModelSelection?.(sessionId);
     clearSessionProvider(sessionId);
     setSessionEffort(sessionId, null);
     setSessionFastMode(sessionId, false);

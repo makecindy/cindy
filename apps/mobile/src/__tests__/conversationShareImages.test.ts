@@ -45,6 +45,24 @@ describe("conversation share images", () => {
     expect(load).toHaveBeenCalledExactlyOnceWith(url, "video");
     expect(message?.images?.get(url)).toEqual(image);
   });
+  // PR #14435, unit: an invisible repeated portrait could exhaust the budget before
+  // a selected attachment. A skipped row must still reserve a second visible portrait.
+  it("budgets avatars at speaker run starts and preserves selected attachments", async () => {
+    const avatar = "https://cdn.example/portrait.png";
+    const photo = "https://cdn.example/photo.png";
+    const allShareableIds = ["a", "b", "skip", "c"];
+    const selected = ["a", "b", "c"].map(clientId => ({
+      clientId, kind: "assistant" as const, body: clientId,
+      author: { key: "speaker", name: "Speaker", avatarText: "S", avatarUri: avatar },
+      attachments: clientId === "c" ? [{ kind: "image" as const, name: "photo", uri: photo }] : [],
+    }));
+    const load = vi.fn(async (url: string) => ({ ...image, width: 2000, height: url === photo ? 2000 : 1000 }));
+    const result = await prepareConversationShareImages(selected, load, { allShareableIds });
+    expect(result.map(row => row.images?.has(avatar))).toEqual([true, false, true]);
+    expect(result[2]?.images?.has(photo)).toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   // Unit: repeated video frames consume the same per-occurrence bitmap budget
   // as images, even though their decoder request is deduplicated by URL.
   it("charges every occurrence of a repeated video cover", async () => {

@@ -6,14 +6,21 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { PluginTaskError, readPluginTaskPlanReceipt } from '../pluginTaskService.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
+import { modelGroupCandidateKey } from '../../../shared/modelGroups.js';
 import { resolvePluginWorkerDirectory } from '../pluginWorkerDirectory.js';
 import { pluginTaskRouteAttempts, pluginTaskSelectionIsOpen } from '../pluginTaskDefaultRoute.js';
 
 import { createSessionExecutionResolver } from '../sessionExecutionSelection';
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
 import { clampPluginTaskPermissionMode } from '../../cindy-brain/pluginTaskPrefsStore.js';
-import { resolveRemotePluginTaskRoute, savedPluginTaskRemoteRoute } from '../pluginTaskModelRoute.js';
+import {
+  applyPluginTaskModelRoute,
+  resolvePluginTaskReadRoute,
+  resolveRemotePluginTaskRoute,
+  savedPluginTaskRemoteRoute,
+} from '../pluginTaskModelRoute.js';
 import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
 import * as sessionAgentSwitch from '../sessionAgentSwitchHandler.js';
 import { getSessionRuntimeControlSnapshot } from '../sessionRuntimeControl.js';
@@ -51,6 +58,41 @@ it.each(['other-computer', 'share:provider'])('admits %s only against its author
   await expect(resolveRemotePluginTaskRoute(route, deps)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 });
 
+it.each(['other-computer', 'share:provider'])('admits remote plugin-engine (acp) routes on %s only against live offered engines', async agentDeviceId => {
+  const route: PluginTaskRoute = {
+    agentKind: 'acp',
+    providerId: 'acp-plugin:antigravity:agy',
+    model: 'gemini-4-neon',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId,
+  };
+  let engine: PluginEngineView = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    ghostId: 'antigravity',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state: 'available' },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'high'] }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const deps = {
+    assertCurrent: vi.fn(),
+    readProviders: vi.fn(async () => []),
+    readPluginEngines: vi.fn(async () => [engine]),
+  };
+  expect(await resolveRemotePluginTaskRoute(route, deps)).toEqual(route);
+  expect(deps.readPluginEngines).toHaveBeenCalledWith(agentDeviceId);
+  expect(deps.readProviders).not.toHaveBeenCalled();
+  for (const changed of [{ providerId: 'acp-plugin:other:x' }, { model: 'other' }, { effort: 'xhigh' }, { fastMode: true }]) {
+    await expect(resolveRemotePluginTaskRoute({ ...route, ...changed }, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+  }
+  engine = { ...engine, suspended: true };
+  await expect(resolveRemotePluginTaskRoute(route, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+});
+
 it.each(['other-computer', 'share:provider'])('forwards %s from the production task creator into ordinary Session storage', async agentDeviceId => {
   const creatorSource = readFileSync(new URL('../../localDb/ipc/pluginWorkspaceSessions.ts', import.meta.url), 'utf8');
   const tree = ts.createSourceFile('creator.ts', creatorSource, ts.ScriptTarget.Latest, true);
@@ -67,8 +109,24 @@ it.each(['other-computer', 'share:provider'])('forwards %s from the production t
   }));
 });
 function compile(text: string, deps: Record<string, unknown>) {
-  // The production route resolver reads the saved run location through this pure helper.
-  deps = { readProviderGroupBinding: () => null, providerGroupService: null, savedPluginTaskRemoteRoute, ...deps };
+  // The production route resolver and runtime readers share these pure helpers.
+  const defaultQuery = {
+    from: () => defaultQuery,
+    where: () => defaultQuery,
+    limit: async () => [{ agentKind: 'codex', providerId: 'old', agentDeviceId: null }],
+  };
+  deps = {
+    readProviderGroupBinding: () => null,
+    providerGroupService: null,
+    savedPluginTaskRemoteRoute,
+    applyPluginTaskModelRoute,
+    resolvePluginTaskReadRoute,
+    agentSwitchPending: { get: () => undefined },
+    snapshot: { client: { drizzle: { select: () => defaultQuery } } },
+    sessions: {},
+    eq: () => true,
+    ...deps,
+  };
   return new Function(...Object.keys(deps), ts.transpileModule(text, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText)(...Object.values(deps));
@@ -96,7 +154,7 @@ it.each(['other-computer', 'share:provider'])('uses the %s catalog in the produc
     readSessionRuntimeProfiles: async () => ({ effective: { agentKind: 'codex', model: 'old', effort: null, fastMode: false } }),
     readUsableAgentDeviceProviders: remote, getDesktopProviderService: local, assertModelRouteUsable: local,
     agentSwitchDeps: {},
-    updateScheduledPreference: async () => true, reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+    keepSessionTaskChoice: async () => {},
   };
   const run = createSessionControlRuntimeWriter(ports as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
   const request = { targetSessionId: 'task', expectedGeneration: getSessionRuntimeControlSnapshot('task').generation,
@@ -157,6 +215,66 @@ it('ties the progress page to the authorized run and its own task', async () => 
     .toEqual({ progressForRun: 'r', items: [], nextCursor: null });
   expect(read).toHaveBeenCalledWith(expect.objectContaining({ sessionIds: ['chat-a'],
     pluginProgressInputId: 'plugin-task:r', fromMs: 123 }));
+});
+
+// #13866: exercise the production resolver and writer together. Existing remote
+// admission tests pass a concrete route, so they miss inherited effort and lost binding.
+it('binds a deferred plugin task switch to the remote ACP route using its default effort', async () => {
+  const resolveStart = source.indexOf('    const resolveRoute = async');
+  const resolveSource = source.slice(resolveStart, source.indexOf('    const readExecution', resolveStart));
+  const applyStart = source.indexOf('      setModel: async (');
+  const applySource = source.slice(applyStart, source.indexOf('      assertTeamPlanUnstarted:', applyStart)).trim().replace(/,$/, '');
+  const groupId = 'route:test';
+  const picked = { agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine', model: 'new-model', agentDeviceId: 'remote' };
+  const fallback: PluginTaskRoute = {
+    agentKind: 'acp', providerId: picked.providerId, model: 'old-model', agentDeviceId: 'remote', effort: 'high',
+    fastMode: false, modelGroup: groupId,
+  };
+  const engines: PluginEngineView[] = [{
+    key: 'fixture:engine', providerId: picked.providerId, ghostId: 'fixture', harnessId: 'engine', name: 'Fixture',
+    availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+    models: [
+      { id: 'old-model', displayName: 'Old', efforts: ['high'] },
+      { id: 'new-model', displayName: 'New', efforts: ['low'] },
+    ],
+  }];
+  const pending = sessionAgentSwitch.createPendingAgentSwitchRegistry();
+  const bind = vi.fn(() => true);
+  const prepare = vi.fn(async () => ({ route: picked, token: 'prepared' }));
+  const api = compile(`${resolveSource}\nreturn { resolveRoute, setModel: ({${applySource}}).setModel };`, {
+    assertPlugin: () => {}, assertCurrent: () => {}, getPluginTaskDefaults: () => fallback,
+    modelGroupSessionStart: { prepare },
+    PLUGIN_ENGINE_DEFAULT_MODEL: 'default', resolveRemotePluginTaskRoute, readRemotePluginEngines: async () => engines,
+    readPluginRouteProviders: async () => [], pendingPluginGroupStarts: new Map(), pluginGroupKey: () => 'start',
+    agentSwitchPending: pending, agentSwitchDeps: {},
+    performSessionAgentSwitch: async (_deps: unknown, params: {
+      sessionId: string;
+      targetAgentKind: sessionAgentSwitch.PendingAgentSwitchIntent['targetAgentKind'];
+      model: string;
+      effort?: string | null;
+      beforeMutation?: () => Promise<void>;
+    }) => {
+      await params.beforeMutation?.();
+      pending.set(params.sessionId, {
+        targetAgentKind: params.targetAgentKind, model: params.model, providerId: picked.providerId,
+        targetAgentDeviceId: picked.agentDeviceId, ...(params.effort ? { effort: params.effort } : {}),
+      });
+      return { deferred: true };
+    },
+    bindModelGroupSession: bind, modelGroupCandidateKey,
+  });
+  const route = await api.resolveRoute('plugin', undefined, undefined, 'switch');
+  await expect(api.setModel('task', route, async () => {})).resolves.toEqual({ status: 'deferred' });
+  expect(route).toEqual({ ...picked, modelGroup: groupId, effort: '', fastMode: false });
+  const pickedKey = modelGroupCandidateKey(picked);
+  expect(bind).toHaveBeenCalledWith('task', { type: 'route', id: groupId }, pickedKey);
+  expect(pending.get('task')).toMatchObject({ model: picked.model, modelGroupPickedKey: pickedKey });
+  expect(pending.get('task')?.effort).toBeUndefined();
+  expect(await api.resolveRoute('plugin')).toEqual({ ...picked, effort: '', fastMode: false });
+  // A deleted route still admits the explicit remote fallback, without binding it.
+  prepare.mockRejectedValueOnce(new Error('route unavailable'));
+  const { modelGroup: _group, ...concreteFallback } = fallback;
+  expect(await api.resolveRoute('plugin', fallback, undefined, 'switch')).toEqual(concreteFallback);
 });
 
 // PR #10988: the old live Agent must not veto a permission supported by the
@@ -377,6 +495,40 @@ it.each(['codex', 'claude-code'] as const)('keeps the accepted next-input route 
   expect(applied.revision).toBe(accepted.revision);
 });
 
+it('keeps the accepted next-input route and revision stable when a deferred switch crosses an acp boundary', async () => {
+  const start = source.indexOf('      readSession: async taskId =>');
+  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
+  const old = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', effort: 'medium', fastMode: false, agentDeviceId: null as string | null };
+  const next = { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-pro', effort: 'high', fastMode: false, agentDeviceId: 'mac-mini' };
+  const row = { id: 'task', source: 'plugin', status: 'active', permissionMode: 'ask', planModeEnabled: false, ...old };
+  let pending: Record<string, unknown> | undefined = {
+    targetAgentKind: 'acp',
+    providerId: next.providerId,
+    model: next.model,
+    effort: next.effort,
+    fastMode: false,
+    targetAgentDeviceId: next.agentDeviceId,
+    runtimeSource: 'agent',
+  };
+  const query = { from: () => query, where: () => query, limit: async () => [row] };
+  const read = compile(`return ({${property}}).readSession;`, {
+    assertCurrent: () => {},
+    snapshot: { client: { drizzle: { select: () => query } } },
+    sessions: {},
+    eq: () => true,
+    pluginTaskConfigHash: createHash,
+    agentSwitchPending: { get: () => pending },
+    readSessionRuntimeProfiles: async () => (row.agentKind === 'acp' ? null : { effective: old, pendingMutation: null }),
+  });
+  const beforeSend = await read('task');
+  expect(beforeSend.resolvedConfig).toEqual(next);
+  pending = undefined;
+  Object.assign(row, next);
+  const afterSend = await read('task');
+  expect(afterSend.resolvedConfig).toEqual(beforeSend.resolvedConfig);
+  expect(afterSend.revision).toBe(beforeSend.revision);
+});
+
 it('freezes the directory returned by admission without mutating the caller plan', async () => {
   const epoch = {};
   const save = vi.fn();
@@ -455,7 +607,17 @@ it.each(['provider', 'receipt', 'directory', 'creator'])('keeps default-route co
       }),
       routeUnavailable: () => { throw Error('unavailable'); },
       // These configurations name a complete route, so the auxiliary-chain default never applies.
-      pluginTaskSelectionIsOpen, pluginTaskRouteAttempts,
+      pluginTaskSelectionIsOpen, pluginTaskRouteAttempts, savedPluginTaskRemoteRoute,
+      readRemotePluginEngines: async () => [],
+      admitLocalPluginEngineTaskRoute: (sel: Record<string, unknown>) => ({
+        agentKind: 'acp' as const,
+        providerId: String(sel.providerId ?? ''),
+        model: String(sel.model ?? ''),
+        effort: typeof sel.effort === 'string' ? sel.effort : '',
+        fastMode: false as const,
+      }),
+      isPluginEngineKind: (kind: unknown) => kind === 'acp',
+      maker: { getSessionMeta: async () => null },
       getEffectiveAuxiliaryModelRefs: () => [], getEffectiveAuxiliaryModelChainSnapshot: () => '',
       auxiliaryChainSessionCandidates: () => [],
       resolvePluginWorkerDirectory: async () => { if (phase === 'directory') change(); return '/root'; },
@@ -537,6 +699,7 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
     maker: { getSession: () => undefined }, sessions: {}, eq: vi.fn(),
     createPluginTaskStore: () => ({ get: async () => ({ payload: '{}' }) }),
     readCollaborationSettings: () => ({ workerHardLimit: 4 }),
+    workerCapacitySnapshot: (limit: { workerHardLimit: number }) => ({ ...limit, occupiedSlots: 0, remainingSlots: limit.workerHardLimit }),
     inputCoordinator: {
       ensureQueueRestored: async () => {
         if (state === 'error') throw Error('queue unavailable');

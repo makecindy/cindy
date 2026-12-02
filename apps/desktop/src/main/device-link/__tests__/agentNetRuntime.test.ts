@@ -7,8 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { AgentNetWorkerSocket } from '@cindy/agent-net';
-import { DeviceLinkRegistrationRemovedError } from '@cindy/device-link';
+import { AgentNetWorkerSocket, type AgentNetAppSocket } from '@cindy/agent-net';
+import { DeviceLinkRegistrationRemovedError, providerShareHostPeer } from '@cindy/device-link';
 import { generateIdentity, issueCertificate, publicBytes } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
@@ -35,7 +35,8 @@ vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
   isAgentNetActive, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
-  useDeviceLinkDeviceList } from '../agentNetRuntime.js';
+  useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
+  setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
 import { AGENT_NET_UDP_PORT_ENV, resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery.js';
 import { projectAgentNetDevice, readCurrentDeviceDirectory } from '../agentNetDeviceDirectory.js';
 
@@ -368,10 +369,17 @@ it('keeps directory certificate denial and late owner changes terminal even with
 // Unit: production directory adapter on the official network. A device removed in Device Link stayed in the Agent-Net
 // directory: the merged list showed it again right after the deletion and every computer kept accepting it on Agent-Net.
 // Minimal input: an Agent-Net member missing from the Device Link list, then a device removed here, then both listed again.
-it('neither lists nor accepts an official Agent-Net member missing from the Device Link list until the list has it again', async () => {
+// CI regression: the old test could finish within one millisecond and never exercise lazy scope initialization after a read.
+// Unit tier, fake clock: first same-scope read takes 0/1ms; the directory and peer admission must agree in both cases.
+it.each([0, 1])('neither lists nor accepts an official Agent-Net member missing from the Device Link list until the list has it again (read takes %ims)', async (lag) => {
+  vi.useFakeTimers();
+  state.owner = `first-membership-read-${lag}`;
   state.official = true;
   const view = (deviceId: string) => ({ certificate: { deviceId }, name: deviceId, online: true, remoteControlEnabled: true, capabilities: [] });
-  state.officialApi = { certificate: { deviceId: 'device-a' }, directory: async () => [view('device-a'), view('kept'), view('removed')] };
+  state.officialApi = { certificate: { deviceId: 'device-a' }, directory: async () => {
+    vi.advanceTimersByTime(lag);
+    return [view('device-a'), view('kept'), view('removed')];
+  } };
   const row = (deviceId: string) => ({ deviceId, name: deviceId, platform: null, appVersion: null, lastSeenAt: null,
     online: true, busy: false, remoteControlEnabled: true, isSelf: deviceId === 'device-a' });
   const ids = (value: { devices: Array<{ deviceId: string }> }) => value.devices.map(device => device.deviceId).sort();
@@ -381,7 +389,7 @@ it('neither lists nor accepts an official Agent-Net member missing from the Devi
   expect(agentNetDeviceAccepted('kept')).toBe(true);
   agentNetNoteDeviceRemoved('kept');
   expect(agentNetDeviceAccepted('kept')).toBe(false);
-  await new Promise(resolve => setTimeout(resolve, 5));
+  vi.advanceTimersByTime(5);
   expect(ids(await readCurrentDeviceDirectory(async () => ({ devices: [row('device-a'), row('kept'), row('removed')] }), () => {})))
     .toEqual(['device-a', 'kept', 'removed']);
   expect(agentNetDeviceAccepted('removed')).toBe(true);
@@ -390,6 +398,7 @@ it('neither lists nor accepts an official Agent-Net member missing from the Devi
 
 // 2026-11-17 第二次 rebase：主干的部分目录（只读到一条腿）会并回上次完整目录里的设备；别的电脑上刚删掉的设备不能因此回到列表。
 it('keeps a device deleted elsewhere out of a partial directory that fills in the last complete one', async () => {
+  vi.useFakeTimers();
   state.official = true;
   const view = (deviceId: string) => ({ certificate: { deviceId }, name: deviceId, online: true, remoteControlEnabled: true, capabilities: [] });
   const row = (deviceId: string) => ({ deviceId, name: deviceId, platform: null, appVersion: null, lastSeenAt: null,
@@ -397,10 +406,100 @@ it('keeps a device deleted elsewhere out of a partial directory that fills in th
   const ids = (value: { devices: Array<{ deviceId: string }> }) => value.devices.map(device => device.deviceId).sort();
   state.officialApi = { certificate: { deviceId: 'device-a' }, directory: async () => [view('device-a'), view('gone')] };
   expect(ids(await readCurrentDeviceDirectory(async () => ({ devices: [row('device-a'), row('gone')] }), () => {}))).toEqual(['device-a', 'gone']);
-  await new Promise(resolve => setTimeout(resolve, 5));
+  vi.advanceTimersByTime(5);
   state.officialApi = { certificate: { deviceId: 'device-a' }, directory: async () => { throw Object.assign(new Error('relay busy'), { status: 503 }); } };
   const partial = await readCurrentDeviceDirectory(async () => ({ devices: [row('device-a')] }), () => {});
   expect([ids(partial), (partial as { partial?: boolean }).partial]).toEqual([['device-a'], true]);
+});
+
+// Same production entry and unit clock as the first-read regression above: late results must neither replace a new
+// account/network's membership nor its push-fallback phone list. Existing denial case changed owner inside Fetch only.
+it.each(['owner', 'network'] as const)('rejects a late directory after changing %s and keeps the new scope membership', async (change) => {
+  vi.useFakeTimers();
+  state.official = true;
+  state.owner = `late-directory-${change}`;
+  const row = (deviceId: string) => ({ deviceId, name: deviceId, platform: 'ios', appVersion: null, lastSeenAt: null,
+    online: true, busy: false, remoteControlEnabled: true, isSelf: deviceId === 'device-a' });
+  state.officialApi = { certificate: { deviceId: 'device-a' }, directory: async () => [] };
+  let release!: (value: { devices: ReturnType<typeof row>[] }) => void;
+  const old = readCurrentDeviceDirectory(() => new Promise(resolve => { release = resolve; }), () => {});
+  const rejected = expect(old).rejects.toThrow('DEVICE_LINK_SCOPE_CHANGED');
+  vi.advanceTimersByTime(1);
+  if (change === 'owner') state.owner += '-new';
+  else state.officialBase = 'https://another-agent-net.example.test';
+  await readCurrentDeviceDirectory(async () => ({ devices: [row('device-a'), row('new-phone')] }), () => {});
+  release({ devices: [row('device-a'), row('old-phone')] });
+  await rejected;
+  expect(agentNetDeviceAccepted('new-phone')).toBe(true);
+  expect(agentNetDeviceAccepted('old-phone')).toBe(false);
+  expect(agentNetListedPhones()).toEqual(['device-a', 'new-phone']);
+});
+
+// First-read coverage used two successful legs only. These unit inputs preserve the last authoritative decision
+// when V1 fails, update it when only V2 fails, and retain it when both fail; no network requests or real waits.
+it.each(['legacy', 'encrypted', 'both'] as const)('keeps membership authoritative when the %s directory fails', async (failure) => {
+  vi.useFakeTimers();
+  state.official = true;
+  state.owner = `directory-failure-${failure}`;
+  const row = (deviceId: string) => ({ deviceId, name: deviceId, platform: null, appVersion: null, lastSeenAt: null,
+    online: true, busy: false, remoteControlEnabled: true, isSelf: deviceId === 'device-a' });
+  const directory = vi.fn(async () => {
+    vi.advanceTimersByTime(1);
+    return ['device-a', 'kept', 'removed'].map(deviceId => ({ certificate: { deviceId }, name: deviceId,
+      online: true, remoteControlEnabled: true, capabilities: [] }));
+  });
+  state.officialApi = { certificate: { deviceId: 'device-a' }, directory };
+  await readCurrentDeviceDirectory(async () => ({ devices: [row('device-a'), row('kept')] }), () => {});
+  vi.advanceTimersByTime(1);
+  const offline = Object.assign(new Error('offline'), { status: 503 });
+  if (failure !== 'legacy') directory.mockRejectedValueOnce(offline);
+  const result = readCurrentDeviceDirectory(async () => {
+    if (failure !== 'encrypted') throw offline;
+    return { devices: [row('device-a')] };
+  }, () => {});
+  if (failure === 'both') await expect(result).rejects.toBe(offline);
+  else {
+    const partial = await result;
+    expect(partial.partial).toBe(true);
+    expect(partial.devices.map(device => device.deviceId).sort()).toEqual(failure === 'legacy' ? ['device-a', 'kept'] : ['device-a']);
+  }
+  expect(agentNetDeviceAccepted('removed')).toBe(false);
+  expect(agentNetDeviceAccepted('kept')).toBe(failure !== 'encrypted');
+});
+
+// Unit: readCurrentDeviceDirectory must reject a successful result while an account boundary is pending.
+// Device-removal protocol: the owner/network change cases above settle in a new scope, but not this intermediate state.
+it('rejects an in-flight official device list while an account boundary is pending', async () => {
+  state.official = true;
+  state.owner = 'pending-directory-boundary';
+  state.officialApi = { certificate: { deviceId: 'device-a' }, directory: async () => [] };
+  let finish!: (value: { devices: [] }) => void;
+  const reading = readCurrentDeviceDirectory(() => new Promise(resolve => { finish = resolve; }), () => {});
+  state.pending = true;
+  const rejected = expect(reading).rejects.toThrow('DEVICE_LINK_SCOPE_CHANGED');
+  finish({ devices: [] });
+  await rejected;
+  state.pending = false;
+  // The old empty list must not reject peers once the boundary finishes.
+  expect(agentNetDeviceAccepted('kept')).toBe(true);
+});
+
+// Unit: the device-removal protocol keeps the newest successful membership decision.
+// Gap above: same-scope reads start one millisecond apart and finish in reverse order.
+it('keeps the newer membership decision when an older official directory read finishes last', async () => {
+  vi.useFakeTimers();
+  state.official = true;
+  state.owner = 'reverse-directory-completion';
+  state.officialApi = { certificate: { deviceId: 'device-a' }, directory: async () => [] };
+  const row = (deviceId: string) => ({ deviceId, name: deviceId, platform: null, appVersion: null, lastSeenAt: null,
+    online: true, busy: false, remoteControlEnabled: true, isSelf: deviceId === 'device-a' });
+  let finish!: (value: { devices: ReturnType<typeof row>[] }) => void;
+  const older = readCurrentDeviceDirectory(() => new Promise(resolve => { finish = resolve; }), () => {});
+  vi.setSystemTime(Date.now() + 1);
+  await readCurrentDeviceDirectory(async () => ({ devices: [row('device-a')] }), () => {});
+  finish({ devices: [row('device-a'), row('removed')] });
+  await older;
+  expect(agentNetDeviceAccepted('removed')).toBe(false);
 });
 
 // 2026-11-17 审查：Agent-Net 送不到的手机经 Device Link 补发推送（notifyFallback.ts）；只看 presence 时，此刻在后台（离线）的手机
@@ -548,4 +647,228 @@ it.each(['unit', ''])('never queries official STUN endpoints on a self-hosted re
     expect(open.mock.calls[0][0].stunServers).toEqual(['self-hosted.example.test:3479']);
     expect(open.mock.calls[0][0].bindPort).toBe(credential === 'unit' ? 41641 : undefined);
   } finally { socket.close(); vi.mocked(outboundFetch).mockReset(); }
+});
+
+// 测试价值：覆盖 connectAgentNetSessionPeer 与 agentNetPeerState 的事件驱动唤醒、挂起分享连接桥接、400ms 有界目录刷新，
+// 以及未迁移旧分享/旧执行机（落到 primary）的 0ms 快速失败，防止 1.5s 盲等轮询导致高峰期误退老 DL 或拖慢旧端首包。tier: unit。
+it('wakes connectAgentNetSessionPeer via pending-socket and delegation events, refreshes after 400ms, and fails fast on primary-routed scoped peers', async () => {
+  vi.useFakeTimers();
+  state.official = true; state.enabled = true; state.onlyEncrypted = false; state.owner = 'scoped-connect-account';
+  const scopedPeer = providerShareHostPeer('share-1', 'builder13');
+  const legacyPeer = providerShareHostPeer('share-legacy', 'old-exec');
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+
+  let targetReady = false;
+  const scopedFake = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    scopedPeerTarget: vi.fn((peer: string) => (peer === scopedPeer && targetReady ? { relayId: 'builder13', transportKey: 'k', delegation: {} } : null)),
+    connectSession: vi.fn(async () => true),
+    refreshDirectory: vi.fn(),
+  });
+  scopedFake.close.mockImplementation(() => scopedFake.emit('close', 1000));
+  const openSpy = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValueOnce(scopedFake as unknown as AgentNetWorkerSocket);
+  const fakeApi = { delegation: { id: 'grant-1' } } as unknown as AgentNetClient;
+
+  let liveScoped: AgentNetAppSocket | null = null;
+  let pending = true;
+  let settlePending!: (socket: AgentNetAppSocket | null) => void;
+  const wait = (_peer: string, maxWaitMs: number) => new Promise<AgentNetAppSocket | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), maxWaitMs);
+    settlePending = (socket) => { clearTimeout(timer); resolve(socket); };
+  });
+  setAgentNetScopedSessionRoute((peer) => (peer === scopedPeer ? liveScoped : peer === legacyPeer ? 'primary' : null));
+  setAgentNetPendingScopedSocket({
+    isConnecting: (peer) => peer === scopedPeer && pending && !liveScoped,
+    wait,
+  });
+
+  try {
+    // Legacy/unapproved scoped peer routed to primary fails fast in 0ms without polling.
+    expect(agentNetPeerState(legacyPeer)).toBeNull();
+    await expect(connectAgentNetSessionPeer(legacyPeer)).resolves.toBe(false);
+
+    // A two-second startup exceeds the old 1.5s window; the shared waiter still allows proof to arrive.
+    expect(agentNetPeerState(scopedPeer)).toBe('online');
+    const connecting = connectAgentNetSessionPeer(scopedPeer);
+    await vi.advanceTimersByTimeAsync(2_000);
+    liveScoped = await openScopedAgentNetAppSocket(fakeApi, () => {});
+    settlePending(liveScoped);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(399);
+    expect(scopedFake.refreshDirectory).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scopedFake.refreshDirectory).toHaveBeenCalledTimes(1);
+    targetReady = true;
+    scopedFake.emit('delegations', []);
+    await expect(connecting).resolves.toBe(true);
+    expect(scopedFake.connectSession).toHaveBeenCalledWith(scopedPeer);
+
+    // If pending socket fails terminally before opening, connectAgentNetSessionPeer aborts wait immediately.
+    scopedFake.close();
+    liveScoped = null;
+    pending = true;
+    const failedConnect = connectAgentNetSessionPeer(scopedPeer);
+    pending = false;
+    settlePending(null);
+    await expect(failedConnect).resolves.toBe(false);
+  } finally {
+    scopedFake.close();
+    setAgentNetScopedSessionRoute(() => null);
+    setAgentNetPendingScopedSocket(null);
+    openSpy.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`openScopedAgentNetAppSocket`（跨账号供应商分享 / 共享会话专用 socket）不再遗漏中转 UDP 与 STUN 配置：
+ *   ① 官方跨账号分享连接获取 `/api/agent-net/info` 后传入 `relayUdpServer` 与 `stunServers`（并在非禁直连时允许官方 WebRTC 覆盖层）；
+ *   ② 自建中转跨账号分享连接同样传入自建 `relayUdpServer` 与自建 `stunServers`，但绝不请求官方 STUN 端点、不启用官方 WebRTC 覆盖层。
+ * - Bug／规则依据：供应商组 9 机实测全部永久卡在 WS 中转（G5）；`protocol-compatibility.md` 自建中转隔离红线。
+ * - 现有覆盖缺口：已有测试只覆盖主连接 `createAgentNetAppSocket`，未覆盖 `openScopedAgentNetAppSocket` 的 UDP/STUN 装配与自建隔离。
+ * - 最小失败输入：1) 对官方 base 调用 `openScopedAgentNetAppSocket`；2) 对自建 base 调用 `openScopedAgentNetAppSocket`。
+ * - tier：unit（宿主边界 mock）。
+ */
+it('configures relayUdpServer and stunServers on openScopedAgentNetAppSocket while isolating self-hosted relays from official endpoints', async () => {
+  resetPeerOfficialStunCacheForTest();
+  vi.spyOn(fs.promises, 'stat').mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+
+  const root = generateKeyPairSync('ed25519').privateKey;
+  const identity = generateIdentity('scoped-guest');
+  const certificate = issueCertificate(root, { networkId: 'share:1', subject: 'guest', identity, role: 'member' });
+
+  const requestedUrls: string[] = [];
+  vi.mocked(outboundFetch).mockImplementation(async (url) => {
+    const href = String(url);
+    requestedUrls.push(href);
+    if (href === 'https://agent-net.cindy.com.cn/api/agent-net/info') {
+      return Response.json({ protocolVersion: 2, mode: 'official', udpPort: 3479, stunHost: 'agent-net-stun.cindy.com.cn', features: [] });
+    }
+    if (href === 'https://agent-net.cindy.app/api/agent-net/info') {
+      return Response.json({ protocolVersion: 2, mode: 'official', udpPort: 3479, stunHost: 'agent-net-stun.cindy.app', features: [] });
+    }
+    if (href === 'https://relay.selfhosted.example/api/agent-net/info') {
+      return Response.json({ protocolVersion: 2, mode: 'self-hosted', udpPort: 3480, stunHost: 'stun.selfhosted.example', features: [] });
+    }
+    return Response.json({});
+  });
+
+  const makeSocket = () => {
+    const sock = Object.assign(new EventEmitter(), { close: vi.fn(), setStunServers: vi.fn() });
+    sock.close.mockImplementation(() => sock.emit('close', 1000));
+    return sock;
+  };
+  const officialSock = makeSocket();
+  const selfHostedSock = makeSocket();
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open')
+    .mockResolvedValueOnce(officialSock as unknown as AgentNetWorkerSocket)
+    .mockResolvedValueOnce(selfHostedSock as unknown as AgentNetWorkerSocket);
+
+  try {
+    // 1. Official scoped socket gets relayUdpServer + official stunServers.
+    const officialClient = new AgentNetClient('https://agent-net.cindy.com.cn', identity, certificate, publicBytes(root));
+    await openScopedAgentNetAppSocket(officialClient, () => undefined);
+    expect(open.mock.calls[0][0].relayUdpServer).toBe('agent-net-stun.cindy.com.cn:3479');
+    expect(open.mock.calls[0][0].stunServers).toEqual(['agent-net-stun.cindy.com.cn:3479']);
+
+    // 2. Self-hosted scoped socket gets its own relayUdpServer + stunServers and never touches official endpoints or WebRTC.
+    requestedUrls.length = 0;
+    const selfHostedClient = new AgentNetClient('https://relay.selfhosted.example', identity, certificate, publicBytes(root));
+    await openScopedAgentNetAppSocket(selfHostedClient, () => undefined);
+    expect(requestedUrls).toEqual(['https://relay.selfhosted.example/api/agent-net/info']);
+    expect(open.mock.calls[1][0].relayUdpServer).toBe('stun.selfhosted.example:3480');
+    expect(open.mock.calls[1][0].stunServers).toEqual(['stun.selfhosted.example:3480']);
+    expect(open.mock.calls[1][0].webrtcRuntime).toBeUndefined();
+
+    // 3. Negative (no-UDP) /info cache expires after bounded TTL so a resource-dedicated relay enabling UDP later is discovered without restart.
+    let nowMs = Date.now();
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    let noUdpHits = 0;
+    let udpEnabledLater = false;
+    const upgradeSock1 = makeSocket();
+    const upgradeSock2 = makeSocket();
+    const upgradeSock3 = makeSocket();
+    open.mockResolvedValueOnce(upgradeSock1 as unknown as AgentNetWorkerSocket)
+      .mockResolvedValueOnce(upgradeSock2 as unknown as AgentNetWorkerSocket)
+      .mockResolvedValueOnce(upgradeSock3 as unknown as AgentNetWorkerSocket);
+    vi.mocked(outboundFetch).mockImplementation(async (url) => {
+      if (String(url) === 'https://upgrade.selfhosted.example/api/agent-net/info') {
+        noUdpHits += 1;
+        return Response.json(udpEnabledLater
+          ? { protocolVersion: 2, mode: 'self-hosted', udpPort: 3481, stunHost: 'udp.upgrade.selfhosted.example', features: [] }
+          : { protocolVersion: 2, mode: 'self-hosted', features: [] });
+      }
+      return Response.json({});
+    });
+    try {
+      const upgradeClient = new AgentNetClient('https://upgrade.selfhosted.example', identity, certificate, publicBytes(root));
+      await openScopedAgentNetAppSocket(upgradeClient, () => undefined);
+      expect(noUdpHits).toBe(1);
+      expect(open.mock.calls[2][0].relayUdpServer).toBeUndefined();
+
+      // Within 60s negative TTL: reuses negative cache without re-fetching /info.
+      nowMs += 30_000;
+      await openScopedAgentNetAppSocket(upgradeClient, () => undefined);
+      expect(noUdpHits).toBe(1);
+
+      // After 60s negative TTL expires and server enables UDP: refreshes /info and picks up UDP + STUN.
+      udpEnabledLater = true;
+      nowMs += 31_000;
+      await openScopedAgentNetAppSocket(upgradeClient, () => undefined);
+      expect(noUdpHits).toBe(2);
+      expect(open.mock.calls[4][0].relayUdpServer).toBe('udp.upgrade.selfhosted.example:3481');
+      expect(open.mock.calls[4][0].stunServers).toEqual(['udp.upgrade.selfhosted.example:3481']);
+      expect(open.mock.calls[4][0].webrtcRuntime).toBeUndefined();
+
+      // 4. First-time /info failure (timeout/network error, no mode ever cached) must still hit the 60s negative cache
+      // on subsequent sequential opens instead of stalling 3s every time, then retry after TTL expires.
+      let failHits = 0;
+      let shouldFail = true;
+      const failSock1 = makeSocket();
+      const failSock2 = makeSocket();
+      const failSock3 = makeSocket();
+      open.mockResolvedValueOnce(failSock1 as unknown as AgentNetWorkerSocket)
+        .mockResolvedValueOnce(failSock2 as unknown as AgentNetWorkerSocket)
+        .mockResolvedValueOnce(failSock3 as unknown as AgentNetWorkerSocket);
+      vi.mocked(outboundFetch).mockImplementation(async (url) => {
+        if (String(url) === 'https://flaky.selfhosted.example/api/agent-net/info') {
+          failHits += 1;
+          if (shouldFail) throw new Error('network timeout');
+          return Response.json({ protocolVersion: 2, mode: 'self-hosted', udpPort: 3482, stunHost: 'udp.flaky.selfhosted.example', features: [] });
+        }
+        return Response.json({});
+      });
+      try {
+        const flakyClient = new AgentNetClient('https://flaky.selfhosted.example', identity, certificate, publicBytes(root));
+        await openScopedAgentNetAppSocket(flakyClient, () => undefined);
+        expect(failHits).toBe(1);
+        // Sequential reopen within 60s hits negative cache even though mode was never cached.
+        nowMs += 20_000;
+        await openScopedAgentNetAppSocket(flakyClient, () => undefined);
+        expect(failHits).toBe(1);
+        // After 60s TTL expires, retries and picks up UDP.
+        shouldFail = false;
+        nowMs += 45_000;
+        await openScopedAgentNetAppSocket(flakyClient, () => undefined);
+        expect(failHits).toBe(2);
+        expect(open.mock.calls[7][0].relayUdpServer).toBe('udp.flaky.selfhosted.example:3482');
+      } finally {
+        failSock1.close();
+        failSock2.close();
+        failSock3.close();
+      }
+    } finally {
+      dateNowSpy.mockRestore();
+      upgradeSock1.close();
+      upgradeSock2.close();
+      upgradeSock3.close();
+    }
+  } finally {
+    officialSock.close();
+    selfHostedSock.close();
+    vi.mocked(outboundFetch).mockReset();
+  }
 });

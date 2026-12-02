@@ -222,6 +222,7 @@ export function createStagePendingUserRuntimeAxis(ports: {
         providerId: intent.providerId,
         model: intent.model,
         effort: updated.effort,
+        permissionMode: row.permissionMode ?? null,
       };
       const admitted = targetDeviceId
         ? agentSwitchDeps.admitRemotePluginEngineTarget
@@ -281,7 +282,7 @@ export function createStagePendingUserRuntimeAxis(ports: {
       }
       return agentSwitchDeps.selectSameAgentModel!(sessionId, updated, false);
     }
-    agentSwitchPending.set(sessionId, updated);
+    await agentSwitchPending.set(sessionId, updated);
     agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(updated));
     wakeSessionInputAfterCredentialSwitch(sessionId);
     return { deferred: true, pendingUntilSend: true };

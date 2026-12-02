@@ -1,8 +1,10 @@
+import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
+import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomationHostGuard.js';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import { throwIpcError } from '../utils/ipcValidate';
-import { beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput } from './silent-output.js';
+import { beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { routineInstructionFromPrompt } from '../../shared/botAutonomy.js';
 import {
@@ -46,15 +48,23 @@ import {
  *        runner 已持有全部上下文，方案 A 更简单、不引入 host 层订阅复杂度）
  *
  * 与 plan 文件偏离的地方：
- *   - extractErr() 复用 main/im 的终态安全投影（保留普通错误的旧字符串回退）
+ *   - terminalErrorText 复用 main/im 的终态安全投影（保留普通错误的旧字符串回退）
  *   - randomSessionId 用 crypto.randomUUID
  *   - workingDir 在 heartbeat 模式下不能由 schedule 重新指定（已有 row 的 workDir 才是真）
  */
 
 import { randomUUID } from 'node:crypto';
 
-import { isTerminalAgentErrorEvent, safeTurnContinuationCancellationReason } from '@cindy/maker-core';
+import {
+  isTerminalAgentErrorEvent,
+  safeTurnContinuationCancellationReason,
+  UPSTREAM_OVERLOAD_REASON,
+} from '@cindy/maker-core';
 import { formatSourceRef } from '@cindy/maker-shared/message-source';
+import {
+  formatScheduledUpstreamOverloadError,
+  isScheduleModelOverloaded,
+} from '@cindy/maker-shared/schedule-model';
 import {
   restoreAutoReviewUserIntent,
   type AutoReviewHistory,
@@ -74,7 +84,7 @@ import {
   type ModelRouteRejectReason,
 } from '../maker-host/model-route-guard.js';
 
-import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
+import { ScheduleQueueInterruptedError, SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 import type {
   Schedule,
   ScheduleRun,
@@ -85,8 +95,6 @@ import type {
   FireResult,
   Scheduler,
 } from '@cindy/maker-scheduler';
-
-
 
 import {
   getSessionProvider,
@@ -122,6 +130,7 @@ import {
 
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
+import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
@@ -129,7 +138,6 @@ import {
   beginUnattendedTurn,
   takeUnattendedPlanReviewDeclines,
 } from '../mcp-integrations/unattendedTurn.js';
-import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 
 
@@ -232,36 +240,23 @@ function boundPluginEngineRefusal(
   const requestedPluginDeviceId = schedule.modelAgentDeviceId === undefined
     ? (target?.agentDeviceId ?? schedule.agentDeviceId ?? null)
     : (schedule.modelAgentDeviceId || null);
-  if (schedule.source === 'bot' || target?.source === 'bot') {
-    reason = 'Teammate routines cannot run on a plugin engine yet.';
-  } else if (selectsPluginEngine) {
-    if (schedule.persistentSession) {
-      reason = 'A plugin engine schedule cannot use a persistent session.';
-    } else if (isDisallowedPluginEngineDeviceId(requestedPluginDeviceId)) {
+  if (selectsPluginEngine) {
+    if (isDisallowedPluginEngineDeviceId(requestedPluginDeviceId)) {
       reason = 'This plugin engine location cannot be used for scheduled tasks.';
     } else if (target?.remoteHostId) {
       reason = 'SSH automation targets must keep their current Harness.';
-    } else if (target?.orcaRole || target?.orcaRemoteLead) {
-      reason = 'Collaborative tasks cannot switch to or from a plugin engine.';
-    } else if (target?.source && target.source !== 'desktop' && target.source !== 'scheduler') {
-      reason = 'This task cannot switch to or from a plugin engine.';
     } else if (targetIsPluginEngine && isDisallowedPluginEngineDeviceId(target?.agentDeviceId)) {
       reason = 'This plugin engine task location cannot be used for scheduled tasks.';
     }
   } else if (targetIsPluginEngine) {
-    if (schedule.persistentSession) {
-      reason = 'A plugin engine schedule cannot use a persistent session.';
-    } else if (target?.remoteHostId) {
+    if (target?.remoteHostId) {
       reason = 'SSH automation targets must keep their current Harness.';
     } else if (isDisallowedPluginEngineDeviceId(target?.agentDeviceId)) {
       reason = 'This plugin engine task location cannot be used for scheduled tasks.';
-    } else if (schedule.modelAgentKind && schedule.model?.trim()) {
-      if (target?.orcaRole || target?.orcaRemoteLead) {
-        reason = 'Collaborative tasks cannot switch to or from a plugin engine.';
-      } else if (target?.source && target.source !== 'desktop' && target.source !== 'scheduler') {
-        reason = 'This task cannot switch to or from a plugin engine.';
-      }
-    } else if (schedule.modelAgentKind || schedule.model?.trim() || schedule.providerId?.trim() || schedule.effort) {
+    } else if (
+      !(schedule.modelAgentKind && schedule.model?.trim())
+      && (schedule.modelAgentKind || schedule.model?.trim() || schedule.providerId?.trim() || schedule.effort)
+    ) {
       reason = 'An automation linked to a plugin engine task uses the task\'s own model; remove the model choice from the automation.';
     }
   }
@@ -397,9 +392,13 @@ export interface MakerScheduleRunnerDeps {
   logger: Logger;
   /** 检查脚本失败时识别「所属插件未安装或未启用」。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** Node Host injects a per-fire environment without its service credentials. */
+  hookEnv?: () => NodeJS.ProcessEnv;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;
+  /** Only alternatives explicitly configured for this bound task are eligible. */
+  resolveBillingFallback?: (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
   /** Fire-local model defaults supplied by the host; never persisted into the schedule. */
   resolveInheritedModel?: (schedule: Schedule) => Promise<Partial<Schedule> | null>;
   /** Saved quota waits deduplicate by schedule even when each fire creates a new task. */
@@ -505,6 +504,18 @@ export interface MakerScheduleRunnerDeps {
  * (与 fire 主路径的准入拒绝同语义);其它路由同步失败仍按 non-fatal warn 处理。
  */
 class QueuedRouteDisabledError extends Error {}
+
+/** Host admission can defer a fire before dispatch. Preserve the signal for the host wrapper. */
+export class ScheduledFireDeferredError extends Error {}
+class ScheduledBillingWaitError extends QueuedRouteDisabledError {
+  constructor(readonly providerId: string, message: string) { super(message); }
+}
+
+function assertScheduledBillingAvailable(session: Session, waitMessage?: () => string): void {
+  if (session.agentKind !== 'pi' || session.agentDeviceId || session.remoteHostId) return;
+  const providerId = getSessionProvider(session.id);
+  if (providerId && scheduledBillingHold(providerId)) throw new ScheduledBillingWaitError(providerId, waitMessage?.() ?? 'SCHEDULE_BILLING_WAIT');
+}
 
 /** Same dispatch veto, but a bound automation can reacquire its model on a later fire. */
 class QueuedModelChangedError extends QueuedRouteDisabledError {}
@@ -648,6 +659,9 @@ interface SchedulerRunContextOwner {
 
 /** Execution ports supplied by the launcher; no desktop imports in the runner. */
 export interface SchedulerRunnerRuntime {
+  remotePiNotFoundHint(): string;
+  billingWaitMessage?(): string;
+  terminalErrorText(data: unknown): string;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
   rewindPersistedUserMessageAfterClear: typeof import('../localDb/ipc/messages.js').rewindPersistedUserMessageAfterClear;
@@ -669,6 +683,7 @@ export interface SchedulerRunnerRuntime {
 }
 
 export class MakerScheduleRunner implements ScheduleRunner {
+  private readonly rejectedBillingProviders = new Map<string, string>();
   private scheduler: Scheduler | null = null;
   /**
    * The vendor option is a single session-level value, so a late finally from
@@ -750,7 +765,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 选着模式时新建任务由模式选来源，存下的具体模型只是兜底：模式此刻能选出可用来源就放行(只看不提交)，
     // 选不出来才要求兜底模型可用。
     const groupId = schedule.modelGroup?.trim();
-    if (groupId && schedule.agentKind !== 'acp' && this.deps.modelGroupStart) {
+    if (groupId && this.deps.modelGroupStart) {
       const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
         .catch(() => false);
       if (usable) return;
@@ -807,14 +822,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     schedule: Schedule,
     agentDeviceId?: string | null,
   ): Promise<{ model: string; effort: string }> {
-    const boundOverride = Boolean(schedule.targetSessionId) && !schedule.persistentSession;
+    const hasBoundTarget = Boolean(schedule.targetSessionId);
     const resolvedDeviceId = agentDeviceId !== undefined
       ? (agentDeviceId?.trim() || null)
       : ((schedule.modelAgentDeviceId ?? schedule.agentDeviceId)?.trim() || null);
     if (!this.deps.admitPluginEngine
       || schedule.modelAgentKind !== 'acp'
-      || (!boundOverride && schedule.agentKind !== 'acp')
-      || schedule.persistentSession
+      || (!hasBoundTarget && schedule.agentKind !== 'acp')
       || isDisallowedPluginEngineDeviceId(resolvedDeviceId)
       || schedule.executionMode === 'script') {
       throw new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
@@ -995,9 +1009,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 排除后走可见失败:用户知道这次没跑成,可以自己再点一次,不会莫名多出自动运行。
    */
   private canDefer(schedule: Schedule, ctx: FireContext): boolean {
-    // The caller (e.g. the webhook queue) explicitly owns retries; no nextFireAt is armed in this mode.
-    if (ctx.deferToCaller) return true;
-    return schedule.recurring === true && schedule.status === 'active' && schedule.manual !== true;
+    return canDeferScheduledFire(schedule, ctx);
+  }
+
+  private settleInvalidatedDispatch(schedule: Schedule, ctx: FireContext, sessionId: string): FireResult {
+    return skippedInvalidatedProjectFire(schedule, ctx, sessionId)
+      ?? this.deferFire(schedule, sessionId, 'routine-dispatch-invalidated');
   }
 
   /**
@@ -1109,27 +1126,58 @@ export class MakerScheduleRunner implements ScheduleRunner {
     throw new Error(errMsg);
   }
 
-  private closeEphemeralAfterInputs(holder: EphemeralSessionHolder): void {
-    const sessionId = holder.sessionId!;
+  private getEphemeralAsyncQuestionState(session: Session | undefined): 'none' | 'pending' | 'in_flight' {
+    if (session?.getStatus() !== 'active' || session.hasStartedClosing()) return 'none';
+    const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
+    if (questions.length === 0) return 'none';
+    return questions.some(question => question.status === 'answer_in_flight') ? 'in_flight' : 'pending';
+  }
+
+  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string): boolean {
     const session = this.deps.maker.getSession(sessionId);
-    if (!session) return;
+    if (!session || (!this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
+      && this.getEphemeralAsyncQuestionState(session) === 'none')) return false;
     // The fire is finished, but accepted follow-ups still own this runtime.
     // Retain cleanup ownership across preparing, pauses and recoveries; queue
     // removal need not emit a vendor event, so an unref'ed poll also covers it.
+    // When only idle async questions remain, back off polling to 30s after a short
+    // grace period and release after a bounded cap so abandoned cards cannot pin RAM.
+    const ASYNC_ONLY_BACKOFF_AFTER_MS = 5_000;
+    const ASYNC_ONLY_POLL_MS = 30_000;
+    const ASYNC_ONLY_MAX_HOLD_MS = 120 * 60_000;
+    let asyncOnlySinceMs: number | null = null;
     const current = () => {
       const status = session.getStatus();
       return this.deps.maker.getSession(sessionId) === session && status !== 'closed' && status !== 'error';
     };
-    const busy = () => session.getStatus() !== 'active'
+    const coreBusy = () => session.getStatus() !== 'active'
       || this.runtime.isSessionInTurn(sessionId)
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       || session.listBackgroundTasks().length > 0
-      || session.countPendingWakeContinuations() > 0
-      || (session.manageAsyncUserQuestions({ action: 'list' }).questions?.length ?? 0) > 0;
+      || session.countPendingWakeContinuations() > 0;
+    const busy = () => {
+      if (coreBusy()) return true;
+      const qState = this.getEphemeralAsyncQuestionState(session);
+      if (qState === 'none') return false;
+      if (qState === 'in_flight') return true;
+      return asyncOnlySinceMs === null || Date.now() - asyncOnlySinceMs < ASYNC_ONLY_MAX_HOLD_MS;
+    };
     const poll = async (): Promise<void> => {
+      let nextDelayMs = 1_000;
       try {
         holder.assertOwner?.();
         if (!current()) return;
+        const isCoreBusy = coreBusy();
+        const qState = isCoreBusy ? 'none' : this.getEphemeralAsyncQuestionState(session);
+        if (isCoreBusy || qState !== 'pending') {
+          asyncOnlySinceMs = null;
+        } else {
+          if (asyncOnlySinceMs === null) asyncOnlySinceMs = Date.now();
+          const heldMs = Date.now() - asyncOnlySinceMs;
+          if (heldMs < ASYNC_ONLY_MAX_HOLD_MS) {
+            nextDelayMs = heldMs >= ASYNC_ONLY_BACKOFF_AFTER_MS ? ASYNC_ONLY_POLL_MS : 1_000;
+          }
+        }
         // Aborting is transient: keep the cleanup owner until interrupt settles.
         // Completed turns may still own questions, children, terminals or wakes.
         if (!busy()) {
@@ -1149,13 +1197,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
         try { holder.assertOwner?.(); } catch { return; }
         this.deps.logger.warn?.('[runner] deferred ephemeral close failed', { sessionId, error });
       }
-      arm();
+      arm(nextDelayMs);
     };
-    const arm = () => {
-      const timer = setTimeout(() => { void poll(); }, 1_000);
+    const arm = (delayMs = 1_000) => {
+      const timer = setTimeout(() => { void poll(); }, delayMs);
       timer.unref?.();
     };
     arm();
+    return true;
   }
 
   /**
@@ -1171,8 +1220,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 不关的两类:
    *   - heartbeat(复用 targetSessionId):用户既有会话,生命周期不归 runner 管。
    *   - persistentSession:产品语义就是「持续会话」,跨 fire 复用同一 session。
-   * 另外收尾时会话上若有新的 turn 或已接受的排队/派发中输入，
-   * 延后回收 —— 后续输入结束或被移除后，再关闭同一个空闲运行时。
+   * 另外收尾时若有新的 turn、已接受的排队/派发中输入或异步待答问题，则不立即回收。
    *
    * 用 wrapper + holder 而非在 fireInner 内部套 try/finally:fireInner 里 createSession
    * 之后仍有未捕获 throw 点(backfillSessionMeta / wireSessionToIpc 等),wrapper 的
@@ -1200,7 +1248,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 脚本与插件引擎任务不按模式选。只在本机运行的自动化只在本机的来源里选。
     const groupId = schedule.modelGroup?.trim();
     const groupApplies = !!groupId && !ctx.resumeSessionId && (schedule.executionMode ?? 'agent') !== 'script'
-      && schedule.agentKind !== 'acp' && !!this.deps.modelGroupStart;
+      && !!this.deps.modelGroupStart;
     const startsNewTask = groupApplies && await this.startsNewTask(schedule);
     if (groupApplies && !startsNewTask && await this.deps.modelGroupStart!.exists(groupId!).catch(() => false)) {
       // 发到还在的任务：按那个任务自己的模式走，沿用它当前的来源(与续跑同一做法)。存下的具体模型只是新建任务
@@ -1210,6 +1258,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     if (groupApplies && startsNewTask) {
       const prepared = await this.deps.modelGroupStart!.prepare(groupId!, {
+        scheduled: true,
         keptModelName: schedule.model?.trim() || schedule.modelAgentKind || schedule.agentKind,
         localOnly: !!schedule.primaryHostKey?.trim(),
       }).catch((error: unknown) => {
@@ -1222,11 +1271,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'runner entry');
       if (prepared?.route) {
         const { route } = prepared;
-        schedule = { ...schedule, fastMode: false,
-          modelAgentKind: route.agentKind === 'cc' ? 'claude-code' : route.agentKind,
+        const routedAgentKind: EngineKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
+        schedule = {
+          ...schedule,
+          fastMode: false,
+          ...(routedAgentKind === 'acp' ? { agentKind: 'acp' } : {}),
+          modelAgentKind: routedAgentKind,
           model: route.model, providerId: route.providerId, effort: route.effort,
           // '' = 本机：选中的来源在哪台，新任务就在哪台运行。
-          modelAgentDeviceId: route.agentDeviceId ?? '' };
+          modelAgentDeviceId: route.agentDeviceId ?? '',
+        };
       }
       if (prepared) holder.modelGroupStart = prepared.token;
     }
@@ -1237,6 +1291,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'runner entry');
       return await this.fireInner(schedule, ctx, holder, enqueuePrompt);
     } finally {
+      this.rejectedBillingProviders.delete(ctx.runId);
       closeQuietOutput?.();
       holder.releaseAgentSwitchLock?.();
       holder.releaseAgentSwitchLock = undefined;
@@ -1246,14 +1301,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.headlessGhostSetupTurn?.close();
       holder.releaseUnattendedTurn?.();
       holder.releaseUnattendedTurn = undefined;
-      if (holder.sessionId && !holder.keepAlive && !holder.closeOnAbort
-        && this.deps.schedulerQueue?.hasPendingInput?.(holder.sessionId)) {
-        this.closeEphemeralAfterInputs(holder);
-      }
       if (
         holder.sessionId &&
         !holder.keepAlive &&
         (holder.closeOnAbort || (
+          !this.deferEphemeralClose(holder, holder.sessionId) &&
           !this.runtime.isSessionInTurn(holder.sessionId) &&
           // A successful done can precede the coordinator's queued dispatch.
           // Include preparing/recovery work, not just the current vendor turn.
@@ -1305,8 +1357,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // Do this before hooks/model selection, while keeping deleted-target behavior
     // and service-owned Bot lifecycle separate.
     let confirmedBoundSessionId: string | undefined;
+    let boundTarget: SessionRowSnapshot | null = null;
     if (schedule.source !== 'bot' && schedule.targetSessionId) {
       const target = await this.runtime.getSessionRowSnapshot(schedule.targetSessionId);
+      boundTarget = target;
       if (primaryHostTargetIsRemote(schedule, target)) return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', schedule.targetSessionId);
       if (target && !schedule.persistentSession && (target.status === 'deleted'
         || (target.status === 'archived' && this.runtime.isManagedScheduledTarget(target)))) {
@@ -1383,6 +1437,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         schedule.targetSessionId && hookCwd
           ? (this.runtime.resolveRecoveredWorkingDir?.(schedule.targetSessionId, hookCwd) ?? hookCwd)
           : hookCwd;
+      if (ctx.confirmDispatch && (!await ctx.confirmDispatch() || ctx.canDispatch?.() === false)) {
+        return this.settleInvalidatedDispatch(schedule, ctx, schedule.targetSessionId ?? '');
+      }
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: schedule.preRunHook.command,
         timeoutMs: schedule.preRunHook.timeoutMs,
@@ -1390,6 +1447,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // pause/delete 的 abortInflightAndWait 只等几秒:信号透传进执行器,abort
         // 即树杀脚本进程立即返回,不让长 hook 拖住暂停/删除、也不在其后继续建会话。
         signal: ctx.signal,
+        env: this.deps.hookEnv?.(),
         stdinPayload: {
           event: 'schedule-pre-run',
           scheduleId: schedule.id,
@@ -1402,7 +1460,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
         },
       }), schedule.preRunHook.command, this.deps.diagnosePreRunHookFailure);
-      await ctx.onPreRunHookCompleted?.(hook);
+      const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.status === 'aborted' || ctx.signal.aborted) {
         // 本轮已被 pause/delete 中止:不留痕、不继续执行,直接抛回 engine
         // (controller.signal.aborted 会让 run 记 'aborted' 而非 'failed')。
@@ -1436,7 +1494,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
           error: hook.error,
           stderr: hook.stderr.slice(0, 500),
         });
-        await this.notifyFailureSilent(schedule, ctx, errMsg, hook);
+        if (!hookOutcome?.quietFailure) {
+          await this.notifyFailureSilent(schedule, ctx, errMsg, hook);
+        }
         throw new Error(errMsg);
       }
       holder.preRunHookResult = hook;
@@ -1459,6 +1519,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (inherited) schedule = { ...schedule, ...inherited };
     }
 
+    const billingProvider = schedule.providerId || boundTarget?.providerId;
+    const billingModel = schedule.model || boundTarget?.model;
+    const billingAgent = schedule.modelAgentKind ?? (schedule.model ? schedule.agentKind : boundTarget?.agentKind);
+    if (!ctx.resumeSessionId && schedule.targetSessionId && billingModel && billingProvider && billingAgent === 'pi' &&
+        !boundTarget?.remoteHostId && !(schedule.modelAgentDeviceId ?? schedule.agentDeviceId ?? boundTarget?.agentDeviceId) &&
+        this.deps.resolveBillingFallback && scheduledBillingHold(billingProvider)) {
+      const replacement = await this.deps.resolveBillingFallback(schedule.targetSessionId, billingModel, billingProvider);
+      ctx.assertFireContext?.();
+      throwIfFireAborted(ctx.signal, 'agent turn dispatch');
+      if (replacement) schedule = { ...schedule, modelAgentKind: replacement.agentKind, modelAgentDeviceId: '',
+        model: replacement.model, providerId: replacement.providerId ?? undefined, effort: replacement.effort ?? undefined,
+        fastMode: replacement.fastMode };
+    }
+
     // isHeartbeat / sessionId 在 persistentSession 自我续命分支里可能被翻回新建路径，
     // 所以这里用 let，下面的 archived 兜底里会显式重置。
     let isHeartbeat = !!schedule.targetSessionId;
@@ -1470,7 +1544,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let heartbeatWorkingDir: string | undefined;
     let heartbeatModel: string | undefined;
     let heartbeatEffort: string | undefined;
-    let heartbeatAgentKind: AgentKind | undefined;
+    let heartbeatAgentKind: EngineKind | undefined;
     // 持续会话沿用 session 自己存的 fast 态（与 model 同源取 meta）。
     let heartbeatFastMode: boolean | 'ultrafast' | undefined;
     let heartbeatPermissions: { permissionMode: PermissionMode; planMode: boolean } | undefined;
@@ -1491,10 +1565,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (restorePending) return restorePending;
       if (!schedule.modelAgentKind && schedule.model?.trim()) {
         const currentAgentKind = (await this.deps.maker.getSessionMeta(sessionId).catch(() => null))?.agentKind;
-        // Never switch a plugin-engine task to the schedule's Harness: refuse it.
-        const legacyModelAgentKind = legacyCrossHarnessModelAgentKind(schedule, scheduledBuiltinAgentKind(currentAgentKind));
-        // Fire-local only: the saved schedule keeps its original shape.
-        if (legacyModelAgentKind) schedule = { ...schedule, modelAgentKind: legacyModelAgentKind };
+        if (currentAgentKind !== 'acp') {
+          const legacyModelAgentKind = legacyCrossHarnessModelAgentKind(schedule, currentAgentKind);
+          // Fire-local only: the saved schedule keeps its original shape.
+          if (legacyModelAgentKind) schedule = { ...schedule, modelAgentKind: legacyModelAgentKind };
+        }
       }
       const selection: ScheduledModelSelection | undefined =
         schedule.modelAgentKind && schedule.model?.trim()
@@ -1836,8 +1911,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         heartbeatWorkingDir = meta?.workDir;
         heartbeatModel = meta?.model;
         heartbeatEffort = meta?.effort;
-        // Plugin-engine tasks returned through their queue above.
-        heartbeatAgentKind = scheduledBuiltinAgentKind(meta?.agentKind);
+        heartbeatAgentKind = meta?.agentKind;
         heartbeatFastMode = meta?.fastMode;
         heartbeatProviderId = row?.providerId ?? null;
         // A resumed/rebuilt task keeps its current location, including relocation
@@ -1919,23 +1993,31 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 它不在内置模型目录里：只属于内置引擎的步骤一律经 builtinKind()，插件引擎万一走到会明确拒绝，
     // 绝不被当成内置引擎；插件引擎改按本机或目标电脑此刻提供的引擎准入，不可用时本次运行明确失败。
     const pluginEngineRun = effectiveAgentKind === 'acp';
-    if (pluginEngineRun && isHeartbeat) {
-      const err = new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
-      await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, confirmedBoundSessionId);
-      throw err;
-    }
     const builtinKind = (): AgentKind => scheduledBuiltinAgentKind(effectiveAgentKind);
     // 新建任务的 Agent 在另一台电脑运行:模型与来源属于那台的已授权目录,本机的默认路由、
     // 停用轴与能力表都不适用,统一交给 resolveModelSelection / admitScheduledPluginEngine 按那台目录解析。
     // 绑定的任务仍存在时运行位置跟随它(heartbeat 分支由 acquirePendingAgentSwitch 按任务所在位置解析)。
     const freshAgentDeviceId = isHeartbeat ? null
       : (schedule.modelAgentDeviceId ?? schedule.agentDeviceId)?.trim() || null;
+    const pluginEngineDeviceId = isHeartbeat
+      ? (resolvedSelection?.agentDeviceId !== undefined
+          ? resolvedSelection.agentDeviceId
+          : (schedule.modelAgentDeviceId !== undefined
+              ? (schedule.modelAgentDeviceId.trim() || null)
+              : (heartbeatAgentDeviceId ?? null)))
+      : freshAgentDeviceId;
     let pluginEngineRoute: Awaited<ReturnType<MakerScheduleRunner['admitScheduledPluginEngine']>> | null = null;
     if (pluginEngineRun) {
       try {
-        pluginEngineRoute = await this.admitScheduledPluginEngine(schedule, freshAgentDeviceId);
+        pluginEngineRoute = await this.admitScheduledPluginEngine({
+          ...schedule,
+          modelAgentKind: 'acp',
+          providerId: schedule.providerId?.trim() || heartbeatProviderId || undefined,
+          model: schedule.model?.trim() || heartbeatModel || 'default',
+          effort: schedule.effort ?? heartbeatEffort,
+        }, pluginEngineDeviceId);
       } catch (error) {
-        await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error);
+        await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
         throw error;
       }
     }
@@ -2124,11 +2206,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let preflightProviderId: string | null = null;
     if (reusedLiveSession) {
       const liveSession = this.deps.maker.getSession(sessionId);
-      if (liveSession?.agentKind === 'acp') {
-        const err = new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
-        await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, confirmedBoundSessionId);
-        throw err;
-      }
       const currentProviderId = getSessionProvider(sessionId) ?? heartbeatProviderId;
       // 隐式改道(reroutedProviderId)也是本次 fire 的落地来源:跨凭证家族的改道
       // (如停用 XD 默认 → 改道 Anthropic)若不进本判定,会复用旧凭证 spawn 的
@@ -2139,6 +2216,25 @@ export class MakerScheduleRunner implements ScheduleRunner {
         materializedDefaultProviderId ??
         currentProviderId;
       preflightProviderId = nextProviderId;
+      if (liveSession?.agentKind === 'acp') {
+        if (effectiveAgentKind !== 'acp' || (nextProviderId ?? null) !== (currentProviderId ?? null)) {
+          try {
+            await prepareLocalSessionCredentialModeSwitch({
+              maker: this.deps.maker,
+              sessionId,
+              isSessionInTurn: this.runtime.isSessionInTurn,
+              signal: ctx.signal,
+            });
+          } catch (err) {
+            if (err instanceof CredentialModeSwitchBusyError) {
+              return this.failOrDeferSessionRunning(schedule, ctx, sessionId, isHeartbeat);
+            }
+            throw err;
+          }
+          throwIfFireAborted(ctx.signal, 'session creation');
+          reusedLiveSession = false;
+        }
+      } else {
       const credentialSwitchInput = liveSession && !agentDeviceId
         ? {
             sessionId,
@@ -2297,6 +2393,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           });
         }
       }
+      }
     }
     if (!agentDeviceId && isHeartbeat && effectiveAgentKind === 'pi' && !reusedLiveSession && resumeSessionId) {
       if (!this.deps.applyPiModelSelectionUnderLock) {
@@ -2375,7 +2472,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 登记,后续任何 throw 都能被收尾。
     holder.sessionId = session.id;
     holder.keepAlive = isHeartbeat || !!schedule.persistentSession;
-    holder.headlessGhostSetupTurn = createHeadlessGhostSetupTurnGuard(session.id, holder);
+    holder.headlessGhostSetupTurn = createHeadlessGhostSetupTurnGuard(
+      session.id,
+      holder,
+      this.createScheduledAsyncQuestionNotifier(schedule, ctx),
+    );
 
     // 4.4.1 heartbeat 模型 / effort 同步：schedule 上的选择与绑定 session 当前值
     // 不一致时，把改动推给 session 运行时。必须显式 setModel / setEffort ——
@@ -2426,6 +2527,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await session.setModel(model);
         }
       } catch (err) {
+        if (err instanceof ScheduledFireDeferredError) throw err;
         if (isModelSwitchRebuildRequiredError(err)) {
           const unsafeResume = new Error(
             `schedule model switch requires rebuilding the session before dispatch (model "${model}")` +
@@ -2932,11 +3034,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         throwIfFireAborted(ctx.signal, 'agent turn dispatch');
       }
-      if (primaryHostTargetIsRemote(schedule, session) || (ctx.canDispatch && !ctx.canDispatch())) {
+      if ((ctx.confirmDispatch && !await ctx.confirmDispatch())
+        || primaryHostTargetIsRemote(schedule, session) || ctx.canDispatch?.() === false) {
         waiter.stopListening();
         ctx.signal.removeEventListener('abort', onAbort);
-        return this.deferFire(schedule, session.id, 'routine-dispatch-invalidated');
+        return this.settleInvalidatedDispatch(schedule, ctx, session.id);
       }
+      assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
       sendStarted = true;
       const sendResult = await session.send(outgoingMessage as never, {
         origin,
@@ -2975,6 +3079,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           : {}),
         onDispatching: () => {
+          assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
           const expected = routinePermissions ?? heartbeatPermissions;
           if (
             expected &&
@@ -3034,7 +3139,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             await this.deps.beforeDispatchUserTurn(session.id, signal);
             baselineStarted = true;
           }
-          if (primaryHostTargetIsRemote(schedule, session) || (ctx.canDispatch && !ctx.canDispatch())) {
+          if ((ctx.confirmDispatch && !await ctx.confirmDispatch())
+            || primaryHostTargetIsRemote(schedule, session) || ctx.canDispatch?.() === false) {
             // Throw before Session.send reaches its vendor-dispatch boundary. The
             // deferral error is itself an AcceptedCallbackDispatchCancelled, so the
             // direct Session.send path and any accepted-callback wrapper both cancel
@@ -3130,11 +3236,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // owned by the engine, without a short deferred retry.
         return this.settleStoppedDispatch(schedule, ctx, session.id, holder, err);
       }
+      if (err instanceof ScheduledBillingWaitError) {
+        waiter.stopListening();
+        ctx.signal.removeEventListener('abort', onAbort);
+        if (claimScheduledBillingNotice(err.providerId)) {
+          await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, session.id);
+        }
+        throw err;
+      }
       const normalized = normalizeSchedulerSendError(err);
       if (err instanceof RoutineDispatchDeferredError) {
         waiter.stopListening();
         ctx.signal.removeEventListener('abort', onAbort);
-        return this.deferFire(schedule, session.id, 'routine-dispatch-invalidated');
+        return this.settleInvalidatedDispatch(schedule, ctx, session.id);
       }
       // B2 撞忙顺延:仅 heartbeat(复用 session)场景 —— session 正跑别的 turn
       // (用户远程控制 / 上轮心跳未完)→ 不记失败,顺延重排。非 heartbeat 是新建
@@ -3373,7 +3487,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
           // runner has already settled. Do not acquire a marker that no
           // remaining finally block could release.
           if (headlessTurn.closed || headlessTurn.release) return;
-          const marks = beginScheduledTurnMarkers(sessionId);
+          const marks = beginScheduledTurnMarkers(
+            sessionId,
+            this.createScheduledAsyncQuestionNotifier(schedule, ctx),
+          );
           headlessTurn.release = marks.release;
           holder.releaseUnattendedTurn = marks.releaseTurn;
         },
@@ -3667,31 +3784,37 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // (PR #972 review P2)。凭证形态需要切换的场景无法热切；当前路由仍一致时
         // 跳过并留日志，thread/store 已错配时 fail-closed。
         try {
+          if (ctx.confirmDispatch && !await ctx.confirmDispatch()) {
+            throw new RoutineDispatchDeferredError('Teammate project changed before queued route preparation');
+          }
           assertQueuedRoute(live, routingBaseline,
             routingBaseline.resolvedSelection ? getSessionProvider(sessionId) : null, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
           await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
+          assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
+          const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
           if (
+            routeDeferred ||
             err instanceof QueuedRouteDisabledError ||
             err instanceof QueuedPiRouteSyncError ||
             err instanceof QueuedCodexThreadIdentityMismatchError ||
             err instanceof QueuedModelSwitchRebuildRequiredError
           ) {
-            // 停用轴拒绝、Pi 原生同步失败、Codex thread/store 错配、Codex context Host
-            // 需要重建都不能放行这次
-            // 新付费调用。此刻仍在 vendor dispatch 之前 —— 取消派发并让 run 以
-            // 明确错误失败收口(不含 abort 字样 ⇒ 引擎按 failed 记录)。
+            // 路由失败或 Host 顺延发生在 vendor dispatch 之前，必须取消这次发送。
+            // 保留原异常，让引擎区分失败和顺延。
             failAfterAccept(err);
             failDispatch(err);
             blockAcceptedDispatch(
               live,
-              err instanceof QueuedPiRouteSyncError
-                ? 'Pi route sync failed'
-                : err instanceof QueuedCodexThreadIdentityMismatchError
-                  ? 'Codex thread provider identity mismatch'
-                  : err instanceof QueuedModelSwitchRebuildRequiredError
-                    ? 'model switch requires session rebuild'
-                    : 'route disabled',
+              routeDeferred
+                ? 'scheduled route deferred'
+                : err instanceof QueuedPiRouteSyncError
+                  ? 'Pi route sync failed'
+                  : err instanceof QueuedCodexThreadIdentityMismatchError
+                    ? 'Codex thread provider identity mismatch'
+                    : err instanceof QueuedModelSwitchRebuildRequiredError
+                      ? 'model switch requires session rebuild'
+                      : 'route disabled',
             );
             return;
           }
@@ -3749,7 +3872,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           blockAcceptedDispatch(live, error.message);
           return;
         }
-        if (ctx.canDispatch && !ctx.canDispatch()) {
+        if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
           const error = new RoutineDispatchDeferredError(
             'Routine revision changed before dispatch',
           );
@@ -3806,8 +3929,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       },
       onDiscarded: () => {
         // 排队项未派发即被移除(用户删队列行 / stop 清队列 / pause-delete 撤项)
-        // → run 按 aborted 收尾(引擎按 /abort/i 识别错误文案)。
-        failDispatch(new Error('queued heartbeat prompt removed before dispatch (aborted)'));
+        // → run 按 aborted 收尾，周期任务仍会重排。
+        failDispatch(new ScheduleQueueInterruptedError('queued heartbeat prompt removed before dispatch (aborted)'));
       },
     });
     if ('retry' in enqueueResult) {
@@ -3915,12 +4038,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       if (dispatched) return;
       if (!sq.isPromptTracked(sessionId, clientId)) {
-        failDispatch(
-          new Error(
-            pendingRecoveryFailure !== undefined ? formatAutoResumeFailure(pendingRecoveryFailure)
-              : 'queued heartbeat prompt was dropped before dispatch (queue cleared or recovery abandoned)',
-          ),
-        );
+        failDispatch(pendingRecoveryFailure !== undefined
+          ? new Error(formatAutoResumeFailure(pendingRecoveryFailure))
+          : new ScheduleQueueInterruptedError(
+              'queued heartbeat prompt was dropped before dispatch (aborted: queue cleared or taken over by new input)',
+            ));
         return;
       }
       const waitedMs = Date.now() - queuedAt;
@@ -3979,7 +4101,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await this.notifyFailureSilent(schedule, ctx, persistent, holder.preRunHookResult);
           throw new Error(persistent);
         }
-        return this.deferFire(schedule, sessionId, 'routine-dispatch-invalidated');
+        return this.settleInvalidatedDispatch(schedule, ctx, sessionId);
       }
       // Only the initial dispatch gate proves the prompt never ran. A failure on
       // a replacement turn after acceptance must not replay the whole automation.
@@ -3991,7 +4113,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // Refused before vendor dispatch (route or engine turned off, plugin-engine task no longer
         // qualifies). A visible failure the user configured notifications for; the engine's
         // ordinary failure path records it without notifying.
-        await this.notifyFailureSilent(schedule, ctx, err.message, holder.preRunHookResult, sessionId);
+        if (!(err instanceof ScheduledBillingWaitError) || claimScheduledBillingNotice(err.providerId)) {
+          await this.notifyFailureSilent(schedule, ctx, err.message, holder.preRunHookResult, sessionId);
+        }
         throw err;
       }
       if (err instanceof QueuedDispatchTimeoutError || err instanceof QueuedSlotUnavailableError) {
@@ -4035,7 +4159,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (err instanceof RoutineDispatchDeferredError) {
           ctx.signal.removeEventListener('abort', onAbort);
-          return this.deferFire(schedule, sessionId, 'routine-dispatch-invalidated');
+          return this.settleInvalidatedDispatch(schedule, ctx, sessionId);
         }
         runError = err instanceof Error ? err.message : String(err);
       } finally {
@@ -4561,6 +4685,27 @@ export class MakerScheduleRunner implements ScheduleRunner {
   }
 
   /**
+   * Opening a non-blocking async question during a silent scheduled run means
+   * the user has a pending decision card: unsilence the run so completion
+   * notifications fire and quiet-run auto-archive does not hide the task.
+   */
+  private createScheduledAsyncQuestionNotifier(schedule: Schedule, ctx: FireContext): () => void {
+    return () => {
+      if (this.scheduler?.isRunSilenced(ctx.runId)) {
+        this.scheduler.notifyRun?.(ctx.runId);
+      }
+      if (hidesScheduledTranscript(schedule)) {
+        revealScheduledOutput({
+          kind: 'scheduler',
+          scheduleId: schedule.id,
+          scheduleName: schedule.name,
+          runId: ctx.runId,
+        });
+      }
+    };
+  }
+
+  /**
    * run 收尾共用段(直发 / 排队派发两路径共用):组装 finalRun、静默判定、
    * notifier 通知,失败以 throw 上抛给引擎标记 failed/aborted。
    */
@@ -4573,6 +4718,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     finalTextMatchesStream: boolean,
   ): Promise<FireResult> {
     const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
+    const rejectedProvider = this.rejectedBillingProviders.get(ctx.runId);
+    if (runError && rejectedProvider && isGrokBillingRejection({ message: runError })) {
+      if (!claimScheduledBillingNotice(rejectedProvider)) throw new Error(runError);
+      runError += '\n' + (this.runtime.billingWaitMessage?.() ?? 'SCHEDULE_BILLING_WAIT');
+    }
     const streamedResultText = !runError && assistantText ? assistantText : undefined;
     const resultText: string | undefined = runError
       ? undefined
@@ -4722,6 +4872,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     options: TurnCompletionWaiterOptions,
   ): TurnCompletionWaiter {
     const sessionId = initialSession.id;
+    const billingOwner = captureDataOwnerBroadcastScope();
     let assistantText = '';
     let finalTextMatchesStream = false;
     let streamContainsHiddenText = false;
@@ -4829,7 +4980,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         fail(new Error(`scheduler session ended without a terminal event (${status})`));
       };
 
-      const onSessionEvent = (owner: Session, ev: AgentEvent): void => {
+      const onSessionEvent = (owner: Session, providerAtDispatch: string | null, ev: AgentEvent): void => {
         if (owner !== currentSession) return;
         // 一个绑定会话可能在自动续跑退避期间被用户接管。waiter 只消费本 run
         // 的 scheduler turn（初始派发与 autoResume 都保留同一 origin）；其它 run、
@@ -4983,7 +5134,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
           finish();
         } else if (isTerminalAgentErrorEvent(ev)) {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          const error = extractErr(ev.data);
+          let error = formatScheduledTerminalOverloadError(ev.data) ?? this.runtime.terminalErrorText(ev.data);
+          if (owner.agentKind === 'pi' && owner.agentDeviceId && error === '404 status code (no body)') {
+            error += '\n' + this.runtime.remotePiNotFoundHint();
+          }
+          if (owner.agentKind === 'pi' && !owner.agentDeviceId && !owner.remoteHostId &&
+              isGrokBillingRejection(ev.data) && isDataOwnerBroadcastScopeCurrent(billingOwner)) {
+            const providerId = getSessionProvider(owner.id);
+            if (providerId && providerId === providerAtDispatch) {
+              rejectScheduledBilling(providerId);
+              this.rejectedBillingProviders.set(options.origin.runId, providerId);
+            }
+          }
           lastTerminalError = error;
           ignorePairedInterruptedDone = true;
           clearInterruptedDoneTimer();
@@ -5013,7 +5175,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         offStatus =
           nextSession.onStatusChange?.((status) => onSessionStatus(nextSession, status)) ??
           (() => undefined);
-        off = nextSession.onEvent((event) => onSessionEvent(nextSession, event));
+        const providerAtDispatch = getSessionProvider(nextSession.id);
+        off = nextSession.onEvent((event) => onSessionEvent(nextSession, providerAtDispatch, event));
       };
 
       // Maker is already the source of truth for same-business-id Session replacement.
@@ -5112,6 +5275,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     sessionId?: string | (() => Promise<string | undefined>),
   ): Promise<void> {
     if (
+      !(error instanceof ScheduledFireDeferredError) &&
       !ctx.signal.aborted &&
       !isAbortError(error) &&
       this.isFireOwnerStillCurrent(ctx, holder)
@@ -5220,7 +5384,7 @@ function buildScheduledRunContextInstruction(
     `firedAtUtc: ${new Date(ctx.firedAt).toISOString()}`,
     `firedAtInScheduleTimezone: ${firedAtInScheduleTimezone}`,
     'These timestamps identify when this run was triggered, not when a queued run started processing. Use the task instructions to determine the requested time range.',
-    'Unattended: nobody is watching this run. Do not call ask_user_question — decide with a stated default and list any open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the owner.',
+    'Unattended: nobody is watching this run. Do not call blocking ask_user_question / request_user_input — finish this run with a stated default. When a decision genuinely needs the user’s input, you may ask asynchronously via your non-blocking async question tool (request_user_input_async or ask_user_question_async, if available; check manage_user_questions first to avoid duplicating an unanswered question from an earlier round) and/or offer clickable cindy-ui send buttons, and still summarize the open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the owner.',
   ].join('\n');
 }
 
@@ -5245,10 +5409,6 @@ export function buildSilentRunInstruction(teammate = false): string {
     '\n\n---\n[Silent scheduled run]',
     'Successful runs do not notify by default. Do not announce routine progress. If this run needs user attention as the task instructions define it, call cindy_scheduler call_tool({ name: "schedule_notify_current_run", args: {} }), then write the concise final report. Only that final report is published.',
   ].join('');
-}
-
-function extractErr(data: unknown): string {
-  return terminalErrorText(data);
 }
 
 /**
@@ -5324,20 +5484,28 @@ interface HeadlessGhostSetupTurnGuard {
  * queued path and the direct path acquire them at different call sites; keeping
  * them in one helper stops them from diverging again.
  *
- * The unattended mark matters because ask_user_question / plan_review cards have
- * no timeout by design (nobody is watching a scheduled fire). Without it the run
- * parks on an unanswerable card until the 60min stall guard.
+ * The unattended mark matters because blocking ask_user_question / plan_review
+ * cards have no timeout by design (nobody is watching a scheduled fire).
+ * Without it the run parks on an unanswerable card until the 60min stall guard.
+ * Non-blocking async ask_user_question cards (`delivery === 'async'`) remain
+ * allowed and invoke `onAsyncQuestion` so silent runs surface to the user.
  *
  * The two halves have different lifetimes: ghost-setup suppression belongs to the
  * fire, the unattended mark must die with the turn — the session accepts a user
  * message at `done` while the run is still saving its report or notifying.
  */
-function beginScheduledTurnMarkers(sessionId: string): {
+function beginScheduledTurnMarkers(
+  sessionId: string,
+  onAsyncQuestion?: () => void,
+): {
   release: () => void;
   releaseTurn: () => void;
 } {
   const releaseGhostSetup = beginHeadlessGhostSetupTurn(sessionId);
-  const releaseUnattended = beginUnattendedTurn(sessionId);
+  const releaseUnattended = beginUnattendedTurn(
+    sessionId,
+    onAsyncQuestion ? { onAsyncQuestion } : undefined,
+  );
   let turnReleased = false;
   const releaseTurn = (): void => {
     if (turnReleased) return;
@@ -5356,6 +5524,7 @@ function beginScheduledTurnMarkers(sessionId: string): {
 function createHeadlessGhostSetupTurnGuard(
   sessionId: string,
   holder: EphemeralSessionHolder,
+  onAsyncQuestion?: () => void,
 ): HeadlessGhostSetupTurnGuard {
   let closed = false;
   let release: (() => void) | undefined;
@@ -5363,7 +5532,7 @@ function createHeadlessGhostSetupTurnGuard(
     markDispatched() {
       if (closed) return false;
       if (!release) {
-        const marks = beginScheduledTurnMarkers(sessionId);
+        const marks = beginScheduledTurnMarkers(sessionId, onAsyncQuestion);
         release = marks.release;
         holder.releaseUnattendedTurn = marks.releaseTurn;
       }
@@ -5400,6 +5569,35 @@ function buildSchedulerSendContext(
     `sessionId=${sessionId}`,
     'action=send-user-prompt',
   ].join(' ');
+}
+
+function formatScheduledTerminalOverloadError(data: unknown): string | null {
+  const record = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+  const rawMessage =
+    record?.message !== undefined && record.message !== null
+      ? String(record.message)
+      : typeof data === 'string'
+        ? data
+        : '';
+  const errorStatus = typeof record?.errorStatus === 'number' ? record.errorStatus : undefined;
+  const codexErrorInfo = typeof record?.codexErrorInfo === 'string' ? record.codexErrorInfo : undefined;
+  const reason = typeof record?.reason === 'string' ? record.reason : undefined;
+  if (
+    reason === 'output-limit' ||
+    reason === 'silent-stop-exhausted' ||
+    reason === 'tool_use_loop_detected'
+  ) {
+    return null;
+  }
+  const isOverload =
+    reason === UPSTREAM_OVERLOAD_REASON ||
+    reason === 'UPSTREAM_OVERLOADED' ||
+    reason === 'acp-overloaded' ||
+    codexErrorInfo === 'serverOverloaded' ||
+    errorStatus === 529 ||
+    isScheduleModelOverloaded(rawMessage);
+  if (!isOverload) return null;
+  return formatScheduledUpstreamOverloadError(rawMessage, errorStatus);
 }
 
 function formatAutoResumeFailure(detail?: string): string {

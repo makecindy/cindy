@@ -22,8 +22,15 @@ import {
   type ProviderShareFavoriteSource,
 } from '@cindy/device-link';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { buildPluginEngineUsagePresentation, matchPluginEngineQuotaGroup } from '@cindy/maker-shared/plugin-engine-usage';
-import type { QuotaLevel } from '@cindy/maker-shared/quota-level';
+import {
+  clampPluginQuotaPercent,
+  effectivePluginWindowMinutes,
+  pickPluginEngineQuotaPools,
+  pickPluginEngineWeeklyQuota,
+  pickPluginModelPickerWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { quotaLevelFromRemaining, strongerQuotaLevel, type QuotaLevel } from '@cindy/maker-shared/quota-level';
+import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { createPluginHarnessUsageReader, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 
@@ -82,6 +89,8 @@ export interface MobilePluginEngine {
 
 /** 已建任务下一条消息要切到的插件引擎(desktop 意图投影 targetAgentKind = 'acp')。 */
 export interface MobilePluginEngineSwitchIntent {
+  preparation?: 'preparing' | 'failed';
+  preparationError?: string;
   providerId: string;
   model: string;
   effort?: string;
@@ -393,29 +402,16 @@ export function normalizePluginEngineSwitchIntent(value: unknown): MobilePluginE
   return {
     providerId: item.providerId,
     model: item.model,
+    ...(item.preparation === 'preparing' || item.preparation === 'failed' ? { preparation: item.preparation } : {}),
+    ...(typeof item.preparationError === 'string' ? { preparationError: item.preparationError.slice(0, 4000) } : {}),
     ...(typeof item.effort === 'string' && item.effort ? { effort: item.effort } : {}),
     ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
   };
 }
 
-/** 任务来源是否允许在已有任务内切到 / 换出插件引擎（与 Desktop shared/pluginEngines 保持一致）。 */
-const PLUGIN_ENGINE_SWITCH_ALLOWED_SOURCES: ReadonlySet<string> = new Set([
-  'desktop',
-  'bot',
-  'x',
-  'feishu',
-  'telegram',
-  'discord',
-  'discord-hook',
-  'slack',
-  'wechat',
-  'dingtalk',
-  'wecom',
-  'imessage',
-]);
-
+/** 任务来源是否允许在已有任务内切到 / 换出插件引擎（与 Desktop shared/pluginEngines 保持一致：除 review 外全开放）。 */
 export function isPluginEngineSwitchSourceAllowed(source: string | null | undefined): boolean {
-  return !source || PLUGIN_ENGINE_SWITCH_ALLOWED_SOURCES.has(source);
+  return source !== 'review';
 }
 
 /** The pending target has priority over the saved execution location, including an explicit return home. */
@@ -454,6 +450,7 @@ export interface UnifiedMobilePluginEngineRow {
   favorite?: MobileModelFavorite;
 }
 
+/** One independent model pool of an engine (e.g. Antigravity's Gemini or Claude & GPT pool). */
 export interface UnifiedMobilePluginEngineQuotaGroup {
   id: string;
   label: string;
@@ -466,9 +463,16 @@ export interface UnifiedMobilePluginEngineQuotaGroup {
 
 export interface UnifiedMobilePluginEngineQuota {
   summary: string;
+  /** Sources page label aligned with built-in sourceQuota (e.g. "7d · 95% left"). */
+  sourceLabel?: string;
   remaining?: number;
   level: QuotaLevel;
   accessibilityLabel: string;
+  resetSoon?: boolean;
+  reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
+  resetParts?: string[];
+  resetDescription?: string;
+  /** True when the engine meters 2+ separate model pools; `groups` then lists each pool. */
   isMultiGroup?: boolean;
   groups?: UnifiedMobilePluginEngineQuotaGroup[];
 }
@@ -483,108 +487,156 @@ export interface UnifiedMobilePluginEngineGroup {
   rows: UnifiedMobilePluginEngineRow[];
 }
 
-/** Formats a plugin engine's usage snapshot into picker header quota readout(s) or a balance. */
+export interface PluginEnginePickerQuotaLabels {
+  formatRemaining?: (percent: number) => string;
+  formatResetIn?: (duration: string) => string;
+  resetSoonLabel?: string;
+  fallbackWindowLabel?: (windowMinutes: number | null, rawLabel: string) => string;
+}
+
+/**
+ * Formats a plugin engine's usage snapshot into picker group header + Sources page readouts,
+ * aligned with built-in subscription providers (weekly primary %, reset-soon countdown, and
+ * `[countdown, remaining]` on Sources).
+ */
 export function formatPluginEnginePickerQuota(
   usage: GhostHarnessUsage | null | undefined,
   now: number,
   language: string,
-  countdown: (resetsAtSeconds: number, now: number) => string | null,
+  countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
+  labels?: PluginEnginePickerQuotaLabels,
 ): UnifiedMobilePluginEngineQuota | undefined {
-  const presentation = buildPluginEngineUsagePresentation(usage, now);
-  if (presentation.groups.length > 0) {
-    const groups: UnifiedMobilePluginEngineQuotaGroup[] = presentation.groups.map((group) => {
-      const label = presentation.isMultiGroup
-        ? (group.shortLabel ?? group.primary.label)
-        : group.primary.label;
-      const percent = `${group.remainingPercent}%`;
-      const reset = group.primary.resetsAt ? countdown(group.primary.resetsAt / 1000, now) : null;
-      const summary = reset ? `${percent} · ${reset}` : percent;
+  if (!usage) return undefined;
+  const formatPercent = labels?.formatRemaining ?? ((percent: number) => `${percent}%`);
+  // Separate model pools (Antigravity: Gemini vs Claude & GPT) are shown per pool, each with its
+  // own weekly-first value; they are never merged into one engine-wide number.
+  const pools = pickPluginEngineQuotaPools(usage, now);
+  if (pools) {
+    const groups: UnifiedMobilePluginEngineQuotaGroup[] = pools.map((pool) => {
+      const resetsAt = pool.overview.primary?.resetsAt;
+      const reset = typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0
+        ? countdown(resetsAt / 1000, now, pool.overview.primaryWindowMinutes)
+        : null;
+      const summary = [`${pool.remaining}%`, reset].filter(Boolean).join(' · ');
       return {
-        id: group.id,
-        label,
-        remaining: group.remainingPercent,
-        level: group.level,
+        id: pool.id,
+        label: pool.label,
+        remaining: pool.remaining,
+        level: pool.level,
         reset,
         summary,
-        accessibilityLabel: [label, summary].filter(Boolean).join(' · '),
+        accessibilityLabel: [pool.label, formatPercent(pool.remaining), reset].filter(Boolean).join(' · '),
       };
     });
-    if (!presentation.isMultiGroup) {
-      const only = groups[0]!;
-      return {
-        summary: only.summary,
-        level: only.level,
-        accessibilityLabel: only.accessibilityLabel,
-        remaining: only.remaining,
-        groups,
-      };
-    }
+    const summary = groups.map((group) => `${group.label} ${group.remaining}%`).join(' · ');
     return {
-      summary: groups.map((group) => `${group.label} ${group.remaining}%`).join(' · '),
-      level: presentation.level,
+      summary,
+      sourceLabel: groups.map((group) => `${group.label} ${formatPercent(group.remaining)}`).join(' · '),
+      remaining: Math.min(...groups.map((group) => group.remaining)),
+      level: strongerQuotaLevel(...groups.map((group) => group.level)),
       accessibilityLabel: groups.map((group) => group.accessibilityLabel).join(' · '),
       isMultiGroup: true,
       groups,
     };
   }
-  const balance = presentation.balances[0];
+  const overview = pickPluginEngineWeeklyQuota(usage, now);
+  if (overview.primary) {
+    const primary = overview.primary;
+    const remaining = Math.round(clampPluginQuotaPercent(primary.remainingPercent));
+    const resetsAtSec =
+      typeof primary.resetsAt === 'number' && Number.isFinite(primary.resetsAt) && primary.resetsAt > 0
+        ? primary.resetsAt / 1000
+        : null;
+    const resetText = resetsAtSec !== null ? countdown(resetsAtSec, now, overview.primaryWindowMinutes) : null;
+    const subOverview = subscriptionQuotaOverview(
+      [{ remaining, resetsAt: resetsAtSec }],
+      now,
+    );
+    const formatRemaining = labels?.formatRemaining ?? ((percent: number) => `${percent}%`);
+    const fallbackLabel = labels?.fallbackWindowLabel
+      ? labels.fallbackWindowLabel(overview.primaryWindowMinutes, primary.label)
+      : primary.label;
+    const sourceLabel = [resetText ?? fallbackLabel, formatRemaining(remaining)]
+      .filter(Boolean)
+      .join(' · ');
+    const resetParts = labels?.formatResetIn
+      ? labels.formatResetIn('{time}').split('{time}')
+      : undefined;
+    const resetDescription =
+      subOverview.reset && resetText
+        ? [
+            labels?.formatResetIn ? labels.formatResetIn(resetText) : resetText,
+            formatRemaining(subOverview.reset.remaining),
+          ].join(' · ')
+        : undefined;
+    return {
+      summary: `${remaining}%`,
+      sourceLabel,
+      remaining,
+      level: quotaLevelFromRemaining(remaining),
+      ...(subOverview.resetSoonCount > 0 ? { resetSoon: true } : {}),
+      ...(subOverview.reset ? { reset: subOverview.reset } : {}),
+      ...(resetParts ? { resetParts } : {}),
+      ...(resetDescription ? { resetDescription } : {}),
+      accessibilityLabel: [
+        primary.label,
+        formatRemaining(remaining),
+        subOverview.resetSoonCount > 0 ? labels?.resetSoonLabel : null,
+        resetText ? (labels?.formatResetIn ? labels.formatResetIn(resetText) : resetText) : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    };
+  }
+  const balance = (usage.balances ?? []).find((row) => Number.isFinite(Number(row.amount)));
   if (!balance) return undefined;
+  const amount = Number(balance.amount);
   let formatted: string;
   try {
     formatted = new Intl.NumberFormat(language, {
       style: 'currency',
       currency: balance.currency,
       currencyDisplay: 'code',
-    }).format(balance.numericAmount);
+    }).format(amount);
   } catch {
     formatted = `${balance.currency} ${balance.amount}`;
   }
   return {
     summary: formatted,
-    level: presentation.level,
+    sourceLabel: formatted,
+    level: amount <= 0 ? 'crit' : 'normal',
     accessibilityLabel: formatted,
   };
 }
 
-/** Formats per-model quota text for a plugin engine row, matching built-in `modelQuotaLabel`. */
-export function formatPluginEngineModelQuotaLabel(
-  usage: GhostHarnessUsage | null | undefined,
-  model: { id: string; name?: string | null },
-  now: number,
-  countdown: (resetsAtSeconds: number, now: number, windowMinutes: number | null) => string | null,
-): string | undefined {
-  if (!usage || model.id === PLUGIN_ENGINE_DEFAULT_MODEL) return undefined;
-  const presentation = buildPluginEngineUsagePresentation(usage, now);
-  const group = matchPluginEngineQuotaGroup(presentation, model);
-  if (!group) return undefined;
-  const reset = group.primary.resetsAt
-    ? countdown(group.primary.resetsAt / 1000, now, group.primary.windowMinutes ?? null)
-    : null;
-  return [reset, `${group.remainingPercent}%`].filter(Boolean).join(' · ');
-}
-
-/** Formats per-model quota when a plugin engine publishes model-scoped usage windows. */
+/**
+ * Formats per-model quota for a plugin engine row, aligned with built-in `modelQuotaLabel`
+ * (prefers weekly window when present, supports explicit `models[]`, single-group, and
+ * multi-group label matching like Antigravity).
+ */
 export function formatPluginEngineModelQuota(
   usage: GhostHarnessUsage | null | undefined,
   modelId: string,
   now: number,
-  countdown: (resetsAtSeconds: number, now: number) => string | null,
+  countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
+  modelName?: string | null,
 ): string | null {
   if (!usage?.windows?.length || !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
-  const matching = usage.windows.filter(
-    (row) =>
-      (!row.resetsAt || row.resetsAt > now)
-      && Array.isArray(row.models)
-      && row.models.includes(modelId),
+  const { primary } = pickPluginModelPickerWindow(
+    usage,
+    { id: modelId, displayName: modelName },
+    now,
+    { prefer: 'weekly' },
   );
-  if (matching.length === 0) return null;
-  const first = matching.reduce<(typeof matching)[number] | undefined>(
-    (lowest, row) => (!lowest || row.remainingPercent < lowest.remainingPercent ? row : lowest),
-    undefined,
-  );
-  if (!first) return null;
-  const reset = first.resetsAt ? countdown(first.resetsAt / 1000, now) : null;
-  return [reset, `${Math.round(first.remainingPercent)}%`].filter(Boolean).join(' · ');
+  if (!primary) return null;
+  const resetsAtSec =
+    typeof primary.resetsAt === 'number' && Number.isFinite(primary.resetsAt) && primary.resetsAt > 0
+      ? primary.resetsAt / 1000
+      : null;
+  const reset = resetsAtSec !== null ? countdown(resetsAtSec, now, effectivePluginWindowMinutes(primary)) : null;
+  return [reset, `${Math.round(clampPluginQuotaPercent(primary.remainingPercent))}%`]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** 插件引擎分组：引擎名命中搜索时整组列出，否则只列命中的模型；不可用的引擎可见但不能选。 */
@@ -596,7 +648,7 @@ export function buildPluginEngineGroups(
     effort(id: PluginEngineEffort): string;
     unavailable(name: string, hint?: string): string;
     remoteTitle?(engineName: string, deviceName: string): string;
-    modelQuota?(engine: MobilePluginEngine, modelId: string): string | null;
+    modelQuota?(engine: MobilePluginEngine, modelId: string, modelName?: string): string | null;
   },
 ): UnifiedMobilePluginEngineGroup[] {
   const needle = query.trim().toLowerCase();
@@ -622,7 +674,7 @@ export function buildPluginEngineGroups(
       .map((model): UnifiedMobilePluginEngineRow => {
         const selected = !!active && active.modelId === model.id;
         const effort = resolvePluginEngineEffort(engine, model.id, selected ? active?.effort : undefined);
-        const quotaLabel = labels.modelQuota?.(engine, model.id) ?? null;
+        const quotaLabel = labels.modelQuota?.(engine, model.id, model.isDefault ? undefined : model.displayName) ?? null;
         return {
           key: `${choiceKey}#${model.id}`,
           providerId: engine.providerId,
@@ -668,7 +720,7 @@ export function resolveMobilePluginEngineFavorite(
   labels: {
     defaultModel: string;
     effort(id: PluginEngineEffort): string;
-    modelQuota?(engine: MobilePluginEngine, modelId: string): string | null;
+    modelQuota?(engine: MobilePluginEngine, modelId: string, modelName?: string): string | null;
   },
 ): UnifiedMobilePluginEngineRow | null {
   let engine: MobilePluginEngine | undefined;
@@ -709,7 +761,7 @@ export function resolveMobilePluginEngineFavorite(
   }
   const effort = resolvePluginEngineEffort(engine, item.modelId, item.effort);
   const deviceLabel = engine.deviceId ? (engine.deviceName ?? engine.deviceId) : null;
-  const quotaLabel = labels.modelQuota?.(engine, item.modelId) ?? null;
+  const quotaLabel = labels.modelQuota?.(engine, item.modelId, item.modelId === PLUGIN_ENGINE_DEFAULT_MODEL ? undefined : title) ?? null;
   return {
     key: item.uid,
     providerId: engine.providerId,
@@ -754,15 +806,119 @@ const EMPTY_ENGINES: MobilePluginEngine[] = [];
 const EMPTY_ENTRY: CacheEntry = { engines: EMPTY_ENGINES, supported: false };
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<void>>();
+const deviceInvalidationGen = new Map<string, number>();
+const deviceLoadedGen = new Map<string, number>();
+const rereadAfterInFlight = new Set<string>();
 const controlledCache = new Map<string, CacheEntry>();
 const controlledInFlight = new Map<string, Promise<void>>();
 const controlledLastReadAt = new Map<string, number>();
+const controlledSourceInvalidationGen = new Map<string, number>();
+const controlledSourceLoadedGen = new Map<string, number>();
+const controlledRereadAfterInFlight = new Set<string>();
 const controlledLocationsCache = new Map<string, ControlledPluginEngineLocation[]>();
 const controlledLocationsInFlight = new Map<string, Promise<ControlledPluginEngineLocation[]>>();
 const controlledLocationsReadAt = new Map<string, number>();
+const controlledHostInvalidationGen = new Map<string, number>();
+const controlledLocationsInvalidationGen = new Map<string, number>();
+const controlledLocationsLoadedGen = new Map<string, number>();
+const controlledLocationsRereadAfterInFlight = new Set<string>();
 const CONTROLLED_REREAD_MS = 15_000;
+/** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
+export const MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
+const pushNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const deviceNotifyVersion = new Map<string, number>();
+const controlledNotifyVersion = new Map<string, number>();
+const activeDeviceReaders = new Map<string, number>();
+const activeControlledReaders = new Map<string, number>();
 const listeners = new Set<() => void>();
+const invalidationListeners = new Set<() => void>();
 let version = 0;
+
+function retainCount(map: Map<string, number>, key: string): () => void {
+  map.set(key, (map.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (map.get(key) ?? 0) - 1;
+    if (next <= 0) map.delete(key);
+    else map.set(key, next);
+  };
+}
+
+export function retainActivePluginEngineReader(deviceId: string): () => void {
+  if (!deviceId) return () => {};
+  return retainCount(activeDeviceReaders, deviceId);
+}
+
+export function retainActiveControlledPluginEngineReader(controlledDeviceId: string): () => void {
+  if (!controlledDeviceId) return () => {};
+  return retainCount(activeControlledReaders, controlledDeviceId);
+}
+
+export function hasActiveDeviceReader(deviceId: string): boolean {
+  return (activeDeviceReaders.get(deviceId) ?? 0) > 0;
+}
+
+export function hasActiveControlledReader(controlledDeviceId: string): boolean {
+  return (activeControlledReaders.get(controlledDeviceId) ?? 0) > 0;
+}
+
+function isPluginEngineCacheStale(deviceId: string): boolean {
+  return (deviceInvalidationGen.get(deviceId) ?? 0) > (deviceLoadedGen.get(deviceId) ?? 0);
+}
+
+function controlledReadGen(controlledDeviceId: string, agentDeviceId: string): number {
+  const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
+  return (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0)
+    + (controlledSourceInvalidationGen.get(key) ?? 0);
+}
+
+function isControlledPluginEngineCacheStale(controlledDeviceId: string, agentDeviceId: string): boolean {
+  const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
+  return controlledReadGen(controlledDeviceId, agentDeviceId) > (controlledSourceLoadedGen.get(key) ?? 0);
+}
+
+function controlledLocationsReadGen(controlledDeviceId: string): number {
+  return (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0)
+    + (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0);
+}
+
+function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
+  return controlledLocationsReadGen(controlledDeviceId)
+    > (controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0);
+}
+
+function clearPushNotifyTimers(): void {
+  for (const timer of pushNotifyTimers.values()) clearTimeout(timer);
+  pushNotifyTimers.clear();
+  for (const timer of trailingReadTimers.values()) clearTimeout(timer);
+  trailingReadTimers.clear();
+}
+
+function scheduleTrailingRead(key: string, work: () => void): void {
+  if (trailingReadTimers.has(key)) return;
+  const timer = setTimeout(() => {
+    if (trailingReadTimers.get(key) === timer) trailingReadTimers.delete(key);
+    work();
+  }, MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  trailingReadTimers.set(key, timer);
+}
+
+function scheduleCoalescedInvalidationNotify(key: string, bumpTargets: () => void): void {
+  // Keep the first deadline so continuous bursts refresh every 250ms instead of stalling.
+  if (pushNotifyTimers.has(key)) return;
+  const timer = setTimeout(() => {
+    if (pushNotifyTimers.get(key) === timer) pushNotifyTimers.delete(key);
+    bumpTargets();
+    for (const listener of invalidationListeners) listener();
+    publish();
+  }, MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  pushNotifyTimers.set(key, timer);
+}
 
 export interface ControlledPluginEngineLocation {
   agentDeviceId: string;
@@ -929,7 +1085,12 @@ export function loadControlledPluginEngines(
   controlledDeviceId: string,
   agentDeviceId: string,
   invoke: RemoteInvoke,
-  options?: { force?: boolean; deviceName?: string; favoriteSource?: ProviderShareFavoriteSource },
+  options?: {
+    force?: boolean;
+    deviceName?: string;
+    favoriteSource?: ProviderShareFavoriteSource;
+    isActive?: () => boolean;
+  },
 ): Promise<void> {
   ensureOwnerSubscription();
   const owner = getMobileAuthOwner();
@@ -941,9 +1102,11 @@ export function loadControlledPluginEngines(
   if (existing) return existing;
   const now = Date.now();
   const lastRead = controlledLastReadAt.get(key) ?? 0;
-  if (!options?.force && controlledCache.has(key) && now - lastRead < CONTROLLED_REREAD_MS) {
+  const stale = isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
+  if (!options?.force && !stale && controlledCache.has(key) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve();
   }
+  const startGen = controlledReadGen(controlledDeviceId, agentDeviceId);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{
     op: 'read',
     agentDeviceId,
@@ -952,7 +1115,9 @@ export function loadControlledPluginEngines(
   }])
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
-      controlledLastReadAt.set(key, Date.now());
+      const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
+      controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
+      if (currentGen === startGen) controlledLastReadAt.set(key, Date.now());
       const offered = normalizeOfferedRemotePluginEngines(raw, {
         deviceId: agentDeviceId,
         deviceName: options?.deviceName,
@@ -962,33 +1127,64 @@ export function loadControlledPluginEngines(
     })
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
-      controlledLastReadAt.set(key, Date.now());
-      if (shouldEvictControlledCatalogError(error) || !controlledCache.has(key)) {
+      if (shouldEvictControlledCatalogError(error)) {
+        if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
+          controlledLastReadAt.set(key, Date.now());
+        }
+        setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
+      } else if (!controlledCache.has(key)) {
         setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
       }
     })
     .finally(() => {
-      if (controlledInFlight.get(key) === run) controlledInFlight.delete(key);
+      if (controlledInFlight.get(key) === run) {
+        controlledInFlight.delete(key);
+        const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
+        if (
+          controlledRereadAfterInFlight.delete(key)
+          && isMobileAuthOwnerCurrent(owner)
+          && checkActive()
+        ) {
+          scheduleTrailingRead(`controlled:${key}`, () => {
+            if (
+              isMobileAuthOwnerCurrent(owner)
+              && checkActive()
+              && isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+            ) {
+              void loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
+            }
+          });
+        }
+      }
     });
   controlledInFlight.set(key, run);
   return run;
 }
 
-/** Prefetch a remote/shared plugin engine catalog once for task list icon resolution. */
+/** Prefetch a remote/shared plugin engine catalog once (or when invalidated) for task list icon resolution. */
 export function prefetchControlledPluginEngineIcons(
   controlledDeviceId: string,
   agentDeviceId: string,
   invoke: RemoteInvoke,
+  options?: { isActive?: () => boolean; onlyStale?: boolean },
 ): Promise<void> {
-  return getCachedControlledPluginEngines(controlledDeviceId, agentDeviceId).length
+  if (options?.onlyStale) {
+    return isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+      ? loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options)
+      : Promise.resolve();
+  }
+  const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
+  return Boolean(controlledCache.get(key)?.engines.length)
+    && !isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
     ? Promise.resolve()
-    : loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke);
+    : loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
 }
 
 function loadControlledPluginEngineLocations(
   controlledDeviceId: string,
   invoke: RemoteInvoke,
   force = false,
+  isActive?: () => boolean,
 ): Promise<ControlledPluginEngineLocation[]> {
   ensureOwnerSubscription();
   const owner = getMobileAuthOwner();
@@ -999,9 +1195,11 @@ function loadControlledPluginEngineLocations(
   if (existing) return existing;
   const now = Date.now();
   const lastRead = controlledLocationsReadAt.get(controlledDeviceId) ?? 0;
-  if (!force && controlledLocationsCache.has(controlledDeviceId) && now - lastRead < CONTROLLED_REREAD_MS) {
+  const stale = isControlledLocationsCacheStale(controlledDeviceId);
+  if (!force && !stale && controlledLocationsCache.has(controlledDeviceId) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
   }
+  const startGen = controlledLocationsReadGen(controlledDeviceId);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{ op: 'locations' }])
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
@@ -1010,7 +1208,9 @@ function loadControlledPluginEngineLocations(
         raw && typeof raw === 'object' && !Array.isArray(raw)
         && (raw as { status?: unknown }).status === 'degraded'
       );
-      controlledLocationsReadAt.set(controlledDeviceId, Date.now());
+      const currentGen = controlledLocationsReadGen(controlledDeviceId);
+      controlledLocationsLoadedGen.set(controlledDeviceId, Math.max(controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0, startGen));
+      if (currentGen === startGen) controlledLocationsReadAt.set(controlledDeviceId, Date.now());
       const previous = controlledLocationsCache.get(controlledDeviceId);
       const changed = !previous || JSON.stringify(previous) !== JSON.stringify(parsed);
       if (changed) controlledLocationsCache.set(controlledDeviceId, parsed);
@@ -1022,8 +1222,10 @@ function loadControlledPluginEngineLocations(
     })
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
-      controlledLocationsReadAt.set(controlledDeviceId, Date.now());
       if (shouldEvictControlledCatalogError(error)) {
+        if (controlledLocationsReadGen(controlledDeviceId) === startGen) {
+          controlledLocationsReadAt.set(controlledDeviceId, Date.now());
+        }
         const previous = controlledLocationsCache.get(controlledDeviceId);
         const changed = !previous || previous.length > 0;
         controlledLocationsCache.set(controlledDeviceId, []);
@@ -1039,6 +1241,30 @@ function loadControlledPluginEngineLocations(
     .finally(() => {
       if (controlledLocationsInFlight.get(controlledDeviceId) === run) {
         controlledLocationsInFlight.delete(controlledDeviceId);
+        const checkActive = isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
+        if (
+          controlledLocationsRereadAfterInFlight.delete(controlledDeviceId)
+          && isMobileAuthOwnerCurrent(owner)
+          && checkActive()
+        ) {
+          scheduleTrailingRead(`locations:${controlledDeviceId}`, () => {
+            if (
+              !isMobileAuthOwnerCurrent(owner)
+              || !checkActive()
+              || !isControlledLocationsCacheStale(controlledDeviceId)
+            ) return;
+            void loadControlledPluginEngineLocations(controlledDeviceId, invoke, false, isActive).then((nextLocs) => {
+              if (!isMobileAuthOwnerCurrent(owner) || nextLocs.length === 0) return;
+              // Wake active `useControlledRemotePluginEngines` so any newly discovered locations
+              // immediately load their plugin engine catalogues.
+              controlledNotifyVersion.set(
+                controlledDeviceId,
+                (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1,
+              );
+              for (const listener of invalidationListeners) listener();
+            });
+          });
+        }
       }
     });
   controlledLocationsInFlight.set(controlledDeviceId, run);
@@ -1088,14 +1314,89 @@ export function usePluginEngineCacheVersion(): number {
   return useSyncExternalStore(subscribe, getVersion, getVersion);
 }
 
+function subscribeInvalidations(listener: () => void): () => void {
+  invalidationListeners.add(listener);
+  return () => { invalidationListeners.delete(listener); };
+}
+
+export function usePluginEngineInvalidationVersion(deviceId: string | null | undefined): number {
+  const getSnapshot = useCallback(
+    () => (deviceId ? deviceNotifyVersion.get(deviceId) ?? 0 : 0),
+    [deviceId],
+  );
+  return useSyncExternalStore(subscribeInvalidations, getSnapshot, getSnapshot);
+}
+
+export function useControlledPluginEngineInvalidationVersion(controlledDeviceId: string | null | undefined): number {
+  const getSnapshot = useCallback(
+    () => (controlledDeviceId ? controlledNotifyVersion.get(controlledDeviceId) ?? 0 : 0),
+    [controlledDeviceId],
+  );
+  return useSyncExternalStore(subscribeInvalidations, getSnapshot, getSnapshot);
+}
+
+export function usePluginEnginesInvalidationSignature(
+  localDeviceIds: readonly string[],
+  remoteHostDeviceIds: readonly string[],
+): string {
+  const localKey = localDeviceIds.join('\n');
+  const remoteKey = remoteHostDeviceIds.join('\n');
+  const getSnapshot = useCallback(() => {
+    const locals = localKey
+      ? localKey.split('\n').map((id) => `${deviceNotifyVersion.get(id) ?? 0}`).join(',')
+      : '';
+    const remotes = remoteKey
+      ? remoteKey.split('\n').map((id) => `${controlledNotifyVersion.get(id) ?? 0}`).join(',')
+      : '';
+    return `${locals}|${remotes}`;
+  }, [localKey, remoteKey]);
+  return useSyncExternalStore(subscribeInvalidations, getSnapshot, getSnapshot);
+}
+
+const pendingAffectedHostsBySource = new Map<string, Set<string>>();
+let mobileAppForeground = true;
+const appForegroundListeners = new Set<() => void>();
+
+/** Driven by DeviceLinkContext's AppState listener so every plugin-engine hook pauses push refreshes in background. */
+export function setMobileAppForegroundForPluginEngines(active: boolean): void {
+  if (mobileAppForeground === active) return;
+  mobileAppForeground = active;
+  for (const listener of appForegroundListeners) listener();
+}
+
+function useMobileAppForeground(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      appForegroundListeners.add(listener);
+      return () => { appForegroundListeners.delete(listener); };
+    },
+    () => mobileAppForeground,
+    () => mobileAppForeground,
+  );
+}
+
 /** 退出账号 / 切换账号时清掉，不把上一个账号的电脑引擎带过去。 */
 export function clearPluginEngineCache(): void {
+  clearPushNotifyTimers();
+  pendingAffectedHostsBySource.clear();
+  deviceNotifyVersion.clear();
+  controlledNotifyVersion.clear();
   lastRefreshAt.clear();
   inFlight.clear();
+  deviceInvalidationGen.clear();
+  deviceLoadedGen.clear();
+  rereadAfterInFlight.clear();
   controlledInFlight.clear();
   controlledLastReadAt.clear();
+  controlledSourceInvalidationGen.clear();
+  controlledSourceLoadedGen.clear();
+  controlledRereadAfterInFlight.clear();
   controlledLocationsInFlight.clear();
   controlledLocationsReadAt.clear();
+  controlledHostInvalidationGen.clear();
+  controlledLocationsInvalidationGen.clear();
+  controlledLocationsLoadedGen.clear();
+  controlledLocationsRereadAfterInFlight.clear();
   const hadData = cache.size > 0 || controlledCache.size > 0 || controlledLocationsCache.size > 0;
   if (!hadData) return;
   cache.clear();
@@ -1104,38 +1405,171 @@ export function clearPluginEngineCache(): void {
   publish();
 }
 
+/**
+ * Mark a computer's cached plugin engines stale after a `maker:plugin-engines:changed` push.
+ * Retains the last known list until re-read so UI labels/icons do not flicker, preserves the
+ * 60s picker refresh cooldown, and coalesces rapid push bursts for only affected consumers.
+ */
+export function invalidatePluginEnginesCache(deviceId: string): void {
+  if (!deviceId) return;
+  deviceInvalidationGen.set(deviceId, (deviceInvalidationGen.get(deviceId) ?? 0) + 1);
+  if (inFlight.has(deviceId)) rereadAfterInFlight.add(deviceId);
+  let pendingHosts = pendingAffectedHostsBySource.get(deviceId);
+  if (!pendingHosts) {
+    pendingHosts = new Set<string>();
+    pendingAffectedHostsBySource.set(deviceId, pendingHosts);
+  }
+  const controlledKeys = new Set([
+    ...controlledLastReadAt.keys(),
+    ...controlledCache.keys(),
+    ...controlledInFlight.keys(),
+  ]);
+  for (const key of controlledKeys) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && pair[1] === deviceId) {
+        controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
+        controlledLastReadAt.delete(key);
+        pendingHosts.add(pair[0]);
+        if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
+      }
+    } catch {
+      // ignore malformed key
+    }
+  }
+  scheduleCoalescedInvalidationNotify(`device:${deviceId}`, () => {
+    deviceNotifyVersion.set(deviceId, (deviceNotifyVersion.get(deviceId) ?? 0) + 1);
+    const hosts = pendingAffectedHostsBySource.get(deviceId);
+    pendingAffectedHostsBySource.delete(deviceId);
+    if (hosts) {
+      for (const hostId of hosts) {
+        controlledNotifyVersion.set(hostId, (controlledNotifyVersion.get(hostId) ?? 0) + 1);
+      }
+    }
+  });
+}
+
+/** Mark routed plugin-engine caches stale for a controlled task computer (scoped to one source when provided). */
+export function invalidateControlledPluginEnginesCache(controlledDeviceId: string, sourceDeviceId?: string): void {
+  if (!controlledDeviceId) return;
+  if (sourceDeviceId) {
+    const key = controlledPluginEngineCacheKey(controlledDeviceId, sourceDeviceId);
+    controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
+    controlledLastReadAt.delete(key);
+    if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
+    const knownLocations = controlledLocationsCache.get(controlledDeviceId);
+    if (!knownLocations || !knownLocations.some((loc) => loc.agentDeviceId === sourceDeviceId)) {
+      controlledLocationsInvalidationGen.set(
+        controlledDeviceId,
+        (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
+      );
+      controlledLocationsReadAt.delete(controlledDeviceId);
+      if (controlledLocationsInFlight.has(controlledDeviceId)) {
+        controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
+      }
+    }
+    scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
+      controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
+    });
+    return;
+  }
+  controlledHostInvalidationGen.set(
+    controlledDeviceId,
+    (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
+  );
+  controlledLocationsReadAt.delete(controlledDeviceId);
+  if (controlledLocationsInFlight.has(controlledDeviceId)) {
+    controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
+  }
+  const controlledKeys = new Set([
+    ...controlledLastReadAt.keys(),
+    ...controlledCache.keys(),
+    ...controlledInFlight.keys(),
+  ]);
+  for (const key of controlledKeys) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && pair.length === 2 && pair[0] === controlledDeviceId) {
+        controlledLastReadAt.delete(key);
+        if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
+      }
+    } catch {
+      // ignore malformed key
+    }
+  }
+  scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
+    controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
+  });
+}
+
 export interface PluginEngineReader {
   listPluginEngines(): Promise<MobilePluginEngine[]>;
   refreshPluginEngines(): Promise<void>;
 }
 
 /** 同一台电脑并发只读一次；临时断开时保留最后一次读到的引擎。 */
-export function loadPluginEngines(deviceId: string, reader: PluginEngineReader): Promise<void> {
+export function loadPluginEngines(
+  deviceId: string,
+  reader: PluginEngineReader,
+  options?: { isActive?: () => boolean },
+): Promise<void> {
   ensureOwnerSubscription();
   const owner = getMobileAuthOwner();
   if (!owner.accountId) return Promise.resolve();
   const existing = inFlight.get(deviceId);
   if (existing) return existing;
+  const startGen = deviceInvalidationGen.get(deviceId) ?? 0;
   const run = reader.listPluginEngines()
     .then((engines) => {
-      if (isMobileAuthOwnerCurrent(owner)) setCachedPluginEngines(deviceId, engines, true);
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      deviceLoadedGen.set(deviceId, Math.max(deviceLoadedGen.get(deviceId) ?? 0, startGen));
+      setCachedPluginEngines(deviceId, engines, true);
     })
     .catch(() => {
-      // 旧电脑没有这个 channel，或读失败：保留已读到的列表，从没读到时就是空列表。
+      // 旧电脑没有这个 channel，或读失败：保留已读到的列表与失效标记以便下次重试。
       if (isMobileAuthOwnerCurrent(owner) && !cache.has(deviceId)) {
         setCachedPluginEngines(deviceId, [], false);
       }
     })
     .finally(() => {
-      if (inFlight.get(deviceId) === run) inFlight.delete(deviceId);
+      if (inFlight.get(deviceId) === run) {
+        inFlight.delete(deviceId);
+        const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));
+        if (
+          rereadAfterInFlight.delete(deviceId)
+          && isMobileAuthOwnerCurrent(owner)
+          && checkActive()
+        ) {
+          scheduleTrailingRead(`device:${deviceId}`, () => {
+            if (
+              isMobileAuthOwnerCurrent(owner)
+              && checkActive()
+              && isPluginEngineCacheStale(deviceId)
+            ) {
+              void loadPluginEngines(deviceId, reader, options);
+            }
+          });
+        }
+      }
     });
   inFlight.set(deviceId, run);
   return run;
 }
 
-/** Lists with plugin tasks share one initial catalogue read per device. */
-export function prefetchPluginEngineIcons(deviceId: string, reader: PluginEngineReader): Promise<void> {
-  return getCachedPluginEngines(deviceId).length ? Promise.resolve() : loadPluginEngines(deviceId, reader);
+/** Lists with plugin tasks share one initial catalogue read per device (and re-read when invalidated). */
+export function prefetchPluginEngineIcons(
+  deviceId: string,
+  reader: PluginEngineReader,
+  options?: { isActive?: () => boolean; onlyStale?: boolean },
+): Promise<void> {
+  if (options?.onlyStale) {
+    return isPluginEngineCacheStale(deviceId)
+      ? loadPluginEngines(deviceId, reader, options)
+      : Promise.resolve();
+  }
+  return Boolean(cache.get(deviceId)?.engines.length) && !isPluginEngineCacheStale(deviceId)
+    ? Promise.resolve()
+    : loadPluginEngines(deviceId, reader, options);
 }
 
 /** 插件重新上报模型需要一点时间：请求后只再读一次，不轮询。 */
@@ -1151,16 +1585,27 @@ function ensureOwnerSubscription(): void {
 }
 
 /** 模型选择器打开：读当前列表，并请那台电脑的插件重新上报模型(那台按插件冷却)。 */
-export function refreshPluginEnginesForPicker(deviceId: string, reader: PluginEngineReader, now = Date.now()): void {
+export function refreshPluginEnginesForPicker(
+  deviceId: string,
+  reader: PluginEngineReader,
+  now = Date.now(),
+  options?: { isActive?: () => boolean },
+): void {
   const owner = getMobileAuthOwner();
-  void loadPluginEngines(deviceId, reader).then(() => {
-    if (!isMobileAuthOwnerCurrent(owner) || !cache.get(deviceId)?.engines.length) return;
+  void loadPluginEngines(deviceId, reader, options).then(() => {
+    if (
+      !isMobileAuthOwnerCurrent(owner)
+      || !(options?.isActive?.() ?? true)
+      || !cache.get(deviceId)?.engines.length
+    ) return;
     const last = lastRefreshAt.get(deviceId) ?? 0;
     if (now - last < REFRESH_MIN_INTERVAL_MS) return;
     lastRefreshAt.set(deviceId, now);
     void reader.refreshPluginEngines().catch(() => undefined);
     setTimeout(() => {
-      if (isMobileAuthOwnerCurrent(owner)) void loadPluginEngines(deviceId, reader);
+      if (isMobileAuthOwnerCurrent(owner) && (options?.isActive?.() ?? true)) {
+        void loadPluginEngines(deviceId, reader, options);
+      }
     }, REFRESH_REREAD_DELAY_MS);
   });
 }
@@ -1192,16 +1637,28 @@ export function usePluginEngines(
   reader: PluginEngineReader | null,
   deviceId: string | null | undefined,
   enabled: boolean,
+  pushRefreshActive: boolean,
 ): { engines: readonly MobilePluginEngine[]; refresh(): void } {
   useSyncExternalStore(subscribe, getVersion, getVersion);
+  const currentInvalidationVersion = usePluginEngineInvalidationVersion(deviceId);
+  const appForeground = useMobileAppForeground();
   const active = enabled && !!deviceId && !!reader;
+  const visible = active && pushRefreshActive && appForeground;
   useEffect(() => {
-    if (!active || cache.has(deviceId!)) return;
-    void loadPluginEngines(deviceId!, reader!);
-  }, [active, deviceId, reader]);
+    if (!visible) return;
+    return retainActivePluginEngineReader(deviceId!);
+  }, [visible, deviceId]);
+  useEffect(() => {
+    if (!visible || (cache.get(deviceId!)?.supported === true && !isPluginEngineCacheStale(deviceId!))) return;
+    void loadPluginEngines(deviceId!, reader!, { isActive: () => hasActiveDeviceReader(deviceId!) });
+  }, [visible, deviceId, reader, currentInvalidationVersion]);
   const refresh = useCallback(() => {
-    if (active) refreshPluginEnginesForPicker(deviceId!, reader!);
-  }, [active, deviceId, reader]);
+    if (visible) {
+      refreshPluginEnginesForPicker(deviceId!, reader!, Date.now(), {
+        isActive: () => hasActiveDeviceReader(deviceId!),
+      });
+    }
+  }, [visible, deviceId, reader]);
   return { engines: active ? getCachedPluginEngines(deviceId) : EMPTY_ENGINES, refresh };
 }
 
@@ -1212,8 +1669,11 @@ export function usePluginEngines(
 export function useControlledRemotePluginEngines(input: {
   controlledDeviceId: string | null | undefined;
   enabled: boolean;
+  /** False when the hosting screen is covered or the app is backgrounded; pauses push refreshes until visible. */
+  pushRefreshActive: boolean;
   /** True when the model picker is open and should discover all remote/shared sources. */
   discoverAll?: boolean;
+  refreshOnDiscoveryOpen?: boolean;
   invoke: RemoteInvoke | null;
   remoteCatalogs?: readonly RemoteAgentCatalog[];
   keepDeviceIds?: readonly string[];
@@ -1225,21 +1685,36 @@ export function useControlledRemotePluginEngines(input: {
 } {
   const snapshotVersion = useSyncExternalStore(subscribe, getVersion, getVersion);
   const controlledDeviceId = input.controlledDeviceId || '';
+  const currentInvalidationVersion = useControlledPluginEngineInvalidationVersion(controlledDeviceId);
+  const appForeground = useMobileAppForeground();
   const active = input.enabled && !!controlledDeviceId && !!input.invoke && !isSharedTaskPeer(controlledDeviceId);
+  const visible = active && input.pushRefreshActive !== false && appForeground;
   const discoverAll = input.discoverAll === true;
   const keepKey = (input.keepDeviceIds ?? []).filter(Boolean).join('\n');
   const [locationsSettled, setLocationsSettled] = useState(false);
   const remoteCatalogsRef = useRef(input.remoteCatalogs);
   remoteCatalogsRef.current = input.remoteCatalogs;
 
-  const fetchAll = useCallback((force: boolean) => {
+  useEffect(() => {
+    if (!visible) return;
+    return retainActiveControlledPluginEngineReader(controlledDeviceId);
+  }, [visible, controlledDeviceId]);
+
+  const fetchAll = useCallback((
+    force: boolean,
+    isActive?: () => boolean,
+    onlyStale = false,
+  ) => {
     if (!active || !input.invoke) return;
     const invoke = input.invoke;
     const keepIds = keepKey ? keepKey.split('\n') : [];
     const loadSources = async () => {
-      const locations = discoverAll
-        ? await loadControlledPluginEngineLocations(controlledDeviceId, invoke, force)
+      const shouldReadLocations = discoverAll
+        && (!onlyStale || !controlledLocationsCache.has(controlledDeviceId) || isControlledLocationsCacheStale(controlledDeviceId));
+      const locations = shouldReadLocations
+        ? await loadControlledPluginEngineLocations(controlledDeviceId, invoke, force, isActive)
         : (controlledLocationsCache.get(controlledDeviceId) ?? []);
+      if (isActive && !isActive()) return;
       const targets = new Map<string, ControlledPluginEngineLocation>();
       if (discoverAll) {
         for (const loc of locations) targets.set(loc.agentDeviceId, loc);
@@ -1255,28 +1730,49 @@ export function useControlledRemotePluginEngines(input: {
           });
         }
       }
+      const toRead = onlyStale
+        ? [...targets.values()].filter((loc) =>
+          !controlledCache.has(controlledPluginEngineCacheKey(controlledDeviceId, loc.agentDeviceId))
+          || isControlledPluginEngineCacheStale(controlledDeviceId, loc.agentDeviceId))
+        : [...targets.values()];
       await Promise.all(
-        [...targets.values()].map((loc) =>
+        toRead.map((loc) =>
           loadControlledPluginEngines(controlledDeviceId, loc.agentDeviceId, invoke, {
             force,
             deviceName: loc.name,
             favoriteSource: loc.favoriteSource,
+            isActive,
           }),
         ),
       );
-      setLocationsSettled(true);
+      if (!isActive || isActive()) setLocationsSettled(true);
     };
     void loadSources();
   }, [active, controlledDeviceId, discoverAll, input.invoke, keepKey]);
 
+  const lastInvalidationVersionRef = useRef(currentInvalidationVersion);
+  const openDiscoveryDevice = useRef<string | null>(null);
   useEffect(() => {
-    if (!active) return;
-    fetchAll(false);
-  }, [active, fetchAll, input.connectionEpoch]);
+    const openingDevice = visible && discoverAll && input.refreshOnDiscoveryOpen ? controlledDeviceId : null;
+    const force = openingDevice !== null && openingDevice !== openDiscoveryDevice.current;
+    openDiscoveryDevice.current = openingDevice;
+    if (!visible) return;
+    fetchAll(force, () => hasActiveControlledReader(controlledDeviceId), false);
+    lastInvalidationVersionRef.current = currentInvalidationVersion;
+  }, [visible, controlledDeviceId, fetchAll, input.connectionEpoch, discoverAll, input.refreshOnDiscoveryOpen]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (currentInvalidationVersion === lastInvalidationVersionRef.current) return;
+    lastInvalidationVersionRef.current = currentInvalidationVersion;
+    // Push-driven invalidations only re-read the affected stale route(s) without forcing
+    // a TTL locations/all-sources sweep across unrelated execution computers.
+    fetchAll(false, () => hasActiveControlledReader(controlledDeviceId), true);
+  }, [visible, controlledDeviceId, fetchAll, currentInvalidationVersion]);
 
   const refresh = useCallback(() => {
-    fetchAll(true);
-  }, [fetchAll]);
+    if (visible) fetchAll(true, () => hasActiveControlledReader(controlledDeviceId));
+  }, [visible, controlledDeviceId, fetchAll]);
 
   const engines = useMemo(() => {
     if (!active) return EMPTY_ENGINES;

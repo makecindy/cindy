@@ -45,3 +45,47 @@ describe('模型选择器的来源声明', () => {
     expect(sources.filter(({ text }) => /remoteAgent=\{undefined\}/.test(text)).map(({ file }) => file)).toEqual([]);
   });
 });
+
+/**
+ * 每个入口声明用途(model-selector-unified §1.2 入口表)，界面由用途决定。类型要求必填；
+ * 这里把「哪个文件是哪种用途」锁成清单，改用途或新增入口必须同时改这里和规格里的入口表。
+ */
+const ENTRY_PURPOSES: Record<string, string[]> = {
+  'cindy-brain/OneshotModelPinPicker.tsx': ['model-only'],
+  'cindy-brain/PluginModelPickerHost.tsx': ['one-shot'],
+  // 能建任务的插件存完整配置；只有快问快答的插件只选模型。
+  'cindy-brain/PluginTaskPrefs.tsx': ['model-only', 'task-config'],
+  'components/chat/ForkTargetPicker.tsx': ['task-config'],
+  'components/chat/GhostCardModelSelect.tsx': ['one-shot'],
+  'components/new-chat/ChatInput.tsx': ['chat'],
+  'components/settings/HookWorkspacePrefsEditor.tsx': ['im-config'],
+  'components/settings/ImChatSettingsSection.tsx': ['im-config'],
+  'components/settings/ImDefaultSettingsSection.tsx': ['im-config'],
+  'components/settings/ModelGroupsSection.tsx': ['route-source'],
+  'components/settings/SubagentModelSection.tsx': ['model-only'],
+  'features/bots/BotModelChainEditor.tsx': ['task-config'],
+  'features/cc-agent/CreateWorkerPopover.tsx': ['task-config'],
+  'features/cloud-settings/CloudImSettings.tsx': ['im-config'],
+  'features/scheduler/components/ScheduleChips.tsx': ['task-config'],
+};
+
+describe('模型选择器的用途声明', () => {
+  it('每个入口都写明用途，且与入口表一致', () => {
+    const found: Record<string, string[]> = {};
+    const missing: string[] = [];
+    for (const { file, text } of sources) {
+      if (file === 'components/new-chat/ModelSelector.tsx' || file === 'components/new-chat/ModelRouteSelector.tsx') continue;
+      for (const match of text.matchAll(/<(ModelSelector|ModelSelectorContent|ModelRouteSelector|ModelRouteSelectorContent)\b([^]*?)(\/?>)/g)) {
+        const declared = /\spurpose=(?:"([a-z-]+)"|\{([^}]*)\})/.exec(match[2] ?? '');
+        const purposes = declared?.[1] ? [declared[1]] : [...(declared?.[2] ?? '').matchAll(/'([a-z-]+)'/g)].map((m) => m[1]!);
+        if (purposes.length === 0) {
+          missing.push(`${file}:${text.slice(0, match.index).split('\n').length}`);
+          continue;
+        }
+        found[file] = [...new Set([...(found[file] ?? []), ...purposes])].sort();
+      }
+    }
+    expect(missing).toEqual([]);
+    expect(found).toEqual(ENTRY_PURPOSES);
+  });
+});

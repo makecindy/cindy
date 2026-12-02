@@ -38,7 +38,7 @@ export default {
   notCovered:
     'Account sign-in, audio capture, native voice shortcuts, real IPC/network sending (send-status/share-pending control host receipts), round control, real device-link control and revocation, answering pending owner interactions, server plan scheduling and attachment IO; plan-read cases control the full-read receipt; the bubbles case shows a task snapshot, not a live task; the sidebar renders the real group row for work-state/topic-preview cases and is otherwise an empty frame',
   cases: {
-    'topic-preview': { about: 'Sidebar source label stays plain non-interactive preview text and opens the main group chat',
+    'topic-preview': { about: 'Sidebar row quotes a task card as 「Cindy：[任务] 标题」, one non-nested button that opens the main group chat',
       viewport: { width: 1000, height: 700 }, data: { ...base, name: 'Cindy 讨论', bubbles: true, topicPreview: true } },
     'reply-composer': {
       about: 'Real thread reply composer with microphone and editable draft at narrow width',
@@ -47,6 +47,14 @@ export default {
     },
     'public-cindy': { about: 'Public Cindy work remains visible to a peer without private process or stop access',
       data: { ...base, members: [{ botId: 'a', name: 'Cindy', assistant: true, isOwned: false }], sidebar: false, messages: 1, workState: 'unknown', canStop: false } },
+    'assistant-device-wait': { about: 'Your own group-Cindy request waiting for a computer: private card above the composer, no running state',
+      data: { ...base, members: [{ botId: 'a', name: 'Cindy', assistant: true, isOwned: false }], sidebar: false, messages: 1, assistantDeviceWaits: 1 } },
+    'assistant-device-wait-no-computers': { about: 'A waiting request can still be cancelled when no computers are available',
+      viewport: { width: 480, height: 640 },
+      data: { ...base, members: [{ botId: 'a', name: 'Cindy', assistant: true, isOwned: false }], sidebar: false, messages: 1, assistantDeviceWaits: 1, noAssistantComputers: true } },
+    'assistant-device-wait-narrow': { about: 'Two waiting requests at narrow width: the card wraps without overflowing',
+      viewport: { width: 480, height: 640 },
+      data: { ...base, members: [{ botId: 'a', name: 'Cindy', assistant: true, isOwned: false }], sidebar: false, messages: 2, assistantDeviceWaits: 2 } },
 
     'plan-read-talk': { about: '#9398: delayed plan details never flash an organizer or missing bubble; talk is independent', data: { ...base, sidebar: false, messages: 1, planRead: 'talk' } },
     'plan-read-work': { about: '#9398: delayed work details preserve the selected organizer', data: { ...base, sidebar: false, messages: 1, planRead: 'work' } },
@@ -58,6 +66,10 @@ export default {
     'send-status': {
       about: 'Mac send flicker regression: real composer/outbox/timeline, controlled slow receipt; row geometry stays stable and failed sends remain retryable',
       data: { ...base, messages: 40, sendStatus: true },
+    },
+    'human-line-breaks': {
+      about: 'Send numbered multiline prose through the group composer and read it after its receipt',
+      data: { ...base, messages: 0, sendStatus: true, sidebar: false },
     },
     'remote-limits': {
       about: '#6835: lane-unavailable notices show device and total task limits with recovery advice',
@@ -114,6 +126,10 @@ export default {
     'reaction-motion': {
       about: 'A local pick flies to its badge and plays once even offline; reduced motion goes straight to the selected state',
       data: { ...base, bubbles: true, reactionMotion: true },
+    },
+    'reaction-recents': {
+      about: 'An accepted reaction leads the six shortcuts on the next message',
+      data: { ...base, bubbles: true, reactionRecents: true },
     },
     'reaction-colors': {
       about: 'The picker replaces message actions without moving the bubble; keyboard focus and full-color emoji are preserved',
@@ -209,16 +225,16 @@ export default {
     if (ui.case === 'topic-preview') {
       const row = page.locator('[data-bot-group-id="fixture-group"]');
       const group = row.getByRole('button', { name: 'Cindy 讨论', exact: true });
-      const sourceText = await ui.t('bots.groupChat.sidebar.threadReply');
+      const taskLabel = await ui.t('bots.groupChat.task.label');
       assert.equal(await row.getByRole('button', { name: new RegExp(await ui.t('bots.groupChat.server.thread.viewThread')) }).count(), 0, 'thread preview is not a separate button');
       assert.equal(await row.locator('button').count(), 1, 'whole row is a single group button');
-      const subtitle = row.getByText(sourceText);
+      const subtitle = row.getByText(`[${taskLabel}]`, { exact: false });
       const originalHeight = await row.evaluate(el => el.getBoundingClientRect().height);
       const fits = await subtitle.evaluate(el => {
         const container = el.parentElement.getBoundingClientRect();
         return el.getBoundingClientRect().right <= container.right;
       });
-      assert.ok(fits, 'source label fits without clipping');
+      assert.ok(fits, 'task line stays inside the row');
       await group.click();
       assert.equal(await page.locator('aside [data-share-message-id="40000000-0000-4000-8000-000000000002"]').count(), 0, 'clicking the group row stays in main chat');
       assert.equal(await row.evaluate(el => el.getBoundingClientRect().height), originalHeight, 'row geometry stays stable');
@@ -231,6 +247,23 @@ export default {
       await stop.waitFor();
       assert.equal(await stop.isEnabled(), true, 'My local planning stays cancellable with a foreign organizer');
       await ui.capture('planning');
+      return;
+    }
+    if (ui.case === 'reaction-recents') {
+      const label = await ui.t('bots.groupChat.server.addReaction');
+      const open = async id => {
+        const row = page.locator(`[data-bot-group-message-id="${id}"]`);
+        await row.hover();
+        await row.getByRole('button', { name: label, exact: true }).click();
+      };
+      await open('a1');
+      await page.getByRole('dialog').getByRole('button', { name: '🎉', exact: true }).click();
+      await open('b1');
+      const buttons = page.getByRole('dialog').locator('button[aria-pressed]');
+      await buttons.first().waitFor();
+      assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),
+        ['🎉', '👍', '❤️', '😂', '👀', '🙏']);
+      await ui.capture('recent-first');
       return;
     }
     if (ui.case === 'reaction-motion') {
@@ -398,6 +431,20 @@ export default {
       return;
     }
 
+    if (ui.case.startsWith('assistant-device-wait')) {
+      const card = page.getByTestId('bot-group-assistant-device');
+      await card.waitFor();
+      const continueButton = card.getByRole('button', { name: await ui.t('bots.groupChat.assistantDevice.continue'), exact: true });
+      if (definition.data.noAssistantComputers) assert.equal(await continueButton.count(), 0);
+      else await continueButton.waitFor();
+      await card.getByRole('button', { name: await ui.t('bots.groupChat.assistantDevice.cancel'), exact: true }).waitFor();
+      // A wait is not group activity: no progress entry or stop control.
+      assert.equal(await page.getByTestId('bot-group-work').count(), 0);
+      assert.equal(await page.getByRole('button', { name: await ui.t('bots.groupChat.composer.stop'), exact: true }).count(), 0);
+      await ui.capture('device-card');
+      return;
+    }
+
     if (ui.case === 'public-cindy') {
       await page.getByTestId('bot-group-work').waitFor();
       assert.equal(await page.getByTestId('bot-group-work').count(), 1);
@@ -509,6 +556,23 @@ export default {
       assert.equal(await pending.locator('article').getAttribute('aria-busy'), 'true');
       await pending.scrollIntoViewIfNeeded();
       await ui.capture('share-pending');
+      return;
+    }
+    if (ui.case === 'human-line-breaks') {
+      const input = page.locator('textarea');
+      await input.fill('一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**');
+      await input.press('Enter');
+      const outbox = page.getByTestId('bot-group-outbox');
+      await outbox.waitFor();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-send-receipt', { detail: 'ok' })));
+      await outbox.waitFor({ state: 'detached' });
+      const final = page.locator('[data-bot-group-message-id]').filter({ hasText: '四、丁' });
+      const paragraphs = final.locator('p');
+      assert.equal(await paragraphs.first().innerText(), '一、甲\n二、乙');
+      const gaps = await paragraphs.evaluateAll(ps => ps.slice(1).map((p, i) =>
+        Math.round(p.getBoundingClientRect().top - ps[i].getBoundingClientRect().bottom)));
+      assert.ok(gaps[0] > 0 && gaps[1] >= 2 * gaps[0] - 1, String(gaps));
+      await ui.capture('sent');
       return;
     }
     if (ui.case === 'send-status') {
@@ -722,6 +786,10 @@ export default {
       await page.getByRole('menuitem', { name: await ui.t('chat.shareImage.entry'), exact: true }).click();
       await page.mouse.move(0, 0);
       await ui.capture('share-mode');
+      // UI regression: the group share actions used to sit flush against the window.
+      const copyImage = page.getByRole('button', { name: await ui.t('chat.shareImage.copy'), exact: true });
+      assert.equal(await copyImage.evaluate(button => innerHeight - button.getBoundingClientRect().bottom), 20,
+        'group share actions keep the same bottom inset as the session composer');
       const shared = await page.evaluate(() => [...document.querySelectorAll('[data-testid=read-receipt]')].map(node => [node.tagName, node.hasAttribute('data-share-exclude')]));
       assert.ok(shared.length === 11 && shared.every(([tag, excluded]) => tag === 'SPAN' && excluded), `checks are not clickable while sharing: ${JSON.stringify(shared)}`);
       return;

@@ -134,6 +134,7 @@ const ALLOWED_EXACT_SCOPES: readonly string[] = [
   // 任务启动分段计时(maker-ipc/sessionStartTiming.ts):查「手机新建任务要等二三十秒」卡在哪一步。
   // 只有固定阶段名、Agent 种类枚举、启动方式、结果与毫秒数,不带任务 id、路径、模型名、供应商或错误原文。
   'session-start-timing',
+  'explicit-stop', // Fixed stage, short request ref, hashed session, source and generation only.
 ];
 
 /**

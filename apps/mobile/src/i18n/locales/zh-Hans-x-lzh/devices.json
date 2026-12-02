@@ -53,7 +53,75 @@
       "memory": "内存",
       "lastSeen": "近上线",
       "deviceId": "器 ID"
-    }
+    },
+    "quickActionsSection": "捷径",
+    "infoSection": "器物详录",
+    "manageSection": "治理",
+    "liveStatus": {
+      "sectionTitle": "即时机况",
+      "refreshA11y": "重察即时机况",
+      "loading": "方察机况…",
+      "updateRequired": "须更此机 Cindy，方得观即时机况。",
+      "unavailable": "暂未能察即时机况。",
+      "cpuLabel": "算核",
+      "memoryLabel": "内存",
+      "diskLabel": "仓容",
+      "cpuValue": "{{percent}}% · {{cores}} 核",
+      "cpuCoresOnly": "{{cores}} 核",
+      "memoryValue": "尚余 {{available}} / {{total}}",
+      "diskValue": "尚余 {{free}} / {{total}}",
+      "activeNow": "方用",
+      "idleMinutes": "闲 {{count}} 分",
+      "idleHours": "闲 {{count}} 时",
+      "onBattery": "蓄电",
+      "onBatteryShort": "蓄电",
+      "pluggedIn": "通电",
+      "noRunningTasks": "清闲待命",
+      "runningTasksCount": "行务 {{count}} 项",
+      "compactCpu": "算核 {{percent}}%",
+      "compactMemoryFree": "内存余 {{size}}",
+      "compactDiskFree": "仓余 {{size}}",
+      "availableShort": "可用",
+      "freeShort": "尚余",
+      "totalAndUsed": "凡 {{total}} · 已用 {{percent}}%",
+      "totalOnly": "凡 {{total}}",
+      "coresMeta": "{{cores}} 核",
+      "loadMeta": "负载 {{load}}",
+      "refreshShort": "重察"
+    },
+    "peerUpdate": {
+      "sectionTitle": "版次更新",
+      "checking": "方查新版…",
+      "availableTitle": "得新版 {{version}}",
+      "currentVersion": "现行 {{version}}",
+      "action": "更新",
+      "actionA11y": "更 Cindy 至 {{version}}",
+      "downloading": "方取 {{version}}…",
+      "relaunching": "方重启以易 {{version}}…",
+      "updatingShort": "更新中",
+      "updatingFooter": "更毕重启自复连，可先退此页。",
+      "upToDate": "已是最新",
+      "recheckA11y": "复查 Cindy 新版",
+      "checkFailed": "暂未能查新版。",
+      "listBadgeA11y": "更「{{name}}」之 Cindy 至 {{version}}",
+      "confirm": {
+        "title": "更「{{name}}」上之 Cindy 乎？",
+        "description": "将自 {{from}} 更至 {{to}}。更毕此机将重启 Cindy，远连暂断。",
+        "busyWarning": "此机尚有行务或暗工，重启必致中断。",
+        "linuxPermissionHint": "Linux 受管所装者，或须于彼机键入密令。",
+        "windowsPermissionHint": "若装于护目录中，或须于彼机准许权柄。",
+        "action": "即刻更新"
+      },
+      "feedback": {
+        "started": "已始更「{{name}}」至 {{version}}",
+        "relaunching": "「{{name}}」方重启以易 {{version}}",
+        "versionChanged": "「{{name}}」新版已变，请复核。",
+        "noUpdate": "「{{name}}」现无可易之新版。",
+        "busy": "「{{name}}」方行别次更新，请少候再试。",
+        "failed": "未能更「{{name}}」上之 Cindy。"
+      }
+    },
+    "systemSection": "系统与版次"
   },
   "common": {
     "cancel": "罢",
@@ -474,6 +542,32 @@
         "restore": "恢复任务",
         "process": "标记已处理（归档）",
         "empty": "箱中已清",
+        "cleared": {
+          "coffee": {
+            "title": "诸事毕矣",
+            "body": "待理已清，烹茶一盏，少憩可也。"
+          },
+          "sun": {
+            "title": "今日劳矣",
+            "body": "当亲为者皆已理毕，出户行行，沐日之光。"
+          },
+          "moon": {
+            "title": "可安寝矣",
+            "body": "暂无待君之务，新果既至，复见于此。"
+          },
+          "sprout": {
+            "title": "清朗无事",
+            "body": "深息伸腰，留白于己。"
+          },
+          "armchair": {
+            "title": "箱中空矣",
+            "body": "择安适之姿，舒怀片刻，君所宜得也。"
+          },
+          "music": {
+            "title": "赏己一曲",
+            "body": "手中之事已告一段，戴耳机而乐之。"
+          }
+        },
         "snoozeFailed": "未能保存稍后处理时间，请检查连接并确认任务所属电脑已更新。",
         "hours": "{{count}} 小时后",
         "hours_one": "{{count}} 小时后",
@@ -525,7 +619,8 @@
           "all": "全",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "法器引擎"
         },
         "lastActivity": {
           "1d": "1 日",
@@ -829,7 +924,11 @@
     "offline": "请重连 {{deviceName}} 后续之，未存之修改仍在。",
     "hostUpgrade": "请更新 {{deviceName}} 上之 Cindy 后再试，或于彼机修同伴之设。",
     "readFailed": "暂不能确认最新之状。请刷新后再试，所为或已完成。君之修改仍在。",
-    "deleteFailed": "删之未竟。",
+    "deleteFailed": "未能删除同伴",
+    "deleteUnconfirmed": "删除未验",
+    "deleteSucceeded": "同伴已删",
+    "deleteReceiptMissing": "未得删覆，同伴或已除。",
+    "deleteCheckList": "请返同伴之列刷新，察其尚在，而后再试。",
     "artifactsEmpty": "尚无成果。令同伴挥毫一二，自见文章。",
     "openSourceTask": "启来源差事",
     "modelFollowsDefault": "从今之预设模型链",
@@ -862,7 +961,9 @@
       "wecom": "企业微信",
       "dingtalk": "钉钉",
       "discord": "Discord"
-    }
+    },
+    "voice": "语音通话",
+    "wallpaper": "壁纸"
   },
   "companionImport": {
     "title": "纳同伴",
@@ -968,16 +1069,22 @@
     "timeout": "「{{device}}」尚未备妥。请确认彼机上之 Cindy 已启且已连网，再试一次。",
     "conflict": "{{name}} 已移至「{{device}}」续行矣。",
     "switchFailed": "主力之机暂不能更换，请稍后再试。",
-    "skillTargetOutdated": "「{{name}}」有技艺正文逾 64 KB，「{{device}}」之旧版 Cindy 无法接收。请先更新彼机之 Cindy，再换主力之机。同伴仍留原机",
-    "skillTargetOutdated_skill": "「{{device}}」之旧版 Cindy 无法接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请更新彼机之 Cindy，再换主力之机。",
+    "skillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技艺。「{{name}}」仍行于原机。请另择一机。",
+    "skillTargetOutdated_skill": "「{{device}}」不能接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请另择一机。",
     "unknownDevice": "另一机",
     "runsOn": "行于「{{device}}」",
     "homeTitle": "主力之机",
     "moveTo": "移至「{{device}}」",
     "moveTitle": "令 {{name}} 移至「{{device}}」行事乎？",
     "moveDescription": "自今以后，{{name}} 行于「{{device}}」，言谈之录一并携往。工作目录、连接与此机之卷，仍留原机。",
+    "projectMoveRefused": "「{{device}}」暂不能接收「{{name}}」。请另择一机。",
+    "projectUnavailable": "案之功能有约",
+    "projectUnavailableNote": "言谈之录照常同步。案之规约与自运暂不行于「{{device}}」。",
     "olderTarget": "旧版 Cindy",
-    "olderTargetNote": "「{{device}}」之 Cindy 为旧版，{{name}} 于彼循旧法而行：言谈之录照常同步，然案之规约与自运于彼不行。",
+    "olderTargetNote": "言谈之录照常同步。更新「{{device}}」上之 Cindy 后，案之规约与自运方行。",
+    "targetOutdated": "「{{device}}」暂不能接收「{{name}}」。请先更新彼机之 Cindy，或另择一机。",
+    "desktopSkillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技艺。「{{name}}」仍行于原机。请先更新彼机之 Cindy，或另择一机。",
+    "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请先更新彼机之 Cindy，或另择一机。",
     "moveAction": "移至「{{device}}」",
     "moving": "方将 {{name}} 移至「{{device}}」…",
     "busyTitle": "{{name}} 尚在作覆",

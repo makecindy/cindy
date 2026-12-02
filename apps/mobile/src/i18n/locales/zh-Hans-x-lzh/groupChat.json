@@ -9,12 +9,24 @@
     "stopAllHint": "兼及他人所发",
     "step": "第 {{step}}/{{total}} 步"
   },
+  "newMessagesBoundary": "NEW",
   "title": "群议",
   "memberSeparator": "、",
   "memberCount_one": "成员 {{count}} 位",
   "memberCount_other": "成员 {{count}} 位",
   "organizer": "主事",
   "waitingConfirm": "{{name}}候君首肯",
+  "assistantDevice": {
+    "title": "群中 Cindy 待君择机",
+    "onlyYou": "唯君可见",
+    "request": "「{{request}}」既择机即行。",
+    "requestUnknown": "既择机即行此事。",
+    "requests_one": "君有 {{count}} 事待行，既择机即行。",
+    "requests_other": "君有 {{count}} 事待行，既择机即行。",
+    "remember": "此后君于本群之事皆用此机，可于群议之设更之。",
+    "cancel": "罢此事",
+    "continue": "续"
+  },
   "loadFailedTitle": "此群议不能加载",
   "loadFailedDescription": "暂读不得机上之此群议，可再试，或归同伴页。",
   "unavailableTitle": "此群议已不可用",
@@ -22,9 +34,13 @@
   "list": {
     "noMessages": "尚无讯",
     "empty": "尚无群议。点 + 邀数字同伴，聚而成群，共论天下事。",
-    "running": "有同伴方忙"
+    "running": "有同伴方忙",
+    "preview": "{{name}}：{{text}}",
+    "previewYou": "君：{{text}}",
+    "task": "[事] {{text}}"
   },
   "create": {
+    "cloudBuddyReplyLimit": "以云端电脑为主力之同伴可入群，暂未能于群中作答。",
     "title": "新立群议",
     "nameLabel": "群议之名",
     "namePlaceholder": "如：周末踏青",
@@ -45,6 +61,7 @@
     "all": "众人",
     "allHint": "仅真人",
     "label": "点名同伴",
+    "avatarHint": "于草稿末点名此同伴。",
     "allBots": "诸同伴",
     "allBotsHint": "仅同伴"
   },
@@ -177,6 +194,9 @@
       "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由伙伴主人在当前群重新发起。",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次工具调用未执行。请在连接恢复后重试。",
       "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}（下载失败或数量限制）。请重新发送本次需要的附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。请重新发送需要的附件。",
+      "ATTACHMENTS_LIMIT_REACHED": "本轮附件数量超过上限，部分附件未能交给 {{name}}。请分批发送需要的附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连君之 Cindy，而后 Cindy 可代君行事（君之电脑今无在线之 Cindy）。",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请择本群执行之机，既择即续此事。",
       "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 于本群所择之机已离线。"
@@ -243,7 +263,16 @@
       "failed": "未成",
       "cancelled": "已罢",
       "timed-out": "逾时"
-    }
+    },
+    "live": {
+      "running": "方行",
+      "waiting": "待复",
+      "idle": "闲",
+      "failed": "有误"
+    },
+    "askedBy": "{{requester}} 所托",
+    "untitled": "无题之事",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "卷在机上，请归机打开",
@@ -355,6 +384,7 @@
     "failedStep": "第 {{step}} 步未竟"
   },
   "server": {
+    "cloudReadOnly": "此电脑暂未能于群中作答，仍可阅览及管理此群。",
     "attachmentTooLarge": "群议附件不得逾 {{size}} MB，请择较小之卷。",
     "offline": "群议暂不能连接，请再试。",
     "loadFailed": "群议暂不能读取，请再试。",
@@ -464,7 +494,9 @@
       "file": "卷宗",
       "share": "转传回复",
       "card": "笺卡"
-    }
+    },
+    "selectText": "择文",
+    "repliedToTopic": "复话题"
   },
   "mask": {
     "toolAccess": "工具之权柄",
@@ -638,6 +670,7 @@
     "resetAvatar": "复预设头像",
     "avatarFailed": "此群头像未能更换，请再试。",
     "inviteLinkNote": "将链接传予友人，彼确认后即加入。",
+    "publicAddressHint": "此乃本群公开之址，众人所分享者皆同一链。",
     "copy": "录之",
     "close": "阖",
     "copied": "邀请链接已录",
@@ -653,6 +686,7 @@
     "inviteLink": "邀请链接",
     "pasteLink": "贴邀请链接",
     "invitedBy": "{{name}} 邀君加入",
+    "publicGroup": "公群：持此链者皆可入",
     "accept": "应邀而入",
     "previewInvite": "续",
     "loadingInvite": "方读邀请…",
@@ -688,5 +722,23 @@
     "externalFormatError": "请自原讯重新打开完整链接。"
   },
   "waitingForOwner": "待主人允",
-  "externalBadge": "外部"
+  "externalBadge": "外部",
+  "reaction": {
+    "add": "增表情回应",
+    "count": "{{emoji}} · {{count}} 人应之",
+    "failed": "表情回应未能更易，请再试。"
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}，{{count}} 人应",
+    "moreLabel": "余 {{count}} 态",
+    "morePicker": "余态",
+    "pickerTitle": "添表情以应",
+    "detailsTitle": "众应",
+    "addMine": "应以 {{emoji}}",
+    "removeMine": "撤 {{emoji}}",
+    "loadReactorsFailed": "暂不可见应者",
+    "unknownMember": "群中人",
+    "you": "君",
+    "formerMember": "已去"
+  }
 }

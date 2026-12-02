@@ -6,6 +6,7 @@
  * Slack、Discord 和 `/new` 都走这里，避免渠道之间借用同一份用户选择。
  */
 
+import { getImMaker as getMaker, listImProviders, readImDefaults as readImDefaultSettings, readImRuntimePorts } from './shared/runtimePorts.js';
 import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
 import { resolveAutomaticImSettings, resolvedImDefaultFingerprint, usesAutomaticImModel } from '../../shared/imAutomaticModel.js';
 import {
@@ -38,11 +39,6 @@ import {
 } from '../../shared/imDefaultSettings.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { createLogger } from '../logger';
-import { getMaker } from '../maker-host';
-import { getDesktopProviderService } from '../maker-host/createDesktopProviderService';
-import { readImDefaultSettings } from './defaultSettingsStore';
-import { readImRemoteProviderRoute } from './remoteProviderRoute';
-import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror';
 import { fingerprintImDefaultSettings, type ImDefaultRoute } from './shared/channelDefaultRoute';
 import type { ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
@@ -59,11 +55,11 @@ export async function resolveImAutomaticDefaults<T extends ImDefaultSettings>(
 ): Promise<T | null> {
   const providers = providerSnapshot === undefined ? await listProvidersForDefaults() : providerSnapshot;
   if (!providers) return null;
-  await waitForModelVisibilityMirror();
+  const visibilityOverride = await readImRuntimePorts().prepareModelVisibility();
   return resolveAutomaticImSettings(raw, providers, {
     agentKind,
     isModelEnabled: (agent, providerId, model) => isModelVisible(
-      getModelVisibilityOverride(agent, providerId, model.id), model.defaultEnabled),
+      visibilityOverride(agent, providerId, model.id), model.defaultEnabled),
     allowAgent: channel && isUnconditionalTurnPolicyChannel(channel)
       ? (agent) => getMaker().getCapabilities(agent).turnPermissionPolicy?.supported.supported === true
       : undefined,
@@ -136,7 +132,8 @@ export function applyImRouteOverride<T extends ImDefaultSettings>(
         },
       },
     };
-    delete next.modelGroup;
+    if (override.modelGroup) next.modelGroup = override.modelGroup;
+    else delete next.modelGroup;
     return next;
   }
   const next: T = {
@@ -165,53 +162,65 @@ export async function resolveImSessionDefaults(
   options?: { dryRun?: boolean },
 ): Promise<ResolvedImSessionDefaults> {
   const raw = applyImRouteOverride(readImDefaultSettings(channel), routeOverride);
-  const groupBridge = raw.modelGroup && raw.agentKind !== 'acp' ? getModelGroupStartBridge() : null;
-  if (raw.modelGroup && raw.agentKind !== 'acp' && groupBridge) {
+  const groupBridge = raw.modelGroup ? getModelGroupStartBridge() : null;
+  if (raw.modelGroup && groupBridge) {
     const keptModelName = activeImDefaultAgentSettings(raw).model || config.defaultModel;
     const rejectPi = Boolean(channel && isUnconditionalTurnPolicyChannel(channel));
     try {
+      const materializeGroupRoute = async (
+        route: {
+          agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+          model: string;
+          providerId: string;
+          effort?: string;
+          fastMode?: boolean | 'ultrafast';
+          agentDeviceId?: string | null;
+        },
+        modelGroupStart?: string,
+      ): Promise<ResolvedImSessionDefaults> => {
+        if (route.agentKind === 'acp') {
+          return {
+            agentKind: 'acp',
+            model: route.model,
+            effort: isImDefaultEffort(route.effort) ? route.effort : (raw.agents.acp?.effort ?? ''),
+            providerId: route.providerId,
+            ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+            permissionMode: raw.permissionMode ?? config.defaultPermissionMode,
+            fastMode: false,
+            fingerprint: fingerprintImDefaultSettings(raw),
+            ...(modelGroupStart ? { modelGroupStart } : {}),
+          };
+        }
+        const agentKind: AgentKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
+        const providers = providerSnapshot === undefined ? await listProvidersForDefaults() : providerSnapshot;
+        const effort = isImDefaultEffort(route.effort)
+          ? route.effort
+          : resolveEffort(agentKind, route.model, raw.agents[agentKind]?.effort ?? 'high', config.effortOverrides, providers, route.providerId);
+        return {
+          agentKind,
+          model: route.model,
+          effort,
+          providerId: route.providerId,
+          ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+          permissionMode: raw.permissionMode ?? config.defaultPermissionMode,
+          fastMode: route.fastMode ?? false,
+          fingerprint: fingerprintImDefaultSettings(raw),
+          ...(modelGroupStart ? { modelGroupStart } : {}),
+        };
+      };
       if (options?.dryRun) {
         const preview = await groupBridge.resolve({
           selection: { type: 'route', id: raw.modelGroup },
           dryRun: true,
         });
         if (preview.outcome === 'routed' && !(rejectPi && preview.route.agentKind === 'pi')) {
-          const agentKind: AgentKind = preview.route.agentKind === 'cc' ? 'claude-code' : preview.route.agentKind;
-          const providers = providerSnapshot === undefined ? await listProvidersForDefaults() : providerSnapshot;
-          const effort = isImDefaultEffort(preview.route.effort)
-            ? preview.route.effort
-            : resolveEffort(agentKind, preview.route.model, raw.agents[agentKind]?.effort ?? 'high', config.effortOverrides, providers, preview.route.providerId);
-          return {
-            agentKind,
-            model: preview.route.model,
-            effort,
-            providerId: preview.route.providerId,
-            ...(preview.route.agentDeviceId ? { agentDeviceId: preview.route.agentDeviceId } : {}),
-            permissionMode: raw.permissionMode ?? config.defaultPermissionMode,
-            fastMode: preview.route.fastMode ?? false,
-            fingerprint: fingerprintImDefaultSettings(raw),
-          };
+          return await materializeGroupRoute(preview.route);
         }
       } else {
         const prepared = await groupBridge.prepare(raw.modelGroup, { keptModelName });
         const route = prepared?.route;
         if (prepared && route && !(rejectPi && route.agentKind === 'pi')) {
-          const agentKind: AgentKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
-          const providers = providerSnapshot === undefined ? await listProvidersForDefaults() : providerSnapshot;
-          const effort = isImDefaultEffort(route.effort)
-            ? route.effort
-            : resolveEffort(agentKind, route.model, raw.agents[agentKind]?.effort ?? 'high', config.effortOverrides, providers, route.providerId);
-          return {
-            agentKind,
-            model: route.model,
-            effort,
-            providerId: route.providerId,
-            ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-            permissionMode: raw.permissionMode ?? config.defaultPermissionMode,
-            fastMode: route.fastMode ?? false,
-            fingerprint: fingerprintImDefaultSettings(raw),
-            modelGroupStart: prepared.token,
-          };
+          return await materializeGroupRoute(route, prepared.token);
         }
       }
     } catch (err) {
@@ -251,7 +260,7 @@ export async function resolveImSessionDefaults(
   }
   const remote = raw.agents[raw.agentKind];
   if (remote.agentDeviceId) {
-    const { model } = await readImRemoteProviderRoute({ ...remote, agentDeviceId: remote.agentDeviceId, agentKind: raw.agentKind });
+    const { model } = await readImRuntimePorts().readRemoteProviderRoute({ ...remote, agentDeviceId: remote.agentDeviceId, agentKind: raw.agentKind });
     return {
       ...remote,
       agentKind: raw.agentKind,
@@ -532,7 +541,7 @@ function resolveProviderId(
 
 async function listProvidersForDefaults(): Promise<ProviderView[] | null> {
   try {
-    return await getDesktopProviderService().listProviders({ allowSideEffects: true });
+    return await listImProviders();
   } catch (err) {
     log.warn('im default provider catalog unavailable; falling back to maker capabilities', {
       error: err instanceof Error ? err.message : String(err),
