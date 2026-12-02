@@ -253,6 +253,7 @@ export function WatchVoiceBridge({
     let reason: WatchUnavailableReason = api.enabled ? 'connecting' : 'signIn';
     let resolving = false;
     let ownsActiveCall = false;
+    let settlingFailedStart = false;
     let activeWatchStartRequestId: string | undefined;
     let negotiatedCodec: WatchAudioCodec = 'ima_adpcm';
     let watchWristState: WatchWristState = 'raised';
@@ -554,8 +555,15 @@ export function WatchVoiceBridge({
       };
       const failPending = (error: WatchVoiceErrorCode, nextReason: WatchUnavailableReason) => {
         if (!valid()) return;
-        abortPending();
+        const handedOff = ownsActiveCall;
+        settlingFailedStart = true;
+        try {
+          abortPending({ endOwnedCall: true });
+        } finally {
+          settlingFailedStart = false;
+        }
         reportStartFailure(error, nextReason);
+        if (handedOff) publishSnapshot(true);
       };
 
       negotiatedCodec = preferredCodec;
@@ -668,7 +676,7 @@ export function WatchVoiceBridge({
     };
 
     const unsubStore = mobileVoiceCallStore.subscribe(() => {
-      if (!mounted) return;
+      if (!mounted || settlingFailedStart) return;
       const callState = mobileVoiceCallStore.getState();
       if (!resolving && (callState.target?.origin !== 'watch' || callState.snapshot.phase === 'idle')) {
         activeWatchStartRequestId = undefined;
