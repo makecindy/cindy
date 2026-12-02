@@ -31,10 +31,23 @@ let rejectedSnapshot: string | null = null;
 /** Account-boundary discard persists an exact tombstone before App Group I/O. */
 export function discardSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) {
+    // An empty slot has nothing to fence; captured-but-unknown bytes cannot be
+    // proven cleared, so callers must treat them as still pending.
+    if (expected.length === 0) return;
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
   rejectedSnapshot = snapshot;
   if (native?.discardSnapshot) {
-    native.discardSnapshot(snapshot);
+    try {
+      native.discardSnapshot(snapshot);
+    } catch (error) {
+      // The tombstone may already be durable while only the slot write failed.
+      // The bytes are gone once a read no longer returns them.
+      let retained = true;
+      try { retained = native.readSnapshot() === snapshot; } catch { retained = true; }
+      if (retained) throw error;
+    }
     rejectedSnapshot = null;
     return;
   }
@@ -105,7 +118,11 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
 
 export function clearSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) {
+    if (expected.length === 0) return;
+    // Never report a share as acknowledged unless its captured bytes are gone.
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
   try {
     if (native?.clearSnapshot(snapshot)) return;
     // False normally means a newer share replaced this one. Never clear it.

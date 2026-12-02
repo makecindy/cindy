@@ -22,11 +22,18 @@ import {
 } from '@/session/attachments';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
 import { resolvePastedImageAsset } from '@/session/pastedImageAttachment';
+import {
+  forgetIncomingSharePresented,
+  hasPresentedIncomingShares,
+  isIncomingShareExpired,
+} from '@/session/incomingSharePresented';
 
 export interface IncomingShareBatch {
   id: string;
   payloads: readonly ResolvedSharePayload[];
   acknowledge: () => void;
+  /** Native tombstone release; preferred when the user cancels the share. */
+  discard?: () => void;
   owner: MobileAuthOwnerGeneration;
   destination?: string;
 }
@@ -109,6 +116,7 @@ function updateIncomingShareOwner(
   for (const batch of discarded) {
     pendingBatches.splice(pendingBatches.indexOf(batch), 1);
     acknowledgeBatch(batch);
+    void forgetIncomingSharePresented(batch.id);
     void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map((payload) => payload.contentUri ?? payload.value))
       .catch(() => undefined);
   }
@@ -232,12 +240,13 @@ export function stageIncomingShareBatch(
   payloads: readonly ResolvedSharePayload[],
   acknowledge: () => void,
   id = incomingShareBatchId(payloads),
+  discard?: () => void,
 ): IncomingShareBatch | null {
   if (payloads.length === 0 || getMobileAuthOwner().switching) return null;
   const existing = pendingBatches.find((batch) => batch.id === id);
   if (existing) return existing;
   unsubscribeOwner ??= observeIncomingShareOwner(updateIncomingShareOwner);
-  const batch = { id, payloads: [...payloads], acknowledge, owner: getMobileAuthOwner() };
+  const batch = { id, payloads: [...payloads], acknowledge, discard, owner: getMobileAuthOwner() };
   pendingBatches.push(batch);
   refreshCurrentBatch();
   emit();
@@ -280,6 +289,7 @@ export function consumeIncomingShareBatch(id: string): boolean {
   for (const completed of pendingNativeReads) completed.add(consumed.id);
   const currentIndex = pendingBatches.indexOf(consumed);
   if (currentIndex >= 0) pendingBatches.splice(currentIndex, 1);
+  void forgetIncomingSharePresented(consumed.id);
   refreshCurrentBatch();
   emit();
   return true;
@@ -287,17 +297,54 @@ export function consumeIncomingShareBatch(id: string): boolean {
 
 /** Cancelling the chooser discards only this share, never the source app's files. */
 export function discardIncomingShareBatch(id: string): boolean {
-  const batch = pendingBatches.find((item) => item.id === id);
-  if (!batch || !consumeIncomingShareBatch(id)) return false;
+  const index = pendingBatches.findIndex((item) => item.id === id);
+  // Already released (or claimed elsewhere): nothing is left to cancel.
+  if (index < 0) return true;
+  const batch = pendingBatches[index]!;
+  try {
+    // The native tombstone also survives a failed slot write, so a cancel can
+    // never resurrect the same share on the next launch.
+    if (batch.discard) batch.discard();
+    else batch.acknowledge();
+  } catch {
+    return false;
+  }
+  const currentIndex = pendingBatches.indexOf(batch);
+  if (currentIndex >= 0) pendingBatches.splice(currentIndex, 1);
+  // A native read that finishes after this cancel must not restage the same share.
+  for (const completed of pendingNativeReads) completed.add(batch.id);
+  void forgetIncomingSharePresented(batch.id);
+  refreshCurrentBatch();
+  emit();
   void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map(payload => payload.contentUri ?? payload.value)).catch(() => undefined);
   return true;
 }
 
-/** A failed native acknowledgement retains the batch, but must not trap navigation. */
-export function leaveIncomingShareChooser(cancelBatchId: string | null, leave: () => void): void {
-  try { if (cancelBatchId) discardIncomingShareBatch(cancelBatchId); }
-  catch { /* Keep the unacknowledged batch and owned files available for retry. */ }
-  leave();
+function dropIncomingShareBatch(id: string): void {
+  const index = pendingBatches.findIndex((batch) => batch.id === id);
+  if (index < 0) return;
+  const [batch] = pendingBatches.splice(index, 1);
+  refreshCurrentBatch();
+  emit();
+  if (!batch) return;
+  void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map(payload => payload.contentUri ?? payload.value)).catch(() => undefined);
+}
+
+/**
+ * A share the user was shown and never claimed must not come back forever.
+ * Shares that were not presented yet (login, account switch) are never touched.
+ */
+export async function expireStaleIncomingShare(native: IncomingShareNative, now = Date.now()): Promise<void> {
+  if (!await hasPresentedIncomingShares()) return;
+  const raw = native.getSharedPayloadsAsync ? await native.getSharedPayloadsAsync() : native.getSharedPayloads();
+  if (raw.length === 0) return;
+  const id = native.getSharedPayloadId?.(raw) ?? incomingShareBatchId(resolveNativePayloads(raw));
+  // A composer already owns this batch; it is not an ignored chooser entry.
+  if (pendingBatches.some((batch) => batch.id === id && batch.destination)) return;
+  if (!await isIncomingShareExpired(id, now)) return;
+  discardNativeShare(native, raw);
+  void forgetIncomingSharePresented(id);
+  dropIncomingShareBatch(id);
 }
 
 /** Raw local files need no asynchronous resolver; the uploader stats their size. */
@@ -319,6 +366,17 @@ export function receiveIncomingShare(native: IncomingShareNative): void | Promis
   receiveNativePayloads(native, native.getSharedPayloads());
 }
 
+function resolveNativePayloads(raw: SharePayload[]): ResolvedSharePayload[] {
+  return raw.map((payload): ResolvedSharePayload => {
+    const common = { ...payload, contentMimeType: payload.mimeType ?? null,
+      originalName: basenameFromUri(payload.value), contentSize: null };
+    return payload.shareType === 'text'
+      ? { ...common, contentUri: null, contentType: 'text' }
+      : { ...common, contentUri: payload.value,
+        contentType: payload.shareType === 'url' ? 'website' : payload.shareType === 'image' ? 'image' : 'file' };
+  });
+}
+
 function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[], completed?: ReadonlySet<string>): void {
   if (rejectedNativeSnapshots.has(native)) {
     const rejected = rejectedNativeSnapshots.get(native);
@@ -331,20 +389,13 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
     rejectedNativeSnapshots.delete(native);
   }
   if (raw.length === 0) return;
-  const payloads = raw.map((payload): ResolvedSharePayload => {
-    const common = { ...payload, contentMimeType: payload.mimeType ?? null,
-      originalName: basenameFromUri(payload.value), contentSize: null };
-    return payload.shareType === 'text'
-      ? { ...common, contentUri: null, contentType: 'text' }
-      : { ...common, contentUri: payload.value,
-        contentType: payload.shareType === 'url' ? 'website' : payload.shareType === 'image' ? 'image' : 'file' };
-  });
+  const payloads = resolveNativePayloads(raw);
   const id = native.getSharedPayloadId?.(raw) ?? incomingShareBatchId(payloads);
   if (completed?.has(id)) return;
   stageIncomingShareBatch(payloads, () => {
     // Native compares the captured bytes and clears under the writer's lock.
     native.clearSharedPayloads(raw);
-  }, id);
+  }, id, () => discardNativeShare(native, raw));
 }
 
 function safeDecode(value: string): string {

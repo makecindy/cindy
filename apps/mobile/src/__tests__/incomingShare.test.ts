@@ -5,8 +5,9 @@ import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwn
 import {
   __resetIncomingShareForTest,
   consumeIncomingShareBatch,
+  currentIncomingShareBatch,
   discardIncomingShareBatch,
-  leaveIncomingShareChooser,
+  expireStaleIncomingShare,
   incomingShareBatchId,
   selectIncomingShareDestination,
   selectIncomingShareUploadCandidates,
@@ -14,6 +15,19 @@ import {
   receiveIncomingShare,
   watchIncomingShareAccount,
 } from '@/session/incomingShare';
+import { markIncomingSharePresented } from '@/session/incomingSharePresented';
+
+const storage = vi.hoisted(() => {
+  const values = new Map<string, string>();
+  return {
+    values,
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => { values.set(key, value); },
+  };
+});
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: storage.getItem, setItem: storage.setItem },
+}));
 
 const convertToJpeg = vi.fn(async (uri: string) => `${uri}.jpg`);
 const deleteAsync = vi.hoisted(() => vi.fn(async (_uri: string, _options: { idempotent: boolean }) => undefined));
@@ -60,18 +74,83 @@ describe('incoming Share Extension payloads', () => {
     setMobileAuthOwner('account-a');
     deleteAsync.mockClear();
     convertToJpeg.mockClear();
+    storage.values.clear();
   });
 
-  it('leaves after native cancellation fails without losing files or the retryable batch', () => {
+  it('keeps a share retryable when the native release fails, then discards it', () => {
     const acknowledge = vi.fn().mockImplementationOnce(() => { throw new Error('storage unavailable'); });
     const batch = stageIncomingShareBatch([payload({})], acknowledge)!;
-    const leave = vi.fn();
-    leaveIncomingShareChooser(batch.id, leave);
-    expect(leave).toHaveBeenCalledOnce();
+    expect(discardIncomingShareBatch(batch.id)).toBe(false);
     expect(deleteAsync).not.toHaveBeenCalled();
     expect(stageIncomingShareBatch([payload({})], vi.fn())).toBe(batch);
-    expect(consumeIncomingShareBatch(batch.id)).toBe(true);
+    expect(discardIncomingShareBatch(batch.id)).toBe(true);
     expect(acknowledge).toHaveBeenCalledTimes(2);
+  });
+
+  // 测试价值：真实 mailbox 入口 receiveIncomingShare / discardIncomingShareBatch / expireStaleIncomingShare；
+  // 可观察结果是原生 discard 调用、邮箱清空、过期只作用于已展示未领取的快照。
+  // Bug／规则依据：取消后 clear 失败会让同一邀请在每次冷启动复活；文本/URL 快照没有期限。
+  // 缺口：既有用例只覆盖 ack 成功/失败，不覆盖墓碑与展示记录。最小失败输入：取消时 ack 抛错、展示记录超过 7 天。tier：unit。
+  // A cancelled invite used to come back after every cold start: the slot clear
+  // failed while the share stayed pending in the App Group. Tombstone first.
+  it('releases a cancelled share through the native tombstone, not a plain clear', () => {
+    const raw = [{ shareType: 'url' as const, value: 'https://share.example/chat-invite/abc' }];
+    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'invite-share',
+      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
+    receiveIncomingShare(native);
+    expect(currentIncomingShareBatch()?.id).toBe('invite-share');
+    expect(discardIncomingShareBatch('invite-share')).toBe(true);
+    expect(native.discardSharedPayloads).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(native.clearSharedPayloads).not.toHaveBeenCalled();
+    expect(currentIncomingShareBatch()).toBeNull();
+  });
+
+  it('expires a share the user saw and never claimed after seven days', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const raw = [{ shareType: 'url' as const, value: 'https://share.example/chat-invite/stale' }];
+    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'stale-share',
+      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
+    receiveIncomingShare(native);
+    await markIncomingSharePresented('stale-share', 1_000);
+    await expireStaleIncomingShare(native, 1_000 + week);
+    expect(native.discardSharedPayloads).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(currentIncomingShareBatch()).toBeNull();
+  });
+
+  it('keeps a presented share until the retention window ends', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const raw = [{ shareType: 'text' as const, value: 'pending note' }];
+    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'fresh-share',
+      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
+    receiveIncomingShare(native);
+    await markIncomingSharePresented('fresh-share', 1_000);
+    await expireStaleIncomingShare(native, 1_000 + week - 1);
+    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
+    expect(currentIncomingShareBatch()?.id).toBe('fresh-share');
+  });
+
+  // A share arriving during sign-in has never been shown, so it must survive.
+  it('never expires a snapshot that has not been presented yet', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const read = vi.fn(() => [{ shareType: 'text' as const, value: 'login pending' }]);
+    const native = { getSharedPayloads: read, getSharedPayloadId: () => 'never-shown',
+      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
+    await expireStaleIncomingShare(native, 10 * week);
+    expect(read).not.toHaveBeenCalled();
+    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
+  });
+
+  it('does not expire a share a composer already claimed', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const raw = [{ shareType: 'text' as const, value: 'claimed note' }];
+    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'claimed-share',
+      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
+    receiveIncomingShare(native);
+    selectIncomingShareDestination('claimed-share', 'task-a');
+    await markIncomingSharePresented('claimed-share', 1_000);
+    await expireStaleIncomingShare(native, 1_000 + week);
+    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
+    expect(currentIncomingShareBatch()?.id).toBe('claimed-share');
   });
 
   it('never interprets file-URL text as an upload or cleanup capability', async () => {
@@ -500,7 +579,7 @@ it('never deadlocks a newer share when an earlier batch stays unconsumed or fail
 
   // Also verify failed cancellation on an earlier unassigned batch does not block a later share.
   const failedCancel = stageIncomingShareBatch([payload({ value: 'file:///shared/fail.pdf', contentUri: 'file:///shared/fail.pdf' })], stuckAck, 'fail-3')!;
-  expect(() => discardIncomingShareBatch(failedCancel.id)).toThrow('storage busy');
+  expect(discardIncomingShareBatch(failedCancel.id)).toBe(false);
   const thirdAck = vi.fn();
   const third = stageIncomingShareBatch([payload({ value: 'file:///shared/third.pdf', contentUri: 'file:///shared/third.pdf' })], thirdAck, 'third-4')!;
   expect(selectIncomingShareDestination(third.id, 'task-ok')).toBe(true);

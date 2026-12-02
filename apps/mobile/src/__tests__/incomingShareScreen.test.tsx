@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({
-  dismissTo: vi.fn(), select: vi.fn(), dispatch: vi.fn(),
+  dismissTo: vi.fn(), select: vi.fn(), dispatch: vi.fn(), back: vi.fn(), replace: vi.fn(),
   routes: [] as Array<{ name: string }>,
   cachedSessions: [] as any[],
   prevent: false, onRemove: undefined as ((event: { data: { action: object }; repeat: () => void }) => void) | undefined,
@@ -25,7 +25,8 @@ vi.mock('react-native', () => ({
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null, Link: () => null, MessageSquare: () => null,
   Plus: () => null, Search: () => null, X: () => null }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: any) => el('div', null, children) }));
-vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ dismissTo: mock.dismissTo }),
+vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ dismissTo: mock.dismissTo,
+  canGoBack: () => true, back: mock.back, replace: mock.replace }),
   useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch, getState: () => ({ routes: mock.routes }) }) }));
 vi.mock('expo-router/react-navigation', () => ({ usePreventRemove: (prevent: boolean, callback: typeof mock.onRemove) => {
   mock.prevent = prevent; mock.onRemove = callback;
@@ -36,7 +37,12 @@ vi.mock('@/i18n/presentationLocalizer', () => ({ mobilePresentationLocalizer: un
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children), TextInput: ({ value, onChangeText, testID }: any) => el('input', { value, onInput: (event: any) => onChangeText(event.currentTarget.value), 'data-testid': testID }) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
 vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
-vi.mock('@/platform/chrome/SimpleStackHeader', () => ({ SimpleStackHeader: ({ onBack }: any) => el('button', { onClick: onBack, 'data-testid': 'back' }, 'Back'), simpleScreenSafeAreaEdges: () => [] }));
+vi.mock('@/platform/chrome/SimpleStackHeader', () => ({ SimpleStackHeader: ({ onBack, action }: any) => el('div', null,
+  el('button', { onClick: onBack, 'data-testid': 'back' }, 'Back'),
+  action ? el('button', { onClick: action.onPress, 'data-testid': action.testID }, action.label) : null), simpleScreenSafeAreaEdges: () => [] }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: async () => null, setItem: async () => undefined },
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/auth/authOwnerGeneration', () => ({ getMobileAuthOwner: () => mock.owner, isMobileAuthOwnerCurrent: () => true, subscribeMobileAuthOwner: () => () => undefined }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: mock.readDevices,
@@ -165,6 +171,38 @@ it.each([false, true])('leaves safely after cancellation (native acknowledgement
   expect(mock.acknowledge).toHaveBeenCalledOnce();
   // Failure retains the same batch for retry; success cannot replay it.
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(failed); });
+});
+
+// 测试价值：真实 IncomingShareScreen 顶栏取消 → 真实 discardIncomingShareBatch；失败留在页内并给重试。
+// 依据：页面没有明确取消入口，返回与取消都清不掉旧分享。缺口：原用例只经由返回/手势取消。
+// 最小失败输入：ack 抛错后点取消。tier：unit（jsdom）。
+// Bug: the chooser had no named cancel action and a silently failed release
+// resurfaced the same invite on every cold start.
+// 入口/结果：真实 IncomingShareScreen 顶栏取消 → 真实 discardIncomingShareBatch；
+// 缺口：原测试只能经手势/返回触发取消；最小反例：点取消后必须释放并完成导航。
+it('cancels the pending share from the header action and completes the removal', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [] });
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(() => { (container.querySelector('[data-testid="incomingShare.cancel"]') as HTMLButtonElement).click(); });
+  expect(mock.acknowledge).toHaveBeenCalledOnce();
+  expect(mock.back).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain('composer.attachments.tryAgain');
+  await act(() => { expect(remove()).toBe(true); });
+  expect(mock.dispatch).toHaveBeenCalledOnce();
+});
+
+// A failed explicit cancel must stay on the picker with a retry instead of
+// dropping the user into the old silent loop.
+it('shows a retryable error when the explicit cancel cannot release the share', async () => {
+  mock.acknowledge.mockImplementationOnce(() => { throw new Error('INCOMING_SHARE_ACK_FAILED'); });
+  mock.readDevices.mockResolvedValue({ devices: [] });
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(() => { (container.querySelector('[data-testid="incomingShare.cancel"]') as HTMLButtonElement).click(); });
+  expect(mock.back).not.toHaveBeenCalled();
+  expect(mock.dispatch).not.toHaveBeenCalled();
+  expect(container.textContent).toContain('composer.attachments.tryAgain');
+  // The batch is retained, not lost: a later attempt can still consume it.
+  await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(true); });
 });
 
 // 入口/结果：真实 IncomingShareScreen 过滤离线宿主的伙伴与缓存任务；依据：离线伙伴和离线电脑缓存任务此前仍可点击，选后会永久卡住信箱；

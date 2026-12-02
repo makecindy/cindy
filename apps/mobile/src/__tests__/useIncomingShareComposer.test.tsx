@@ -15,6 +15,9 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('react-i18next', async importOriginal => ({ ...await importOriginal<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/session/pastedImageAttachment', () => ({ resolvePastedImageAsset: vi.fn() }));
 vi.mock('expo-file-system/legacy', () => ({ deleteAsync: vi.fn() }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: async () => null, setItem: async () => undefined },
+}));
 let root: Root;
 const appendText = vi.fn(), enqueueUploads = vi.fn(), onError = vi.fn();
 const link: ResolvedSharePayload = { value: 'https://example.com', shareType: 'url', contentUri: 'https://example.com', contentType: 'website', contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null };
@@ -53,14 +56,30 @@ it('keeps every file pending when the destination tray is full', () => {
   act(() => root.render(<Composer count={19} />));
   expect(ack).toHaveBeenCalledOnce(); expect(enqueueUploads).toHaveBeenCalledOnce();
 });
-it('does not expose unacknowledged content, and retries when the composer refocuses', () => {
+// 测试价值：真实 useIncomingShareComposer；一次 ack 失败自动重试且不报错，连续两次才出现可行动错误。
+// 依据：ack 失败被翻成「存储不足」。缺口：原用例没有重试分支。
+// 最小失败输入：ack 连续抛错。tier：unit。
+it('retries one failed native acknowledgement without exposing a transient error', () => {
   const ack = share(vi.fn().mockImplementationOnce(() => { throw new Error('disk'); }));
   act(() => root.render(<Composer />));
+  expect(onError).not.toHaveBeenCalledWith('composer.attachments.tryAgain');
+  expect(appendText).toHaveBeenCalledOnce();
+  expect(ack).toHaveBeenCalledTimes(2);
+});
+
+// The old copy blamed free storage; a failed native release is not a storage
+// problem. One retry absorbs the transient lock, a repeated failure stays visible.
+it('surfaces an actionable error only after the second acknowledgement failure', () => {
+  const ack = share(vi.fn()
+    .mockImplementationOnce(() => { throw new Error('busy'); })
+    .mockImplementationOnce(() => { throw new Error('busy'); }));
+  act(() => root.render(<Composer />));
   expect(appendText).not.toHaveBeenCalled();
-  expect(onError).toHaveBeenCalledWith('composer.upload.shareReceiveFailed');
+  expect(onError).toHaveBeenCalledExactlyOnceWith('composer.attachments.tryAgain');
+  expect(ack).toHaveBeenCalledTimes(2);
   h.focused = false; act(() => root.render(<Composer />));
   h.focused = true; act(() => root.render(<Composer />));
-  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(2);
+  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(3);
 });
 it('never hands a previous account share to the current composer', () => {
   share(); setMobileAuthOwner('b');

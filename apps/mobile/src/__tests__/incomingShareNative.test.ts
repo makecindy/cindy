@@ -57,11 +57,39 @@ it('acknowledges the exact captured bytes, not a subsequent read or re-encoded p
   expect(native.readSnapshot).toHaveBeenCalledTimes(2);
 });
 
-it('never clears a slot for an unknown array or missing native snapshot', () => {
+it('never acknowledges captured-but-unknown bytes as cleared', () => {
   native.readSnapshot.mockReturnValue(null);
   clearSharedPayloads(getSharedPayloads());
-  clearSharedPayloads([]);
   expect(native.clearSnapshot).not.toHaveBeenCalled();
+  // A non-empty array that never came from a native read cannot be proven gone.
+  const unknown = [{ shareType: 'url' as const, value: 'https://example.invalid/share' }];
+  expect(() => clearSharedPayloads(unknown)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(() => discardSharedPayloads(unknown)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(native.clearSnapshot).not.toHaveBeenCalled();
+  expect(native.discardSnapshot).not.toHaveBeenCalled();
+});
+
+// 测试价值：真实 clearSharedPayloads / discardSharedPayloads；可观察结果是未捕获字节报 ACK_FAILED，
+// 墓碑已生效但槽位写入失败时按已释放处理。
+// Bug／规则依据：快照不在 WeakMap 时静默 return，consume 却当成功，邮箱与原生槽分叉。
+// 缺口：既有用例只验证空槽不清理；最小失败输入：从未读取过的非空 payload 数组。tier：unit。
+// The rejection is written before the slot is cleared, so a failed clear must not
+// read as a failure once the bytes can no longer be returned.
+it('treats a tombstoned snapshot as released when only the slot write fails', () => {
+  const bytes = '[{"type":"text","value":"cancelled"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
+  const raw = getSharedPayloads();
+  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  expect(() => discardSharedPayloads(raw)).not.toThrow();
+  expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
+});
+
+it('keeps the failure when the same bytes are still readable after a tombstone attempt', () => {
+  const bytes = '[{"type":"text","value":"cancelled"}]';
+  native.readSnapshot.mockReturnValue(bytes);
+  const raw = getSharedPayloads();
+  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
 });
 
 const root = 'file:///group';

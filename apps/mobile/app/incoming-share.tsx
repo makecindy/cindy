@@ -19,9 +19,9 @@ import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useAuth } from '@/auth/AuthContext';
 import {
+  discardIncomingShareBatch,
   incomingShareDestination,
   incomingShareText,
-  leaveIncomingShareChooser,
   selectIncomingShareDestination,
   useIncomingShareBatch,
   useIncomingShareBatchById,
@@ -141,11 +141,13 @@ export default function IncomingShareScreen() {
   const text = activeBatch ? incomingShareText(activeBatch.payloads) : '';
   const files = activeBatch?.payloads.filter(item => item.shareType !== 'text' && item.shareType !== 'url') ?? [];
   const [leaving, setLeaving] = useState(false);
+  const [releaseError, setReleaseError] = useState(false);
   useEffect(() => {
     if (focused) {
       handoffBatchIdRef.current = null;
       setHandoffBatchId(null);
       setLeaving(false);
+      setReleaseError(false);
     }
   }, [focused]);
   const choose = (destination: string, action: () => void) => {
@@ -160,18 +162,33 @@ export default function IncomingShareScreen() {
     }
   };
   // Removing the chooser during a handoff retains the batch for its composer.
-  // Header/gesture cancellation still acknowledges and cleans the owned copies.
+  // Header/gesture cancellation releases the owned copies through the native
+  // tombstone, so a failed slot write can never bring the same share back.
   usePreventRemove(!!activeBatch && !leaving, ({ repeat }) => {
     // repeat releases this screen's prevention before replaying the action.
-    // The batch deliberately survives handoff or a failed native cancellation.
     setLeaving(true);
-    leaveIncomingShareChooser(handoffBatchIdRef.current ? null : (activeBatch?.id ?? null), repeat);
+    const released = !!handoffBatchIdRef.current || !activeBatch
+      || discardIncomingShareBatch(activeBatch.id);
+    if (released) { setReleaseError(false); repeat(); return; }
+    setLeaving(false);
+    // Back and gestures must never trap navigation: keep the unacknowledged
+    // batch for a retry, the explicit cancel below reports the failure.
+    repeat();
   });
   const back = () => goBackGuarded(router);
+  const cancel = () => {
+    if (!activeBatch) { back(); return; }
+    if (!discardIncomingShareBatch(activeBatch.id)) { setReleaseError(true); return; }
+    setReleaseError(false);
+    back();
+  };
   return <SafeAreaView edges={simpleScreenSafeAreaEdges()} style={styles.root}>
-    <SimpleStackHeader title={t('composer.incomingShare.title')} onBack={back} />
+    <SimpleStackHeader title={t('composer.incomingShare.title')} onBack={back}
+      action={activeBatch ? { label: t('session.common.cancel'), onPress: cancel, testID: 'incomingShare.cancel' } : undefined} />
     {!activeBatch ? <Text style={styles.status}>{t('composer.incomingShare.empty')}</Text> : <KeyboardAvoidingView
       style={styles.content} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {releaseError && <Text accessibilityRole="alert" style={styles.releaseError}
+        testID="incomingShare.releaseError">{t('composer.attachments.tryAgain')}</Text>}
       <View style={styles.preview} testID="incomingShare.preview">
         <View style={styles.previewContent}>
           {files.length ? files[0]!.shareType === 'image'
@@ -286,6 +303,8 @@ const makeStyles = (c: ThemeColors) => StyleSheet.create({
   title: { fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, color: c.textPrimary },
   body: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: c.textPrimary },
   note: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textSecondary },
+  releaseError: { marginHorizontal: spacing.lg, marginTop: spacing.md, fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textSecondary },
   metadata: { maxWidth: '100%', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textTertiary },
   status: { paddingVertical: spacing.md, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textSecondary },
   sectionLabel: { marginTop: spacing.md, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
