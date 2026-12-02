@@ -194,6 +194,18 @@ describe('crontab', () => {
     });
   });
 
+  it('同一行写两遍时按出现序号删：删第 2 处不动第 1 处', () => {
+    // 两条相同的行各自前面可以有不同环境赋值，是两个不同的任务。
+    const text = 'MODE=one\n0 4 * * * /bin/a\nMODE=two\n0 4 * * * /bin/a\n';
+    expect(removeCronLine(text, '0 4 * * * /bin/a', 1)).toEqual({
+      text: 'MODE=one\n0 4 * * * /bin/a\nMODE=two\n',
+      removed: true,
+    });
+    // 序号超出实际出现数时不动表格，宁可不删也不误删。
+    expect(removeCronLine(text, '0 4 * * * /bin/a', 5).removed).toBe(false);
+    expect(removeCronLine(text, '0 4 * * * /bin/a', 5).text).toBe(text);
+  });
+
   it('parseCrontab 汇总有效行', () => {
     expect(parseCrontab('MAILTO=""\n\n0 4 * * * /bin/a\n@reboot /bin/b\n')).toHaveLength(2);
   });
@@ -209,6 +221,26 @@ describe('crontab', () => {
     expect(items.map((item) => item.name)).toEqual(['sync', 'sync']);
     // `@reboot` 是开机跑一次，不是定时：同一条 cron 行要按开机归类。
     expect(items.map((item) => item.trigger)).toEqual(['startup', 'startup']);
+  });
+
+  it('删除写了两遍的同一行时只删所选那条，另一条连同它的环境留下', async () => {
+    // 旧行为按行内容删，总是删第一处：删第二条会把第一条（另一套环境）删掉，
+    // 第二条反而继续跑。
+    const table = {
+      text: 'MODE=one\n0 4 * * * /bin/a\nMODE=two\n0 4 * * * /bin/a\n',
+    };
+    const adapter = createCrontabAdapter({
+      exec: async (_file, args, options) => {
+        if (args[0] === '-l') return { stdout: table.text, failed: false };
+        table.text = options?.input ?? '';
+        return { stdout: '', failed: false };
+      },
+    });
+    const items = await adapter.scan();
+    const second = items.map((item) => item.id).find((id) => id !== cronEntryId('0 4 * * * /bin/a'));
+    expect(second).toBeDefined();
+    await adapter.remove(second!);
+    expect(table.text).toBe('MODE=one\n0 4 * * * /bin/a\nMODE=two\n');
   });
 
   it('两个删除并发时按表排队，不会把刚删掉的行写回来', async () => {
@@ -825,7 +857,7 @@ describe('来源适配器：读失败和空表分开报', () => {
       // 这种情况下清单不能整个不可用（连 plist 都读不到），也不能假装「没在运行」。
       const entries = await createLaunchAgentsAdapter({
         dir: base,
-        exec: async (command, args) => {
+        exec: async (command) => {
           if (command === 'plutil') {
             return {
               stdout: JSON.stringify({ Label: label, Program: '/bin/sleep' }),

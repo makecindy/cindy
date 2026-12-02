@@ -38,6 +38,8 @@ export interface CronEntry {
    * 而是环境变量，对它之后的每一条都生效（vixie-cron 语义）。
    */
   env: Record<string, string>;
+  /** 同一行写多遍时的出现序号（0 起）。行内容相同但环境不同的两条是不同任务。 */
+  occurrence: number;
 }
 
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\s*=/;
@@ -51,7 +53,7 @@ const MACRO_SCHEDULE = /^@\S+\s+/;
 const FIVE_FIELD_SCHEDULE = /^(\S+\s+){5}/;
 
 /** 一行 crontab → 条目；注释、空行、环境变量赋值、无效行都返回 null。 */
-export function parseCronLine(raw: string): Omit<CronEntry, 'env'> | null {
+export function parseCronLine(raw: string): Omit<CronEntry, 'env' | 'occurrence'> | null {
   const line = raw.trim();
   if (!line || line.startsWith('#') || ENV_ASSIGNMENT.test(line)) return null;
   const schedule = line.startsWith('@') ? MACRO_SCHEDULE : FIVE_FIELD_SCHEDULE;
@@ -100,6 +102,9 @@ export function parseCrontab(text: string): CronEntry[] {
   const entries: CronEntry[] = [];
   // 环境赋值对其后的所有条目生效：解析时按出现顺序累积，每个条目带上当下的快照。
   const env: Record<string, string> = {};
+  // 同一行可以写多遍（各跑一次），按文档顺序给相同行编出现序号：
+  // 删除/运行要落到具体的第 N 条，而不是永远第一条。
+  const occurrences = new Map<string, number>();
   for (const raw of text.split(/\r?\n/)) {
     const assignment = parseCronEnvAssignment(raw);
     if (assignment) {
@@ -107,19 +112,33 @@ export function parseCrontab(text: string): CronEntry[] {
       continue;
     }
     const entry = parseCronLine(raw);
-    if (entry) entries.push({ ...entry, env: { ...env } });
+    if (!entry) continue;
+    const occurrence = occurrences.get(entry.line) ?? 0;
+    occurrences.set(entry.line, occurrence + 1);
+    entries.push({ ...entry, env: { ...env }, occurrence });
   }
   return entries;
 }
 
-/** 删掉指定行（按 trim 后精确匹配）；返回改写后的全文与是否真的删掉了。 */
-export function removeCronLine(text: string, line: string): { text: string; removed: boolean } {
+/**
+ * 删掉指定行的第 `occurrence` 处出现（按 trim 后精确匹配，0 起）；
+ * 返回改写后的全文与是否真的删掉了。序号超出实际出现数时不动表格。
+ */
+export function removeCronLine(
+  text: string,
+  line: string,
+  occurrence = 0,
+): { text: string; removed: boolean } {
   const kept: string[] = [];
   let removed = false;
+  let seen = 0;
   for (const raw of text.split(/\r?\n/)) {
     if (!removed && raw.trim() === line) {
-      removed = true;
-      continue;
+      if (seen === occurrence) {
+        removed = true;
+        continue;
+      }
+      seen += 1;
     }
     kept.push(raw);
   }
@@ -443,14 +462,11 @@ export function createCrontabAdapter(deps: CrontabAdapterDeps = {}): HostDaemonA
   function entriesOf(text: string): Map<string, CronEntry> {
     const parsed = parseCrontab(text);
     const map = new Map<string, CronEntry>();
-    // 同一行写两遍在 crontab 里合法（会跑两次），但两条要能被分别列出：
-    // 行内容相同 → id 撞车，所以按出现序号补后缀。删哪一条都是一样的行。
-    const occurrences = new Map<string, number>();
+    // 同一行写两遍在 crontab 里合法（会各跑一次），而且各自前面可以有不同的
+    // 环境赋值——两条是不同的任务，id 按出现序号区分，删除也按序号定位。
     for (const entry of parsed) {
       const base = cronEntryId(entry.line);
-      const seen = occurrences.get(base) ?? 0;
-      occurrences.set(base, seen + 1);
-      map.set(seen > 0 ? `${base}-${seen}` : base, entry);
+      map.set(entry.occurrence > 0 ? `${base}-${entry.occurrence}` : base, entry);
     }
     return map;
   }
@@ -520,7 +536,8 @@ export function createCrontabAdapter(deps: CrontabAdapterDeps = {}): HostDaemonA
         const current = await readCrontab();
         const entry = entriesOf(current).get(id);
         if (!entry) throw new Error('cron entry is no longer present');
-        const result = removeCronLine(current, entry.line);
+        // 行内容相同的环境不同的两条都在表里时，删「第 N 处出现」才不会动到另一条。
+        const result = removeCronLine(current, entry.line, entry.occurrence);
         if (!result.removed) throw new Error('cron entry is no longer present');
         // crontab 只有一份共享表格：整表写回会覆盖掉别人在这期间的改动。
         // 写前复读一次，表格变了就拒绝，宁可不删也不吞掉别人的条目。
