@@ -374,8 +374,8 @@ it('collapses usage by default and persists only an explicit display choice', ()
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
   mocks.sessionUsage = {
     actualMoney: null,
-    estimatedValueMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY },
-    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY },
+    estimatedValueMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: true, kind: 'value-estimate' },
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
   };
   const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   const trigger = screen.getByTestId('task-usage-trigger');
