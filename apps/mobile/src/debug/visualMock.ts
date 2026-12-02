@@ -431,6 +431,32 @@ let visualModelFavoriteSeq = 0;
 let visualWorktreeEnabled = false;
 const visualWorktreeBranchPrefs = new Map<string, { sourceBranch: string; revision: number }>();
 let visualWorktreeSuggestSeq = 0;
+const visualMockGitRoots = new Set<string>([
+  '/repo/xdt-maker',
+  '/Users/demo/Projects/cindy-demo',
+  '/Users/demo/Projects/design-system',
+  ...UI_MOCK_SHOWCASE_PROJECTS.map((item) => `${VISUAL_PROJECT_CREATION_ROOT}/${item.name}`),
+]);
+
+function resolveVisualMockGitRoot(rawCwd: string): string | null {
+  const trimmed = rawCwd.trim();
+  if (!trimmed || !(trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed))) return null;
+  const normalized = normalizeVisualPosixPath(trimmed);
+  const candidates = new Set<string>(visualMockGitRoots);
+  for (const session of visualMockSessions('all')) {
+    if (session.workspaceKind === 'project' && session.workingDir) {
+      const dir = normalizeVisualPosixPath(session.workingDir);
+      if (!dir.includes('/.cindy-worktrees/')) candidates.add(dir);
+    }
+  }
+  let matched: string | null = null;
+  for (const root of candidates) {
+    if (normalized === root || normalized.startsWith(`${root}/`)) {
+      if (!matched || root.length > matched.length) matched = root;
+    }
+  }
+  return matched;
+}
 const visualForkReceipts = new Map<string, { fingerprint: string; receipt: ForkReceipt<RemoteSession> }>();
 const visualForkedSessions = new Map<string, RemoteSession>();
 let visualForkSeq = 0;
@@ -913,6 +939,7 @@ async function visualMockInvoke<T = unknown>(
         const folder = rawSlug.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${++visualProjectCreateSeq}`;
         const baseDir = projectKey === 'local:' ? `${VISUAL_PROJECT_CREATION_ROOT}/${folder}` : projectKey.slice(6);
         projectKey = `local:${baseDir}`;
+        if (request.repositoryUrl) visualMockGitRoots.add(normalizeVisualPosixPath(baseDir));
       }
       if ('name' in changes) {
         if (typeof changes.name !== 'string' || changes.name.trim().length > 80) throw new Error('Invalid name');
@@ -1154,17 +1181,34 @@ async function visualMockInvoke<T = unknown>(
     }
     case 'worktree:detect-cwd': {
       const cwd = String((args[0] as { cwd?: unknown } | undefined)?.cwd ?? '').trim();
-      const isAbsolute = cwd.startsWith('/') || /^[A-Za-z]:[\\/]/.test(cwd);
+      const repoRoot = resolveVisualMockGitRoot(cwd);
+      if (!repoRoot) {
+        return {
+          isGitRepo: false,
+          isInsideWorktree: false,
+          gitInstalled: true,
+          supportsRecoveryKeyDiscard: true,
+        } as T;
+      }
+      const normalized = normalizeVisualPosixPath(cwd);
       return {
-        isGitRepo: isAbsolute,
-        isInsideWorktree: false,
+        isGitRepo: true,
+        isInsideWorktree: normalized.includes('/.cindy-worktrees/'),
         gitInstalled: true,
-        ...(isAbsolute ? { repoRoot: cwd, currentBranch: 'main' } : {}),
+        repoRoot,
+        currentBranch: 'main',
         supportsRecoveryKeyDiscard: true,
       } as T;
     }
-    case 'worktree:list-branches':
+    case 'worktree:list-branches': {
+      const rawBaseRepo = (args[0] as { baseRepo?: unknown } | undefined)?.baseRepo;
+      if (rawBaseRepo !== undefined && !resolveVisualMockGitRoot(String(rawBaseRepo ?? ''))) {
+        throw Object.assign(new Error('[NOT_GIT_REPO] baseRepo is not a known mock git repository'), {
+          code: 'NOT_GIT_REPO',
+        });
+      }
       return { branches: ['main', 'feat/mobile-worktree', 'release/mobile'], current: 'main' } as T;
+    }
     case 'worktree:suggest-name':
       return { name: `demo-worktree-${++visualWorktreeSuggestSeq}` } as T;
     case 'worktree:create': {
@@ -1176,15 +1220,25 @@ async function visualMockInvoke<T = unknown>(
         recoveryKey?: string;
       };
       const name = String(req.name ?? `demo-worktree-${++visualWorktreeSuggestSeq}`);
-      const baseRepo = String(req.baseRepo ?? '/repo/xdt-maker');
+      const requestedBaseRepo = String(req.baseRepo ?? '/repo/xdt-maker');
+      const repoRoot = resolveVisualMockGitRoot(requestedBaseRepo);
+      if (!repoRoot) {
+        return {
+          ok: false,
+          error: {
+            kind: 'not_git_repo',
+            message: '所选目录不是 Git 仓库',
+          },
+        } as T;
+      }
       const sourceBranch = String(req.sourceBranch ?? 'main');
       return {
         ok: true,
         meta: {
           sessionId: String(req.sessionId ?? VISUAL_MOCK_SESSION_ID),
           name,
-          path: `${baseRepo}/.cindy-worktrees/${name}`,
-          baseRepo,
+          path: `${repoRoot}/.cindy-worktrees/${name}`,
+          baseRepo: requestedBaseRepo,
           branch: `cindy/${name}`,
           sourceBranch,
           createdAt: ISO_NOW,

@@ -562,7 +562,7 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   });
   expect(caps?.permissionModes.some((mode) => mode.id === 'plan')).toBe(false);
 
-  // Worktree eligibility must not degrade to legacy 'unsupported'.
+  // Worktree eligibility must not degrade to legacy 'unsupported', and non-repo dirs must report notGitRepo.
   const worktreeDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
     'worktree:detect-cwd',
     [{ cwd: '/Users/demo/Projects/orbit-garden-zh' }],
@@ -572,6 +572,40 @@ it('advertises current desktop capabilities and protocol versions across mock ch
     baseRepo: '/Users/demo/Projects/orbit-garden-zh',
     sourceBranch: 'main',
   });
+  const nestedDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
+    'worktree:detect-cwd',
+    [{ cwd: '/repo/xdt-maker/apps/mobile' }],
+  );
+  expect(resolveWorktreeEligibility(nestedDetect, '/repo/xdt-maker/apps/mobile')).toEqual({
+    status: 'eligible',
+    baseRepo: '/repo/xdt-maker',
+    sourceBranch: 'main',
+  });
+  const insideWorktreeDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
+    'worktree:detect-cwd',
+    [{ cwd: '/repo/xdt-maker/.cindy-worktrees/demo-1' }],
+  );
+  expect(resolveWorktreeEligibility(insideWorktreeDetect, '/repo/xdt-maker/.cindy-worktrees/demo-1')).toEqual({
+    status: 'ineligible',
+    reason: 'alreadyInWorktree',
+  });
+  const nonRepoDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
+    'worktree:detect-cwd',
+    [{ cwd: '/Users/demo/Projects' }],
+  );
+  expect(resolveWorktreeEligibility(nonRepoDetect, '/Users/demo/Projects')).toEqual({
+    status: 'ineligible',
+    reason: 'notGitRepo',
+  });
+  await expect(invoke('worktree:list-branches', [{ baseRepo: '/Users/demo/Projects' }])).rejects.toMatchObject({
+    code: 'NOT_GIT_REPO',
+  });
+  expect(await invoke('worktree:create', [{
+    sessionId: 's-non-repo',
+    baseRepo: '/Users/demo/Projects',
+    name: 'demo-bad',
+    sourceBranch: 'main',
+  }])).toMatchObject({ ok: false, error: { kind: 'not_git_repo' } });
 
   // File browser caps match current desktop on both regular and showcase projects.
   for (const workdir of ['/Users/demo/Projects/cindy-demo', '/Users/demo/Projects/orbit-garden-zh']) {
