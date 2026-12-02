@@ -265,5 +265,17 @@ describe('GhostWebviewBody 单活许可序列化', () => {
     await waitFor(() => expect(view.container.querySelector('webview')).not.toBeNull());
     view.unmount();
     expect(releasePanelSlot).toHaveBeenCalledWith(instanceId, 'gp-retry', 'view:panel.html');
+    // 许可申请失败时未创建 webview,重载恢复后的正常卸载日志应为 unmount 而非误报 crash。
+    expect(webviewLogs()).toEqual([
+      {
+        text: 'acquire panel slot failed',
+        fields: { instanceId, error: 'ipc unavailable' },
+      },
+      { text: 'webview created', fields: { instanceId } },
+      {
+        text: 'webview destroyed',
+        fields: { instanceId, aliveMs: expect.any(Number), reason: 'unmount' },
+      },
+    ]);
   });
 });

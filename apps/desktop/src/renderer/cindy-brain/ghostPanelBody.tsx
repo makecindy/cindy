@@ -276,6 +276,7 @@ export function GhostWebviewBody({
     const targetSrc = `${GHOST_SCHEME}://${manifest.id}/${html}${query ? `?${query}` : ''}`;
 
     const mountWebview = (): (() => void) => {
+      crashMarkedRef.current = false;
       const webview = document.createElement('webview') as WebviewTag;
       webview.setAttribute('partition', partitionClaim);
       webview.setAttribute('src', targetSrc);
@@ -385,7 +386,6 @@ export function GhostWebviewBody({
           return;
         }
         if (!lease?.acquired || !lease.token) {
-          crashMarkedRef.current = true;
           setCrashed(true);
           return;
         }
@@ -402,7 +402,6 @@ export function GhostWebviewBody({
           instanceId,
           error: err instanceof Error ? err.message : String(err),
         });
-        crashMarkedRef.current = true;
         setCrashed(true);
       },
     );
