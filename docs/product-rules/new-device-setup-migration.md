@@ -49,7 +49,7 @@
 | 本地导入 / Forge 插件 | 清单 | 只有安装目录，没有可重建的来源；提示在原电脑导出 `.cindy` |
 | SkillHub 技能 | 自动安装 | 按名称与目录范围安装最新版；保持原电脑的停用状态。这台电脑已装的同名技能只同步启用/停用 |
 | 手写 / 导入 / 学习得到的技能 | 原电脑允许后加密直传（v2）；旧端回落清单 | 复用 `maker:setup-transfer` 单次人确认与 6 位校验码；按需用 `zipPacker` 打包（单包上限 10 MB）、700 KB 分块、独立 AAD 加密传输，目标端校验 SHA-256 与技能名后走既有 `importLocalSkill` 落位（不覆盖同名技能），并同步启停。超限、无效或失败项回落到一次性清单；旧版来源（v1）直接列入清单 |
-| 设置（29 组，见 `settingsGroups.ts`） | 自动写入 | 只复制原电脑**改过**的值；这台电脑已改过的键一律保留。`appShortcuts` 仅在同平台间迁移并逐项走冲突校验；`menubar` 剥离绑定他机的 `remote:*` 条目；`windowBehavior` 排除 `awayGuard` 与 `awayGuardDelaySeconds`；`browserBackend` 排除 `useRealProfile` 隐私授权；`pluginConcurrency` 排除旧 `overrides` |
+| 设置（29 组，见 `settingsGroups.ts`） | 自动写入 | 只复制原电脑**改过**的值；这台电脑已改过的键一律保留。`appShortcuts` 仅在同平台间迁移并逐项走冲突校验；`menubar` 剥离绑定他机的 `remote:*` 条目；`windowBehavior` 排除 `awayGuard` 与 `awayGuardDelaySeconds`；`browserBackend` 只复制后端选择，隐私授权和任务标签自动清理设置留在本机；`pluginConcurrency` 排除旧 `overrides` |
 | 界面偏好（主题、语言、通知、对话显示、侧栏布局、返回窗口时的误点保护、实验开关、自定义提示等） | 自动写入 | 白名单见 `shared/setupMigration.ts`；审阅时按本机 `localStorage` 比对区分待迁移 / 已保留 / 已一致；只写这台电脑没有设过的键；自定义提示只迁移当前账号自己的；写入后需刷新界面。误点保护的开关与 Windows 点击处理以界面存储为准，设置文件里的同名值只供 macOS 建窗读取，两处一起迁移 |
 | 内置工具开关 | 自动写入 | 「自动操作」与 Android 需要系统权限，改为清单 |
 | 自定义模型供应商、自定义 MCP | 自动创建；勾选「密钥」时连同密钥 | 快照本身不含密钥：MCP 的请求头与地址中的用户名、密码、查询参数，供应商 runtime 的 `baseUrl` / `modelsUrl` / 请求路径、模型路由地址与 OAuth 端点里的用户名、密码、查询参数和片段都不进快照（只在导出边界处理，不限制本机配置）。勾选「密钥」且原电脑允许后，非 OAuth 供应商（含 `auth: 'none'` 但 URL 带凭据的连接）与 MCP 按原样（含地址、请求头、Key / 访问令牌）由 Main 创建，URL 凭据完整写入后自动完成 `provider-connection` 清单项；没有复制到的仍按快照创建，密钥列入清单。OAuth / 订阅登录的连接一律重新登录。本机回环地址的本地模型与本地 MCP（如 `127.0.0.1`）均列入清单，不复制失效地址 |

@@ -337,6 +337,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   // The cleanup at a task's archive or delete (register.ts setSessionRuntimeCleanup), which
   // bindHostSessionRuntimeHooks installs: the task's runtime override and axes do not outlive it.
   const sessionRuntimeCleanup = createSessionRuntimeCleanup(explicitPorts<Parameters<typeof createSessionRuntimeCleanup>[0]>({
+    closeTaskBrowserTabs: undefined, // The Chrome extension is owned by Desktop.
     forgetPendingModelSelection: (sessionId) => pendingSwitches.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchService.clearDeferredSelection(sessionId),
     // The desktop stops a start still in progress on another computer; the Host starts no task on

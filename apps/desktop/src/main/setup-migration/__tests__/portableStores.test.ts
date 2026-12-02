@@ -78,18 +78,24 @@ describe('portable store device-bound filters', () => {
     });
   });
 
-  it('omits useRealProfile consent from browserBackendPortableSettings while copying kind', async () => {
+  // New-computer setup, unit: local tab cleanup could be enabled during migration
+  // if the portable store accepts or exports a saved autoCloseTaskTabs override.
+  it('copies the browser backend choice while keeping consent and tab cleanup local', async () => {
     freshUserData();
     const {
       writeBrowserBackendKind,
       writeBrowserUseRealProfile,
+      writeBrowserAutoCloseTaskTabs,
       browserBackendPortableSettings,
     } = await import('../../browser-backend-settings-store.desktop.js');
     writeBrowserBackendKind('rsb-webview');
     writeBrowserUseRealProfile(true);
+    writeBrowserAutoCloseTaskTabs(true);
     expect(browserBackendPortableSettings.readCustomized()).toEqual({
       kind: 'rsb-webview',
     });
+    await expect(browserBackendPortableSettings.applyPatch(() => ({ autoCloseTaskTabs: false })))
+      .resolves.toBe(false);
   });
 });
 

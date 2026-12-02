@@ -85,7 +85,7 @@ export interface BrowserRuntimePorts {
 export function createBrowserRuntime(ports: BrowserRuntimePorts) {
 const app = { getPath: (_: 'temp') => ports.tempDir() };
 const genericOAuthSecretIo = ports.secretIo;
-const { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowserBackendKind, writeBrowserUseRealProfile, resetBrowserBackendSettings } = ports.settings;
+const { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowserBackendKind, writeBrowserUseRealProfile, writeBrowserAutoCloseTaskTabs, resetBrowserBackendSettings } = ports.settings;
 const { loadUserBrowserRecipes, userRecipesDir, writeUserRecipe } = ports.recipes;
 const managedLaunch = ports.managedLaunch ?? {};
 const managedPort = managedLaunch.cdpPort ?? MANAGED_CDP_PORT;
@@ -347,6 +347,14 @@ function clearUserBrowserMarksForSession(sessionId: string): void {
   void currentUserBrowserBackend?.clearSessionMarks(sessionId).catch(() => undefined);
 }
 
+/** Reclaim tabs that were claimed by a task while the opt-in setting was on. */
+function closeUserBrowserTabsForEndedTask(sessionId: string, shouldContinue?: () => boolean): void {
+  if (shouldContinue && !shouldContinue()) return;
+  void currentUserBrowserBackend?.closeTaskTabs(sessionId, shouldContinue).catch(() => {
+    logger.warn('user-browser task tab cleanup failed', { sessionId });
+  });
+}
+
 function createUserBrowserBackend(): UserBrowserBackend {
   return (currentUserBrowserBackend = new UserBrowserBackend({
     getPageControl: () => userBrowserPageControlProvider(),
@@ -356,6 +364,7 @@ function createUserBrowserBackend(): UserBrowserBackend {
       return { running: state.normalRunning, hasWindow: state.hasWindow };
     },
     getUnavailableReason: () => userBrowserUnavailableReason?.() ?? 'plugin-missing',
+    taskTabsEnabled: () => readBrowserBackendSettings().autoCloseTaskTabs,
     // Same upload roots as the sidebar browser: the session's own folders plus its artifacts.
     resolveUploadRoots: async (sessionId) => [
       artifactSessionRoot(nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'), sessionId),
@@ -630,6 +639,7 @@ function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => v
         systemDefault: state.defaults.kind,
         isOverride: state.customizedKeys.includes('kind'),
         useRealProfile: state.value.useRealProfile,
+        autoCloseTaskTabs: state.value.autoCloseTaskTabs,
       };
     },
     setKind: async (kind) => {
@@ -638,6 +648,10 @@ function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => v
     },
     setUseRealProfile: async (enabled) => {
       return setBrowserUseRealProfile(enabled);
+    },
+    setAutoCloseTaskTabs: (enabled) => {
+      writeBrowserAutoCloseTaskTabs(enabled);
+      return enabled;
     },
     reset: async () => {
       // Keep controller -> profile queue ordering, matching external disposal.
@@ -757,5 +771,5 @@ function disposeBrowserRuntime(): Promise<void> {
   externalChromeBackend.beginQuiescence();
   return backendController.dispose().finally(() => externalBackend.dispose());
 }
-return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
+return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, closeUserBrowserTabsForEndedTask, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
 }

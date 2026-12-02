@@ -397,6 +397,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
   const notices: Array<{ sessionId: string; kind: string }> = [];
   const userMessages: Array<{ sessionId: string; content: string; updated?: boolean }> = [];
   const stopped = vi.fn();
+  const ended = vi.fn();
   const userDispatched = vi.fn();
   // 可变:测试按需设置"账号是否受限 + resetAt"。
   let accountLimit: AccountLimitInfo | null = null;
@@ -410,6 +411,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
     stopActiveGoalTurn: () => {},
     emitStatus: (u) => updates.push(u),
     onGoalStopped: stopped,
+    onGoalEnded: ended,
     onGoalUserDispatched: userDispatched,
     getDefaults: () => ({ ...DEFAULT_LIMITS }),
     persistGoalSettingsOverride: (l) => persistedLimits.push(l),
@@ -439,6 +441,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
     notices,
     userMessages,
     stopped,
+    ended,
     userDispatched,
     setAccountLimit: (v: AccountLimitInfo | null) => {
       accountLimit = v;
@@ -2473,6 +2476,7 @@ describe('GoalController', () => {
     const st = await h.storage.get('s1');
     expect(st?.tokensUsed).toBe(1050);
     expect(st?.status).toBe(type === 'error' ? 'blocked' : 'budgetLimited');
+    expect(h.ended).not.toHaveBeenCalled();
   });
 
   it('on complete: persists a completion record, clears the row, emits null, no continuation', async () => {
@@ -2488,6 +2492,8 @@ describe('GoalController', () => {
     expect(h.updates.at(-1)).toEqual({ sessionId: 's1', goal: null });
     expect(h.session.sends).toHaveLength(1); // no continuation
     expect(h.stopped).toHaveBeenCalledExactlyOnceWith('s1', 1000);
+    // #11275, unit: a committed Goal completion releases task resources. A paused Goal below keeps them.
+    expect(h.ended).toHaveBeenCalledExactlyOnceWith('s1');
   });
 
   it('pauseGoal pauses an active goal, preserves counters, and stops continuation', async () => {
@@ -2504,6 +2510,7 @@ describe('GoalController', () => {
     await tick();
     expect(h.session.sends.length).toBe(sendsAfterPause);
     expect(h.stopped).toHaveBeenCalledExactlyOnceWith('s1', 1000);
+    expect(h.ended).not.toHaveBeenCalled();
   });
 
   it('detaches goal continuation synchronously before pause persistence can block', async () => {
@@ -4098,6 +4105,19 @@ describe('GoalController', () => {
     await h.controller.clearGoal('s1');
     expect(await h.storage.get('s1')).toBeNull();
     expect(h.updates.at(-1)).toEqual({ sessionId: 's1', goal: null });
+    expect(h.ended).toHaveBeenCalledExactlyOnceWith('s1');
+  });
+
+  // #11275, unit: clearing a Goal must leave the session's browser available to
+  // pending input. One queued input in the host's existing goal gate suffices.
+  it('preserves browser resources when clearing a goal with pending input', async () => {
+    let blocked = false;
+    const local = makeController({ isInputBlocked: () => blocked });
+    await startGoal(local);
+    blocked = true;
+    await local.controller.clearGoal('s1');
+    expect(await local.storage.get('s1')).toBeNull();
+    expect(local.ended).not.toHaveBeenCalled();
   });
 
   it('clearGoal interrupts the in-flight goal turn before removing the goal', async () => {

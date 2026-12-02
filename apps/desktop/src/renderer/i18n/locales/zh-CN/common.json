@@ -6033,7 +6033,16 @@
         }
       },
       "browserBackend": {
-        "title": "浏览器自动化目标",
+        "autoCloseTaskTabs": {
+          "title": "任务结束后自动清理新开标签页",
+          "description": "开启后，普通一轮结束、任务归档或删除时，自动关闭本任务新开的临时标签页；交接页和你原有的标签页会保留。",
+          "toggleAria": "任务结束后自动清理新开标签页",
+          "toast": {
+            "enabled": "已开启任务结束自动清理标签页",
+            "disabled": "已关闭任务结束自动清理标签页",
+            "failed": "更新任务标签清理设置失败"
+          }
+        },        "title": "浏览器自动化目标",
         "defaultTag": "默认",
         "resetToDefault": "恢复默认",
         "toggleFailed": "切换浏览器目标失败",

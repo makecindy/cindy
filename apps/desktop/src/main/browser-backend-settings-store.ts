@@ -84,6 +84,11 @@ export interface BrowserBackendSettings {
    * the snapshot; the isolated `Cindy` profile is left alone.
    */
   useRealProfile: boolean;
+  /**
+   * Close tabs opened by a task when that task's turn ends. Default off:
+   * enabling it is an explicit consent to reclaim the task's browser tabs.
+   */
+  autoCloseTaskTabs: boolean;
 }
 export function createBrowserBackendSettingsStore(getUserDataDir: () => string) {
 const app = { getPath: (_: string) => getUserDataDir() };
@@ -94,6 +99,7 @@ const log = desktopMakerLogger.child('browser-backend-settings-store');
 const DEFAULTS: BrowserBackendSettings = {
   kind: 'external',
   useRealProfile: false,
+  autoCloseTaskTabs: false,
 };
 
 const VALID_KINDS: readonly BackendKind[] = ['external', 'rsb-webview', 'user-browser'];
@@ -110,11 +116,12 @@ function normalize(raw: unknown): BrowserBackendSettings {
       ? (r.kind as BackendKind)
       : DEFAULTS.kind;
   const useRealProfile = r.useRealProfile === true;
-  return { kind, useRealProfile };
+  const autoCloseTaskTabs = r.autoCloseTaskTabs === true;
+  return { kind, useRealProfile, autoCloseTaskTabs };
 }
 
 const store = createOverrideSettingsFile<BrowserBackendSettings>({
-  validateOverrides: raw => validateOptionalSettingsFields(raw, { kind: value => VALID_KINDS.includes(value as BackendKind), useRealProfile: value => typeof value === 'boolean' }),
+  validateOverrides: raw => validateOptionalSettingsFields(raw, { kind: value => VALID_KINDS.includes(value as BackendKind), useRealProfile: value => typeof value === 'boolean', autoCloseTaskTabs: value => typeof value === 'boolean' }),
   filePath: settingsFilePath,
   defaults: DEFAULTS,
   normalize,
@@ -124,7 +131,7 @@ const store = createOverrideSettingsFile<BrowserBackendSettings>({
 
 function inspectBrowserBackendSettings(root: string) {
   return inspectSettingsJson(path.join(root, 'browser-backend-settings.json'), raw => {
-    validateOptionalSettingsFields(raw, { kind: value => VALID_KINDS.includes(value as BackendKind), useRealProfile: value => typeof value === 'boolean' });
+    validateOptionalSettingsFields(raw, { kind: value => VALID_KINDS.includes(value as BackendKind), useRealProfile: value => typeof value === 'boolean', autoCloseTaskTabs: value => typeof value === 'boolean' });
     return normalize(raw);
   });
 }
@@ -149,11 +156,16 @@ function writeBrowserUseRealProfile(useRealProfile: boolean): void {
   log.info('browser-backend useRealProfile written', { useRealProfile });
 }
 
+function writeBrowserAutoCloseTaskTabs(autoCloseTaskTabs: boolean): void {
+  store.writePatch({ autoCloseTaskTabs });
+  log.info('browser-backend autoCloseTaskTabs written', { autoCloseTaskTabs });
+}
+
 /** Reset = clear user override, fall back to current system default. */
 function resetBrowserBackendSettings(): BrowserBackendSettings {
   return store.reset();
 }
 
 const __testing = { normalize, DEFAULTS };
-return { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowserBackendKind, writeBrowserUseRealProfile, resetBrowserBackendSettings, __testing, inspectBrowserBackendSettings, getHostBrowserBackendStore };
+return { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowserBackendKind, writeBrowserUseRealProfile, writeBrowserAutoCloseTaskTabs, resetBrowserBackendSettings, __testing, inspectBrowserBackendSettings, getHostBrowserBackendStore };
 }

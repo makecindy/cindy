@@ -19,6 +19,7 @@ export interface BrowserBackendSettingsState {
   systemDefault: BackendKind;
   isOverride: boolean;
   useRealProfile: boolean;
+  autoCloseTaskTabs: boolean;
 }
 
 export interface BrowserUseRealProfileResult {
@@ -31,6 +32,7 @@ interface BrowserBackendIpcDeps<Event> {
   getState(): BrowserBackendSettingsState;
   setKind(kind: BackendKind): Promise<BackendKind>;
   setUseRealProfile(enabled: boolean): Promise<boolean>;
+  setAutoCloseTaskTabs(enabled: boolean): boolean;
   reset(): Promise<BackendKind>;
   getHealth(): Promise<BrowserBackendHealth>;
   recover(): Promise<BrowserBackendRecoveryResult>;
@@ -50,6 +52,12 @@ export function createBrowserBackendIpcHandlers<Event>(deps: BrowserBackendIpcDe
       const obj = requireObject(payload, 'set-kind payload');
       const kind = requireEnum(obj.kind, ['external', 'rsb-webview', 'user-browser'] as const, 'kind');
       return { ok: true as const, active: await deps.setKind(kind) };
+    },
+    setAutoCloseTaskTabs(event: Event, payload: unknown) {
+      deps.assertTrusted(event);
+      const obj = requireObject(payload, 'set-auto-close-task-tabs payload');
+      const enabled = requireBoolean(obj.enabled, 'enabled');
+      return { ok: true as const, enabled: deps.setAutoCloseTaskTabs(enabled) };
     },
     async setUseRealProfile(event: Event, payload: unknown) {
       deps.assertTrusted(event);

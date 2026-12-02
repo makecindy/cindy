@@ -6033,7 +6033,16 @@
         }
       },
       "browserBackend": {
-        "title": "瀏覽器自動化目標",
+        "autoCloseTaskTabs": {
+          "title": "任務結束後自動清理新開分頁",
+          "description": "開啟後，一般回合結束、任務封存或刪除時，會自動關閉此任務新開的暫存分頁；交接頁和你原本的分頁會保留。",
+          "toggleAria": "任務結束後自動清理新開分頁",
+          "toast": {
+            "enabled": "已開啟任務結束自動清理分頁",
+            "disabled": "已關閉任務結束自動清理分頁",
+            "failed": "更新任務分頁清理設定失敗"
+          }
+        },        "title": "瀏覽器自動化目標",
         "defaultTag": "預設",
         "resetToDefault": "恢復預設",
         "toggleFailed": "切換瀏覽器目標失敗",

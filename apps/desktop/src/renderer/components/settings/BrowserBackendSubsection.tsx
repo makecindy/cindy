@@ -17,6 +17,7 @@ import { AlertTriangle, CheckCircle2, Download, Puzzle, RefreshCw } from 'lucide
 import { cn } from '@/lib/utils';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { SettingsBlock, SettingsRow } from '@/components/ui/settings-rows';
 import { withDefaultOverride, type DefaultOverrideReset } from './DefaultOverrideControls';
 import type {
@@ -45,6 +46,10 @@ interface BrowserBackendSubsectionProps {
   onSetUpUserBrowser?: () => void;
   /** 正在就地安装或启用插件。 */
   userBrowserSetupBusy?: boolean;
+  /** 任务结束后自动清理本任务新开的标签页。默认关闭。 */
+  autoCloseTaskTabs?: boolean;
+  autoCloseTaskTabsPending?: boolean;
+  onToggleAutoCloseTaskTabs?: (enabled: boolean) => void;
 }
 
 const SETUP_KEY = 'settings.computerUse.browserBackend.userBrowserSetup';
@@ -99,10 +104,14 @@ export function BrowserBackendSubsection({
   userBrowserPluginState = 'not-installed',
   onSetUpUserBrowser,
   userBrowserSetupBusy = false,
+  autoCloseTaskTabs = false,
+  autoCloseTaskTabsPending = false,
+  onToggleAutoCloseTaskTabs,
   reset,
 }: BrowserBackendSubsectionProps) {
   const { t } = useTranslation();
   const setting = useSettingDefinition(additionalSettings.browserTarget);
+  const autoCloseSetting = useSettingDefinition(additionalSettings.browserAutoCloseTaskTabs);
   const selectedOption = additionalSettings.browserTarget.options.find(({ value }) => value === active);
   const embeddedHealth =
     active === 'rsb-webview' && health?.active === 'rsb-webview' ? health : null;
@@ -139,6 +148,23 @@ export function BrowserBackendSubsection({
           reset,
         )}
       />
+      {active === 'user-browser' && onToggleAutoCloseTaskTabs ? (
+        <SettingsRow
+          {...autoCloseSetting.anchorProps}
+          title={autoCloseSetting.title}
+          hint={autoCloseSetting.description}
+          trailing={
+            <Switch
+              {...autoCloseSetting.controlProps}
+              checked={autoCloseTaskTabs}
+              disabled={pending || autoCloseTaskTabsPending}
+              onCheckedChange={onToggleAutoCloseTaskTabs}
+              aria-label={autoCloseSetting.title}
+              className="shrink-0"
+            />
+          }
+        />
+      ) : null}
       {embeddedHealth ? (
         <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
           <div

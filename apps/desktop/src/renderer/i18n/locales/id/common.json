@@ -6075,6 +6075,16 @@
         }
       },
       "browserBackend": {
+        "autoCloseTaskTabs": {
+          "title": "Tutup otomatis tab tugas saat giliran berakhir",
+          "description": "Jika diaktifkan, tab yang dibuka oleh tugas ini akan ditutup setelah giliran selesai secara normal, atau saat tugas diarsipkan atau dihapus. Tab yang diserahkan kepada Anda dan tab milik Anda tetap terbuka.",
+          "toggleAria": "Tutup otomatis tab tugas saat giliran berakhir",
+          "toast": {
+            "enabled": "Pembersihan tab tugas diaktifkan",
+            "disabled": "Pembersihan tab tugas dinonaktifkan",
+            "failed": "Gagal memperbarui pengaturan pembersihan tab tugas"
+          }
+        },
         "title": "Target browser otomasi",
         "defaultTag": "Default",
         "resetToDefault": "Pulihkan default",
@@ -24720,6 +24730,7 @@
       "switchUnavailable": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti.",
       "selectedRouteUnavailable": "Rute yang dipilih saat ini tidak punya sumber yang tersedia. Pesan tidak terkirim.",
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
+      "selectedRouteUnavailable": "Rute yang dipilih tidak memiliki sumber yang tersedia saat ini. Pesan tidak dikirim.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
       "routeDecides": "Rute “{{name}}” menentukan sumber yang dipakai tugas ini",

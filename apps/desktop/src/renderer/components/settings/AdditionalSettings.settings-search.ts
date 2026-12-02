@@ -89,6 +89,16 @@ export const additionalSettings = defineSettings({
       },
     ],
   },
+  browserAutoCloseTaskTabs: {
+    id: 'computerUse.browserAutoCloseTaskTabs',
+    tab: 'computer-use',
+    targetId: 'settings-browser-auto-close-task-tabs',
+    fallbackTargetId: 'settings-browser-target',
+    titleKey: 'settings.computerUse.browserBackend.autoCloseTaskTabs.title',
+    descriptionKey: 'settings.computerUse.browserBackend.autoCloseTaskTabs.description',
+    sectionKey: 'settings.computerUse.browser.title',
+    aliases: ['自动清理标签页', '任务结束关闭标签页', 'auto close task tabs'],
+  },
   layout: {
     id: 'appearance.layout',
     tab: 'appearance',

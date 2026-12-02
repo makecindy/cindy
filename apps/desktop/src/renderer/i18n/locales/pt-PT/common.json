@@ -6134,7 +6134,16 @@
         }
       },
       "browserBackend": {
-        "title": "Navegador de destino da automatização",
+        "autoCloseTaskTabs": {
+          "title": "Fechar automaticamente os novos separadores ao concluir a tarefa",
+          "description": "Quando ativado, os separadores abertos por esta tarefa fecham após um turno normal, ao arquivar ou ao eliminar a tarefa. Os separadores de transferência e os seus permanecem abertos.",
+          "toggleAria": "Fechar automaticamente os novos separadores ao concluir a tarefa",
+          "toast": {
+            "enabled": "Limpeza automática de separadores da tarefa ativada",
+            "disabled": "Limpeza automática de separadores da tarefa desativada",
+            "failed": "Não foi possível atualizar a limpeza de separadores da tarefa"
+          }
+        },        "title": "Navegador de destino da automatização",
         "defaultTag": "Predefinido",
         "resetToDefault": "Repor predefinição",
         "toggleFailed": "Falha ao mudar o navegador de destino",

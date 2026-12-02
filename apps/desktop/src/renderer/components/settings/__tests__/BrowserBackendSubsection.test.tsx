@@ -8,10 +8,30 @@ vi.mock('react-i18next', () => ({
 }));
 
 import { BrowserBackendSubsection } from '../BrowserBackendSubsection';
+import { additionalSettings } from '../AdditionalSettings.settings-search';
 
 afterEach(cleanup);
 
 describe('BrowserBackendSubsection', () => {
+  it('points cleanup search to the browser selector when the cleanup switch is unavailable', () => {
+    render(
+      <BrowserBackendSubsection
+        active="external"
+        pending={false}
+        recovering={false}
+        health={{ active: 'external', status: 'ready', canRecover: false }}
+        onSelect={vi.fn()}
+        onRecover={vi.fn()}
+        onToggleAutoCloseTaskTabs={vi.fn()}
+      />,
+    );
+
+    const { targetId, fallbackTargetId } = additionalSettings.browserAutoCloseTaskTabs;
+    expect(document.getElementById(targetId)).toBeNull();
+    expect(document.getElementById(fallbackTargetId ?? '')?.textContent ?? '')
+      .toContain('settings.computerUse.browserBackend.userBrowser.title');
+  });
+
   it('shows a one-click recovery action with an explicit error state', () => {
     const onRecover = vi.fn();
     render(
@@ -90,6 +110,54 @@ describe('BrowserBackendSubsection', () => {
     expect(spinner?.classList.contains('animate-spinner')).toBe(true);
     expect(spinner?.classList.contains('motion-reduce:animate-none')).toBe(true);
     expect(spinner?.classList.contains('animate-spin')).toBe(false);
+  });
+
+  it('offers task-tab cleanup only for My browser and toggles it', () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(
+      <BrowserBackendSubsection
+        active="user-browser"
+        pending={false}
+        recovering={false}
+        health={{ active: 'user-browser', status: 'ready', canRecover: false }}
+        onSelect={vi.fn()}
+        onRecover={vi.fn()}
+        autoCloseTaskTabs={false}
+        onToggleAutoCloseTaskTabs={onToggle}
+      />,
+    );
+    const toggle = screen.getByRole('switch', {
+      name: 'settings.computerUse.browserBackend.autoCloseTaskTabs.title',
+    });
+    fireEvent.click(toggle);
+    expect(onToggle).toHaveBeenCalledWith(true);
+    rerender(
+      <BrowserBackendSubsection
+        active="external"
+        pending={false}
+        recovering={false}
+        health={{ active: 'external', status: 'ready', canRecover: false }}
+        onSelect={vi.fn()}
+        onRecover={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('switch', {
+      name: 'settings.computerUse.browserBackend.autoCloseTaskTabs.title',
+    })).toBeNull();
+    rerender(
+      <BrowserBackendSubsection
+        active="user-browser"
+        pending={false}
+        recovering={false}
+        health={{ active: 'user-browser', status: 'ready', canRecover: false }}
+        onSelect={vi.fn()}
+        onRecover={vi.fn()}
+        autoCloseTaskTabs={false}
+      />,
+    );
+    expect(screen.queryByRole('switch', {
+      name: 'settings.computerUse.browserBackend.autoCloseTaskTabs.title',
+    })).toBeNull();
   });
 
   it('does not show embedded recovery controls for the external backend', () => {

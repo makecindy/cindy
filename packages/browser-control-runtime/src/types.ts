@@ -115,6 +115,8 @@ export interface BrowserControlRequest {
   /** Host-only override for user-initiated pages. Agent opens default to background. */
   background?: boolean;
   targetId?: string;
+  /** With focus, retain a task-owned tab for the user in the user-browser backend. */
+  handoff?: boolean;
   label?: string;
   limit?: number;
   maxChars?: number;

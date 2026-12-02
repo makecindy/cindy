@@ -44,6 +44,8 @@ export interface UserBrowserBackendOptions {
   getUnavailableReason?(): 'plugin-missing' | 'plugin-updating' | 'plugin-selection-required';
   /** 上传可读取的本地目录(按会话);没有则上传不可用。 */
   resolveUploadRoots?(sessionId: string): Promise<string[]>;
+  /** 是否给新建页打任务归属；关闭自动清理时不要打，交给扩展原有闲置回收。 */
+  taskTabsEnabled?(): boolean;
   logger: {
     info(message: string, meta?: unknown): void;
     warn(message: string, meta?: unknown): void;
@@ -67,6 +69,16 @@ export interface UserBrowserBackendOptions {
 }
 
 interface TargetRecord {
+  /** A task that used this page before a pending open assigned its ownership. */
+  usedBySessionIds?: Set<string>;
+  taskTab?: {
+    sessionId: string;
+    bridge: BrowserExtensionBridge;
+    boot: string;
+    token: string;
+    keep: boolean;
+    closing?: boolean;
+  };
   targetId: string;
   alias: string;
   label?: string;
@@ -255,6 +267,7 @@ export class UserBrowserBackend implements BrowserBackend {
   private readonly recipeSessions = new RecipeBrowserSessions();
   /** 任务(会话)→ 它操作过的标签页;任务停下时清掉这些页面上的「Cindy 正在操作」标记。 */
   private readonly sessionTabs = new Map<string, Map<string, { clientId: string; tabId: number }>>();
+  private readonly pendingTabOpens = new Map<string, Set<Promise<BackendResult>>>();
   private readonly clientBoots = new Map<string, string>();
   /** Clients that have been fully connected before: only these are worth a reconnect wait. */
   private readonly everReady = new Set<string>();
@@ -268,6 +281,35 @@ export class UserBrowserBackend implements BrowserBackend {
   constructor(private readonly opts: UserBrowserBackendOptions) {}
 
   async call(request: BackendRequest): Promise<BackendResult> {
+    const sessionId = (request as { __mcpSessionId?: string }).__mcpSessionId;
+    const targetId = request.action === 'act' ? request.request?.targetId ?? request.targetId : request.targetId;
+    const record = !this.disposed && targetId ? this.resolveTarget(targetId) : null;
+    // Two distinct sessions are enough to prove reuse for any eventual owner.
+    if (record && sessionId && request.action !== 'open' && (record.usedBySessionIds?.size ?? 0) < 2) {
+      (record.usedBySessionIds ??= new Set()).add(sessionId);
+    }
+    if (record?.taskTab && (record.taskTab.sessionId !== sessionId || record.taskTab.closing)) {
+      record.taskTab.keep = true;
+    }
+    if (record?.taskTab && request.action === 'focus' && request.handoff === true) {
+      record.taskTab.keep = true;
+    }
+    if (!sessionId || !(request.action === 'open' || (request.action === 'navigate' && !targetId))) {
+      return this.runRequest(request);
+    }
+    let opens = this.pendingTabOpens.get(sessionId);
+    if (!opens) this.pendingTabOpens.set(sessionId, (opens = new Set()));
+    const pending = this.runRequest(request);
+    opens.add(pending);
+    try {
+      return await pending;
+    } finally {
+      opens.delete(pending);
+      if (!opens.size) this.pendingTabOpens.delete(sessionId);
+    }
+  }
+
+  private async runRequest(request: BackendRequest): Promise<BackendResult> {
     if (this.disposed)
       return actionFailed(
         request.action,
@@ -440,8 +482,33 @@ export class UserBrowserBackend implements BrowserBackend {
     return this.preparing.promise;
   }
 
+  /** Best-effort release before a backend switch: the extension must not keep
+   * protecting tabs whose host ledger is about to disappear. Handoff tabs stay
+   * protected because the user owns them by design. */
+  async releaseTaskTabs(): Promise<void> {
+    const tabs = [...this.targets.values()].filter(tab => tab.taskTab && !tab.taskTab.keep);
+    await Promise.allSettled(tabs.map(async tab => {
+      const owner = tab.taskTab;
+      if (!owner) return;
+      const current = () => this.targets.get(tab.targetId) === tab &&
+        this.isTaskTabConnection(owner.bridge, tab.clientId, owner.boot);
+      try {
+        if (!current()) return;
+        await owner.bridge.act('closeTaskTab', {
+          browser: tab.clientId,
+          tabId: tab.tabId,
+          taskOwner: owner.token,
+          release: true,
+        }, current);
+        if (tab.taskTab === owner) delete tab.taskTab;
+      } catch {}
+    }));
+  }
+
   async dispose(): Promise<void> {
+    if (this.disposed) return;
     this.disposed = true;
+    await this.releaseTaskTabs().catch(() => {});
     this.recipeSessions.dispose();
     this.targets.clear();
     this.sessionTabs.clear();
@@ -473,6 +540,74 @@ export class UserBrowserBackend implements BrowserBackend {
       if (!this.parity(control, clientId)) continue;
       await control.bridge.act('unmark', { browser: clientId, tabId }).catch(() => undefined);
     }
+  }
+
+  /** Only the host's task terminal boundary calls this. A turn ending only clears marks. */
+  async closeTaskTabs(sessionId: string, shouldContinue?: () => boolean): Promise<void> {
+    if (shouldContinue && !shouldContinue()) return;
+    const candidates = new Set([...this.targets.values()].filter(tab => tab.taskTab?.sessionId === sessionId));
+    const abort = () => {
+      for (const tab of candidates) if (tab.taskTab) tab.taskTab.closing = false;
+    };
+    // Mark before waiting: a follow-up turn may use one of these tabs while an
+    // earlier open is still settling. call() then records keep and skips the close.
+    for (const tab of candidates) {
+      if (tab.taskTab) tab.taskTab.closing = true;
+    }
+    const beforeTerminal = [...(this.pendingTabOpens.get(sessionId) ?? [])];
+    if (beforeTerminal.length) {
+      for (const result of await Promise.all(beforeTerminal)) {
+        const targetId = (result.data as { targetId?: string } | undefined)?.targetId;
+        const tab = targetId ? this.targets.get(targetId) : undefined;
+        if (result.ok && tab?.taskTab?.sessionId === sessionId) {
+          tab.taskTab.closing = true;
+          candidates.add(tab);
+        }
+      }
+      if (shouldContinue && !shouldContinue()) { abort(); return; }
+    }
+    let retained = 0;
+    for (const tab of candidates) {
+      if (shouldContinue && !shouldContinue()) { abort(); return; }
+      const owner = tab.taskTab;
+      if (!owner) continue;
+      if (owner.keep) continue;
+      const current = () => !this.disposed && (!shouldContinue || shouldContinue()) && !owner.keep && this.targets.get(tab.targetId) === tab &&
+        this.isTaskTabConnection(owner.bridge, tab.clientId, owner.boot);
+      try {
+        if (!current()) {
+          owner.closing = false;
+          retained++;
+          continue;
+        }
+        const closed = await owner.bridge.act('closeTaskTab', {
+          browser: tab.clientId,
+          tabId: tab.tabId,
+          taskOwner: owner.token,
+        }, current);
+        if (closed.ok) {
+          this.targets.delete(tab.targetId);
+          delete tab.taskTab;
+        } else if (closed.released === true || closed.handoff === true) {
+          // released: the extension gave the page back to the user or idle cleanup.
+          // handoff: the extension keeps it as a handoff; neither needs a retry here.
+          delete tab.taskTab;
+        } else {
+          owner.closing = false;
+          retained++;
+        }
+      } catch {
+        owner.closing = false;
+        retained++;
+      }
+    }
+    if (retained) this.opts.logger.warn('user-browser task tabs retained: ownership or close could not be confirmed', { sessionId, count: retained });
+  }
+
+  private isTaskTabConnection(bridge: BrowserExtensionBridge, clientId: string, boot: string): boolean {
+    return this.opts.getPageControl()?.bridge === bridge &&
+      bridge.connectedClients().some(client => client.id === clientId && client.boot === boot &&
+        client.taskTabs === true && extensionSupportsParity(client.version));
   }
 
   // ── 分发 ────────────────────────────────────────────────────────────────
@@ -1122,29 +1257,58 @@ export class UserBrowserBackend implements BrowserBackend {
       );
     const label = typeof req.label === 'string' ? req.label : undefined;
     if (this.parity(gate.control, picked.clientId)) {
+      const boot = this.clientBoots.get(picked.clientId);
+      const bridge = gate.control.bridge;
+      const sessionId = (req as { __mcpSessionId?: unknown }).__mcpSessionId;
+      const sameConnection = () => !!boot && this.isTaskTabConnection(bridge, picked.clientId, boot);
+      const current = () => !this.disposed && sameConnection();
+      const token = !existing && typeof sessionId === 'string' && sessionId && current()
+        && (this.opts.taskTabsEnabled?.() ?? false)
+        ? randomUUID().replaceAll('-', '') : undefined;
       // navigate 带 targetId:在原标签页跳转;否则新页开在 Cindy 自己的后台窗口,不碰用户的窗口。
       const job =
         existing && existing.clientId === picked.clientId
           ? await this.pageJob(gate.control, existing, 'navigate', { url })
-          : await gate.control.bridge.act('open', { url, browser: picked.clientId });
+          : await bridge.act('open', { url, browser: picked.clientId, ...(token ? { taskOwner: token } : {}) },
+              token ? current : undefined);
       if (!job.ok) return this.failureResult(req.action, job);
       if (typeof job.tabId !== 'number')
         return actionFailed(req.action, '扩展没有返回标签页;用 tabs 重新选择 targetId');
+      const actualUrl = typeof job.url === 'string' ? job.url : url;
+      if (this.disposed) {
+        // This open was already authorized when disposal took its release snapshot.
+        if (token && job.taskTabOwned === true && sameConnection()) {
+          void bridge.act('closeTaskTab', {
+            browser: picked.clientId,
+            tabId: job.tabId,
+            taskOwner: token,
+            release: true,
+          }, sameConnection).catch(() => {});
+        }
+        return actionOk(req.action, { backend: this.kind, url: actualUrl });
+      }
       const record = this.register(
         picked.clientId,
         {
           id: job.tabId,
-          url: typeof job.url === 'string' ? job.url : url,
+          url: actualUrl,
           title: typeof job.title === 'string' ? job.title : undefined,
         },
         label,
       );
+      if (token && boot && typeof sessionId === 'string' && job.taskTabOwned === true && current() && !record.taskTab) {
+        const usedByOtherTask = [...(record.usedBySessionIds ?? [])].some(id => id !== sessionId);
+        record.taskTab = { sessionId, boot, bridge, token, keep: usedByOtherTask };
+      }
+
       return actionOk(req.action, { backend: this.kind, ...this.describe(record) });
     }
     const navigated = await gate.control.bridge.act('navigate', { url, browser: picked.clientId });
     if (!navigated.ok) return this.failureResult(req.action, navigated);
     const actualUrl = typeof navigated.url === 'string' ? navigated.url : url;
+    if (this.disposed) return actionOk(req.action, { backend: this.kind, url: actualUrl });
     const listed = await gate.control.bridge.act('tabs', { browser: picked.clientId, limit: 100 });
+    if (this.disposed) return actionOk(req.action, { backend: this.kind, url: actualUrl });
     const tab =
       listed.ok && Array.isArray(listed.tabs)
         ? (
@@ -1498,7 +1662,13 @@ export class UserBrowserBackend implements BrowserBackend {
         };
         break;
     }
-    const job = await this.pageJob(gate.control, record, req.action, extra);
+    const owner = req.action === 'focus' && req.handoff === true ? record.taskTab : undefined;
+    const handoffOwner = !this.disposed && owner && this.isTaskTabConnection(owner.bridge, record.clientId, owner.boot) ? owner : undefined;
+    const job = handoffOwner
+      ? await handoffOwner.bridge.act('focus', {
+          browser: record.clientId, tabId: record.tabId, url: record.url, taskOwner: handoffOwner.token,
+        }, () => !this.disposed && this.isTaskTabConnection(handoffOwner.bridge, record.clientId, handoffOwner.boot))
+      : await this.pageJob(gate.control, record, req.action, extra);
     if (!job.ok) return this.failureResult(req.action, job);
     const base = { backend: this.kind, targetId: record.targetId };
     switch (req.action) {
@@ -1508,8 +1678,11 @@ export class UserBrowserBackend implements BrowserBackend {
       case 'focus':
         return actionOk(req.action, {
           ...base,
-          note:
-            '已在 Chrome 的 Cindy 窗口里切到这一页(不抢焦点,浏览器图标会闪动提醒):需要用户亲手操作(例如登录)时,请告诉用户切到那个窗口完成,完成后再继续。',
+          note: req.handoff
+            ? handoffOwner
+              ? '已在 Chrome 中切到这一页。已保留为交接页，用户可以接手。'
+              : '已在 Chrome 中切到这一页。宿主会保留它，扩展的闲置回收仍按原规则运行。'
+            : '已在 Chrome 的 Cindy 窗口里切到这一页(不抢焦点,浏览器图标会闪动提醒):需要用户亲手操作(例如登录)时,请告诉用户切到那个窗口完成,完成后再继续。',
         });
       case 'screenshot':
       case 'pdf':

@@ -109,6 +109,7 @@ export interface BrowserExtensionClientInfo {
   publicKey?: string;
   /** Changes when the browser restarts (tab ids start over); absent from older extensions. */
   boot?: string;
+  taskTabs?: true;
 }
 
 export interface BrowserExtensionBridgeStatus {
@@ -178,11 +179,13 @@ interface Client {
   session: string | null;
   trusted: boolean;
   boot?: string;
+  taskTabs?: boolean;
 }
 
 type JobState = 'queued' | 'delivered' | 'acknowledged';
 
 interface Job {
+  canDispatch?: () => boolean;
   id: string;
   action: BrowserExtensionAction;
   payload: BrowserExtensionJobPayload;
@@ -387,6 +390,7 @@ export class BrowserExtensionBridge {
       extensionId: c.extensionId,
       ...(c.publicKey ? { publicKey: c.publicKey } : {}),
       ...(c.boot ? { boot: c.boot } : {}),
+      ...(c.taskTabs ? { taskTabs: true as const } : {}),
     };
   }
 
@@ -552,9 +556,14 @@ export class BrowserExtensionBridge {
 
   private take(
     clientId: string,
+    taskTabs: boolean,
   ): { id: string; action: string; payload: BrowserExtensionJobPayload } | null {
     for (const job of this.jobs.values()) {
       if (job.state !== 'queued' || job.clientId !== clientId) continue;
+      if ((job.payload.taskOwner && !taskTabs) || (job.canDispatch && !job.canDispatch())) {
+        this.finish(job, this.jobFailure(job, 'TAB_CHANGED', 'The tab is no longer safe to close.'));
+        continue;
+      }
       const gate = this.gate(job.action, job.payload.url);
       if (!gate.ok) {
         this.finish(job, gate as unknown as Record<string, unknown>);
@@ -719,6 +728,8 @@ export class BrowserExtensionBridge {
       client.browser = family ?? client.browser;
       client.version = String(this.header(req, 'x-my-browser-version') || '').slice(0, 30);
       const boot = this.header(req, 'x-my-browser-boot');
+      client.taskTabs = this.header(req, 'x-my-browser-task-tabs') === '1' &&
+        typeof boot === 'string' && /^[0-9a-f-]{36}$/i.test(boot);
       if (typeof boot === 'string' && /^[0-9a-f-]{36}$/i.test(boot)) {
         // The browser restarted: tab ids start over, so jobs aimed at the old tabs must not reach
         // whatever tab now has the same number.
@@ -972,7 +983,8 @@ export class BrowserExtensionBridge {
       );
     }
     if (req.method === 'GET' && (req.url === '/poll' || req.url === '/poll?nowait=1')) {
-      const job = this.take(clientId);
+      const taskTabs = this.header(req, 'x-my-browser-task-tabs') === '1';
+      const job = this.take(clientId, taskTabs);
       if (job || req.url === '/poll?nowait=1') return this.send(res, { job });
       if (this.waiting.has(clientId))
         return this.send(res, failure('BUSY', 'This profile is already polling.'), 429);
@@ -982,7 +994,7 @@ export class BrowserExtensionBridge {
       };
       const waiter = () => {
         cleanup();
-        this.send(res, { job: this.take(clientId) });
+        this.send(res, { job: this.take(clientId, taskTabs) });
       };
       const timer = setTimeout(waiter, this.options.pollTimeout ?? 20000);
       this.waiting.set(clientId, waiter);
@@ -1004,6 +1016,12 @@ export class BrowserExtensionBridge {
       return this.send(res, failure('JOB_EXPIRED', 'Do not execute this job.'), 409);
     }
     if (req.url === '/ack' || req.url === '/authorize') {
+      if (job.payload.taskOwner &&
+          (this.header(req, 'x-my-browser-task-tabs') !== '1' || !job.canDispatch?.())) {
+        const result = failure('TAB_CHANGED', 'The task no longer owns this tab operation.', 'not_executed');
+        this.finish(job, result);
+        return this.send(res, result, 409);
+      }
       const gate = this.gate(
         job.action,
         req.url === '/authorize' ? b.url : job.payload.url,
@@ -1013,8 +1031,8 @@ export class BrowserExtensionBridge {
         this.finish(job, result);
         return this.send(res, result, 403);
       }
-      // /authorize only re-validates the address the extension is about to touch (older extensions
-      // call it before every page action); there is no site list to revoke against.
+      // /authorize re-validates the address and, for task-tab jobs, the host's
+      // current ownership authority. There is no site list to revoke against.
       if (req.url === '/ack') job.state = 'acknowledged';
       return this.send(res, { ok: true, policy: this.policy });
     }
@@ -1571,18 +1589,18 @@ export class BrowserExtensionBridge {
   }
 
   /** 向扩展投递一个页面作业;按策略守门、绑定连接、一次送达、超时即 unknown。 */
-  async act(action: unknown, payloadInput: unknown = {}): Promise<BrowserExtensionJobResult> {
+  async act(action: unknown, payloadInput: unknown = {}, canDispatch?: () => boolean): Promise<BrowserExtensionJobResult> {
     if (this.updatePaused) return {
       ...failure('BRIDGE_UPDATING', 'The browser connection is updating. This operation was not sent.'),
       execution: 'not_executed',
     };
-    const pending = this.actAccepted(action, payloadInput);
+    const pending = this.actAccepted(action, payloadInput, canDispatch);
     this.activeActions.add(pending);
     try { return await pending; }
     finally { this.activeActions.delete(pending); }
   }
 
-  private async actAccepted(action: unknown, payloadInput: unknown): Promise<BrowserExtensionJobResult> {
+  private async actAccepted(action: unknown, payloadInput: unknown, canDispatch?: () => boolean): Promise<BrowserExtensionJobResult> {
     try {
       await this.start();
     } catch (e) {
@@ -1594,9 +1612,13 @@ export class BrowserExtensionBridge {
     } catch (e) {
       return failure('INVALID_ARGS', e instanceof Error ? e.message : 'Invalid browser action.');
     }
+    if (payload.taskOwner && !canDispatch) {
+      return failure('INVALID_ARGS', 'Task tab ownership operations require the browser host.');
+    }
     const kind = action as BrowserExtensionAction;
     const gate = this.gate(kind, payload.url);
     if (!gate.ok) return { ...gate };
+    if (canDispatch && !canDispatch()) return failure('TAB_CHANGED', 'The tab is no longer safe to close.');
     const until = this.now() + (this.options.connectWait ?? 6000);
     while (!this.connected().length && this.now() < until)
       await new Promise((r) => setTimeout(r, 100));
@@ -1617,6 +1639,9 @@ export class BrowserExtensionBridge {
         clients: candidates.map((c) => this.publicClient(c)),
       };
     }
+    if (payload.taskOwner && !client.taskTabs) {
+      return failure('TAB_CHANGED', 'The browser extension does not support task tab ownership.');
+    }
     if (this.jobs.size >= 16) return failure('BRIDGE_BUSY', 'Wait for browser tasks to finish.');
     return new Promise((resolve) => {
       const job: Job = {
@@ -1624,6 +1649,7 @@ export class BrowserExtensionBridge {
         action: kind,
         payload,
         clientId: client.id,
+        canDispatch,
         state: 'queued',
         resolve,
         created: this.now(),

@@ -6134,7 +6134,16 @@
         }
       },
       "browserBackend": {
-        "title": "Navigateur cible de l'automatisation",
+        "autoCloseTaskTabs": {
+          "title": "Fermer automatiquement les nouveaux onglets à la fin de la tâche",
+          "description": "Lorsque cette option est activée, les onglets ouverts par cette tâche se ferment après un tour normal, à l archivage ou à la suppression. Les onglets de remise et les vôtres restent ouverts.",
+          "toggleAria": "Fermer automatiquement les nouveaux onglets à la fin de la tâche",
+          "toast": {
+            "enabled": "Nettoyage automatique des onglets de tâche activé",
+            "disabled": "Nettoyage automatique des onglets de tâche désactivé",
+            "failed": "Impossible de mettre à jour le nettoyage des onglets de tâche"
+          }
+        },        "title": "Navigateur cible de l'automatisation",
         "defaultTag": "Par défaut",
         "resetToDefault": "Réinitialiser",
         "toggleFailed": "Échec du changement de navigateur cible",

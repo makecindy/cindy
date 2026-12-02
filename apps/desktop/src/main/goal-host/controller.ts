@@ -1154,7 +1154,10 @@ export class GoalController {
     await this.trackPersistence(clearBoundary, this.deps.storage.clear(sessionId));
     if (this.turns.get(sessionId) !== clearBoundary) return;
     this.deps.emitStatus({ sessionId, goal: null });
-    if (previousGoal) this.deps.onGoalStopped?.(sessionId, this.now());
+    if (previousGoal) {
+      if (!this.deps.isInputBlocked?.(sessionId)) this.deps.onGoalEnded?.(sessionId);
+      this.deps.onGoalStopped?.(sessionId, this.now());
+    }
     this.turns.delete(sessionId);
   }
 
@@ -2024,6 +2027,7 @@ export class GoalController {
           // null emit 属于同一顺序提交；后续新目标必须在它之后再 emit active，
           // 否则旧 completion 的迟到 null 会把新 chip 隐藏。
           this.deps.emitStatus({ sessionId, goal: null });
+          if (!this.deps.isInputBlocked?.(sessionId)) this.deps.onGoalEnded?.(sessionId);
           this.deps.onGoalStopped?.(sessionId, this.now());
         })(),
       );

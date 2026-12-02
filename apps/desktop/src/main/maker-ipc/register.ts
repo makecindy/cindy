@@ -508,9 +508,11 @@ import {
 } from '../session-title-rename/index.js';
 import {
   clearUserBrowserMarksForSession,
+  closeUserBrowserTabsForEndedTask,
   getBrowserAvailability,
   openBrowserForLogin,
 } from '../mcp-integrations/browser.desktop.js';
+import { shouldCloseTaskTabsAfterTurn } from '../mcp-integrations/browser-task-tab-cleanup.js';
 import { readComputerStatusForSettings, type ComputerStatusRequest } from './computerStatusHandler.js';
 import { isBrowserOpenForLoginError } from '../../shared/browserBackend.js';
 import {
@@ -4097,6 +4099,33 @@ function getPendingInteractionsForSession(sessionId: string): PendingInteraction
   return out;
 }
 
+/** True when a follow-up turn is already queued or recoverable for this task. */
+function hasQueuedBrowserTaskInput(sessionId: string): boolean {
+  const coordinator = agentInputCoordinatorHolder;
+  return coordinator
+    ? coordinator.hasPendingQueuedWork(sessionId) ||
+        coordinator.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true })
+    : false;
+}
+
+function canCloseTaskTabsNow(sessionId: string): boolean {
+  return !sessionTurnActivityTracker.isSessionInTurn(sessionId)
+    && !hasQueuedBrowserTaskInput(sessionId)
+    && getPendingInteractionsForSession(sessionId).length === 0;
+}
+
+/** A Goal can end while its conversation still has queued input or a host interaction. */
+export function closeBrowserTabsForEndedGoal(sessionId: string): void {
+  if (shouldCloseTaskTabsAfterTurn({
+    inTurn: false,
+    goalOwned: false,
+    pendingInteractions: getPendingInteractionsForSession(sessionId).length,
+    queuedInput: hasQueuedBrowserTaskInput(sessionId),
+  })) {
+    closeUserBrowserTabsForEndedTask(sessionId, () => canCloseTaskTabsNow(sessionId));
+  }
+}
+
 /**
  * Agent-owned interactions are queue/zombie boundaries. Desktop-only confirms
  * are Host tool waiters: they are recoverable UI state, but must not block a
@@ -7391,6 +7420,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setSessionActivityProvisioningLookup((sessionId) => handoffProvisioningHolder?.getSnapshot(sessionId) ?? null);
   setSessionRuntimeCleanup(createSessionRuntimeCleanup({
+    closeTaskBrowserTabs: (sessionId) => closeUserBrowserTabsForEndedTask(sessionId, () => canCloseTaskTabsNow(sessionId)),
     forgetPendingModelSelection: (sessionId) => agentSwitchPending.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchHolder?.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart,
@@ -12572,11 +12602,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const leaseReporter = providerGroupLeaseReporter;
   setProviderGroupApplicationLoadListener((id) => leaseReporter.notify(id));
   sessionTurnActivityTracker.setSessionTurnChangeListener((sessionId) => leaseReporter.notify(sessionId));
-  // 「我的浏览器」:任务真正停下(稍等确认没有紧接着的续跑)后清掉它在用户浏览器里的操作标记。
+  // 「我的浏览器」:开启「任务结束后自动清理新开标签页」时，一轮结束且没有待处理输入、
+  // 没有仍在推进的 Goal 才收尾本任务新开的标签。等待登录、授权或输入保留页面。
   sessionTurnActivityTracker.addSessionTurnObserver((sessionId) => {
     if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return;
-    const settle = setTimeout(() => {
-      if (!sessionTurnActivityTracker.isSessionInTurn(sessionId)) clearUserBrowserMarksForSession(sessionId);
+    const settle = setTimeout(async () => {
+      if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return;
+      clearUserBrowserMarksForSession(sessionId);
+      const goalOwned = await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false) ?? false;
+      if (shouldCloseTaskTabsAfterTurn({
+        inTurn: sessionTurnActivityTracker.isSessionInTurn(sessionId),
+        goalOwned,
+        pendingInteractions: getPendingInteractionsForSession(sessionId).length,
+        queuedInput: hasQueuedBrowserTaskInput(sessionId),
+      })) closeUserBrowserTabsForEndedTask(sessionId, () => canCloseTaskTabsNow(sessionId));
     }, 1500);
     (settle as { unref?: () => void }).unref?.();
   });

@@ -848,6 +848,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         'action=read: 要读的几个地址(最多 8 个),同时打开,各自读完即关闭',
       ),
       keep: z.boolean().optional().describe('action=read 带 url/pages 时: true 则读完不关标签页,结果里带 targetId,可继续在上面操作'),
+      handoff: z.boolean().optional().describe('仅「我的浏览器」action=focus 时使用: true 表示把这个任务打开的标签页交给用户,任务结束后保留。等登录后仍要继续操作时用普通 focus。'),
       targetId: z.string().optional().describe('tab 引用;优先使用 tabs/open 返回的 suggestedTargetId/tabId/label'),
       label: z.string().optional().describe('tab label'),
       limit: z.number().int().positive().optional(),
@@ -953,6 +954,9 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         }
         if (args.steps !== undefined && args.action !== 'batch') return errorResult(args.action, 'steps 仅用于 action=batch');
         if (args.commands !== undefined && args.action !== 'cdp') return errorResult(args.action, 'commands 仅用于 action=cdp');
+        if (args.handoff && (args.action !== 'focus' || deps.getBackendKind?.() !== 'user-browser')) {
+          return errorResult(args.action, 'handoff:true 仅用于「我的浏览器」的 action=focus');
+        }
         if (args.action === 'batch') {
           if (!args.steps?.length) return errorResult('batch', 'batch requires steps:[{action,...}, ...]');
           if (args.afterSnapshot) return errorResult('batch', 'afterSnapshot 写在需要观察的那一步里,不写在 batch 外层');
