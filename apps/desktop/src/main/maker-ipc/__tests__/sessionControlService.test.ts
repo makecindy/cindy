@@ -350,6 +350,17 @@ describe('session control domain service', () => {
     },
   );
 
+  it('lets a plugin release the stop point while a session caller must own the queue', async () => {
+    // 插件能挂停点就能解；session 调用仍只能解自己的队列。
+    const { deps, service } = setup({ queueItem: item() });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target', callerSessionId: 'other' }))
+      .toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
+    deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target' }))
+      .toMatchObject({ ok: true, released: true });
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith('target');
+  });
+
   it('rechecks plugin installation after the queue read and before mutation', async () => {
     const { deps, service } = setup({ queueItem: item() });
     const assertCurrent = vi.fn(() => { throw new Error('plugin revoked'); });

@@ -154,9 +154,9 @@ export interface SessionControlDeps {
     targetSessionId: string;
     queuedMessageId: string;
   }): Promise<ControlResult<{ queuedMessageId: string }, SessionQueueControlErrorCode>>;
-  /** 解掉自己队列上的停点。 */
+  /** 解掉目标队列上的停点：session 调用只能解自己的，插件调用与设置停点同权限。 */
   releaseQueueHold(params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     targetSessionId: string;
   }): Promise<ControlResult<{ released: true }, SessionQueueControlErrorCode>>;
   steerSession(params: {
@@ -480,18 +480,19 @@ export function registerReleaseSessionQueueHoldTool(
     name: 'release_session_queue_hold',
     category: 'control',
     description:
-      '解掉自己队列上的停点,队列恢复自动派发。只能解自己任务的队列(session_id 必须是调用方自己);' +
-      '要清掉别处或用户设的停点,请让用户处理。',
+      '解掉目标队列上的停点，队列恢复自动派发。session 调用只能解自己任务的队列；插件调用与设置停点同权限，由宿主复核插件身份。',
     inputShape: {
-      session_id: z.string().min(1).describe('要解除停点的 session id,必须是调用方自己。'),
+      session_id: z.string().min(1).describe('要解除停点的 session id。'),
     },
     handler: async ({ session_id }) => {
+      // 插件没有自己的队列：与 hold/插话/排序 一致，插件可操作它正在服务的队列，
+      // 权限由宿主复核；只有既无 session 也无插件身份的调用才拒绝。
       const callerSessionId = requireCallerSession(deps);
-      if (!callerSessionId) {
+      if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
       }
       const result = await deps.releaseQueueHold({
-        callerSessionId,
+        callerSessionId: callerSessionId ?? undefined,
         targetSessionId: session_id,
       });
       if (!result.ok) return mapControlFailure(result);

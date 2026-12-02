@@ -410,15 +410,18 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       });
     },
 
-    /** 解掉目标队列的停点；只能解自己的队列。 */
+    /** 解掉目标队列的停点；session 调用只解自己的队列，插件调用与设置停点同权限。 */
     async releaseQueueHold(params: {
       callerSessionId?: string;
       targetSessionId: string;
       beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
-      if (params.callerSessionId !== params.targetSessionId) {
+      // 插件没有自己的队列：与 hold/插话/排序 一致，由宿主复核插件身份。
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
+      if (!plugin && params.callerSessionId !== params.targetSessionId) {
         return {
           ok: false,
           errorCode: 'NOT_AUTHORIZED',
@@ -427,7 +430,11 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       }
       return queueControl.releaseHold({
         sessionId: params.targetSessionId,
-        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent),
+        beforeMutation: combineInputGuards(
+          params.beforeMutation,
+          assertTaskActionCurrent,
+          plugin ? async () => plugin.assertCurrent() : undefined,
+        ),
       });
     },
 

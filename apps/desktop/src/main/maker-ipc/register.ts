@@ -3075,8 +3075,10 @@ interface OrcaCollabService {
     | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
   >;
   releaseSessionQueueHold: (params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     targetSessionId: string;
+    beforeMutation?: () => Promise<void>;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
   }) => Promise<
     | SessionQueueHoldReleaseResult
     | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
