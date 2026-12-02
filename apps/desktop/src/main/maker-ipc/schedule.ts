@@ -64,10 +64,11 @@ import {
 import {
   HookScriptUtilityModelError,
   installHookScript,
+  remapMissingPluginSkillProjection,
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
-import { getGhostManager } from '../cindy-brain/index.js';
+import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -385,7 +386,13 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     resolveSessionWorkDir,
     stabilizeCommand: async (input: { command: string; workingDir?: string }) => {
       await assertPreRunHookCommandSyntax(input.command);
-      return stabilizeHookCommand(input.command, input.workingDir);
+      return stabilizeHookCommand(
+        input.command,
+        input.workingDir,
+        undefined,
+        undefined,
+        getActiveOwnerPluginSkillProjection(),
+      );
     },
   };
 
@@ -531,8 +538,12 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
         : undefined;
     // 绑定会话任务:workingDir 空时按 targetSessionId 解析会话目录(与生产运行一致)
     const workingDir = await resolveHookWorkingDir(body);
-    return executePreRunHook({
+    const effectiveCommand = remapMissingPluginSkillProjection(
       command,
+      getActiveOwnerPluginSkillProjection(),
+    );
+    return executePreRunHook({
+      command: effectiveCommand,
       timeoutMs,
       cwd: workingDir,
       stdinPayload: {

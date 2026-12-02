@@ -325,6 +325,7 @@
     "nextAgentSwitch": "A seguir, muda para {{agent}} · {{model}}",
     "nextModelSelection": "A seguir · {{model}}",
     "createFailedTitle": "Falha ao criar a sessão",
+    "fileUploadFailed": "Não foi possível carregar «{{name}}». {{reason}}",
     "createFailedDefault": "A criação da sessão falhou.",
     "createFailedNotice": "A criação da sessão falhou: {{message}}",
     "backToEdit": "Voltar à edição",

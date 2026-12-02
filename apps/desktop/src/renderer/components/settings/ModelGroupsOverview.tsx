@@ -23,7 +23,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ProviderMark } from '@/components/new-chat/ModelSelector';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
 import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
-import { remainingQuotaLevel, tightestRemainingPercent } from '@/lib/quotaHeadline';
+import { remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -34,6 +34,9 @@ import {
 import {
   buildRelationGraph,
   decisionCandidate,
+  mapEdgeKey,
+  relatedGraph,
+  scopedAccountLeft,
   useRelationGraphData,
   type CandidateNames,
   type MapEdge,
@@ -50,6 +53,8 @@ import { cn } from '@/lib/utils';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import type { ModelGroupDecision } from '../../../shared/modelGroupDecisions';
 import { ProviderOpenerContext, type ProviderOpener } from './ProviderLink';
+import { useStandaloneSharedPluginEngines } from './ModelGroupsAutoRoutes';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import {
   type ProviderGroupConfig,
 } from '../../../shared/providerGroup';
@@ -64,67 +69,9 @@ const log = createLogger('ModelGroupsOverview');
 const NO_DECISIONS: readonly ModelGroupDecision[] = [];
 const RECENT_ROWS = 10;
 
-/** 从一个节点沿连线只向前、只向后各走到头：与它同在一条路径上的节点。 */
-function relatedNodes(id: string, edges: readonly MapEdge[]): Set<string> {
-  const out = new Set([id]);
-  const walk = (start: string, forward: boolean) => {
-    const queue = [start];
-    const seen = new Set([start]);
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      for (const edge of edges) {
-        const [from, to] = forward ? [edge.from, edge.to] : [edge.to, edge.from];
-        if (from !== current || seen.has(to)) continue;
-        seen.add(to);
-        out.add(to);
-        queue.push(to);
-      }
-    }
-  };
-  walk(id, true);
-  walk(id, false);
-  return out;
-}
-
 /** 余额数字的颜色：各端共用的那条规则(剩 30% 以下黄、10% 以下红)，正常时用次要文字色。 */
 function leftTone(left: number): string {
   return QUOTA_TEXT_COLOR_CLASSES[remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]';
-}
-
-/**
- * 悬停一格时，它后面的账号格写哪个数(2026-11-30 用户反馈：选中 Antigravity 的 Claude 那一格，卡片里写的是 Claude 那一组的
- * 余额，右边亮起来的账号格写的却还是几组里最紧的 Gemini 那一组，对不上)：从悬停的这一格往后走，到一个账号的每条路都经过
- * 「只按某几个模型算」的格子时，账号格改写按那几个模型算的数(经过几个这样的格子取最紧的)；只要有一条路不经过这样的格子
- * (整个引擎那一格、账号自己)，仍写它平时的数。不悬停时都写平时的数。
- */
-function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): Map<string, number> {
-  const next = new Map<string, string[]>();
-  for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge.to]);
-  const reached = new Map<string, { scopes: Set<string>; whole: boolean }>();
-  const visited = new Set<string>();
-  const walk = (at: string, scope: string | null) => {
-    const key = `${at}\u0000${scope ?? ''}`;
-    if (visited.has(key)) return;
-    visited.add(key);
-    const node = nodes.get(at);
-    const within = node?.scopedLeft ? at : scope;
-    if (node?.kind === 'account') {
-      const entry = reached.get(at) ?? { scopes: new Set<string>(), whole: false };
-      if (within) entry.scopes.add(within);
-      else entry.whole = true;
-      reached.set(at, entry);
-      return;
-    }
-    for (const to of next.get(at) ?? []) walk(to, within);
-  };
-  walk(id, null);
-  const out = new Map<string, number>();
-  for (const [account, entry] of reached) {
-    if (entry.whole) continue;
-    const left = tightestRemainingPercent([...entry.scopes].map((scope) => nodes.get(scope)?.scopedLeft?.[account]));
-    if (left != null) out.set(account, left);
-  }
-  return out;
 }
 
 interface Point { l: number; r: number; y: number }
@@ -170,7 +117,7 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
   /** 这一格后面还有格子时：是不是收起了、后面有几格。没有就不给收起的钮。 */
   fold?: { collapsed: boolean; count: number };
@@ -180,6 +127,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
   /** 按量计费的格子上写的字。 */
   paygLabel: string;
   active: boolean;
+  off: boolean;
   /** 最近一次任务实际经过这一格。 */
   /** 入场错开的毫秒数：从左到右一列一列出现。 */
   enterDelayMs: number;
@@ -188,6 +136,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
   register(id: string, element: HTMLElement | null): void;
   providers: CandidateNames;
 }) {
+  const { t } = useTranslation();
   const names = node.candidate ? providers(node.candidate) : null;
   const cell = useRef<HTMLElement | null>(null);
   const [tip, setTip] = useState<TipPlace>({ side: 'bottom', align: 'center' });
@@ -207,6 +156,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
         : null);
   // 悬停提示与读屏读完整的一句：名字连同第二行。有详细订阅余额卡时不再挂浏览器原生 title，避免叠在一起。
   const full = node.detail ? `${node.name} · ${node.detail}` : node.name;
+  const actionLabel = node.openLabel ?? full;
   const button = (
     <button
       ref={(element) => { cell.current = element; register(node.id, element); }}
@@ -215,7 +165,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
       data-model-group-related={active ? '' : undefined}
       data-settings-search-action="Opens the route or account allocation behind a map node, or highlights the paths reaching it; changes no setting"
       title={node.usageCard ? undefined : full}
-      aria-label={node.openLabel ?? full}
+      aria-label={off ? `${actionLabel} · ${t('modelGroups.why.off')}` : actionLabel}
       onClick={node.open}
       onMouseEnter={() => onHover(node.id)}
       onMouseLeave={() => onHover(null)}
@@ -231,6 +181,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
         'transition-[border-color,background-color] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         'hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
         active ? 'border-[var(--text-secondary)]' : 'border-[var(--settings-theme-card-border)]',
+        off && '[&>*]:opacity-60',
         !node.open && 'cursor-default',
       )}
     >
@@ -249,7 +200,6 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
       </span>
     </button>
   );
-  const { t } = useTranslation();
   // 收起／展开的钮：贴在右边缘、线出发的地方。展开着时分三档(2026-11-30 用户裁决)：鼠标不在这一格上时不显示；放到这一格上
   // 时出现、淡淡的；直接放到钮上才变深。键盘同理：聚焦到这一格时淡、聚焦到钮上时深。收起后写后面有几格，一直是深的。
   // 它是格子外面的另一个按钮(按钮里不能再套按钮)，悬停它时这一格的路径照样亮着。
@@ -331,7 +281,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   /** 本机一个供应商连接的显示名；不认识时为 null。 */
   providerName(id: string): string | null;
   /** 本机一个供应商(或插件引擎)的图标；不认识时为 null。 */
-  providerIcon(id: string): ReactNode;
+  providerIcon(id: string, iconDataUrl?: string): ReactNode;
   /** 本机这个连接是不是按量计费(没有订阅余额可读)。 */
   payAsYouGo(id: string): boolean;
   decisions: readonly ModelGroupDecision[];
@@ -354,11 +304,21 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   // 收起与展开(2026-11-30 用户要求：模型多的时候让用户自己整理想怎么看)：后面还有格子的格子可以收起，收起后它连出去的线和
   // 只经它才连得到的格子不画；别的没收起的格子也连着的照样画。数字不变(仍按整张图算)，收起只是不画。用不到的列随之去掉。
   const folds = useModelGroupMapFolds();
-  const { groups, accounts, edges, foldOf, foldableRoutes } = useMemo(() => {
+  const { groups, accounts, edges, enabledNodes, foldOf, foldableRoutes } = useMemo(() => {
     const everyNode = [...allGroups.flatMap((group) => [...group.routes, ...group.sources]), ...allAccounts];
     const kindOf = new Map(everyNode.map((node) => [node.id, node.kind]));
     const next = new Map<string, MapEdge[]>();
     for (const edge of allEdges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
+    // 按完整图判断停用。收起列只改变显示；每个左列入口（含单独供应商）都可独立使用。
+    const enabledNodes = new Set<string>();
+    const visitEnabled = (id: string) => {
+      if (enabledNodes.has(id)) return;
+      enabledNodes.add(id);
+      for (const edge of next.get(id) ?? []) {
+        if (!edge.off) visitEnabled(edge.to);
+      }
+    };
+    for (const group of allGroups) for (const route of group.routes) visitEnabled(route.id);
     /** 这一格后面真正的格子(看穿空位)有几个：收起后写在钮上。 */
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
@@ -390,6 +350,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
       groups: allGroups.map((group) => ({ ...group, sources: group.sources.filter(keep), sourcesEmpty: group.sources.length === 0 })),
       accounts: allAccounts.filter(keep),
       edges: shownEdges,
+      enabledNodes,
       foldOf,
       foldableRoutes: allGroups.flatMap((group) => group.routes).filter((route) => foldOf.has(route.id)).map((route) => route.id),
     };
@@ -428,13 +389,14 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   // 这张图上有没有收起的格子(别的页面、已经没有的格子留下的记录不算)。
   const anyFolded = [...foldOf.values()].some((item) => item.collapsed);
   const withAccounts = accounts.length > 0;
-  const related = useMemo(() => (hovered ? relatedNodes(hovered, edges) : null), [hovered, edges]);
+  const related = useMemo(() => (hovered ? relatedGraph(hovered, edges) : null), [hovered, edges]);
   const scoped = useMemo(() => {
     if (!hovered) return null;
     const nodes = new Map<string, MapNode>();
     for (const node of [...groups.flatMap((group) => [...group.routes, ...group.sources]), ...accounts]) nodes.set(node.id, node);
     return scopedAccountLeft(hovered, edges, nodes);
   }, [hovered, edges, groups, accounts]);
+  const edgeEnabled = (edge: MapEdge) => !edge.off && enabledNodes.has(edge.from);
   const paths = edges
     .map((edge) => {
       // 接回左边那一列的线(edge.back)：从那一格的右边缘画到引用它的那一格的左边缘。
@@ -442,15 +404,16 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
       const b = points.get(edge.back ? edge.from : edge.to);
       if (!a || !b) return null;
       const dx = (b.l - a.r) / 2;
-      const on = !!related && related.has(edge.from) && related.has(edge.to);
+      const key = mapEdgeKey(edge);
+      const on = !!related && related.edges.has(key);
       // 接到合并的供应商那一格的线平时不画，悬停到这条路上才画(2026-12-01 用户裁决)：它和路由到来源的线走同一条空当，
       // 引用多了挤成一股，分不出哪一格接到哪。平时那一格靠第二行「合并的供应商 · N 个来源」说明去向。
       if (edge.back && !on) return null;
       return {
-        key: `${edge.from}>${edge.to}`,
+        key,
         d: `M${a.r} ${a.y} C${a.r + dx} ${a.y}, ${b.l - dx} ${b.y}, ${b.l} ${b.y}`,
         on,
-        off: edge.off,
+        off: !edgeEnabled(edge),
       };
     })
     .filter((item): item is NonNullable<typeof item> => !!item);
@@ -458,10 +421,10 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   for (const node of groups.flatMap((group) => group.sources)) {
     const at = node.kind === 'via' ? points.get(node.id) : undefined;
     if (!at) continue;
-    const touching = edges.filter((edge) => edge.from === node.id || edge.to === node.id);
     paths.push({
       key: `${node.id}:through`, d: `M${at.l} ${at.y} L${at.r} ${at.y}`,
-      on: !!related && related.has(node.id), off: touching.every((edge) => edge.from !== node.id || edge.off),
+      on: !!related && related.nodes.has(node.id),
+      off: !edges.some((edge) => edge.from === node.id && edgeEnabled(edge)),
     });
   }
   paths
@@ -480,7 +443,8 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
             key={node.id}
             node={node}
             left={scoped?.get(node.id) ?? node.left}
-            active={!!related?.has(node.id)}
+            active={!!related?.nodes.has(node.id)}
+            off={!enabledNodes.has(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}
             nowMs={nowMs}
             onHover={setHovered}
@@ -639,12 +603,17 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
   const { t } = useTranslation();
   const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
   const [recentOpen, setRecentOpen] = useState(false);
+  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config);
   // 读哪些数据、怎么算在 features/model-groups/relationGraph.tsx：模型选择器与右下角用量指示器写的混合余额用的是同一份。
   const {
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, shareQuota, standalone, standaloneShown,
-  } = useRelationGraphData(config, decisions ?? NO_DECISIONS);
-  const providerIcon = useCallback((id: string): ReactNode => {
+  } = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines });
+  const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
+    if (iconDataUrl || pluginEngineKeyFromProviderId(id)) {
+      const engine = engines.find((item) => item.providerId === id);
+      return <PluginEngineIcon size={14} iconDataUrl={iconDataUrl ?? engine?.iconDataUrl} className="text-[var(--text-primary)]" />;
+    }
     const provider = providers.find((item) => item.id === id);
     if (provider) {
       return <ProviderMark providerId={provider.id} name={provider.name} routing={provider.routing} logoKind={provider.logoKind} customIcon={provider.customIcon}

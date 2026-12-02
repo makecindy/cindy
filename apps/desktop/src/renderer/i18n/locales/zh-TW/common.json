@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -12457,7 +12458,7 @@
       "pinFailed": "未能變更夥伴的置頂狀態",
       "hideFailed": "未能變更夥伴的隱藏狀態",
       "moreActions": "{{name}} 的更多操作",
-      "viewIcons": "圖示",
+      "viewIcons": "頭像",
       "showCollapsedTeammateAvatars": "收起時顯示頭像",
       "sectionExpand": "展開夥伴",
       "showLess": "收起",
@@ -22674,7 +22675,9 @@
       "bytedance": "字節跳動",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "階躍星辰"
     },
     "families": {
       "qwen": "千問",
@@ -24615,8 +24618,8 @@
         "hint": "剩得多又快重設的訂閱配額先用，不浪費；讀不到配額的來源排在後面。"
       },
       "order": {
-        "title": "按順序",
-        "hint": "排在前面的用不了，才用下一個。"
+        "title": "按順序用",
+        "hint": "總先用排在最前面的；它用不了才換下一個，恢復後會換回來。"
       },
       "rotate": {
         "title": "輪流",
@@ -24627,16 +24630,16 @@
         "hint": "還有配額的訂閱先用，不另外花錢；其餘按標價從低到高，沒有標價的排在後面。"
       },
       "drain": {
-        "title": "用完再換",
+        "title": "用完一個再換",
         "hint": "一直用上一次的來源，它配額用完或用不了才換下一個；前面的恢復了也不換回去。"
       },
       "headroom": {
-        "title": "餘量最多的先用",
+        "title": "剩得最多的先用",
         "hint": "剩餘配額占比最高的先用（有週配額看週配額）；讀不到配額的來源排在後面。"
       },
       "weighted": {
-        "title": "按權重",
-        "hint": "新任務按各來源的權重比例交錯分配；用不了的來源這次不參與。"
+        "title": "按比例分配",
+        "hint": "新任務按各來源設定的比例交錯分配；用不了的來源這次不參與。"
       }
     },
     "picker": {
@@ -24645,13 +24648,18 @@
       "deviceTitle": "智慧路由 · {{device}}",
       "switched": "「{{name}}」把這個任務換成了 {{model}}",
       "switchUnavailable": "「{{name}}」裡現在沒有能給這個任務用的來源，模型沒換。",
+      "selectedRouteUnavailable": "所選路由暫時沒有可用來源，訊息未傳送。",
       "chooseUnavailable": "「{{name}}」裡現在沒有能用的來源，沒有選它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 個來源）",
       "routeDecides": "這次用哪個來源由路由「{{name}}」決定",
       "quotaOf": "配額：{{name}}",
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
-      "detached": "已解除智慧路由託管，保留目前模型"
+      "detached": "已解除智慧路由託管，保留目前模型",
+      "autoTab": "自動",
+      "routeDefault": "路由預設",
+      "taskEffortHint": "僅對目前任務生效，路由「{{name}}」預設不變",
+      "draftEffortHint": "僅對這個新任務生效，路由「{{name}}」預設不變"
     },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
@@ -24674,7 +24682,7 @@
       "drainNext": "上一個來源用完或用不了，換到它",
       "headroom": "剩餘配額最多",
       "headroomQuota": "還剩 {{left}}% 配額，比其他來源都多",
-      "weighted": "按權重這次分到它",
+      "weighted": "按比例這次分到它",
       "noVision": "訊息裡有圖片，它看不了圖",
       "exceptionImage": "訊息裡有圖片，只在能看圖的來源裡選",
       "exceptionImageFallback": "訊息裡有圖片，但沒有能看圖的來源，照常選",
@@ -24716,7 +24724,7 @@
       "effortHint": "選中的模型不支援這一檔時，按它的預設檔執行。",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
-      "weightHint": "按權重分配時，權重越大分到的新任務越多，1–1000。",
+      "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",
       "sourcesEmptyMerged": "還沒有來源。從下面加入已經連線的供應商。",
@@ -24863,9 +24871,9 @@
     "balance": {
       "current": "正在使用",
       "sources": "全部來源",
-      "expiringShort": "快到期",
-      "expiringTitle_one": "{{count}} 份配額快到期，還沒用完",
-      "expiringTitle_other": "{{count}} 份配額快到期，還沒用完",
+      "expiringShort": "快過期",
+      "expiringTitle_one": "{{count}} 份配額快過期，還沒用完",
+      "expiringTitle_other": "{{count}} 份配額快過期，還沒用完",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
       "expiringHint": "重置後不保留，趁現在多用。"

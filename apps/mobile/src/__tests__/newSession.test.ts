@@ -1603,6 +1603,9 @@ describe('new session model', () => {
       workingDir: '/repo',
       firstMessage: '',
     }, { attachmentCount: 1 })).toBeNull();
+    // P1-3 / unit. A failed second attachment must keep even a valid text submission in its editor.
+    expect(validateNewSessionDraft({ ...DRAFT_WITH_MODEL, workingDir: '/repo', firstMessage: 'run tests' },
+      { attachmentCount: 2, failedAttachmentName: 'two.jpg' })).toBe('重试上传 two.jpg');
   });
 
   // Standard regression for PR #11549: a computer can offer only plugin engines.
@@ -2235,7 +2238,7 @@ describe('new session worktree wiring (source locks)', () => {
     expect(pipeline).toBeGreaterThan(preparation);
     const handoff = newSessionPageSource.slice(preparation, pipeline);
     expect(handoff).toContain('if (!prepared) return;');
-    expect(handoff).toContain('effectiveDraft = prepared.effectiveDraft;');
+    expect(handoff).toContain('if (precreatedWorktree) effectiveDraft = { ...effectiveDraft, workingDir: precreatedWorktree.path };');
     expect(handoff).toMatch(/const \{ sessionId,[\s\S]*?\} = prepared;/);
   });
 
@@ -2265,7 +2268,7 @@ describe('new session worktree wiring (source locks)', () => {
       recovery,
     );
     const sessionId = newSource.indexOf(
-      'const sessionId = recoveryIdentity?.sessionId ?? createNewSessionId();',
+      'const sessionId = recoveryIdentity?.sessionId ?? input.attachmentEntry?.sessionId ?? createNewSessionId();',
       pendingGuard,
     );
     const worktreeCreate = newSource.indexOf(
@@ -2284,7 +2287,7 @@ describe('new session worktree wiring (source locks)', () => {
       'recovery.retained > 0',
     );
     expect(newSource.slice(pendingGuard, sessionId)).toContain(
-      "setError(t('session.new.worktreeCleanupPending'))",
+      "reportError(t('session.new.worktreeCleanupPending'))",
     );
   });
 
@@ -2504,7 +2507,8 @@ describe('submit guard catalog wiring (source locks)', () => {
     // create:apply 后零 await 直至 handoff(同一 turn)。Standards P1:endpoint 必须
     // 在 apply 之后(endpoint 前移会让空 slice 假通过零 await)。
     const createApply = createSlice.indexOf('applyGuard(guardResult);');
-    const createHandoff = createSlice.indexOf('startNewSessionCreation({');
+    const createHandoff = createSlice.indexOf('return commitCreation({');
+    expect(createSlice).toContain('prepareHostCreation(sendAttachments, startNewSessionCreation)');
     expect(createApply).toBeGreaterThan(-1);
     expect(createHandoff).toBeGreaterThan(createApply);
     const createBetween = createSlice
