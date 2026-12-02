@@ -252,6 +252,17 @@ export function resolveKnownLocalFileHref(
  * text instead of throwing — remote sessions call this synchronously during
  * render and a URIError took down the whole route.
  */
+/**
+ * Strip one or more URI-only leading slashes before a Windows drive letter
+ * inside a hostless `file://` URL (`file:///C:/x`, `file:////C:/x`, `file:////C:`).
+ * A drive letter with `:` can never be a UNC hostname, so collapsing extra
+ * slashes before it never hides a real SMB share (`file:////nas/share/x`).
+ */
+function stripFileUrlDriveSlashes(decoded: string): string {
+  if (/^[\\/]+[A-Za-z]:$/.test(decoded)) return `${decoded.replace(/^[\\/]+/, '')}/`;
+  return /^[\\/]+[A-Za-z]:[\\/]/.test(decoded) ? decoded.replace(/^[\\/]+/, '') : decoded;
+}
+
 function fileUrlToPath(href: string): string {
   const rest = href.slice('file://'.length);
   // URL parsers treat `\` like `/` in file URLs, so either ends the authority.
@@ -260,7 +271,10 @@ function fileUrlToPath(href: string): string {
   // Decode the host on its own so an escaped separator cannot move the share
   // boundary (`file://a%2Fb/share` names host `a%2Fb`, not host `a`).
   const decodedHost = safeDecodeURIComponent(host);
-  if (!host || /^(?:\.\.?|\?)$/.test(decodedHost)) {
+  if (!host) {
+    return stripFileUrlDriveSlashes(safeDecodeURIComponent(rest));
+  }
+  if (/^(?:\.\.?|\?)$/.test(decodedHost)) {
     return stripWindowsDriveUriSlash(safeDecodeURIComponent(rest));
   }
   if (/^[A-Za-z]:$/.test(host)) return safeDecodeURIComponent(rest);
@@ -268,7 +282,7 @@ function fileUrlToPath(href: string): string {
     // localhost names this machine, never a share: `file://localhost//nas/x`
     // is the local `/nas/x`, not `//nas/x`.
     const localPath = safeDecodeURIComponent(rest.slice(host.length) || '/').replace(/^[\\/]+/, '/');
-    return stripWindowsDriveUriSlash(localPath);
+    return stripFileUrlDriveSlashes(localPath);
   }
   const uncHost = /[\\/]/.test(decodedHost) ? host : decodedHost;
   const sharePath = safeDecodeURIComponent(rest.slice(host.length)).replace(/\//g, '\\');

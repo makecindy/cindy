@@ -41,6 +41,9 @@ const BARE_FILE_REF_RE = /^[^\s:<>()[\]{}"'`]+?\.[a-z0-9]{1,10}$/i;
 const HAS_EXT_RE = /\.[a-z0-9]{1,10}(\?.*)?$/i;
 const POSITIVE_LINE_NUMBER_RE = /^[1-9]\d{0,6}$/;
 const LINE_RANGE_SUFFIX_RE = /^([1-9]\d{0,6})-([1-9]\d{0,6})$/;
+/** GitHub / 编辑器风格行号锚点(与桌面 markdownTarget.ts 同形)。 */
+const LINE_ANCHOR_SUFFIX_RE =
+  /#L([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?(?:-L?([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?)?$/;
 
 export interface ChatPathLineSuffix {
   href: string;
@@ -56,13 +59,24 @@ export function splitChatPathLineSuffix(raw: string, allowFragment = true): Chat
     return { href };
   }
 
-  const anchor = allowFragment && /#L([1-9]\d{0,6})(?:-L([1-9]\d{0,6}))?$/.exec(href);
+  const anchor = allowFragment ? LINE_ANCHOR_SUFFIX_RE.exec(href) : null;
   if (anchor && anchor.index > 0) {
     const line = Number(anchor[1]);
-    if (anchor[2] === undefined || Number(anchor[2]) >= line) {
-      return { href: href.slice(0, anchor.index), line };
+    const column = anchor[2] !== undefined ? Number(anchor[2]) : undefined;
+    const endLine = anchor[3] !== undefined ? Number(anchor[3]) : undefined;
+    const endColumn = anchor[4] !== undefined ? Number(anchor[4]) : undefined;
+    if (
+      endLine !== undefined &&
+      (endLine < line ||
+        (endLine === line && column !== undefined && endColumn !== undefined && endColumn < column))
+    ) {
+      return { href };
     }
-    return { href };
+    return {
+      href: href.slice(0, anchor.index),
+      line,
+      ...(column !== undefined ? { column } : {}),
+    };
   }
 
   const lastColon = href.lastIndexOf(':');
@@ -321,7 +335,11 @@ function fileUrlToChatPath(href: string): string {
   const rest = href.slice('file://'.length);
   const authorityEnd = rest.search(/[\\/]/);
   const host = authorityEnd >= 0 ? rest.slice(0, authorityEnd) : rest;
-  const stripDriveSlash = (p: string) => (/^\/[A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p);
+  // Windows 盘符带 `:` 绝不可能是 UNC 主机名,多余前导斜杠(`file:////C:/...`)安全剥离,不误伤 `file:////nas/share`。
+  const stripDriveSlash = (p: string) => {
+    if (/^[\\/]+[A-Za-z]:$/.test(p)) return `${p.replace(/^[\\/]+/, '')}/`;
+    return /^[\\/]+[A-Za-z]:[\\/]/.test(p) ? p.replace(/^[\\/]+/, '') : p;
+  };
   if (!host) return stripDriveSlash(safeDecodeChatPath(rest));
   if (/^[A-Za-z]:$/.test(host)) return safeDecodeChatPath(rest);
   if (host.toLowerCase() === 'localhost') {
