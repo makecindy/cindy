@@ -21267,7 +21267,7 @@ describe('provider group computer switch hold', () => {
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(true);
       h.coordinator.enqueue(sid, makeItem('orca-later', 'orca report', {
-        origin: { kind: 'orca', teamId: 't1', senderRole: 'worker', displayText: 'orca' },
+        origin: { kind: 'orca', senderLabel: 'worker', displayText: 'orca' },
       }));
       await flush();
       h.setRunning(false);
