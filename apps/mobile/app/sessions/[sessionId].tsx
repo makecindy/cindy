@@ -340,6 +340,7 @@ import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-pr
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  parseHostModelGroupSessionBinding,
   stageHostSessionModelGroup,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
@@ -3269,19 +3270,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const allSessionPluginEngines = useMemo(() => {
     if (remotePluginEngines.engines.length === 0) return pluginEngines.engines;
     const byDevice = new Map(remoteAgentCatalogs.map((catalog) => [catalog.deviceId, catalog]));
+    const keptDevices = new Set(pluginEngineKeepDeviceIds);
     return [
       ...pluginEngines.engines,
-      ...remotePluginEngines.engines.map((engine) => {
+      ...remotePluginEngines.engines.flatMap((engine) => {
         const catalog = engine.deviceId ? byDevice.get(engine.deviceId) : undefined;
-        if (!catalog) return engine;
-        return {
+        if (catalog?.offline && (!engine.deviceId || !keptDevices.has(engine.deviceId))) return [];
+        if (!catalog) return [engine];
+        return [{
           ...engine,
           deviceName: catalog.name || engine.deviceName,
           ...(catalog.favoriteSource ? { favoriteSource: catalog.favoriteSource } : {}),
-        };
+        }];
       }),
     ];
-  }, [pluginEngines.engines, remotePluginEngines.engines, remoteAgentCatalogs]);
+  }, [pluginEngines.engines, remotePluginEngines.engines, remoteAgentCatalogs, pluginEngineKeepDeviceIds]);
   // 插件引擎(插件引擎任务自己的引擎，或下一条消息要切到的引擎)：药丸写引擎的模型(+ 思考深度)，
   // 图标用插件自己的；待切到时与内置引擎意图一样写「引擎 · 模型」。
   const composerPluginEngine = pluginEngineSwitchIntent
@@ -10410,7 +10413,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         location,
       });
       if (!saved) showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
-      else showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+      else {
+        if (typeof maker.getModelGroupSessionBinding === 'function') {
+          void maker.getModelGroupSessionBinding(sessionId)
+            .then((raw) => {
+              if (deviceIdRef.current !== deviceAtStart) return;
+              const binding = parseHostModelGroupSessionBinding(raw);
+              if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
+            })
+            .catch(() => undefined);
+        }
+        showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+      }
       return saved;
     }
     const { route } = result;
@@ -10554,11 +10568,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerModelGroupExtra,
   );
   const errorBannerShowing = Boolean(inputProjection.error) || tailBannerState?.kind === 'error-tail';
+  const providerGroupExhausted = Boolean(
+    (inputProjection.error && inputProjection.error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]'))
+    || (tailBannerState?.kind === 'error-tail'
+      && (tailBannerState.rawError?.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]')
+        || tailBannerState.text.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]'))),
+  );
   const sessionModelGroupSwitchOffer = useHostModelGroupSwitchOffer(
     sessionId,
     sessionModelGroupsEligible && canConfigureSessionModel && errorBannerShowing,
     maker,
     `${inputProjection.error ?? ''}:${tailBannerState?.kind === 'error-tail' ? tailBannerState.clientId : ''}:${currentSession?.model ?? ''}:${currentSession?.providerId ?? ''}:${currentSession?.agentDeviceId ?? ''}`,
+    providerGroupExhausted,
   );
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
@@ -10588,6 +10609,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         providerId: offer.providerId,
         model: offer.model,
         ...(offer.agentDeviceId ? { agentDeviceId: offer.agentDeviceId } : {}),
+        ...(!offer.agentDeviceId && offer.accountId ? { accountId: offer.accountId } : {}),
       },
     }).catch(() => undefined);
     if (source === 'tail') {
@@ -12270,6 +12292,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     remote: {
                       catalogs: workerAgentCatalogs,
                       selectedDeviceId: collab.workerForm.form.agentDeviceId ?? null,
+                      hostDeviceId: collabWorkerDeviceId || undefined,
                     },
                   }
                 : { remote: undefined }),

@@ -533,7 +533,7 @@ export interface MobileMakerTransport {
   bindModelGroupSession(request: {
     sessionId: string;
     selection: { type: 'route'; id: string };
-    route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string };
+    route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string; accountId?: string };
     taskEffort?: boolean;
     taskEffortLevel?: string;
     deferSelection?: { effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
@@ -543,7 +543,7 @@ export interface MobileMakerTransport {
   /** 读取该任务的智能路由绑定投影；旧电脑没有该 channel 时返回 null。 */
   getModelGroupSessionBinding(sessionId: string): Promise<unknown | null>;
   /** 任务出错时向被控电脑询问同一路由内的下一个可用来源；旧电脑返回 null。 */
-  getModelGroupSwitchOffer(sessionId: string): Promise<unknown | null>;
+  getModelGroupSwitchOffer(sessionId: string, options?: { providerGroupExhausted?: boolean }): Promise<unknown | null>;
   /** 请被控电脑在任务里写模型组那一行说明(远程不能裸写消息)。 */
   writeModelGroupRouteNote(request: { sessionId: string; note: Record<string, unknown> }): Promise<void>;
   getSessionTree(sessionId: string): Promise<unknown | null>;
@@ -1325,8 +1325,11 @@ export function createMobileMakerTransport({
           if (isPluginCatalogUnsupportedError(error)) return null;
           throw error;
         }),
-    getModelGroupSwitchOffer: (sessionId) =>
-      call<unknown | null>("model-groups:switch-offer", [{ sessionId }])
+    getModelGroupSwitchOffer: (sessionId, options) =>
+      call<unknown | null>("model-groups:switch-offer", [{
+        sessionId,
+        ...(options?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      }])
         .catch((error: unknown) => {
           if (isPluginCatalogUnsupportedError(error)) return null;
           throw error;
