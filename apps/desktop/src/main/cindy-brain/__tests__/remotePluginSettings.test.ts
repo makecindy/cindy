@@ -14,6 +14,7 @@ const mock = vi.hoisted(() => ({
   sessions: new Map<string, ReturnType<typeof makeSession>>(),
   peerCurrent: true,
   dialog: vi.fn(async () => ({ response: 1 })),
+  openExternal: vi.fn(async () => {}),
 }));
 function makeSession(partition: string) {
   return {
@@ -39,7 +40,7 @@ vi.mock('electron', () => ({
     },
   },
   dialog: { showMessageBox: mock.dialog },
-  shell: { openExternal: vi.fn() },
+  shell: { openExternal: mock.openExternal },
 }));
 vi.mock('../runtime/electronSandboxAdapter.js', () => ({
   GHOST_HTML_CSP: "default-src 'self'",
@@ -863,4 +864,43 @@ it('does not return B prompts or events in a poll started by document A', async 
   expect(bPoll.confirms).toHaveLength(1);
   await send({ kind: 'confirm', requestId: bPoll.confirms[0].id, accepted: true });
   expect(await answer).toBe(true);
+});
+
+// Regression: remote plugin settings external web links open directly in the system browser
+// without a confirmation dialog while still rejecting credentialed URLs and unfocused guests.
+// Gap: existing remotePluginSettings tests did not exercise guest will-navigate external links.
+// Minimal failing input: focused guest navigating to https://powder-holiday.workers.xd-sites.com
+// triggered dialog.showMessageBox instead of calling shell.openExternal directly. Tier: unit.
+it('opens focused remote settings web links directly without confirmation and blocks unfocused or credentialed links', async () => {
+  const f = fixture();
+  const { view } = await f.open();
+  const attached = resolveRemoteSettingsAttach(f.host, view.partition, view.src)!;
+  let focused = true;
+  const guest = Object.assign(new EventEmitter(), {
+    id: 42,
+    isDestroyed: () => false,
+    isFocused: () => focused,
+    setWindowOpenHandler: vi.fn(),
+    close: vi.fn(),
+  }) as unknown as WebContents;
+  attached.attach(guest);
+
+  const nav = () => ({ preventDefault: vi.fn() });
+  const credEvent = nav();
+  guest.emit('will-navigate', credEvent, 'https://user:pass@example.com/secret');
+  expect(credEvent.preventDefault).toHaveBeenCalledOnce();
+  expect(mock.openExternal).not.toHaveBeenCalled();
+
+  focused = false;
+  const unfocusedEvent = nav();
+  guest.emit('will-navigate', unfocusedEvent, 'https://powder-holiday.workers.xd-sites.com');
+  expect(unfocusedEvent.preventDefault).toHaveBeenCalledOnce();
+  expect(mock.openExternal).not.toHaveBeenCalled();
+
+  focused = true;
+  const validEvent = nav();
+  guest.emit('will-navigate', validEvent, 'https://powder-holiday.workers.xd-sites.com');
+  expect(validEvent.preventDefault).toHaveBeenCalledOnce();
+  expect(mock.dialog).not.toHaveBeenCalled();
+  expect(mock.openExternal).toHaveBeenCalledExactlyOnceWith('https://powder-holiday.workers.xd-sites.com/');
 });

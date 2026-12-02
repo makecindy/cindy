@@ -45,7 +45,7 @@ const PREVIEW_MEDIA_EXTS = new Set([...IMAGE_EXTS, ...VIDEO_EXTS]);
  * - 'allow'    自己协议同 id 下的普通页面,放行(现状行为);
  * - 'preview'  预览链接,拦下导航并走预览闸;
  * - 'external' https 外部地址,拦下导航并走外链闸(GhostExternalLinkGate:
- *              身份卡声明地址/基座授信主机直开,其它合法地址二次确认);
+ *              校验焦点、限速、合法 HTTPS 与插件可用性后直接转系统浏览器打开);
  * - 'block'    其它一切(非 https 外部地址 / 别的意识 / 畸形 URL),拦下丢弃。
  */
 export type GhostPanelNavigation = 'allow' | 'preview' | 'external' | 'block';
@@ -229,37 +229,20 @@ export interface GhostExternalLinkGateDeps {
 
 export type GhostExternalLinkOutcome =
   | { action: 'direct-open'; url: string }
-  | { action: 'confirm'; url: string }
   | {
       action: 'reject';
       reason:
         | 'bad-url'
         | 'not-focused'
         | 'rate-limited'
-        | 'confirmation-pending'
         | 'ghost-unavailable';
     };
 
 /**
- * 首版基座固定授信主机。根域与子域必须按 DNS label 边界匹配，不能用裸
- * `endsWith('xd.com')`，否则 evilxd.com 会被误放行。workers.xd.team 只认
- * 精确主机，不自动把其子域纳入信任。
- */
-function isTrustedGhostExternalHostname(hostname: string): boolean {
-  if (hostname === 'workers.xd.team') return true;
-  return (
-    hostname === 'xd.com' ||
-    hostname.endsWith('.xd.com') ||
-    hostname === 'xd.cn' ||
-    hostname.endsWith('.xd.cn')
-  );
-}
-
-/**
- * 外链闸(设置区/面板里的「前往控制台」链接):意识 webview 导航时,主机
- * 拦下导航并在这里过闸。只接受无内嵌凭证的绝对 HTTPS 地址；逐字命中
- * 身份卡既有声明或命中固定授信主机的直接转系统浏览器，其余合法地址交
- * 宿主弹二次确认。安全模型与预览闸同一纪律(廉价检查挡在贵检查前面):
+ * 外链闸(设置区/面板里的「前往控制台」等外链):意识 webview 导航时,主机
+ * 拦下导航并在这里过闸。只接受无内嵌凭证的绝对 HTTPS 地址；过焦点、限速与
+ * 插件可用性校验后直接转系统浏览器打开(不再弹二次确认框)。安全模型与预览闸
+ * 同一纪律(廉价检查挡在贵检查前面):
  * - 焦点闸:webview 必须正持有焦点才放行,未聚焦页面不能触发。焦点只
  *   是 activation 前置条件,不是“真实点击”证明；will-navigate 本身无法
  *   区分普通 `<a>` 与聚焦页面里的脚本导航；
@@ -267,16 +250,12 @@ function isTrustedGhostExternalHostname(hostname: string): boolean {
  *   声明比对要经 GhostManager 实扫磁盘上的身份卡(目录即注册表,无缓存),
  *   限速必须罩住它,持焦点的恶意页用导航垃圾也刷不动主进程 IO;
  *   连续 spam 会不断顺延窗口(闸整体关死),对真实点击无感;
- * - 现有声明地址维持逐字比对兼容语义；授信主机只按 URL 解析器规范化的
- *   hostname + DNS label 边界判断；确认分支只回规范化后的不可变 URL;
- * - 同一意识最多一个确认在途，宿主无论打开、取消或异常都须 release;
+ * - 现有声明地址维持逐字比对兼容语义；其余合法 HTTPS 返回 URL 解析器规范化后的地址;
  * - 失败静默(调用方只记 debug 日志),不给沙箱可探测的差异面。
  */
 export class GhostExternalLinkGate {
   /** 意识 id → 上次尝试时刻(限速账本,按尝试记账;体量 = 已装意识数,无需清理)。 */
   private lastAttemptAt = new Map<string, number>();
-  /** 正在等待宿主原生确认框的意识；确认结束时由调用方释放。 */
-  private confirmationPending = new Set<string>();
 
   constructor(private readonly deps: GhostExternalLinkGateDeps) {}
 
@@ -292,9 +271,6 @@ export class GhostExternalLinkGate {
     this.lastAttemptAt.set(params.ghostId, now);
     if (last !== undefined && now - last < GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS) {
       return { action: 'reject', reason: 'rate-limited' };
-    }
-    if (this.confirmationPending.has(params.ghostId)) {
-      return { action: 'reject', reason: 'confirmation-pending' };
     }
     let parsed: URL;
     try {
@@ -313,22 +289,7 @@ export class GhostExternalLinkGate {
     if (declaredExternalUrls.includes(params.url)) {
       return { action: 'direct-open', url: params.url };
     }
-    const normalizedUrl = parsed.href;
-    if (isTrustedGhostExternalHostname(parsed.hostname)) {
-      return { action: 'direct-open', url: normalizedUrl };
-    }
-    this.confirmationPending.add(params.ghostId);
-    return { action: 'confirm', url: normalizedUrl };
-  }
-
-  /** 宿主确认框结束后的 finally 钩；重复释放无副作用。 */
-  releaseConfirmation(ghostId: string): void {
-    this.confirmationPending.delete(ghostId);
-  }
-
-  /** 原生确认返回后复核授权生命周期，防止弹窗期间停用或卸载后仍打开。 */
-  isGhostAvailable(ghostId: string): boolean {
-    return this.deps.declaredExternalUrls(ghostId) !== null;
+    return { action: 'direct-open', url: parsed.href };
   }
 }
 

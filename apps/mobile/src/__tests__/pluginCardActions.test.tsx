@@ -620,11 +620,33 @@ describe("rich plugin card hints", () => {
     expect(text.split('#9 Fix login')).toHaveLength(2);
     expect(text).toContain('o/r · 草稿');
     expect(text).not.toContain('plugins.openLinkHost');
-    // GitHub pages open directly (owner's choice); other addresses still ask first.
+    // Card http/https links open directly without a confirmation dialog.
     const { Alert, Linking } = await import('react-native');
     const title = [...container.querySelectorAll('button')].find((button) => button.textContent === '#9 Fix login')!;
     await act(async () => { title.click(); });
     expect(Linking.openURL).toHaveBeenCalledWith('https://github.com/o/r/pull/9');
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  // Regression: arbitrary external web links on plugin cards open directly without Alert.alert.
+  // Gap: the title-link test above only exercised github.com, which was previously allowlisted.
+  // Minimal failing input: clicking a non-GitHub https card link triggered Alert.alert instead of Linking.openURL. Tier: unit.
+  it('opens non-GitHub external card links directly without confirmation alert', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '站点已发布', data: {
+        pluginId: 'xd-sites', revision: '1', form: null,
+        items: [
+          { id: 'link:0', label: '打开', url: 'https://powder-holiday.workers.xd-sites.com', disabled: false },
+        ],
+      } })));
+    const { Alert, Linking } = await import('react-native');
+    vi.mocked(Linking.openURL).mockClear();
+    vi.mocked(Alert.alert).mockClear();
+    const button = container.querySelector('button')!;
+    await act(async () => { button.click(); });
+    expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith('https://powder-holiday.workers.xd-sites.com/');
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 });

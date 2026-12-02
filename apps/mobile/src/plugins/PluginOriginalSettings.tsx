@@ -296,18 +296,9 @@ export function PluginOriginalSettings({
                 onNotice(t("plugins.settingsComputerLink"));
                 return;
               }
-              const accepted = await confirm(
-                t("plugins.externalTitle"),
-                url.hostname,
-                t("plugins.open"),
-                t("plugins.cancel"),
-              );
-              checkPage();
-              assertCurrent();
-              if (accepted)
-                await WebBrowser.openBrowserAsync(url.toString(), {
-                  showTitle: true,
-                });
+              await WebBrowser.openBrowserAsync(url.toString(), {
+                showTitle: true,
+              });
             }}
             onLoading={(value) => {
               setLoading(value);

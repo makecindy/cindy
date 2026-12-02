@@ -60,12 +60,10 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
   it.each([
     'https://xd.com/',
     'https://www.xd.com/path',
-    'https://deep.console.xd.com/path',
-    'https://xd.cn/',
-    'https://www.xd.cn/path',
-    'https://deep.console.xd.cn/path',
     'https://workers.xd.team/workspace/published',
-  ])('固定授信主机直接打开：%s', (url) => {
+    'https://powder-holiday.workers.xd-sites.com/',
+    'https://example.com/path',
+  ])('任意合法 HTTPS 外链直接打开：%s', (url) => {
     expect(
       makeGate({ urls: [] }).request({ ghostId: 'art', url, isPanelFocused: focused }),
     ).toEqual({
@@ -74,34 +72,17 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
     });
   });
 
-  it.each([
-    'https://evilxd.com/',
-    'https://xd.com.evil.com/',
-    'https://notxd.cn/',
-    'https://xd.cn.evil.com/',
-    'https://sub.workers.xd.team/',
-    'https://workers-xd.team/',
-    'https://example.com/path',
-  ])('近似主机或普通 HTTPS 不自动授信，而是请求确认：%s', (url) => {
-    expect(
-      makeGate({ urls: [] }).request({ ghostId: 'art', url, isPanelFocused: focused }),
-    ).toEqual({
-      action: 'confirm',
-      url,
-    });
-  });
-
-  it('合法 HTTPS 在判定前规范化，并仅以规范化后的 hostname 判断授信', () => {
+  it('合法 HTTPS 未逐字命中声明时规范化后直接打开', () => {
     expect(
       makeGate({ urls: [] }).request({
         ghostId: 'art',
-        url: 'https://XD.COM:443/workspace/./published',
+        url: 'https://EXAMPLE.COM:443/workspace/./published',
         isPanelFocused: focused,
       }),
-    ).toEqual({ action: 'direct-open', url: 'https://xd.com/workspace/published' });
+    ).toEqual({ action: 'direct-open', url: 'https://example.com/workspace/published' });
   });
 
-  it('现有声明地址仍优先逐字命中；非逐字版本作为普通 HTTPS 进入确认', () => {
+  it('现有声明地址优先逐字命中；非逐字版本同样直接打开规范化 URL', () => {
     let t = 1000;
     const gate = makeGate({ now: () => t });
     expect(gate.request({ ghostId: 'art', url: DECLARED, isPanelFocused: focused })).toEqual({
@@ -110,13 +91,13 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
     });
     t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
     expect(gate.request({ ghostId: 'art', url: `${DECLARED}/`, isPanelFocused: focused })).toEqual({
-      action: 'confirm',
+      action: 'direct-open',
       url: `${DECLARED}/`,
     });
   });
 
   it.each([
-    ['固定授信地址', 'https://workers.xd.team/workspace/published'],
+    ['声明地址', 'https://workers.xd.team/workspace/published'],
     ['普通 HTTPS', 'https://example.com/workspace'],
   ])('查无此意识或已停用时拒绝%s，不保留旧 guest 的宿主能力', (_label, url) => {
     expect(
@@ -135,7 +116,7 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
         isPanelFocused: focused,
       }),
     ).toEqual({
-      action: 'confirm',
+      action: 'direct-open',
       url: 'https://example.com/workspace',
     });
     expect(
@@ -218,7 +199,7 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
     expect(
       gate.request({ ghostId: 'art', url: 'https://evil.example/', isPanelFocused: focused })
         .action,
-    ).toBe('confirm');
+    ).toBe('direct-open');
     expect(lookups).toBe(1);
     // 窗口内连环垃圾导航:rate-limited 提前拦下,白名单查询一次都不该发生。
     for (let i = 0; i < 10; i += 1) {
@@ -231,55 +212,6 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
       });
     }
     expect(lookups).toBe(1);
-  });
-
-  it('同一 ghost 确认进行中拒绝新的尝试，释放后可再次确认', () => {
-    let t = 1000;
-    const gate = makeGate({ urls: [], now: () => t });
-    const first = gate.request({
-      ghostId: 'art',
-      url: 'https://example.com/first',
-      isPanelFocused: focused,
-    });
-    expect(first).toEqual({ action: 'confirm', url: 'https://example.com/first' });
-    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
-    expect(
-      gate.request({ ghostId: 'art', url: 'https://example.com/second', isPanelFocused: focused }),
-    ).toEqual({
-      action: 'reject',
-      reason: 'confirmation-pending',
-    });
-
-    gate.releaseConfirmation('art');
-    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
-    expect(
-      gate.request({ ghostId: 'art', url: 'https://example.com/second', isPanelFocused: focused }),
-    ).toEqual({
-      action: 'confirm',
-      url: 'https://example.com/second',
-    });
-  });
-
-  it('direct-open 与 reject 不占确认状态', () => {
-    let t = 1000;
-    const gate = makeGate({ now: () => t });
-    expect(gate.request({ ghostId: 'art', url: DECLARED, isPanelFocused: focused }).action).toBe(
-      'direct-open',
-    );
-    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
-    expect(
-      gate.request({ ghostId: 'art', url: 'http://example.com/', isPanelFocused: focused }),
-    ).toEqual({
-      action: 'reject',
-      reason: 'bad-url',
-    });
-    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
-    expect(
-      gate.request({ ghostId: 'art', url: 'https://example.com/confirm', isPanelFocused: focused }),
-    ).toEqual({
-      action: 'confirm',
-      url: 'https://example.com/confirm',
-    });
   });
 });
 

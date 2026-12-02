@@ -532,6 +532,7 @@ export async function openRemotePluginSettings(
       clearTimeout(attachDeadline);
       registerGhostWebContents(guest.id);
       guest.setWindowOpenHandler(() => ({ action: 'deny' }));
+      let lastExternalLinkAt = 0;
       guest.on('will-navigate', (event, url) => {
         try {
           assertCurrent();
@@ -543,21 +544,20 @@ export async function openRemotePluginSettings(
           )
             return;
           event.preventDefault();
-          if (['https:', 'http:'].includes(target.protocol))
-            void (async () => {
-              const answer = await prompt({
-                type: 'question',
-                message: url,
-                buttons: [
-                  t('settings.ghosts.connections.confirmAllow'),
-                  t('settings.ghosts.connections.confirmCancel'),
-                ],
-                defaultId: 1,
-                cancelId: 1,
-              });
-              assertCurrent();
-              if (answer.response === 0) await shell.openExternal(url);
-            })().catch(() => {});
+          if (
+            ['https:', 'http:'].includes(target.protocol) &&
+            !target.username &&
+            !target.password &&
+            guest &&
+            !guest.isDestroyed() &&
+            guest.isFocused()
+          ) {
+            const now = Date.now();
+            const prev = lastExternalLinkAt;
+            lastExternalLinkAt = now;
+            if (prev && now - prev < 1_000) return;
+            void shell.openExternal(target.href).catch(() => {});
+          }
         } catch {
           event.preventDefault();
         }

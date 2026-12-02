@@ -99,21 +99,22 @@ it("does not retain a native error for a cancelled authorization even without a 
   expect(state.notice).toBeUndefined();
 });
 
-it.each(["accept", "cancel", "stale"])("opens external links on this phone only after current-page confirmation (%s)", async (decision) => {
+it.each(["active", "stale"])("opens external links directly when page is %s without confirmation alert", async (stateKind) => {
   const { render } = mount();
   const check = vi.fn();
-  let work!: Promise<void>;
-  await act(async () => { work = state.card.onOpenLink("https://example.com/console#keys", check); });
-  expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled();
-  const buttons = vi.mocked(Alert.alert).mock.calls.at(-1)![2]!;
-  if (decision === "stale") render(false);
+  if (stateKind === "stale") render(false);
   await act(async () => {
-    buttons[decision === "cancel" ? 0 : 1].onPress!();
-    if (decision === "stale") await expect(work).rejects.toThrow("CLOSED");
+    const work = state.card.onOpenLink("https://example.com/console#keys", check);
+    if (stateKind === "stale") await expect(work).rejects.toThrow("CLOSED");
     else await work;
   });
-  if (decision === "accept") expect(WebBrowser.openBrowserAsync).toHaveBeenCalledExactlyOnceWith("https://example.com/console#keys", { showTitle: true });
-  else expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+  if (stateKind === "active") {
+    expect(check).toHaveBeenCalledOnce();
+    expect(WebBrowser.openBrowserAsync).toHaveBeenCalledExactlyOnceWith("https://example.com/console#keys", { showTitle: true });
+  } else {
+    expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled();
+  }
 });
 it.each(["javascript:alert(1)", "file:///tmp/x", "https://user:password@example.com", "https://example.com/\npath"])("refuses unsupported external navigation %s", async (url) => {
   mount();

@@ -9418,7 +9418,7 @@
         "subscribeStartTaskDetail": "新任務選了它提供的模型時，它會看第一則訊息，從你已連接的模型裡選一個。這個節點只在第一則訊息送出前執行一次。",
         "card": "渲染訊息卡片",
         "cardExternalLink": "卡片內可宣告外鏈，經你確認後開啟瀏覽器",
-        "cardExternalLinkDetail": "卡片中的連結點選後會彈出確認框，你同意後才會在系統瀏覽器中開啟；僅限 http/https 網址。",
+        "cardExternalLinkDetail": "卡片中的連結點選後會直接在系統瀏覽器中開啟；僅限 http/https 網址。",
         "notify": "可彈出系統提示（螢幕頂部的輕提示）",
         "notifyDetail": "提示內容由這個插件提供，提示上會標註它的名字；自動消失，不會打斷你的操作。",
         "badge": "可在插件入口點亮未讀提醒",

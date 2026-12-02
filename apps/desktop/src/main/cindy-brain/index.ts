@@ -12870,8 +12870,8 @@ function getGhostExternalLinkGate(): GhostExternalLinkGate {
 
 /**
  * 意识 webview 外链导航的主机侧处理(webview-security 拦下 https 导航后调用):
- * 过外链闸(合法 HTTPS / 焦点 / 限速 / 声明或授信直开 / 其余确认,见
- * previewGate.ts 的 GhostExternalLinkGate)→ 转系统浏览器打开。
+ * 过外链闸(合法 HTTPS / 焦点 / 限速 / 插件可用性,见
+ * previewGate.ts 的 GhostExternalLinkGate)→ 直接转系统浏览器打开。
  * 一切失败静默(仅 debug 日志),不给沙箱探测面。
  */
 export function handleGhostExternalLinkNavigation(
@@ -12886,10 +12886,7 @@ export function handleGhostExternalLinkNavigation(
     { ghostId: instanceId ?? ghostId, url, hostContents, guestContents },
     {
       gate: getGhostExternalLinkGate(),
-      resolveOwner: (contents) => BrowserWindow.fromWebContents(contents),
-      showMessageBox: (owner, options) => dialog.showMessageBox(owner, options),
       openExternal: (targetUrl) => shell.openExternal(targetUrl),
-      translate: t,
       logger: log,
       isOwnerActive,
     },

@@ -9538,7 +9538,7 @@
         "subscribeStartTaskDetail": "Quando uma nova tarefa usa um modelo fornecido por ele, lê a primeira mensagem e escolhe um dos seus modelos ligados. Esta etapa é executada apenas antes da primeira mensagem.",
         "card": "Apresenta cartões de mensagens",
         "cardExternalLink": "Os cartões podem declarar ligações externas que abrem o navegador após confirmação",
-        "cardExternalLinkDetail": "Clicar numa ligação de um cartão apresenta uma caixa de diálogo de confirmação; o URL só abre no navegador do sistema após a sua aprovação. Apenas são permitidos endereços http/https.",
+        "cardExternalLinkDetail": "Clicar numa ligação de um cartão abre o URL diretamente no navegador do sistema. Apenas são permitidos endereços http/https.",
         "notify": "Pode mostrar dicas do sistema (faixa discreta no topo do ecrã)",
         "notifyDetail": "O texto das dicas é fornecido por este plugin e identificado com o seu nome; as dicas desaparecem automaticamente e nunca bloqueiam o seu trabalho.",
         "badge": "Pode acender um indicador de não lido na entrada Plugins",

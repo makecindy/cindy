@@ -9461,7 +9461,7 @@
         "subscribeStartTaskDetail": "Wenn eine neue Aufgabe ein Modell dieses Plugins nutzt, liest es die erste Nachricht und wählt eines deiner verbundenen Modelle. Dieser Einstieg wird nur einmal vor der ersten Nachricht ausgeführt.",
         "card": "Stellt Nachrichtenkarten dar",
         "cardExternalLink": "Karten können externe Links enthalten, die nach Bestätigung deinen Browser öffnen",
-        "cardExternalLinkDetail": "Beim Anklicken eines Kartenlinks erscheint ein Bestätigungsdialog. Die URL öffnet sich erst nach deiner Zustimmung im Systembrowser. Nur http/https-Adressen sind erlaubt.",
+        "cardExternalLinkDetail": "Beim Anklicken eines Kartenlinks wird die URL direkt im Systembrowser geöffnet. Nur http/https-Adressen sind erlaubt.",
         "notify": "Kann Systemhinweise anzeigen (dezentes Banner am oberen Bildschirmrand)",
         "notifyDetail": "Der Hinweistext stammt von diesem Plugin und ist mit dessen Namen gekennzeichnet. Hinweise werden automatisch ausgeblendet und blockieren nie deine Arbeit.",
         "badge": "Kann am Eintrag „Plugins“ eine Ungelesen-Markierung anzeigen",

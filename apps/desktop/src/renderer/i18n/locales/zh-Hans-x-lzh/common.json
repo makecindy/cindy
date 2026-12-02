@@ -9384,7 +9384,7 @@
         "subscribeAssistantReplyDetail": "AI 每轮答毕，先经其处置：可润色改写正文(直接替换，不留原文)，或以自绘卡片替换答之气泡(卡片替换时原文保留，一键可观)。",
         "card": "绘制讯之卡片",
         "cardExternalLink": "卡片内可声明外链，经君确认后启浏览器",
-        "cardExternalLinkDetail": "点卡片中之链接即弹确认框，君允之方于系统浏览器中打开；仅限 http/https 地址。",
+        "cardExternalLinkDetail": "点卡片中之链接即径于系统浏览器中打开；仅限 http/https 地址。",
         "notify": "可弹系统提示(屏幕顶部之轻提示)",
         "notifyDetail": "提示之文由此法器所供，其上标其名；自行消散，不扰君之操作。",
         "badge": "可于法器入口亮未读之记",

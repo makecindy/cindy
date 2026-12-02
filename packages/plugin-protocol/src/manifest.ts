@@ -268,7 +268,7 @@ export function parseGhostAgentSettings(value: unknown, tools: readonly GhostToo
 /**
  * Card 槽能力详单。card 槽默认仅允许渲染静态/交互卡片(含按钮动作);
  * externalLinks: true 额外允许卡片声明 data-ghost-link 外链,点击经宿主
- * 确认框后 openExternal——这是独立加档权限,插件详情中单列。
+ * openExternal 直接在系统浏览器打开——这是独立加档权限,插件详情中单列。
  */
 export interface GhostCardNeeds {
   externalLinks?: boolean;
@@ -1098,7 +1098,7 @@ export interface GhostManifest {
   slots?: LegacyGhostSlot[];
   /**
    * card 能力；v3 空对象表示仅渲染、无外链。
-   * externalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主确认框后打开浏览器。
+   * externalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。
    */
   card?: GhostCardNeeds;
   /** 注册给 agent 的工具声明；字段本身就是能力声明。 */

@@ -9538,7 +9538,7 @@
         "subscribeStartTaskDetail": "Cuando una tarea nueva usa un modelo que ofrece, lee el primer mensaje y elige uno de tus modelos conectados. Este punto solo se ejecuta antes del primer mensaje.",
         "card": "Representa tarjetas de mensajes",
         "cardExternalLink": "Las tarjetas pueden declarar enlaces externos que abren tu navegador tras tu confirmación",
-        "cardExternalLinkDetail": "Al hacer clic en el enlace de una tarjeta se muestra un cuadro de diálogo de confirmación; la URL se abre en el navegador de tu sistema solo después de que lo apruebes. Solo se permiten direcciones http/https.",
+        "cardExternalLinkDetail": "Al hacer clic en el enlace de una tarjeta, la URL se abre directamente en el navegador de tu sistema. Solo se permiten direcciones http/https.",
         "notify": "Puede mostrar avisos del sistema (un banner discreto en la parte superior de la pantalla)",
         "notifyDetail": "El texto del aviso lo proporciona este complemento y lleva su nombre; los avisos desaparecen automáticamente y nunca bloquean tu trabajo.",
         "badge": "Puede iluminar una marca de no leído en la entrada de Complementos",

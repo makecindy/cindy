@@ -18,12 +18,10 @@ import {
   insertMailImage,
   mailPreviewImages,
   type GhostCardFormField,
-  ghostCardLinkOpensDirectly,
 } from "@cindy/maker-shared/ghost-card-form";
 import {
   AccessibilityInfo,
   ActivityIndicator,
-  Alert,
   Animated,
   AppState,
   Linking,
@@ -701,19 +699,7 @@ function CardControls({
         return;
       }
       if (!["http:", "https:"].includes(url.protocol)) return;
-      if (ghostCardLinkOpensDirectly(url.href)) {
-        void Linking.openURL(url.href).catch(() => setUnknown(true));
-        return;
-      }
-      Alert.alert(t("plugins.externalTitle"), url.href, [
-        { text: t("plugins.cancel"), style: "cancel" },
-        {
-          text: t("plugins.open"),
-          onPress: () => {
-            void Linking.openURL(url.href).catch(() => setUnknown(true));
-          },
-        },
-      ]);
+      void Linking.openURL(url.href).catch(() => setUnknown(true));
     } else if (action.prompt !== undefined) {
       setPrompt(action);
       setDraft("");

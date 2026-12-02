@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { MediaScrubber } from '@/components/ui/media-scrubber';
 import { GhostMailHistory } from './GhostMailHistory';
 import { GhostCardForm } from './GhostCardForm';
-import { readGhostCardForm, readGhostCardSupersededBy, readMailCard, mailCardStatus, mailSendRemainingFraction, isLegacyMailCard, readGhostCardFormChange, mergeGhostCardFormValues, trackGhostCardFormDelivery, releaseGhostCardFormDelivery, pendingGhostCardFormDelivery, ghostCardLinkOpensDirectly, visibleMailAttachments } from '@cindy/maker-shared/ghost-card-form';
+import { readGhostCardForm, readGhostCardSupersededBy, readMailCard, mailCardStatus, mailSendRemainingFraction, isLegacyMailCard, readGhostCardFormChange, mergeGhostCardFormValues, trackGhostCardFormDelivery, releaseGhostCardFormDelivery, pendingGhostCardFormDelivery, visibleMailAttachments } from '@cindy/maker-shared/ghost-card-form';
 import { openMailCard } from '@/features/right-sidebar/lib/mailPreview';
 import sliderCss from '@/components/ui/slider.css?inline';
 /**
@@ -27,7 +27,7 @@ import sliderCss from '@/components/ui/slider.css?inline';
  *   contentDocument 给 cindy-media 图片挂 click → 弹标准 ImageLightbox;
  *   data-ghost-action 元素挂 click → card-action 回传意识(交互卡 v2);
  *   data-ghost-prompt 类动作先弹宿主输入框收文字;data-ghost-link 元素挂
- *   click → 宿主确认框(真实域名 + 全串链接)→ openExternal(外链 v3)。
+ *   click → openExternal 直接在系统浏览器打开(外链 v3)。
  *   组件不向 iframe 注入脚本。
  * - 衍生卡(spawnCallId,`<根>::sp<序>`):card-action 触发的新结果卡,
  *   渲染在母卡下方——母卡(如 MJ 四宫格+按钮)原封不动,抽卡式反复点。
@@ -47,7 +47,7 @@ import { Check, ChevronDown, Copy, FolderOpen, Ghost, Loader2 } from 'lucide-rea
 import { ImageLightbox } from './ImageLightbox';
 import { mailCardFooterHtml, updateGhostCardDocument } from './mailCardFooter';
 import { ModelLightbox } from './ModelLightbox';
-import { GhostCardLinkConfirm, GhostCardPromptPanel } from './GhostCardHostPrompts';
+import { GhostCardPromptPanel } from './GhostCardHostPrompts';
 import { GhostCardModelSelect } from './GhostCardModelSelect';
 import { toast } from '@/lib/toast';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
@@ -393,11 +393,8 @@ function GhostCardCanvas({
   } | null>(null);
   // 弹面板那颗按钮的引用:发送时对它上锁(防连点),与普通按钮同一套锁。
   const promptSourceElRef = useRef<HTMLElement | null>(null);
-  // data-ghost-link 外链确认框(卡片交互 v3):卡内声明式外链点击后先弹宿主
-  // 确认框(展示真实域名 + 完整链接,防"文案写 A 链到 B"),用户确认才
-  // openExternal。链接文案归意识,跳转链路由宿主独占——与 action/prompt 同一
-  // 信任模型。值 = 待确认的 URL。
-  const [linkAsk, setLinkAsk] = useState<string | null>(null);
+  // data-ghost-link 外链(卡片交互 v3):卡内声明式外链点击后经既有受信通道
+  // openExternal 在系统浏览器直接打开(main 再验协议)。
   const [sessionLinks, setSessionLinks] = useState<HTMLElement[]>([]);
   const openCardLink = (url: string): void => {
     void window.electronAPI.openExternal(url).then((res) => {
@@ -911,7 +908,7 @@ function GhostCardCanvas({
         );
       });
     });
-    // 卡内外链(v3):data-ghost-link 元素点击 → 宿主确认框 → openExternal。
+    // 卡内外链(v3):data-ghost-link 元素点击 → openExternal 直接在系统浏览器打开。
     // 净化器已白名单校验(整串 http/https 或导航专用任务链接);此处再验协议一次作纵深,并让
     // 动作声明优先(净化器已互斥,同为纵深)。
     // 须声明 card.externalLinks 才激活(未声明的插件属性保留但不挂桥)。
@@ -935,8 +932,7 @@ function GhostCardCanvas({
       el.dataset.xdtLinkBridged = '1';
       const activateLink = (): void => {
         iframeRef.current?.blur();
-        if (ghostCardLinkOpensDirectly(url)) openCardLink(url);
-        else setLinkAsk(url);
+        openCardLink(url);
       };
       el.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1024,7 +1020,6 @@ function GhostCardCanvas({
     setPromptAsk(null);
     setImgMenu(null);
     setAudioMenu(null);
-    setLinkAsk(null);
     setModelAsk(null);
   }, [html]);
 
@@ -1043,24 +1038,6 @@ function GhostCardCanvas({
     if (!src) return;
     const res = await window.electronAPI.showItemInFolder({ url: src });
     if (!res.success) toast.error(res.error ?? t('chat.media.openFolderFailed'));
-  };
-
-  /** 外链确认框的醒目域名(URL 已过净化器白名单;解析失败显示空,正文仍有全串)。 */
-  const linkAskHost = useMemo(() => {
-    if (!linkAsk) return '';
-    try {
-      return new URL(linkAsk).host;
-    } catch {
-      return '';
-    }
-  }, [linkAsk]);
-
-  /** 外链确认:用户点了「打开」→ 经既有受信通道 openExternal(main 再验协议)。 */
-  const confirmOpenLink = (): void => {
-    const url = linkAsk;
-    setLinkAsk(null);
-    if (!url) return;
-    openCardLink(url);
   };
 
   /** 输入面板发送:非空文字 → 锁源按钮 + 派发带 prompt 的 card-action。 */
@@ -1173,8 +1150,7 @@ function GhostCardCanvas({
         />
       ))}
 
-      {/* ── data-ghost-prompt 输入面板 / data-ghost-link 外链确认框(宿主交互面,
-          点外部不关闭,见 GhostCardHostPrompts)。 */}
+      {/* ── data-ghost-prompt 输入面板(宿主交互面,点外部不关闭,见 GhostCardHostPrompts)。 */}
       {promptAsk ? (
         <GhostCardPromptPanel
           top={promptAsk.top}
@@ -1206,14 +1182,6 @@ function GhostCardCanvas({
               .then((r) => { if (!r.ok) toast.error(t('chat.ghostCall.modelSelectFailed')); });
           }}
           onClose={() => setModelAsk(null)}
-        />
-      ) : null}
-      {linkAsk ? (
-        <GhostCardLinkConfirm
-          url={linkAsk}
-          host={linkAskHost}
-          onConfirm={confirmOpenLink}
-          onCancel={() => setLinkAsk(null)}
         />
       ) : null}
 

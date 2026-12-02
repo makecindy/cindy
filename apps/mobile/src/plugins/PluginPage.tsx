@@ -519,18 +519,10 @@ export function PluginPage({
           await call("media:open", { url: url.href });
           return;
         }
-        if (url.protocol === "https:")
-          Alert.alert(t("plugins.externalTitle"), url.href, [
-            { text: t("plugins.cancel"), style: "cancel" },
-            {
-              text: t("plugins.open"),
-              onPress: () => {
-                if (!current()) return;
-                void Linking.openURL(url.href).catch(() => setError(true));
-              },
-            },
-          ]);
-        else if (
+        if (url.protocol === "https:") {
+          if (url.username || url.password || !current()) return;
+          void Linking.openURL(url.href).catch(() => setError(true));
+        } else if (
           url.protocol === "cindy:" &&
           url.hostname === "sessions" &&
           /^\/[a-zA-Z0-9-]+$/.test(url.pathname)
