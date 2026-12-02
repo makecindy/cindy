@@ -204,6 +204,28 @@ describe('official model discovery cache', () => {
     expect(hook.result.current.items).toEqual([item('fresh')]);
   });
 
+  it.each(['before', 'after'])('refreshes an expired first page if a continuation finishes %s native restore', async timing => {
+    const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    await flush();
+    vi.setSystemTime(Date.now() + 299_000);
+    let finish!: (value: OfficialModelPluginPage) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    read.mockResolvedValueOnce(page(['restored']));
+    act(() => { void hook.result.current.loadMore(); });
+    act(() => setWindowHidden(true));
+    vi.setSystemTime(Date.now() + 1_000);
+    if (timing === 'before') await act(async () => finish(page(['old-next'])));
+    expect(read.mock.calls).toEqual([[null], ['next']]);
+
+    await act(async () => setWindowHidden(false));
+    if (timing === 'after') {
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => finish(page(['old-next'])));
+    }
+    expect(read.mock.calls).toEqual([[null], ['next'], [null]]);
+    expect(hook.result.current.items).toEqual([item('restored')]);
+  });
+
   // Electron may keep document.visibilityState visible in a minimized window.
   it.each([true, false])('defers native-hidden foreground reads until shown (reconnect %s)', async reconnect => {
     const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));

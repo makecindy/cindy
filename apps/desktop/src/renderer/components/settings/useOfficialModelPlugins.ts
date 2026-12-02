@@ -24,10 +24,10 @@ type CatalogCache = {
   revision: number;
   users: number;
   lastRefreshAt: { current: number };
-  lastReadAt: number | null;
+  lastFirstPageReadAt: number | null;
   listeners: Set<() => void>;
   refreshRequested: boolean;
-  pending?: Promise<void>;
+  pending?: { cursor: string | null; promise: Promise<void> };
   releaseTimer?: ReturnType<typeof setTimeout>;
 };
 
@@ -65,7 +65,7 @@ function cacheFor(owner: DataOwnerGeneration, locale: string): CatalogCache {
     // Retire the previous view without notifying React during render. Its effect
     // cleanup releases it; the next Main read supersedes any old discovery work.
     active = { owner, locale, api, snapshot: EMPTY, updatedAt: null, ids: new Set(),
-      cursors: new Set(), total: null, failedCursor: null, revision: 0, users: 0, lastRefreshAt: { current: 0 }, lastReadAt: null, refreshRequested: false, listeners: new Set() };
+      cursors: new Set(), total: null, failedCursor: null, revision: 0, users: 0, lastRefreshAt: { current: 0 }, lastFirstPageReadAt: null, refreshRequested: false, listeners: new Set() };
   }
   return active;
 }
@@ -78,14 +78,18 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
     return Promise.resolve();
   if (!isWindowShown()) return Promise.resolve();
   if (cache.pending) {
-    if (mode === 'refresh') cache.refreshRequested = true;
-    return cache.pending;
+    if (mode === 'refresh' || (mode === 'open' && cache.pending.cursor && !fresh(cache))) {
+      cache.refreshRequested = true;
+    }
+    return cache.pending.promise;
   }
   if (mode === 'open' && fresh(cache) && !cache.snapshot.failed) return Promise.resolve();
   const cursor = fresh(cache) ? mode === 'more' ? cache.snapshot.next : mode === 'retry' ? cache.failedCursor : null : null;
   cache.refreshRequested = false;
-  cache.lastReadAt = Date.now();
-  cache.lastRefreshAt.current = cache.lastReadAt;
+  if (!cursor) {
+    cache.lastFirstPageReadAt = Date.now();
+    cache.lastRefreshAt.current = cache.lastFirstPageReadAt;
+  }
   const revision = ++cache.revision;
   const current = () => active === cache && cache.revision === revision && cache.users > 0 && isDataOwnerGenerationCurrent(cache.owner);
   publish(cache, { ...cache.snapshot, loading: true, failed: false });
@@ -127,7 +131,7 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
       return read(cache, 'refresh');
     }
   }).finally(() => {
-    if (cache.pending !== pending) return;
+    if (cache.pending?.promise !== pending) return;
     cache.pending = undefined;
     if (cache.refreshRequested && current()) {
       // Only a successful first page refreshes the cached batch.
@@ -135,7 +139,7 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
       cache.refreshRequested = false;
     }
   });
-  cache.pending = pending;
+  cache.pending = { cursor, promise: pending };
   return pending;
 }
 
@@ -189,7 +193,7 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
       if (cache.refreshRequested) refreshAfterReconnect();
       // The shared focus hook can claim its throttle while Main still reports
       // hidden. Gate native restore on real reads so that claim cannot suppress recovery.
-      else if (cache.lastReadAt === null || Date.now() - cache.lastReadAt >= 30_000) void read(cache, 'open');
+      else if (cache.lastFirstPageReadAt === null || Date.now() - cache.lastFirstPageReadAt >= 30_000) void read(cache, 'open');
     });
     // Either the native window or the document can become visible last.
     document.addEventListener('visibilitychange', refreshAfterReconnect);
