@@ -55,7 +55,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useAppShortcut, useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { WINDOW_NO_DRAG_STYLE, useManualWindowDrag } from '@/components/layout/windowDrag';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { useRegisterContentHeader } from '../feature-context';
@@ -229,9 +229,10 @@ export function SessionContentHeader({
     setSnoozePickerOpen(false);
     setCustomSnoozeOpen(false);
   }, [session.id, session.deviceLinkDeviceId]);
-  const tagMenu = (
+  const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
       session={session}
+      shortcut={shortcut}
       onMore={() => {
         setMenuOpen(false);
         setTagEditorOpen(true);
@@ -349,14 +350,6 @@ export function SessionContentHeader({
   }, [session.deviceLinkDeviceId, session.id, t]);
 
   const canShowTaskMenu = !isEditing && !readOnly && (!sharedGuest || session.status === 'active');
-  const copyShortcut = useAppShortcutDisplay('copy-session-link');
-  const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
-  const snoozeShortcut = useAppShortcutDisplay('snooze-task');
-  const renameShortcut = useAppShortcutDisplay('rename-task');
-  const muteShortcut = useAppShortcutDisplay('toggle-task-mute');
-  const archiveShortcut = useAppShortcutDisplay('archive-or-complete-task');
-  const deleteShortcut = useAppShortcutDisplay('delete-task');
-  const openNewWindowShortcut = useAppShortcutDisplay('open-task-new-window');
   useAppShortcut('copy-session-link', () => {
     void handleCopyDeepLink();
     return true;
@@ -866,17 +859,10 @@ export function SessionContentHeader({
             onUnarchive={() => void handleUnarchive()}
             onDelete={() => void handleDelete()}
             onOpenInNewWindow={handleOpenInNewWindow}
-            shortcuts={{
-              pin: pinShortcut || undefined,
-              snooze: snoozeShortcut || undefined,
-              rename: renameShortcut || undefined,
-              mute: muteShortcut || undefined,
-              archive: taskListMode === 'tasks' ? archiveShortcut || undefined : undefined,
-              delete: deleteShortcut || undefined,
-              openInNewWindow: openNewWindowShortcut || undefined,
-            }}
-            tags={tagMenu}
-            copy={
+            showActiveTaskShortcuts
+            archiveShortcutEnabled={taskListMode === 'tasks'}
+            tags={renderTagMenu}
+            copy={(copyShortcut) => (
               <DropdownMenuItem
                 onSelect={() => void handleCopyDeepLink()}
                 className={MENU_ITEM_CLASS}
@@ -884,7 +870,7 @@ export function SessionContentHeader({
                 {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
                 {copyShortcut && <DropdownMenuShortcut aria-hidden>{copyShortcut}</DropdownMenuShortcut>}
               </DropdownMenuItem>
-            }
+            )}
             exportShare={
               canExportShare && (
                 <DropdownMenuItem
