@@ -306,6 +306,8 @@ export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permis
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
   onEvent(event: unknown): void;
+  /** 推送控制端本机产生的事件（如本机 cindy_exec 后台任务的 agent_task_update），无需远端路径反投影。 */
+  emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
   onClosed(reason: string, message?: string, runId?: string): void;
@@ -915,6 +917,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
 
   return {
     handle,
+    emitLocalEvent(event) {
+      if (disposed) return;
+      queue.push(event);
+    },
     onEvent(event) {
       if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;

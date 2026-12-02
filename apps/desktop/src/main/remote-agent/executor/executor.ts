@@ -43,6 +43,7 @@ import {
   runOnce,
   ShellSession,
   type LocalBackgroundJobReconnectSummary,
+  type LocalBackgroundTaskLifecycleUpdate,
 } from './shell';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 import { fetchWebPage, WEB_FETCH_PAGE_CHARS, type GuardedFetch } from './webFetch';
@@ -99,6 +100,8 @@ export interface RemoteExecutorOptions {
   onBackgroundJobObserved?: (id: string) => void;
   /** 仍在运行、退出时会唤醒会话的后台命令数变化(见 ShellSessionOptions.onBackgroundWorkChanged)。 */
   onBackgroundWorkChanged?: (workingCount: number) => void;
+  /** 本机后台命令的开始/结束生命周期变更（用于向事件流发出 agent_task_update）。 */
+  onBackgroundTaskUpdate?: (update: LocalBackgroundTaskLifecycleUpdate) => void;
 }
 
 export class ExecutorRequestError extends Error {
@@ -171,6 +174,7 @@ export class RemoteExecutor {
       ...(opts.onBackgroundJobExit ? { onBackgroundJobExit: opts.onBackgroundJobExit } : {}),
       ...(opts.onBackgroundJobObserved ? { onBackgroundJobObserved: opts.onBackgroundJobObserved } : {}),
       ...(opts.onBackgroundWorkChanged ? { onBackgroundWorkChanged: opts.onBackgroundWorkChanged } : {}),
+      ...(opts.onBackgroundTaskUpdate ? { onBackgroundTaskUpdate: opts.onBackgroundTaskUpdate } : {}),
     });
     this.writeHooks = {
       beforeWrite: async (absPath) => {
@@ -629,7 +633,7 @@ class ExecutorDenied extends Error {
 }
 
 const ANTIGRAVITY_HELP = {
-  Bash: 'Run a workspace command. Timeout in ms (max 600000).',
+  Bash: 'Run a workspace command. Timeout in ms (fg max 600000; bg work 60m, max 2h; services never time out).',
   BashOutput: 'Read new background output; filter is a regex.',
   KillShell: 'Stop a background command.',
   Read: 'Read an absolute file path. Offset and limit count lines; pages selects PDF pages.',
@@ -677,7 +681,7 @@ export function executorCcToolDefinitions(
       description: [
         `Run a shell command ${where}. ${shellNote}`,
         'The working directory persists between calls; environment variables do not. Prefer absolute paths.',
-        'Default timeout is 120000 ms (max 600000). Output longer than 30000 characters is shortened in the middle.',
+        'Default foreground timeout is 120000 ms (max 600000). Finite background work commands default to 60 minutes (pass a higher timeout up to 7200000 ms to extend; long-running services do not time out). Output longer than 30000 characters is shortened in the middle.',
         options.backgroundExitNotification
           ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers.'
           : 'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
@@ -687,7 +691,7 @@ export function executorCcToolDefinitions(
         type: 'object',
         properties: {
           command: { type: 'string', description: 'The command to execute' },
-          timeout: { type: 'number', description: 'Optional timeout in milliseconds (max 600000)' },
+          timeout: { type: 'number', description: 'Optional timeout in milliseconds (foreground max 600000; finite background work defaults to 3600000, extendable up to 7200000)' },
           description: { type: 'string', description: 'A short description of what the command does, in plain words' },
           run_in_background: { type: 'boolean', description: 'Run the command in the background' },
         },

@@ -619,6 +619,22 @@ async function prepareAndStartRemoteAgentSession(
           ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
         }
       : {}),
+    // 把本机执行器(cindy_exec)后台命令的开始/结束/停止推送到事件流，使后台任务面板与快照保持一致。
+    onBackgroundTaskUpdate: (update) => {
+      controller?.emitLocalEvent({
+        type: 'agent_task_update',
+        source: pluginEngine ? 'acp' : builtinKind,
+        data: {
+          provider: 'claude-code',
+          taskId: update.taskId,
+          taskType: 'local_bash',
+          backgroundCommandKind: update.backgroundCommandKind,
+          status: update.status,
+          title: update.title,
+          outputFile: update.outputFile,
+        },
+      });
+    },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     // 只有 Claude Code 经 cindy_exec 使用这组工具。
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),

@@ -852,6 +852,20 @@ describe('controller-local cindy_exec background tasks on proxyHandle', () => {
         name: 'NotSupportedError',
       });
 
+      // emitLocalEvent 将控制端本机后台任务生命周期推入事件流（不经远端路径反投影）。
+      const iterator = controller.handle.events()[Symbol.asyncIterator]();
+      controller.emitLocalEvent({
+        type: 'agent_task_update',
+        source: 'acp',
+        data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
+      });
+      const nextEvent = await iterator.next();
+      expect(nextEvent.value).toEqual({
+        type: 'agent_task_update',
+        source: 'acp',
+        data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
+      });
+
       // 重连后首条 send 附带一次性本机后台命令说明，后续 send 零额外开销。
       await controller.handle.send({ type: 'user', content: 'continue task' });
       controller.onEvent({ type: 'done', source: 'acp', data: {} });

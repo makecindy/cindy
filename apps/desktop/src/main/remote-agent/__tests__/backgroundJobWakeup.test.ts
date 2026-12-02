@@ -41,6 +41,7 @@ import {
 } from '../../maker-ipc/taskActionAuthorization';
 import { formatReconnectLocalBackgroundJobsNote } from '../controller/startRemote';
 import { RemoteExecutor } from '../executor/executor';
+import type { LocalBackgroundTaskLifecycleUpdate } from '../executor/shell';
 import { ExecutorGate } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
 
@@ -399,8 +400,10 @@ describe('RemoteExecutor background exit notifications', () => {
     onExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
     onObserved?: (id: string) => void;
     onWork?: (workingCount: number) => void;
+    onTaskUpdate?: (update: LocalBackgroundTaskLifecycleUpdate) => void;
     beforeWorktreeAccess?: () => Promise<void>;
     backgroundWorkTimeoutMs?: number;
+    compactToolCatalog?: boolean;
   }) {
     const workspace = new ExecutorWorkspace({ workingDir: project });
     const gate = new ExecutorGate(workspace, 'full');
@@ -409,6 +412,7 @@ describe('RemoteExecutor background exit notifications', () => {
       gate,
       rgPath: 'rg',
       tempDir: path.join(root, `tmp-${Math.random().toString(16).slice(2)}`),
+      ...(hooks.compactToolCatalog !== undefined ? { compactToolCatalog: hooks.compactToolCatalog } : {}),
       ...(hooks.backgroundWorkTimeoutMs !== undefined
         ? { backgroundWorkTimeoutMs: hooks.backgroundWorkTimeoutMs }
         : {}),
@@ -416,6 +420,7 @@ describe('RemoteExecutor background exit notifications', () => {
       ...(hooks.onExit ? { onBackgroundJobExit: hooks.onExit } : {}),
       ...(hooks.onObserved ? { onBackgroundJobObserved: hooks.onObserved } : {}),
       ...(hooks.onWork ? { onBackgroundWorkChanged: hooks.onWork } : {}),
+      ...(hooks.onTaskUpdate ? { onBackgroundTaskUpdate: hooks.onTaskUpdate } : {}),
       ...(hooks.beforeWorktreeAccess ? { beforeWorktreeAccess: hooks.beforeWorktreeAccess } : {}),
     });
   }
@@ -598,15 +603,28 @@ describe('RemoteExecutor background exit notifications', () => {
   it('times out hung work background commands with timed_out wakeup while sparing service commands', async () => {
     vi.useFakeTimers();
     const exits: Array<{ event: BackgroundJobExitEvent; epoch: number }> = [];
+    const observed: string[] = [];
     const work: number[] = [];
+    const taskUpdates: Array<[string, LocalBackgroundTaskLifecycleUpdate['status'], 'work' | 'service']> = [];
     const executor = makeExecutor({
       backgroundWorkTimeoutMs: 5_000,
       epoch: () => 2,
       onExit: (event, startedEpoch) => exits.push({ event, epoch: startedEpoch }),
+      onObserved: (id) => observed.push(id),
       onWork: (count) => work.push(count),
+      onTaskUpdate: (u) => taskUpdates.push([u.taskId, u.status, u.backgroundCommandKind]),
     });
 
     try {
+      // 普通版与精简版工具说明均应同步后台工作超时规则（60m 默认、最高 2h、常驻不超时）。
+      const fullBash = executor.toolDefinitions().find((tool) => tool.name === 'Bash');
+      expect(fullBash?.description).toContain('60 minutes');
+      expect(fullBash?.description).toContain('7200000');
+      const compactExecutor = makeExecutor({ compactToolCatalog: true });
+      const compactBash = compactExecutor.toolDefinitions().find((tool) => tool.name === 'Bash');
+      expect(compactBash?.description).toContain('bg work 60m, max 2h');
+      await compactExecutor.close();
+
       // 传入低于默认阈值的 timeout（如模型习惯带入前台上限）不得把工作类后台命令提前杀掉。
       const workStarted = text(await executor.callTool('Bash', {
         command: 'pnpm --filter @cindy/desktop typecheck',
@@ -625,18 +643,28 @@ describe('RemoteExecutor background exit notifications', () => {
         [serviceId, 'service'],
       ]);
       expect(work).toEqual([1]);
+      expect(taskUpdates).toEqual([
+        [workId, 'running', 'work'],
+        [serviceId, 'running', 'service'],
+      ]);
 
       // 超过 1_000ms 但未到 5_000ms：仍正常运行，不误杀。
       await vi.advanceTimersByTimeAsync(2_000);
       expect(exits).toEqual([]);
 
-      // 超过 5_000ms + 2_500ms fallback：即使子进程拒绝发 exit 也强制收尾、唤醒并清零后台工作计数。
-      await vi.advanceTimersByTimeAsync(6_000);
+      // 刚过 5_000ms 进入终止宽限期（child 尚未 exit/fallback）：BashOutput 仍报 running，不提前暴露未记账的 timed_out。
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(text(await executor.callTool('BashOutput', { bash_id: workId }))).toContain('<status>running</status>');
+      expect(observed).not.toContain(workId);
+
+      // 超过 5_000ms + 2_500ms fallback：即使子进程拒绝发 exit 也强制收尾、唤醒、推送 failed 终态并清零后台工作计数。
+      await vi.advanceTimersByTimeAsync(2_600);
       expect(exits).toEqual([{
         event: { id: workId, exitCode: null, errored: false, timedOut: true },
         epoch: 2,
       }]);
       expect(work).toEqual([1, 0]);
+      expect(taskUpdates).toContainEqual([workId, 'failed', 'work']);
       expect(formatBackgroundJobContinuationMessage([exits[0]!.event])).toContain(
         `Background command ${workId} timed out.`,
       );
@@ -648,12 +676,29 @@ describe('RemoteExecutor background exit notifications', () => {
       const out = text(await executor.callTool('BashOutput', { bash_id: workId }));
       expect(out).toContain('<status>timed_out</status>');
       expect(out).toContain('Background command timed out after 5s');
+      expect(observed).toContain(workId);
 
-      // 常驻服务（pnpm dev）不受工作超时影响，仍存活且可通过 stopBackgroundTask 精确终止。
+      // 常驻服务（pnpm dev）不受工作超时影响，仍存活且可通过 stopBackgroundTask 精确终止并推送 stopped 终态。
       expect(executor.listActiveBackgroundTasks().map((t) => t.taskId)).toEqual([serviceId]);
       expect(executor.stopBackgroundTask('bash_missing')).toBe(false);
       expect(executor.stopBackgroundTask(serviceId)).toBe(true);
       expect(executor.listActiveBackgroundTasks()).toEqual([]);
+      expect(taskUpdates).toContainEqual([serviceId, 'stopped', 'service']);
+
+      // 超时兜底 finalize 后底层子进程仍未真正 exit 时，close() 仍须对其补发终止（不遗留孤儿进程）。
+      Object.defineProperty(children[0]!, 'pid', { value: 999_999, configurable: true });
+      const spawnMock = vi.mocked(spawn);
+      const killsBeforeClose = spawnMock.mock.calls.filter(([cmd]) => cmd === 'taskkill').length;
+      const processKillSpy = process.platform !== 'win32'
+        ? vi.spyOn(process, 'kill').mockImplementation(() => true)
+        : undefined;
+      await executor.close();
+      if (process.platform === 'win32') {
+        const killsAfterClose = spawnMock.mock.calls.filter(([cmd]) => cmd === 'taskkill').length;
+        expect(killsAfterClose).toBeGreaterThan(killsBeforeClose);
+      } else {
+        expect(processKillSpy).toHaveBeenCalledWith(-999_999, 'SIGTERM');
+      }
     } finally {
       await executor.close();
     }

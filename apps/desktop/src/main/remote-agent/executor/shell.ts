@@ -104,29 +104,62 @@ export function resolveExecutorShell(): ExecutorShell {
   return { file, dialect: 'bash', scriptName: 'script.sh', args: ['script.sh'] };
 }
 
+function killProcessGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // 进程组已退出。
+  }
+}
+
+function isProcessGroupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM 说明进程组仍在运行（无权发信号）；ESRCH 说明整个进程组已退出。
+    return (error as NodeJS.ErrnoException | undefined)?.code === 'EPERM';
+  }
+}
+
 function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  if (child.pid === undefined) return;
   if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
       .on('error', () => undefined);
     return;
   }
+  // POSIX 上子进程以 detached 启动并成为进程组组长（-pid）：即便外层 shell 已先退出，
+  // 仍须向整个进程组发信号，避免忽略 SIGTERM 的构建/测试子进程继续残留。
   try {
     process.kill(-child.pid, signal);
   } catch {
-    try {
-      child.kill(signal);
-    } catch {
-      // 进程已退出。
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill(signal);
+      } catch {
+        // 进程已退出。
+      }
     }
   }
 }
 
 function terminate(child: ChildProcess): void {
+  const pid = child.pid;
   killTree(child, 'SIGTERM');
-  const timer = setTimeout(() => killTree(child, 'SIGKILL'), KILL_GRACE_MS);
+  const timer = setTimeout(() => {
+    if (process.platform !== 'win32' && pid !== undefined) {
+      killProcessGroup(pid, 'SIGKILL');
+    }
+    killTree(child, 'SIGKILL');
+  }, KILL_GRACE_MS);
   timer.unref?.();
-  child.once('exit', () => clearTimeout(timer));
+  child.once('exit', () => {
+    if (process.platform === 'win32' || pid === undefined || !isProcessGroupAlive(pid)) {
+      clearTimeout(timer);
+    }
+  });
 }
 
 export interface RunResult {
@@ -300,14 +333,25 @@ export interface LocalBackgroundJobReconnectSummary {
   exitCode: number | null;
 }
 
+export interface LocalBackgroundTaskLifecycleUpdate {
+  taskId: string;
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  backgroundCommandKind: 'work' | 'service';
+  title: string;
+  outputFile: string;
+}
+
 interface BackgroundJob {
   id: string;
   command: string;
   kind: 'work' | 'service';
   outputPath: string;
   child: ChildProcess;
+  cleanupScript: () => Promise<void>;
   exitCode: number | null;
   done: boolean;
+  /** 底层子进程是否已真正触发 exit/error（超时兜底 finalize 后可能仍为 false，close 时需继续终止）。 */
+  exited: boolean;
   killed: boolean;
   timedOut: boolean;
   errored: boolean;
@@ -316,6 +360,7 @@ interface BackgroundJob {
   startedEpoch: number;
   completedObserved: boolean;
   exitNotified: boolean;
+  terminalTaskUpdateEmitted: boolean;
   timeoutTimer?: ReturnType<typeof setTimeout>;
   timeoutFallbackTimer?: ReturnType<typeof setTimeout>;
 }
@@ -339,6 +384,8 @@ export interface ShellSessionOptions {
    * 回合在命令跑完之前就结束了，界面靠它显示任务仍在后台工作。每次给的都是当前总数，不靠调用方配对。
    */
   onBackgroundWorkChanged?: (workingCount: number) => void;
+  /** 本机后台命令的开始/结束生命周期变更（供控制端推送 agent_task_update 保持后台任务面板实时同步）。 */
+  onBackgroundTaskUpdate?: (update: LocalBackgroundTaskLifecycleUpdate) => void;
 }
 
 /** Git Bash 的 pwd 使用 MSYS 挂载路径，权限与后续文件工具必须回到 Windows 本机路径。 */
@@ -449,7 +496,8 @@ export class ShellSession {
       void file.cleanup();
       return { text: 'The shell session has ended.', isError: true };
     }
-    const out = fs.openSync(outputPath, 'w');
+    // 以追加模式打开输出文件，确保子进程收到终止信号后若继续写出清理日志也不会覆盖后续超时标记。
+    const out = fs.openSync(outputPath, 'a');
     let child: ChildProcess;
     try {
       child = spawn(shell.file, shell.args, {
@@ -467,14 +515,19 @@ export class ShellSession {
     fs.closeSync(out);
     const kind = classifyBackgroundCommand(command);
     const notifyOnExit = this.opts.onBackgroundJobExit !== undefined && kind === 'work';
+    const workTimeoutMs = kind === 'work'
+      ? this.resolveBackgroundWorkTimeoutMs(timeoutMs)
+      : undefined;
     const job: BackgroundJob = {
       id,
       command,
       kind,
       outputPath,
       child,
+      cleanupScript: file.cleanup,
       exitCode: null,
       done: false,
+      exited: false,
       killed: false,
       timedOut: false,
       errored: false,
@@ -483,6 +536,7 @@ export class ShellSession {
       startedEpoch,
       completedObserved: false,
       exitNotified: false,
+      terminalTaskUpdateEmitted: false,
     };
     const clearTimers = (): void => {
       if (job.timeoutTimer) {
@@ -508,27 +562,7 @@ export class ShellSession {
       job.exitCode = exitCode;
       job.errored = errored;
       job.done = true;
-      void file.cleanup();
-      this.syncBackgroundWork();
-      emitExit(exitCode, errored);
-    };
-    child.once('exit', (code) => {
-      finalize(code, false);
-    });
-    child.once('error', () => {
-      finalize(null, true);
-    });
-    // 只给工作类后台命令设上限，常驻服务(dev server / watcher)永不因超时被杀。
-    // 模型常把前台上限 600s 一并传入 run_in_background，故低于默认 60m 时仍保底默认上限，
-    // 仅在显式高于默认时放宽到最高 2h；单测可通过 backgroundWorkTimeoutMs 覆盖默认值。
-    const workTimeoutMs = kind === 'work'
-      ? this.resolveBackgroundWorkTimeoutMs(timeoutMs)
-      : undefined;
-    if (workTimeoutMs !== undefined) {
-      job.timeoutTimer = setTimeout(() => {
-        job.timeoutTimer = undefined;
-        if (this.closed || job.done || job.killed) return;
-        job.timedOut = true;
+      if (job.timedOut && workTimeoutMs !== undefined) {
         try {
           fs.appendFileSync(
             job.outputPath,
@@ -537,9 +571,38 @@ export class ShellSession {
         } catch {
           // 输出文件已清理时忽略。
         }
+      }
+      this.syncBackgroundWork();
+      if (!job.killed) {
+        const terminalStatus = errored || job.timedOut || (exitCode !== null && exitCode !== 0)
+          ? 'failed'
+          : 'completed';
+        this.emitBackgroundTaskUpdate(job, terminalStatus);
+      }
+      emitExit(exitCode, errored);
+    };
+    child.once('exit', (code) => {
+      job.exited = true;
+      void file.cleanup();
+      finalize(code, false);
+    });
+    child.once('error', () => {
+      job.exited = true;
+      void file.cleanup();
+      finalize(null, true);
+    });
+    // 只给工作类后台命令设上限，常驻服务(dev server / watcher)永不因超时被杀。
+    // 模型常把前台上限 600s 一并传入 run_in_background，故低于默认 60m 时仍保底默认上限，
+    // 仅在显式高于默认时放宽到最高 2h；单测可通过 backgroundWorkTimeoutMs 覆盖默认值。
+    if (workTimeoutMs !== undefined) {
+      job.timeoutTimer = setTimeout(() => {
+        job.timeoutTimer = undefined;
+        if (this.closed || job.done || job.killed) return;
+        job.timedOut = true;
         terminate(job.child);
         job.timeoutFallbackTimer = setTimeout(() => {
           job.timeoutFallbackTimer = undefined;
+          if (!job.exited) killTree(job.child, 'SIGKILL');
           finalize(null, false);
         }, KILL_GRACE_MS + 500);
         job.timeoutFallbackTimer.unref?.();
@@ -548,6 +611,7 @@ export class ShellSession {
     }
     this.jobs.set(id, job);
     this.syncBackgroundWork();
+    this.emitBackgroundTaskUpdate(job, 'running');
     const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
       || this.opts.backgroundNotificationEpoch() === startedEpoch;
     const autoNotifyHint = notifyOnExit && stillCurrentEpoch
@@ -600,7 +664,9 @@ export class ShellSession {
         return { text: `Invalid filter regular expression: ${filter}`, isError: true };
       }
     }
-    const status = job.killed ? 'killed' : job.timedOut ? 'timed_out' : job.done ? 'completed' : 'running';
+    // 仅在 finalize() 后才报告 timed_out，保证观察到终态时必同步触发 completedObserved / onBackgroundJobObserved，
+    // 避免在终止宽限期内读到 timed_out 后又收到重复自动续跑。
+    const status = job.killed ? 'killed' : !job.done ? 'running' : job.timedOut ? 'timed_out' : 'completed';
     if (job.done && !job.completedObserved) {
       job.completedObserved = true;
       this.opts.onBackgroundJobObserved?.(id);
@@ -635,9 +701,31 @@ export class ShellSession {
     job.completedObserved = true;
     this.opts.onBackgroundJobObserved?.(id);
     terminate(job.child);
-    // 被结束的命令不会再唤醒会话：不等进程真正退出就不再算作仍在工作。
+    // 被结束的命令不会再唤醒会话：不等进程真正退出就不再算作仍在工作，并立即推送终态事件收口任务列表。
     this.syncBackgroundWork();
+    this.emitBackgroundTaskUpdate(job, 'stopped');
     return { text: `Successfully killed background command ${id} (${job.command})`, isError: false };
+  }
+
+  private emitBackgroundTaskUpdate(
+    job: BackgroundJob,
+    status: LocalBackgroundTaskLifecycleUpdate['status'],
+  ): void {
+    if (status !== 'running') {
+      if (job.terminalTaskUpdateEmitted) return;
+      job.terminalTaskUpdateEmitted = true;
+    }
+    try {
+      this.opts.onBackgroundTaskUpdate?.({
+        taskId: job.id,
+        status,
+        backgroundCommandKind: job.kind,
+        title: job.command,
+        outputFile: job.outputPath,
+      });
+    } catch {
+      // 展示事件不应打断命令执行或收尾。
+    }
   }
 
   /** 结束一个由本执行器管理的后台命令；不属于本执行器时返回 false。 */
@@ -729,7 +817,12 @@ export class ShellSession {
         clearTimeout(job.timeoutFallbackTimer);
         job.timeoutFallbackTimer = undefined;
       }
-      if (!job.done) terminate(job.child);
+      if (!job.done && !job.killed) {
+        this.emitBackgroundTaskUpdate(job, 'stopped');
+      }
+      // 超时兜底 finalize 后底层子进程可能仍未真正退出，close() 仍须对其补发终止并清理脚本目录。
+      if (!job.exited) terminate(job.child);
+      await job.cleanupScript();
       await fsp.rm(job.outputPath, { force: true });
     }
     this.jobs.clear();
@@ -738,7 +831,7 @@ export class ShellSession {
   private pruneJobs(): void {
     if (this.jobs.size < MAX_BACKGROUND_JOBS * 2) return;
     for (const [id, job] of this.jobs) {
-      if (job.done) {
+      if (job.done && job.exited) {
         void fsp.rm(job.outputPath, { force: true });
         this.jobs.delete(id);
       }
