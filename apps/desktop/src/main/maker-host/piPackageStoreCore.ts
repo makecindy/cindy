@@ -2695,7 +2695,10 @@ async function projectNativePackageViews(
 
 async function listPiPackagesNow(): Promise<PiPackageListResult> {
   if (!getReadyBinaryPath('pi')) return { available: false, packages: [] };
-  const inspected = await inspectAllPackages();
+  // Settings is the one surface that must show the store as it is right now.
+  // Bypass both inspection caches instead of reusing the palette's projection or
+  // a snapshot taken seconds ago; the 30s budget still bounds one listing.
+  const inspected = await inspectAllPackagesFreshUnderMutationLock();
   return {
     available: true,
     packages: await projectNativePackageViews(inspected),

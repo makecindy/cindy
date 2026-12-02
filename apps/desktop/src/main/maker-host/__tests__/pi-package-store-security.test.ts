@@ -816,6 +816,26 @@ describe('Pi package executable-code boundary', () => {
     });
   });
 
+  // 测试价值：设置页每次打开都重新巡检包商店，不复用调色板投影或 30 秒缓存，
+  // 保证这一页展示的是当下事实而不是几秒前的快照。
+  // 覆盖缺口：既有用例依赖 listPiPackages 复用检查缓存，未断言「每次打开都重读」。
+  // 最小失败输入：连续两次 listPiPackages；断言每次都 spawn 一次 pi list。
+  // tier：unit（真实临时目录 + 进程内 spawn 计数）。
+  it('re-reads the package store for every Settings listing', async () => {
+    const { root } = await createSkillOnlyPackage('npm:settings-fresh');
+    runtime.listOutput = `User packages:
+  npm:settings-fresh
+    ${root}
+`;
+    const store = await import('../pi-package-store.js');
+    const walks = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    const before = walks();
+    await store.listPiPackages();
+    expect(walks()).toBe(before + 1);
+    await store.listPiPackages();
+    expect(walks()).toBe(before + 2);
+  });
+
   // 测试价值：调色板的 prompt 命令与 skill 共用同一份投影，第二次读取不再走包巡检。
   // 覆盖缺口：既有 prompt 用例都在同一进程内首次读取。
   // 最小失败输入：读一次 prompt 命令后重置 spawn 计数再读；断言返回相同且无新 spawn。
@@ -2331,11 +2351,14 @@ describe('Pi package executable-code boundary', () => {
       }),
     ]);
     expect(snapshot.packageRoots).toEqual([path.join(snapshotRoot, '0')]);
+    // Settings re-inspects instead of inheriting the snapshot's in-memory
+    // aggregate limit: a copy-budget failure never becomes a package warning or
+    // a durable disable.
     expect(listed).toMatchObject({
       packages: [
         { enabled: true },
-        { enabled: true, warning: 'inspection-limit' },
-        { enabled: true, warning: 'inspection-limit' },
+        { enabled: true },
+        { enabled: true },
       ],
     });
     const stateFile = await fs.readFile(
@@ -2753,8 +2776,10 @@ describe('Pi package executable-code boundary', () => {
       await expect(store.resolveManagedPiPackageResources({
         snapshotRoot: path.join(runtime.userData, 'inspection-duration-first-snapshot'),
       })).resolves.toMatchObject({ packageRoots: [] });
+      // The Settings read retries the walk instead of reusing the transient
+      // duration limit, and the retry succeeds.
       await expect(store.listPiPackages()).resolves.toMatchObject({
-        packages: [{ source, enabled: true, warning: 'inspection-limit' }],
+        packages: [{ source, enabled: true }],
       });
 
       const stateFile = await fs.readFile(
@@ -3038,10 +3063,12 @@ describe('Pi package executable-code boundary', () => {
       skills: [{ path: path.join(snapshotRoot, '0', 'skills', 'ancestor', 'SKILL.md') }],
       packageRoots: [path.join(snapshotRoot, '0')],
     });
+    // Settings re-inspects, so the ancestor snapshot's transient limit is not
+    // projected onto the descendant; the fresh listing verifies both packages.
     await expect(store.listPiPackages()).resolves.toMatchObject({
       packages: [
         { source: ancestorRoot, enabled: true },
-        { source: descendantRoot, enabled: true, warning: 'inspection-limit' },
+        { source: descendantRoot, enabled: true },
       ],
     });
     // After the 30-second cache expires, a fresh inspection clears this
