@@ -24,6 +24,7 @@ import { SHARED_REMOTE_CONTROL_FIXTURE } from '@cindy/maker-shared/fixtures';
 import { buildUiMockRows, UI_MOCK_PI_CONTEXT_USAGE, UI_MOCK_SHOWCASE_PROJECTS, type UiMockSessionRow } from '@cindy/maker-shared/ui-mock';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { TASK_TAG_COLORS, type TaskTagRequest, type TaskTagResult } from '@cindy/maker-shared';
+import type { ForkReceipt, ForkRequest, ForkTarget } from '@cindy/maker-shared/fork-request';
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import { ApiError, type ApiFetchOptions } from '@/api/client';
 import {
@@ -430,6 +431,68 @@ let visualModelFavoriteSeq = 0;
 let visualWorktreeEnabled = false;
 const visualWorktreeBranchPrefs = new Map<string, { sourceBranch: string; revision: number }>();
 let visualWorktreeSuggestSeq = 0;
+const visualForkReceipts = new Map<string, { fingerprint: string; receipt: ForkReceipt<RemoteSession> }>();
+const visualForkedSessions = new Map<string, RemoteSession>();
+let visualForkSeq = 0;
+
+function forkVisualSession(
+  sourceSessionId: string,
+  messageClientId?: string,
+  target?: ForkTarget,
+): RemoteSession {
+  const source = visualMockSession(sourceSessionId);
+  const id = `visual-fork-${++visualForkSeq}`;
+  const nowIso = new Date().toISOString();
+  const agentKind: RemoteSession['agentKind'] = target
+    ? (target.agentKind === 'claude-code' ? 'cc' : target.agentKind)
+    : source.agentKind;
+  const forked: RemoteSession = {
+    ...source,
+    id,
+    title: `Fork of ${source.title}`,
+    parentSessionId: source.id,
+    ...(messageClientId ? { forkedAtMessageId: messageClientId } : {}),
+    agentKind,
+    ...(target?.model ? { model: target.model } : {}),
+    ...(target && 'providerId' in target ? { providerId: target.providerId } : {}),
+    ...(target?.effort !== undefined ? { effort: target.effort } : {}),
+    ...(target?.fastMode !== undefined ? { fastMode: target.fastMode } : {}),
+    ...(target && 'agentDeviceId' in target ? { agentDeviceId: target.agentDeviceId } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  visualForkedSessions.set(id, forked);
+  return forked;
+}
+
+function handleVisualForkRequest(req: Partial<ForkRequest>): ForkReceipt<RemoteSession> {
+  const requestId = typeof req.requestId === 'string' ? req.requestId : '';
+  const sourceSessionId = typeof req.sourceSessionId === 'string' && req.sourceSessionId
+    ? req.sourceSessionId
+    : VISUAL_MOCK_SESSION_ID;
+  const messageClientId = typeof req.messageClientId === 'string' ? req.messageClientId : '';
+  const target = req.target;
+  const fingerprint = JSON.stringify([sourceSessionId, messageClientId, target ?? null]);
+  const existing = requestId ? visualForkReceipts.get(requestId) : undefined;
+  if (existing) {
+    if (existing.fingerprint !== fingerprint) {
+      throw Object.assign(
+        new Error('[INVALID_PARAMS] Fork request does not match its original source, message or target'),
+        { code: 'INVALID_PARAMS' },
+      );
+    }
+    return existing.receipt;
+  }
+  if (req.action === 'status') return { state: 'not-sent' };
+  const session = forkVisualSession(sourceSessionId, messageClientId, target);
+  const receipt: ForkReceipt<RemoteSession> = {
+    state: 'complete',
+    session,
+    outcome: target ? 'history-handoff' : 'native',
+  };
+  if (requestId) visualForkReceipts.set(requestId, { fingerprint, receipt });
+  return receipt;
+}
 
 function visualProjectInfo() {
   return {
@@ -1054,10 +1117,20 @@ async function visualMockInvoke<T = unknown>(
     }
     case 'maker:fork': {
       const first = args[0];
-      if (first && typeof first === 'object' && (first as { action?: unknown }).action === 'capabilities') {
-        return { forkRequestVersion: 1, historyHandoff: true } as T;
+      if (first && typeof first === 'object') {
+        const req = first as Omit<Partial<ForkRequest>, 'action'> & { action?: unknown };
+        if (req.action === 'capabilities') {
+          return { forkRequestVersion: 1, historyHandoff: true } as T;
+        }
+        if (req.action === 'create' || req.action === 'status') {
+          return handleVisualForkRequest({ ...req, action: req.action }) as T;
+        }
+        throw Object.assign(new Error('[INVALID_PARAMS] Invalid fork request'), { code: 'INVALID_PARAMS' });
       }
-      return visualMockSession(typeof first === 'string' ? first : VISUAL_MOCK_SESSION_ID) as T;
+      return forkVisualSession(
+        typeof first === 'string' && first ? first : VISUAL_MOCK_SESSION_ID,
+        typeof args[1] === 'string' ? args[1] : undefined,
+      ) as T;
     }
     case 'maker:get-new-maker-defaults':
       return { worktreeEnabled: visualWorktreeEnabled } as T;
@@ -1441,6 +1514,7 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
   const catalogBase = getUiMockRows().sessions.map(catalogSession);
   const richBase = catalogBase.find(session => session.id === 'ui-mock-rich-answer')!;
   const allSessions = [
+    ...[...visualForkedSessions.values()].reverse(),
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
     { ...richBase, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
@@ -1496,6 +1570,8 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
 }
 
 function visualMockSession(id: string): RemoteSession {
+  const forked = visualForkedSessions.get(id);
+  if (forked) return { ...forked, ...taskMetaOverrides.get(id) };
   if (id === outboxConfirmationSession || id === outboxFailureSession || id === outboxRetrySession) {
     return { ...visualMockSession('ui-mock-rich-answer'), id,
       title: id === outboxConfirmationSession ? 'Delivery confirmation'
@@ -1544,6 +1620,10 @@ function sessionFromShared(
 }
 
 function visualMockMessages(sessionId: string): RemoteMessage[] {
+  const forked = visualForkedSessions.get(sessionId);
+  if (forked?.parentSessionId) {
+    return visualMockMessages(forked.parentSessionId).map((msg) => ({ ...msg, sessionId }));
+  }
   if (sessionId === 'visual-teammate-handoff') {
     const target = 'ui-mock-showcase-feedback-zh';
     const title = '试玩反馈整理';

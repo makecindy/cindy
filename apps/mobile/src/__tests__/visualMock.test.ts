@@ -589,6 +589,47 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   // Capability-probed remote channels do not fall through to legacy/unsupported defaults.
   expect(await invoke(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL)).toEqual({ supported: true, version: 1 });
   expect(await invoke('maker:fork', [{ action: 'capabilities' }])).toEqual({ forkRequestVersion: 1, historyHandoff: true });
+  const forkReq = {
+    version: 1 as const,
+    requestId: '11111111-1111-4111-8111-111111111111',
+    sourceSessionId: 'ui-mock-rich-answer',
+    messageClientId: 'msg-anchor-1',
+  };
+  expect(await invoke('maker:fork', [{ ...forkReq, action: 'status' }])).toEqual({ state: 'not-sent' });
+  const forkCreated = await invoke<import('@cindy/maker-shared/fork-request').ForkReceipt<import('@/session/types').RemoteSession>>(
+    'maker:fork',
+    [{ ...forkReq, action: 'create' }],
+  );
+  expect(forkCreated).toMatchObject({
+    state: 'complete',
+    outcome: 'native',
+    session: { parentSessionId: 'ui-mock-rich-answer', forkedAtMessageId: 'msg-anchor-1' },
+  });
+  expect(await invoke('maker:fork', [{ ...forkReq, action: 'status' }])).toEqual(forkCreated);
+  expect(await invoke('maker:fork', [{ ...forkReq, action: 'create' }])).toEqual(forkCreated);
+  expect(await invoke('local-db:sessions:get', [forkCreated.session!.id])).toMatchObject({
+    id: forkCreated.session!.id,
+    parentSessionId: 'ui-mock-rich-answer',
+  });
+  const handoffReceipt = await invoke<import('@cindy/maker-shared/fork-request').ForkReceipt<import('@/session/types').RemoteSession>>(
+    'maker:fork',
+    [{
+      version: 1,
+      action: 'create',
+      requestId: '22222222-2222-4222-8222-222222222222',
+      sourceSessionId: 'ui-mock-rich-answer',
+      messageClientId: 'msg-anchor-2',
+      target: { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', agentDeviceId: null },
+    }],
+  );
+  expect(handoffReceipt).toMatchObject({
+    state: 'complete',
+    outcome: 'history-handoff',
+    session: { agentKind: 'codex', model: 'gpt-5.4', parentSessionId: 'ui-mock-rich-answer' },
+  });
+  await expect(invoke('maker:fork', [{ ...forkReq, action: 'status', messageClientId: 'other-msg' }])).rejects.toMatchObject({
+    code: 'INVALID_PARAMS',
+  });
   expect(await invoke('model-groups:resolve', [{ existingSession: true }])).toMatchObject({
     supportsDeferredSessionSelection: true,
   });

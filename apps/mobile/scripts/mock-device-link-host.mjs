@@ -338,10 +338,20 @@ async function handleInvoke(controllerId, channel, args) {
     case 'maker:get-context-usage':
       return { contextTokens: 12_000, maxContextTokens: 200_000, percent: 0.06 };
     case 'maker:fork':
-      if (args[0] && typeof args[0] === 'object' && args[0].action === 'capabilities') {
-        return { forkRequestVersion: 1, historyHandoff: true };
+      if (args[0] && typeof args[0] === 'object') {
+        if (args[0].action === 'capabilities') {
+          return { forkRequestVersion: 1, historyHandoff: true };
+        }
+        if (args[0].action === 'create' || args[0].action === 'status') {
+          return handleForkRequest(args[0]);
+        }
+        const error = new Error('[INVALID_PARAMS] Invalid fork request');
+        error.code = 'INVALID_PARAMS';
+        throw error;
       }
-      return forkSession(String(args[0] ?? sessionId));
+      return forkSession(String(args[0] ?? sessionId), {
+        messageClientId: typeof args[1] === 'string' ? args[1] : undefined,
+      });
     case 'maker:input:session-reference-capability':
       return { supported: true, version: 1 };
     case 'maker:rewind:preview':
@@ -1753,14 +1763,65 @@ function applyPendingAgentSwitchIntent(id) {
   });
 }
 
-function forkSession(id) {
+function forkReceipts() {
+  state.forkReceipts ??= new Map();
+  return state.forkReceipts;
+}
+
+function forkSession(id, opts = {}) {
   const source = getSession(id);
-  const forked = { ...source, id: `mock-fork-${Date.now()}`, title: `Fork of ${source.title}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const seq = (state.forkSeq = (state.forkSeq ?? 0) + 1);
+  const target = opts.target;
+  const agentKind = target?.agentKind
+    ? (target.agentKind === 'claude-code' ? 'cc' : target.agentKind)
+    : source.agentKind;
+  const nowIso = new Date().toISOString();
+  const forked = {
+    ...source,
+    id: `mock-fork-${Date.now()}-${seq}`,
+    title: `Fork of ${source.title}`,
+    parentSessionId: source.id,
+    ...(typeof opts.messageClientId === 'string' && opts.messageClientId ? { forkedAtMessageId: opts.messageClientId } : {}),
+    agentKind,
+    ...(target?.model ? { model: target.model } : {}),
+    ...(target && 'providerId' in target ? { providerId: target.providerId } : {}),
+    ...(target?.effort !== undefined ? { effort: target.effort } : {}),
+    ...(target?.fastMode !== undefined ? { fastMode: target.fastMode } : {}),
+    ...(target && 'agentDeviceId' in target ? { agentDeviceId: target.agentDeviceId } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
   state.sessions.unshift(forked);
-  state.messages.set(forked.id, [...(state.messages.get(id) ?? [])]);
+  state.messages.set(forked.id, [...(state.messages.get(source.id) ?? [])]);
   state.projections.set(forked.id, emptyProjection(forked.id));
   broadcast('local-db:sessions:created', { sessionId: forked.id });
   return forked;
+}
+
+function handleForkRequest(req) {
+  const requestId = typeof req.requestId === 'string' ? req.requestId : '';
+  const sourceSessionId = typeof req.sourceSessionId === 'string' && req.sourceSessionId ? req.sourceSessionId : sessionId;
+  const messageClientId = typeof req.messageClientId === 'string' ? req.messageClientId : '';
+  const target = req.target;
+  const fingerprint = JSON.stringify([sourceSessionId, messageClientId, target ?? null]);
+  const existing = requestId ? forkReceipts().get(requestId) : undefined;
+  if (existing) {
+    if (existing.fingerprint !== fingerprint) {
+      const error = new Error('[INVALID_PARAMS] Fork request does not match its original source, message or target');
+      error.code = 'INVALID_PARAMS';
+      throw error;
+    }
+    return existing.receipt;
+  }
+  if (req.action === 'status') return { state: 'not-sent' };
+  const forked = forkSession(sourceSessionId, { messageClientId, target });
+  const receipt = {
+    state: 'complete',
+    session: forked,
+    outcome: target ? 'history-handoff' : 'native',
+  };
+  if (requestId) forkReceipts().set(requestId, { fingerprint, receipt });
+  return receipt;
 }
 
 function projectionFor(id) {
