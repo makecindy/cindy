@@ -5,13 +5,27 @@ import {
   type RemoteVoiceCallProtocol,
   type RemoteVoiceCallSelection,
   type RemoteVoiceCallSettingsResult,
+  type RemoteVoiceCallSpeechModelOption,
+  type RemoteVoiceCallSpeechProtocol,
+  type RemoteVoiceCallSpeechSelection,
   type RemoteVoiceCallVoiceOption,
+  type RemoteVoiceCallVoicesResult,
 } from '@cindy/device-link';
 
 export const COMPATIBLE_REMOTE_REALTIME_PROTOCOLS: readonly RemoteVoiceCallProtocol[] = [
   'openai-realtime',
   'qwen-audio-realtime',
 ];
+
+export const COMPATIBLE_REMOTE_SPEECH_PROTOCOLS: readonly RemoteVoiceCallSpeechProtocol[] = [
+  'openai',
+  'elevenlabs',
+  'minimax',
+  'qwen-tts',
+  'dashscope-tts',
+];
+
+export const VOICE_SPEED_PRESETS = [0.85, 1, 1.1, 1.25, 1.5] as const;
 
 export function remoteVoiceModelKey(
   model: Pick<RemoteVoiceCallModelOption, 'providerId' | 'agent' | 'id'>,
@@ -148,16 +162,151 @@ export function classifyRemoteVoiceSettingsError(
   return 'failed';
 }
 
+export function remoteSpeechModelKey(
+  model: Pick<RemoteVoiceCallSpeechModelOption, 'providerId' | 'agent' | 'id'>,
+): string {
+  return JSON.stringify([model.providerId, model.agent ?? null, model.id]);
+}
+
+export function remoteSpeechSelectionKey(
+  selection: Pick<RemoteVoiceCallSpeechSelection, 'providerId' | 'agent' | 'modelId'>,
+): string {
+  return JSON.stringify([selection.providerId ?? '', selection.agent ?? null, selection.modelId]);
+}
+
+export function speechModelCompatibilityKey(
+  selection: Pick<RemoteVoiceCallSpeechSelection, 'providerId' | 'modelId'> | null | undefined,
+): string | undefined {
+  if (!selection?.modelId) return undefined;
+  return `${selection.providerId ?? ''}:${selection.modelId}`;
+}
+
+export function visibleRemoteSpeechModels(
+  models: readonly RemoteVoiceCallSpeechModelOption[],
+  selection: RemoteVoiceCallSpeechSelection | null,
+): RemoteVoiceCallSpeechModelOption[] {
+  const selectedKey = selection ? remoteSpeechSelectionKey(selection) : null;
+  const seen = new Map<string, RemoteVoiceCallSpeechModelOption>();
+  for (const model of models) {
+    const key = remoteSpeechModelKey(model);
+    if (model.pickerVisible === false && key !== selectedKey) continue;
+    if (!seen.has(key)) seen.set(key, model);
+  }
+  return Array.from(seen.values());
+}
+
+export function findRemoteSpeechModel(
+  models: readonly RemoteVoiceCallSpeechModelOption[],
+  selection: RemoteVoiceCallSpeechSelection | null,
+): RemoteVoiceCallSpeechModelOption | undefined {
+  if (!selection) return undefined;
+  const key = remoteSpeechSelectionKey(selection);
+  const exact = models.find((model) => remoteSpeechModelKey(model) === key);
+  if (exact) return exact;
+  return models.find(
+    (model) =>
+      model.id === selection.modelId &&
+      (!selection.providerId || model.providerId === selection.providerId),
+  );
+}
+
+export function buildSpeechSelectionForModel(
+  model: RemoteVoiceCallSpeechModelOption,
+  previousSelection: RemoteVoiceCallSpeechSelection | null,
+): RemoteVoiceCallSpeechSelection {
+  const key = remoteSpeechModelKey(model);
+  const sameModel = previousSelection && remoteSpeechSelectionKey(previousSelection) === key;
+  const protocol = model.protocol ?? (sameModel ? previousSelection?.protocol : undefined) ?? 'openai';
+  const voice =
+    (sameModel && previousSelection?.voice?.trim()) ||
+    model.defaultVoice ||
+    model.voices?.[0]?.id ||
+    'alloy';
+  const speed = sameModel ? previousSelection?.speed : undefined;
+  return {
+    mode: 'speech',
+    providerId: model.providerId,
+    ...(model.agent ? { agent: model.agent } : {}),
+    modelId: model.id,
+    protocol,
+    voice,
+    ...(typeof speed === 'number' ? { speed } : {}),
+  };
+}
+
+export function supportsRealtimeSpeed(
+  selection: Pick<RemoteVoiceCallSelection, 'protocol'> | null | undefined,
+): boolean {
+  return selection?.protocol === 'openai-realtime';
+}
+
+export function isRemoteVoiceSettingsV2(result: RemoteVoiceCallSettingsResult): boolean {
+  return result.globalMode !== undefined;
+}
+
 export function parseRemoteVoiceSettingsResult(
   raw: unknown,
 ): RemoteVoiceCallSettingsResult | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Partial<RemoteVoiceCallSettingsResult>;
   if (!Array.isArray(record.models)) return null;
-  return {
+  const parsed: RemoteVoiceCallSettingsResult = {
     models: record.models,
     selection: record.selection ?? null,
     previousSelection: record.previousSelection ?? null,
     resolvedDefault: record.resolvedDefault ?? null,
+  };
+  if (Array.isArray(record.speechModels)) parsed.speechModels = record.speechModels;
+  if (record.globalMode === 'realtime' || record.globalMode === 'speech') {
+    parsed.globalMode = record.globalMode;
+  }
+  if (typeof record.globalModeCustomized === 'boolean') {
+    parsed.globalModeCustomized = record.globalModeCustomized;
+  }
+  if (record.globalRealtimeSelection !== undefined) {
+    parsed.globalRealtimeSelection = record.globalRealtimeSelection ?? null;
+  }
+  if (record.globalSpeechSelection !== undefined) {
+    parsed.globalSpeechSelection = record.globalSpeechSelection ?? null;
+  }
+  if (record.resolvedSpeechDefault !== undefined) {
+    parsed.resolvedSpeechDefault = record.resolvedSpeechDefault ?? null;
+  }
+  if (typeof record.sentencePlayback === 'boolean') {
+    parsed.sentencePlayback = record.sentencePlayback;
+  }
+  if (typeof record.sentencePlaybackCustomized === 'boolean') {
+    parsed.sentencePlaybackCustomized = record.sentencePlaybackCustomized;
+  }
+  if (record.companionOverride !== undefined) {
+    parsed.companionOverride = record.companionOverride ?? null;
+  }
+  if (record.effectiveMode === 'realtime' || record.effectiveMode === 'speech') {
+    parsed.effectiveMode = record.effectiveMode;
+  }
+  if (typeof record.voiceOverrideFallback === 'boolean') {
+    parsed.voiceOverrideFallback = record.voiceOverrideFallback;
+  }
+  return parsed;
+}
+
+export function parseRemoteVoiceVoicesResult(
+  raw: unknown,
+): RemoteVoiceCallVoicesResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Partial<RemoteVoiceCallVoicesResult>;
+  if (!Array.isArray(record.voices)) return null;
+  const source =
+    record.source === 'provider' ||
+    record.source === 'reference' ||
+    record.source === 'mixed' ||
+    record.source === 'manual'
+      ? record.source
+      : 'reference';
+  return {
+    voices: record.voices,
+    source,
+    ...(record.truncated ? { truncated: true } : {}),
+    ...(record.customVoicesUnavailable ? { customVoicesUnavailable: true } : {}),
   };
 }

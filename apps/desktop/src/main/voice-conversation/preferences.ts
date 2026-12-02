@@ -1,11 +1,149 @@
 import {
-  normalizeVoiceConversationPreferences,
+  DEFAULT_VOICE_CALL_MODE,
+  normalizeCompanionVoiceOverride,
+  normalizeCompanionVoiceOverrides,
   normalizeSentencePlaybackOverrides,
+  normalizeSpeechVoiceId,
+  normalizeVoiceCallMode,
+  normalizeVoiceConversationPreferences,
+  normalizeVoiceConversationSelection,
+  resolveSpeechSpeed,
+  voiceModelKey,
+  type CompanionVoiceOverride,
+  type EffectiveVoiceCallConfig,
+  type GlobalVoiceConversationPreference,
+  type VoiceCallMode,
+  type VoiceConversationModel,
   type VoiceConversationPreference,
   type VoiceConversationSelection,
 } from '../../shared/voiceConversation.js';
 import type { VoiceInputSettings } from '../../shared/voiceInputData.js';
-import { normalizeRealtimeVoicePreferences, type RealtimeVoiceSelection } from '../../shared/realtimeVoice.js';
+import {
+  CINDY_REALTIME_MODEL_ID,
+  normalizeRealtimeVoicePreferences,
+  normalizeRealtimeVoiceSelection,
+  realtimeSystemVoices,
+  type RealtimeVoiceModel,
+  type RealtimeVoiceSelection,
+} from '../../shared/realtimeVoice.js';
+import {
+  gatewayReferenceSpeechVoices,
+  referenceSpeechVoices,
+} from '../../shared/speechVoices.js';
+
+export function globalVoicePreference(
+  settings: VoiceInputSettings,
+): GlobalVoiceConversationPreference {
+  const modeOverride = normalizeVoiceCallMode(settings.voiceCallMode);
+  const mode = modeOverride ?? DEFAULT_VOICE_CALL_MODE;
+  const realtimeSelection = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection) ?? null;
+  const previousRealtimeSelection = normalizeRealtimeVoiceSelection(
+    settings.previousDefaultRealtimeSelection,
+  );
+  const speechSelection = normalizeVoiceConversationSelection(settings.conversationSelection) ?? null;
+  const sentencePlaybackCustomized = typeof settings.defaultSentencePlaybackOverride === 'boolean';
+  const sentencePlayback = sentencePlaybackCustomized
+    ? (settings.defaultSentencePlaybackOverride as boolean)
+    : true;
+  return {
+    mode,
+    modeCustomized: modeOverride !== undefined,
+    realtimeSelection,
+    ...(previousRealtimeSelection ? { previousRealtimeSelection } : {}),
+    speechSelection,
+    sentencePlayback,
+    sentencePlaybackCustomized,
+    customized: Boolean(
+      modeOverride !== undefined ||
+        realtimeSelection ||
+        speechSelection ||
+        sentencePlaybackCustomized,
+    ),
+  };
+}
+
+export function updateGlobalVoiceMode(
+  mode: VoiceCallMode | null,
+): Partial<VoiceInputSettings> {
+  return { voiceCallMode: mode };
+}
+
+export function updateGlobalRealtimePreference(
+  settings: VoiceInputSettings,
+  selection: RealtimeVoiceSelection | null,
+): Partial<VoiceInputSettings> {
+  const current = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection);
+  if (selection) {
+    return {
+      defaultRealtimeSelection: selection,
+      previousDefaultRealtimeSelection: null,
+    };
+  }
+  return {
+    defaultRealtimeSelection: null,
+    ...(current ? { previousDefaultRealtimeSelection: current } : {}),
+  };
+}
+
+export function updateGlobalSpeechPreference(
+  selection: VoiceConversationSelection | null | undefined,
+  sentencePlayback?: boolean | null,
+): Partial<VoiceInputSettings> {
+  const patch: Partial<VoiceInputSettings> = {};
+  if (selection !== undefined) {
+    patch.conversationSelection = selection;
+  }
+  if (sentencePlayback !== undefined) {
+    patch.defaultSentencePlaybackOverride = sentencePlayback;
+  }
+  return patch;
+}
+
+export function companionVoiceOverride(
+  settings: VoiceInputSettings,
+  botId: string,
+): CompanionVoiceOverride | undefined {
+  const overrides = normalizeCompanionVoiceOverrides(settings.companionVoiceOverrides);
+  if (Object.hasOwn(overrides, botId)) return overrides[botId];
+  return undefined;
+}
+
+export function updateCompanionVoiceOverride(
+  settings: VoiceInputSettings,
+  botId: string,
+  override: CompanionVoiceOverride | null,
+): Partial<VoiceInputSettings> {
+  const overrides = normalizeCompanionVoiceOverrides(settings.companionVoiceOverrides);
+  const normalized = override ? normalizeCompanionVoiceOverride(override) : undefined;
+  if (normalized) {
+    Object.defineProperty(overrides, botId, {
+      value: normalized,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  } else {
+    delete overrides[botId];
+  }
+  // Clear legacy per-companion full selections for this botId so the simplified
+  // override is the single source of truth once edited.
+  const realtimeSelections = normalizeRealtimeVoicePreferences(settings.realtimeSelections);
+  const previousRealtimeSelections = normalizeRealtimeVoicePreferences(
+    settings.previousRealtimeSelections,
+  );
+  const conversationSelections = normalizeVoiceConversationPreferences(
+    settings.conversationSelections,
+  );
+  delete realtimeSelections[botId];
+  delete previousRealtimeSelections[botId];
+  delete conversationSelections[botId];
+  return {
+    companionVoiceOverrides: overrides,
+    realtimeSelections,
+    previousRealtimeSelections,
+    conversationSelections,
+  };
+}
 
 export function companionVoicePreference(
   settings: VoiceInputSettings,
@@ -19,23 +157,43 @@ export function companionVoicePreference(
   const hasOverride = Object.hasOwn(playback, botId);
   const active = normalizeRealtimeVoicePreferences(settings.realtimeSelections);
   const previous = normalizeRealtimeVoicePreferences(settings.previousRealtimeSelections);
+  const override = companionVoiceOverride(settings, botId);
+  const defaultSentencePlayback =
+    typeof settings.defaultSentencePlaybackOverride === 'boolean'
+      ? settings.defaultSentencePlaybackOverride
+      : true;
   return {
     selection,
-    customized: !!selection || hasOverride,
-    sentencePlayback: hasOverride ? playback[botId] : true,
+    customized: !!selection || hasOverride || Boolean(override),
+    sentencePlayback: hasOverride ? playback[botId] : defaultSentencePlayback,
     ...(Object.hasOwn(active, botId) ? { realtimeSelection: active[botId] } : {}),
     ...(Object.hasOwn(previous, botId) ? { previousRealtimeSelection: previous[botId] } : {}),
+    ...(override ? { companionOverride: override } : {}),
   };
 }
 
-export function updateRealtimeVoicePreference(settings: VoiceInputSettings, botId: string, selection: RealtimeVoiceSelection | null) {
+export function updateRealtimeVoicePreference(
+  settings: VoiceInputSettings,
+  botId: string,
+  selection: RealtimeVoiceSelection | null,
+) {
   const active = normalizeRealtimeVoicePreferences(settings.realtimeSelections);
   const previous = normalizeRealtimeVoicePreferences(settings.previousRealtimeSelections);
   if (selection) {
-    Object.defineProperty(active, botId, { value: selection, enumerable: true, configurable: true, writable: true });
+    Object.defineProperty(active, botId, {
+      value: selection,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
     delete previous[botId];
   } else if (Object.hasOwn(active, botId)) {
-    Object.defineProperty(previous, botId, { value: active[botId], enumerable: true, configurable: true, writable: true });
+    Object.defineProperty(previous, botId, {
+      value: active[botId],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
     delete active[botId];
   }
   return { realtimeSelections: active, previousRealtimeSelections: previous };
@@ -76,4 +234,225 @@ export function updateCompanionVoicePreference(
     });
   else delete map[botId];
   return map;
+}
+
+const KNOWN_OPENAI_REALTIME_VOICES = new Set(
+  realtimeSystemVoices('openai-realtime', 'gpt-realtime').map((v) => v.id),
+);
+const KNOWN_GLM_REALTIME_VOICES = new Set(
+  realtimeSystemVoices('glm-realtime', 'glm-realtime-flash').map((v) => v.id),
+);
+
+function isRealtimeVoiceOverrideCompatible(
+  override: CompanionVoiceOverride,
+  resolved: { selection: RealtimeVoiceSelection; model: RealtimeVoiceModel },
+): boolean {
+  const voice = normalizeSpeechVoiceId(override.realtimeVoice);
+  if (!voice) return false;
+  if (override.realtimeProtocol && override.realtimeProtocol !== resolved.selection.protocol) {
+    return false;
+  }
+  if (!resolved.model.protocolLocked) return true;
+  const protocol = resolved.selection.protocol;
+  if (protocol === 'openai-realtime' || protocol === 'glm-realtime') {
+    const allowed =
+      resolved.model.systemVoices && resolved.model.systemVoices.length > 0
+        ? resolved.model.systemVoices
+        : realtimeSystemVoices(protocol, resolved.model.id);
+    return allowed.some((v) => v.id === voice);
+  }
+  if (protocol === 'qwen-audio-realtime') {
+    const systemVoices =
+      resolved.model.systemVoices && resolved.model.systemVoices.length > 0
+        ? resolved.model.systemVoices
+        : realtimeSystemVoices(protocol, resolved.model.id);
+    if (systemVoices.some((v) => v.id === voice)) return true;
+    if (!resolved.model.hasCustomVoiceCatalog) return false;
+    return !KNOWN_OPENAI_REALTIME_VOICES.has(voice) && !KNOWN_GLM_REALTIME_VOICES.has(voice);
+  }
+  return true;
+}
+
+function isSpeechVoiceOverrideCompatible(
+  override: CompanionVoiceOverride,
+  resolved: { selection: VoiceConversationSelection; model: VoiceConversationModel },
+): boolean {
+  const voice = normalizeSpeechVoiceId(override.speechVoice);
+  if (!voice) return false;
+  if (!override.speechModelKey || override.speechModelKey === voiceModelKey(resolved.model)) {
+    return true;
+  }
+  const refs =
+    (resolved.model.providerId ?? 'xd') === 'xd'
+      ? gatewayReferenceSpeechVoices(resolved.model.id).map((v) => v.id)
+      : referenceSpeechVoices(
+          resolved.model.id,
+          resolved.selection.protocol ?? resolved.model.protocol,
+        );
+  return refs.includes(voice);
+}
+
+function resolveCatalogRealtime(
+  saved: RealtimeVoiceSelection | null,
+  models: readonly RealtimeVoiceModel[],
+): { selection: RealtimeVoiceSelection; model: RealtimeVoiceModel } | null {
+  if (saved) {
+    const matched = models.find((m) => voiceModelKey(m) === voiceModelKey(saved));
+    if (!matched) return null;
+    const protocol = matched.protocolLocked && matched.protocol ? matched.protocol : saved.protocol;
+    return {
+      selection: {
+        ...saved,
+        protocol,
+      },
+      model: matched,
+    };
+  }
+  const gatewayDefault = models.find(
+    (m) => m.providerId === 'xd' && m.id === CINDY_REALTIME_MODEL_ID,
+  );
+  const candidate =
+    gatewayDefault ?? models.find((m) => m.pickerVisible !== false && m.protocol !== undefined);
+  if (!candidate) return null;
+  const protocol = candidate.protocol ?? 'openai-realtime';
+  const voice =
+    candidate.systemVoices?.[0]?.id ??
+    realtimeSystemVoices(protocol, candidate.id)[0]?.id ??
+    'alloy';
+  return {
+    selection: {
+      mode: 'realtime',
+      providerId: candidate.providerId,
+      ...(candidate.agent ? { agent: candidate.agent } : {}),
+      modelId: candidate.id,
+      protocol,
+      voice,
+    },
+    model: candidate,
+  };
+}
+
+function resolveCatalogSpeech(
+  saved: VoiceConversationSelection | null,
+  models: readonly VoiceConversationModel[],
+): { selection: VoiceConversationSelection; model: VoiceConversationModel } | null {
+  const selectedModel = saved
+    ? models.find((m) => voiceModelKey(m) === voiceModelKey(saved))
+    : models.find((m) => m.pickerVisible !== false);
+  if (!selectedModel) return null;
+  const protocolOverride = selectedModel.protocolLocked ? undefined : saved?.protocol;
+  const incompatibleSavedProtocol = Boolean(
+    selectedModel.protocolLocked &&
+      saved?.protocol !== undefined &&
+      saved.protocol !== selectedModel.protocol,
+  );
+  const protocol =
+    protocolOverride ??
+    selectedModel.protocol ??
+    ((selectedModel.providerId ?? 'xd') === 'xd' ? 'openai' : undefined);
+  if (!protocol) return null;
+  const voice = incompatibleSavedProtocol ? '' : (saved?.voice ?? selectedModel.defaultVoice ?? '');
+  const speed = resolveSpeechSpeed(selectedModel.id, protocol, saved?.speed, selectedModel.speedRange);
+  const normalized = normalizeVoiceConversationSelection({
+    providerId: selectedModel.providerId,
+    agent: selectedModel.agent,
+    modelId: selectedModel.id,
+    protocol: protocolOverride,
+    voice,
+    ...(speed !== undefined ? { speed } : {}),
+  });
+  return normalized ? { selection: normalized, model: selectedModel } : null;
+}
+
+/**
+ * Single authoritative voice call configuration resolver used by Desktop,
+ * RemoteVoiceCallBridge, and Mobile settings/probe/start flows.
+ */
+export function resolveEffectiveVoiceCallConfig(input: {
+  settings: VoiceInputSettings;
+  botId?: string;
+  realtimeModels: readonly RealtimeVoiceModel[];
+  speechModels: readonly VoiceConversationModel[];
+}): EffectiveVoiceCallConfig {
+  const { settings, botId, realtimeModels, speechModels } = input;
+  const globalPref = globalVoicePreference(settings);
+  const override = botId ? companionVoiceOverride(settings, botId) : undefined;
+  const legacyRealtimeMap = normalizeRealtimeVoicePreferences(settings.realtimeSelections);
+  const legacySpeechMap = normalizeVoiceConversationPreferences(settings.conversationSelections);
+  const legacyPlaybackMap = normalizeSentencePlaybackOverrides(settings.conversationSentencePlayback);
+
+  const legacyBotRealtime =
+    botId && !override && Object.hasOwn(legacyRealtimeMap, botId)
+      ? legacyRealtimeMap[botId]
+      : null;
+  const legacyBotSpeech =
+    botId && !override && Object.hasOwn(legacySpeechMap, botId)
+      ? legacySpeechMap[botId]
+      : null;
+
+  const baseRealtime = resolveCatalogRealtime(
+    legacyBotRealtime ?? globalPref.realtimeSelection,
+    realtimeModels,
+  );
+  const baseSpeech = resolveCatalogSpeech(
+    legacyBotSpeech ?? globalPref.speechSelection,
+    speechModels,
+  );
+
+  const explicitMode = override?.mode ?? (globalPref.modeCustomized ? globalPref.mode : undefined);
+  const modeExplicit = explicitMode !== undefined;
+  let mode: VoiceCallMode = explicitMode ?? DEFAULT_VOICE_CALL_MODE;
+  let modeAutoFallback = false;
+  if (mode === 'realtime' && !baseRealtime && !modeExplicit && baseSpeech) {
+    mode = 'speech';
+    modeAutoFallback = true;
+  }
+
+  let realtimeSelection = baseRealtime?.selection ?? null;
+  let speechSelection = baseSpeech?.selection ?? null;
+  let realtimeVoiceFallback = false;
+  let speechVoiceFallback = false;
+
+  if (baseRealtime && override?.realtimeVoice) {
+    if (isRealtimeVoiceOverrideCompatible(override, baseRealtime)) {
+      realtimeSelection = {
+        ...baseRealtime.selection,
+        voice: override.realtimeVoice,
+      };
+    } else {
+      realtimeVoiceFallback = true;
+    }
+  }
+  if (baseSpeech && override?.speechVoice) {
+    if (isSpeechVoiceOverrideCompatible(override, baseSpeech)) {
+      speechSelection = {
+        ...baseSpeech.selection,
+        voice: override.speechVoice,
+      };
+    } else {
+      speechVoiceFallback = true;
+    }
+  }
+
+  const sentencePlayback =
+    botId && Object.hasOwn(legacyPlaybackMap, botId)
+      ? legacyPlaybackMap[botId]
+      : globalPref.sentencePlayback;
+
+  const activeSelection = mode === 'realtime' ? realtimeSelection : speechSelection;
+  const activeModelName = mode === 'realtime' ? baseRealtime?.model.name : baseSpeech?.model.name;
+  const voiceOverrideFallback =
+    mode === 'realtime' ? realtimeVoiceFallback : speechVoiceFallback;
+
+  return {
+    mode,
+    modeExplicit,
+    modeAutoFallback,
+    selection: activeSelection,
+    speechSelection,
+    realtimeSelection,
+    voiceOverrideFallback,
+    ...(activeModelName ? { modelName: activeModelName } : {}),
+    sentencePlayback,
+  };
 }

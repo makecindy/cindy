@@ -49,7 +49,10 @@
       "dismiss": "閉じる",
       "showTranscript": "通話記録を表示",
       "hideTranscript": "通話記録を閉じる",
-      "openConversation": "会話を開く"
+      "openConversation": "会話を開く",
+      "collapse": "通話バーを折りたたむ",
+      "expand": "通話バーを展開",
+      "sendUtterance": "今すぐ送信"
     },
     "notice": {
       "reconnecting": "音声接続が切断されました。自動再接続中（{{attempt}}/{{max}}）…",
@@ -66,10 +69,11 @@
       "permission": "マイクの権限が必要です。端末の設定で許可してから再試行してください。",
       "microphone": "マイクの起動または収音に失敗しました。オーディオ機器を確認して再試行してください。",
       "busy": "別の音声通話が進行中です。先に終了してから開始してください。",
-      "modelUnavailable": "PC 側で利用可能なリアルタイム音声モデルが設定されていません。PC の仲間の音声設定を確認してください。",
+      "modelUnavailable": "パソコンに利用可能な音声モデルがありません。設定 → 音声で確認してください。",
       "hostOffline": "PC がオフラインまたは未接続です。接続回復後に再試行してください。",
       "invalidCompanion": "この会話では仲間との音声通話を利用できません。",
-      "connection": "音声接続が切断されました。「再接続」をタップしてください。"
+      "connection": "音声接続が切断されました。「再接続」をタップしてください。",
+      "invalidSession": "このタスクは利用できないか、音声通話に対応していません。"
     },
     "settings": {
       "title": "音声通話設定",
@@ -101,7 +105,19 @@
       "hostUpgrade": "「{{device}}」の Cindy はモバイルからの音声設定変更に未対応です。デスクトップ版を更新してください。",
       "loadFailed": "音声設定を読み込めませんでした。再試行してください。",
       "saveFailed": "保存できませんでした。再試行してください。",
-      "retry": "再試行"
+      "retry": "再試行",
+      "globalCurrentSection": "現在のグローバル音声設定",
+      "editGlobalVoice": "グローバル音声設定を変更",
+      "voiceFallbackNotice": "保存済みのカスタム音色は現在のグローバルモデルと非互換のため、グローバル音色にフォールバックしました。",
+      "companionModeSection": "仲間の会話方式",
+      "companionVoiceSection": "仲間の音色",
+      "followGlobal": "グローバルに従う",
+      "modeRealtime": "リアルタイム音声",
+      "modeRealtimeShort": "低遅延の双方向通話",
+      "modeSpeech": "音声合成",
+      "modeSpeechShort": "チャットモデルと TTS 読み上げ",
+      "restoreFollowGlobal": "グローバル設定に戻す",
+      "companionOverrideFootnote": "ここでは会話方式と音色の上書きのみ保存されます。モデルや話速はグローバル音声設定で管理します。"
     }
   },
   "piSubagentControl": {

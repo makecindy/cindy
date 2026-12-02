@@ -249,6 +249,7 @@ describe('mobile settings overview', () => {
 
   it('hydrates the voice dictionary page after the async desktop list arrives', () => {
     const settings = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const voiceHub = readTextLf(resolve(process.cwd(), 'app/settings/voice.tsx'), 'utf8');
     const source = readTextLf(resolve(process.cwd(), 'app/settings/voice-dictionary.tsx'), 'utf8');
     const dictionaryEffectIndex = source.indexOf(
       'if (desktopDevices.length === 0) return;',
@@ -258,7 +259,8 @@ describe('mobile settings overview', () => {
       dictionaryEffectIndex,
     );
 
-    expect(settings).toContain("push('/settings/voice-dictionary')");
+    expect(settings).toContain("push('/settings/voice')");
+    expect(voiceHub).toContain("router.push('/settings/voice-dictionary')");
     expect(settings).not.toContain('function VoiceDictionaryScreen');
     expect(source).toContain('testID="settings.voiceDictionary.screen"');
     expect(source).toContain('backTestID="settings.voiceDictionary.backButton"');

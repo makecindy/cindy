@@ -36,10 +36,15 @@ import {
 
 const LEVEL_PUBLISH_INTERVAL_MS = 100;
 
-const conversationPath = (botId: string, sessionId: string) =>
-  `/bots/${encodeURIComponent(botId)}/session/${encodeURIComponent(sessionId)}`;
-const settingsPath = (botId: string, sessionId: string) =>
-  `${conversationPath(botId, sessionId)}?settings=1&settingsPage=voice`;
+const isOrdinarySessionCall = (bot: VoiceCallBot) => bot.kind === 'session' || !bot.id;
+const conversationPath = (bot: VoiceCallBot, sessionId: string) =>
+  isOrdinarySessionCall(bot)
+    ? `/session/${encodeURIComponent(sessionId)}`
+    : `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`;
+const settingsPath = (bot: VoiceCallBot, sessionId: string) =>
+  isOrdinarySessionCall(bot)
+    ? '/settings?tab=voice-input'
+    : `${conversationPath(bot, sessionId)}?settings=1&settingsPage=voice`;
 
 function sameExceptLevel(a: VoiceCallStatus, b: VoiceCallStatus): boolean {
   const { state: stateA, ...restA } = a;
@@ -131,12 +136,12 @@ function HostedVoiceCall({
     if (frame) onStatus({ open, bot, sessionId, callId, ...frame, questionElsewhere });
   }, [open, bot, sessionId, callId, frame, questionElsewhere, onStatus]);
   const openConversation = useCallback(
-    () => navigate(conversationPath(bot.id, sessionId)),
-    [navigate, bot.id, sessionId],
+    () => navigate(conversationPath(bot, sessionId)),
+    [navigate, bot, sessionId],
   );
   const openSettings = useCallback(
-    () => navigate(settingsPath(bot.id, sessionId)),
-    [navigate, bot.id, sessionId],
+    () => navigate(settingsPath(bot, sessionId)),
+    [navigate, bot, sessionId],
   );
   return (
     <CompanionVoicePanel
@@ -270,7 +275,7 @@ export function RemoteVoiceCallSurface() {
   const { bot, sessionId } = status;
   const send = (type: Exclude<VoiceCallCommand['type'], 'start'>) =>
     void sendVoiceCallCommand({ type, sessionId } as VoiceCallCommand).catch(() => undefined);
-  const openConversation = () => navigate(conversationPath(bot.id, sessionId));
+  const openConversation = () => navigate(conversationPath(bot, sessionId));
   return createPortal(
     <SectionCollapse
       collapsed={!status.open}
@@ -294,7 +299,7 @@ export function RemoteVoiceCallSurface() {
         onSend={() => send('send')}
         onCancelExit={() => send('cancel-exit')}
         onClose={() => send('end')}
-        onConfigure={() => navigate(settingsPath(bot.id, sessionId))}
+        onConfigure={() => navigate(settingsPath(bot, sessionId))}
         onOpenConversation={slot ? undefined : openConversation}
         onOpenTask={(clientId) => {
           if (slot) slot.openTask(clientId);

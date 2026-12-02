@@ -1850,7 +1850,7 @@
       "usage": "使用履歴",
       "personalization": "パーソナライズ",
       "apiKeys": "ツールキー",
-      "voiceInput": "音声入力",
+      "voiceInput": "音声",
       "shortcuts": "キーボードショートカット",
       "agentIsland": "Dynamic Island",
       "import": "セッションインポート",
@@ -1893,7 +1893,7 @@
       "linkOpen": "リンクを開く",
       "streamFade": "返信のアニメーション",
       "compatMode": "ヒント",
-      "voiceInput": "音声入力",
+      "voiceInput": "音声",
       "import": "セッションインポート",
       "providers": "プロバイダー",
       "remote": "リモートマシン",
@@ -3075,8 +3075,8 @@
       "hideKey": "キーを非表示"
     },
     "voiceInput": {
-      "title": "音声入力",
-      "description": "認識言語、マイク、ショートカット、音声の整え方、音声入力中のミュートを設定します。",
+      "title": "音声",
+      "description": "グローバル音声会話、共通認識機能（マイク、言語、声紋、辞書）、音声入力の設定を行います。",
       "saveFailed": "音声入力設定の保存に失敗しました：{{message}}",
       "sections": {
         "serviceSource": "サービスソース",
@@ -3085,7 +3085,11 @@
         "preferences": "設定",
         "usageData": "使用量",
         "speakerFilter": "声紋フィルター",
-        "offlineAsr": "オフライン認識"
+        "offlineAsr": "オフライン認識",
+        "conversation": "音声会話",
+        "shared": "共通の認識とオーディオ",
+        "dictionary": "個人音声辞書",
+        "dictation": "音声入力"
       },
       "serviceSource": {
         "label": "音声サービス",
@@ -3269,7 +3273,7 @@
         },
         "dictionary": {
           "label": "カスタム辞書",
-          "hint": "人名、製品名、専門用語、誤認識されやすい語を入れると、整形時に優先して参照します。",
+          "hint": "人名、製品名、専門用語、誤認識しやすい語句を登録すると、音声会話と音声入力の整形で優先されます。",
           "ariaLabel": "カスタム辞書",
           "autoLearning": {
             "label": "自動学習",
@@ -3502,6 +3506,37 @@
             "unavailable": "現在、認識モデルを取得できません。しばらくしてからもう一度お試しください。"
           }
         }
+      },
+      "conversation": {
+        "caption": "すべての通常タスクの音声モードとメッセージ読み上げに適用されます。仲間はデフォルトで継承し、会話方式や音色のみ個別変更できます。",
+        "mode": {
+          "label": "デフォルトの会話方式",
+          "hint": "リアルタイム音声は低遅延の双方向通話、音声合成はタスクのチャットモデルと TTS 読み上げを使用します。",
+          "realtime": "リアルタイム音声",
+          "speech": "音声合成"
+        },
+        "realtimeModel": {
+          "label": "リアルタイム音声モデル",
+          "hint": "双方向リアルタイム音声会話に使用します。"
+        },
+        "speechModel": {
+          "label": "音声合成モデル",
+          "hint": "音声合成会話とメッセージ読み上げに使用します。"
+        },
+        "voice": {
+          "label": "デフォルト音色",
+          "hint": "メニューから直接音色を試聴できます。"
+        },
+        "sentencePlayback": {
+          "label": "文ごとに読み上げ"
+        },
+        "byok": {
+          "label": "モデルプロバイダーを管理（BYOK）"
+        },
+        "secondarySpeechTitle": "予備：音声合成とメッセージ読み上げ設定",
+        "secondarySpeechHint": "メッセージ読み上げと、音声合成に個別設定された仲間で使用されます。",
+        "secondaryRealtimeTitle": "予備：リアルタイム音声モデルと音色",
+        "secondaryRealtimeHint": "リアルタイム音声に個別設定された仲間で使用されます。"
       }
     },
     "sessionImport": {
@@ -14133,6 +14168,20 @@
       "callHistoryTitle": "音声通話",
       "you": "あなた",
       "companion": "仲間",
+      "companionOverride": {
+        "globalSummaryTitle": "現在のグローバル音声設定",
+        "globalUnconfigured": "利用可能な音声モデルが未設定です",
+        "openGlobalSettings": "グローバル音声設定を開く",
+        "modeLabel": "会話方式",
+        "modeHint": "デフォルトではグローバル設定に従います。この仲間のみ個別に変更できます。",
+        "followGlobalMode": "グローバルに従う（{{mode}}）",
+        "voiceLabel": "仲間の音色",
+        "followGlobalVoice": "グローバルに従う（{{voice}}）",
+        "voiceFallbackNotice": "保存済みのカスタム音色は現在のグローバルモデルと互換性がないため、グローバル音色にフォールバックしました。",
+        "modeModelUnavailable": "この会話方式のモデルが未設定です。グローバル音声設定で追加してください。",
+        "resetToGlobal": "グローバル設定に戻す",
+        "footerHint": "ここでは会話方式と音色の上書きのみ保存されます。モデル、話速、文ごとの読み上げは「設定 → 音声」で管理します。"
+      },
       "callInProgress": "通話中",
       "callSendFailed": "送信できませんでした。発言は保持されています。",
       "handoff": {
@@ -14145,7 +14194,15 @@
       "taskFromCall": "通話から引き継いだ作業",
       "viewTaskProgress": "進捗を確認",
       "liveDraft": "文字起こし中",
-      "questionDraft": "確認待ち"
+      "questionDraft": "確認待ち",
+      "refreshModels": "音声モデルを更新",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "新しい返信",

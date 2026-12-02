@@ -839,3 +839,23 @@ it('offers unmute again after capture fails without replacing the call with a fu
   expect(screen.queryByRole('button', { name: 'bots.voiceMode.resume' })).toBeNull();
   expect(window.electronAPI.voiceConversation.end).not.toHaveBeenCalled();
 });
+
+it('uses explicit assistantLabel (e.g. Cindy) on ordinary task voice transcripts and falls back to companion key', () => {
+  const record: VoiceCallRecord = {
+    version: 1,
+    callId: 'session-call',
+    startedAt: 1000,
+    endedAt: 5000,
+    turns: [
+      { id: 'u1', role: 'user', text: 'Check tests', complete: true, createdAt: 1100 },
+      { id: 'a1', role: 'assistant', text: 'All green.', complete: true, createdAt: 1200 },
+    ],
+    handoffs: [],
+  };
+  const view = render(<VoiceCallTranscript record={record} assistantLabel="Cindy" />);
+  expect(screen.getByText('Cindy')).toBeTruthy();
+  expect(screen.queryByText('bots.voiceMode.companion')).toBeNull();
+
+  view.rerender(<VoiceCallTranscript record={record} />);
+  expect(screen.getByText('bots.voiceMode.companion')).toBeTruthy();
+});

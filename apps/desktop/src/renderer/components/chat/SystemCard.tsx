@@ -108,6 +108,8 @@ interface SystemCardProps {
    *  不能用 useParams(Codex review #548)。 */
   sessionId?: string;
   workingDir?: string;
+  /** 历史语音通话卡的对方说话人无障碍标签：普通任务为 Cindy，伙伴会话默认回退「伙伴」。 */
+  voiceCallAssistantLabel?: string;
 }
 
 const cardClass = cn(
@@ -1569,6 +1571,7 @@ export function SystemCard({
   sessionId,
   workingDir,
   autoResumeInFlight,
+  voiceCallAssistantLabel,
 }: SystemCardProps) {
   if (
     cardType === 'cindy-make-doctor' ||
@@ -1620,7 +1623,9 @@ export function SystemCard({
       return <ReviewCard data={data} workingDir={workingDir} />;
     case 'voice-call': {
       const record = readVoiceCallRecord(data?.record);
-      return record ? <VoiceCallCard record={record} /> : null;
+      return record ? (
+        <VoiceCallCard record={record} assistantLabel={voiceCallAssistantLabel} />
+      ) : null;
     }
     case 'voice-call-task':
       return typeof data?.text === 'string' ? <VoiceCallTaskEntry text={data.text} /> : null;

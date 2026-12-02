@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import {
   ArrowUpRight,
+  AudioLines,
   CircleAlert,
   MessageSquareText,
   Mic,
@@ -197,6 +198,11 @@ export function CompanionVoiceToolbar(props: Props) {
             unsent={state.unsent}
             questionDraft={state.questionDraft}
             transcript={state.transcript}
+            assistantLabel={
+              props.bot.kind === 'session' || !props.bot.id
+                ? 'Cindy'
+                : props.bot.name || undefined
+            }
             onOpenTask={
               props.onOpenTask
                 ? (clientId) => {
@@ -224,10 +230,24 @@ export function CompanionVoiceToolbar(props: Props) {
             }}
           >
             <div className="companion-voice-identity">
-              <BotAvatar bot={props.bot} size="sm" className="h-8 w-8" />
+              {props.bot.kind === 'session' || !props.bot.id ? (
+                <div
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-hover)] text-[var(--text-primary)]"
+                  aria-hidden="true"
+                >
+                  <AudioLines size={15} />
+                </div>
+              ) : (
+                <BotAvatar bot={props.bot} size="sm" className="h-8 w-8" />
+              )}
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="truncate text-13 font-medium">{props.bot.name}</span>
+                  {props.bot.projectName ? (
+                    <span className="truncate text-11 text-[var(--text-tertiary)]">
+                      {props.bot.projectName}
+                    </span>
+                  ) : null}
                 </div>
                 <p
                   className={

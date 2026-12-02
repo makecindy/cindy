@@ -49,7 +49,10 @@
       "dismiss": "关闭提示",
       "showTranscript": "展开通话记录",
       "hideTranscript": "收起通话记录",
-      "openConversation": "回到对话"
+      "openConversation": "回到对话",
+      "collapse": "收起为悬浮球",
+      "expand": "展开通话条",
+      "sendUtterance": "立即发送这句话"
     },
     "notice": {
       "reconnecting": "语音连接已断开，正在自动重连（{{attempt}}/{{max}}）…",
@@ -66,10 +69,11 @@
       "permission": "未获得麦克风权限，请在系统设置中开启后重试。",
       "microphone": "麦克风启动或采集异常，请检查设备后重试。",
       "busy": "当前已有正在进行的语音通话，请先结束原通话。",
-      "modelUnavailable": "电脑端尚未配置可用的实时语音模型，请在电脑端伙伴语音设置中检查。",
+      "modelUnavailable": "电脑端尚未配置可用的语音模型，请在「设置 → 语音」中检查。",
       "hostOffline": "电脑已离线或连接已断开，恢复连接后可重新开始。",
       "invalidCompanion": "当前对话不支持伙伴语音通话。",
-      "connection": "语音连接已断开，请点击重新连接。"
+      "connection": "语音连接已断开，请点击重新连接。",
+      "invalidSession": "当前任务不可用或不支持语音通话。"
     },
     "settings": {
       "title": "语音通话设置",
@@ -101,7 +105,19 @@
       "hostUpgrade": "「{{device}}」上的 Cindy 版本暂不支持从手机修改语音设置，请升级电脑端后重试。",
       "loadFailed": "未能读取语音设置，请重试。",
       "saveFailed": "保存失败，请重试。",
-      "retry": "重试"
+      "retry": "重试",
+      "globalCurrentSection": "当前全局语音设置",
+      "editGlobalVoice": "修改全局语音设置",
+      "voiceFallbackNotice": "此前保存的伙伴自定义音色与当前全局模型不兼容，已回退为全局音色。",
+      "companionModeSection": "伙伴对话方式",
+      "companionVoiceSection": "伙伴音色",
+      "followGlobal": "跟随全局",
+      "modeRealtime": "实时语音",
+      "modeRealtimeShort": "低延迟全双工实时对话",
+      "modeSpeech": "语音合成",
+      "modeSpeechShort": "复用任务对话模型与 TTS 朗读",
+      "restoreFollowGlobal": "恢复跟随全局",
+      "companionOverrideFootnote": "此处仅保存该伙伴的对话方式与音色覆盖；模型、语速与按句朗读统一在全局语音设置中管理。"
     }
   },
   "piSubagentControl": {

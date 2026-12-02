@@ -1850,7 +1850,7 @@
       "usage": "用量历史",
       "personalization": "个性化",
       "apiKeys": "工具密钥",
-      "voiceInput": "语音输入",
+      "voiceInput": "语音",
       "shortcuts": "键盘快捷键",
       "agentIsland": "灵动岛",
       "import": "任务导入",
@@ -1893,7 +1893,7 @@
       "linkOpen": "打开链接",
       "streamFade": "回复动效",
       "compatMode": "小技巧",
-      "voiceInput": "语音输入",
+      "voiceInput": "语音",
       "import": "任务导入",
       "providers": "模型供应商",
       "remote": "远端机器",
@@ -3075,8 +3075,8 @@
       "hideKey": "隐藏密钥"
     },
     "voiceInput": {
-      "title": "语音输入",
-      "description": "设置识别语言、麦克风、快捷键、语音润色和语音输入时静音。",
+      "title": "语音",
+      "description": "配置全局语音对话、共享识别能力（麦克风、语言、声纹、词典）与语音听写偏好。",
       "saveFailed": "语音输入设置保存失败：{{message}}",
       "sections": {
         "serviceSource": "服务来源",
@@ -3085,7 +3085,11 @@
         "preferences": "偏好",
         "usageData": "用量",
         "speakerFilter": "声纹过滤",
-        "offlineAsr": "离线识别"
+        "offlineAsr": "离线识别",
+        "conversation": "语音对话",
+        "shared": "共享识别与音频",
+        "dictionary": "个人语音词典",
+        "dictation": "语音听写"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3269,7 +3273,7 @@
         },
         "dictionary": {
           "label": "自定义词典",
-          "hint": "写入常用人名、产品名、术语或容易识别错的词，润色时会优先参考。",
+          "hint": "写入常用人名、产品名、术语或容易识别错的词，语音对话与听写润色时都会优先参考。",
           "ariaLabel": "自定义词典",
           "autoLearning": {
             "label": "自动学习",
@@ -3502,6 +3506,37 @@
             "unavailable": "暂时无法获取识别模型，请稍后重试。"
           }
         }
+      },
+      "conversation": {
+        "caption": "适用于所有普通任务对话的语音模式与消息朗读；伙伴默认继承此处配置，并可单独覆盖对话方式或音色。",
+        "mode": {
+          "label": "默认对话方式",
+          "hint": "实时语音为全双工低延迟直连；语音合成复用当前任务的对话模型与 TTS 朗读。",
+          "realtime": "实时语音",
+          "speech": "语音合成"
+        },
+        "realtimeModel": {
+          "label": "实时语音模型",
+          "hint": "用于全双工实时语音对话。"
+        },
+        "speechModel": {
+          "label": "语音合成模型",
+          "hint": "用于语音合成对话与消息朗读。"
+        },
+        "voice": {
+          "label": "默认音色",
+          "hint": "可在下拉菜单中直接试听音色。"
+        },
+        "sentencePlayback": {
+          "label": "语音合成按句朗读"
+        },
+        "byok": {
+          "label": "管理模型供应商（BYOK）"
+        },
+        "secondarySpeechTitle": "备用：语音合成与消息朗读设置",
+        "secondarySpeechHint": "用于消息朗读，以及单独切到语音合成模式的伙伴。",
+        "secondaryRealtimeTitle": "备用：实时语音模型与音色",
+        "secondaryRealtimeHint": "供单独切到实时语音模式的伙伴使用。"
       }
     },
     "sessionImport": {
@@ -14133,6 +14168,20 @@
       "callHistoryTitle": "语音通话",
       "you": "你",
       "companion": "伙伴",
+      "companionOverride": {
+        "globalSummaryTitle": "当前全局语音设置",
+        "globalUnconfigured": "尚未配置可用语音模型",
+        "openGlobalSettings": "修改全局语音设置",
+        "modeLabel": "对话方式",
+        "modeHint": "默认跟随全局设置；如需让该伙伴单独使用实时语音或语音合成，可在此覆盖。",
+        "followGlobalMode": "跟随全局（{{mode}}）",
+        "voiceLabel": "伙伴音色",
+        "followGlobalVoice": "跟随全局（{{voice}}）",
+        "voiceFallbackNotice": "该伙伴先前保存的自定义音色与当前全局模型不兼容，已自动回退为全局音色，你可以重新选择一个音色。",
+        "modeModelUnavailable": "当前所选对话方式尚未配置可用模型，请先在全局语音设置中配置模型。",
+        "resetToGlobal": "恢复跟随全局",
+        "footerHint": "此处仅保存该伙伴的对话方式与音色覆盖；模型、语速与按句朗读统一在「设置 → 语音」中管理。"
+      },
       "callInProgress": "通话中",
       "callSendFailed": "发送失败，原话已保留。",
       "handoff": {
@@ -14145,7 +14194,15 @@
       "taskFromCall": "来自通话的工作",
       "viewTaskProgress": "查看进展",
       "liveDraft": "正在识别",
-      "questionDraft": "待确认"
+      "questionDraft": "待确认",
+      "refreshModels": "刷新语音模型",
+      "protocols": {
+        "openai": "OpenAI 语音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 语音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新回复",

@@ -1,25 +1,30 @@
 # Mobile Companion Realtime Voice Call Protocol Compatibility
 
-**Date:** 2026-11-30
-**Scope:** Mobile companion realtime voice call over Device-Link (official + self-hosted relay) and Agent-Net encrypted peer sessions.
+**Date:** 2026-11-30 (Updated 2026-12-02: universal task sessions, global voice settings, companion overrides, and remote speech/TTS mode)
+**Scope:** Mobile voice calls (companions and ordinary local tasks; realtime and speech/TTS modes) over Device-Link (official + self-hosted relay) and Agent-Net encrypted peer sessions.
 
 ## Wire Surface
 
 1. **Invoke channel:** `device-link:voice:call` (`DL_VOICE_CALL_CHANNEL`)
    - Registered in `REMOTE_INVOKE_ALLOWLIST` (same-account controllers only; explicitly excluded from `SHARED_TASK_INVOKE_ALLOWLIST` and `PROVIDER_SHARE_INVOKE_ALLOWLIST`).
    - Request payload is a single tagged object (`RemoteVoiceCallRequest`) with `op` in:
-     - `probe`: `{ op: 'probe', botId, sessionId }`
-     - `get-settings`: `{ op: 'get-settings', botId }` (returns desktop-hosted available realtime models—including Cindy AI `cindy/realtime`, `cindy/realtime-pro`, and local BYOK models—with system voices, current/previous selection including optional OpenAI Realtime `speed`, and resolved default; zero secrets)
-     - `set-settings`: `{ op: 'set-settings', botId, selection: RemoteVoiceCallSelection | null }` (validates companion ownership, optional OpenAI Realtime `speed` within `0.25–1.5`, and desktop connection eligibility before persisting and returning refreshed settings; older mobile clients omitting `speed` stay compatible and use Desktop's default)
-     - `start`: `{ op: 'start', callId, botId, sessionId, locale? }`
+     - `probe`: `{ op: 'probe', botId?, sessionId }` (`botId` omitted for ordinary local task sessions; empty string `''` remains rejected; returns `{ ok, mode?, modelName?, voice?, reason? }`)
+     - `get-settings`: `{ op: 'get-settings', botId? }` (`botId` omitted queries global settings; returns v1 fields plus append-only v2 fields: `speechModels`, `globalMode`, `globalModeCustomized`, `globalRealtimeSelection`, `globalSpeechSelection`, `resolvedSpeechDefault`, `sentencePlayback`, `sentencePlaybackCustomized`, `companionOverride`, `effectiveMode`, `voiceOverrideFallback`; zero secrets)
+     - `get-voices`: `{ op: 'get-voices', providerId?, agent?, modelId, protocol? }` (append-only v2 op; queries TTS voices for a desktop-configured speech model without leaking credentials)
+     - `set-settings` (three backward-compatible variants):
+       - v1 companion full selection: `{ op: 'set-settings', botId, selection: RemoteVoiceCallSelection | null }` (retained for older mobile clients)
+       - v2 companion override: `{ op: 'set-settings', botId, override: RemoteVoiceCallCompanionOverride | null }` (stores mode and/or compatible voice override only)
+       - v2 global settings: `{ op: 'set-settings', scope: 'global', mode?, realtimeSelection?, speechSelection?, sentencePlayback? }` (sparse patch; `null` clears an override to restore default)
+     - `start`: `{ op: 'start', callId, botId?, sessionId, locale? }` (`botId` omitted for ordinary local tasks; returns `{ ok, callId, mode?, modelName, voice, inputGeneration }`; runs either realtime or desktop-orchestrated speech/TTS mode reusing the same 16 kHz uplink / 24 kHz downlink PCM channels)
      - `audio`: `{ op: 'audio', callId, inputGeneration, pcmBase64 }` (base64 PCM16 mono 16 kHz, bounded to `REMOTE_VOICE_CALL_AUDIO_MAX_BYTES = 32_000`)
+     - `finish-utterance`: `{ op: 'finish-utterance', callId }` (append-only v2 op; flushes the current ASR utterance immediately in remote `speech` mode)
      - `set-muted`: `{ op: 'set-muted', callId, muted }`
      - `interrupt`: `{ op: 'interrupt', callId, position?: { itemId, playedMs }, throughResponse?: number }` (mobile returns the native playback position and the interrupted response boundary)
      - `set-question`: `{ op: 'set-question', callId, pending }`
      - `ping`: `{ op: 'ping', callId }`
      - `end`: `{ op: 'end', callId }`
    - Priority & Agent-Net lane mapping:
-     - `isInteractiveInvoke` returns `true` for live voice ops (`start`/`audio`/`set-muted`/`interrupt`/`set-question`/`ping`/`end`), automatically mapping them to Agent-Net's highest-priority `'control'` lane (`agentNetSessionLane`).
+     - `isInteractiveInvoke` returns `true` for live voice ops (`start`/`audio`/`finish-utterance`/`set-muted`/`interrupt`/`set-question`/`ping`/`end`), automatically mapping them to Agent-Net's highest-priority `'control'` lane (`agentNetSessionLane`).
      - `bypassInvokeScheduling` returns `true` for `ping`, `interrupt`, and `end` so keepalives, barge-ins, and hangups never queue behind background reads.
      - `AgentNetSessionLinks` excludes ephemeral `audio` and `ping` frames from stale replay on session interruption (`continuable = false`), preventing stale PCM audio from being replayed after a network handover.
    - Timeout overrides: `start` = 30 s, `audio` / `ping` = 8 s; channel is marked circuit-breaker neutral (`BREAKER_NEUTRAL_INVOKE_CHANNELS`) on both Desktop and Mobile.
@@ -36,7 +41,9 @@
 | New binary (full-duplex `XdtMobileRealtimeAudio`) | New Desktop (`RemoteVoiceCallBridge`) | Official Relay, Self-Hosted Relay, or Agent-Net | Full realtime voice call with hardware AEC, 24 kHz streaming playback, live subtitles, auto-reconnect, and task handoff. |
 | New JS OTA on **older native binary** (pre-full-duplex) | New Desktop | Any | `isMobileVoiceCallAudioSupported()` detects missing native `enqueuePlayback`/`stopPlayback` methods and surfaces a clear upgrade prompt (`unsupported_native`) without breaking dictation or crashing. |
 | New Mobile | **Older Desktop** (without `DL_VOICE_CALL_CHANNEL`) | Any | Older Desktop rejects with `CHANNEL_NOT_ALLOWED`; Mobile classifies as `unsupported_host` and prompts the user to update Desktop. |
-| Older Mobile | New Desktop | Any | Older Mobile never invokes `DL_VOICE_CALL_CHANNEL`; zero impact on existing sessions or dictation. |
+| New Mobile (v2 ordinary session / `/settings/voice`) | **Older Desktop** (v1 `DL_VOICE_CALL_CHANNEL`, requires `botId`) | Any | Companion voice calls & v1 companion settings sheet degrade seamlessly to v1 behavior; ordinary-session start (`invalid_request`) and global `/settings/voice` (missing `globalMode`) cleanly classify as `unsupported_host` and prompt Desktop upgrade. |
+| Older Mobile (v1 companion-only) | New Desktop (v2) | Any | New Desktop accepts v1 `{ op: 'get-settings', botId }` and `{ op: 'set-settings', botId, selection }` and populates all v1 response fields unchanged; older mobile ignores append-only v2 response keys. |
+| Older Mobile (pre-voice-call) | New Desktop | Any | Older Mobile never invokes `DL_VOICE_CALL_CHANNEL`; zero impact on existing sessions or dictation. |
 | Any | New Desktop | **Unupgraded Self-Hosted Relay** | Relay forwards opaque `invoke` / `push` envelopes blindly without channel inspection; verified via `@cindy/device-link-relay` `interop`. |
 
 ## Cold-Update Boundary & Rollout Order

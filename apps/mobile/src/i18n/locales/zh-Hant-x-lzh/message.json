@@ -49,7 +49,10 @@
       "dismiss": "閉示",
       "showTranscript": "展通話錄",
       "hideTranscript": "收通話錄",
-      "openConversation": "歸對談"
+      "openConversation": "歸對談",
+      "collapse": "收為浮丸",
+      "expand": "展通話列",
+      "sendUtterance": "即遣此言"
     },
     "notice": {
       "reconnecting": "聲路忽絕，方自動重連（{{attempt}}/{{max}}）…",
@@ -66,10 +69,11 @@
       "permission": "未得麥克風之權，請於系統設定啟之再試。",
       "microphone": "受話器啟閉有礙，請檢裝置後再試。",
       "busy": "另有語音通話未畢，請先止之。",
-      "modelUnavailable": "電腦端未備可用即時語音模型，請赴電腦端夥伴設定檢視。",
+      "modelUnavailable": "電腦尚未設可用語音模型，請赴「設定 → 聲語」查之。",
       "hostOffline": "電腦已離網或斷連，俟復連再啟。",
       "invalidCompanion": "此對談不支援夥伴語音通話。",
-      "connection": "聲路已斷，請擊重連。"
+      "connection": "聲路已斷，請擊重連。",
+      "invalidSession": "此差事不可用或不支援語音通話。"
     },
     "settings": {
       "title": "語音通話之設",
@@ -101,7 +105,19 @@
       "hostUpgrade": "「{{device}}」所行 Cindy 尚未通手執改設，請升電腦端後再試。",
       "loadFailed": "讀取語音設失，請重試。",
       "saveFailed": "存錄未成，請重試。",
-      "retry": "重試"
+      "retry": "重試",
+      "globalCurrentSection": "今全域語音之設",
+      "editGlobalVoice": "修全域語音之設",
+      "voiceFallbackNotice": "前所存夥伴自訂音色與今全域模型不合，已復歸全域音色。",
+      "companionModeSection": "夥伴對談之法",
+      "companionVoiceSection": "夥伴音色",
+      "followGlobal": "隨全域",
+      "modeRealtime": "即時語音",
+      "modeRealtimeShort": "低延雙工即時對談",
+      "modeSpeech": "語音合成",
+      "modeSpeechShort": "承本事模型配 TTS 朗讀",
+      "restoreFollowGlobal": "復歸隨全域",
+      "companionOverrideFootnote": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於全域語音之設。"
     }
   },
   "piSubagentControl": {

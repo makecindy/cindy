@@ -102,6 +102,8 @@ export class VoiceConversationService {
       owner(): string;
       hasDictation(): boolean;
       assertCompanion(botId: string, sessionId: string): Promise<void>;
+      /** Validates an active local ordinary task session when `botId` is absent. */
+      assertSession?(sessionId: string): Promise<void>;
       models(): VoiceConversationModel[];
       createDialogue?(
         selection: VoiceConversationStart,
@@ -190,6 +192,18 @@ export class VoiceConversationService {
     });
   }
 
+  private async assertTarget(botId: string | undefined, sessionId: string): Promise<void> {
+    if (botId) {
+      await this.deps.assertCompanion(botId, sessionId);
+      return;
+    }
+    if (this.deps.assertSession) {
+      await this.deps.assertSession(sessionId);
+      return;
+    }
+    throw new Error('invalid_session');
+  }
+
   /** Audition the selected model under the existing playback-only lease. */
   async startPreview(
     sender: VoiceCallSender,
@@ -210,7 +224,10 @@ export class VoiceConversationService {
     // A crashed/hidden renderer must not retain the global voice lease indefinitely.
     preview.timer = setTimeout(() => this.stopPreview(sender, preview.id), 60_000);
     try {
-      await this.deps.assertCompanion(selection.botId, selection.sessionId);
+      if (selection.botId || selection.sessionId) {
+        if (!selection.sessionId) throw new Error('invalid_session');
+        await this.assertTarget(selection.botId, selection.sessionId);
+      }
       return await preview.speech.start({
         requestId: preview.id,
         modelId: selection.modelId,
@@ -252,7 +269,7 @@ export class VoiceConversationService {
     options?: VoiceCallStartOptions,
   ): Promise<{ callId: string }> {
     if (selection.mode === 'realtime') return this.openRealtime(sender, selection, options);
-    return this.open(sender, selection, 'conversation');
+    return this.open(sender, selection, 'conversation', options);
   }
 
   private async openRealtime(
@@ -297,7 +314,7 @@ export class VoiceConversationService {
       if (this.call !== call || this.deps.owner() !== owner) throw new Error('call_ended');
     };
     try {
-      await this.deps.assertCompanion(selection.botId, selection.sessionId);
+      await this.assertTarget(selection.botId, selection.sessionId);
       assertCurrent();
       call.dialogue = this.deps.createDialogue?.(
         selection,
@@ -898,6 +915,7 @@ export class VoiceConversationService {
     sender: VoiceCallSender,
     selection: VoiceConversationStart,
     kind: Call['kind'],
+    options?: VoiceCallStartOptions,
   ): Promise<{ callId: string }> {
     if (selection.mode === 'realtime') throw new Error('speech_model_required');
     if (this.call || this.preview || this.deps.hasDictation()) throw new Error('busy');
@@ -946,19 +964,27 @@ export class VoiceConversationService {
       inputGeneration: 0,
       inputTeardown: Promise.resolve(),
       inputReady: Promise.resolve(),
+      skipLocalAudioGate: options?.skipLocalAudioGate === true,
     };
     this.call = call;
     const startedAt = Date.now();
     let stage: 'companion' | 'call_record' | 'input' = 'companion';
     this.deps.log?.info('call starting', { callId: id, kind, protocol: binding.protocol });
     try {
-      await this.deps.assertCompanion(selection.botId, selection.sessionId);
+      await this.assertTarget(selection.botId, selection.sessionId);
       assertCurrent();
       if (kind === 'conversation') {
         stage = 'call_record';
-        call.dialogue = this.deps.createDialogue?.(selection, record => {
-          if (call.owner === this.deps.owner()) this.deps.emit(sender, { callId: id, event: { type: 'call-record', record } });
-        });
+        call.dialogue = this.deps.createDialogue?.(
+          selection,
+          (record) => {
+            if (call.owner === this.deps.owner())
+              this.deps.emit(sender, { callId: id, event: { type: 'call-record', record } });
+          },
+          undefined,
+          undefined,
+          options?.locale,
+        );
         await call.dialogue?.start();
         assertCurrent();
         stage = 'input';
@@ -980,11 +1006,13 @@ export class VoiceConversationService {
   private createInput(call: Call): VoiceConversationInput {
     const inputGeneration = call.inputGeneration;
     const current = () => this.call === call && call.inputGeneration === inputGeneration;
-    const audioGate = this.deps.createAudioGate?.(() => {
-      // Muted speech never reaches ASR, so only this notice tells the user why.
-      if (!current() || this.deps.owner() !== call.owner) return;
-      this.deps.emit(call.sender, { callId: call.id, inputGeneration, event: { type: 'speaker-filtered' } });
-    });
+    const audioGate = call.skipLocalAudioGate
+      ? undefined
+      : this.deps.createAudioGate?.(() => {
+          // Muted speech never reaches ASR, so only this notice tells the user why.
+          if (!current() || this.deps.owner() !== call.owner) return;
+          this.deps.emit(call.sender, { callId: call.id, inputGeneration, event: { type: 'speaker-filtered' } });
+        });
     this.deps.log?.info('input filter configured', {
       callId: call.id,
       inputGeneration,

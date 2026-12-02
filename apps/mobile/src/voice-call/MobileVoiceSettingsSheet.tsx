@@ -9,14 +9,18 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Check, RefreshCw, X } from 'lucide-react-native';
+import { Check, ChevronRight, RefreshCw, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
   DL_VOICE_CALL_CHANNEL,
+  type RemoteVoiceCallCompanionOverride,
+  type RemoteVoiceCallMode,
   type RemoteVoiceCallModelOption,
   type RemoteVoiceCallProtocol,
   type RemoteVoiceCallSelection,
   type RemoteVoiceCallSettingsResult,
+  type RemoteVoiceCallSpeechModelOption,
+  type RemoteVoiceCallVoiceOption,
 } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { Text, TextInput } from '@/components/AppText';
@@ -36,12 +40,17 @@ import {
   buildSelectionForModel,
   classifyRemoteVoiceSettingsError,
   COMPATIBLE_REMOTE_REALTIME_PROTOCOLS,
+  findRemoteSpeechModel,
   findRemoteVoiceModel,
   isCindyGatewayAlias,
+  isRemoteVoiceSettingsV2,
   parseRemoteVoiceSettingsResult,
+  parseRemoteVoiceVoicesResult,
+  remoteSpeechSelectionKey,
   remoteVoiceModelKey,
   remoteVoiceSelectionKey,
   resolveRemoteVoiceOptions,
+  speechModelCompatibilityKey,
   visibleRemoteVoiceModels,
 } from './mobileVoiceSettingsModel';
 import { useMobileVoiceCallState } from './mobileVoiceCallStore';
@@ -55,6 +64,7 @@ export interface MobileVoiceSettingsSheetProps {
   online: boolean;
   onClose: () => void;
   onClosed?: () => void;
+  onOpenGlobalVoiceSettings?: () => void;
 }
 
 export function MobileVoiceSettingsSheet(props: MobileVoiceSettingsSheetProps) {
@@ -72,6 +82,7 @@ function MobileVoiceSettingsSheetContent({
   online,
   onClose,
   onClosed,
+  onOpenGlobalVoiceSettings,
 }: MobileVoiceSettingsSheetProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -87,8 +98,11 @@ function MobileVoiceSettingsSheetContent({
   const [saveError, setSaveError] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualVoice, setManualVoice] = useState('');
+  const [speechVoices, setSpeechVoices] = useState<RemoteVoiceCallVoiceOption[]>([]);
+  const [speechVoicesLoading, setSpeechVoicesLoading] = useState(false);
 
   const epochRef = useRef(0);
+  const voicesEpochRef = useRef(0);
   const savingRef = useRef(false);
   const wasVisibleRef = useRef(visible);
 
@@ -166,10 +180,111 @@ function MobileVoiceSettingsSheetContent({
     [botId, deviceId, invoke, online, openLink],
   );
 
+  const persistOverride = useCallback(
+    async (next: RemoteVoiceCallCompanionOverride | null) => {
+      if (savingRef.current || !online) return;
+      savingRef.current = true;
+      setSaving(true);
+      setSaveError(false);
+      const epoch = epochRef.current;
+      try {
+        await openLink(deviceId);
+        const raw = await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [
+          { op: 'set-settings', botId, override: next },
+        ]);
+        if (epochRef.current !== epoch) return;
+        const parsed = parseRemoteVoiceSettingsResult(raw);
+        if (parsed) {
+          setData(parsed);
+          setManualOpen(false);
+          setManualVoice('');
+        } else {
+          setSaveError(true);
+        }
+      } catch (cause) {
+        if (epochRef.current !== epoch) return;
+        const kind = classifyRemoteVoiceSettingsError(cause);
+        if (kind === 'unsupported_host') setErrorKind('unsupported_host');
+        else setSaveError(true);
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
+    },
+    [botId, deviceId, invoke, online, openLink],
+  );
+
+  const isV2 = Boolean(data && isRemoteVoiceSettingsV2(data));
   const models = data?.models ?? [];
+  const speechModels = data?.speechModels ?? [];
   const selection = data?.selection ?? null;
   const previousSelection = data?.previousSelection ?? null;
   const resolvedDefault = data?.resolvedDefault ?? null;
+  const globalMode: RemoteVoiceCallMode = data?.globalMode ?? 'realtime';
+  const globalRealtimeSelection = data?.globalRealtimeSelection ?? resolvedDefault;
+  const globalSpeechSelection = data?.globalSpeechSelection ?? data?.resolvedSpeechDefault ?? null;
+  const companionOverride = data?.companionOverride ?? null;
+  const effectiveV2Mode: RemoteVoiceCallMode =
+    companionOverride?.mode ?? data?.effectiveMode ?? globalMode;
+
+  const activeSpeechModel = useMemo<RemoteVoiceCallSpeechModelOption | undefined>(
+    () => findRemoteSpeechModel(speechModels, globalSpeechSelection),
+    [speechModels, globalSpeechSelection],
+  );
+  const activeSpeechSelectionKey = globalSpeechSelection
+    ? remoteSpeechSelectionKey(globalSpeechSelection)
+    : null;
+
+  // Load TTS voices on demand when the effective mode for this companion is Speech.
+  useEffect(() => {
+    if (!visible || !online || !isV2 || effectiveV2Mode !== 'speech' || !globalSpeechSelection) {
+      setSpeechVoices([]);
+      setSpeechVoicesLoading(false);
+      return;
+    }
+    const seeded = activeSpeechModel?.voices ?? [];
+    setSpeechVoices(seeded);
+    const epoch = ++voicesEpochRef.current;
+    setSpeechVoicesLoading(true);
+    void openLink(deviceId)
+      .then(() =>
+        invoke(deviceId, DL_VOICE_CALL_CHANNEL, [
+          {
+            op: 'get-voices',
+            ...(globalSpeechSelection.providerId
+              ? { providerId: globalSpeechSelection.providerId }
+              : {}),
+            ...(globalSpeechSelection.agent ? { agent: globalSpeechSelection.agent } : {}),
+            modelId: globalSpeechSelection.modelId,
+            ...(globalSpeechSelection.protocol
+              ? { protocol: globalSpeechSelection.protocol }
+              : {}),
+          },
+        ]),
+      )
+      .then((raw) => {
+        if (voicesEpochRef.current !== epoch) return;
+        const parsed = parseRemoteVoiceVoicesResult(raw);
+        if (parsed && parsed.voices.length > 0) {
+          setSpeechVoices(parsed.voices);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (voicesEpochRef.current === epoch) setSpeechVoicesLoading(false);
+      });
+  }, [
+    activeSpeechModel,
+    activeSpeechSelectionKey,
+    deviceId,
+    effectiveV2Mode,
+    globalSpeechSelection,
+    invoke,
+    isV2,
+    online,
+    openLink,
+    visible,
+  ]);
 
   const visibleModels = useMemo(
     () => visibleRemoteVoiceModels(models, selection, previousSelection),
@@ -257,6 +372,123 @@ function MobileVoiceSettingsSheetContent({
 
   const selectedKey = selection ? remoteVoiceSelectionKey(selection) : null;
   const controlsDisabled = loading || saving || !online;
+
+  // V2 simplified companion override helpers.
+  const globalRealtimeModel = useMemo(
+    () => findRemoteVoiceModel(models, globalRealtimeSelection),
+    [models, globalRealtimeSelection],
+  );
+  const v2VoiceOptions = useMemo<RemoteVoiceCallVoiceOption[]>(() => {
+    if (effectiveV2Mode === 'speech') {
+      return speechVoices.length > 0 ? speechVoices : activeSpeechModel?.voices ?? [];
+    }
+    if (!globalRealtimeSelection) return [];
+    return resolveRemoteVoiceOptions(globalRealtimeModel, globalRealtimeSelection.protocol);
+  }, [activeSpeechModel, effectiveV2Mode, globalRealtimeModel, globalRealtimeSelection, speechVoices]);
+
+  const activeSpeechCompatKey = speechModelCompatibilityKey(globalSpeechSelection);
+  const v2OverrideVoice = useMemo(() => {
+    if (!companionOverride) return null;
+    if (effectiveV2Mode === 'speech') {
+      if (!companionOverride.speechVoice) return null;
+      if (
+        companionOverride.speechModelKey &&
+        activeSpeechCompatKey &&
+        companionOverride.speechModelKey !== activeSpeechCompatKey
+      ) {
+        return null;
+      }
+      return companionOverride.speechVoice;
+    }
+    if (!companionOverride.realtimeVoice) return null;
+    if (
+      companionOverride.realtimeProtocol &&
+      globalRealtimeSelection?.protocol &&
+      companionOverride.realtimeProtocol !== globalRealtimeSelection.protocol
+    ) {
+      return null;
+    }
+    return companionOverride.realtimeVoice;
+  }, [activeSpeechCompatKey, companionOverride, effectiveV2Mode, globalRealtimeSelection?.protocol]);
+
+  const v2GlobalVoice =
+    effectiveV2Mode === 'speech'
+      ? globalSpeechSelection?.voice ?? activeSpeechModel?.defaultVoice ?? ''
+      : globalRealtimeSelection?.voice ?? '';
+  const v2HasCustomOverrideVoice =
+    Boolean(v2OverrideVoice) && !v2VoiceOptions.some((option) => option.id === v2OverrideVoice);
+  const v2HasAnyOverride = Boolean(
+    companionOverride?.mode || companionOverride?.realtimeVoice || companionOverride?.speechVoice,
+  );
+  const v2HasEffectiveModel =
+    effectiveV2Mode === 'speech' ? Boolean(globalSpeechSelection) : Boolean(globalRealtimeSelection);
+
+  const globalModelSummary = useMemo(() => {
+    if (globalMode === 'speech') {
+      if (activeSpeechModel) {
+        return [activeSpeechModel.name, activeSpeechModel.providerName].filter(Boolean).join(' · ');
+      }
+      return globalSpeechSelection?.modelId ?? t('message.voiceCall.settings.defaultNone');
+    }
+    if (globalRealtimeModel) return formatModelTitle(globalRealtimeModel);
+    return globalRealtimeSelection?.modelId ?? t('message.voiceCall.settings.defaultNone');
+  }, [
+    activeSpeechModel,
+    formatModelTitle,
+    globalMode,
+    globalRealtimeModel,
+    globalRealtimeSelection,
+    globalSpeechSelection,
+    t,
+  ]);
+
+  const selectV2ModeOverride = useCallback(
+    (modeOverride: RemoteVoiceCallMode | undefined) => {
+      const next: RemoteVoiceCallCompanionOverride = {
+        ...(companionOverride ?? {}),
+      };
+      if (modeOverride) next.mode = modeOverride;
+      else delete next.mode;
+      const isEmpty = !next.mode && !next.realtimeVoice && !next.speechVoice;
+      void persistOverride(isEmpty ? null : next);
+    },
+    [companionOverride, persistOverride],
+  );
+
+  const selectV2VoiceOverride = useCallback(
+    (voice: string | null) => {
+      const next: RemoteVoiceCallCompanionOverride = {
+        ...(companionOverride ?? {}),
+      };
+      const trimmed = voice?.trim() ?? '';
+      if (effectiveV2Mode === 'speech') {
+        if (trimmed) {
+          next.speechVoice = trimmed;
+          if (activeSpeechCompatKey) next.speechModelKey = activeSpeechCompatKey;
+        } else {
+          delete next.speechVoice;
+          delete next.speechModelKey;
+        }
+      } else if (trimmed) {
+        next.realtimeVoice = trimmed;
+        if (globalRealtimeSelection?.protocol) {
+          next.realtimeProtocol = globalRealtimeSelection.protocol;
+        }
+      } else {
+        delete next.realtimeVoice;
+        delete next.realtimeProtocol;
+      }
+      const isEmpty = !next.mode && !next.realtimeVoice && !next.speechVoice;
+      void persistOverride(isEmpty ? null : next);
+    },
+    [
+      activeSpeechCompatKey,
+      companionOverride,
+      effectiveV2Mode,
+      globalRealtimeSelection?.protocol,
+      persistOverride,
+    ],
+  );
 
   return (
     <Modal
@@ -365,6 +597,295 @@ function MobileVoiceSettingsSheetContent({
             <View style={styles.loadingBox}>
               <ActivityIndicator color={colors.textSecondary} />
             </View>
+          ) : data && isV2 ? (
+            <>
+              <View style={styles.section} testID="voiceSettings.globalSummary">
+                <View style={styles.sectionHeaderRow}>
+                  <Text accessibilityRole="header" style={styles.sectionLabel}>
+                    {t('message.voiceCall.settings.globalCurrentSection')}
+                  </Text>
+                  {saving ? <ActivityIndicator size="small" color={colors.textSecondary} /> : null}
+                </View>
+                <View style={styles.card}>
+                  <View style={styles.row}>
+                    <View style={styles.rowTextGroup}>
+                      <Text style={styles.rowTitle} numberOfLines={1}>
+                        {globalMode === 'speech'
+                          ? t('message.voiceCall.settings.modeSpeech')
+                          : t('message.voiceCall.settings.modeRealtime')}
+                      </Text>
+                      <Text style={styles.rowSubtitle} numberOfLines={2}>
+                        {[globalModelSummary, v2GlobalVoice].filter(Boolean).join(' · ')}
+                      </Text>
+                    </View>
+                  </View>
+                  {onOpenGlobalVoiceSettings ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={onOpenGlobalVoiceSettings}
+                      style={({ pressed }) => [
+                        styles.row,
+                        styles.rowDivider,
+                        pressed && styles.pressed,
+                      ]}
+                      testID="voiceSettings.openGlobal"
+                    >
+                      <Text style={styles.rowTitle}>
+                        {t('message.voiceCall.settings.editGlobalVoice')}
+                      </Text>
+                      <ChevronRight
+                        size={iconSize.sm}
+                        strokeWidth={iconStroke.regular}
+                        color={colors.textTertiary}
+                      />
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+
+              {data.voiceOverrideFallback ? (
+                <View style={styles.banner}>
+                  <Text style={styles.bannerText}>
+                    {t('message.voiceCall.settings.voiceFallbackNotice')}
+                  </Text>
+                </View>
+              ) : null}
+
+              <View style={styles.section} testID="voiceSettings.override.modeSection">
+                <Text accessibilityRole="header" style={styles.sectionLabel}>
+                  {t('message.voiceCall.settings.companionModeSection')}
+                </Text>
+                <View style={styles.card}>
+                  {(
+                    [
+                      {
+                        key: 'follow',
+                        value: undefined,
+                        title: t('message.voiceCall.settings.followGlobal'),
+                        subtitle:
+                          globalMode === 'speech'
+                            ? t('message.voiceCall.settings.modeSpeech')
+                            : t('message.voiceCall.settings.modeRealtime'),
+                      },
+                      {
+                        key: 'realtime',
+                        value: 'realtime' as const,
+                        title: t('message.voiceCall.settings.modeRealtime'),
+                        subtitle: t('message.voiceCall.settings.modeRealtimeShort'),
+                      },
+                      {
+                        key: 'speech',
+                        value: 'speech' as const,
+                        title: t('message.voiceCall.settings.modeSpeech'),
+                        subtitle: t('message.voiceCall.settings.modeSpeechShort'),
+                      },
+                    ] as const
+                  ).map((option, index) => {
+                    const checked = companionOverride?.mode === option.value;
+                    return (
+                      <Pressable
+                        key={option.key}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked, disabled: controlsDisabled }}
+                        disabled={controlsDisabled}
+                        onPress={() => selectV2ModeOverride(option.value)}
+                        style={({ pressed }) => [
+                          styles.row,
+                          index > 0 && styles.rowDivider,
+                          pressed && styles.pressed,
+                        ]}
+                        testID={`voiceSettings.override.mode.${option.key}`}
+                      >
+                        <View style={styles.rowTextGroup}>
+                          <Text style={styles.rowTitle}>{option.title}</Text>
+                          <Text style={styles.rowSubtitle} numberOfLines={2}>
+                            {option.subtitle}
+                          </Text>
+                        </View>
+                        {checked ? (
+                          <Check
+                            size={iconSize.md}
+                            strokeWidth={iconStroke.medium}
+                            color={colors.textPrimary}
+                          />
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={styles.section} testID="voiceSettings.override.voiceSection">
+                <View style={styles.sectionHeaderRow}>
+                  <Text accessibilityRole="header" style={styles.sectionLabel}>
+                    {t('message.voiceCall.settings.companionVoiceSection')}
+                  </Text>
+                  {speechVoicesLoading ? (
+                    <ActivityIndicator size="small" color={colors.textSecondary} />
+                  ) : null}
+                </View>
+                {v2HasEffectiveModel ? (
+                  <>
+                    <View style={styles.card}>
+                      <Pressable
+                        accessibilityRole="radio"
+                        accessibilityState={{
+                          checked: v2OverrideVoice === null,
+                          disabled: controlsDisabled,
+                        }}
+                        disabled={controlsDisabled}
+                        onPress={() => selectV2VoiceOverride(null)}
+                        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+                        testID="voiceSettings.voice.follow"
+                      >
+                        <View style={styles.rowTextGroup}>
+                          <Text style={styles.rowTitle}>
+                            {t('message.voiceCall.settings.followGlobal')}
+                          </Text>
+                          {v2GlobalVoice ? (
+                            <Text style={styles.rowSubtitle} numberOfLines={1}>
+                              {v2GlobalVoice}
+                            </Text>
+                          ) : null}
+                        </View>
+                        {v2OverrideVoice === null ? (
+                          <Check
+                            size={iconSize.md}
+                            strokeWidth={iconStroke.medium}
+                            color={colors.textPrimary}
+                          />
+                        ) : null}
+                      </Pressable>
+
+                      {v2VoiceOptions.map((option) => {
+                        const selected = v2OverrideVoice === option.id;
+                        return (
+                          <Pressable
+                            key={option.id}
+                            accessibilityRole="radio"
+                            accessibilityState={{ checked: selected, disabled: controlsDisabled }}
+                            disabled={controlsDisabled}
+                            onPress={() => selectV2VoiceOverride(option.id)}
+                            style={({ pressed }) => [
+                              styles.row,
+                              styles.rowDivider,
+                              pressed && styles.pressed,
+                            ]}
+                            testID={`voiceSettings.voice.${option.id}`}
+                          >
+                            <Text style={styles.rowTitle}>{option.name}</Text>
+                            {selected ? (
+                              <Check
+                                size={iconSize.md}
+                                strokeWidth={iconStroke.medium}
+                                color={colors.textPrimary}
+                              />
+                            ) : null}
+                          </Pressable>
+                        );
+                      })}
+
+                      {v2HasCustomOverrideVoice && v2OverrideVoice ? (
+                        <View style={[styles.row, styles.rowDivider]}>
+                          <View style={styles.rowTextGroup}>
+                            <Text style={styles.rowTitle}>{v2OverrideVoice}</Text>
+                            <Text style={styles.rowSubtitle}>
+                              {t('message.voiceCall.settings.customVoiceActive')}
+                            </Text>
+                          </View>
+                          <Check
+                            size={iconSize.md}
+                            strokeWidth={iconStroke.medium}
+                            color={colors.textPrimary}
+                          />
+                        </View>
+                      ) : null}
+
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={controlsDisabled}
+                        onPress={() => {
+                          setManualOpen((prev) => !prev);
+                          if (!manualOpen) {
+                            setManualVoice(v2HasCustomOverrideVoice ? v2OverrideVoice ?? '' : '');
+                          }
+                        }}
+                        style={({ pressed }) => [
+                          styles.row,
+                          styles.rowDivider,
+                          pressed && styles.pressed,
+                        ]}
+                        testID="voiceSettings.voice.manualToggle"
+                      >
+                        <Text style={styles.rowSecondaryAction}>
+                          {t('message.voiceCall.settings.manualVoice')}
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    {manualOpen ? (
+                      <View style={styles.manualRow}>
+                        <TextInput
+                          accessibilityLabel={t('message.voiceCall.settings.manualVoicePlaceholder')}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          editable={!controlsDisabled}
+                          onChangeText={setManualVoice}
+                          onSubmitEditing={() => selectV2VoiceOverride(manualVoice)}
+                          placeholder={t('message.voiceCall.settings.manualVoicePlaceholder')}
+                          placeholderTextColor={colors.textPlaceholder}
+                          returnKeyType="done"
+                          style={styles.manualInput}
+                          value={manualVoice}
+                        />
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={controlsDisabled || !manualVoice.trim()}
+                          onPress={() => selectV2VoiceOverride(manualVoice)}
+                          style={({ pressed }) => [
+                            styles.manualSaveButton,
+                            (controlsDisabled || !manualVoice.trim()) && styles.disabled,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={styles.manualSaveLabel}>
+                            {t('message.voiceCall.settings.applyVoice')}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </>
+                ) : (
+                  <View style={styles.banner}>
+                    <Text style={styles.bannerText}>
+                      {t('message.voiceCall.settings.noModelsHint', { device: deviceName })}
+                    </Text>
+                  </View>
+                )}
+
+                {v2HasAnyOverride ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={controlsDisabled}
+                    onPress={() => void persistOverride(null)}
+                    style={({ pressed }) => [
+                      styles.resetButton,
+                      controlsDisabled && styles.disabled,
+                      pressed && styles.pressed,
+                    ]}
+                    testID="voiceSettings.override.reset"
+                  >
+                    <Text style={styles.resetButtonLabel}>
+                      {t('message.voiceCall.settings.restoreFollowGlobal')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                <Text style={styles.footnote}>
+                  {t('message.voiceCall.settings.companionOverrideFootnote')}
+                </Text>
+              </View>
+            </>
           ) : data ? (
             <>
               <View style={styles.section}>
@@ -799,6 +1320,21 @@ const makeStyles = (colors: ThemeColors) =>
     manualSaveLabel: {
       ...textStyles.bodySmall,
       color: colors.ctaText,
+      fontWeight: fontWeight.medium,
+    },
+    resetButton: {
+      alignItems: 'center',
+      backgroundColor: colors.surfaceElevated,
+      borderColor: colors.border,
+      borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
+      justifyContent: 'center',
+      minHeight: 44,
+      paddingHorizontal: spacing.lg,
+    },
+    resetButtonLabel: {
+      ...textStyles.bodySmall,
+      color: colors.textSecondary,
       fontWeight: fontWeight.medium,
     },
     disabled: {

@@ -122,7 +122,7 @@ export class VoiceConversationController {
   constructor(
     private readonly deps: {
       api: VoiceConversationApi;
-      botId: string;
+      botId?: string;
       sessionId: string;
       /** Read the latest task/queue/background activity, including at expiry. */
       isTaskBusy(): boolean;
@@ -588,7 +588,7 @@ export class VoiceConversationController {
       const opening = this.deps.api.start({
         ...selection,
         callId: this.callId,
-        botId: this.deps.botId,
+        ...(this.deps.botId ? { botId: this.deps.botId } : {}),
         sessionId: this.deps.sessionId,
       });
       this.pendingStart = opening

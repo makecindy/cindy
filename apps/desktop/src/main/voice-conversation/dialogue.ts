@@ -18,8 +18,16 @@ import {
 } from '../localDb/ipc/messages.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { extractText as extractStoredMessageText } from '../sessionTaskSummary.logic.js';
-import { requestExplicitUtilityText } from '../utility-model/oneShotCandidates.js';
-import { isVoiceCompanionBindingValid, readVoiceCompanionRoute } from './semanticExit.js';
+import {
+  requestExplicitUtilityText,
+  requestUtilityText,
+} from '../utility-model/oneShotCandidates.js';
+import {
+  isVoiceCompanionBindingValid,
+  isVoiceSessionBindingValid,
+  readVoiceCompanionRoute,
+  readVoiceSessionRoute,
+} from './semanticExit.js';
 import {
   dispatchVoiceTask,
   readVoiceCallMemory,
@@ -141,7 +149,7 @@ export class CompanionCallDialogue {
   constructor(
     private readonly input: {
       callId: string;
-      botId: string;
+      botId?: string;
       sessionId: string;
       mode?: 'speech' | 'realtime';
       emit(record: VoiceCallRecord): void;
@@ -153,11 +161,27 @@ export class CompanionCallDialogue {
     },
   ) {}
 
-  private async hasValidCompanionBinding(): Promise<boolean> {
-    if (typeof isVoiceCompanionBindingValid === 'function') {
-      return isVoiceCompanionBindingValid(this.input.botId, this.input.sessionId);
+  private async readActiveRoute() {
+    if (this.input.botId) {
+      return readVoiceCompanionRoute(this.input.botId, this.input.sessionId);
     }
-    return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId));
+    if (typeof readVoiceSessionRoute === 'function') {
+      return readVoiceSessionRoute(this.input.sessionId);
+    }
+    return null;
+  }
+
+  private async hasValidTargetBinding(): Promise<boolean> {
+    if (this.input.botId) {
+      if (typeof isVoiceCompanionBindingValid === 'function') {
+        return isVoiceCompanionBindingValid(this.input.botId, this.input.sessionId);
+      }
+      return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId));
+    }
+    if (typeof isVoiceSessionBindingValid === 'function') {
+      return isVoiceSessionBindingValid(this.input.sessionId);
+    }
+    return Boolean(await this.readActiveRoute());
   }
 
   private current = (): boolean =>
@@ -233,24 +257,110 @@ export class CompanionCallDialogue {
 
   async start(): Promise<void> {
     this.assertActive();
-    const route = await readVoiceCompanionRoute(this.input.botId, this.input.sessionId);
-    const bindingValid = route !== null || (this.input.mode === 'realtime' && (await this.hasValidCompanionBinding()));
+    const isCompanion = Boolean(this.input.botId);
+    const route = await this.readActiveRoute();
+    const bindingValid = isCompanion
+      ? route !== null || (this.input.mode === 'realtime' && (await this.hasValidTargetBinding()))
+      : await this.hasValidTargetBinding();
     if (!bindingValid || !this.db) throw new Error('call_model_unavailable');
-    const profile = await this.db.client.queryOne<{
-      name: string;
-      identity: string;
-      configuration: string;
-      clearedAt: number | null;
-    }>(
-      `SELECT p.display_name AS name, v.identity_source AS identity, v.capabilities_json AS configuration,
-        s.cleared_at AS clearedAt FROM bot_profiles p
-        JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
-        JOIN sessions s ON s.id = p.canonical_session_id
-        WHERE p.id = ? AND s.id = ?`,
-      [this.input.botId, this.input.sessionId],
-    );
-    if (!profile) throw new Error('call_profile_unavailable');
-    this.clearBoundary = profile.clearedAt;
+
+    let name = 'Cindy';
+    let identity = '';
+    let userContext = '';
+    let botMemory = '';
+    let userMemory = '';
+    let taskTitle: string | undefined;
+    let projectName: string | undefined;
+    let workingDir: string | undefined;
+
+    if (isCompanion && this.input.botId) {
+      const profile = await this.db.client.queryOne<{
+        name: string;
+        identity: string;
+        configuration: string;
+        clearedAt: number | null;
+      }>(
+        `SELECT p.display_name AS name, v.identity_source AS identity, v.capabilities_json AS configuration,
+          s.cleared_at AS clearedAt FROM bot_profiles p
+          JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
+          JOIN sessions s ON s.id = p.canonical_session_id
+          WHERE p.id = ? AND s.id = ?`,
+        [this.input.botId, this.input.sessionId],
+      );
+      if (!profile) throw new Error('call_profile_unavailable');
+      this.clearBoundary = profile.clearedAt;
+      name = profile.name;
+      identity = profile.identity;
+      try {
+        const config = JSON.parse(profile.configuration) as {
+          userContextSource?: unknown;
+          memory?: boolean;
+        };
+        if (typeof config.userContextSource === 'string')
+          userContext = config.userContextSource.slice(0, 16_000);
+        if (config.memory !== false) {
+          botMemory = (await readVoiceCallMemory(this.input.botId).catch(() => '')).slice(0, 16_000);
+          try {
+            if (typeof readVoiceCallUserMemory === 'function') {
+              userMemory = (await readVoiceCallUserMemory().catch(() => '')).slice(0, 16_000);
+            }
+          } catch {
+            userMemory = '';
+          }
+        }
+      } catch {
+        /* Identity still works with an old incomplete profile. */
+      }
+    } else {
+      let sessionRow: {
+        title?: string | null;
+        workspaceKind?: string | null;
+        workingDir?: string | null;
+        projectDir?: string | null;
+        summary?: string | null;
+        clearedAt: number | null;
+      } | null = null;
+      try {
+        sessionRow =
+          (await this.db.client.queryOne<{
+            title: string | null;
+            workspaceKind: string | null;
+            workingDir: string | null;
+            projectDir: string | null;
+            summary: string | null;
+            clearedAt: number | null;
+          }>(
+            `SELECT title, workspace_kind AS workspaceKind, working_dir AS workingDir,
+              project_dir AS projectDir, summary, cleared_at AS clearedAt
+            FROM sessions WHERE id = ?`,
+            [this.input.sessionId],
+          )) ?? null;
+      } catch {
+        sessionRow =
+          (await this.db.client.queryOne<{ clearedAt: number | null }>(
+            'SELECT cleared_at AS clearedAt FROM sessions WHERE id = ?',
+            [this.input.sessionId],
+          )) ?? null;
+      }
+      if (!sessionRow) throw new Error('call_profile_unavailable');
+      this.clearBoundary = sessionRow.clearedAt;
+      taskTitle = (sessionRow.title ?? '').trim() || undefined;
+      const dir =
+        sessionRow.workspaceKind === 'dialogue'
+          ? ''
+          : (sessionRow.projectDir || sessionRow.workingDir || '').trim();
+      workingDir = dir || undefined;
+      projectName = dir ? path.basename(dir) : undefined;
+      identity = (sessionRow.summary ?? '').trim().slice(0, 16_000);
+      try {
+        if (typeof readVoiceCallUserMemory === 'function') {
+          userMemory = (await readVoiceCallUserMemory().catch(() => '')).slice(0, 16_000);
+        }
+      } catch {
+        userMemory = '';
+      }
+    }
+
     const recent = await this.db.client.query<{ role: string; content: string; createdAt?: number | string | null }>(
       `SELECT role, content, created_at AS createdAt FROM messages WHERE session_id = ? AND rewind_at IS NULL
         AND role IN ('user','assistant') AND content NOT IN ('','""')
@@ -258,29 +368,6 @@ export class CompanionCallDialogue {
       [this.input.sessionId, this.clearBoundary, this.clearBoundary],
     );
     this.assertActive();
-    let userContext = '';
-    let botMemory = '';
-    let userMemory = '';
-    try {
-      const config = JSON.parse(profile.configuration) as {
-        userContextSource?: unknown;
-        memory?: boolean;
-      };
-      if (typeof config.userContextSource === 'string')
-        userContext = config.userContextSource.slice(0, 16_000);
-      if (config.memory !== false) {
-        botMemory = (await readVoiceCallMemory(this.input.botId).catch(() => '')).slice(0, 16_000);
-        try {
-          if (typeof readVoiceCallUserMemory === 'function') {
-            userMemory = (await readVoiceCallUserMemory().catch(() => '')).slice(0, 16_000);
-          }
-        } catch {
-          userMemory = '';
-        }
-      }
-    } catch {
-      /* Identity still works with an old incomplete profile. */
-    }
     const activeTasks = await this.readActiveTasksSnapshot();
     this.assertActive();
     const locale = (() => {
@@ -317,14 +404,18 @@ export class CompanionCallDialogue {
     })();
     this.isChineseCall =
       (typeof locale === 'string' && /^zh(?:[-_]|$)/i.test(locale.trim())) ||
-      (!locale && /[\u4e00-\u9fff]/.test(`${profile.name}\n${profile.identity}`));
+      (!locale && /[\u4e00-\u9fff]/.test(`${name}\n${taskTitle ?? ''}\n${identity}`));
     this.transcriptionLanguageValue = resolveVoiceTranscriptionLanguage(
       voiceSettings?.language,
       locale,
     );
     this.nativeReference = {
-      companionName: profile.name,
-      identity: profile.identity,
+      companionName: name,
+      identity,
+      ...(!isCompanion ? { targetKind: 'session' as const } : {}),
+      ...(taskTitle ? { taskTitle } : {}),
+      ...(projectName ? { projectName } : {}),
+      ...(workingDir ? { workingDir } : {}),
       ...(userName ? { userName } : {}),
       ...(userContext ? { userContext } : {}),
       ...(locale ? { locale } : {}),
@@ -340,19 +431,54 @@ export class CompanionCallDialogue {
     // Rely on `transcription.language` + `noise_reduction: near_field` instead.
     this.transcriptionPromptText = '';
     const legacyMemory = [userMemory, botMemory].filter(Boolean).join('\n\n');
+    const contextIdentity = isCompanion
+      ? `${name}\n${identity}\n${userContext}`
+      : [
+          `Cindy`,
+          taskTitle ? `Task: ${taskTitle}` : '',
+          projectName ? `Project: ${projectName}` : '',
+          identity,
+        ]
+          .filter(Boolean)
+          .join('\n');
     this.context = new VoiceCallContext({
       callId: this.input.callId,
-      identity: `${profile.name}\n${profile.identity}\n${userContext}`.slice(0, 32_000),
+      identity: contextIdentity.slice(0, 32_000),
       reference: JSON.stringify({
         mainChat,
         memoryIndex: legacyMemory,
         ...(activeTasks.length ? { activeTasks } : {}),
       }).slice(-40_000),
       generate: async (prompt, systemPrompt, signal, onText) => {
-        if (!route) throw new Error('call_model_unavailable');
-        const result = await requestExplicitUtilityText(prompt, {
-          source: 'voice-dialogue', sessionId: this.input.sessionId,
-          ...route,
+        if (route) {
+          const result = await requestExplicitUtilityText(prompt, {
+            source: 'voice-dialogue',
+            sessionId: this.input.sessionId,
+            ...route,
+            systemPrompt,
+            signal,
+            maxTokens: 4_096,
+            timeoutMs: 60_000,
+            disableReasoning: true,
+            onText,
+            beforeDispatch: async () => {
+              if (!this.current() || this.ended) return false;
+              const latest = await this.readActiveRoute();
+              return (
+                this.current() && !this.ended && JSON.stringify(latest) === JSON.stringify(route)
+              );
+            },
+          });
+          if (!result.ok) throw new Error('call_response_failed');
+          return result.text;
+        }
+        if (isCompanion || typeof requestUtilityText !== 'function') {
+          throw new Error('call_model_unavailable');
+        }
+        const { getMaker } = await import('../maker-host/index.js');
+        const result = await requestUtilityText(getMaker(), prompt, {
+          source: 'voice-dialogue',
+          sessionId: this.input.sessionId,
           systemPrompt,
           signal,
           maxTokens: 4_096,
@@ -361,10 +487,7 @@ export class CompanionCallDialogue {
           onText,
           beforeDispatch: async () => {
             if (!this.current() || this.ended) return false;
-            const latest = await readVoiceCompanionRoute(this.input.botId, this.input.sessionId);
-            return (
-              this.current() && !this.ended && JSON.stringify(latest) === JSON.stringify(route)
-            );
+            return this.current() && !this.ended && (await this.hasValidTargetBinding());
           },
         });
         if (!result.ok) throw new Error('call_response_failed');
@@ -387,7 +510,7 @@ export class CompanionCallDialogue {
           if (
             !row ||
             row.clearedAt !== this.clearBoundary ||
-            !(await this.hasValidCompanionBinding())
+            !(await this.hasValidTargetBinding())
           )
             throw new Error('call_binding_changed');
           this.assertCurrent();

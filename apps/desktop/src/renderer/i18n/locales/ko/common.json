@@ -1850,7 +1850,7 @@
       "usage": "사용 기록",
       "personalization": "개인화",
       "apiKeys": "도구 키",
-      "voiceInput": "음성 입력",
+      "voiceInput": "음성",
       "shortcuts": "키보드 단축키",
       "agentIsland": "Dynamic Island",
       "import": "세션 가져오기",
@@ -1893,7 +1893,7 @@
       "linkOpen": "링크 열기",
       "streamFade": "답변 애니메이션",
       "compatMode": "팁",
-      "voiceInput": "음성 입력",
+      "voiceInput": "음성",
       "import": "세션 가져오기",
       "providers": "제공자",
       "remote": "원격 머신",
@@ -3075,8 +3075,8 @@
       "hideKey": "키 숨기기"
     },
     "voiceInput": {
-      "title": "음성 입력",
-      "description": "인식 언어, 마이크, 단축키, 음성 정리, 음성 입력 중 음소거를 설정합니다.",
+      "title": "음성",
+      "description": "전역 음성 대화, 공유 인식 기능(마이크, 언어, 성문, 사전) 및 음성 입력 기본 설정을 구성합니다.",
       "saveFailed": "음성 입력 설정을 저장하지 못했습니다: {{message}}",
       "sections": {
         "serviceSource": "서비스 소스",
@@ -3085,7 +3085,11 @@
         "preferences": "환경설정",
         "usageData": "사용량",
         "speakerFilter": "성문 필터",
-        "offlineAsr": "오프라인 인식"
+        "offlineAsr": "오프라인 인식",
+        "conversation": "음성 대화",
+        "shared": "공유 인식 및 오디오",
+        "dictionary": "개인 음성 사전",
+        "dictation": "음성 받아쓰기"
       },
       "serviceSource": {
         "label": "음성 서비스",
@@ -3269,7 +3273,7 @@
         },
         "dictionary": {
           "label": "사용자 지정 사전",
-          "hint": "자주 쓰는 이름, 제품명, 전문 용어, 잘못 인식되기 쉬운 단어를 넣으면 정리할 때 우선 참고합니다.",
+          "hint": "자주 쓰는 이름, 제품명, 전문 용어나 오인식 단어를 등록하면 음성 대화와 받아쓰기 다듬기에 우선 반영됩니다.",
           "ariaLabel": "사용자 지정 사전",
           "autoLearning": {
             "label": "자동 학습",
@@ -3502,6 +3506,37 @@
             "unavailable": "지금은 인식 모델을 가져올 수 없습니다. 잠시 후 다시 시도하세요."
           }
         }
+      },
+      "conversation": {
+        "caption": "모든 일반 작업의 음성 모드와 메시지 읽어주기에 적용됩니다. 동반자는 기본적으로 이를 따르며 대화 방식이나 음색만 개별 재정의할 수 있습니다.",
+        "mode": {
+          "label": "기본 대화 방식",
+          "hint": "실시간 음성은 저지연 양방향 통화를, 음성 합성은 작업 채팅 모델과 TTS 재생을 사용합니다.",
+          "realtime": "실시간 음성",
+          "speech": "음성 합성"
+        },
+        "realtimeModel": {
+          "label": "실시간 음성 모델",
+          "hint": "양방향 실시간 음성 통화에 사용됩니다."
+        },
+        "speechModel": {
+          "label": "음성 합성 모델",
+          "hint": "음성 합성 통화와 메시지 읽어주기에 사용됩니다."
+        },
+        "voice": {
+          "label": "기본 음색",
+          "hint": "선택 메뉴에서 바로 음색을 미리 들을 수 있습니다."
+        },
+        "sentencePlayback": {
+          "label": "문장 단위 재생"
+        },
+        "byok": {
+          "label": "모델 제공자 관리(BYOK)"
+        },
+        "secondarySpeechTitle": "보조: 음성 합성 및 메시지 읽어주기",
+        "secondarySpeechHint": "메시지 읽어주기와 음성 합성으로 재정의된 동반자에 사용됩니다.",
+        "secondaryRealtimeTitle": "보조: 실시간 음성 모델 및 음색",
+        "secondaryRealtimeHint": "실시간 음성으로 재정의된 동반자에 사용됩니다."
       }
     },
     "sessionImport": {
@@ -14133,6 +14168,20 @@
       "callHistoryTitle": "음성 통화",
       "you": "나",
       "companion": "동반자",
+      "companionOverride": {
+        "globalSummaryTitle": "현재 전역 음성 설정",
+        "globalUnconfigured": "구성된 음성 모델이 없습니다",
+        "openGlobalSettings": "전역 음성 설정 수정",
+        "modeLabel": "대화 방식",
+        "modeHint": "기본적으로 전역 설정을 따릅니다. 이 동반자만 실시간 음성 또는 음성 합성으로 고정할 수 있습니다.",
+        "followGlobalMode": "전역 따르기({{mode}})",
+        "voiceLabel": "동반자 음색",
+        "followGlobalVoice": "전역 따르기({{voice}})",
+        "voiceFallbackNotice": "저장된 사용자 지정 음색이 현재 전역 모델과 호환되지 않아 전역 음색으로 대체되었습니다.",
+        "modeModelUnavailable": "이 대화 방식에 구성된 모델이 없습니다. 전역 음성 설정에서 구성하세요.",
+        "resetToGlobal": "전역 따르기로 복원",
+        "footerHint": "여기에는 이 동반자의 대화 방식과 음색 재정의만 저장됩니다. 모델, 속도, 문장 재생은 설정 → 음성에서 관리합니다."
+      },
       "callInProgress": "통화 중",
       "callSendFailed": "전송하지 못했습니다. 말한 내용은 보관됩니다.",
       "handoff": {
@@ -14145,7 +14194,15 @@
       "taskFromCall": "통화에서 전달한 작업",
       "viewTaskProgress": "진행 상황 보기",
       "liveDraft": "음성 인식 중",
-      "questionDraft": "확인 대기 중"
+      "questionDraft": "확인 대기 중",
+      "refreshModels": "음성 모델 새로고침",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "새 답장",

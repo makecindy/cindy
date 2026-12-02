@@ -49,7 +49,10 @@
       "dismiss": "Cerrar",
       "showTranscript": "Ver transcripción",
       "hideTranscript": "Ocultar transcripción",
-      "openConversation": "Abrir conversación"
+      "openConversation": "Abrir conversación",
+      "collapse": "Contraer barra de llamada",
+      "expand": "Expandir barra de llamada",
+      "sendUtterance": "Enviar frase ahora"
     },
     "notice": {
       "reconnecting": "Se perdió la conexión de voz. Reconectando ({{attempt}}/{{max}})…",
@@ -66,10 +69,11 @@
       "permission": "Se requiere permiso de micrófono. Actívalo en los ajustes del sistema e inténtalo de nuevo.",
       "microphone": "No se pudo iniciar el micrófono. Comprueba el dispositivo de audio e inténtalo de nuevo.",
       "busy": "Ya hay otra llamada de voz activa. Termínala primero para iniciar una nueva.",
-      "modelUnavailable": "No hay ningún modelo de voz en tiempo real disponible en tu ordenador. Revisa los ajustes de voz en escritorio.",
+      "modelUnavailable": "No hay un modelo de voz configurado en tu ordenador. Revisa Ajustes → Voz.",
       "hostOffline": "Tu ordenador está desconectado. Recupera la conexión e inténtalo de nuevo.",
       "invalidCompanion": "Las llamadas de voz no están disponibles en esta conversación.",
-      "connection": "Se perdió la conexión de voz. Toca Reconectar para volver a intentarlo."
+      "connection": "Se perdió la conexión de voz. Toca Reconectar para volver a intentarlo.",
+      "invalidSession": "Esta tarea no está disponible o no admite llamadas de voz."
     },
     "settings": {
       "title": "Ajustes de llamada de voz",
@@ -101,7 +105,19 @@
       "hostUpgrade": "Cindy en “{{device}}” aún no admite ajustes de voz desde el móvil. Actualiza la app de escritorio.",
       "loadFailed": "No se pudieron cargar los ajustes de voz. Inténtalo de nuevo.",
       "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
-      "retry": "Reintentar"
+      "retry": "Reintentar",
+      "globalCurrentSection": "Configuración global de voz actual",
+      "editGlobalVoice": "Editar configuración global",
+      "voiceFallbackNotice": "La voz personalizada no es compatible con el modelo global actual y volvió a la voz global.",
+      "companionModeSection": "Modo de conversación del amigo",
+      "companionVoiceSection": "Voz del amigo",
+      "followGlobal": "Seguir global",
+      "modeRealtime": "Voz en tiempo real",
+      "modeRealtimeShort": "Audio bidireccional de baja latencia",
+      "modeSpeech": "Síntesis de voz",
+      "modeSpeechShort": "Usa el modelo de chat con TTS",
+      "restoreFollowGlobal": "Volver a seguir global",
+      "companionOverrideFootnote": "Aquí solo se guardan el modo y la voz de este amigo. Modelos y velocidad se gestionan en los ajustes globales de voz."
     }
   },
   "piSubagentControl": {

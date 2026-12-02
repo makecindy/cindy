@@ -478,4 +478,65 @@ describe('MobileVoiceCallController', () => {
     expect(listener).toHaveBeenCalledTimes(2);
     await h.controller.end();
   });
+
+  it('starts ordinary local sessions without botId, classifies v1 invalid_request as unsupported_host, and handles speech mode finishUtterance', async () => {
+    // Ordinary local session in speech mode: omits botId on start and supports finishUtterance.
+    const invokeSpeech = vi.fn(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op?: string } | undefined;
+      if (req?.op === 'start') {
+        return {
+          callId: 'call-speech',
+          mode: 'speech',
+          inputGeneration: 1,
+          modelName: 'GPT-4o Mini TTS',
+          voice: 'alloy',
+          sampleRate: 16_000,
+          playbackSampleRate: 24_000,
+        };
+      }
+      return { ok: true };
+    });
+    const h = makeHarness({
+      botId: undefined,
+      invoke: invokeSpeech as unknown as MobileVoiceCallControllerDeps['invoke'],
+    });
+    await h.controller.start();
+    expect(h.controller.getSnapshot()).toMatchObject({
+      phase: 'listening',
+      mode: 'speech',
+      modelName: 'GPT-4o Mini TTS',
+    });
+    const startReq = invokeSpeech.mock.calls[0]?.[2]?.[0] as Record<string, unknown>;
+    expect(startReq.op).toBe('start');
+    expect('botId' in startReq).toBe(false);
+
+    // Host-driven realtime-interrupt in speech mode stops local playback without echoing interrupt back.
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'sp-1', level: 0.5, playedMs: 120 });
+    h.emitPush({ callId: 'call-1', event: { type: 'realtime-interrupt', throughResponse: 1 } });
+    await Promise.resolve();
+    expect(h.audioHandle.stopPlayback).toHaveBeenCalled();
+    expect(
+      invokeSpeech.mock.calls.some(([, , a]) => (a?.[0] as { op?: string })?.op === 'interrupt'),
+    ).toBe(false);
+
+    // finishUtterance sends op: 'finish-utterance'.
+    await h.controller.finishUtterance();
+    expect(
+      invokeSpeech.mock.calls.some(([, , a]) => (a?.[0] as { op?: string })?.op === 'finish-utterance'),
+    ).toBe(true);
+    await h.controller.end();
+
+    // Older Desktop v1 host returning invalid_request for ordinary session classifies as unsupported_host.
+    const legacy = makeHarness({
+      botId: undefined,
+      invoke: vi.fn(async () => {
+        throw new Error('invalid_request');
+      }),
+    });
+    await legacy.controller.start();
+    expect(legacy.controller.getSnapshot()).toMatchObject({
+      phase: 'error',
+      error: 'unsupported_host',
+    });
+  });
 });

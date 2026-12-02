@@ -111,6 +111,14 @@ function MobileVoiceCallTranscriptSheetContent({
         ? t('message.voiceCall.settings.cindyPro')
         : snapshot.modelName;
 
+  const isOrdinarySession = target.kind === 'session' || !target.botId;
+  const headerTitle = isOrdinarySession
+    ? target.botName
+    : t('message.voiceCall.inCallWith', { name: target.botName });
+  const assistantSpeakerLabel = isOrdinarySession
+    ? 'Cindy'
+    : target.botName;
+
   const openVoiceSettings = () => {
     mobileVoiceCallStore.openSettings(Platform.OS === 'ios');
   };
@@ -135,7 +143,7 @@ function MobileVoiceCallTranscriptSheetContent({
         <View style={styles.header}>
           <View style={styles.headerTitleGroup}>
             <Text style={styles.headerTitle} numberOfLines={1}>
-              {t('message.voiceCall.inCallWith', { name: target.botName })}
+              {headerTitle}
             </Text>
             <View style={styles.metaRow}>
               {startedAtMs ? (
@@ -215,7 +223,7 @@ function MobileVoiceCallTranscriptSheetContent({
                 return (
                   <View key={turn.id} style={styles.turnBlock}>
                     <Text style={styles.speakerLabel}>
-                      {turn.role === 'user' ? t('message.voiceCall.you') : target.botName}
+                      {turn.role === 'user' ? t('message.voiceCall.you') : assistantSpeakerLabel}
                     </Text>
                     {text ? (
                       <Text selectable style={styles.turnBody}>

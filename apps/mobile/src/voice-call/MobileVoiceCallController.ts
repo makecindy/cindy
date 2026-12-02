@@ -38,7 +38,8 @@ export type MobileVoiceCallErrorCode =
   | 'model_unavailable'
   | 'host_offline'
   | 'connection'
-  | 'invalid_companion';
+  | 'invalid_companion'
+  | 'invalid_session';
 
 export type MobileVoiceCallExitCountdown = {
   reason: 'farewell';
@@ -48,6 +49,7 @@ export type MobileVoiceCallExitCountdown = {
 export type MobileVoiceCallSnapshot = {
   phase: MobileVoiceCallPhase;
   callId: string | null;
+  mode?: 'realtime' | 'speech';
   muted: boolean;
   level: number;
   transcript: string;
@@ -66,7 +68,7 @@ export type MobileVoiceCallQuestionTarget = {
 
 export type MobileVoiceCallControllerDeps = {
   deviceId: string;
-  botId: string;
+  botId?: string;
   sessionId: string;
   locale?: string;
   isAudioSupported(): boolean;
@@ -155,7 +157,7 @@ function computePcm16Level(pcm: ArrayBuffer): number {
   return Math.min(1, rms * 3.8);
 }
 
-function classifyStartError(error: unknown): MobileVoiceCallErrorCode {
+function classifyStartError(error: unknown, isOrdinarySession = false): MobileVoiceCallErrorCode {
   const code =
     error && typeof error === 'object' && 'code' in error
       ? String((error as { code?: unknown }).code ?? '')
@@ -163,7 +165,8 @@ function classifyStartError(error: unknown): MobileVoiceCallErrorCode {
   const msg = error instanceof Error ? error.message : String(error ?? '');
   if (
     code === 'CHANNEL_NOT_ALLOWED' ||
-    msg.includes('CHANNEL_NOT_ALLOWED')
+    msg.includes('CHANNEL_NOT_ALLOWED') ||
+    (isOrdinarySession && msg.includes('invalid_request'))
   ) {
     return 'unsupported_host';
   }
@@ -177,12 +180,16 @@ function classifyStartError(error: unknown): MobileVoiceCallErrorCode {
   if (
     code === 'VOICE_MODEL_UNAVAILABLE' ||
     msg.includes('VOICE_MODEL_UNAVAILABLE') ||
-    msg.includes('model_unavailable')
+    msg.includes('model_unavailable') ||
+    msg.includes('speech_format_unsupported')
   ) {
     return 'model_unavailable';
   }
   if (msg.includes('invalid_companion')) {
     return 'invalid_companion';
+  }
+  if (msg.includes('invalid_session')) {
+    return 'invalid_session';
   }
   if (
     code === 'DEVICE_OFFLINE' ||
@@ -321,7 +328,7 @@ export class MobileVoiceCallController {
           {
             op: 'start',
             callId,
-            botId: this.deps.botId,
+            ...(this.deps.botId ? { botId: this.deps.botId } : {}),
             sessionId: this.deps.sessionId,
             ...(this.deps.locale ? { locale: this.deps.locale } : {}),
           },
@@ -332,7 +339,7 @@ export class MobileVoiceCallController {
       if (!isCurrent()) return;
       this.cleanupPush();
       this.callId = null;
-      this.fail(classifyStartError(error));
+      this.fail(classifyStartError(error, !this.deps.botId));
       return;
     }
 
@@ -345,6 +352,7 @@ export class MobileVoiceCallController {
     this.patch({
       phase: 'microphone',
       callId,
+      mode: started.mode ?? 'realtime',
       modelName: started.modelName,
       voice: started.voice,
     });
@@ -671,8 +679,10 @@ export class MobileVoiceCallController {
           const callId = this.callId;
           const itemId = this.activePlaybackItemId;
           const playedMs = this.activePlaybackPlayedMs;
+          const isSpeechMode = this.snapshot.mode === 'speech';
           void Promise.resolve(this.audio?.stopPlayback())
             .then((stopped) => {
+              if (isSpeechMode) return;
               if (!callId || this.callId !== callId || this.epoch !== epoch) return;
               const positionItemId = stopped?.itemId ?? itemId;
               return this.deps.invoke(this.deps.deviceId, DL_VOICE_CALL_CHANNEL, [{
@@ -838,6 +848,18 @@ export class MobileVoiceCallController {
             ...(itemId ? { position: { itemId, playedMs } } : {}),
           },
         ],
+        { noResultCache: true },
+      )
+      .catch(() => undefined);
+  }
+
+  async finishUtterance(): Promise<void> {
+    if (!this.callId || this.snapshot.mode !== 'speech') return;
+    await this.deps
+      .invoke(
+        this.deps.deviceId,
+        DL_VOICE_CALL_CHANNEL,
+        [{ op: 'finish-utterance', callId: this.callId }],
         { noResultCache: true },
       )
       .catch(() => undefined);
@@ -1017,13 +1039,13 @@ export class MobileVoiceCallController {
 export async function probeMobileVoiceCall(
   invoke: MobileVoiceCallControllerDeps['invoke'],
   deviceId: string,
-  botId: string,
+  botId: string | undefined,
   sessionId: string,
 ): Promise<RemoteVoiceCallProbeResult> {
   return invoke<RemoteVoiceCallProbeResult>(
     deviceId,
     DL_VOICE_CALL_CHANNEL,
-    [{ op: 'probe', botId, sessionId }],
+    [{ op: 'probe', ...(botId ? { botId } : {}), sessionId }],
     { noResultCache: true },
   );
 }

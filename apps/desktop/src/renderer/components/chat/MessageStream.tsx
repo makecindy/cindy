@@ -7615,6 +7615,7 @@ const MessageItem = memo(function MessageItem({
         data={message.systemCardData}
         sessionId={sessionId}
         workingDir={workingDir}
+        voiceCallAssistantLabel={simplifiedBotConversation ? undefined : 'Cindy'}
         // 「这条自愈记录此刻真的在飞吗」：main 持有 vendor-turn owner，只有旧端缺省该字段时
         // 才回落到兼容启发式；supported / unknown 不再依赖 Renderer 的 sticky memory。
         autoResumeInFlight={isAutoResumeRowInFlight({
@@ -7691,6 +7692,7 @@ const MessageItem = memo(function MessageItem({
             data={message.systemCardData}
             sessionId={sessionId}
             workingDir={workingDir}
+            voiceCallAssistantLabel={simplifiedBotConversation ? undefined : 'Cindy'}
           />
         );
         return simplifiedBotConversation && (message.systemCardType === 'bot-session-task'

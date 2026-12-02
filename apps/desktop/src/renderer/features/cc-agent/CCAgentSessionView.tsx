@@ -1239,11 +1239,15 @@ function CCAgentSessionContent({
   const voiceQuestionBridge = useRef<VoiceQuestionTarget | null>(null);
   const companionSettingsOpen = new URLSearchParams(location.search).get('settings') === '1';
   const openVoiceSettings = useCallback(() => {
+    if (!botChatIdentity) {
+      navigate('/settings?tab=voice-input');
+      return;
+    }
     const search = new URLSearchParams(location.search);
     search.set('settings', '1');
     search.set('settingsPage', 'voice');
     navigate(`${location.pathname}?${search.toString()}`);
-  }, [location.pathname, location.search, navigate]);
+  }, [botChatIdentity, location.pathname, location.search, navigate]);
   const showCenteredControlledBanner = hasControlledBanner && !controlledBannerCollapsed;
   // assistant 气泡左侧的伙伴头像。节点在整场对话里是同一个,memo 住让 MessageItem
   // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。
@@ -5519,8 +5523,15 @@ function CCAgentSessionContent({
     if (queued && !deferredCreationSendDispatchingRef.current) queued.restoreDraft();
   }, []);
 
-  const voiceSurfaceAvailable = Boolean(botChatIdentity && !botChatIdentity.deviceId && sessionId
-    && !remoteDeviceId && !session?.remoteHostId && !readOnly && ownsRoute && viewVisible);
+  const voiceSurfaceAvailable = Boolean(
+    sessionId &&
+    (!botChatIdentity || !botChatIdentity.deviceId) &&
+    !remoteDeviceId &&
+    !session?.remoteHostId &&
+    !readOnly &&
+    ownsRoute &&
+    viewVisible,
+  );
   const voiceModeAvailable = voiceSurfaceAvailable && !companionSettingsOpen;
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
@@ -5536,19 +5547,36 @@ function CCAgentSessionContent({
     enabled: voiceModeAvailable,
     voiceModeOpen: voiceCall.open,
   });
-  const voiceEntryRef = useRef({ sessionId, available: voiceModeAvailable, bot: botChatIdentity });
-  voiceEntryRef.current = { sessionId, available: voiceModeAvailable, bot: botChatIdentity };
+  const sessionVoiceTargetName = session?.title?.trim() || 'Cindy';
+  const sessionVoiceProjectName =
+    !botChatIdentity && session?.workspaceKind !== 'dialogue'
+      ? (session?.projectDir || session?.workingDir || '').split(/[\\/]/).filter(Boolean).pop()
+      : undefined;
+  const voiceEntryRef = useRef({
+    sessionId,
+    available: voiceModeAvailable,
+    bot: botChatIdentity,
+    taskName: sessionVoiceTargetName,
+    projectName: sessionVoiceProjectName,
+  });
+  voiceEntryRef.current = {
+    sessionId,
+    available: voiceModeAvailable,
+    bot: botChatIdentity,
+    taskName: sessionVoiceTargetName,
+    projectName: sessionVoiceProjectName,
+  };
   const startVoiceMode = useCallback(() => {
     const target = sessionId;
     const entry = () => voiceEntryRef.current;
     const isCurrent = () => entry().sessionId === target && entry().available;
     // Release message playback before the host starts its exclusive voice lease.
     void messageReadAloud.stopForVoiceMode().then(async (current) => {
-      const bot = entry().bot;
-      if (!current || !isCurrent() || !bot || !target) return;
+      const { bot, taskName, projectName } = entry();
+      if (!current || !isCurrent() || !target) return;
       const voice = window.electronAPI.voiceConversation;
       // Missing configuration opens settings here, not in a possibly hidden main window.
-      const configured = await readVoiceCallConfiguration(voice, bot.id).then(
+      const configured = await readVoiceCallConfiguration(voice, bot?.id).then(
         ({ selection }) => Boolean(selection),
         // The host re-reads these and reports a failed read on the toolbar.
         () => true,
@@ -5558,11 +5586,24 @@ function CCAgentSessionContent({
         openVoiceSettings();
         return;
       }
-      const { id, name, templateId, avatar, avatarColor } = bot;
+      const callTarget = bot
+        ? {
+            id: bot.id,
+            name: bot.name,
+            templateId: bot.templateId,
+            avatar: bot.avatar,
+            avatarColor: bot.avatarColor,
+          }
+        : {
+            id: '',
+            kind: 'session' as const,
+            name: taskName,
+            ...(projectName && projectName !== taskName ? { projectName } : {}),
+          };
       const started = await sendVoiceCallCommand({
         type: 'start',
         sessionId: target,
-        bot: { id, name, templateId, avatar, avatarColor },
+        bot: callTarget,
       }).catch(() => false);
       if (!started) toast.warning(t('bots.voiceMode.errors.busy'));
     });

@@ -1850,7 +1850,7 @@
       "usage": "用量歷史",
       "personalization": "個性化",
       "apiKeys": "工具金鑰",
-      "voiceInput": "語音輸入",
+      "voiceInput": "語音",
       "shortcuts": "鍵盤快捷鍵",
       "agentIsland": "動態島",
       "import": "任務匯入",
@@ -1893,7 +1893,7 @@
       "linkOpen": "開啟連結",
       "streamFade": "回覆動效",
       "compatMode": "小技巧",
-      "voiceInput": "語音輸入",
+      "voiceInput": "語音",
       "import": "任務匯入",
       "providers": "模型供應商",
       "remote": "遠端機器",
@@ -3075,8 +3075,8 @@
       "hideKey": "隱藏金鑰"
     },
     "voiceInput": {
-      "title": "語音輸入",
-      "description": "設定識別語言、麥克風、快捷鍵、語音潤色和語音輸入時靜音。",
+      "title": "語音",
+      "description": "設定全域語音對話、共用辨識能力（麥克風、語言、聲紋、詞典）與語音聽寫偏好。",
       "saveFailed": "語音輸入設定儲存失敗：{{message}}",
       "sections": {
         "serviceSource": "服務來源",
@@ -3085,7 +3085,11 @@
         "preferences": "偏好",
         "usageData": "用量",
         "speakerFilter": "聲紋過濾",
-        "offlineAsr": "離線辨識"
+        "offlineAsr": "離線辨識",
+        "conversation": "語音對話",
+        "shared": "共用辨識與音訊",
+        "dictionary": "個人語音詞典",
+        "dictation": "語音聽寫"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -3269,7 +3273,7 @@
         },
         "dictionary": {
           "label": "自訂詞典",
-          "hint": "寫入常用人名、產品名、術語或容易識別錯的詞，潤色時會優先參考。",
+          "hint": "寫入常用人名、產品名、術語或容易辨識錯的詞，語音對話與聽寫潤飾時都會優先參考。",
           "ariaLabel": "自訂詞典",
           "autoLearning": {
             "label": "自動學習",
@@ -3502,6 +3506,37 @@
             "unavailable": "暫時無法取得辨識模型，請稍後重試。"
           }
         }
+      },
+      "conversation": {
+        "caption": "適用於所有一般任務對話的語音模式與訊息朗讀；夥伴預設繼承此處設定，並可單獨覆蓋對話方式或音色。",
+        "mode": {
+          "label": "預設對話方式",
+          "hint": "即時語音為全雙工低延遲直連；語音合成沿用目前任務的對話模型與 TTS 朗讀。",
+          "realtime": "即時語音",
+          "speech": "語音合成"
+        },
+        "realtimeModel": {
+          "label": "即時語音模型",
+          "hint": "用於全雙工即時語音對話。"
+        },
+        "speechModel": {
+          "label": "語音合成模型",
+          "hint": "用於語音合成對話與訊息朗讀。"
+        },
+        "voice": {
+          "label": "預設音色",
+          "hint": "可在下拉選單中直接試聽音色。"
+        },
+        "sentencePlayback": {
+          "label": "語音合成逐句朗讀"
+        },
+        "byok": {
+          "label": "管理模型供應商（BYOK）"
+        },
+        "secondarySpeechTitle": "備用：語音合成與訊息朗讀設定",
+        "secondarySpeechHint": "用於訊息朗讀，以及單獨切至語音合成模式的夥伴。",
+        "secondaryRealtimeTitle": "備用：即時語音模型與音色",
+        "secondaryRealtimeHint": "供單獨切至即時語音模式的夥伴使用。"
       }
     },
     "sessionImport": {
@@ -14133,6 +14168,20 @@
       "callHistoryTitle": "語音通話",
       "you": "你",
       "companion": "夥伴",
+      "companionOverride": {
+        "globalSummaryTitle": "目前全域語音設定",
+        "globalUnconfigured": "尚未設定可用語音模型",
+        "openGlobalSettings": "修改全域語音設定",
+        "modeLabel": "對話方式",
+        "modeHint": "預設跟隨全域設定；如需讓該夥伴單獨使用即時語音或語音合成，可在此覆蓋。",
+        "followGlobalMode": "跟隨全域（{{mode}}）",
+        "voiceLabel": "夥伴音色",
+        "followGlobalVoice": "跟隨全域（{{voice}}）",
+        "voiceFallbackNotice": "該夥伴先前儲存的自訂音色與目前全域模型不相容，已自動回退為全域音色，你可以重新選擇音色。",
+        "modeModelUnavailable": "目前所選對話方式尚未設定可用模型，請先於全域語音設定中設定模型。",
+        "resetToGlobal": "恢復跟隨全域",
+        "footerHint": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於「設定 → 語音」管理。"
+      },
       "callInProgress": "通話中",
       "callSendFailed": "傳送失敗，原話已保留。",
       "handoff": {
@@ -14145,7 +14194,15 @@
       "taskFromCall": "來自通話的工作",
       "viewTaskProgress": "查看進度",
       "liveDraft": "正在辨識",
-      "questionDraft": "待確認"
+      "questionDraft": "待確認",
+      "refreshModels": "重新整理語音模型",
+      "protocols": {
+        "openai": "OpenAI 語音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 語音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新回覆",

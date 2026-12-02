@@ -3,15 +3,21 @@ import {
   parseRemoteVoiceCallRequest,
   REMOTE_VOICE_CALL_AUDIO_MAX_BYTES,
   REMOTE_VOICE_CALL_IDLE_TIMEOUT_MS,
+  type RemoteVoiceCallCompanionOverride,
+  type RemoteVoiceCallMode,
   type RemoteVoiceCallModelOption,
   type RemoteVoiceCallProbeResult,
   type RemoteVoiceCallPushPayload,
   type RemoteVoiceCallSelection,
   type RemoteVoiceCallSetMutedResult,
   type RemoteVoiceCallSettingsResult,
+  type RemoteVoiceCallSpeechModelOption,
+  type RemoteVoiceCallSpeechSelection,
   type RemoteVoiceCallStartResult,
+  type RemoteVoiceCallVoicesResult,
   type RemoteVoiceCallWireEvent,
 } from '@cindy/device-link';
+import type { VoiceCallRecord } from '@cindy/maker-core';
 import {
   CINDY_REALTIME_MODEL_ID,
   normalizeRealtimeVoiceSelection,
@@ -20,10 +26,29 @@ import {
   type RealtimeVoiceSelection,
 } from '../../shared/realtimeVoice.js';
 import {
+  normalizeCompanionVoiceOverride,
+  normalizeVoiceConversationSelection,
+  speechSpeedRange,
   voiceModelKey,
+  type CompanionVoiceOverride,
+  type EffectiveVoiceCallConfig,
+  type GlobalVoiceConversationPreference,
+  type VoiceCallMode,
   type VoiceConversationEvent,
+  type VoiceConversationModel,
   type VoiceConversationPreference,
+  type VoiceConversationSelection,
 } from '../../shared/voiceConversation.js';
+import {
+  gatewayReferenceSpeechVoices,
+  referenceSpeechVoices,
+} from '../../shared/speechVoices.js';
+import type { VoiceInputSettings } from '../../shared/voiceInputData.js';
+import {
+  companionVoiceOverride,
+  globalVoicePreference,
+  resolveEffectiveVoiceCallConfig,
+} from './preferences.js';
 import type { Logger } from '../logger.js';
 import type { VoiceCallSender, VoiceConversationService } from './service.js';
 
@@ -38,29 +63,72 @@ export type RemoteVoiceCallPushSender = (
 
 type ActivePump = { cancelled: boolean };
 
+type SpeechQueueItem = {
+  requestId: string;
+  text: string;
+  streaming: boolean;
+};
+
+type ActiveSpeechState = {
+  epoch: number;
+  interruptSeq: number;
+  requestSeq: number;
+  activeInputId: string | null;
+  spokenCharsByTurnId: Map<string, number>;
+  completedTurns: Set<string>;
+  queue: SpeechQueueItem[];
+  draining: boolean;
+  speaking: boolean;
+  hasDispatchedAudio: boolean;
+};
+
 type ActiveRemoteCall = {
   controllerDeviceId: string;
   sender: string;
   callId: string;
+  mode: VoiceCallMode;
+  sentencePlayback: boolean;
   sendPush: RemoteVoiceCallPushSender;
   watchdog: ReturnType<typeof setTimeout>;
   pumps: Set<ActivePump>;
+  speech?: ActiveSpeechState;
+};
+
+export type RemoteVoiceCallGlobalSettingsPatch = {
+  mode?: VoiceCallMode | null;
+  realtimeSelection?: RealtimeVoiceSelection | null;
+  speechSelection?: VoiceConversationSelection | null;
+  sentencePlayback?: boolean | null;
 };
 
 export type RemoteVoiceCallBridgeDeps = {
   service: VoiceConversationService;
   assertCompanion(botId: string, sessionId: string): Promise<void>;
+  /** Validates an active local ordinary task session when `botId` is omitted. */
+  assertSession?(sessionId: string): Promise<void>;
   /** Validates a non-hidden companion botId without requiring sessionId (for settings reads/writes). */
   assertCompanionBot?(botId: string): Promise<void>;
   isChangingAccount(): boolean;
   readPreference(botId: string): VoiceConversationPreference;
-  /** Validates connection eligibility and persists the companion's realtime voice selection. */
+  /** Authoritative full settings snapshot (enables global voice config, speech mode, and companion overrides). */
+  readSettings?(): VoiceInputSettings;
+  /** Validates connection eligibility and persists the companion's legacy realtime voice selection. */
   writeRealtimePreference?(
     botId: string,
     selection: RealtimeVoiceSelection | null,
   ): Promise<VoiceConversationPreference>;
+  /** Persists app-wide global voice conversation settings. */
+  writeGlobalSettings?(
+    patch: RemoteVoiceCallGlobalSettingsPatch,
+  ): Promise<GlobalVoiceConversationPreference>;
+  /** Persists lightweight per-companion voice override (mode + voice). */
+  writeCompanionOverride?(
+    botId: string,
+    override: CompanionVoiceOverride | null,
+  ): Promise<VoiceConversationPreference>;
   waitForCatalogReady?(): Promise<void>;
   realtimeModels(): RealtimeVoiceModel[];
+  speechModels?(): VoiceConversationModel[];
   idleTimeoutMs?: number;
   log?: Pick<Logger, 'debug' | 'info' | 'warn'>;
 };
@@ -84,6 +152,31 @@ function toRemoteModelOption(model: RealtimeVoiceModel): RemoteVoiceCallModelOpt
   };
 }
 
+function toRemoteSpeechModelOption(
+  model: VoiceConversationModel,
+): RemoteVoiceCallSpeechModelOption {
+  const providerId = model.providerId ?? 'xd';
+  const protocol = model.protocol ?? (providerId === 'xd' ? 'openai' : undefined);
+  const refs =
+    providerId === 'xd'
+      ? gatewayReferenceSpeechVoices(model.id).map((v) => ({ id: v.id, name: v.name }))
+      : referenceSpeechVoices(model.id, protocol).map((id) => ({ id, name: id }));
+  const range = speechSpeedRange(model.id, protocol, model.speedRange);
+  return {
+    id: model.id,
+    name: model.name,
+    providerId,
+    providerName: model.providerName ?? (providerId === 'xd' ? 'Cindy AI' : providerId),
+    ...(model.agent ? { agent: model.agent } : {}),
+    ...(model.protocol ? { protocol: model.protocol } : {}),
+    protocolLocked: Boolean(model.protocolLocked || providerId === 'xd'),
+    ...(model.pickerVisible !== undefined ? { pickerVisible: model.pickerVisible } : {}),
+    ...(model.defaultVoice ? { defaultVoice: model.defaultVoice } : {}),
+    speedRange: range ? { min: range.min, max: range.max } : null,
+    ...(refs.length ? { voices: refs } : {}),
+  };
+}
+
 function toRemoteSelection(
   selection: RealtimeVoiceSelection | undefined | null,
 ): RemoteVoiceCallSelection | null {
@@ -96,6 +189,34 @@ function toRemoteSelection(
     voice: selection.voice,
     protocol: selection.protocol,
     ...(selection.speed !== undefined ? { speed: selection.speed } : {}),
+  };
+}
+
+function toRemoteSpeechSelection(
+  selection: VoiceConversationSelection | undefined | null,
+): RemoteVoiceCallSpeechSelection | null {
+  if (!selection) return null;
+  return {
+    mode: 'speech',
+    ...(selection.providerId ? { providerId: selection.providerId } : {}),
+    ...(selection.agent ? { agent: selection.agent } : {}),
+    modelId: selection.modelId,
+    ...(selection.protocol ? { protocol: selection.protocol } : {}),
+    voice: selection.voice,
+    ...(selection.speed !== undefined ? { speed: selection.speed } : {}),
+  };
+}
+
+function toRemoteCompanionOverride(
+  override: CompanionVoiceOverride | undefined | null,
+): RemoteVoiceCallCompanionOverride | null {
+  if (!override) return null;
+  return {
+    ...(override.mode ? { mode: override.mode } : {}),
+    ...(override.realtimeVoice ? { realtimeVoice: override.realtimeVoice } : {}),
+    ...(override.realtimeProtocol ? { realtimeProtocol: override.realtimeProtocol } : {}),
+    ...(override.speechVoice ? { speechVoice: override.speechVoice } : {}),
+    ...(override.speechModelKey ? { speechModelKey: override.speechModelKey } : {}),
   };
 }
 
@@ -142,11 +263,45 @@ export function resolveRemoteRealtimeSelection(
   };
 }
 
+/** Splits long reply text into bounded TTS segments at sentence/clause boundaries. */
+function chunkTextForSpeech(raw: string, maxChars: number): string[] {
+  let remaining = raw.trim();
+  if (!remaining) return [];
+  const chunks: string[] = [];
+  while (remaining.length > maxChars) {
+    let end = maxChars;
+    if (/[\uD800-\uDBFF]/.test(remaining[end - 1] ?? '')) end -= 1;
+    for (let i = end - 1; i >= Math.floor(maxChars / 2); i -= 1) {
+      if (/[。！？.!?\n;；]/u.test(remaining[i] ?? '')) {
+        end = i + 1;
+        break;
+      }
+    }
+    const head = remaining.slice(0, end).trim();
+    if (head) chunks.push(head);
+    remaining = remaining.slice(end).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
+function splitSpeakableSentencePrefix(delta: string): { ready: string; consumed: number } {
+  let lastBoundary = -1;
+  for (let i = 0; i < delta.length; i += 1) {
+    if (/[。！？.!?\n;；]/u.test(delta[i] ?? '')) {
+      lastBoundary = i + 1;
+    }
+  }
+  if (lastBoundary <= 0) return { ready: '', consumed: 0 };
+  return { ready: delta.slice(0, lastBoundary).trim(), consumed: lastBoundary };
+}
+
 /**
  * Bridges a single same-account remote controller (Mobile over Device-Link) onto
- * Desktop Main's `VoiceConversationService`.
+ * Desktop Main's `VoiceConversationService` in both Realtime and Speech (TTS) modes,
+ * for both Companions and ordinary local tasks.
  *
- * All model credentials, companion memory/task context, handoff queueing, and
+ * All model credentials, companion/task context, handoff queueing, and
  * `VoiceCallRecord` persistence remain on Desktop Main; only 16 kHz uplink PCM,
  * 24 kHz downlink PCM chunks, and structured call events cross Device-Link.
  */
@@ -182,12 +337,161 @@ export class RemoteVoiceCallBridge {
     if (this.active !== call) return;
     clearTimeout(call.watchdog);
     this.cancelPumps(call);
+    if (call.speech) {
+      call.speech.epoch += 1;
+      call.speech.queue.length = 0;
+      call.speech.speaking = false;
+    }
     this.active = null;
   }
 
   private async endActive(call: ActiveRemoteCall): Promise<void> {
     this.clearActive(call);
     await this.deps.service.end(call.sender, call.callId);
+  }
+
+  private interruptSpeech(call: ActiveRemoteCall, pushInterrupt = true): void {
+    const speech = call.speech;
+    if (!speech) return;
+    speech.epoch += 1;
+    speech.queue.length = 0;
+    const shouldNotifyMobile = speech.speaking || speech.hasDispatchedAudio;
+    speech.speaking = false;
+    speech.hasDispatchedAudio = false;
+    this.cancelPumps(call);
+    try {
+      this.deps.service.interrupt(call.sender, call.callId);
+    } catch {
+      /* Call may already be tearing down. */
+    }
+    if (pushInterrupt && shouldNotifyMobile) {
+      speech.interruptSeq += 1;
+      this.pushWireEvent(call, {
+        type: 'realtime-interrupt',
+        throughResponse: speech.interruptSeq,
+      });
+    }
+  }
+
+  private pushWireEvent(
+    call: ActiveRemoteCall,
+    wireEvent: RemoteVoiceCallWireEvent,
+    inputGeneration?: number,
+  ): void {
+    try {
+      call.sendPush(DL_VOICE_CALL_EVENT_CHANNEL, {
+        callId: call.callId,
+        ...(inputGeneration !== undefined ? { inputGeneration } : {}),
+        event: wireEvent,
+      });
+    } catch {
+      /* Link may be closing; watchdog or controllerGone handles cleanup. */
+    }
+  }
+
+  private readSpeechModels(): VoiceConversationModel[] {
+    if (this.deps.speechModels) return this.deps.speechModels();
+    return typeof this.deps.service.models === 'function' ? this.deps.service.models() : [];
+  }
+
+  private resolveCallConfig(botId?: string): EffectiveVoiceCallConfig {
+    const rtModels = this.deps.realtimeModels();
+    const spModels = this.readSpeechModels();
+    if (this.deps.readSettings) {
+      return resolveEffectiveVoiceCallConfig({
+        settings: this.deps.readSettings(),
+        botId,
+        realtimeModels: rtModels,
+        speechModels: spModels,
+      });
+    }
+    // Legacy test-harness fallback when readSettings is not wired.
+    const pref = botId
+      ? this.deps.readPreference(botId)
+      : { selection: null, customized: false, sentencePlayback: true };
+    const resolved = resolveRemoteRealtimeSelection(pref, rtModels);
+    return {
+      mode: 'realtime',
+      modeExplicit: false,
+      modeAutoFallback: false,
+      selection: resolved?.selection ?? null,
+      speechSelection: null,
+      realtimeSelection: resolved?.selection ?? null,
+      voiceOverrideFallback: false,
+      ...(resolved?.modelName ? { modelName: resolved.modelName } : {}),
+      sentencePlayback: pref.sentencePlayback ?? true,
+    };
+  }
+
+  private buildSettingsResult(botId?: string): RemoteVoiceCallSettingsResult {
+    const rtModels = this.deps.realtimeModels();
+    const spModels = this.readSpeechModels();
+    if (!this.deps.readSettings) {
+      const pref = botId
+        ? this.deps.readPreference(botId)
+        : { selection: null, customized: false, sentencePlayback: true };
+      const resolved = resolveRemoteRealtimeSelection(
+        { ...pref, realtimeSelection: undefined },
+        rtModels,
+      );
+      return {
+        models: rtModels.map(toRemoteModelOption),
+        selection: toRemoteSelection(pref.realtimeSelection),
+        previousSelection: toRemoteSelection(pref.previousRealtimeSelection),
+        resolvedDefault: toRemoteSelection(resolved?.selection),
+      };
+    }
+
+    const settings = this.deps.readSettings();
+    const globalPref = globalVoicePreference(settings);
+    const companionPref = botId ? this.deps.readPreference(botId) : null;
+    const override = botId ? companionVoiceOverride(settings, botId) : undefined;
+
+    const defaultConfig = resolveEffectiveVoiceCallConfig({
+      settings: {
+        ...settings,
+        voiceCallMode: undefined,
+        defaultRealtimeSelection: undefined,
+        conversationSelection: undefined,
+        companionVoiceOverrides: undefined,
+        realtimeSelections: undefined,
+        conversationSelections: undefined,
+      },
+      realtimeModels: rtModels,
+      speechModels: spModels,
+    });
+    const effective = resolveEffectiveVoiceCallConfig({
+      settings,
+      botId,
+      realtimeModels: rtModels,
+      speechModels: spModels,
+    });
+
+    return {
+      models: rtModels.map(toRemoteModelOption),
+      selection: toRemoteSelection(
+        botId
+          ? (companionPref?.realtimeSelection ?? globalPref.realtimeSelection)
+          : globalPref.realtimeSelection,
+      ),
+      previousSelection: toRemoteSelection(
+        botId
+          ? (companionPref?.previousRealtimeSelection ?? globalPref.previousRealtimeSelection)
+          : globalPref.previousRealtimeSelection,
+      ),
+      resolvedDefault: toRemoteSelection(defaultConfig.realtimeSelection),
+      speechModels: spModels.map(toRemoteSpeechModelOption),
+      globalMode: globalPref.mode,
+      globalModeCustomized: globalPref.modeCustomized,
+      globalRealtimeSelection: toRemoteSelection(globalPref.realtimeSelection),
+      globalSpeechSelection: toRemoteSpeechSelection(globalPref.speechSelection),
+      resolvedSpeechDefault: toRemoteSpeechSelection(defaultConfig.speechSelection),
+      sentencePlayback: globalPref.sentencePlayback,
+      sentencePlaybackCustomized: globalPref.sentencePlaybackCustomized,
+      ...(botId ? { companionOverride: toRemoteCompanionOverride(override) } : {}),
+      effectiveMode: effective.mode,
+      voiceOverrideFallback: effective.voiceOverrideFallback,
+    };
   }
 
   /** Called by `VoiceConversationService` emit sink for string (remote) senders. */
@@ -197,8 +501,14 @@ export class RemoteVoiceCallBridge {
     if (!call || call.sender !== sender || call.callId !== event.callId) return;
     const inner = event.event;
     if (inner.type === 'dictation-suspended') return;
+
+    if (call.mode === 'speech') {
+      this.handleSpeechServiceEvent(call, event);
+      return;
+    }
+
     if (inner.type === 'realtime-audio') {
-      void this.pumpRealtimeAudio(call, event.callId, inner.itemId);
+      void this.pumpAudioStream(call, event.callId, inner.itemId, DOWNLINK_SAMPLE_RATE);
       return;
     }
     if (
@@ -209,26 +519,193 @@ export class RemoteVoiceCallBridge {
       this.cancelPumps(call);
     }
     const wireEvent = inner as RemoteVoiceCallWireEvent;
-    try {
-      call.sendPush(DL_VOICE_CALL_EVENT_CHANNEL, {
-        callId: event.callId,
-        ...(event.inputGeneration !== undefined
-          ? { inputGeneration: event.inputGeneration }
-          : {}),
-        event: wireEvent,
-      });
-    } catch {
-      /* Link may be closing; watchdog or controllerGone handles cleanup. */
-    }
+    this.pushWireEvent(call, wireEvent, event.inputGeneration);
     if (inner.type === 'ended') {
       this.clearActive(call);
     }
   }
 
-  private async pumpRealtimeAudio(
+  private handleSpeechServiceEvent(call: ActiveRemoteCall, event: VoiceConversationEvent): void {
+    const inner = event.event;
+    const speech = call.speech;
+    if (!speech) return;
+
+    if (inner.type === 'speech-started') {
+      // Mobile may still be draining its trailing 24 kHz playback buffer after Desktop finished
+      // pushing chunks, so forward barge-in interrupt once per dispatched TTS playback.
+      if (speech.speaking || speech.queue.length > 0 || speech.hasDispatchedAudio) {
+        this.interruptSpeech(call, true);
+      }
+      return;
+    }
+
+    if (inner.type === 'ended') {
+      this.pushWireEvent(call, { type: 'ended' }, event.inputGeneration);
+      this.clearActive(call);
+      return;
+    }
+
+    if (inner.type === 'draft' || inner.type === 'speaker-filtered' || inner.type === 'error') {
+      this.pushWireEvent(call, inner as RemoteVoiceCallWireEvent, event.inputGeneration);
+      return;
+    }
+
+    if (inner.type === 'utterance') {
+      this.pushWireEvent(call, inner, event.inputGeneration);
+      const text = inner.text.trim();
+      if (!text) return;
+      this.interruptSpeech(call, true);
+      speech.activeInputId = inner.id;
+      this.pushWireEvent(call, { type: 'realtime-thinking' }, event.inputGeneration);
+      void this.deps.service
+        .submitTurn(call.sender, call.callId, inner.id, text, false)
+        .catch(() => {
+          if (this.active === call) {
+            this.pushWireEvent(call, { type: 'error', text: 'send' }, event.inputGeneration);
+          }
+        });
+      return;
+    }
+
+    if (inner.type === 'call-record') {
+      this.pushWireEvent(call, inner as unknown as RemoteVoiceCallWireEvent, event.inputGeneration);
+      this.scheduleSpeechFromRecord(call, inner.record);
+    }
+  }
+
+  private scheduleSpeechFromRecord(call: ActiveRemoteCall, record: VoiceCallRecord): void {
+    const speech = call.speech;
+    if (!speech || this.active !== call) return;
+
+    if (
+      speech.activeInputId &&
+      record.handoffs.some(
+        (task) =>
+          task.inputId === speech.activeInputId &&
+          (task.state === 'accepted' || task.state === 'completed'),
+      )
+    ) {
+      speech.activeInputId = null;
+    }
+
+    const candidates: Array<{ id: string; text: string; complete: boolean }> = [];
+    if (speech.activeInputId) {
+      const replyId = `${speech.activeInputId}:reply`;
+      const reply = record.turns.find(
+        (turn) => turn.id === replyId && turn.role === 'assistant' && !turn.failed,
+      );
+      if (reply) {
+        candidates.push({ id: reply.id, text: reply.text, complete: reply.complete !== false });
+      }
+    }
+    for (const turn of record.turns) {
+      if (
+        turn.role === 'assistant' &&
+        turn.id.endsWith(':result') &&
+        !turn.failed &&
+        !speech.completedTurns.has(turn.id) &&
+        !candidates.some((item) => item.id === turn.id)
+      ) {
+        candidates.push({ id: turn.id, text: turn.text, complete: turn.complete !== false });
+      }
+    }
+
+    let enqueued = false;
+    for (const turn of candidates) {
+      if (speech.completedTurns.has(turn.id)) continue;
+      const alreadySpoken = speech.spokenCharsByTurnId.get(turn.id) ?? 0;
+      const delta = turn.text.slice(alreadySpoken);
+      if (turn.complete) {
+        speech.spokenCharsByTurnId.set(turn.id, turn.text.length);
+        speech.completedTurns.add(turn.id);
+        if (delta.trim()) {
+          const maxChars = call.sentencePlayback ? 500 : 3_500;
+          for (const segment of chunkTextForSpeech(delta, maxChars)) {
+            speech.queue.push({
+              requestId: `sp-${++speech.requestSeq}`,
+              text: segment,
+              streaming: false,
+            });
+            enqueued = true;
+          }
+        }
+      } else if (call.sentencePlayback && delta) {
+        const { ready, consumed } = splitSpeakableSentencePrefix(delta);
+        if (ready && consumed > 0) {
+          speech.spokenCharsByTurnId.set(turn.id, alreadySpoken + consumed);
+          for (const segment of chunkTextForSpeech(ready, 500)) {
+            speech.queue.push({
+              requestId: `sp-${++speech.requestSeq}`,
+              text: segment,
+              streaming: true,
+            });
+            enqueued = true;
+          }
+        }
+      }
+    }
+
+    if (enqueued) {
+      void this.drainSpeechQueue(call);
+    }
+  }
+
+  private async drainSpeechQueue(call: ActiveRemoteCall): Promise<void> {
+    const speech = call.speech;
+    if (!speech || speech.draining) return;
+    speech.draining = true;
+    try {
+      while (this.active === call && speech.queue.length > 0) {
+        const epoch = speech.epoch;
+        const item = speech.queue.shift()!;
+        speech.speaking = true;
+        try {
+          const started = await this.deps.service.speak(
+            call.sender,
+            call.callId,
+            item.requestId,
+            item.text,
+            item.streaming,
+          );
+          if (this.active !== call || speech.epoch !== epoch) break;
+          if ('deferred' in started) continue;
+          if ('format' in started) {
+            this.deps.log?.warn('remote speech encoded audio unsupported', {
+              callId: call.callId,
+              format: started.format,
+            });
+            this.pushWireEvent(call, { type: 'error', text: 'speech_format_unsupported' });
+            speech.queue.length = 0;
+            break;
+          }
+          speech.hasDispatchedAudio = true;
+          await this.pumpAudioStream(call, call.callId, item.requestId, started.sampleRate);
+        } catch (error) {
+          if (this.active !== call || speech.epoch !== epoch) break;
+          this.deps.log?.warn('remote speech synthesis failed', {
+            callId: call.callId,
+            reason: error instanceof Error ? error.message : 'speech_error',
+          });
+          this.pushWireEvent(call, { type: 'error', text: 'speech' });
+          speech.queue.length = 0;
+          break;
+        }
+      }
+    } finally {
+      speech.draining = false;
+      if (speech.queue.length === 0) {
+        speech.speaking = false;
+      } else if (this.active === call) {
+        void this.drainSpeechQueue(call);
+      }
+    }
+  }
+
+  private async pumpAudioStream(
     call: ActiveRemoteCall,
     callId: string,
     itemId: string,
+    sampleRate: number,
   ): Promise<void> {
     const pump: ActivePump = { cancelled: false };
     call.pumps.add(pump);
@@ -249,7 +726,7 @@ export class RemoteVoiceCallBridge {
             itemId,
             seq: seq++,
             pcmBase64: merged.toString('base64'),
-            sampleRate: DOWNLINK_SAMPLE_RATE,
+            sampleRate,
             done,
           },
         });
@@ -283,6 +760,24 @@ export class RemoteVoiceCallBridge {
     }
   }
 
+  private async assertTarget(botId: string | undefined, sessionId: string): Promise<'invalid_companion' | 'invalid_session' | null> {
+    if (botId) {
+      try {
+        await this.deps.assertCompanion(botId, sessionId);
+        return null;
+      } catch {
+        return 'invalid_companion';
+      }
+    }
+    if (!this.deps.assertSession) return 'invalid_session';
+    try {
+      await this.deps.assertSession(sessionId);
+      return null;
+    } catch {
+      return 'invalid_session';
+    }
+  }
+
   async handleInvoke(
     controllerDeviceId: string,
     rawRequest: unknown,
@@ -295,36 +790,82 @@ export class RemoteVoiceCallBridge {
     switch (req.op) {
       case 'get-settings': {
         if (this.deps.isChangingAccount()) throw new Error('changing_account');
-        if (this.deps.assertCompanionBot) {
+        if (req.botId && this.deps.assertCompanionBot) {
           await this.deps.assertCompanionBot(req.botId);
         }
         await this.deps.waitForCatalogReady?.();
         if (this.deps.isChangingAccount()) throw new Error('changing_account');
-        const models = this.deps.realtimeModels();
-        const pref = this.deps.readPreference(req.botId);
-        const resolved = resolveRemoteRealtimeSelection(
-          { ...pref, realtimeSelection: undefined },
-          models,
-        );
+        return this.buildSettingsResult(req.botId);
+      }
+
+      case 'get-voices': {
+        if (this.deps.isChangingAccount()) throw new Error('changing_account');
+        await this.deps.waitForCatalogReady?.();
+        if (this.deps.isChangingAccount()) throw new Error('changing_account');
+        const catalog = await this.deps.service.voices({
+          modelId: req.modelId,
+          ...(req.providerId ? { providerId: req.providerId } : {}),
+          ...(req.agent ? { agent: req.agent } : {}),
+          ...(req.protocol ? { protocol: req.protocol } : {}),
+        });
         return {
-          models: models.map(toRemoteModelOption),
-          selection: toRemoteSelection(pref.realtimeSelection),
-          previousSelection: toRemoteSelection(pref.previousRealtimeSelection),
-          resolvedDefault: toRemoteSelection(resolved?.selection),
-        } satisfies RemoteVoiceCallSettingsResult;
+          voices: catalog.voices.map((v) => ({ id: v.id, name: v.name })),
+          source: catalog.source,
+          ...(catalog.truncated ? { truncated: true } : {}),
+          ...(catalog.customVoicesUnavailable ? { customVoicesUnavailable: true } : {}),
+        } satisfies RemoteVoiceCallVoicesResult;
       }
 
       case 'set-settings': {
         if (this.deps.isChangingAccount()) throw new Error('changing_account');
-        if (!this.deps.writeRealtimePreference) throw new Error('settings_unavailable');
+        await this.deps.waitForCatalogReady?.();
+        if (this.deps.isChangingAccount()) throw new Error('changing_account');
+        if ('scope' in req) {
+          if (!this.deps.writeGlobalSettings) throw new Error('settings_unavailable');
+          const patch: RemoteVoiceCallGlobalSettingsPatch = {};
+          if ('mode' in req && req.mode !== undefined) {
+            patch.mode = req.mode;
+          }
+          if ('realtimeSelection' in req && req.realtimeSelection !== undefined) {
+            const normalized =
+              req.realtimeSelection === null
+                ? null
+                : normalizeRealtimeVoiceSelection(req.realtimeSelection);
+            if (normalized === undefined) throw new Error('invalid_request');
+            patch.realtimeSelection = normalized;
+          }
+          if ('speechSelection' in req && req.speechSelection !== undefined) {
+            const normalized =
+              req.speechSelection === null
+                ? null
+                : normalizeVoiceConversationSelection(req.speechSelection);
+            if (normalized === undefined) throw new Error('invalid_request');
+            patch.speechSelection = normalized;
+          }
+          if ('sentencePlayback' in req && req.sentencePlayback !== undefined) {
+            patch.sentencePlayback = req.sentencePlayback;
+          }
+          await this.deps.writeGlobalSettings(patch);
+          return this.buildSettingsResult(undefined);
+        }
         if (this.deps.assertCompanionBot) {
           await this.deps.assertCompanionBot(req.botId);
         }
-        await this.deps.waitForCatalogReady?.();
+        if ('override' in req) {
+          if (!this.deps.writeCompanionOverride) throw new Error('settings_unavailable');
+          const normalized =
+            req.override === null ? null : (normalizeCompanionVoiceOverride(req.override) ?? null);
+          await this.deps.writeCompanionOverride(req.botId, normalized);
+          return this.buildSettingsResult(req.botId);
+        }
+        if (!this.deps.writeRealtimePreference) throw new Error('settings_unavailable');
         const normalized =
           req.selection === null ? null : normalizeRealtimeVoiceSelection(req.selection);
         if (normalized === undefined) throw new Error('invalid_request');
         const updated = await this.deps.writeRealtimePreference(req.botId, normalized);
+        if (this.deps.readSettings) {
+          return this.buildSettingsResult(req.botId);
+        }
         const models = this.deps.realtimeModels();
         const resolved = resolveRemoteRealtimeSelection(
           { ...updated, realtimeSelection: undefined },
@@ -342,26 +883,27 @@ export class RemoteVoiceCallBridge {
         if (this.deps.isChangingAccount()) {
           return { available: false, reason: 'changing_account' } satisfies RemoteVoiceCallProbeResult;
         }
-        try {
-          await this.deps.assertCompanion(req.botId, req.sessionId);
-        } catch {
-          return { available: false, reason: 'invalid_companion' } satisfies RemoteVoiceCallProbeResult;
+        const targetError = await this.assertTarget(req.botId, req.sessionId);
+        if (targetError) {
+          return { available: false, reason: targetError } satisfies RemoteVoiceCallProbeResult;
         }
         if (this.deps.service.isBusy()) {
           return { available: false, reason: 'busy' } satisfies RemoteVoiceCallProbeResult;
         }
-        const resolved = resolveRemoteRealtimeSelection(
-          this.deps.readPreference(req.botId),
-          this.deps.realtimeModels(),
-        );
-        if (!resolved) {
+        const resolved = this.resolveCallConfig(req.botId);
+        if (!resolved.selection) {
           return { available: false, reason: 'model_unavailable' } satisfies RemoteVoiceCallProbeResult;
         }
+        const protocol =
+          resolved.selection.mode === 'realtime'
+            ? resolved.selection.protocol
+            : (resolved.selection.protocol ?? 'openai');
         return {
           available: true,
-          modelName: resolved.modelName,
+          mode: resolved.mode,
+          modelName: resolved.modelName ?? resolved.selection.modelId,
           voice: resolved.selection.voice,
-          protocol: resolved.selection.protocol,
+          protocol,
         } satisfies RemoteVoiceCallProbeResult;
       }
 
@@ -371,18 +913,34 @@ export class RemoteVoiceCallBridge {
           await this.endActive(this.active);
         }
         if (this.deps.service.isBusy()) throw new Error('busy');
-        const resolved = resolveRemoteRealtimeSelection(
-          this.deps.readPreference(req.botId),
-          this.deps.realtimeModels(),
-        );
-        if (!resolved) throw new Error('model_unavailable');
+        const resolved = this.resolveCallConfig(req.botId);
+        if (!resolved.selection) throw new Error('model_unavailable');
+        const mode: VoiceCallMode = resolved.selection.mode === 'realtime' ? 'realtime' : 'speech';
         const call: ActiveRemoteCall = {
           controllerDeviceId,
           sender,
           callId: req.callId,
+          mode,
+          sentencePlayback: resolved.sentencePlayback,
           sendPush,
           watchdog: setTimeout(() => undefined, this.idleTimeoutMs),
           pumps: new Set(),
+          ...(mode === 'speech'
+            ? {
+                speech: {
+                  epoch: 0,
+                  interruptSeq: 0,
+                  requestSeq: 0,
+                  activeInputId: null,
+                  spokenCharsByTurnId: new Map(),
+                  completedTurns: new Set(),
+                  queue: [],
+                  draining: false,
+                  speaking: false,
+                  hasDispatchedAudio: false,
+                },
+              }
+            : {}),
         };
         this.active = call;
         this.armWatchdog(call);
@@ -392,22 +950,28 @@ export class RemoteVoiceCallBridge {
             {
               ...resolved.selection,
               callId: req.callId,
-              botId: req.botId,
+              ...(req.botId ? { botId: req.botId } : {}),
               sessionId: req.sessionId,
             },
             { skipLocalAudioGate: true, locale: req.locale },
           );
           if (this.active !== call) throw new Error('call_ended');
           this.armWatchdog(call);
+          const protocol =
+            resolved.selection.mode === 'realtime'
+              ? resolved.selection.protocol
+              : (resolved.selection.protocol ?? 'openai');
           this.deps.log?.info('remote voice call started', {
             callId: req.callId,
-            protocol: resolved.selection.protocol,
+            mode,
+            protocol,
           });
           return {
             callId: req.callId,
             inputGeneration: 0,
-            protocol: resolved.selection.protocol ?? 'openai-realtime',
-            modelName: resolved.modelName,
+            mode,
+            protocol,
+            modelName: resolved.modelName ?? resolved.selection.modelId,
             voice: resolved.selection.voice,
           } satisfies RemoteVoiceCallStartResult;
         } catch (error) {
@@ -432,6 +996,13 @@ export class RemoteVoiceCallBridge {
         return { ok: true };
       }
 
+      case 'finish-utterance': {
+        const call = this.requireActive(controllerDeviceId, req.callId);
+        this.armWatchdog(call);
+        this.deps.service.finishUtterance(sender, req.callId);
+        return { ok: true };
+      }
+
       case 'set-muted': {
         const call = this.requireActive(controllerDeviceId, req.callId);
         this.armWatchdog(call);
@@ -445,8 +1016,12 @@ export class RemoteVoiceCallBridge {
       case 'interrupt': {
         const call = this.requireActive(controllerDeviceId, req.callId);
         this.armWatchdog(call);
-        this.cancelPumps(call);
-        this.deps.service.interrupt(sender, req.callId, req.position, req.throughResponse);
+        if (call.mode === 'speech') {
+          this.interruptSpeech(call, false);
+        } else {
+          this.cancelPumps(call);
+          this.deps.service.interrupt(sender, req.callId, req.position, req.throughResponse);
+        }
         return { ok: true };
       }
 

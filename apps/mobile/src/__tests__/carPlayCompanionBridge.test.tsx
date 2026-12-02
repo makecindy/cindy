@@ -146,29 +146,64 @@ const native = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('react-native', () => ({
-  Platform: {
-    OS: 'ios',
-    select: (map: Record<string, unknown>) => map.ios ?? map.default,
-  },
-  StyleSheet: { create: (styles: any) => styles },
-  View: ({ children }: any) => children ?? null,
-  Image: {
-    resolveAssetSource: (asset: unknown) => h.resolveAssetSource(asset),
-  },
-  AppRegistry: {
-    setWrapperComponentProvider: (provider: () => any) => h.setWrapperComponentProvider(provider),
-  },
-  AppState: {
-    get currentState() {
-      return h.appState;
+vi.mock('react-native', () => {
+  class FakeAnimatedValue {
+    value: number;
+    constructor(v: number) { this.value = v; }
+    setValue(v: number) { this.value = v; }
+  }
+  class FakeAnimatedValueXY {
+    x: FakeAnimatedValue;
+    y: FakeAnimatedValue;
+    constructor(v?: { x: number; y: number }) {
+      this.x = new FakeAnimatedValue(v?.x ?? 0);
+      this.y = new FakeAnimatedValue(v?.y ?? 0);
+    }
+    setValue(v: { x: number; y: number }) {
+      this.x.setValue(v.x);
+      this.y.setValue(v.y);
+    }
+    getTranslateTransform() {
+      return [{ translateX: this.x }, { translateY: this.y }];
+    }
+  }
+  return {
+    Platform: {
+      OS: 'ios',
+      select: (map: Record<string, unknown>) => map.ios ?? map.default,
     },
-    addEventListener: (_event: string, listener: (state: string) => void) => {
-      h.appStateListeners.add(listener);
-      return { remove: () => h.appStateListeners.delete(listener) };
+    StyleSheet: { create: (styles: any) => styles },
+    View: ({ children }: any) => children ?? null,
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
+    Keyboard: {
+      addListener: () => ({ remove: () => undefined }),
     },
-  },
-}));
+    PanResponder: {
+      create: () => ({ panHandlers: {} }),
+    },
+    Animated: {
+      Value: FakeAnimatedValue,
+      ValueXY: FakeAnimatedValueXY,
+      View: ({ children }: any) => children ?? null,
+      spring: () => ({ start: () => undefined }),
+    },
+    Image: {
+      resolveAssetSource: (asset: unknown) => h.resolveAssetSource(asset),
+    },
+    AppRegistry: {
+      setWrapperComponentProvider: (provider: () => any) => h.setWrapperComponentProvider(provider),
+    },
+    AppState: {
+      get currentState() {
+        return h.appState;
+      },
+      addEventListener: (_event: string, listener: (state: string) => void) => {
+        h.appStateListeners.add(listener);
+        return { remove: () => h.appStateListeners.delete(listener) };
+      },
+    },
+  };
+});
 const safeAreaContexts = vi.hoisted(() => ({
   insets: null as any,
   frame: null as any,
@@ -262,7 +297,10 @@ vi.mock('@/session/mobileSpeakerFilter', () => ({
 vi.mock('@/notifications/backgroundWork', () => ({
   beginBackgroundWork: async () => ({ budgetMs: 6000, end: h.endWork }),
 }));
-vi.mock('@/voice-call/MobileVoiceCallBar', () => ({ MobileVoiceCallBar: () => null }));
+vi.mock('@/voice-call/MobileVoiceCallBar', () => ({
+  MobileVoiceCallBar: () => null,
+  MobileVoiceCallPill: () => null,
+}));
 vi.mock('@/voice-call/MobileVoiceCallTranscriptSheet', () => ({
   MobileVoiceCallTranscriptSheet: () => null,
 }));

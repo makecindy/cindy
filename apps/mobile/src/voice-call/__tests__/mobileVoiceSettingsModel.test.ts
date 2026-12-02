@@ -6,13 +6,25 @@ import {
 } from '@cindy/device-link';
 import {
   buildSelectionForModel,
+  buildSpeechSelectionForModel,
   classifyRemoteVoiceSettingsError,
+  findRemoteSpeechModel,
   findRemoteVoiceModel,
   isCindyGatewayAlias,
+  isRemoteVoiceSettingsV2,
   parseRemoteVoiceSettingsResult,
+  parseRemoteVoiceVoicesResult,
   resolveRemoteVoiceOptions,
+  supportsRealtimeSpeed,
+  visibleRemoteSpeechModels,
   visibleRemoteVoiceModels,
 } from '../mobileVoiceSettingsModel';
+import {
+  clampFloatingY,
+  resolveCollapsedPillSnapX,
+  shouldSnapFloatingBarToDock,
+} from '../mobileVoiceFloatingGeometry';
+import { mobileVoiceCallStore } from '../mobileVoiceCallStore';
 
 const cindyStandard: RemoteVoiceCallModelOption = {
   id: REMOTE_CINDY_REALTIME_MODEL_ID,
@@ -128,5 +140,68 @@ describe('mobileVoiceSettingsModel', () => {
         resolvedDefault: buildSelectionForModel(cindyStandard, null),
       })?.models,
     ).toHaveLength(2);
+  });
+
+  it('parses v2 global/speech settings, speech voice catalogs, and builds speech selections', () => {
+    const speechModel = {
+      id: 'gpt-4o-mini-tts',
+      name: 'GPT-4o Mini TTS',
+      providerId: 'openai',
+      providerName: 'OpenAI',
+      protocol: 'openai' as const,
+      protocolLocked: true,
+      pickerVisible: true,
+      defaultVoice: 'coral',
+      speedRange: { min: 0.25, max: 4 },
+    };
+    const v2 = parseRemoteVoiceSettingsResult({
+      models: [cindyStandard],
+      speechModels: [speechModel],
+      selection: null,
+      previousSelection: null,
+      resolvedDefault: buildSelectionForModel(cindyStandard, null),
+      globalMode: 'speech',
+      globalModeCustomized: true,
+      globalRealtimeSelection: null,
+      globalSpeechSelection: buildSpeechSelectionForModel(speechModel, null),
+      resolvedSpeechDefault: buildSpeechSelectionForModel(speechModel, null),
+      sentencePlayback: false,
+      sentencePlaybackCustomized: true,
+      companionOverride: { mode: 'speech', speechVoice: 'nova' },
+      effectiveMode: 'speech',
+      voiceOverrideFallback: true,
+    });
+    expect(v2).not.toBeNull();
+    expect(isRemoteVoiceSettingsV2(v2!)).toBe(true);
+    expect(v2?.globalMode).toBe('speech');
+    expect(v2?.sentencePlayback).toBe(false);
+    expect(v2?.companionOverride).toEqual({ mode: 'speech', speechVoice: 'nova' });
+    expect(v2?.voiceOverrideFallback).toBe(true);
+    expect(visibleRemoteSpeechModels([speechModel], null)).toHaveLength(1);
+    expect(findRemoteSpeechModel([speechModel], v2!.globalSpeechSelection!)?.id).toBe('gpt-4o-mini-tts');
+    expect(supportsRealtimeSpeed({ protocol: 'openai-realtime' })).toBe(true);
+    expect(supportsRealtimeSpeed({ protocol: 'glm-realtime' })).toBe(false);
+    expect(
+      parseRemoteVoiceVoicesResult({
+        voices: [{ id: 'alloy', name: 'Alloy' }],
+        source: 'reference',
+      })?.voices,
+    ).toEqual([{ id: 'alloy', name: 'Alloy' }]);
+  });
+
+  it('clamps and snaps top-docked floating bar and collapsed edge-snapped pill coordinates', () => {
+    expect(clampFloatingY(40, 100, 600)).toBe(100);
+    expect(clampFloatingY(720, 100, 600)).toBe(600);
+    expect(shouldSnapFloatingBarToDock(125, 100, 0)).toBe(true);
+    expect(shouldSnapFloatingBarToDock(160, 100, 0)).toBe(false);
+    expect(shouldSnapFloatingBarToDock(180, 100, -0.9)).toBe(true);
+    expect(resolveCollapsedPillSnapX(30, 120, 390, 12, 0)).toEqual({ edge: 'left', x: 12 });
+    expect(resolveCollapsedPillSnapX(240, 120, 390, 12, 0)).toEqual({ edge: 'right', x: 258 });
+    expect(resolveCollapsedPillSnapX(240, 120, 390, 12, -0.8)).toEqual({ edge: 'left', x: 12 });
+
+    mobileVoiceCallStore.setFloatingDockTopInset(72);
+    expect(mobileVoiceCallStore.getState().floatingDockTopInset).toBe(72);
+    mobileVoiceCallStore.setFloatingDockTopInset(0);
+    expect(mobileVoiceCallStore.getState().floatingDockTopInset).toBe(0);
   });
 });

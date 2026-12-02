@@ -3452,7 +3452,15 @@ const RenderItemView = memo(function RenderItemView({
   switch (item.type) {
     case 'message':
       if (item.message.voiceCall) {
-        node = <VoiceCallHistoryCard record={item.message.voiceCall} />;
+        const assistantLabel = actions.companion
+          ? actions.companionQuoteActions?.names.companion || undefined
+          : 'Cindy';
+        node = (
+          <VoiceCallHistoryCard
+            record={item.message.voiceCall}
+            assistantLabel={assistantLabel}
+          />
+        );
         break;
       }
       node = item.message.authorization

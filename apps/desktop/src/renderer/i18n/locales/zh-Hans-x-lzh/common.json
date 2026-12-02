@@ -1850,7 +1850,7 @@
       "usage": "耗用史",
       "personalization": "个性",
       "apiKeys": "工具密钥",
-      "voiceInput": "声入",
+      "voiceInput": "声语",
       "shortcuts": "快捷键",
       "agentIsland": "灵动岛",
       "import": "差事导入",
@@ -1893,7 +1893,7 @@
       "linkOpen": "启链接",
       "streamFade": "应答之态",
       "compatMode": "小诀",
-      "voiceInput": "声入",
+      "voiceInput": "声语",
       "import": "差事导入",
       "providers": "模型供方",
       "remote": "远方之机",
@@ -3075,8 +3075,8 @@
       "hideKey": "隐密钥"
     },
     "voiceInput": {
-      "title": "语音输入",
-      "description": "设识别语言、麦克风、快捷键、语音润色，及语音输入时静音。",
+      "title": "声语",
+      "description": "设全局语音对谈、共参辨识（麦克风、语言、声纹、词典）及语音听写所好。",
       "saveFailed": "语音输入之设未能存：{{message}}",
       "sections": {
         "serviceSource": "服务之源",
@@ -3085,7 +3085,11 @@
         "preferences": "所好",
         "usageData": "耗用",
         "speakerFilter": "声纹滤别",
-        "offlineAsr": "离线辨识"
+        "offlineAsr": "离线辨识",
+        "conversation": "语音对谈",
+        "shared": "共参辨识与音频",
+        "dictionary": "私家语音词典",
+        "dictation": "语音听写"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3269,7 +3273,7 @@
         },
         "dictionary": {
           "label": "自定词典",
-          "hint": "录常用人名、产品名、术语或易误识之词，润色时优先参酌。",
+          "hint": "录常用人名、产品名、术语或易误识之词，语音对谈与听写润色皆优先参酌。",
           "ariaLabel": "自定词典",
           "autoLearning": {
             "label": "自学",
@@ -3502,6 +3506,37 @@
             "unavailable": "暂不能得辨识模型，稍后再试。"
           }
         }
+      },
+      "conversation": {
+        "caption": "通用于诸般常事之语音模式与讯息朗读；伙伴常随此处，亦得别定对谈之法或音色。",
+        "mode": {
+          "label": "常例对谈之法",
+          "hint": "实时语音双工低延直通；语音合成则承本事之模型配 TTS 朗读。",
+          "realtime": "实时语音",
+          "speech": "语音合成"
+        },
+        "realtimeModel": {
+          "label": "实时语音模型",
+          "hint": "供双工实时语音对谈之用。"
+        },
+        "speechModel": {
+          "label": "语音合成模型",
+          "hint": "供语音合成对谈与讯息朗读之用。"
+        },
+        "voice": {
+          "label": "常例音色",
+          "hint": "选单之中即可试听其声。"
+        },
+        "sentencePlayback": {
+          "label": "语音合成逐句朗读"
+        },
+        "byok": {
+          "label": "理模型供应商（BYOK）"
+        },
+        "secondarySpeechTitle": "备用：语音合成与讯息朗读",
+        "secondarySpeechHint": "供讯息朗读及别择语音合成之伙伴用。",
+        "secondaryRealtimeTitle": "备用：实时语音模型与音色",
+        "secondaryRealtimeHint": "供别择实时语音之伙伴用。"
       }
     },
     "sessionImport": {
@@ -14133,6 +14168,20 @@
       "callHistoryTitle": "声通",
       "you": "君",
       "companion": "同伴",
+      "companionOverride": {
+        "globalSummaryTitle": "今全局语音之设",
+        "globalUnconfigured": "未设可用语音模型",
+        "openGlobalSettings": "修全局语音之设",
+        "modeLabel": "对谈之法",
+        "modeHint": "常随全局；若欲此伙伴独用实时语音或语音合成，可于此别定。",
+        "followGlobalMode": "随全局（{{mode}}）",
+        "voiceLabel": "伙伴音色",
+        "followGlobalVoice": "随全局（{{voice}}）",
+        "voiceFallbackNotice": "前所存自定音色与今全局模型不合，已复归全局音色，君可另择之。",
+        "modeModelUnavailable": "此对谈之法未设可用模型，请先赴全局语音设之。",
+        "resetToGlobal": "复归随全局",
+        "footerHint": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于「设置 → 声语」。"
+      },
       "callInProgress": "方通话",
       "callSendFailed": "遣送未成，原话已留。",
       "handoff": {
@@ -14145,7 +14194,15 @@
       "taskFromCall": "通话所生之事",
       "viewTaskProgress": "览进度",
       "liveDraft": "方辨识",
-      "questionDraft": "待确认"
+      "questionDraft": "待确认",
+      "refreshModels": "刷新语音模型",
+      "protocols": {
+        "openai": "OpenAI 语音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 语音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新答",

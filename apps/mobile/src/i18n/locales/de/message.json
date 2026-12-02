@@ -49,7 +49,10 @@
       "dismiss": "Schließen",
       "showTranscript": "Transkript anzeigen",
       "hideTranscript": "Transkript schließen",
-      "openConversation": "Unterhaltung öffnen"
+      "openConversation": "Unterhaltung öffnen",
+      "collapse": "Anrufleiste einklappen",
+      "expand": "Anrufleiste ausklappen",
+      "sendUtterance": "Aussage jetzt senden"
     },
     "notice": {
       "reconnecting": "Sprachverbindung unterbrochen – automatische Wiederverbindung ({{attempt}}/{{max}})…",
@@ -66,10 +69,11 @@
       "permission": "Mikrofonberechtigung erforderlich. Aktiviere sie in den Systemeinstellungen und versuche es erneut.",
       "microphone": "Mikrofon konnte nicht gestartet werden. Prüfe dein Audiogerät und versuche es erneut.",
       "busy": "Es läuft bereits ein anderer Sprachanruf. Beende ihn zuerst.",
-      "modelUnavailable": "Auf deinem Computer ist kein Echtzeit-Sprachmodell verfügbar. Prüfe die Spracheinstellungen auf dem Desktop.",
+      "modelUnavailable": "Auf dem Computer ist kein Sprachmodell verfügbar. Prüfe Einstellungen → Sprache.",
       "hostOffline": "Dein Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut.",
       "invalidCompanion": "Sprachanrufe sind in dieser Unterhaltung nicht verfügbar.",
-      "connection": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“."
+      "connection": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“.",
+      "invalidSession": "Diese Aufgabe ist nicht verfügbar oder unterstützt keinen Sprachanruf."
     },
     "settings": {
       "title": "Sprachanruf-Einstellungen",
@@ -101,7 +105,19 @@
       "hostUpgrade": "Cindy auf „{{device}}“ unterstützt noch keine Spracheinstellungen vom Mobilgerät. Aktualisiere die Desktop-App.",
       "loadFailed": "Spracheinstellungen konnten nicht geladen werden. Bitte erneut versuchen.",
       "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
-      "retry": "Erneut versuchen"
+      "retry": "Erneut versuchen",
+      "globalCurrentSection": "Aktuelle globale Spracheinstellungen",
+      "editGlobalVoice": "Globale Spracheinstellungen bearbeiten",
+      "voiceFallbackNotice": "Die gespeicherte Stimme passt nicht zum globalen Modell und nutzt vorübergehend die globale Stimme.",
+      "companionModeSection": "Gesprächsmodus des Freundes",
+      "companionVoiceSection": "Stimme des Freundes",
+      "followGlobal": "Global folgen",
+      "modeRealtime": "Echtzeit-Sprache",
+      "modeRealtimeShort": "Vollduplex-Audio mit geringer Latenz",
+      "modeSpeech": "Sprachsynthese",
+      "modeSpeechShort": "Nutzt das Chatmodell mit TTS",
+      "restoreFollowGlobal": "Global folgen wiederherstellen",
+      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen."
     }
   },
   "piSubagentControl": {

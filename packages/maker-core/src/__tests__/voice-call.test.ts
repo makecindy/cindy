@@ -636,4 +636,64 @@ describe("realtime voice AI harness helpers", () => {
     expect(stampedEn).toContain("invoke the tool silently with zero spoken preamble");
     expect(stampedEn).toContain("NEVER claim it is done");
   });
+
+  it("generates ordinary-task session instructions and summarizes test/build commands", () => {
+    const zhSession = nativeVoiceCallInstructions({
+      targetKind: "session",
+      companionName: "修复登录态失效",
+      taskTitle: "修复登录态失效",
+      projectName: "Cindy",
+      workingDir: "/Users/dash/Code/Cindy",
+      locale: "zh-CN",
+      identity: "",
+      mainChat: [
+        { role: "user", content: "先跑一下单测" },
+        { role: "assistant", content: "测试已通过。" },
+      ],
+    });
+    expect(zhSession).toContain("修复登录态失效");
+    expect(zhSession).toContain("Cindy");
+    expect(zhSession).toContain("/Users/dash/Code/Cindy");
+    expect(zhSession).toContain("助手: 测试已通过。");
+
+    const enSession = nativeVoiceCallInstructions({
+      targetKind: "session",
+      companionName: "Fix auth expiry",
+      taskTitle: "Fix auth expiry",
+      projectName: "Cindy",
+      locale: "en-US",
+      identity: "",
+    });
+    expect(enSession).toContain("Fix auth expiry");
+    expect(enSession).toContain("Cindy");
+
+    expect(
+      summarizeVoiceCallTaskProgress([
+        {
+          role: "tool_use",
+          content: JSON.stringify({
+            toolName: "Bash",
+            input: { command: "pnpm vitest run src/auth.test.ts" },
+          }),
+        },
+      ]),
+    ).toEqual({
+      key: "tool:run-tests",
+      summary: "正在运行测试验证改动",
+    });
+    expect(
+      summarizeVoiceCallTaskProgress([
+        {
+          role: "tool_use",
+          content: JSON.stringify({
+            toolName: "Bash",
+            input: { command: "pnpm build" },
+          }),
+        },
+      ]),
+    ).toEqual({
+      key: "tool:run-typecheck-build",
+      summary: "正在执行类型检查和构建",
+    });
+  });
 });

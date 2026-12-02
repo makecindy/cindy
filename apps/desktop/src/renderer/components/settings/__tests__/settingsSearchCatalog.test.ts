@@ -200,16 +200,19 @@ describe('settings discoverability regressions', () => {
       }
     },
   );
-  // Unit regression (#8481): disabled refinement leaves both child controls
-  // unmounted. Query real translated labels instead of inspecting declarations.
+  // Unit regression (#8481): disabled refinement leaves dictation-only refinement
+  // instructions unmounted, while Personal Voice Dictionary stays visible for shared
+  // voice conversation and dictation use.
   it.each([false, true])('filters refinement children with refinementEnabled=%s', (voiceRefinementEnabled) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, voiceRefinementEnabled });
     for (const lng of ['zh-CN', 'en']) {
-      for (const field of ['instructions', 'dictionary']) {
-        const id = `settings.voiceInput.refinement.${field}.label`;
-        const matches = searchSettings(documents, searchI18n.t(id, { lng }));
-        expect(matches.some(({ entry }) => entry.id === id)).toBe(voiceRefinementEnabled);
-      }
+      const instructionsId = 'settings.voiceInput.refinement.instructions.label';
+      const instructionsMatches = searchSettings(documents, searchI18n.t(instructionsId, { lng }));
+      expect(instructionsMatches.some(({ entry }) => entry.id === instructionsId)).toBe(voiceRefinementEnabled);
+
+      const dictionaryId = 'settings.voiceInput.refinement.dictionary.label';
+      const dictionaryMatches = searchSettings(documents, searchI18n.t(dictionaryId, { lng }));
+      expect(dictionaryMatches.some(({ entry }) => entry.id === dictionaryId)).toBe(true);
     }
     expect(documents.some(({ entry }) => entry.id === 'settings.voiceInput.refinement.enabled.label')).toBe(true);
   });

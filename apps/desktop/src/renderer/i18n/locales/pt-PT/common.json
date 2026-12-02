@@ -1918,7 +1918,7 @@
       "usage": "Histórico de utilização",
       "personalization": "Personalização",
       "apiKeys": "Chaves de ferramentas",
-      "voiceInput": "Entrada de voz",
+      "voiceInput": "Voz",
       "shortcuts": "Atalhos de teclado",
       "agentIsland": "Dynamic Island",
       "import": "Importação de sessões",
@@ -1961,7 +1961,7 @@
       "linkOpen": "Abrir ligações",
       "streamFade": "Animação de resposta",
       "compatMode": "Dicas",
-      "voiceInput": "Entrada de voz",
+      "voiceInput": "Voz",
       "import": "Importação de sessões",
       "providers": "Fornecedores",
       "remote": "Máquinas remotas",
@@ -3143,8 +3143,8 @@
       "hideKey": "Ocultar chave"
     },
     "voiceInput": {
-      "title": "Entrada de voz",
-      "description": "Definir idioma, microfone, atalho, aperfeiçoamento e silenciamento durante a entrada de voz.",
+      "title": "Voz",
+      "description": "Configure a conversa por voz global, reconhecimento partilhado (microfone, idioma, impressão vocal, dicionário) e ditado.",
       "saveFailed": "Não foi possível guardar as definições de entrada de voz: {{message}}",
       "sections": {
         "serviceSource": "Origem do serviço",
@@ -3153,7 +3153,11 @@
         "preferences": "Preferências",
         "usageData": "Utilização",
         "speakerFilter": "Filtro de impressão vocal",
-        "offlineAsr": "Reconhecimento offline"
+        "offlineAsr": "Reconhecimento offline",
+        "conversation": "Conversa por voz",
+        "shared": "Reconhecimento e áudio partilhados",
+        "dictionary": "Dicionário pessoal de voz",
+        "dictation": "Ditado por voz"
       },
       "serviceSource": {
         "label": "Serviço de voz",
@@ -3337,7 +3341,7 @@
         },
         "dictionary": {
           "label": "Dicionário personalizado",
-          "hint": "Adicione nomes, termos de produtos, jargão ou erros de reconhecimento frequentes a priorizar no aperfeiçoamento.",
+          "hint": "Adicione nomes, termos ou erros frequentes para os priorizar na conversa por voz e no ditado.",
           "ariaLabel": "Dicionário personalizado",
           "autoLearning": {
             "label": "Aprendizagem automática",
@@ -3570,6 +3574,37 @@
             "unavailable": "O modelo de reconhecimento não está disponível de momento. Tente novamente mais tarde."
           }
         }
+      },
+      "conversation": {
+        "caption": "Aplica-se ao modo voz e leitura de mensagens em todas as tarefas. Os amigos herdam estas definições e podem substituir modo ou voz.",
+        "mode": {
+          "label": "Modo de conversa predefinido",
+          "hint": "Voz em tempo real usa áudio bidirecional de baixa latência; síntese de voz usa o modelo do chat com TTS.",
+          "realtime": "Voz em tempo real",
+          "speech": "Síntese de voz"
+        },
+        "realtimeModel": {
+          "label": "Modelo de voz em tempo real",
+          "hint": "Usado em chamadas de voz bidirecionais."
+        },
+        "speechModel": {
+          "label": "Modelo de síntese de voz",
+          "hint": "Usado em chamadas de síntese e leitura de mensagens."
+        },
+        "voice": {
+          "label": "Voz predefinida",
+          "hint": "Ouça uma pré-visualização diretamente no seletor."
+        },
+        "sentencePlayback": {
+          "label": "Reprodução frase a frase"
+        },
+        "byok": {
+          "label": "Gerir fornecedores de modelos (BYOK)"
+        },
+        "secondarySpeechTitle": "Reserva: Síntese de voz e leitura",
+        "secondarySpeechHint": "Usado para leitura de mensagens e amigos com síntese de voz.",
+        "secondaryRealtimeTitle": "Reserva: Modelo e voz em tempo real",
+        "secondaryRealtimeHint": "Usado para amigos definidos em tempo real."
       }
     },
     "sessionImport": {
@@ -14295,6 +14330,20 @@
       "callHistoryTitle": "Chamada de voz",
       "you": "Eu",
       "companion": "Amigo",
+      "companionOverride": {
+        "globalSummaryTitle": "Definições globais de voz atuais",
+        "globalUnconfigured": "Nenhum modelo de voz configurado",
+        "openGlobalSettings": "Editar definições globais",
+        "modeLabel": "Modo de conversa",
+        "modeHint": "Segue as definições globais por predefinição; substitua aqui apenas para este amigo.",
+        "followGlobalMode": "Seguir global ({{mode}})",
+        "voiceLabel": "Voz do amigo",
+        "followGlobalVoice": "Seguir global ({{voice}})",
+        "voiceFallbackNotice": "A voz personalizada guardada não é compatível com o modelo global atual e regressou à voz global.",
+        "modeModelUnavailable": "Nenhum modelo configurado para este modo. Configure em Definições → Voz.",
+        "resetToGlobal": "Repor seguir global",
+        "footerHint": "Apenas modo e voz são guardados aqui. Modelos, velocidade e leitura por frase ficam em Definições → Voz."
+      },
       "callInProgress": "Em chamada",
       "callSendFailed": "Não foi possível enviar. As suas palavras foram mantidas.",
       "handoff": {
@@ -14307,7 +14356,15 @@
       "taskFromCall": "Trabalho desta chamada",
       "viewTaskProgress": "Ver progresso",
       "liveDraft": "A transcrever",
-      "questionDraft": "A aguardar confirmação"
+      "questionDraft": "A aguardar confirmação",
+      "refreshModels": "Atualizar modelos de voz",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "Nova resposta",

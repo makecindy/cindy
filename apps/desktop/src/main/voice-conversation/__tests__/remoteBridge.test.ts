@@ -10,6 +10,7 @@ import {
   type RealtimeVoiceModel,
   type RealtimeVoiceSelection,
 } from '../../../shared/realtimeVoice.js';
+import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import type { VoiceConversationEvent } from '../../../shared/voiceConversation.js';
 import type { CompanionCallDialogue } from '../dialogue.js';
 import { RemoteVoiceCallBridge, resolveRemoteRealtimeSelection } from '../remoteBridge.js';
@@ -404,5 +405,207 @@ describe('RemoteVoiceCallBridge', () => {
     ) as { selection: RealtimeVoiceSelection | null; previousSelection: RealtimeVoiceSelection | null };
     expect(afterReset.selection).toBeNull();
     expect(afterReset.previousSelection).toEqual(byokChoice);
+  });
+
+  it('supports ordinary local sessions, remote speech/TTS streaming with barge-in, get-voices, and v2 global/companion settings', async () => {
+    const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
+    const submitTurn = vi.fn(async () => undefined);
+    const speak = vi.fn(async () => ({
+      sampleRate: 24_000,
+    }));
+    let readCount = 0;
+    const readSpeech = vi.fn(async () => {
+      readCount += 1;
+      if (readCount === 1) return { pcm: new Uint8Array(4800).fill(3).buffer, done: false };
+      return { pcm: new ArrayBuffer(0), done: true };
+    });
+    const interrupt = vi.fn(async () => undefined);
+    const finishUtterance = vi.fn(async () => undefined);
+    const start = vi.fn(async (_sender: string, _input: unknown, _opts?: unknown) => undefined);
+    const speechModel = {
+      id: 'gpt-4o-mini-tts',
+      name: 'GPT-4o Mini TTS',
+      providerId: 'openai',
+      providerName: 'OpenAI',
+      agent: 'codex' as const,
+      protocol: 'openai' as const,
+      protocolLocked: true,
+      defaultVoice: 'alloy',
+    };
+    const fakeService = {
+      isBusy: () => false,
+      models: () => [speechModel],
+      voices: vi.fn(async () => ({
+        voices: [{ id: 'alloy', name: 'Alloy' }, { id: 'coral', name: 'Coral' }],
+        source: 'reference' as const,
+      })),
+      start,
+      submitTurn,
+      speak,
+      readSpeech,
+      interrupt,
+      finishUtterance,
+      audio: vi.fn(),
+      setInputMuted: vi.fn(async () => ({ inputGeneration: 1 })),
+      end: vi.fn(async () => undefined),
+    } as unknown as VoiceConversationService;
+
+    let settings = normalizeVoiceInputSettings({
+      voiceCallMode: 'speech',
+      conversationSelection: {
+        providerId: 'openai',
+        agent: 'codex',
+        modelId: 'gpt-4o-mini-tts',
+        protocol: 'openai',
+        voice: 'alloy',
+      },
+    });
+    const assertSession = vi.fn(async () => undefined);
+
+    const bridge = new RemoteVoiceCallBridge({
+      service: fakeService,
+      assertCompanion: async () => undefined,
+      assertCompanionBot: async () => undefined,
+      assertSession,
+      isChangingAccount: () => false,
+      readPreference: (botId) => ({
+        selection: null,
+        customized: false,
+        sentencePlayback: true,
+        ...(settings.companionVoiceOverrides?.[botId]
+          ? { companionOverride: settings.companionVoiceOverrides[botId] }
+          : {}),
+      }),
+      readSettings: () => settings,
+      writeGlobalSettings: async (patch) => {
+        settings = normalizeVoiceInputSettings({
+          ...settings,
+          ...(patch.mode !== undefined ? { voiceCallMode: patch.mode ?? undefined } : {}),
+          ...(patch.speechSelection !== undefined
+            ? { conversationSelection: patch.speechSelection ?? undefined }
+            : {}),
+        });
+        return {
+          mode: settings.voiceCallMode ?? 'realtime',
+          modeCustomized: Boolean(settings.voiceCallMode),
+          realtimeSelection: settings.defaultRealtimeSelection ?? null,
+          speechSelection: settings.conversationSelection ?? null,
+          sentencePlayback: settings.defaultSentencePlaybackOverride ?? true,
+          sentencePlaybackCustomized: settings.defaultSentencePlaybackOverride !== undefined,
+          customized: true,
+        };
+      },
+      writeCompanionOverride: async (botId, next) => {
+        const nextOverrides = { ...(settings.companionVoiceOverrides ?? {}) };
+        if (next) nextOverrides[botId] = next;
+        else delete nextOverrides[botId];
+        settings = normalizeVoiceInputSettings({
+          ...settings,
+          companionVoiceOverrides: nextOverrides,
+        });
+        return {
+          selection: null,
+          customized: false,
+          sentencePlayback: true,
+          ...(next ? { companionOverride: next } : {}),
+        };
+      },
+      realtimeModels: () => [gatewayModel()],
+      speechModels: () => [speechModel],
+      idleTimeoutMs: 60_000,
+    });
+    bridges.push(bridge);
+
+    const sendPush = (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: RemoteVoiceCallPushPayload) => {
+      pushed.push({ channel, payload });
+    };
+
+    // Global get-settings (no botId) + get-voices + companion override set-settings.
+    const globalSettings = await bridge.handleInvoke('mobile-1', { op: 'get-settings' }, sendPush) as {
+      globalMode?: string;
+      speechModels?: Array<{ id: string }>;
+    };
+    expect(globalSettings.globalMode).toBe('speech');
+    expect(globalSettings.speechModels?.map((m) => m.id)).toEqual(['gpt-4o-mini-tts']);
+
+    const voices = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'get-voices', providerId: 'openai', agent: 'codex', modelId: 'gpt-4o-mini-tts', protocol: 'openai' },
+      sendPush,
+    ) as { voices: Array<{ id: string }> };
+    expect(voices.voices.map((v) => v.id)).toEqual(['alloy', 'coral']);
+
+    const updatedOverride = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'set-settings', botId: 'bot-1', override: { mode: 'speech', speechVoice: 'coral' } },
+      sendPush,
+    ) as { companionOverride?: { speechVoice?: string } | null };
+    expect(updatedOverride.companionOverride?.speechVoice).toBe('coral');
+
+    // Ordinary local session probe & start (no botId) runs speech mode.
+    const probe = await bridge.handleInvoke('mobile-1', { op: 'probe', sessionId: 'sess-plain' }, sendPush);
+    expect(probe).toMatchObject({ available: true, mode: 'speech', modelName: 'GPT-4o Mini TTS' });
+    expect(assertSession).toHaveBeenCalledWith('sess-plain');
+
+    const started = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'start', callId: 'call-speech-1', sessionId: 'sess-plain', locale: 'zh-CN' },
+      sendPush,
+    );
+    expect(started).toMatchObject({ callId: 'call-speech-1', mode: 'speech', modelName: 'GPT-4o Mini TTS' });
+
+    // Trigger utterance -> pushes realtime-thinking and submits turn.
+    const sender = start.mock.calls[0]![0];
+    bridge.handleServiceEvent(sender, {
+      callId: 'call-speech-1',
+      event: { type: 'utterance', id: 'u1', text: '帮我查日志' },
+    });
+    expect(submitTurn).toHaveBeenCalledWith(sender, 'call-speech-1', 'u1', '帮我查日志', false);
+    expect(pushed.some((p) => p.payload.event.type === 'realtime-thinking')).toBe(true);
+
+    // Assistant reply in call-record streams 24 kHz TTS PCM to mobile.
+    bridge.handleServiceEvent(sender, {
+      callId: 'call-speech-1',
+      event: {
+        type: 'call-record',
+        record: {
+          version: 1,
+          callId: 'call-speech-1',
+          startedAt: Date.now(),
+          turns: [
+            {
+              id: 'u1:reply',
+              role: 'assistant',
+              text: '日志一切正常。',
+              createdAt: Date.now(),
+              complete: true,
+            },
+          ],
+          handoffs: [],
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        pushed.some(
+          (p) =>
+            p.payload.event.type === 'realtime-audio-chunk' &&
+            p.payload.event.sampleRate === 24_000 &&
+            p.payload.event.done === true,
+        ),
+      ).toBe(true),
+    );
+
+    // finish-utterance forwards to service.finishUtterance.
+    await bridge.handleInvoke('mobile-1', { op: 'finish-utterance', callId: 'call-speech-1' }, sendPush);
+    expect(finishUtterance).toHaveBeenCalledWith(sender, 'call-speech-1');
+
+    // speech-started barge-in stops TTS and notifies mobile.
+    bridge.handleServiceEvent(sender, {
+      callId: 'call-speech-1',
+      event: { type: 'speech-started' },
+    });
+    expect(pushed.some((p) => p.payload.event.type === 'realtime-interrupt')).toBe(true);
+    expect(interrupt).toHaveBeenCalled();
   });
 });
