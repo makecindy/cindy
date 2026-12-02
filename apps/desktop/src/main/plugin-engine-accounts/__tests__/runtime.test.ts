@@ -92,6 +92,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  canSwitchHostedPluginEngineAccount,
   listPluginEnginePoolSources,
   readPluginEnginePoolAccountUsages,
   readPluginEngineTaskUsage,
@@ -803,6 +804,85 @@ describe('plugin engine account pool', () => {
     expect(lease?.accountId).toBe(B);
     lease?.release();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：withPluginEngineAccounts(deviceHosted.guest: true) + canSwitchHostedPluginEngineAccount；
+  //   分享方删除、暂停、移出到私密子供应商或原账号不再提供当前模型后，受邀端续接旧会话在启动前按稳定码失败，宿主只读探测仅在
+  //   公开分享供应商内存在健康替代账号时返回 true，随后受邀端无 resumeSessionId 重开可自动绑定新账号且不越界到私密供应商。
+  // - 规则依据：docs/dev-rules/acp-plugin-harness.md、protocol-compatibility/plugin-harnesses.md「分享插件引擎的账号失效交接」。
+  // - 现有覆盖缺口：此前用例只测同账号远程（readPluginEngineSessionAccount），未测分享受邀端（guest）删号/停用/移出/模型不提供后的准入与替代探测。
+  // - 最小失败输入与 tier：unit（实测耗时：< 1s），guest 任务绑定账号 A 后分别删除、暂停、移至独立子供应商、模型不再提供、仅私密供应商有空闲号，以及无可用替代账号。
+  it.each(['removed', 'paused', 'moved-private', 'model-unsupported', 'private-only-spare', 'no-spare'] as const)(
+    'gates and probes shared guest plugin engine account handoff when bound account is %s',
+    async (mode) => {
+      await writePluginEngineBindings(ENGINE, ['task:guest-s1', 'native:guest-native-a'], A, PROVIDER);
+      if (mode === 'removed') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts.filter(account => account.id !== A),
+        }));
+      } else if (mode === 'paused') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+        }));
+      } else if (mode === 'moved-private') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          providers: { priv1234: { strategy: 'rotate' } },
+          placement: { [A]: 'priv1234' },
+        }));
+      } else if (mode === 'model-unsupported') {
+        h.status.set(A, { state: 'signed-in', models: ['other-model'] });
+        h.status.set(B, { state: 'signed-in', models: ['gemini-4-neon'] });
+      } else if (mode === 'private-only-spare') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          providers: { priv1234: { strategy: 'rotate' } },
+          placement: { [A]: 'priv1234', [B]: 'priv1234' },
+        }));
+      } else {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts
+            .filter(account => account.id !== A)
+            .map(account => ({ ...account, paused: true })),
+        }));
+      }
+
+      const start = vi.fn(async (options: StartSessionOptions) => ({
+        id: options.resumeSessionId ?? 'guest-native-b',
+      } as AgentSessionHandle));
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      const guestBase = {
+        providerId: PROVIDER,
+        sessionId: 'guest-s1',
+        model: 'gemini-4-neon',
+        workingDir: '/w',
+        deviceHosted: { guest: true },
+      } as unknown as StartSessionOptions;
+
+      await expect(agent.startSession({ ...guestBase, resumeSessionId: 'guest-native-a' }))
+        .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+      expect(start).not.toHaveBeenCalled();
+
+      const hasPublicSpare = mode !== 'no-spare' && mode !== 'private-only-spare';
+      const switchable = await canSwitchHostedPluginEngineAccount(PROVIDER, 'guest-s1', 'gemini-4-neon', 'guest-native-a');
+      expect(switchable).toBe(hasPublicSpare);
+
+      if (hasPublicSpare) {
+        const fresh = await agent.startSession(guestBase);
+        expect(fresh.id).toBe('guest-native-b');
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+        expect(readPluginEngineBinding(ENGINE, 'task:guest-s1')?.accountId).toBe(B);
+        expect(readPluginEngineBinding(ENGINE, 'native:guest-native-b')?.accountId).toBe(B);
+      } else if (mode === 'private-only-spare') {
+        await expect(agent.startSession(guestBase)).rejects.toThrow();
+        expect(start).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 // plugin-security-and-authoring.md §5（存量升级无感）＋ provider-groups.md「选择方式」：旧版本存下的选法名字
