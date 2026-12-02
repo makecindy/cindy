@@ -292,6 +292,76 @@ it('rebuilds a same-engine route when Smart Routing moves the task to another lo
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
+// Unit, PR #14279: the local Worker switch uses an async admission guard. The existing
+// successful handoff only covers a caller that stays authorized while reading history.
+it('leaves the old runtime and account binding intact if handoff admission expires during history read', async () => {
+  let authorized = true;
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' })),
+    listMessagesForHandoff: vi.fn(async () => {
+      authorized = false;
+      return [{ role: 'user', content: '继续', createdAt: 1 }];
+    }),
+  });
+  const expired = new Error('Worker control expired');
+  const commit = vi.fn(async () => {});
+
+  await expect(performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, commit },
+    beforeMutation: async () => {
+      if (!authorized) throw expired;
+    },
+  })).rejects.toBe(expired);
+  expect(deps.closeSession).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
+// Unit, PR #14279: an explicit account handoff replaces the next-send choice only when it
+// commits. The existing handoff tests had no older picker intent or durable choice to overwrite it.
+it.each(['landed', 'commit-rejected'] as const)('settles an older Worker model choice after an account handoff (%s)', async (outcome) => {
+  const store = testModelChoiceStore(() => 'owner');
+  const pendingSwitches = createPendingAgentSwitchRegistry(store);
+  const olderChoice: PendingAgentSwitchIntent = {
+    targetAgentKind: 'pi',
+    targetAgentDeviceId: 'other-computer',
+    model: 'old-target',
+    providerId: 'old-provider',
+    rememberRemoteSelection: true,
+  };
+  await pendingSwitches.set('s1', olderChoice);
+  const expected = (await store.read('s1'))!.raw;
+  const binding = { selection: { type: 'route' as const, id: 'new-group' }, pickedKey: 'new-candidate' };
+  const commitError = new Error('runtime write failed');
+  const { deps } = makeDeps({
+    pendingSwitches,
+    getSessionRow: async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' }),
+    applyAgentSwitchToDb: async (id, _patch, choice) => {
+      if (outcome === 'commit-rejected') throw commitError;
+      if (choice) store.land(id, choice);
+    },
+  });
+  const switching = performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    supersedePendingSelection: true,
+    modelChoiceCommit: { expected, binding },
+    localSubscriptionAccount: { changes: true, commit: async () => {} },
+  });
+  if (outcome === 'commit-rejected') {
+    await expect(switching).rejects.toBe(commitError);
+    expect(pendingSwitches.get('s1')).toBe(olderChoice);
+    expect((await store.read('s1'))?.raw).toBe(expected);
+    return;
+  }
+
+  await expect(switching).resolves.toMatchObject({ switched: true });
+  expect(pendingSwitches.get('s1')).toBeUndefined();
+  await pendingSwitches.restore!('s1');
+  expect(pendingSwitches.get('s1')).toBeUndefined();
+  expect(await store.read('s1')).toMatchObject({ choice: { kind: 'applied', binding } });
+});
+
 it('rejects an unavailable same-device connection before closing or changing the source', async () => {
   const { deps } = makeDeps({
     getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', agentDeviceId: 'mini', providerId: 'openai-sub-aaaaaaaa' })),
