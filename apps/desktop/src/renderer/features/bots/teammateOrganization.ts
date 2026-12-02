@@ -36,9 +36,9 @@ export function teammateOrganizationKey(
   bot: { id: string; deviceId?: string; templateId?: string },
   cloud: CompanionCloudSnapshot,
 ): string {
-  if (isCindyDeviceBot(bot)) return JSON.stringify(['cindy']);
   const actor = cloudCompanionAt(cloud, bot.deviceId ?? cloud.selfDeviceId ?? undefined, bot.id);
   if (actor) return JSON.stringify(['cloud', actor.id, null]);
+  if (isCindyDeviceBot(bot)) return JSON.stringify(['cindy']);
   return taskBotKey(bot);
 }
 

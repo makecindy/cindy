@@ -12307,6 +12307,7 @@
   },
   "bots": {
     "folders": {
+      "show": "示分组",
       "create": "新建分组",
       "createChild": "新建子组",
       "rename": "更组名",

@@ -12354,6 +12354,7 @@
   },
   "bots": {
     "folders": {
+      "show": "Show folders",
       "create": "New group",
       "createChild": "New subgroup",
       "rename": "Rename group",

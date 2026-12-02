@@ -106,7 +106,6 @@ describe('伙伴行的间距基线', () => {
 
   it('管理菜单不再占据消息行宽度', () => {
     expect(source).not.toContain('<MoreHorizontal');
-    expect(source).toContain('onContextMenu={(event) => {');
     expect(source).toContain(
       'className="pointer-events-none fixed h-0 w-0"',
     );

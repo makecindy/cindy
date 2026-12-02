@@ -12307,6 +12307,7 @@
   },
   "bots": {
     "folders": {
+      "show": "フォルダーを表示",
       "create": "グループを作成",
       "createChild": "サブグループを作成",
       "rename": "グループ名を変更",

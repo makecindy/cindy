@@ -12447,6 +12447,7 @@
   },
   "bots": {
     "folders": {
+      "show": "Mostrar carpetas",
       "create": "Nuevo grupo",
       "createChild": "Nuevo subgrupo",
       "rename": "Cambiar nombre del grupo",

@@ -43,10 +43,17 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
-  isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
-}));
+vi.mock('@/contexts/dataOwnerGeneration', () => {
+  let snapshot = { dataOwnerId: 'owner', generation: mocks.ownerGeneration };
+  return {
+    getDataOwnerGeneration: () => {
+      if (snapshot.generation !== mocks.ownerGeneration) snapshot = { ...snapshot, generation: mocks.ownerGeneration };
+      return snapshot;
+    },
+    subscribeDataOwnerGeneration: () => () => {},
+    isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+  };
+});
 
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
@@ -426,9 +433,9 @@ describe('TeammatesSection group chats', () => {
     expect(screen.queryByRole('button', { name: 'bots.groupChat.server.join' })).toBeNull();
     fireEvent.keyDown(screen.getByRole('button', { name: 'bots.list.createMenu' }), { key: 'Enter' });
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      'bots.list.createTeammate', 'bots.groupChat.create.title', 'bots.list.joinWithLink',
+      'bots.list.createTeammate', 'bots.groupChat.create.title', 'bots.list.joinWithLink', 'bots.folders.create',
     ]);
-    expect(screen.getAllByRole('separator')).toHaveLength(1);
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
     fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.joinWithLink' }));
     expect(screen.getByRole('dialog').textContent).toContain('join-dialog::');
     expect(screen.queryByText('create-group-dialog')).toBeNull();

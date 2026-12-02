@@ -121,6 +121,7 @@ interface BotFixture {
   description?: string;
   lastMessagePreview?: string | null;
   lastMessageAt?: number | null;
+  pinnedAt?: number | null;
   hiddenAt?: number | null;
   needsAttention?: boolean;
 }
@@ -227,6 +228,11 @@ describe('one Cindy entry across devices', () => {
     await renderSidebar();
     fireEvent.click(screen.getByRole('button', { name: /Recovered Cindy/ }));
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk/cindy-default');
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Recovered Cindy/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    const pinned = screen.getByRole('region', { name: 'bots.folders.pinned' });
+    expect(pinned.textContent).toContain('Recovered Cindy');
+    expect(pinned.querySelector('[data-testid="cindy-device-row"]')).toBeNull();
   });
   const remote = (deviceId: string, deviceName: string, extra = {}) => ({
     id: 'cindy-default', deviceId, deviceName, name: 'Cindy', avatar: '🤖', avatarColor: 'violet',
@@ -664,7 +670,7 @@ describe('TeammatesSection header', () => {
       } else {
         writeTeammatesViewMode('fixture-owner', 'icons');
       }
-      await renderSidebar();
+      const view = await renderSidebar();
       const avatars = screen.getAllByRole('button', { name: /^Mate \d$/ });
       expect(avatars).toHaveLength(4);
       // The open chat keeps a slot even when it sorts past the cut.
@@ -672,8 +678,48 @@ describe('TeammatesSection header', () => {
       const more = screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' });
       fireEvent.click(more);
       expect(header().getAttribute('aria-expanded')).toBe('true');
-      expect(readTeammatesViewMode('fixture-owner')).toBe('list');
+      expect(readTeammatesViewMode('fixture-owner')).toBe(collapsedAvatars ? 'list' : 'icons');
       expect(screen.getByText('Mate 5')).toBeTruthy();
+      if (!collapsedAvatars) {
+        fireEvent.click(header());
+        fireEvent.click(header());
+        expect(screen.getByRole('button', { name: 'Mate 4' }).getAttribute('aria-current')).toBe('page');
+        view.unmount();
+        await renderSidebar();
+        expect(screen.getByRole('button', { name: 'Mate 4' }).getAttribute('aria-current')).toBe('page');
+      }
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  // Unit: three legacy pins and one ordinary selection fill a three-slot avatar
+  // strip. An ordinary selection cannot reclaim either of the two visible pins.
+  it('keeps the first two pinned avatars when a more active chat is opened', async () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe() { this.callback([{ contentRect: { width: 128 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      mocks.profiles = [
+        bot({ id: 'first', name: 'First pin', pinnedAt: 3 }),
+        bot({ id: 'second', name: 'Second pin', pinnedAt: 2 }),
+        bot({ id: 'third', name: 'Third pin', pinnedAt: 1 }),
+        bot({ id: 'active', name: 'Active chat', lastMessageAt: 100 }),
+      ];
+      mocks.params = { botId: 'active' };
+      writeTeammatesViewMode('fixture-owner', 'icons');
+      const view = await renderSidebar();
+      expect(screen.getByRole('button', { name: 'First pin' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Second pin' })).toBeTruthy();
+      fireEvent.click(header());
+      mocks.unread = { active: 1 };
+      view.rerender(<TeammatesSection />);
+      expect(screen.getByRole('button', { name: 'First pin' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Second pin' })).toBeTruthy();
     } finally {
       globalThis.ResizeObserver = original;
     }

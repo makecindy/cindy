@@ -12307,6 +12307,7 @@
   },
   "bots": {
     "folders": {
+      "show": "폴더 표시",
       "create": "새 그룹",
       "createChild": "새 하위 그룹",
       "rename": "그룹 이름 변경",
