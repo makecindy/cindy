@@ -51,11 +51,11 @@ describe('pending queue hold row projection', () => {
       canRelease: true,
       canSteer: false,
       movable: false,
-      dimmed: false,
+      dimmed: true,
     });
   });
 
-  it('dims the rows behind the stop point without offering another hold', () => {
+  it('dims the held row and the rows behind it', () => {
     const queue = [queuedMessage('a'), queuedMessage('b', { held: true }), queuedMessage('c')];
 
     expect(resolveQueueHoldRow(findStopIndex(queue), 2)).toMatchObject({
