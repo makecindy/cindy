@@ -1,6 +1,7 @@
 import {
   applyAppDefaultModelSelection,
   getDraftForOwnerPreferenceSync,
+  getDraftPermissionPreference,
   readAppDefaultModelRoute,
   readLocalBuiltinFallbackRoute,
   type NewMakerDraft,
@@ -52,6 +53,8 @@ export function buildNewMakerDraftMirrorPayload(options: {
       ...(options.appDefaultModelRequestId ? { appDefaultModelRequestId: options.appDefaultModelRequestId } : {}),
       ownerStamp: options.ownerStamp,
       selectedPluginEngine: draft.pluginEngine ?? undefined,
+      selectedModelGroup: draft.modelGroup ?? undefined,
+      permissionMode: getDraftPermissionPreference(draft),
       selectedRoute: localSelectedRoute,
       selectedAppDefaultRoute: effectiveAppDefaultRoute,
       selectedOverlay,

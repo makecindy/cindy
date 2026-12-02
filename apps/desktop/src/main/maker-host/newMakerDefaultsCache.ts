@@ -1,3 +1,4 @@
+import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection.js';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
 import { normalizeCompanionModelRoute, type CompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
@@ -47,6 +48,8 @@ export interface NewMakerDraftSnapshot {
   selectedAppDefaultRoute?: CompanionModelRoute;
   /** Mutually exclusive draft overlays (model group / plugin model) for app-default CAS protection. */
   selectedOverlay?: AppDefaultModelOverlay;
+  selectedModelGroup?: ModelGroupSelection;
+  permissionMode?: string;
   selectedPluginEngine?: NewTaskPluginEngineSelection;
   lastByVendor: Partial<Record<VendorKey, VendorPrefsSnapshot>>;
   /** 每个 vendor 是否由用户在 New Maker picker 明确选过模型；旧 renderer 缺省不提供。 */
@@ -142,6 +145,8 @@ export function syncNewMakerDraftCache(
     selectedRoute: route && route.harness !== 'acp' && (!appDefaultRoute || !route.agentDeviceId) ? route : undefined,
     ...(appDefaultRoute ? { selectedAppDefaultRoute: appDefaultRoute } : {}),
     ...(selectedOverlay ? { selectedOverlay } : {}),
+    selectedModelGroup: sanitizeModelGroupSelection(p.selectedModelGroup) ?? undefined,
+    permissionMode: isPluginEnginePermissionModeId(p.permissionMode) ? p.permissionMode : undefined,
     ...(record(p.providerModelMemory) ? { providerModelMemory: p.providerModelMemory } : {}),
     ...(record(p.agentDeviceModelMemory) ? { agentDeviceModelMemory: p.agentDeviceModelMemory } : {}),
     lastByVendor: p.lastByVendor!,
@@ -457,6 +462,14 @@ export function getNewMakerRemoteModelTuning(
     ...(typeof effort === 'string' ? { effort } : {}),
     ...((typeof fastMode === 'boolean' || fastMode === 'ultrafast') ? { fastMode } : {}),
   };
+}
+
+export function getSelectedNewMakerPermissionMode(ownerScope: string): string | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.permissionMode : undefined;
+}
+
+export function getSelectedNewMakerModelGroup(ownerScope: string): ModelGroupSelection | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.selectedModelGroup : undefined;
 }
 
 /** The new-task engine lives on another computer; the group's Cindy runs on the claiming one. */

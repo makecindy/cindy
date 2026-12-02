@@ -25,6 +25,7 @@ const callbackNames = [
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
   'repinAfterViewportExpand',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
+  'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
   'handleHistoryTouchMove', 'handleHistoryTouchEnd', 'handleHistoryTouchCancel',
   'handleScrollBeginDrag', 'handleScrollEndDrag', 'handleMomentumScrollBegin',
@@ -83,6 +84,8 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
     itemsForStructureRef: ref([]),
+    entryBookmarkRef: ref(null),
+    readingTailRef: ref<{ clientId: string } | undefined>(undefined),
     scrollMetricsRef: ref({ contentHeight: 2000, offsetY: 1200, viewportHeight: 800 }),
   };
   const tailScroll = vi.fn((_options: { animated: boolean }) => {
@@ -99,6 +102,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     processViewport,
     remoteDeviceId: 'remote-device', scrollResetKey: 'session',
     readingPosition: { write: vi.fn() }, reopeningPosition: undefined,
+
     captureCurrentHistoryAnchor: vi.fn((): { key: string; viewportOffset: number } | null => null),
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
@@ -418,6 +422,49 @@ describe('streaming follow yields to the reader', () => {
     vi.advanceTimersByTime(300);
     expect(h.initialRevealProgress.setValue).not.toHaveBeenCalled();
   });
+
+  it('saves atEnd: true within bottom tolerance and records the source tail only for genuine history scroll', () => {
+    const h = harness();
+    h.state.readingTailRef.current = { clientId: 'latest' };
+    h.captureCurrentHistoryAnchor.mockReturnValue({ key: 'older', viewportOffset: -12 });
+    // Small upward drag (40px from bottom) unpins live streaming, but stays within bottom bookmark tolerance.
+    h.handleScrollBeginDrag(h.scrollEvent(1200));
+    h.handleScroll(h.scrollEvent(1160));
+    h.handleScrollEndDrag();
+    expect(h.state.nearBottomRef.current).toBe(false);
+    expect(h.readingPosition.write).toHaveBeenLastCalledWith({
+      anchor: { key: 'older', viewportOffset: -12 },
+      atEnd: true,
+    });
+    // Scrolling genuinely up into history (800px from bottom) records a bookmark with a source tail.
+    h.handleScrollBeginDrag(h.scrollEvent(1160));
+    h.handleScroll(h.scrollEvent(400));
+    h.handleScrollEndDrag();
+    expect(h.readingPosition.write).toHaveBeenLastCalledWith({
+      anchor: { key: 'older', viewportOffset: -12 },
+      atEnd: false,
+      readingTail: { clientId: 'latest' },
+    });
+  });
+  // PR #14561: the scroll-only cases miss an image resize with no native scroll.
+  // Unit: size growth alone must turn the provisional near-bottom save into a bookmark.
+  it('saves the reading anchor when content grows after a near-bottom drag without another scroll', () => {
+    const h = harness();
+    h.state.readingTailRef.current = { clientId: 'latest' };
+    h.captureCurrentHistoryAnchor.mockReturnValue({ key: 'older', viewportOffset: -12 });
+    h.handleScrollBeginDrag(h.scrollEvent(1200));
+    h.handleScroll(h.scrollEvent(1160));
+    h.handleScrollEndDrag();
+    expect(h.readingPosition.write.mock.lastCall?.[0]).toMatchObject({ atEnd: true });
+
+    h.handleContentSize(400, 2200);
+    expect(h.readingPosition.write).toHaveBeenLastCalledWith({
+      anchor: { key: 'older', viewportOffset: -12 },
+      atEnd: false,
+      readingTail: { clientId: 'latest' },
+    });
+  });
+
   it.each([1196, 1180].flatMap((offset) => ['missing', 'before-verify', 'after-verify'].map((end) => ({ offset, end }))))(
     'releases a cancelled drag at $offset with end event $end', ({ offset, end }) => {
       const h = harness();
