@@ -323,7 +323,8 @@ describe('main 日志的记录边界（写侧）', () => {
           '    at posixHomePath (/home/Jane Doe/work/cindy/linux-watch.ts:18:4)',
           '    at customHomePath (D:\\Work\\John Smith\\cindy\\custom.ts:7:1)',
           '    at syncHook (https://example.com/hook?api_key=PRIVATE_QUERY_SECRET&user=alice.secret@example.com:12:3)',
-          '    at pathQueryHook (https://example.test/hook?q=/home/alice/PRIVATE_PATH_QUERY_SUFFIX/app.js&p=/Users/John Smith/PRIVATE_SPACED_QUERY/x.js:1:2)',
+          '    at pathQueryHook (https://example.test/hook?q=/home/alice/PRIVATE_PATH_QUERY_SUFFIX/app.js&p=/Users/John%20Smith/PRIVATE_SPACED_QUERY/x.js:1:2)',
+          "    at quotedCredHook (https://example.test/hook?token='PRIVATE_CREDENTIAL/home/alice'&redirect=/entry.js:1:2)",
           '    at leakTrace (https://example.com/trace?token=sk-ant-PRIVATE_SK_KEY_1234567890:8:1)',
           '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_STACK_FORGED_HEADER',
         ].join('\n'),
@@ -342,6 +343,7 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(content).not.toContain('PRIVATE_QUERY_SECRET');
       expect(content).not.toContain('PRIVATE_PATH_QUERY_SUFFIX');
       expect(content).not.toContain('PRIVATE_SPACED_QUERY');
+      expect(content).not.toContain('PRIVATE_CREDENTIAL');
       expect(content).not.toContain('PRIVATE_SK_KEY_1234567890');
       expect(content).not.toContain('PRIVATE_STACK_FORGED_HEADER');
       expect(content).not.toContain('John');
@@ -392,6 +394,7 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(record).toContain('/home/<user>/work/cindy/linux-watch.ts:18:4');
       expect(record).toContain('D:\\Work\\<user>\\cindy\\custom.ts:7:1');
       expect(record).toContain('at pathQueryHook (https://example.test/hook?q=<redacted:url-query-value>&p=<redacted:url-query-value>');
+      expect(record).toContain('at quotedCredHook (https://example.test/hook?token=<redacted:sensitive-field>&redirect=<redacted:url-query-value>');
       expect(record).not.toContain('PRIVATE_');
       expect(record).not.toContain('forgedFromMsg');
       expect(record).not.toContain('John');

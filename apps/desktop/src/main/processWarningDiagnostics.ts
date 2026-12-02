@@ -39,15 +39,11 @@ const SENSITIVE_EVENT_KEYWORD_RE =
   /(?:password|passwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|bearer)/i;
 const EMITTER_FROM_MESSAGE_RE = /added to \[([^\]]+)\]/;
 const COUNT_FROM_MESSAGE_RE = /\b(\d+)\s+\S+\s+listeners added to \[/;
-// 在 redact() 之前完整清理家目录用户名段（含带空格 / URL 编码的用户名以及大小写 Windows 路径）。
-// redact.ts 的 home-user-segment 在空白处停止，若先跑 redact() 会把 "C:\Users\John Smith\" 改成
-// "C:\Users\<user> Smith\"，导致后续完整用户名替换失配并把姓氏残留进 process 日志。
-const HOME_USER_DIR_SEGMENT_RE =
-  /(\/Users\/|\/home\/|[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/])([^/\\:*?"<>|(),;\r\n]+)(?=[/\\])/g;
-// 两组字符集完全不相交的纯字母数字临时哨兵：在 redact() 前临时占位家目录用户名段，
-// 既不引入 `<` / `>` / 空白（避免截断 redact.ts 的 url-query-value 等规则），
-// 也能保证至少一个候选绝不包含任意 ≥3 字符的真实用户名。
-const HOME_USER_MASK_CANDIDATES = ['v7f9a3e2c1', 'm4b6d8q5z0'] as const;
+// 在 redact() 之后收口标准家目录用户名段：覆盖含空格用户名（redact 会把 "C:\Users\John Smith\"
+// 局部替为 "C:\Users\<user> Smith\"）、URL 编码用户名与大小写 Windows 路径；先跑完整 redact()
+// 可确保永不干扰凭证、引号敏感字段或 URL query 脱敏。
+const POST_REDACT_HOME_USER_SEGMENT_RE =
+  /(\/Users\/|\/home\/|[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/])([^/\\:*?"|'`&=;#(),\r\n]+)(?=[/\\]|:\d+:\d+)/g;
 const V8_AT_PREFIX_RE = /^\s+at\s+(?:async\s+)?/;
 const V8_PAREN_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>|index \d+)$/;
 const V8_BARE_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>)$/;
@@ -143,26 +139,14 @@ function extractListenerCount(warning: MaxListenersWarningLike): number | null {
   return null;
 }
 
-function pickHomeUserMaskToken(text: string, userName: string | null): string {
-  for (let i = 0; ; i++) {
-    const base = HOME_USER_MASK_CANDIDATES[i % HOME_USER_MASK_CANDIDATES.length];
-    const token = i < HOME_USER_MASK_CANDIDATES.length ? base : `${base}${i}`;
-    if (userName && userName.length >= 3 && token.includes(userName)) continue;
-    if (!text.includes(token)) return token;
-  }
-}
-
 function sanitizeStackFrame(rawLine: string, homeDir?: string): string {
   // 去掉控制字符并规整为单行，防止伪造换行/记录头。
   const compact = rawLine.replace(/[\r\t]+/g, ' ').trim();
+  // 1. 先原样运行 log-upload 红线脱敏器：确保任何预处理都不会破坏凭证、引号敏感字段或 URL query 脱敏。
+  let redacted = redact(compact, homeDir);
+  // 2. 在 redact() 之后收口含空格/URL 编码用户名与大小写 Windows 路径段，以及非 Users 目录的 URL 编码用户名。
+  redacted = redacted.replace(POST_REDACT_HOME_USER_SEGMENT_RE, '$1<user>');
   const userName = homeUserName(homeDir);
-  const maskToken = pickHomeUserMaskToken(compact, userName);
-  // 1. 先用纯字母数字临时哨兵替换标准家目录路径段（完整覆盖含空格/URL 编码用户名与大小写 Windows 路径），
-  //    绝不在 redact() 前插入 `<user>` 或做全文用户名替换，防止截断 url-query-value / 破坏 ?token=... 匹配。
-  const homeSegmentMasked = compact.replace(HOME_USER_DIR_SEGMENT_RE, `$1${maskToken}`);
-  // 2. 再跑 log-upload 红线脱敏器（按原序抹凭证/敏感字段/URL query/邮箱/家目录/全文 homeUserName）。
-  let redacted = redact(homeSegmentMasked, homeDir).split(maskToken).join('<user>');
-  // 3. 在敏感字段脱敏后再替换 URL 编码形态的 homeUserName（覆盖非 Users 自定义家目录的 file:// 路径）。
   if (userName && userName.length >= 3) {
     const encoded = encodeURIComponent(userName);
     if (encoded !== userName) {
