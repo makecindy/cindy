@@ -372,7 +372,7 @@ export function parseMobileMarkdownDocument(
         if (endsInReferenceHtml(lines, range.startLine)) {
           if (openedContainerComment && contentIndent === undefined) inHtmlComment = false;
           if (openedContainerComment && contentIndent !== undefined) listHtmlIndent = contentIndent;
-        } else if (nextIsDefinition) {
+        } else if (nextIsDefinition && !isReferenceBlockBoundary(lines.at(-1)!, lines.length - 1 > range.startLine)) {
           containerParagraphEnd = endLine;
         }
         return;
@@ -686,8 +686,7 @@ export function parseMobileMarkdownDocument(
     // Keep the existing rendering of separators; only end reference collection
     // before a valid root definition on the next physical line.
     const endsAtReferenceBlock = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
-      && (REFERENCE_ATX_BOUNDARY.test(line) || REFERENCE_THEMATIC_BREAK.test(line)
-        || (paragraph.length > 0 && /^ {0,3}=+[\t ]*$/.test(line)))
+      && isReferenceBlockBoundary(line, paragraph.length > 0)
       && !(referenceListColumns[0] !== undefined && leadingIndentColumns(line) >= referenceListColumns[0])
       && readMarkdownReferenceDefinition(lines[index + 1] ?? '') !== null;
 
@@ -2531,8 +2530,7 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
     } else if (startsReferenceHtmlBlock(content, paragraphStart)) {
       literal = { kind: 'html', start, depth };
     } else {
-      paragraphStart = !trimmed || REFERENCE_THEMATIC_BREAK.test(content) || REFERENCE_ATX_BOUNDARY.test(content)
-        || (!paragraphStart && /^ {0,3}(?:=+|-+)[\t ]*$/.test(content));
+      paragraphStart = !trimmed || isReferenceBlockBoundary(content, !paragraphStart);
       continue;
     }
     paragraphStart = true;
@@ -2581,6 +2579,11 @@ function referenceRawHtmlEnd(line: string): RegExp | undefined {
   if (/^ {0,3}<!\[CDATA\[/.test(line)) return /\]\]>/;
   if (/^ {0,3}<![A-Za-z]/.test(line)) return />/;
   return undefined;
+}
+
+function isReferenceBlockBoundary(line: string, hasOpenParagraph: boolean): boolean {
+  return REFERENCE_ATX_BOUNDARY.test(line) || REFERENCE_THEMATIC_BREAK.test(line)
+    || (hasOpenParagraph && /^ {0,3}(?:=+|-+)[\t ]*$/.test(line));
 }
 
 // Mobile draws literal HTML in paragraphs. For a container's lazy boundary,

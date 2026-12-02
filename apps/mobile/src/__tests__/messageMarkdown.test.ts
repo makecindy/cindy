@@ -2849,6 +2849,19 @@ describe('root reference links and images', () => {
     expect(full.blocks[0]).toMatchObject({ inlines: expect.arrayContaining([{ type: 'link', text: 'site', url: 'https://example.com/' }]) });
     expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
   });
+  it.each(['> ---', '> Heading\n> ===', '>   # title', '> #', '- > ---'])('accepts a root definition after a closed container block: %s', container => {
+    const source = '[site][s]\n\n' + container + '\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(full.ranges.at(-1)?.endLineExclusive).toBe(source.split('\n').length - 1);
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(parseMobileMarkdown(source));
+  });
+  it.each(['text <pre [site][s]', 'text <pre> [site][s]'])('does not extend an inline raw-element name into an HTML block: %s', line => {
+    const source = line + '\n\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks[0]).toMatchObject({ inlines: expect.arrayContaining([{ type: 'link', text: 'site', url: 'https://example.com/' }]) });
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
+  });
   it.each(['---', '* * *', '_ _ _'])('accepts a root definition immediately after a thematic break: %s', separator => {
     const source = '[site][s]\n\n' + separator + '\n[s]: https://example.com/';
     const full = parseMobileMarkdownDocument(source, { srcLines: true });

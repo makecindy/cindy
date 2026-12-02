@@ -22,6 +22,7 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
     if (initialEnd || protectComments) spans.push([0, end]);
     opening.lastIndex = end;
   }
+  let inlineTag: RegExp | undefined;
   let match: RegExpExecArray | null;
   while ((match = opening.exec(input))) {
     // Raw element names are case-insensitive, but CDATA's marker is exact.
@@ -31,8 +32,18 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
       continue;
     }
     const rawBlock = match[1] && /(?:^|\n) {0,3}$/.test(input.slice(Math.max(0, match.index - 4), match.index));
+    if (match[1] && !rawBlock) {
+      // An inline raw-element name is just a complete tag or literal text.
+      inlineTag ??= new RegExp(HTML_TAG_SPAN_RE.source, 'iy');
+      inlineTag.lastIndex = match.index;
+      if (inlineTag.test(input)) {
+        spans.push([match.index, inlineTag.lastIndex]);
+        opening.lastIndex = inlineTag.lastIndex;
+      }
+      continue;
+    }
     const delimiter = match[0] === '<!--' ? /-->/ : match[0] === '<![CDATA[' ? /\]\]>/
-      : match[0] === '<?' ? /\?>/ : rawBlock ? RAW_HTML_BLOCK_END_RE : match[1] ? new RegExp(`</${match[1]}\\s*>`, 'i') : null;
+      : match[0] === '<?' ? /\?>/ : rawBlock ? RAW_HTML_BLOCK_END_RE : null;
     let end = input.length;
     if (delimiter) {
       const close = delimiter.exec(input.slice(opening.lastIndex));
