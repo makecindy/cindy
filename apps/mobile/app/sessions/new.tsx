@@ -490,10 +490,12 @@ import { useMobileCheckout } from '@/session/useMobileCheckout';
 import { WorktreeBranchSheet } from '@/session/WorktreeBranchSheet';
 import { WorktreeCheckoutConflictSheet } from '@/session/WorktreeCheckoutConflictSheet';
 import {
+  applyRemoteRecentWorkdirsResult,
+  EMPTY_HOST_RECENT_WORKDIRS_STATE,
   loadRemoteRecentWorkdirs,
   mergeRecentWorkspaceOptions,
   removeRemoteRecentWorkdir,
-  type RemoteRecentWorkdirRow,
+  type HostRecentWorkdirsState,
 } from '@/session/remoteRecentWorkdirs';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
@@ -682,11 +684,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
-  const [hostRecentWorkdirs, setHostRecentWorkdirs] = useState<{
-    deviceId: string;
-    loaded: boolean;
-    rows: RemoteRecentWorkdirRow[];
-  }>({ deviceId: '', loaded: false, rows: [] });
+  const [hostRecentWorkdirs, setHostRecentWorkdirs] = useState<HostRecentWorkdirsState>(
+    EMPTY_HOST_RECENT_WORKDIRS_STATE,
+  );
   const recentWorkdirsUnsupportedRef = useRef<{ deviceId: string; epoch: number } | null>(null);
   const recentWorkdirsConnectionEpoch = selectedDeviceId
     ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
@@ -711,11 +711,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           deviceId: selectedDeviceId,
           epoch: recentWorkdirsConnectionEpoch,
         };
-        return;
+      } else if (res.kind === 'ok') {
+        recentWorkdirsUnsupportedRef.current = null;
       }
-      if (res.kind !== 'ok') return;
-      recentWorkdirsUnsupportedRef.current = null;
-      setHostRecentWorkdirs({ deviceId: selectedDeviceId, loaded: true, rows: res.rows });
+      setHostRecentWorkdirs((prev) => applyRemoteRecentWorkdirsResult(prev, selectedDeviceId, res));
     });
     return () => {
       cancelled = true;

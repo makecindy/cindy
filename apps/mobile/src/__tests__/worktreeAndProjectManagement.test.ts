@@ -17,6 +17,8 @@ import {
   worktreeRestoreFailureI18nKey,
 } from '@/session/worktreeRestoreBannerModel';
 import {
+  applyRemoteRecentWorkdirsResult,
+  EMPTY_HOST_RECENT_WORKDIRS_STATE,
   loadRemoteRecentWorkdirs,
   mergeRecentWorkspaceOptions,
   removeRemoteRecentWorkdir,
@@ -134,6 +136,38 @@ describe('remoteRecentWorkdirs', () => {
     const res = await removeRemoteRecentWorkdir(invoke, 'dev-1', '/Users/demo/Projects/old');
     expect(res).toEqual({ ok: true });
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:recent-workdirs:remove', [{ path: '/Users/demo/Projects/old' }]);
+  });
+
+  it('clears cached host recent workdirs when the same device later probes unsupported', () => {
+    const loaded = applyRemoteRecentWorkdirsResult(EMPTY_HOST_RECENT_WORKDIRS_STATE, 'dev-1', {
+      kind: 'ok',
+      rows: [{ path: '/Users/demo/Projects/app', lastUsedAt: '2026-11-30T00:00:00Z', exists: true }],
+    });
+    expect(loaded).toEqual({
+      deviceId: 'dev-1',
+      loaded: true,
+      rows: [{ path: '/Users/demo/Projects/app', lastUsedAt: '2026-11-30T00:00:00Z', exists: true }],
+    });
+
+    // Transient errors keep the last loaded cache intact.
+    expect(applyRemoteRecentWorkdirsResult(loaded, 'dev-1', { kind: 'error', error: new Error('timeout') })).toBe(loaded);
+    // An unsupported result for a different device does not disturb dev-1's cache.
+    expect(applyRemoteRecentWorkdirsResult(loaded, 'dev-2', { kind: 'unsupported' })).toBe(loaded);
+
+    // Reconnecting the same device to an older host clears authoritative state so session workspaces recover.
+    const downgraded = applyRemoteRecentWorkdirsResult(loaded, 'dev-1', { kind: 'unsupported' });
+    expect(downgraded).toEqual(EMPTY_HOST_RECENT_WORKDIRS_STATE);
+    const merged = mergeRecentWorkspaceOptions({
+      deviceId: 'dev-1',
+      hostAuthoritative: downgraded.deviceId === 'dev-1' && downgraded.loaded,
+      hostRecentWorkdirs: downgraded.deviceId === 'dev-1' ? downgraded.rows : [],
+      sessionWorkspaces: [
+        { workingDir: '/Users/demo/Projects/session-only', title: 'Session Only', sessionCount: 1, lastActivityAt: '2026-12-01T00:00:00Z' },
+      ],
+    });
+    expect(merged).toEqual([
+      { workingDir: '/Users/demo/Projects/session-only', title: 'Session Only', sessionCount: 1, lastActivityAt: '2026-12-01T00:00:00Z' },
+    ]);
   });
 });
 

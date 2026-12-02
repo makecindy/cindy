@@ -42,6 +42,40 @@ export type RemoteRecentWorkdirsResult =
   | { kind: 'unsupported' }
   | { kind: 'error'; error: unknown };
 
+export interface HostRecentWorkdirsState {
+  deviceId: string;
+  loaded: boolean;
+  rows: RemoteRecentWorkdirRow[];
+}
+
+export const EMPTY_HOST_RECENT_WORKDIRS_STATE: HostRecentWorkdirsState = {
+  deviceId: '',
+  loaded: false,
+  rows: [],
+};
+
+/**
+ * Reconcile cached host recent-workdirs state with a probe result.
+ * On `unsupported`, clears any previously loaded cache for the same device so
+ * the picker downgrades cleanly to session-derived workspaces instead of
+ * treating stale rows as authoritative or offering remote removal.
+ */
+export function applyRemoteRecentWorkdirsResult(
+  prev: HostRecentWorkdirsState,
+  deviceId: string,
+  result: RemoteRecentWorkdirsResult,
+): HostRecentWorkdirsState {
+  if (result.kind === 'ok') {
+    return { deviceId, loaded: true, rows: result.rows };
+  }
+  if (result.kind === 'unsupported') {
+    return prev.deviceId === deviceId && (prev.loaded || prev.rows.length > 0)
+      ? EMPTY_HOST_RECENT_WORKDIRS_STATE
+      : prev;
+  }
+  return prev;
+}
+
 export async function loadRemoteRecentWorkdirs(
   invoke: DeviceInvoke,
   deviceId: string,
