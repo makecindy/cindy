@@ -256,16 +256,16 @@ describe('SSH on another device\'s card (this computer as controller)', () => {
   });
 
   it.each([
-    ['ready', view('ready'), { command: true, connect: true, restore: false, note: null }],
-    ['unavailable', view('unavailable', { reason: 'revoked' }), { command: true, connect: false, restore: false, note: 'settings.remoteControl.sshAccess.device.unavailable.revoked' }],
-    ['user-deleted', view('user-deleted', { hostId: null }), { command: false, connect: false, restore: true, note: 'settings.remoteControl.sshAccess.device.userDeleted' }],
-    ['needs-update', view('needs-update', { alias: null, hostId: null }), { command: false, connect: false, restore: false, note: 'settings.remoteControl.sshAccess.device.needsUpdate' }],
+    ['ready', view('ready'), { command: true, restore: false, note: null }],
+    ['unavailable', view('unavailable', { reason: 'revoked' }), { command: true, restore: false, note: 'settings.remoteControl.sshAccess.device.unavailable.revoked' }],
+    ['user-deleted', view('user-deleted', { hostId: null }), { command: false, restore: true, note: 'settings.remoteControl.sshAccess.device.userDeleted' }],
+    ['needs-update', view('needs-update', { alias: null, hostId: null }), { command: false, restore: false, note: 'settings.remoteControl.sshAccess.device.needsUpdate' }],
   ] as const)('%s', async (_state, row, expected) => {
     const restore = vi.fn(async () => undefined);
     render(<SshDeviceHostRow view={row} name="Studio Cloud" onRestore={restore} />);
     expect(!!screen.queryByText('ssh cindy-studio-cloud')).toBe(expected.command);
     expect(!!screen.queryByRole('button', { name: 'settings.remoteControl.sshAccess.device.copy' })).toBe(expected.command);
-    expect(!!screen.queryByRole('button', { name: 'settings.remoteControl.sshAccess.device.connect' })).toBe(expected.connect);
+    expect(screen.queryByRole('button', { name: 'settings.remoteControl.sshAccess.device.connect' })).toBeNull();
     const restoreButton = screen.queryByRole('button', { name: 'settings.remoteControl.sshAccess.device.restore' });
     expect(!!restoreButton).toBe(expected.restore);
     if (expected.note) expect(screen.getByText(expected.note)).toBeTruthy();
@@ -294,24 +294,12 @@ describe('SSH on another device\'s card (this computer as controller)', () => {
     expect(screen.getByText(`settings.remoteControl.sshAccess.device.unavailable.blocked.${note}`)).toBeTruthy();
   });
 
-  it('connects through the SSH host list and reads the device hosts once per notice burst', async () => {
-    const connect = vi.fn(async () => ({ host: null }));
+  it('reads the device hosts once per notice burst', async () => {
     const listeners = new Set<() => void>();
     const read = vi.fn(async () => [view('ready')]);
     Object.assign(window, { electronAPI: {
-      remoteSsh: { connect },
       sshDeviceHosts: { read, restore: vi.fn(), onChanged: (callback: () => void) => { listeners.add(callback); return () => listeners.delete(callback); } },
     } });
-    render(<SshDeviceHostRow view={view('ready')} name="Studio Cloud" onRestore={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: 'settings.remoteControl.sshAccess.device.connect' }));
-    await act(async () => {});
-    expect(connect).toHaveBeenCalledWith('cindy-studio-cloud');
-    expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.sshAccess.device.connected {"name":"Studio Cloud"}');
-    // A failure reads like one in the SSH host list: translated, not main's English message.
-    connect.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] host is not configured'));
-    fireEvent.click(screen.getByRole('button', { name: 'settings.remoteControl.sshAccess.device.connect' }));
-    await act(async () => {});
-    expect(toast.error).toHaveBeenCalledWith('ipcError.PRECONDITION_FAILED');
 
     const hook = renderHook(() => useSshDeviceHosts(true));
     await act(async () => {});

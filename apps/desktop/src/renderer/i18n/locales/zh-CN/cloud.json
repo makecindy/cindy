@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "当前 {{version}}。将在更新时段内自动更新。",
       "badgeScheduled": "已安排",
       "sleepAfterUpdate": "更新完成后可休眠",
-      "wakeAfterUpdate": "更新完成后可唤醒"
+      "wakeAfterUpdate": "更新完成后可唤醒",
+      "retiredBadge": "已停止发放"
     },
     "onboarding": {
       "subtitle": "领取和管理你的云端 Cindy",

@@ -731,7 +731,7 @@ import { instanceAuthReady, instanceLoginRequired, instanceLoginRecovered } from
 import { startAuthRecoveryControl } from './instance-runtime/auth-recovery.js';
 import { instanceLoginRecoveryHandlers } from './instance-runtime/login-recovery.js';
 import { startInstanceStatus } from './instance-runtime/status.js';
-import { registerCloudProviderSettings } from './instance-runtime/providerSettingsRegistration.js';
+import { registerCloudProviderSettings, registerRemoteDeviceSettings } from './instance-runtime/providerSettingsRegistration.js';
 import { publishedPluginOauthIdentity } from './plugin-oauth/runtime.js';
 import { startCloudSettingsSnapshotPublisher } from './host-settings/snapshotRuntime.js';
 import { startCloudSettingsWebTransport } from './host-settings/webRuntime.js';
@@ -11762,6 +11762,9 @@ app.on('ready', async () => {
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler();
   setLocalPeerAppUpdateHandler(peerAppUpdateHandler);
   setPeerAppUpdateRemoteHandler(peerAppUpdateHandler);
+  // 全设备通用的远程设置（模型/供应商、IM 机器人、个性化、存储、通用设置等），走同账号 Device Link。
+  const stopRemoteDeviceSettings = registerRemoteDeviceSettings();
+  app.once('will-quit', stopRemoteDeviceSettings);
   registerProviderGroupIpc({ reshare: providerGroupReshare });
   registerSubscriptionAccountsIpc();
   // 0.1.137–0.1.139 拆坏的内置订阅供应商自动并回(subscription-account-pools.md「升级拆坏的自动并回」)。

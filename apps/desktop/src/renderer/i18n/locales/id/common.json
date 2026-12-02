@@ -3099,7 +3099,13 @@
         "installFailed": "Instalasi Pi gagal, versi asli tetap dipakai. Periksa jaringan dan ruang disk lalu coba lagi.",
         "openFailed": "Tidak dapat membuka catatan rilis.",
         "restartRequired": "Pi {{version}} sudah terpasang, tersedia setelah Cindy dimulai ulang."
-      }
+      },
+      "autoUpdateWindowLabel": "Jendela pembaruan otomatis",
+      "autoUpdateWindowDescription": "Hanya mulai ulang untuk menerapkan pembaruan selama rentang waktu ini saat komputer diam dan tidak ada tugas berjalan.",
+      "autoUpdateWindowDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Pembaruan hanya diterapkan selama jendela ini saat diam tanpa tugas berjalan.",
+      "autoUpdateWindowAnytime": "Kapan saja saat diam",
+      "autoUpdateWindowDailyRange": "Harian {{range}}",
+      "autoUpdateWindowSavedToast": "Jendela pembaruan otomatis disimpan"
     },
     "apiKey": {
       "showKey": "Tampilkan kunci",
@@ -6476,7 +6482,7 @@
           "generating": "Membuat tautan…",
           "scanHint": "Jika dipindai di ponsel, pengguna akan diminta membukanya dulu di komputer; setelah komputernya bergabung, ponsel akan langsung melihat relay ini.",
           "scanHintOwn": "Ponselmu bisa bergabung dengan memindai kode lewat kamera.",
-          "ownAccountOnly": "Relay ini sekarang hanya bisa dipakai untuk perangkatmu sendiri. Untuk membagikannya ke akun lain, aktifkan dulu Agent-Net (Beta) di “Koneksi jarak jauh”; relay di server juga perlu diperbarui ke versi terbaru.",
+          "ownAccountOnly": "Relay ini sekarang hanya bisa dipakai untuk perangkatmu sendiri. Untuk membagikannya ke akun lain, aktifkan dulu Agent-Net di “Koneksi jarak jauh”; relay di server juga perlu diperbarui ke versi terbaru.",
           "qrAlt": "Kode QR untuk membagikan relay",
           "calloutIsolation": "Pihak lain hanya bisa terhubung ke perangkatnya sendiri dan tidak bisa melihat perangkatmu; untuk memakai Agent atau modelmu, tetap perlu berbagi terpisah.",
           "calloutPrivacy": "Koneksi terenkripsi ujung ke ujung, jadi isinya tidak bisa kamu lihat; sebagai pemilik relay, kamu bisa melihat kapan perangkat mereka berkomunikasi dan berapa banyak trafiknya.",
@@ -6592,7 +6598,7 @@
           "OWNER_UNAVAILABLE": "“{{device}}” tidak merespons. Pastikan Cindy terbuka dan online di sana, atau minta tautan berbagi.",
           "RELAY_UNAVAILABLE": "“{{device}}” tidak lagi memakai relay ini.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Layanan akun Cindy tidak dapat dijangkau saat ini, jadi relay di akunmu tidak dapat dimuat. Minta tautan berbagi saja.",
-          "SHARE_UNSUPPORTED": "Relay ini milik akun lain dan belum bisa dibagikan ke akun lain. Minta pemiliknya menyalakan Agent-Net (Beta) (relay di servernya juga perlu versi terbaru), lalu bagikan ulang."
+          "SHARE_UNSUPPORTED": "Relay ini milik akun lain dan belum bisa dibagikan ke akun lain. Minta pemiliknya menyalakan Agent-Net (relay di servernya juga perlu versi terbaru), lalu bagikan ulang."
         },
         "deploy": {
           "title": "Terapkan ke server milikmu",
@@ -7116,10 +7122,10 @@
         "confirm": "Cabut izin akses"
       },
       "v2": {
-        "sectionTitle": "Jaringan Agent eksperimental",
+        "sectionTitle": "Jaringan Agent",
         "switch": {
-          "title": "Agent-Net (Beta)",
-          "hint": "Fitur eksperimental, untuk sementara belum disarankan dipakai. Menampilkan topologi koneksi dan aktivitas terbaru. Koneksi dienkripsi bila kedua perangkat mengaktifkan Agent-Net dan sudah dipasangkan lewat Agent-Net; perangkat lain memakai koneksi yang ada. Hanya memengaruhi komputer ini."
+          "title": "Protokol koneksi",
+          "hint": "Menggunakan Agent-Net secara default. Hanya berlaku untuk komputer ini; perangkat dengan protokol berbeda tetap kompatibel otomatis."
         },
         "empty": "Belum ada perangkat lain. Masuk dengan akun yang sama di komputer atau ponsel lain, dan perangkat itu akan muncul di sini.",
         "stats": {
@@ -7442,6 +7448,13 @@
             "busy": "Titik oranye: tugas berjalan / mesin sibuk",
             "error": "Garis putus-putus merah: tidak merespons atau dijeda"
           }
+        },
+        "protocolInfo": {
+          "title": "Perbedaan protokol jaringan",
+          "defaultTag": "Default",
+          "agentNet": "Menyediakan enkripsi ujung-ke-ujung (E2EE) dan koneksi langsung LAN/P2P dengan latensi lebih rendah, serta topologi langsung, latensi, dan aktivitas terbaru.",
+          "deviceLink": "Meneruskan seluruh lalu lintas melalui server relay tanpa enkripsi ujung-ke-ujung. Berguna untuk pemecahan masalah jaringan atau perangkat lama; tampilan topologi tidak tersedia.",
+          "interopNote": "Hanya berlaku untuk komputer ini. Jika dua perangkat memakai protokol berbeda, keduanya otomatis menggunakan protokol yang sama-sama didukung."
         }
       },
       "sshAccess": {
@@ -7664,6 +7677,47 @@
         "deniedHint": "Tanpa izin ini, komputer dan ponsel di jaringan yang sama tidak bisa terhubung langsung ke komputer ini; koneksi harus lewat relay dan jadi lebih lambat.",
         "promptedHint": "Klik Izinkan pada dialog macOS. Jika tidak ada dialog, buka Pengaturan Sistem untuk mengaktifkannya manual.",
         "settingsHint": "Aktifkan Cindy di “Pengaturan Sistem › Privasi & Keamanan › Jaringan lokal”. Setelah kembali ke sini, pengaturan berlaku otomatis."
+      },
+      "actions": {
+        "settings": "Pengaturan jarak jauh",
+        "settingsAria": "Buka pengaturan jarak jauh untuk {{name}}",
+        "update": "Pembaruan",
+        "updateAria": "Periksa dan kelola pembaruan untuk {{name}}",
+        "offlineReason": "Perangkat sedang offline",
+        "controlOffReason": "Kontrol jarak jauh untuk perangkat ini dimatikan",
+        "notReadyReason": "Tidak tersedia pada status saat ini"
+      },
+      "updateDialog": {
+        "title": "Pembaruan · {{name}}",
+        "currentVersionSubtitle": "Versi saat ini {{version}}",
+        "subtitleFallback": "Pembaruan perangkat jarak jauh",
+        "versionSectionTitle": "Versi & pembaruan",
+        "statusChecking": "Memeriksa",
+        "statusHostManaged": "Host Headless",
+        "statusAvailable": "Pembaruan {{version}}",
+        "statusDownloading": "Mengunduh",
+        "statusRelaunching": "Memulai ulang",
+        "statusUpToDate": "Sudah terbaru",
+        "statusUnsupported": "Tidak didukung",
+        "statusUnavailable": "Tidak tersedia",
+        "recheck": "Periksa lagi",
+        "hostNote": "Host Headless diperbarui melalui manajer paket atau CLI host. Untuk memperbarui kernel Pi, buka Pengaturan jarak jauh.",
+        "openRemoteSettings": "Buka pengaturan jarak jauh",
+        "availableNote": "Perbarui dari {{current}} ke {{target}}. Memperbarui sekarang akan mengunduh rilis di perangkat ini dan memulai ulang Cindy.",
+        "busyHint": "Perangkat ini sedang memiliki tugas berjalan atau pekerjaan latar belakang. Memperbarui sekarang akan menghentikannya sementara.",
+        "downloadingNote": "Mengunduh {{version}} di perangkat ini. Cindy akan memulai ulang otomatis setelah siap. Anda dapat menutup dialog ini.",
+        "relaunchingNote": "Memulai ulang untuk menerapkan {{version}}. Koneksi akan terputus sebentar.",
+        "upToDateNote": "Versi {{version}} sudah merupakan rilis terbaru di kanal perangkat ini.",
+        "unsupportedNote": "Perangkat ini menjalankan build pengembangan atau versi lama yang tidak mendukung pembaruan jarak jauh.",
+        "unavailableNote": "Tidak dapat memeriksa status pembaruan untuk perangkat ini. Pastikan perangkat online lalu coba lagi.",
+        "policySectionTitle": "Kebijakan pembaruan otomatis",
+        "loadingPolicy": "Memuat kebijakan pembaruan otomatis…",
+        "windowTimezoneHint": "Menggunakan waktu lokal perangkat ({{timeZone}}). Hanya berlaku saat diam tanpa tugas berjalan.",
+        "windowLocalHint": "Menggunakan waktu lokal perangkat. Hanya berlaku saat diam tanpa tugas berjalan.",
+        "legacyPolicyNote": "Perbarui Cindy di perangkat ini ke rilis lebih baru untuk mengelola pembaruan otomatis saat diam dan jendela pembaruan dari jarak jauh.",
+        "policySaveFailed": "Gagal menyimpan pengaturan pembaruan otomatis untuk perangkat ini",
+        "installNow": "Perbarui sekarang ke {{version}}",
+        "done": "Selesai"
       }
     },
     "imBot": {
@@ -10688,7 +10742,88 @@
     "viewControllers": "Lihat",
     "collapseControlledNotice": "Ciutkan pemberitahuan kontrol jarak jauh",
     "expandControlledNotice": "Bentangkan pemberitahuan kontrol jarak jauh: {{label}}",
-    "versionMismatch": "Versi perangkat lain berbeda, sebagian fitur mungkin terbatas"
+    "versionMismatch": "Versi perangkat lain berbeda, sebagian fitur mungkin terbatas",
+    "menu": {
+      "devicesStatus": "Devices & Status"
+    },
+    "indicator": {
+      "tooltipOnline": "Devices · {{count}} online",
+      "tooltipNone": "Devices · No other devices online",
+      "tooltipControllingOne": "{{name}} is connected to this computer",
+      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
+      "tooltipManage": "Click to manage linked devices"
+    },
+    "newDeviceNotice": {
+      "title": "New device connected",
+      "onceBadge": "Shown once",
+      "bodySingle": "“{{name}}” joined your Cindy device network.",
+      "bodyControlling": "“{{name}}” connected to this computer. Review its access anytime.",
+      "bodyMultiple": "“{{name}}” and {{count}} new devices connected.",
+      "dismiss": "Got it",
+      "view": "View devices"
+    },
+    "statusModal": {
+      "title": "Status",
+      "description": "View online devices, connection topology, recent activity, and device permissions.",
+      "nav": {
+        "devices": "Devices",
+        "topology": "Topology",
+        "topologyLive": "Live",
+        "activity": "Activity",
+        "thisDevice": "Perangkat ini",
+        "thisDeviceOn": "Aktif",
+        "thisDeviceOff": "Nonaktif"
+      },
+      "e2eeBadge": "Agent-Net E2EE",
+      "selfBadge": "This device · {{name}}",
+      "advancedSettings": "Network & SSH settings",
+      "connectNewDevice": "Connect device",
+      "noOnlinePeers": "No other devices are online right now.",
+      "offlineGroup": "Offline",
+      "collapseOffline": "Show fewer offline devices",
+      "expandOffline": "Show {{count}} more offline devices",
+      "card": {
+        "connected": "Connected",
+        "revoked": "Access revoked",
+        "remoteControlOff": "Remote off",
+        "controllingThisMac": "Connected here",
+        "newBadge": "New",
+        "controllingBadge": "Connected here"
+      },
+      "drawer": {
+        "ariaLabel": "Device details: {{name}}",
+        "close": "Close details",
+        "status": "Status",
+        "permissions": "Permissions"
+      },
+      "thisDeviceTitle": "Perangkat ini",
+      "thisDeviceDisabledHint": "Aktifkan kontrol jarak jauh di atas untuk mengatur Desktop Jarak Jauh dan akses SSH.",
+      "selfStrip": {
+        "allowControlShort": "Izinkan kontrol",
+        "configure": "Pengaturan",
+        "openAria": "Buka pengaturan detail perangkat ini (Desktop Jarak Jauh, SSH, dan rute)",
+        "controlOff": "Kontrol nonaktif"
+      }
+    },
+    "schedules": {
+      "title": "Tugas terjadwal",
+      "description": "Lihat dan kelola tugas terjadwal di perangkat ini, jeda atau lanjutkan, atau jalankan sekali sekarang.",
+      "empty": "Belum ada tugas terjadwal di perangkat ini.",
+      "loadFailedTitle": "Tidak dapat memuat tugas terjadwal",
+      "loadFailed": "Pastikan perangkat ini online dan kontrol jarak jauh aktif, lalu coba lagi.",
+      "actionFailed": "Tindakan gagal. Coba lagi.",
+      "triggered": "Menjalankan “{{name}}” di perangkat ini",
+      "runNow": "Jalankan sekarang",
+      "runNowAria": "Jalankan “{{name}}” sekarang",
+      "toggleAria": "Aktifkan atau jeda “{{name}}”",
+      "everyMinutes": "Setiap {{minutes}} mnt",
+      "manualOnly": "Hanya manual",
+      "nextRun": "Berikutnya {{time}}",
+      "lastRun": "Terakhir {{time}}",
+      "expired": "Kedaluwarsa",
+      "resumed": "“{{name}}” dilanjutkan",
+      "paused": "“{{name}}” dijeda"
+    }
   },
   "accountDeletion": {
     "entryButton": "Hapus akun",
@@ -24718,7 +24853,7 @@
       "deviceTitle": "Grup model · {{device}}",
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti.",
-      "selectedRouteUnavailable": "Rute yang dipilih saat ini tidak punya sumber yang tersedia. Pesan tidak terkirim.",
+      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim.",
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
@@ -24730,8 +24865,7 @@
       "autoTab": "Otomatis",
       "routeDefault": "Bawaan rute",
       "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim."
+      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
@@ -25147,6 +25281,114 @@
       "noAttentionTasks": "Saat ini tidak ada Tugas yang menunggu perhatian kamu",
       "notificationsMuted": "Notifikasi untuk Tugas ini dibisukan",
       "notificationsUnmuted": "Notifikasi untuk Tugas ini diaktifkan kembali"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Host Cloud",
+    "defaultNameWithPlace": "Host Cloud · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "RAM {{gb}} GB",
+      "disk": "Disk {{gb}} GB",
+      "bandwidth": "Bandwidth {{mbps}} Mbps",
+      "transfer": "Transfer {{gb}} GB/bln"
+    },
+    "status": {
+      "running": "Berjalan",
+      "stopped": "Dimatikan",
+      "starting": "Menyalakan…",
+      "stopping": "Mematikan…",
+      "rebooting": "Memulai ulang…",
+      "preparing": "Menyiapkan…",
+      "reinstalling": "Menginstal ulang…",
+      "deleting": "Menghapus…",
+      "blocked": "Perlu tindakan",
+      "reconnecting": "Menunggu koneksi ulang…",
+      "offline": "Offline",
+      "unknown": "Tidak diketahui"
+    },
+    "menu": {
+      "aria": "Tindakan Host Cloud",
+      "start": "Nyalakan",
+      "stop": "Matikan",
+      "reboot": "Mulai ulang",
+      "reconnect": "Hubungkan ulang",
+      "billing": "Tagihan & perpanjangan",
+      "resize": "Ubah spesifikasi",
+      "reinstall": "Instal ulang OS…",
+      "delete": "Hapus Host Cloud"
+    },
+    "banner": {
+      "stopped": "Host Cloud ini dimatikan. Nyalakan untuk mengembalikan kontrol jarak jauh dan tugas terjadwal.",
+      "reconnecting": "Jendela koneksi ulang 15 menit terbuka. Menunggu Host Cloud melapor kembali (biasanya 1–5 menit)…",
+      "viewProgress": "Lihat progres",
+      "likelyLostAuth": "Host Cloud ini menyala tetapi offline (login mungkin kedaluwarsa). Tugas dan berkas Anda tetap aman.",
+      "powerFailed": "Operasi daya terakhir belum selesai. Segarkan status lalu coba lagi."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/bln",
+      "companyFunded": "Dibiayai perusahaan",
+      "autoRenewWithDate": "Perpanjangan otomatis · diperpanjang {{date}}",
+      "autoRenewOn": "Perpanjangan otomatis aktif",
+      "manualRenewWithDate": "Perpanjangan otomatis mati · berakhir {{date}}",
+      "autoRenewOff": "Tidak diperpanjang otomatis",
+      "monthly": "Tagihan bulanan"
+    },
+    "details": {
+      "expand": "Detail",
+      "collapse": "Ciutkan",
+      "systemLabel": "Sistem",
+      "specsLabel": "Spesifikasi",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "Siap",
+      "sshPending": "Mengonfigurasi",
+      "sshUnavailable": "Tidak tersedia",
+      "sshNotConfigured": "Belum dikonfigurasi"
+    },
+    "power": {
+      "requested": {
+        "start": "Permintaan menyalakan dikirim; biasanya online dalam 1–2 menit",
+        "stop": "Permintaan mematikan dikirim",
+        "reboot": "Permintaan memulai ulang dikirim"
+      },
+      "stateChanged": "Status Host Cloud berubah. Status telah disegarkan — coba lagi.",
+      "permissionDenied": "Akun Anda tidak memiliki izin untuk mengelola Host Cloud ini.",
+      "failed": "Operasi daya gagal. Coba lagi."
+    },
+    "confirm": {
+      "stopTitle": "Matikan “{{name}}”?",
+      "stopDescription": "Desktop jarak jauh, kontrol jarak jauh, tugas terjadwal, dan bot IM akan dijeda saat dimatikan. Berkas disk tetap tersimpan.",
+      "rebootTitle": "Mulai ulang “{{name}}”?",
+      "rebootDescription": "Memulai ulang akan memutus sementara tugas berjalan dan koneksi jarak jauh. Host Cloud akan terhubung kembali secara otomatis.",
+      "reinstallTitle": "Instal ulang OS di “{{name}}”?",
+      "reinstallDescription": "Instal ulang akan menghapus disk sistem dan mengembalikan citra awal. Lanjutkan untuk membuka konsol web guna konfirmasi.",
+      "reinstallAction": "Buka konsol untuk instal ulang"
+    },
+    "reconnect": {
+      "title": "Hubungkan ulang · {{name}}",
+      "readyIntro": "Tidak perlu instal ulang—berkas, lingkungan, dan tugas terjadwal Anda tetap utuh. Memulai akan membuka jendela sekali pakai 15 menit agar Host Cloud dapat masuk kembali pada pemeriksaan berikutnya.",
+      "waitingIntro": "Jendela koneksi ulang terbuka. Host Cloud biasanya melapor kembali dan online dalam 1–5 menit. Anda dapat menjalankannya di latar belakang.",
+      "doneIntro": "Host Cloud telah terhubung kembali dan online. Desktop jarak jauh, bot IM, dan tugas terjadwal siap digunakan.",
+      "startAction": "Mulai hubungkan ulang",
+      "runInBackground": "Jalankan di latar belakang",
+      "doneAction": "Selesai",
+      "errorUnavailable": "Host Cloud ini tidak dapat dihubungkan ulang sekarang (mungkin dimatikan atau kedaluwarsa). Segarkan lalu coba lagi.",
+      "errorPermission": "Akun Anda tidak memiliki izin untuk menghubungkan ulang Host Cloud ini.",
+      "errorFailed": "Gagal memulai koneksi ulang. Coba lagi.",
+      "steps": {
+        "windowTitle": "Buka jendela koneksi ulang 15 menit",
+        "windowDetail": "Sekali pakai dan kedaluwarsa otomatis; hanya berlaku untuk Host Cloud ini.",
+        "checkinTitle": "Tunggu Host Cloud melapor kembali",
+        "checkinDetail": "Host Cloud memeriksa setiap beberapa menit (biasanya 1–5 menit).",
+        "checkinRemaining": "Menunggu laporan (~{{minutes}} mnt tersisa di jendela)…",
+        "verifyTitle": "Verifikasi identitas instans & terbitkan kredensial baru",
+        "verifyDetail": "Memvalidasi kunci boot dan menyegarkan kredensial perangkat tanpa menyentuh berkas atau tugas Anda.",
+        "restoreTitle": "Pulihkan desktop jarak jauh, bot IM & tugas terjadwal",
+        "restoreDetail": "Layanan otomatis aktif kembali segera setelah perangkat online."
+      }
     }
   }
 }

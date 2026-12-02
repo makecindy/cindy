@@ -20,10 +20,23 @@ export const PEER_APP_UPDATE_CHANNEL = 'device-link:peer-app-update:v1';
 export const PEER_APP_UPDATE_VERSION = 1;
 /** Reading manifest or validating/acknowledging an install request. */
 export const PEER_APP_UPDATE_TIMEOUT_MS = 20_000;
+export const DEFAULT_AUTO_UPDATE_WINDOW_DURATION_HOURS = 2;
+
+export interface AutoUpdateWindow {
+  /** Local start hour in 24-hour clock (`0..23`). */
+  startHour: number;
+  /** Window length in hours (`1..24`). Defaults to 2 hours (e.g. 03:00–05:00). */
+  durationHours: number;
+}
 
 export type PeerAppUpdateRequest =
-  | { action: 'status' }
-  | { action: 'install'; expectedVersion: string };
+  | { action: 'status'; forceRefresh?: boolean }
+  | { action: 'install'; expectedVersion: string }
+  | {
+      action: 'set-policy';
+      autoRelaunchOnIdle?: boolean;
+      autoUpdateWindow?: AutoUpdateWindow | null;
+    };
 
 export type PeerAppUpdateState =
   | 'available'
@@ -47,6 +60,18 @@ export interface PeerAppUpdateStatus {
   errorCode?: string;
   /** Failure code from a recent background remote install attempt on this version. */
   lastErrorCode?: string;
+  /** Whether idle auto-relaunch is enabled on the target device. */
+  autoRelaunchOnIdle?: boolean;
+  /** Optional target-local update window; `null` means anytime while idle. */
+  autoUpdateWindow?: AutoUpdateWindow | null;
+  /** False when the target cannot install unattended (e.g. Linux system `.deb` or headless Host). */
+  unattendedInstallSupported?: boolean;
+  /** True when the target accepts remote `set-policy` updates. */
+  canManageAutoUpdate?: boolean;
+  /** Target IANA timezone name (e.g. `Asia/Shanghai`) for displaying the local window. */
+  timeZone?: string;
+  /** Target runtime kind (`desktop` vs headless `host`). */
+  runtimeKind?: 'desktop' | 'host';
 }
 
 export interface PeerAppUpdateInstallAccepted {
@@ -86,14 +111,86 @@ const cleanVersion = (value: unknown): string | null => {
   return trimmed;
 };
 
+export function parseAutoUpdateWindow(value: unknown): AutoUpdateWindow | null {
+  const root = record(value);
+  if (!root) return null;
+  const { startHour, durationHours } = root;
+  if (typeof startHour !== 'number' || !Number.isInteger(startHour) || startHour < 0 || startHour > 23) {
+    return null;
+  }
+  if (
+    typeof durationHours !== 'number'
+    || !Number.isInteger(durationHours)
+    || durationHours < 1
+    || durationHours > 24
+  ) {
+    return null;
+  }
+  return { startHour, durationHours };
+}
+
+/**
+ * Returns whether `localHour` (0..23) falls inside `window`, including windows
+ * that wrap past midnight (e.g. `23:00–01:00`). `null`/`undefined` means no restriction.
+ */
+export function isHourInAutoUpdateWindow(
+  localHour: number,
+  window: AutoUpdateWindow | null | undefined,
+): boolean {
+  if (!window) return true;
+  if (!Number.isFinite(localHour)) return false;
+  if (window.durationHours >= 24) return true;
+  const hour = ((Math.floor(localHour) % 24) + 24) % 24;
+  const offset = (hour - window.startHour + 24) % 24;
+  return offset < window.durationHours;
+}
+
+/** Formats an update window as `HH:00–HH:00` in 24-hour clock. */
+export function formatAutoUpdateWindow(window: AutoUpdateWindow): string {
+  const pad = (hour: number) => String(((hour % 24) + 24) % 24).padStart(2, '0');
+  const endHour = (window.startHour + window.durationHours) % 24;
+  return `${pad(window.startHour)}:00–${pad(endHour)}:00`;
+}
+
 export function parsePeerAppUpdateRequest(value: unknown): PeerAppUpdateRequest | null {
   const root = record(value);
   if (!root) return null;
-  if (root.action === 'status') return { action: 'status' };
+  if (root.action === 'status') {
+    if (root.forceRefresh !== undefined && typeof root.forceRefresh !== 'boolean') return null;
+    return {
+      action: 'status',
+      ...(root.forceRefresh === true ? { forceRefresh: true } : {}),
+    };
+  }
   if (root.action === 'install') {
     const expectedVersion = cleanVersion(root.expectedVersion);
     if (!expectedVersion) return null;
     return { action: 'install', expectedVersion };
+  }
+  if (root.action === 'set-policy') {
+    const hasAutoRelaunch = Object.prototype.hasOwnProperty.call(root, 'autoRelaunchOnIdle');
+    const hasWindow = Object.prototype.hasOwnProperty.call(root, 'autoUpdateWindow');
+    if (!hasAutoRelaunch && !hasWindow) return null;
+    let autoRelaunchOnIdle: boolean | undefined;
+    if (hasAutoRelaunch) {
+      if (typeof root.autoRelaunchOnIdle !== 'boolean') return null;
+      autoRelaunchOnIdle = root.autoRelaunchOnIdle;
+    }
+    let autoUpdateWindow: AutoUpdateWindow | null | undefined;
+    if (hasWindow) {
+      if (root.autoUpdateWindow === null) {
+        autoUpdateWindow = null;
+      } else {
+        const parsed = parseAutoUpdateWindow(root.autoUpdateWindow);
+        if (!parsed) return null;
+        autoUpdateWindow = parsed;
+      }
+    }
+    return {
+      action: 'set-policy',
+      ...(hasAutoRelaunch ? { autoRelaunchOnIdle } : {}),
+      ...(hasWindow ? { autoUpdateWindow } : {}),
+    };
   }
   return null;
 }
@@ -103,6 +200,13 @@ export function parsePeerAppUpdateStatus(value: unknown): PeerAppUpdateStatus | 
   if (!root || typeof root.state !== 'string' || !STATES.has(root.state)) return null;
   if (typeof root.currentVersion !== 'string' || !root.currentVersion.trim()) return null;
   const targetVersion = cleanVersion(root.targetVersion) ?? undefined;
+  const hasAutoUpdateWindow = Object.prototype.hasOwnProperty.call(root, 'autoUpdateWindow');
+  const parsedWindow =
+    root.autoUpdateWindow === null
+      ? null
+      : parseAutoUpdateWindow(root.autoUpdateWindow) ?? undefined;
+  const runtimeKind =
+    root.runtimeKind === 'desktop' || root.runtimeKind === 'host' ? root.runtimeKind : undefined;
   return {
     version: typeof root.version === 'number' ? root.version : PEER_APP_UPDATE_VERSION,
     state: root.state as PeerAppUpdateState,
@@ -112,6 +216,16 @@ export function parsePeerAppUpdateStatus(value: unknown): PeerAppUpdateStatus | 
     ...(typeof root.platform === 'string' && root.platform.trim() ? { platform: root.platform.trim() } : {}),
     ...(typeof root.errorCode === 'string' && root.errorCode.trim() ? { errorCode: root.errorCode.trim() } : {}),
     ...(typeof root.lastErrorCode === 'string' && root.lastErrorCode.trim() ? { lastErrorCode: root.lastErrorCode.trim() } : {}),
+    ...(typeof root.autoRelaunchOnIdle === 'boolean' ? { autoRelaunchOnIdle: root.autoRelaunchOnIdle } : {}),
+    ...(hasAutoUpdateWindow && parsedWindow !== undefined ? { autoUpdateWindow: parsedWindow } : {}),
+    ...(typeof root.unattendedInstallSupported === 'boolean'
+      ? { unattendedInstallSupported: root.unattendedInstallSupported }
+      : {}),
+    ...(typeof root.canManageAutoUpdate === 'boolean' ? { canManageAutoUpdate: root.canManageAutoUpdate } : {}),
+    ...(typeof root.timeZone === 'string' && root.timeZone.trim() && root.timeZone.trim().length <= 128
+      ? { timeZone: root.timeZone.trim() }
+      : {}),
+    ...(runtimeKind ? { runtimeKind } : {}),
   };
 }
 

@@ -2,7 +2,12 @@
  * 自建中转服务:main / preload / renderer 共用的 IPC 契约。
  * 方案见 docs/self-hosted-relay-plan.md。只接受本机应用窗口调用,不经设备互联代理。
  */
-import type { AgentNetSwitchDisableBlock, PeerAppUpdateRequest, RelayJoinErrorCode } from '@cindy/device-link';
+import {
+  parsePeerAppUpdateRequest,
+  type AgentNetSwitchDisableBlock,
+  type PeerAppUpdateRequest,
+  type RelayJoinErrorCode,
+} from '@cindy/device-link';
 export type { PeerAppUpdateRequest };
 
 export const SELF_HOSTED_RELAY_IPC = {
@@ -370,19 +375,6 @@ function parsePeerAgentNetRequest(raw: unknown): PeerAgentNetRequest | null {
   return null;
 }
 
-function parseLocalPeerAppUpdateRequest(raw: unknown): PeerAppUpdateRequest | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  if (r.action === 'status') return { action: 'status' };
-  if (r.action === 'install') {
-    const expectedVersion = typeof r.expectedVersion === 'string' ? r.expectedVersion.trim() : '';
-    if (!expectedVersion || expectedVersion.length > 64) return null;
-    if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(expectedVersion)) return null;
-    return { action: 'install', expectedVersion };
-  }
-  return null;
-}
-
 export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayCommand | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null;
   switch (raw.type) {
@@ -406,11 +398,11 @@ export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayComman
     }
     case 'peer-app-update': {
       const deviceId = typeof raw.deviceId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(raw.deviceId) ? raw.deviceId : null;
-      const request = parseLocalPeerAppUpdateRequest(raw.request);
+      const request = parsePeerAppUpdateRequest(raw.request);
       return deviceId && request ? { type: 'peer-app-update', deviceId, request } : null;
     }
     case 'self-app-update': {
-      const request = parseLocalPeerAppUpdateRequest(raw.request);
+      const request = parsePeerAppUpdateRequest(raw.request);
       return request ? { type: 'self-app-update', request } : null;
     }
     case 'join-account-relay': {

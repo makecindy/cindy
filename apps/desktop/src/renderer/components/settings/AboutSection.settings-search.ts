@@ -31,6 +31,16 @@ export const aboutSettings = defineSettings({
     aliases: ['自动更新', '自动升级', 'auto update'],
     sectionKey: 'settings.tabs.about',
   },
+  autoUpdateWindowLabel: {
+    id: 'settings.about.autoUpdateWindowLabel',
+    fallbackTargetId: 'settings-search-settings-about-autoUpdateLabel',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-autoUpdateWindowLabel',
+    titleKey: 'settings.about.autoUpdateWindowLabel',
+    descriptionKey: 'settings.about.autoUpdateWindowDescription',
+    aliases: ['更新时段', '自动更新时段', 'update window', 'maintenance window'],
+    sectionKey: 'settings.tabs.about',
+  },
   analyticsLabel: {
     id: 'settings.about.analyticsLabel',
     fallbackTargetId: 'settings-panel-about',

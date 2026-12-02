@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import type { SshDeviceHostView } from '../../../shared/sshAccess';
-import { SshCommandCopyButton, toastSshConnectError } from './RemoteSection';
+import { SshCommandCopyButton } from './RemoteSection';
 
 /**
  * The hosts this computer keeps for the person's other devices, by device id. One reader for the whole page:
@@ -97,18 +97,6 @@ export function SshDeviceHostRow({ view, name, onRestore }: {
   const usable = view.state === 'ready' && view.hostId !== null;
   const note = stateText(view, t);
 
-  const connect = async () => {
-    if (!view.hostId || busy) return;
-    setBusy(true);
-    try {
-      await window.electronAPI.remoteSsh.connect(view.hostId);
-      toast.success(t('settings.remoteControl.sshAccess.device.connected', { name }));
-    } catch (error) {
-      toastSshConnectError(error, t);
-    } finally {
-      setBusy(false);
-    }
-  };
   const restore = async () => {
     if (busy) return;
     setBusy(true);
@@ -133,20 +121,6 @@ export function SshDeviceHostRow({ view, name, onRestore }: {
           </code>
         )}
         {command && view.hostId !== null && <SshCommandCopyButton command={command} />}
-        {usable && (
-          <Button
-            data-settings-search-action="Connect Cindy to this device's SSH host"
-            variant="secondary"
-            size="sm"
-            compact
-            type="button"
-            loading={busy}
-            disabled={busy}
-            onClick={() => void connect()}
-          >
-            {t('settings.remoteControl.sshAccess.device.connect')}
-          </Button>
-        )}
         {view.state === 'user-deleted' && (
           <Button
             data-settings-search-action="Add this device back to the SSH host list"

@@ -58,7 +58,7 @@ function BatchPanel({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes);
+  const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes, selectProbes);
   const [run, setRun] = useState<Run | null>(null);
   const [probed, setProbed] = useState(false);
   // 打开时冻结名单：切换途中设备的连接方式会变，名单不能跟着跳。

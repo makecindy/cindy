@@ -3069,7 +3069,13 @@
         "installFailed": "Pi 安装未成，仍用原版。请察网络与磁盘空间后再试。",
         "openFailed": "未能启更新说明。",
         "restartRequired": "Pi {{version}} 已装，重启 Cindy 后可用。"
-      }
+      },
+      "autoUpdateWindowLabel": "自动更新之时辰",
+      "autoUpdateWindowDescription": "唯于所定时段内，且机闲无方行差事时，方自重启更新。",
+      "autoUpdateWindowDescriptionWithTimezone": "依本机时辰（{{timeZone}}）计，唯于时段内且闲无差事时自重启更新。",
+      "autoUpdateWindowAnytime": "不限时辰（闲时更新）",
+      "autoUpdateWindowDailyRange": "每日 {{range}}",
+      "autoUpdateWindowSavedToast": "已存自动更新之时辰"
     },
     "apiKey": {
       "showKey": "显密钥",
@@ -6434,7 +6440,7 @@
           "generating": "方生链接…",
           "scanHint": "对方以手机扫之，将示其先于电脑开之；其电脑既入，手机即见此中继。",
           "scanHintOwn": "君之手机可径以相机扫码而入。",
-          "ownAccountOnly": "此中继今唯君之设备可用。欲予他账号，须先于「远程连接」启 Agent-Net (Beta)；服务器上之中继亦须升至最新版。",
+          "ownAccountOnly": "此中继今唯君之设备可用。欲予他账号，须先于「远程连接」启 Agent-Net；服务器上之中继亦须升至最新版。",
           "qrAlt": "分享中继之 QR 码",
           "calloutIsolation": "彼唯能通其自家设备，不见君之设备；欲令彼用君之 Agent 或模型，须另行分享。",
           "calloutPrivacy": "往来全程加密，君不得见其内容；然君为中继之主，可见彼设备何时往来、流量几何。",
@@ -6550,7 +6556,7 @@
           "OWNER_UNAVAILABLE": "「{{device}}」无应。请确其开 Cindy 且已联网，或请其分享链接予君。",
           "RELAY_UNAVAILABLE": "「{{device}}」已不用此中继。",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "暂连不上 Cindy 账号之服务，不得读君账号下之中继。可请对方分享链接予君。",
-          "SHARE_UNSUPPORTED": "此中继属他账号，尚不能分享于他账号。请对方启 Agent-Net (Beta)（服务器上之中继须升至最新版）后重新分享。"
+          "SHARE_UNSUPPORTED": "此中继属他账号，尚不能分享于他账号。请对方启 Agent-Net（服务器上之中继须升至最新版）后重新分享。"
         },
         "deploy": {
           "title": "部署于我之服务器",
@@ -7074,10 +7080,10 @@
         "confirm": "撤访问权"
       },
       "v2": {
-        "sectionTitle": "试行 Agent 网络",
+        "sectionTitle": "Agent 网络",
         "switch": {
-          "title": "Agent-Net (Beta)",
-          "hint": "此为试验之用，暂不宜启。显连接之图，录近事。两端皆启用且已完成 Agent-Net 配对，方用加密连接；其余设备循旧途。唯施于此机。"
+          "title": "连接协议",
+          "hint": "默认使用 Agent-Net。仅影响这台电脑，对端使用不同协议时自动兼容。"
         },
         "empty": "尚无他设备。于他机或手机登同一名籍，即现于此。",
         "stats": {
@@ -7400,6 +7406,13 @@
             "busy": "橙点：务行中 / 机方忙",
             "error": "朱点线：不应或已辍"
           }
+        },
+        "protocolInfo": {
+          "title": "网络协议说明",
+          "defaultTag": "默认",
+          "agentNet": "支持端到端加密（E2EE）与局域网/P2P 直连优化，延迟更低，并可查看实时连接拓扑、延迟与最近活动。",
+          "deviceLink": "始终经中转服务器转发（中转链路不提供端到端加密），适用于特殊网络排查或兼容旧版设备；切换后不展示连接拓扑。",
+          "interopNote": "仅影响这台电脑；当两台设备协议不一致时，会自动协商使用双方共同支持的协议。"
         }
       },
       "sshAccess": {
@@ -7622,6 +7635,47 @@
         "deniedHint": "无此权，同网之电脑与手机不得直连此机，唯经中继，其速迟矣。",
         "promptedHint": "请于系统弹框中点「允许」；若无弹框，可往系统设置手启之。",
         "settingsHint": "于「隐私与安全性」觅「本地网络」而启 Cindy；若列中无之，点「+」添此应用，归即自效。"
+      },
+      "actions": {
+        "settings": "远端设定",
+        "settingsAria": "启「{{name}}」之远端设定",
+        "update": "更新",
+        "updateAria": "察理「{{name}}」之更新",
+        "offlineReason": "此器已离线",
+        "controlOffReason": "未许遥控此器",
+        "notReadyReason": "今状不可用"
+      },
+      "updateDialog": {
+        "title": "更新 · {{name}}",
+        "currentVersionSubtitle": "今版 {{version}}",
+        "subtitleFallback": "远器更新治理",
+        "versionSectionTitle": "版本与更新",
+        "statusChecking": "查验中",
+        "statusHostManaged": "无面 Host",
+        "statusAvailable": "新版 {{version}}",
+        "statusDownloading": "下载中",
+        "statusRelaunching": "重启中",
+        "statusUpToDate": "已臻最新",
+        "statusUnsupported": "暂不支持",
+        "statusUnavailable": "未能查验",
+        "recheck": "重查",
+        "hostNote": "无面 Host 须于本机以套件管治或命令行更新；若欲更 Pi 核心，请赴远端设定。",
+        "openRemoteSettings": "启远端设定",
+        "availableNote": "可自 {{current}} 升至 {{target}}。即刻更新将下载安装包并重启彼端 Cindy。",
+        "busyHint": "彼器尚有方行差事，即刻更新将中断之。",
+        "downloadingNote": "方于彼器下载 {{version}}，竣后自重启，可先阖此窗。",
+        "relaunchingNote": "方重启以施 {{version}}，连线将暂断。",
+        "upToDateNote": "今已装 {{version}}，乃该道最新之版。",
+        "unsupportedNote": "彼器行开发版或旧版，暂不支持远端触发更新。",
+        "unavailableNote": "暂未能得彼器更新之状，请确认在线后重试。",
+        "policySectionTitle": "自动更新之策",
+        "loadingPolicy": "读取更新之策…",
+        "windowTimezoneHint": "依彼器本地时辰（{{timeZone}}）计，闲且无差事时自重启。",
+        "windowLocalHint": "依彼器本地时辰计，闲且无差事时自重启。",
+        "legacyPolicyNote": "待彼器 Cindy 升至新版后，即可于此遥定自动更新与时辰。",
+        "policySaveFailed": "未能存彼器之自动更新设定",
+        "installNow": "即刻升至 {{version}}",
+        "done": "毕"
       }
     },
     "imBot": {
@@ -10645,7 +10699,88 @@
     "viewControllers": "观",
     "collapseControlledNotice": "收远程控制之示",
     "expandControlledNotice": "展远程控制之示：{{label}}",
-    "versionMismatch": "彼方版本不一，部分功能或受限"
+    "versionMismatch": "彼方版本不一，部分功能或受限",
+    "schedules": {
+      "title": "定时差事",
+      "description": "察理彼器之定时差事，可启停，亦可即刻行之。",
+      "empty": "彼器尚未立定时差事。",
+      "loadFailedTitle": "未能读取定时差事",
+      "loadFailed": "请确认彼器在线且许遥控后重试。",
+      "actionFailed": "未能生效，请稍后重试",
+      "triggered": "已于彼器触发「{{name}}」",
+      "runNow": "即刻行之",
+      "runNowAria": "即刻行「{{name}}」",
+      "toggleAria": "启或停「{{name}}」",
+      "everyMinutes": "每 {{minutes}} 分",
+      "manualOnly": "唯手动",
+      "nextRun": "次行 {{time}}",
+      "lastRun": "前行 {{time}}",
+      "expired": "已逾时",
+      "resumed": "已复定刻之役「{{name}}」",
+      "paused": "已暂息定刻之役「{{name}}」"
+    },
+    "menu": {
+      "devicesStatus": "状态与设备"
+    },
+    "indicator": {
+      "tooltipOnline": "状态 · {{count}} 台设备在线",
+      "tooltipNone": "状态 · 暂无其他设备在线",
+      "tooltipControllingOne": "{{name}} 正在连接本机",
+      "tooltipControllingMany": "{{name}} 等 {{count}} 台正在连接本机",
+      "tooltipManage": "点击打开设备管理"
+    },
+    "newDeviceNotice": {
+      "title": "新设备已连接",
+      "onceBadge": "仅提示一次",
+      "bodySingle": "「{{name}}」已加入你的设备网络。",
+      "bodyControlling": "「{{name}}」已连接到本机，可查看或管理访问权限。",
+      "bodyMultiple": "「{{name}}」等 {{count}} 台新设备已连接。",
+      "dismiss": "知道了",
+      "view": "查看设备"
+    },
+    "statusModal": {
+      "title": "状态",
+      "description": "查看在线与离线设备、连接拓扑、最近活动并管理访问权限。",
+      "nav": {
+        "devices": "设备",
+        "topology": "拓扑",
+        "topologyLive": "实时",
+        "activity": "活动",
+        "thisDevice": "本器",
+        "thisDeviceOn": "已启",
+        "thisDeviceOff": "已闭"
+      },
+      "e2eeBadge": "Agent-Net 端到端加密",
+      "selfBadge": "本机 · {{name}}",
+      "advancedSettings": "高级网络与 SSH 设置",
+      "connectNewDevice": "连接新设备",
+      "noOnlinePeers": "暂无其他在线设备。",
+      "offlineGroup": "离线",
+      "collapseOffline": "收起离线设备",
+      "expandOffline": "展开其余 {{count}} 台离线设备",
+      "card": {
+        "connected": "已连接",
+        "revoked": "已撤销访问",
+        "remoteControlOff": "未开远控",
+        "controllingThisMac": "连入本机",
+        "newBadge": "新设备",
+        "controllingBadge": "连入本机"
+      },
+      "drawer": {
+        "ariaLabel": "设备详情：{{name}}",
+        "close": "关闭详情",
+        "status": "状态",
+        "permissions": "访问权限"
+      },
+      "thisDeviceTitle": "本器之设",
+      "thisDeviceDisabledHint": "启上方「许同籍诸器遥御本器」后，方可续设遥观桌面与 SSH 之途。",
+      "selfStrip": {
+        "allowControlShort": "许遥御",
+        "configure": "详设",
+        "openAria": "观并设本器之详（遥观桌面、SSH 及通途）",
+        "controlOff": "未启遥御"
+      }
+    }
   },
   "accountDeletion": {
     "entryButton": "删除名籍",
@@ -25043,6 +25178,114 @@
       "noAttentionTasks": "今无待办差事",
       "notificationsMuted": "已静此差事报讯",
       "notificationsUnmuted": "已复此差事报讯"
+    }
+  },
+  "cloudComputer": {
+    "badge": "云主机",
+    "defaultNameWithPlace": "云主机 · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB 内存",
+      "disk": "{{gb}} GB 磁盘",
+      "bandwidth": "{{mbps}} Mbps 带宽",
+      "transfer": "{{gb}} GB/月 流量"
+    },
+    "status": {
+      "running": "方行",
+      "stopped": "已关",
+      "starting": "启机中…",
+      "stopping": "关机中…",
+      "rebooting": "重启中…",
+      "preparing": "筹备中…",
+      "reinstalling": "重装系统中…",
+      "deleting": "移除中…",
+      "blocked": "须处置",
+      "reconnecting": "候重连…",
+      "offline": "离线",
+      "unknown": "未明"
+    },
+    "menu": {
+      "aria": "云主机操作",
+      "start": "启机",
+      "stop": "关机",
+      "reboot": "重启",
+      "reconnect": "重连",
+      "billing": "续费与账单",
+      "resize": "易配置",
+      "reinstall": "重装系统…",
+      "delete": "移除云主机"
+    },
+    "banner": {
+      "stopped": "云主机已关。启机后自复在线，遥控与定时差事亦复。",
+      "reconnecting": "已开十五分重连之窗，候云主机报到（常需一至五分）…",
+      "viewProgress": "观进度",
+      "likelyLostAuth": "云主机虽启而离线（或登录已失效）。差事与文档俱在。",
+      "powerFailed": "前次电源操作未竟，请刷新后重试。"
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/月",
+      "companyFunded": "公司承担",
+      "autoRenewWithDate": "自动续费 · {{date}} 届期",
+      "autoRenewOn": "已启自动续费",
+      "manualRenewWithDate": "未启自动续费 · {{date}} 届期",
+      "autoRenewOff": "届期不自续",
+      "monthly": "按月计费"
+    },
+    "details": {
+      "expand": "详情",
+      "collapse": "收",
+      "systemLabel": "系统",
+      "specsLabel": "配置",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu 桌面版",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "已备",
+      "sshPending": "配置中",
+      "sshUnavailable": "不可用",
+      "sshNotConfigured": "未设"
+    },
+    "power": {
+      "requested": {
+        "start": "已令启机，约一二分钟内上线",
+        "stop": "已令关机",
+        "reboot": "已令重启"
+      },
+      "stateChanged": "云主机之状已变，已刷新，请重试",
+      "permissionDenied": "今账无权操此云主机",
+      "failed": "电源操作未成，请稍后重试"
+    },
+    "confirm": {
+      "stopTitle": "关「{{name}}」乎？",
+      "stopDescription": "关机期间遥控、远端桌面、定时差事及 IM 机器人皆暂息，磁盘文档无损。",
+      "rebootTitle": "重启「{{name}}」乎？",
+      "rebootDescription": "重启将暂断方行差事与连线，毕则自复在线。",
+      "reinstallTitle": "重装「{{name}}」之系统乎？",
+      "reinstallDescription": "重装将清系统盘之环境与文档，复归初像。续行将赴网页控制台确认。",
+      "reinstallAction": "赴控制台重装"
+    },
+    "reconnect": {
+      "title": "重连 · {{name}}",
+      "readyIntro": "无须重装，文档、环境与定时差事悉数无损。确认后开十五分单次之窗，候云主机轮询即自复登录。",
+      "waitingIntro": "重连之窗已开，云主机常于一至五分内自报上线。可点「幕后进行」先阖此窗。",
+      "doneIntro": "云主机已重连在线，远端桌面、IM 机器人与定时差事俱复如常。",
+      "startAction": "始重连",
+      "runInBackground": "幕后进行",
+      "doneAction": "毕",
+      "errorUnavailable": "此云主机今不可重连（或已关机、届期），请刷新重试。",
+      "errorPermission": "今账无权重连此云主机。",
+      "errorFailed": "启重连未成，请稍后重试。",
+      "steps": {
+        "windowTitle": "开十五分重连之窗",
+        "windowDetail": "唯效一次，逾时自废，专属此云主机。",
+        "checkinTitle": "候云主机报到",
+        "checkinDetail": "云主机隔数分自询服务端一回（常一至五分）。",
+        "checkinRemaining": "候轮询报到，窗余约 {{minutes}} 分…",
+        "verifyTitle": "核实身份并换新凭证",
+        "verifyDetail": "验启动之钥，重颁凭证，原差事与文档无恙。",
+        "restoreTitle": "复远端桌面、IM 机器人与定时差事",
+        "restoreDetail": "上线即自复诸务。"
+      }
     }
   }
 }

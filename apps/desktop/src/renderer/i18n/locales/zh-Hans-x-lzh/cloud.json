@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "今为 {{version}}。将于更新时段内自动更新。",
       "badgeScheduled": "已排定",
       "sleepAfterUpdate": "更新毕乃可休眠",
-      "wakeAfterUpdate": "更新毕乃可唤醒"
+      "wakeAfterUpdate": "更新毕乃可唤醒",
+      "retiredBadge": "已停颁"
     },
     "onboarding": {
       "subtitle": "领取、掌理君之云端 Cindy",

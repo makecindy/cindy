@@ -50,13 +50,13 @@ export const CLOUD_SETTINGS_ALL_SECTIONS: CloudSettingsVisibility = {
   memoryAgentRows: true,
 };
 
-export type CloudSettingsPageTab = CloudSettingsTab | 'instance' | 'more';
+export type CloudSettingsPageTab = CloudSettingsTab | 'instance' | 'schedules' | 'more';
 
 export const cloudTabDomains = (
   visibility: CloudSettingsVisibility,
   tab: CloudSettingsPageTab,
 ): readonly CloudSettingsDomain[] =>
-  tab === 'instance' || tab === 'more'
+  tab === 'instance' || tab === 'schedules' || tab === 'more'
     ? []
     : (visibility.domains[tab] ?? CLOUD_SETTINGS_GROUPS[tab]);
 

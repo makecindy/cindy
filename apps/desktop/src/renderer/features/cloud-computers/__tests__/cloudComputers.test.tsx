@@ -1,0 +1,223 @@
+// @vitest-environment jsdom
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：
+ *   1. CloudComputerSlotProvider（云主机卡片状态、续费条、展开详情仅含系统/配置/SSH 无软件清单、
+ *      疑似登录失效提示与 4 步 CloudComputerReconnectDialog、关机一键开机）；
+ *   2. DeviceUpdateDialog（全设备远程更新弹窗：探测版本、切换空闲自动更新与更新时段、Host 说明）。
+ * - Bug/规则依据：2026-12-02 Dash 确认的「1/2 全设备通用，3/4 云主机专属，界面不展示预装软件清单」。
+ * - tier：unit（jsdom + 内存 electronAPI mock，无真实网络或计时器阻塞）。
+ */
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { CloudComputerSlotProvider } from '../CloudComputerSlotProvider';
+import { DeviceUpdateDialog } from '../../device-link/DeviceUpdateDialog';
+import { peerUpdateStore } from '../../remote-connection-v2/peerAppUpdate';
+import type { CloudComputerMachine } from '../../../../shared/cloudComputer';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) =>
+      opts ? `${key}:${JSON.stringify(opts)}` : key,
+    i18n: { language: 'zh-CN' },
+  }),
+}));
+
+vi.mock('@/lib/toast', () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => ({ id: 'member-1', membershipKind: 'org', orgId: 'org-1' }),
+  useOptionalDataOwnerGeneration: () => 1,
+}));
+
+const COMPUTER_ID = '11111111-2222-4333-8444-555555555555';
+
+function makeMachine(overrides: Partial<CloudComputerMachine> = {}): CloudComputerMachine {
+  return {
+    id: 'req-1',
+    computerId: COMPUTER_ID,
+    deviceId: 'dev-cloud-1',
+    name: '研发云主机',
+    runtime: 'desktop',
+    region: 'sg',
+    location: { id: 'sg', name: 'Singapore', nameZh: '新加坡' },
+    specs: {
+      cpu: 4,
+      ramGb: 8,
+      diskGb: 80,
+      transferGb: 2000,
+      publicIpv4: true,
+      billingPolicy: 'monthly-prepaid',
+    },
+    monthlyPrice: 99,
+    priceCurrency: 'CNY',
+    status: 'linked',
+    power: { state: 'running', revision: 1, failed: false, companyFunded: false },
+    billing: {
+      autoRenew: true,
+      ceiling: 99,
+      revision: 1,
+      termEnd: '2026-12-31T00:00:00.000Z',
+      renewalPrice: 99,
+      lastStatus: 'succeeded',
+      lastCompanyPaid: false,
+    },
+    reconnect: { expiresAt: null },
+    ...overrides,
+  };
+}
+
+describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
+  afterEach(() => {
+    cleanup();
+    peerUpdateStore.resetForTest();
+    vi.restoreAllMocks();
+  });
+
+  it('renders lost-auth reconnect banner, opens 4-step reconnect dialog, and keeps details free of software list', async () => {
+    let reconnectExpiresAt: string | null = null;
+    const cloudComputerList = vi.fn(async () => ({
+      supported: true,
+      maxComputers: 2,
+      machines: [makeMachine({ reconnect: { expiresAt: reconnectExpiresAt } })],
+    }));
+    const cloudComputerReconnect = vi.fn(async () => {
+      reconnectExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+      return { expiresAt: reconnectExpiresAt };
+    });
+
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: {
+        cloudComputerList,
+        cloudComputerReconnect,
+        cloudComputerPower: vi.fn(),
+      },
+    };
+
+    const deviceView = {
+      deviceId: 'dev-cloud-1',
+      name: '研发云主机',
+      selfName: '研发云主机',
+      platform: 'linux',
+      app: 'cindy',
+      appVersion: '0.2.1',
+      online: false,
+      busy: false,
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+      lastSeenAt: null,
+      deviceInfo: null,
+    } as unknown as DeviceLinkDeviceView;
+
+    render(
+      <MemoryRouter>
+        <CloudComputerSlotProvider
+          enabled
+          entry={null}
+          directory={['dev-cloud-1']}
+          onlineDeviceIds={new Set()}
+        >
+          {({ slot }) =>
+            slot ? (
+              <div>
+                <div>{slot.titleBadge?.('dev-cloud-1')}</div>
+                <div>{slot.extras(deviceView)}</div>
+                <div>{slot.footer?.(deviceView)}</div>
+              </div>
+            ) : null
+          }
+        </CloudComputerSlotProvider>
+      </MemoryRouter>,
+    );
+
+    // Lost-auth banner appears when server says running + reconnectable while Device Link is offline.
+    expect(await screen.findByText('cloudComputer.banner.likelyLostAuth')).toBeTruthy();
+    expect(screen.getByText('cloudComputer.badge')).toBeTruthy();
+
+    // Details show only System, Specs, SSH (never preinstalled software list).
+    fireEvent.click(screen.getByRole('button', { name: /cloudComputer\.details\.expand/ }));
+    expect(screen.getByText('cloudComputer.details.systemLabel')).toBeTruthy();
+    expect(screen.getByText('cloudComputer.details.specsLabel')).toBeTruthy();
+    expect(screen.getByText('cloudComputer.details.sshLabel')).toBeTruthy();
+    expect(screen.queryByText(/Docker|Node\.js|uv|mise/i)).toBeNull();
+
+    // Open 4-step reconnect dialog and start reconnect.
+    fireEvent.click(screen.getByRole('button', { name: /cloudComputer\.menu\.reconnect/ }));
+    expect(await screen.findByText(/cloudComputer\.reconnect\.title/)).toBeTruthy();
+    expect(screen.getByText('cloudComputer.reconnect.steps.windowTitle')).toBeTruthy();
+    expect(screen.getByText('cloudComputer.reconnect.steps.checkinTitle')).toBeTruthy();
+    expect(screen.getByText('cloudComputer.reconnect.steps.verifyTitle')).toBeTruthy();
+    expect(screen.getByText('cloudComputer.reconnect.steps.restoreTitle')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'cloudComputer.reconnect.startAction' }));
+    await waitFor(() => {
+      expect(cloudComputerReconnect).toHaveBeenCalledWith(COMPUTER_ID);
+    });
+    expect(await screen.findByRole('button', { name: 'cloudComputer.reconnect.runInBackground' })).toBeTruthy();
+  });
+
+  it('probes peer update status and updates auto-update policy inside DeviceUpdateDialog', async () => {
+    let autoRelaunchOnIdle = false;
+    const command = vi.fn(async (input: { type: string; deviceId?: string; request: Record<string, unknown> }) => {
+      if (input.request.action === 'set-policy') {
+        autoRelaunchOnIdle = Boolean(input.request.autoRelaunchOnIdle);
+      }
+      return {
+        peerUpdate: {
+          ok: true,
+          result: {
+            version: 1,
+            state: 'available',
+            currentVersion: '0.2.0',
+            targetVersion: '0.2.1',
+            busy: false,
+            platform: 'darwin',
+            runtimeKind: 'desktop',
+            autoRelaunchOnIdle,
+            autoUpdateWindow: null,
+            unattendedInstallSupported: true,
+            canManageAutoUpdate: true,
+            timeZone: 'Asia/Shanghai',
+          },
+        },
+      };
+    });
+
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      selfHostedRelay: { command },
+    };
+
+    render(
+      <DeviceUpdateDialog
+        open
+        target={{ deviceId: 'mac-mini', deviceName: 'Office Mac', appVersion: '0.2.0', platform: 'darwin' }}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    // Checking spinners must emit numeric px SVG dimensions (never string tokens like "xs" that blow up to 300px).
+    for (const svg of document.querySelectorAll('svg')) {
+      expect(Number(svg.getAttribute('width'))).toBeGreaterThan(0);
+      expect(Number(svg.getAttribute('height'))).toBeGreaterThan(0);
+    }
+
+    const toggle = await screen.findByRole('switch', { name: 'settings.about.autoUpdateLabel' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(command).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'peer-app-update',
+          deviceId: 'mac-mini',
+          request: { action: 'set-policy', autoRelaunchOnIdle: true },
+        }),
+      );
+    });
+    expect(await screen.findByText('settings.about.autoUpdateWindowLabel')).toBeTruthy();
+  });
+});

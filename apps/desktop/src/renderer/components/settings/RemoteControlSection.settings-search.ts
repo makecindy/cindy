@@ -87,7 +87,7 @@ export const remoteControlSettings = defineSettings({
     titleKey: 'settings.remoteControl.v2.switch.title',
     descriptionKey: 'settings.remoteControl.v2.switch.hint',
     sectionKey: 'settings.remoteControl.v2.sectionTitle',
-    aliases: ['Agent-Net', 'agent net', 'device-link', 'topology', 'new connection', '拓扑', '新版连接', '连接拓扑'],
+    aliases: ['Agent-Net', 'agent net', 'device-link', 'Device Link', 'protocol', 'network protocol', 'topology', '网络协议', '连接协议', '协议', '拓扑', '连接拓扑'],
   },
   ssh: {
     id: 'remoteControl.ssh',

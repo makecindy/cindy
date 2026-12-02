@@ -47,7 +47,11 @@ import { useLegalTermsGateBlocking } from '@/components/auth/legalTermsGateState
 import { StartupRecoveryDialogs } from '@/components/log-support/StartupRecoveryDialogs';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import { SessionShareImportWizard } from '@/components/settings/SessionShareImportWizard';
-import { ControlledBanner } from '@/features/remote-device/ControlledBanner';
+import {
+  DeviceConnectionIndicator,
+  NewDeviceArrivalNotice,
+} from '@/features/remote-device/DeviceConnectionIndicator';
+import { DeviceStatusModal } from '@/features/remote-device/DeviceStatusModal';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
 import {
@@ -623,7 +627,10 @@ export function MainLayout() {
   const contentFeatureKey = companionChatTarget(location.pathname, location.search)
     ? 'cc-agent'
     : location.pathname.split('/')[1] || 'root';
-  const isSettingsRoute = location.pathname === '/settings' || location.pathname === '/cloud-settings';
+  const isSettingsRoute =
+    location.pathname === '/settings'
+    || location.pathname === '/cloud-settings'
+    || location.pathname === '/device-settings';
 
   // 任务浏览栈与它的快捷键监听挂在常驻壳层:设置页会整个卸载左上按钮簇
   // (下面的 `!isSettingsRoute && <ChromeActions>`)，快捷键不能跟着一起消失——
@@ -2352,7 +2359,9 @@ export function MainLayout() {
                   // mac:远程桌面入口落在顶栏右端,紧挨窗口右上角的右栏开关(右栏展开时
                   // 仍在聊天区顶栏右端)。Windows 走下方内容区 chip 栈。
                   trailing={
-                    pluginTitlebarEntries.length > 0 || (isMac && remoteDesktopDeviceId) ? (
+                    pluginTitlebarEntries.length > 0 ||
+                    (isMac && remoteDesktopDeviceId) ||
+                    (!isSettingsRoute && isSidebarCollapsed) ? (
                       <>
                         {pluginTitlebarEntries.length > 0 && (
                           <PluginUiSlotControls
@@ -2360,6 +2369,9 @@ export function MainLayout() {
                             sessionId={rightSidebarSessionId}
                             appearance="titlebar"
                           />
+                        )}
+                        {!isSettingsRoute && isSidebarCollapsed && (
+                          <DeviceConnectionIndicator variant="header" className="mr-1" />
                         )}
                         {isMac && remoteDesktopDeviceId && (
                           <>
@@ -2595,8 +2607,9 @@ export function MainLayout() {
           单例 + vanilla DOM,这里只挂一个空 React 节点,Phase 6 maximize 时
           会在这里加 layout 控制。 */}
       <BrowserWebviewPool />
-      {/* 实际存在内联提示（含伙伴 / 折叠态）时组件自行退让，其余页面保留兜底。 */}
-      <ControlledBanner />
+      {/* 统一设备状态与管理弹窗 + 新设备首次连入一次性提醒（取代旧的输入框宽胶囊 ControlledBanner）。 */}
+      <DeviceStatusModal />
+      <NewDeviceArrivalNotice sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode} />
       {/* 另一台电脑在用本机设备身份时提醒一次，带用户去「我的设备」处理。 */}
       <DeviceIdentityConflictNotice />
       {/* 协议更新确认:同意过旧版协议的个人账号须先确认新版才能继续使用(各窗口都挡)。 */}

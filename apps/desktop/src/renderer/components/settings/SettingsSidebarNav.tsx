@@ -106,6 +106,7 @@ interface SettingsSidebarNavProps {
   activeTab: SettingsTab | null;
   activePanelId?: string;
   leadingTab?: SettingsNavExtraTab;
+  extraTabs?: readonly SettingsNavExtraTab[];
   trailingTab?: SettingsNavExtraTab;
   onSelectTab: (tab: SettingsTab) => void;
   onSelectSearchResult?: (result: { tab: SettingsTab; sectionId: string }) => void;
@@ -131,6 +132,7 @@ export function SettingsSidebarNav({
   selectedPluginPage,
   onSelectPluginPage,
   leadingTab,
+  extraTabs,
   trailingTab,
 }: SettingsSidebarNavProps) {
   const { t } = useTranslation();
@@ -144,6 +146,7 @@ export function SettingsSidebarNav({
       selected: activeTab === tabId && !selectedPluginPage,
       onSelect: () => onSelectTab(tabId),
     })),
+    ...(extraTabs ?? []),
     ...(trailingTab ? [trailingTab] : []),
   ];
 

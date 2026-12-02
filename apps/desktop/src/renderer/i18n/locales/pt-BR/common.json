@@ -3137,7 +3137,13 @@
         "installFailed": "A instalação do Pi falhou. A versão anterior continua selecionada. Verifique sua conexão e o espaço disponível em disco e tente novamente.",
         "openFailed": "Não foi possível abrir as notas de versão.",
         "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi."
-      }
+      },
+      "autoUpdateWindowLabel": "Janela de atualização automática",
+      "autoUpdateWindowDescription": "Reinicia para aplicar atualizações apenas nesta janela quando o computador estiver ocioso e sem tarefas em execução.",
+      "autoUpdateWindowDescriptionWithTimezone": "Usa o horário local ({{timeZone}}). Aplicado apenas nesta janela quando ocioso e sem tarefas em execução.",
+      "autoUpdateWindowAnytime": "A qualquer hora ociosa",
+      "autoUpdateWindowDailyRange": "Todos os dias {{range}}",
+      "autoUpdateWindowSavedToast": "Janela de atualização automática salva"
     },
     "apiKey": {
       "showKey": "Mostrar chave",
@@ -6535,7 +6541,7 @@
           "generating": "Criando link…",
           "scanHint": "Se escanearem pelo celular, a pessoa será orientada a abrir primeiro no computador. Depois que o computador dela entrar, os celulares dela verão este retransmissor automaticamente.",
           "scanHintOwn": "Seu celular pode entrar escaneando o código com a câmera.",
-          "ownAccountOnly": "Por enquanto, este retransmissor só funciona para seus próprios dispositivos. Para compartilhá-lo com outras contas, ative primeiro o Agent-Net (Beta) em “Conexão remota”; um retransmissor no seu servidor também precisa da versão mais recente.",
+          "ownAccountOnly": "Por enquanto, este retransmissor só funciona para seus próprios dispositivos. Para compartilhá-lo com outras contas, ative primeiro o Agent-Net em “Conexão remota”; um retransmissor no seu servidor também precisa da versão mais recente.",
           "qrAlt": "Código QR para compartilhar o retransmissor",
           "calloutIsolation": "A outra pessoa só alcança os próprios dispositivos e não vê os seus. Para que ela use seus Agents ou modelos, compartilhe-os separadamente.",
           "calloutPrivacy": "As conexões têm criptografia de ponta a ponta, então você não vê o conteúdo. Como dono do retransmissor, você vê quando os dispositivos dela se comunicam e quantos dados usam.",
@@ -6653,7 +6659,7 @@
           "OWNER_UNAVAILABLE": "“{{device}}” não respondeu. Verifique se o Cindy está aberto e online lá ou peça um link de compartilhamento.",
           "RELAY_UNAVAILABLE": "“{{device}}” não usa mais este retransmissor.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Não foi possível acessar o serviço de contas do Cindy, então os retransmissores da sua conta não foram carregados. Você pode pedir um link de compartilhamento.",
-          "SHARE_UNSUPPORTED": "Este retransmissor pertence a outra conta e ainda não pode ser compartilhado com outras contas. Peça que ativem o Agent-Net (Beta) (um retransmissor no servidor também precisa da versão mais recente) e compartilhem de novo."
+          "SHARE_UNSUPPORTED": "Este retransmissor pertence a outra conta e ainda não pode ser compartilhado com outras contas. Peça que ativem o Agent-Net (um retransmissor no servidor também precisa da versão mais recente) e compartilhem de novo."
         },
         "deploy": {
           "title": "Implantar no meu servidor",
@@ -7184,10 +7190,10 @@
         "confirm": "Revogar acesso"
       },
       "v2": {
-        "sectionTitle": "Rede experimental de Agent",
+        "sectionTitle": "Rede de agentes",
         "switch": {
-          "title": "Agent-Net (Beta)",
-          "hint": "Recurso experimental. O uso não é recomendado no momento. Mostra a topologia das conexões e a atividade recente. A conexão é criptografada quando os dois dispositivos ativam o Agent-Net e foram pareados pelo Agent-Net. Os demais dispositivos usam a conexão habitual. Aplica-se apenas a este computador."
+          "title": "Protocolo de conexão",
+          "hint": "Usa Agent-Net por padrão. Aplica-se apenas a este computador; dispositivos em protocolos diferentes continuam compatíveis."
         },
         "empty": "Ainda não há outros dispositivos. Entre com a mesma conta em outro computador ou celular e ele aparecerá aqui.",
         "stats": {
@@ -7510,6 +7516,13 @@
             "busy": "Ponto laranja: tarefa em execução / ocupado",
             "error": "Pontilhado vermelho: sem resposta ou pausado"
           }
+        },
+        "protocolInfo": {
+          "title": "Diferenças entre protocolos de rede",
+          "defaultTag": "Padrão",
+          "agentNet": "Oferece criptografia de ponta a ponta (E2EE) e conexões diretas LAN/P2P com menor latência, além de topologia ao vivo, latência e atividade recente.",
+          "deviceLink": "Encaminha todo o tráfego pelo servidor de retransmissão sem criptografia de ponta a ponta. Útil para diagnóstico de rede ou dispositivos antigos; sem visualização de topologia.",
+          "interopNote": "Aplica-se apenas a este computador. Quando dois dispositivos usam protocolos diferentes, eles negociam automaticamente um protocolo em comum."
         }
       },
       "sshAccess": {
@@ -7732,6 +7745,47 @@
         "deniedHint": "Sem esta permissão, computadores e celulares na mesma rede não conseguem se conectar diretamente a este computador. Eles passam pelo relay, que é mais lento.",
         "promptedHint": "Clique em Permitir no aviso do macOS. Se nenhum aviso aparecer, abra os Ajustes do Sistema para ativar manualmente.",
         "settingsHint": "Em Privacidade e Segurança, abra Rede Local e ative o Cindy. Se ele não aparecer na lista, clique em + para adicionar este app — vale assim que você voltar."
+      },
+      "actions": {
+        "settings": "Configurações remotas",
+        "settingsAria": "Abrir configurações remotas de {{name}}",
+        "update": "Atualizações",
+        "updateAria": "Verificar e gerenciar atualizações de {{name}}",
+        "offlineReason": "Dispositivo offline",
+        "controlOffReason": "O controle remoto deste dispositivo está desativado",
+        "notReadyReason": "Indisponível no estado atual"
+      },
+      "updateDialog": {
+        "title": "Atualizações · {{name}}",
+        "currentVersionSubtitle": "Versão atual {{version}}",
+        "subtitleFallback": "Atualizações do dispositivo remoto",
+        "versionSectionTitle": "Versão e atualizações",
+        "statusChecking": "Verificando",
+        "statusHostManaged": "Host sem interface",
+        "statusAvailable": "Nova versão {{version}}",
+        "statusDownloading": "Baixando",
+        "statusRelaunching": "Reiniciando",
+        "statusUpToDate": "Atualizado",
+        "statusUnsupported": "Não suportado",
+        "statusUnavailable": "Indisponível",
+        "recheck": "Verificar novamente",
+        "hostNote": "O Host sem interface é atualizado pelo gerenciador de pacotes ou CLI da máquina. Para o kernel Pi, abra as configurações remotas.",
+        "openRemoteSettings": "Abrir configurações remotas",
+        "availableNote": "Atualize de {{current}} para {{target}}. Atualizar agora baixa a versão neste dispositivo e reinicia o Cindy.",
+        "busyHint": "Este dispositivo tem tarefas em execução ou trabalho em segundo plano. Atualizar agora irá interrompê-los.",
+        "downloadingNote": "Baixando {{version}} neste dispositivo. O Cindy reiniciará automaticamente ao concluir. Você pode fechar esta janela.",
+        "relaunchingNote": "Reiniciando para aplicar {{version}}. A conexão será brevemente interrompida.",
+        "upToDateNote": "A versão {{version}} já é a mais recente no canal deste dispositivo.",
+        "unsupportedNote": "Este dispositivo executa uma compilação de desenvolvimento ou antiga sem suporte a atualizações remotas.",
+        "unavailableNote": "Não foi possível verificar o status de atualização deste dispositivo. Confirme que está online e tente novamente.",
+        "policySectionTitle": "Política de atualização automática",
+        "loadingPolicy": "Carregando política de atualização automática…",
+        "windowTimezoneHint": "Usa o horário local do dispositivo ({{timeZone}}). Aplicado apenas quando ocioso e sem tarefas em execução.",
+        "windowLocalHint": "Usa o horário local do dispositivo. Aplicado apenas quando ocioso e sem tarefas em execução.",
+        "legacyPolicyNote": "Atualize o Cindy neste dispositivo para uma versão mais recente para gerenciar atualizações automáticas e janelas remotamente.",
+        "policySaveFailed": "Não foi possível salvar as configurações de atualização automática",
+        "installNow": "Atualizar agora para {{version}}",
+        "done": "Concluído"
       }
     },
     "imBot": {
@@ -10767,7 +10821,88 @@
     "viewControllers": "Ver",
     "collapseControlledNotice": "Recolher aviso de controle remoto",
     "expandControlledNotice": "Expandir aviso de controle remoto: {{label}}",
-    "versionMismatch": "Versão incompatível com o outro dispositivo; alguns recursos podem estar limitados"
+    "versionMismatch": "Versão incompatível com o outro dispositivo; alguns recursos podem estar limitados",
+    "schedules": {
+      "title": "Tarefas agendadas",
+      "description": "Veja e gerencie as tarefas agendadas neste dispositivo, pause ou execute agora.",
+      "empty": "Ainda não há tarefas agendadas neste dispositivo.",
+      "loadFailedTitle": "Não foi possível carregar as tarefas agendadas",
+      "loadFailed": "Verifique se o dispositivo está online com o controle remoto ativado e tente novamente.",
+      "actionFailed": "A ação falhou. Tente novamente.",
+      "triggered": "“{{name}}” iniciado neste dispositivo",
+      "runNow": "Executar agora",
+      "runNowAria": "Executar “{{name}}” agora",
+      "toggleAria": "Ativar ou pausar “{{name}}”",
+      "everyMinutes": "A cada {{minutes}} min",
+      "manualOnly": "Apenas manual",
+      "nextRun": "Próxima execução {{time}}",
+      "lastRun": "Última execução {{time}}",
+      "expired": "Expirada",
+      "resumed": "“{{name}}” retomada",
+      "paused": "“{{name}}” pausada"
+    },
+    "menu": {
+      "devicesStatus": "Devices & Status"
+    },
+    "indicator": {
+      "tooltipOnline": "Devices · {{count}} online",
+      "tooltipNone": "Devices · No other devices online",
+      "tooltipControllingOne": "{{name}} is connected to this computer",
+      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
+      "tooltipManage": "Click to manage linked devices"
+    },
+    "newDeviceNotice": {
+      "title": "New device connected",
+      "onceBadge": "Shown once",
+      "bodySingle": "“{{name}}” joined your Cindy device network.",
+      "bodyControlling": "“{{name}}” connected to this computer. Review its access anytime.",
+      "bodyMultiple": "“{{name}}” and {{count}} new devices connected.",
+      "dismiss": "Got it",
+      "view": "View devices"
+    },
+    "statusModal": {
+      "title": "Status",
+      "description": "View online devices, connection topology, recent activity, and device permissions.",
+      "nav": {
+        "devices": "Devices",
+        "topology": "Topology",
+        "topologyLive": "Live",
+        "activity": "Activity",
+        "thisDevice": "Este dispositivo",
+        "thisDeviceOn": "Ativo",
+        "thisDeviceOff": "Inativo"
+      },
+      "e2eeBadge": "Agent-Net E2EE",
+      "selfBadge": "This device · {{name}}",
+      "advancedSettings": "Network & SSH settings",
+      "connectNewDevice": "Connect device",
+      "noOnlinePeers": "No other devices are online right now.",
+      "offlineGroup": "Offline",
+      "collapseOffline": "Show fewer offline devices",
+      "expandOffline": "Show {{count}} more offline devices",
+      "card": {
+        "connected": "Connected",
+        "revoked": "Access revoked",
+        "remoteControlOff": "Remote off",
+        "controllingThisMac": "Connected here",
+        "newBadge": "New",
+        "controllingBadge": "Connected here"
+      },
+      "drawer": {
+        "ariaLabel": "Device details: {{name}}",
+        "close": "Close details",
+        "status": "Status",
+        "permissions": "Permissions"
+      },
+      "thisDeviceTitle": "Este dispositivo",
+      "thisDeviceDisabledHint": "Ative o controle remoto acima para configurar a Área de Trabalho Remota e o acesso SSH.",
+      "selfStrip": {
+        "allowControlShort": "Permitir controle",
+        "configure": "Configurações",
+        "openAria": "Abrir configurações detalhadas deste dispositivo (Área de Trabalho Remota, SSH e rota)",
+        "controlOff": "Controle desativado"
+      }
+    }
   },
   "accountDeletion": {
     "entryButton": "Excluir conta",
@@ -25400,6 +25535,114 @@
       "noAttentionTasks": "Nenhuma tarefa aguardando sua atenção",
       "notificationsMuted": "Notificações silenciadas para esta tarefa",
       "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Host na Nuvem",
+    "defaultNameWithPlace": "Host na Nuvem · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB RAM",
+      "disk": "{{gb}} GB disco",
+      "bandwidth": "{{mbps}} Mbps largura de banda",
+      "transfer": "{{gb}} GB/mês tráfego"
+    },
+    "status": {
+      "running": "Em execução",
+      "stopped": "Desligado",
+      "starting": "Ligando…",
+      "stopping": "Desligando…",
+      "rebooting": "Reiniciando…",
+      "preparing": "Preparando…",
+      "reinstalling": "Reinstalando…",
+      "deleting": "Excluindo…",
+      "blocked": "Ação necessária",
+      "reconnecting": "Aguardando reconexão…",
+      "offline": "Offline",
+      "unknown": "Desconhecido"
+    },
+    "menu": {
+      "aria": "Ações do Host na Nuvem",
+      "start": "Ligar",
+      "stop": "Desligar",
+      "reboot": "Reiniciar",
+      "reconnect": "Reconectar",
+      "billing": "Faturamento e renovação",
+      "resize": "Alterar configuração",
+      "reinstall": "Reinstalar sistema…",
+      "delete": "Excluir Host na Nuvem"
+    },
+    "banner": {
+      "stopped": "Este Host na Nuvem está desligado. Ligue-o para retomar o controle remoto e as tarefas agendadas.",
+      "reconnecting": "Uma janela de reconexão de 15 minutos está aberta. Aguardando resposta do Host na Nuvem (geralmente 1–5 minutos)…",
+      "viewProgress": "Ver progresso",
+      "likelyLostAuth": "Este Host na Nuvem está ligado mas offline (o login pode ter expirado). Suas tarefas e arquivos continuam intactos.",
+      "powerFailed": "A última operação de energia não foi concluída. Atualize o status e tente novamente."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/mês",
+      "companyFunded": "Pago pela empresa",
+      "autoRenewWithDate": "Renovação automática · vence em {{date}}",
+      "autoRenewOn": "Renovação automática ativada",
+      "manualRenewWithDate": "Sem renovação automática · vence em {{date}}",
+      "autoRenewOff": "Não renova automaticamente",
+      "monthly": "Cobrança mensal"
+    },
+    "details": {
+      "expand": "Detalhes",
+      "collapse": "Recolher",
+      "systemLabel": "Sistema",
+      "specsLabel": "Configuração",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "Pronto",
+      "sshPending": "Configurando",
+      "sshUnavailable": "Indisponível",
+      "sshNotConfigured": "Não configurado"
+    },
+    "power": {
+      "requested": {
+        "start": "Inicialização solicitada; geralmente online em 1–2 minutos",
+        "stop": "Desligamento solicitado",
+        "reboot": "Reinicialização solicitada"
+      },
+      "stateChanged": "O status do Host na Nuvem mudou. Status atualizado — tente novamente.",
+      "permissionDenied": "Sua conta não tem permissão para gerenciar este Host na Nuvem.",
+      "failed": "A operação de energia falhou. Tente novamente."
+    },
+    "confirm": {
+      "stopTitle": "Desligar “{{name}}”?",
+      "stopDescription": "Área de trabalho remota, controle remoto, tarefas agendadas e bots de IM ficam pausados enquanto estiver desligado. Os arquivos do disco são mantidos.",
+      "rebootTitle": "Reiniciar “{{name}}”?",
+      "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e conexões remotas. O Host na Nuvem reconectará automaticamente.",
+      "reinstallTitle": "Reinstalar o sistema em “{{name}}”?",
+      "reinstallDescription": "Reinstalar apaga o disco do sistema e restaura a imagem inicial. Continue para confirmar no console web.",
+      "reinstallAction": "Abrir console para reinstalar"
+    },
+    "reconnect": {
+      "title": "Reconectar · {{name}}",
+      "readyIntro": "Não é preciso reinstalar: arquivos, ambiente e tarefas agendadas permanecem intactos. Será aberta uma janela única de 15 minutos para o Host na Nuvem entrar novamente.",
+      "waitingIntro": "A janela de reconexão está aberta. O Host na Nuvem costuma voltar a ficar online em 1–5 minutos. Você pode continuar em segundo plano.",
+      "doneIntro": "O Host na Nuvem foi reconectado e está online. Área de trabalho remota, bots de IM e tarefas agendadas estão prontos.",
+      "startAction": "Iniciar reconexão",
+      "runInBackground": "Continuar em segundo plano",
+      "doneAction": "Concluído",
+      "errorUnavailable": "Este Host na Nuvem não pode reconectar agora (pode estar desligado ou expirado). Atualize e tente novamente.",
+      "errorPermission": "Sua conta não tem permissão para reconectar este Host na Nuvem.",
+      "errorFailed": "Não foi possível iniciar a reconexão. Tente novamente.",
+      "steps": {
+        "windowTitle": "Abrir janela de reconexão de 15 minutos",
+        "windowDetail": "De uso único, expira automaticamente e válida apenas para este Host na Nuvem.",
+        "checkinTitle": "Aguardar contato do Host na Nuvem",
+        "checkinDetail": "O Host na Nuvem consulta o servidor a cada poucos minutos (normalmente 1–5 minutos).",
+        "checkinRemaining": "Aguardando contato (~{{minutes}} min restantes)…",
+        "verifyTitle": "Verificar identidade da instância e emitir novas credenciais",
+        "verifyDetail": "Valida a chave de inicialização e renova as credenciais do dispositivo sem afetar arquivos ou tarefas.",
+        "restoreTitle": "Restaurar área de trabalho remota, bots de IM e tarefas agendadas",
+        "restoreDetail": "Os serviços retomam automaticamente assim que o dispositivo ficar online."
+      }
     }
   }
 }

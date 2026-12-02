@@ -10,6 +10,7 @@
  * - tier：unit（进程内 fake ports 与 fake timers，无网络或磁盘 I/O）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseSelfHostedRelayCommand } from '../../../shared/selfHostedRelay';
 
 import {
   createPeerAppUpdateHandler,
@@ -194,5 +195,94 @@ describe('createPeerAppUpdateHandler', () => {
     await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
     expect(ctx.apply).toHaveBeenCalledTimes(1);
     ctx.handler.dispose();
+  });
+
+  it('exposes auto-update policy, bypasses cache on forceRefresh, and applies scoped set-policy writes', async () => {
+    let policy = {
+      autoRelaunchOnIdle: false,
+      autoUpdateWindow: null as { startHour: number; durationHours: number } | null,
+      unattendedInstallSupported: true,
+      timeZone: 'Asia/Shanghai',
+    };
+    const writePolicy = vi.fn((patch: { autoRelaunchOnIdle?: boolean; autoUpdateWindow?: { startHour: number; durationHours: number } | null }) => {
+      policy = { ...policy, ...patch };
+    });
+    const ctx = setup({
+      runtimeKind: 'desktop',
+      readPolicy: () => policy,
+      writePolicy,
+    });
+
+    const initial = await ctx.handler.handle({ action: 'status' }, 'ctrl-1', 'Mac');
+    expect(initial).toMatchObject({
+      state: 'available',
+      runtimeKind: 'desktop',
+      autoRelaunchOnIdle: false,
+      autoUpdateWindow: null,
+      unattendedInstallSupported: true,
+      canManageAutoUpdate: true,
+      timeZone: 'Asia/Shanghai',
+    });
+    expect(ctx.check).toHaveBeenCalledTimes(1);
+
+    // forceRefresh bypasses the 30s status cache.
+    await ctx.handler.handle({ action: 'status', forceRefresh: true }, 'ctrl-1', 'Mac');
+    expect(ctx.check).toHaveBeenCalledTimes(2);
+
+    // set-policy persists and returns refreshed status.
+    const updated = await ctx.handler.handle(
+      { action: 'set-policy', autoRelaunchOnIdle: true, autoUpdateWindow: { startHour: 3, durationHours: 2 } },
+      'ctrl-1',
+      'Mac',
+    );
+    expect(writePolicy).toHaveBeenCalledWith({
+      autoRelaunchOnIdle: true,
+      autoUpdateWindow: { startHour: 3, durationHours: 2 },
+    });
+    expect(updated).toMatchObject({
+      autoRelaunchOnIdle: true,
+      autoUpdateWindow: { startHour: 3, durationHours: 2 },
+    });
+
+    // Rejects policy changes once account scope is no longer current.
+    ctx.setOwnerCurrent(false);
+    await expect(
+      ctx.handler.handle({ action: 'set-policy', autoRelaunchOnIdle: false }, 'ctrl-1', 'Mac'),
+    ).rejects.toThrow('[PEER_APP_UPDATE_UNAVAILABLE]');
+    ctx.handler.dispose();
+  });
+
+  it('preserves forceRefresh and set-policy across parseSelfHostedRelayCommand IPC parsing', () => {
+    expect(
+      parseSelfHostedRelayCommand({
+        type: 'peer-app-update',
+        deviceId: 'peer-1',
+        request: { action: 'status', forceRefresh: true },
+      }),
+    ).toEqual({
+      type: 'peer-app-update',
+      deviceId: 'peer-1',
+      request: { action: 'status', forceRefresh: true },
+    });
+
+    expect(
+      parseSelfHostedRelayCommand({
+        type: 'peer-app-update',
+        deviceId: 'peer-1',
+        request: {
+          action: 'set-policy',
+          autoRelaunchOnIdle: true,
+          autoUpdateWindow: { startHour: 2, durationHours: 4 },
+        },
+      }),
+    ).toEqual({
+      type: 'peer-app-update',
+      deviceId: 'peer-1',
+      request: {
+        action: 'set-policy',
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 2, durationHours: 4 },
+      },
+    });
   });
 });
