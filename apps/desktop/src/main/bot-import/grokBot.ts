@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { inflateRaw } from 'node:zlib';
 import JSZip from 'jszip';
 import yaml from 'js-yaml';
+import { parse as parseToml } from 'smol-toml';
 import { parseRoutineInput, type RoutineInput, type RoutineTrigger } from '@cindy/maker-scheduler';
 import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarSelection.js';
 import { normalizeBotSkillSlug, validateBotSkillFiles } from '../maker-ipc/botSkillStore.js';
@@ -261,34 +262,55 @@ function tryParseJsonObject(raw: string): Record<string, unknown> | undefined {
   return undefined;
 }
 
-/** Validate resource contents before they can become publishable Skill files. */
-function sanitizeGrokBotResource(name: string, bytes: Buffer): Buffer {
-  const structured = /\.(?:json|ya?ml)$/i.test(name);
-  let text: string;
-  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
-  catch {
-    if (structured) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
-    return bytes;
+/** Shared decoding for manifests and skills. An explicitly textual resource
+ * must decode before we inspect it. Only opaque, unmarked assets may skip
+ * text validation, and those are carried as bytes only. */
+function decodeGrokText(bytes: Buffer, required: boolean) {
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
+    : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+  const hasUtf8Bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  try {
+    const text = new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (text.includes('\0')) throw new Error('Unexpected NUL in text');
+    return { encoding, text };
   }
+  catch {
+    if (required || hasUtf8Bom || encoding !== 'utf-8') throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+    return undefined;
+  }
+}
+
+/** Validate then project every readable skill resource in its original encoding. */
+function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; text?: string } {
+  const structured = /\.(?:json|ya?ml|toml)$/i.test(name);
+  const assignments = /\.(?:ini|cfg|conf|properties)$/i.test(name);
+  const declaredText = structured || assignments || /\.(?:md|txt|py|js|[cm]js|ts|sh|ps1)$/i.test(name);
+  const decoded = decodeGrokText(bytes, declaredText);
+  if (!decoded) return { bytes };
+  const { text, encoding } = decoded;
+  const content = text.replace(/^\uFEFF/, '');
   const frontmatter = /(?:^|\/)SKILL\.md$/i.test(name)
-    ? /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1]
+    ? /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1]
     : undefined;
   if (structured || frontmatter !== undefined) {
     try {
-      if (/\.json$/i.test(name)) assertNoSecretKeys(JSON.parse(text.trim()));
-      else yaml.loadAll(frontmatter ?? text, doc => assertNoSecretKeys(doc), { schema: yaml.JSON_SCHEMA });
+      if (/\.json$/i.test(name)) assertNoSecretKeys(JSON.parse(content));
+      else if (/\.toml$/i.test(name)) assertNoSecretKeys(parseToml(content));
+      else yaml.loadAll(frontmatter ?? content, doc => assertNoSecretKeys(doc), { schema: yaml.JSON_SCHEMA });
     } catch (error) {
       if (error instanceof CompanionImportError) throw error;
       throw new CompanionImportError('SOURCE_EXPORT_INVALID');
     }
-  } else if (/\.(?:toml|ini|cfg|conf|properties)$/i.test(name)) {
-    for (const [, key, value] of text.matchAll(/^[\t ]*["']?([\w-]+)["']?[\t ]*=[\t ]*(.*)$/gm)) {
+  } else if (assignments) {
+    for (const [, key, value] of content.matchAll(/^[\t ]*["']?([\w-]+)["']?[\t ]*[:=][\t ]*(.*)$/gm)) {
       const scalar = value.trim().replace(/^(['"])(.*)\1$/, '$2');
       if (grokCredentialField(key, scalar)) assertPlaceholderSecret(scalar);
     }
   }
   const sanitized = sanitizeGrokBotText(text);
-  return sanitized === text ? bytes : Buffer.from(sanitized, 'utf8');
+  if (sanitized === text) return { bytes, text };
+  const encoded = Buffer.from(sanitized, encoding === 'utf-8' ? 'utf8' : 'utf16le');
+  return { bytes: encoding === 'utf-16be' ? encoded.swap16() : encoded, text: sanitized };
 }
 
 function extractJsonDocument(text: string): Record<string, unknown> {
@@ -399,7 +421,7 @@ function normalizeInlineSkill(raw: Record<string, unknown>, index: number): Norm
     name: resolvedName.slice(0, 80),
     description: (description || `Imported from Grok Bot`).slice(0, 200),
     ...(raw.enabled === false ? { enabled: false } : {}),
-    files: [{ name: 'SKILL.md', bytes: sanitizeGrokBotResource('SKILL.md', Buffer.from(md, 'utf8')), executable: false }],
+    files: [{ name: 'SKILL.md', bytes: sanitizeGrokBotResource('SKILL.md', Buffer.from(md, 'utf8')).bytes, executable: false }],
   };
 }
 
@@ -641,7 +663,7 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
         const rel = entryPath.slice(prefix.length);
         if (!rel) continue;
         if (rel === 'INSTRUCTIONS.md' && file) {
-          const full = sanitizeGrokBotResource(rel, file.bytes).toString('utf8').trim();
+          const full = sanitizeGrokBotResource(rel, file.bytes).text!.trim();
           if (full.length > instructions.length) instructions = full;
         } else {
           workspaceFiles.push(sanitizeGrokBotText(rel));
@@ -666,7 +688,7 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
           budget.reserveFile(file.bytes.length);
           files.push({
             name: rel,
-            bytes: sanitizeGrokBotResource(rel, file.bytes),
+            bytes: sanitizeGrokBotResource(rel, file.bytes).bytes,
             executable: file.executable,
           });
         }
@@ -791,7 +813,7 @@ async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<
   if (!manifestName) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   const manifestBytes = zipFiles.get(manifestName)?.bytes;
   if (!manifestBytes) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
-  const doc = extractJsonDocument(manifestBytes.toString('utf8'));
+  const doc = extractJsonDocument(decodeGrokText(manifestBytes, true)!.text);
   return { doc, zipFiles };
 }
 
@@ -809,7 +831,7 @@ export async function parseGrokBotExportBuffer(
     }
     if (buffer.length > MAX_TEXT_EXPORT_BYTES) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
     readBudget.reserve(buffer.length);
-    return parseDocumentBots(extractJsonDocument(buffer.toString('utf8')), readBudget);
+    return parseDocumentBots(extractJsonDocument(decodeGrokText(buffer, true)!.text), readBudget);
   });
 }
 
@@ -862,7 +884,8 @@ export async function discoverGrokBotSources(home: string, budget = createImport
   try {
     entries = await fs.readdir(downloadsDir, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'EACCES') return [];
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM') return [];
     throw error;
   }
 

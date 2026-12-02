@@ -72,6 +72,10 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
       .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
     zip.remove('report/config.yaml');
+    zip.file('report/config.toml', 'api_key.value = "fixture-value"\n');
+    await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
+      .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+    zip.remove('report/config.toml');
     zip.file('report/config.json', JSON.stringify({ api_key: { entries: ['placeholder'] }, maxTokens: 2048 }));
     const safe = await parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' }));
     expect(safe[0]?.skills[0]?.files.some(file => file.name === 'config.json')).toBe(true);
@@ -80,6 +84,42 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     await expect(parseGrokBotExportBuffer('export.zip', bytes, budget)).rejects.toMatchObject({ code: 'SOURCE_SNAPSHOT_TOO_LARGE' });
     const next = await parseGrokBotExportFromText(JSON.stringify({ name: 'Next', instructions: 'Review '.repeat(39) }), budget);
     expect(next.sources).toHaveLength(1);
+  });
+
+  // Unit, PR #14873: detection precedes credential validation. A legitimate
+  // attachment keeps its encoding, while a declared config that cannot be
+  // decoded must not be copied as if it were an opaque image.
+  it.each(['utf8', 'utf16le', 'utf16be'] as const)('validates a %s skill config before preserving its original encoding', async encoding => {
+    const encode = (text: string) => encoding === 'utf8' ? Buffer.from(text)
+      : encoding === 'utf16le' ? Buffer.from('\uFEFF' + text, 'utf16le')
+        : Buffer.from('\uFEFF' + text, 'utf16le').swap16();
+    const zip = new JSZip();
+    zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
+    zip.file('report/SKILL.md', '# Report');
+    zip.file('report/config.ini', encode('api_key=fixture-value\n'));
+    const parse = async () => parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' }));
+    await expect(parse()).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+
+    const safeBytes = encode('api_key=<placeholder>\n');
+    zip.file('report/config.ini', safeBytes);
+    zip.file('report/notes.txt', encode('Note: sk-fixture0123456789'));
+    const [bot] = await parse();
+    expect(bot?.skills[0]?.files.find(file => file.name === 'config.ini')?.bytes).toEqual(safeBytes);
+    expect(bot?.skills[0]?.files.find(file => file.name === 'notes.txt')?.bytes).toEqual(encode('Note: [redacted]'));
+  });
+
+  it('rejects an undecodable text config but preserves opaque binary skill assets', async () => {
+    const zip = new JSZip();
+    zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
+    zip.file('report/SKILL.md', '# Report');
+    const binary = Buffer.from([0xff, 0xfd, 0x00]);
+    zip.file('report/config.ini', binary);
+    const parse = async () => parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' }));
+    await expect(parse()).rejects.toMatchObject({ code: 'SOURCE_EXPORT_INVALID' });
+    zip.remove('report/config.ini');
+    zip.file('report/asset.bin', binary);
+    const [bot] = await parse();
+    expect(bot?.skills[0]?.files.find(file => file.name === 'asset.bin')?.bytes).toEqual(binary);
   });
 
   it('parses fenced JSON with smart quotes and keeps memories/automations unselected by default for AI review', async () => {
@@ -202,7 +242,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     zip.file('wrapped/agents/ops/skills/release-check/SKILL.md', '---\nname: release-check\ndescription: Check releases\n---\nVerify changelog.');
     zip.file('wrapped/agents/ops/skills/release-check/notes.md', 'Checklist');
     zip.file('wrapped/agents/ops/skills/release-check/check.py', '#!/usr/bin/env python3\n', { unixPermissions: 0o100755 });
-    zip.file('wrapped/agents/ops/files/INSTRUCTIONS.md', 'Full release helper instructions verbatim from file.');
+    zip.file('wrapped/agents/ops/files/INSTRUCTIONS.md', Buffer.from('\uFEFFFull release helper instructions verbatim from file.', 'utf16le').swap16());
     zip.file('wrapped/agents/ops/files/runbook.md', '# Runbook');
     await fs.writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' }));
 
