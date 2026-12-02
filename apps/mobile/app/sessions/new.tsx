@@ -673,7 +673,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 项目候选 = 会话推导的最近项 + 被控端登记的项目目录(按项目目录去重)。
   // 只从会话推导时,项目下的任务全部归档后这个项目会从新建页消失(#13362);
   // 被控端登记的项目目录与任务归档无关,合并后仍能选到。
-  const registeredProjects = useRegisteredProjects(selectedDeviceId, invoke);
+  // 电脑不可达 / 恢复时补读登记项目:离线打开新建页读不到,恢复后必须再读一次,
+  // 否则归档掉的项目一直不出现。
+  const deviceAvailable = getPresenceAvailability(selectedDeviceId);
+  const registeredProjects = useRegisteredProjects(
+    selectedDeviceId,
+    invoke,
+    deviceAvailable,
+    connectionEpoch,
+  );
   const projectOptions = useMemo(
     () => buildNewSessionProjectOptions({
       sessions: sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),

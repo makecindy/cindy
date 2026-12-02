@@ -358,15 +358,25 @@ describe('new session workspace page effects', () => {
 // 推导的新建页项目清单就没有这个项目了。被控端登记的项目目录(local-db:recent-workdirs:list)
 // 与任务归档无关,新建页靠它补齐项目候选。
 describe('new task page reads the host project catalog', () => {
-  async function mountRegisteredProjects(invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>) {
+  async function mountRegisteredProjects(
+    invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
+    initial: { availability?: boolean | null } = {},
+  ) {
     let rows: RegisteredProjectRow[] = [];
+    let availability = initial.availability ?? null;
     function Harness() {
-      rows = useRegisteredProjects('a', invoke);
+      rows = useRegisteredProjects('a', invoke, availability, 0);
       return null;
     }
     root = createRoot(document.createElement('div'));
     await act(async () => { root!.render(createElement(Harness)); });
-    return { get rows() { return rows; } };
+    return {
+      get rows() { return rows; },
+      async setAvailability(next: boolean | null) {
+        availability = next;
+        await act(async () => { root!.render(createElement(Harness)); });
+      },
+    };
   }
 
   it('surfaces the projects the archived tasks left behind', async () => {
@@ -380,10 +390,44 @@ describe('new task page reads the host project catalog', () => {
   });
 
   it('leaves the session-derived projects in place when the host cannot answer', async () => {
-    // 老被控端没有这个 channel:读失败不能把新建页的项目清单清空。
-    const invoke = vi.fn(async () => { throw new Error('CHANNEL_NOT_ALLOWED'); });
+    // 老被控端没有这个 channel:读失败不能把新建页的项目清单清空,也不能反复重试。
+    const invoke = vi.fn(async () => { throw Object.assign(new Error('Old host'), { code: 'CHANNEL_NOT_ALLOWED' }); });
     const page = await mountRegisteredProjects(invoke);
 
     expect(page.rows).toEqual([]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a temporary failure instead of dropping the project list', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' }))
+        .mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      const page = await mountRegisteredProjects(invoke);
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.runAllTimersAsync(); });
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the catalog again after the computer comes back', async () => {
+    // 离线打开新建页时读不到登记项目;电脑恢复后必须补读,否则归档掉的项目一直不出现。
+    const invoke = vi.fn(async (): Promise<unknown> => {
+      throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+    });
+    const page = await mountRegisteredProjects(invoke, { availability: null });
+
+    expect(page.rows).toEqual([]);
+
+    invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    await page.setAvailability(true);
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
   });
 });

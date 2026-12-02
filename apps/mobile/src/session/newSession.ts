@@ -9,6 +9,7 @@ import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
+import { remoteProjectAlias } from '@cindy/maker-shared/mobile-home';
 import {
   DEFAULT_DRAFT_SESSION_TITLE,
   deriveOptimisticSessionTitle,
@@ -579,7 +580,9 @@ export function buildNewSessionProjectOptions(input: {
     }
     byPath.set(key, {
       workingDir: path,
-      title: projectTitle(path),
+      // 登记项目也可能被改过名:按「当前电脑 + 项目目录」取别名,取不到才用目录名,
+      // 免得归档掉最后一个任务后新建页显示原始目录名、和首页对不上。
+      title: remoteProjectAlias(input.projectAliases, input.deviceId, path) ?? projectTitle(path),
       sessionCount: 0,
       lastActivityAt,
     });

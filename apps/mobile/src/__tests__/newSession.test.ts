@@ -3,6 +3,7 @@ import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import { newSessionDraft } from './fixtures/newSession';
 import { modelNeedsReselection } from '../session/modelReselection';
 import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
+import { parseHostProjectAliases } from '@cindy/maker-shared/mobile-home';
 import { buildMobileModelSections, flattenProviderSections, isFastRestorable } from '../session/providerModelSections';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -2107,6 +2108,29 @@ describe('new session model', () => {
     }));
 
     expect(buildNewSessionProjectOptions({ sessions: [], registered })).toHaveLength(8);
+  });
+
+  it('names a registered project by its alias even without sessions (#13362)', () => {
+    // 用户改过项目名:任务全部归档后新建页要显示改过的名字,不能退回原始目录名。
+    const projectAliases = parseHostProjectAliases('mac-a', [
+      { projectKey: 'local:/repo/app', alias: '门户' },
+    ]);
+
+    const options = buildNewSessionProjectOptions({
+      sessions: [],
+      deviceId: 'mac-a',
+      projectAliases,
+      registered: [{ path: '/repo/app', lastUsedAt: '2026-01-01T00:05:00.000Z' }],
+    });
+
+    expect(options).toMatchObject([{ workingDir: '/repo/app', title: '门户' }]);
+    // 别名只属于那台电脑:换一台电脑就没有这个名字了。
+    expect(buildNewSessionProjectOptions({
+      sessions: [],
+      deviceId: 'mac-b',
+      projectAliases,
+      registered: [{ path: '/repo/app', lastUsedAt: '2026-01-01T00:05:00.000Z' }],
+    })).toMatchObject([{ title: 'app' }]);
   });
 
   it('normalizes create results and can synthesize a fallback session row', () => {

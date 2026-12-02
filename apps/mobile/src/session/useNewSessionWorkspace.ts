@@ -22,6 +22,8 @@ import {
   saveNewSessionPreferences,
 } from "./newSessionPreferenceStore";
 import type { DeviceLinkInvokeOptions } from "../device-link/DeviceLinkContext";
+import { withTransientRemoteRetry } from "../device-link/remoteRetry";
+import { isHostProjectOrderChannelMissing } from "@cindy/maker-shared/project-order-sync";
 import type { drainStashedNewSessionDraft as drainStashedDraft } from "./newSessionCreation";
 import type { restoreNewSessionDraft } from "./newSessionForm";
 
@@ -419,6 +421,12 @@ const REGISTERED_PROJECTS_CHANNEL = "local-db:recent-workdirs:list";
 /** 读不到时的稳定空列表:避免每次渲染都换引用,拖动调用方的 memo。 */
 const NO_REGISTERED_PROJECTS: RegisteredProjectRow[] = [];
 
+/**
+ * 登记项目只是展示数据:瞬时失败最多重试 3 次,其余交给恢复后的补读,
+ * 免得一条列表读在坏链路上反复打满被控端。
+ */
+const REGISTERED_PROJECTS_MAX_ATTEMPTS = 3;
+
 /** 设备链路读取(与 DeviceLinkContextValue.invoke 同签名)。 */
 export type RegisteredProjectsInvoke = (
   deviceId: string,
@@ -445,12 +453,19 @@ function parseRegisteredProjects(value: unknown): RegisteredProjectRow[] {
  *
  * 手机上归档任务会把任务从本地会话里移走,项目下的任务全部归档后,只从会话推导的
  * 项目清单就少了这个项目,新建页选不到它(#13362)。被控端登记的项目目录与任务归档
- * 无关,新建页用它补齐项目候选。读不到(老被控端没有这个 channel)时返回空列表,
- * 页面照旧只显示会话推导出的项目。
+ * 无关,新建页用它补齐项目候选。
+ *
+ * 电脑不可达时读不到东西,这次读失败不写成「这个项目不存在」:可用性或链路代次变化
+ * (电脑恢复)会补读一次,恢复后这个项目重新出现在清单里。老被控端没有这个 channel
+ * 时保持空列表兜底,页面照旧只显示会话推导出的项目。
  */
 export function useRegisteredProjects(
   deviceId: string | undefined,
   invoke: RegisteredProjectsInvoke,
+  /** 该电脑当前是否可达(null = 还没定论);不可达时不读,等它恢复。 */
+  availability?: boolean | null,
+  /** 链路重连代次;重连后补读一次。 */
+  connectionEpoch?: number,
 ): RegisteredProjectRow[] {
   const [state, setState] = useState<{
     deviceId: string;
@@ -458,19 +473,37 @@ export function useRegisteredProjects(
   } | null>(null);
   useEffect(() => {
     if (!deviceId) return;
+    // 电脑不可达时这次读必然失败,等它恢复(availability 变 true)再读。
+    if (availability === false) return;
     let disposed = false;
-    void invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []).then(
+    void withTransientRemoteRetry(
+      async () => {
+        // 换电脑或恢复后重读时,上一轮的重试必须停下,别再打这条读通道。
+        if (disposed) throw new Error("registered projects read superseded");
+        return invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []);
+      },
+      { maxAttempts: REGISTERED_PROJECTS_MAX_ATTEMPTS },
+    ).then(
       (result) => {
         if (!disposed) setState({ deviceId, rows: parseRegisteredProjects(result) });
       },
-      () => {
-        if (!disposed) setState({ deviceId, rows: [] });
+      (error) => {
+        if (disposed) return;
+        // 老被控端没有这个 channel:空列表兜底(会话推导出的项目仍在清单里)。
+        // 其它失败是临时故障:保留上一次读到的行,等恢复后补读。
+        if (isHostProjectOrderChannelMissing(error)) {
+          setState({ deviceId, rows: [] });
+          return;
+        }
+        setState((previous) =>
+          previous?.deviceId === deviceId ? previous : { deviceId, rows: [] },
+        );
       },
     );
     return () => {
       disposed = true;
     };
-  }, [deviceId, invoke]);
+  }, [deviceId, invoke, availability, connectionEpoch]);
   // 换电脑时旧电脑的行不能留在清单里。
   if (!state || state.deviceId !== deviceId) return NO_REGISTERED_PROJECTS;
   return state.rows;
