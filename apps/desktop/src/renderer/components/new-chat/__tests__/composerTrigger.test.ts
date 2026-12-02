@@ -35,11 +35,23 @@ const doc = (...paragraphs: PMNode[]) => schema.nodes.doc.create(null, paragraph
 const chip = () => schema.nodes.mentionChip.create();
 
 /** 光标落在文档末尾时的触发结果 —— 输入法上屏后最常见的位置。 */
-function triggerAtEnd(source: PMNode) {
-  return detectTrigger(EditorState.create({ doc: source, selection: TextSelection.atEnd(source) }));
+function triggerAtEnd(source: PMNode, buddyName?: string) {
+  return detectTrigger(EditorState.create({ doc: source, selection: TextSelection.atEnd(source) }), buddyName);
 }
 
 describe('detectTrigger', () => {
+  // #14907 / unit: a slash inside a buddy name also looks like a new command.
+  // Preserve that ordinary command until the typed ':' identifies the buddy.
+  it('recognizes the buddy alias at the end of a long draft without taking over a standalone slash', () => {
+    const draft = '/part '.repeat(10_000);
+    expect(triggerAtEnd(doc(p(txt(`${draft}/Jill /help`))), 'Jill /help'))
+      .toMatchObject({ kind: 'slash', query: 'help', from: draft.length + 7 });
+    expect(triggerAtEnd(doc(p(txt(`${draft}/Jill /help:demo`))), 'Jill /help'))
+      .toMatchObject({ kind: 'slash', query: 'Jill /help:demo', from: draft.length + 1 });
+    expect(triggerAtEnd(doc(p(txt(`${draft}/Jill /help:demo arguments`))), 'Jill /help'))
+      .toEqual({ kind: 'none' });
+  });
+
   it('`/` 保持原规则:段首或空白后触发,粘在词里不触发', () => {
     expect(triggerAtEnd(doc(p(txt('/com'))))).toEqual({
       kind: 'slash',

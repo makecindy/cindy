@@ -103,7 +103,9 @@ export function detectTrigger(state: EditorState, buddyName?: string): TriggerSt
   // between it and the caret. The previous "must be doc[0]" rule was too
   // strict — users couldn't fire / after a Shift+Enter or in a sentence.
   const buddyPrefix = buddyName?.trim().toLowerCase();
-  const extendedBuddyPrefix = buddyPrefix && /[\s/]/.test(buddyPrefix) ? `${buddyPrefix}:` : undefined;
+  const extendedBuddyPrefix = buddyPrefix && /[\s/]/.test(buddyPrefix) && !/[\r\n]/.test(buddyPrefix)
+    ? `${buddyPrefix}:`
+    : undefined;
   const matchesBuddyQuery = (query: string) => {
     if (!extendedBuddyPrefix || !/[\s/]/.test(query) || /[\r\n]/.test(query)) return false;
     const normalized = query.toLowerCase();
@@ -111,28 +113,27 @@ export function detectTrigger(state: EditorState, buddyName?: string): TriggerSt
       || (normalized.startsWith(extendedBuddyPrefix) && !/[\s/]/.test(normalized.slice(extendedBuddyPrefix.length)));
   };
   const slashIdx = textSoFar.lastIndexOf('/');
+  const afterSlash = textSoFar.slice(slashIdx + 1);
+  const ordinarySlash = slashIdx >= 0 && (slashIdx === 0 || /\s/.test(textSoFar[slashIdx - 1]))
+    && !/\s/.test(afterSlash);
   // Only the active buddy's name can extend the ordinary slash token.
   if (extendedBuddyPrefix) {
-    for (let idx = slashIdx; idx >= 0; idx = idx === 0 ? -1 : textSoFar.lastIndexOf('/', idx - 1)) {
+    // Any separator in a valid alias is within the buddy prefix. Earlier
+    // slashes cannot start it, even in a long draft with many commands.
+    const lastSeparator = textSoFar.search(/[\s/][^\s/]*$/);
+    const earliestSlash = Math.max(0, lastSeparator - extendedBuddyPrefix.length);
+    for (let idx = slashIdx; idx >= earliestSlash; idx = idx === 0 ? -1 : textSoFar.lastIndexOf('/', idx - 1)) {
       if (idx > 0 && !/\s/.test(textSoFar[idx - 1])) continue;
       const query = textSoFar.slice(idx + 1);
+      // Keep a later standalone slash command until the buddy's ':' is typed.
+      if (ordinarySlash && idx < slashIdx && query.length < extendedBuddyPrefix.length) continue;
       if (matchesBuddyQuery(query)) {
         return { kind: 'slash', sigil: '/', query, from: pos - (textSoFar.length - idx) };
       }
     }
   }
-  if (slashIdx >= 0) {
-    const beforeSlash = slashIdx === 0 ? '' : textSoFar[slashIdx - 1];
-    const slashAllowed = slashIdx === 0 || /\s/.test(beforeSlash);
-    const afterSlash = textSoFar.slice(slashIdx + 1);
-    if (slashAllowed && !/\s/.test(afterSlash)) {
-      return {
-        kind: 'slash',
-        sigil: '/',
-        query: afterSlash,
-        from: pos - (textSoFar.length - slashIdx),
-      };
-    }
+  if (ordinarySlash) {
+    return { kind: 'slash', sigil: '/', query: afterSlash, from: pos - (textSoFar.length - slashIdx) };
   }
 
   // `/` 的输入法别名(见 SLASH_IME_ALIAS_CHARS)。文档第一个字符的绝对位置固定是
