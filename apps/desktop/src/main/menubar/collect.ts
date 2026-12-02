@@ -1077,10 +1077,16 @@ export function pluginEnginePoolSources(
     if (!source.windows.length && !source.balances?.length) return [];
     const accountLabel = typeof account.label === 'string' ? account.label.trim() : '';
     const label = accountLabel || (active.length === 1 ? customEngineName : '');
+    // Brand is read unmasked by the new-task button and accessibility label. A chosen name that
+    // contains an email stays on the maskable label and provider name; the brand keeps the plugin's name.
+    const declared = engine.declaredName?.trim() ?? '';
+    const brand = customEngineName.includes('@') && declared ? declared : source.brand;
     return [{
       ...source,
       id: account.id === 'default' ? baseId : `${baseId}:account:${account.id}`,
+      brand,
       account: typeof account.identity === 'string' ? account.identity.trim() || null : null,
+      ...(customEngineName ? { providerName: customEngineName } : {}),
       ...(label ? { label } : {}),
       plan: typeof account.plan === 'string' ? account.plan : null,
       accountKeys: [`plugin:account:${scopeKey}:${baseKey}:${account.id}`],

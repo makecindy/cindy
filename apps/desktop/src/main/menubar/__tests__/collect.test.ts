@@ -331,6 +331,46 @@ describe('collectMenubarInputs', () => {
     expect(divided.sources.map(source => source.name).sort()).toEqual(['Gemini', 'bra']);
   });
 
+  // Review #14695: a taken-out provider renamed to an email must not put that email in the
+  // unmasked brand. Real entry: collectMenubarInputs -> buildMenubarView with privacy on. Tier: unit.
+  it('masks an email set as a taken-out plugin provider name', async () => {
+    const base = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const work = {
+      ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
+      name: 'work@example.test', declaredName: 'Antigravity',
+    };
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({
+      ...await collectMenubarInputs(deps({
+        listProviders: async () => [],
+        listPluginEngines: async () => [base, work],
+        readPluginEnginePool: async id => ({
+          providerId: id, configured: true, strategy: 'rotate' as const,
+          accounts: id === work.providerId ? [{
+            id: 'work', identity: 'ada@example.test', plan: 'Pro', paused: false, running: 0,
+            status: 'ready' as const, limit: 1, weight: 1, directory: '',
+            usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+          }] : [],
+        }),
+      })),
+      nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true },
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(view.sources.map(source => source.name)).toEqual(['w•••k@example.test']);
+    const detail = view.details[view.sources[0]!.id];
+    expect(detail?.actionLabel).not.toContain('work@example.test');
+    expect(view.sources[0]?.accessibilityLabel).not.toContain('work@example.test');
+    expect(JSON.stringify(view)).not.toContain('work@example.test');
+  });
+
   it.each([
     { label: 'a missing 5-hour reset', reading: ready(), value: '65', fills: [0.8, 0.65], resets: ['Weekly resets'], plan: '' },
     {
