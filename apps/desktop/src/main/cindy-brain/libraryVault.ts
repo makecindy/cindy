@@ -134,6 +134,7 @@ export interface LibraryReadHandle {
 export interface LibraryVaultDeps {
   /** Recheck the slot owner, binding and session after a Windows sharing violation. */
   assertRetryCurrent?(): Promise<void>;
+  assertPublishCurrent?(): void;
   /** Host bookkeeping follows commit, abort, idle expiry and IO failure. */
   onStreamClosed?(streamId: string): void;
   /** Library 根(生产 = 默认根或 binding 解析结果;每次现取,支持切换)。 */
@@ -910,6 +911,8 @@ export class LibraryVault {
     const directory = this.usageDirectory;
     const targetParent = path.dirname(target);
     const originalParent = await fs.promises.stat(targetParent, { bigint: true }).catch(() => null);
+    // invalidate() may still publish its explicitly authorized final checkpoint.
+    if (!this.invalidated) this.deps.assertPublishCurrent?.();
     assertCurrent?.();
     for (let attempt = 0; ; attempt++) {
       try {
@@ -921,6 +924,7 @@ export class LibraryVault {
           || !directory?.ino || !originalParent?.ino) throw error;
         if (attempt >= 5) throw new LibraryLockExhausted('文件仍被占用', { cause: error });
         await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt));
+        await this.deps.assertRetryCurrent?.();
         // Keep the captured staging inode and both parent paths inside the original vault.
         const realRoot = await fs.promises.realpath(root);
         const parents = await Promise.all([source, target].map(file => fs.promises.realpath(path.dirname(file))));
@@ -930,7 +934,7 @@ export class LibraryVault {
           || parent.dev !== originalParent.dev || parent.ino !== originalParent.ino
           || parents.some(parent => !isInsideDir(realRoot, parent)) || this.root !== root
           || !(await this.isUsageDirectoryCurrent(directory))) throw error;
-        await this.deps.assertRetryCurrent?.();
+        this.deps.assertPublishCurrent?.();
         assertCurrent?.();
       }
     }

@@ -717,6 +717,14 @@ export class GhostLibrarySlot {
       : this.deps.getDefaultRoot(ghostId);
     const vault = this.deps.createVault({
       rootDir: () => root,
+      assertPublishCurrent: () => {
+        // The normal entry already checked installation. This synchronous fence
+        // checks owner, relocation generation and cached session after directory IO.
+        this.assertRequestCurrent(ghostId, requestTarget, undefined, requestTarget.ghostTarget);
+        if (this.sessions.get(ghostId)?.vault !== vault) {
+          throw new GhostLibraryRequestCancelled('Library 请求目标已变化,操作已取消');
+        }
+      },
       assertRetryCurrent: async () => {
         const live = await this.confirmLiveCustomRoot(await this.deps.bindingStore.resolveLibraryRoot(ghostId));
         const session = this.sessions.get(ghostId);

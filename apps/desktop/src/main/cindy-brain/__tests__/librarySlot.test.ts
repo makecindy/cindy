@@ -108,6 +108,26 @@ describe('GhostLibrarySlot', () => {
     expect(await write('new')).toMatchObject({ ok: true });
   });
 
+  it('checks the owner after inspecting the destination parent before the first publish', async () => {
+    const write = (content: string) => slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'work.txt', content });
+    expect(await write('old')).toMatchObject({ ok: true });
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const stat = fs.promises.stat;
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const inspect = vi.spyOn(fs.promises, 'stat').mockImplementation((async (...args: Parameters<typeof stat>) => {
+      const result = await stat(...args);
+      if (args[0] === root && args[1]?.bigint) scopeKey = 'local:owner-b:2';
+      return result;
+    }) as typeof stat);
+    try {
+      expect(await write('new')).toMatchObject({ ok: false });
+      expect(await fs.promises.readFile(path.join(root, 'work.txt'), 'utf8')).toBe('old');
+    } finally {
+      inspect.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
   it('cancels a locked publication when the active owner changes', async () => {
     const write = (content: string) => slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'work.txt', content });
     expect(await write('old')).toMatchObject({ ok: true });
