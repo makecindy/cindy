@@ -2,6 +2,14 @@ import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 
+/**
+ * 模型供应商页的右栏头部与左栏「智能路由」顶栏同高，两栏下方的分隔线落在同一条水平线上。
+ * 单行身份（36px 头像，或带 22px 标签的两行标题）都在这个高度内居中，切换供应商时分隔线不跳；
+ * 窄窗口换行或多出一行状态时照常长高。
+ */
+export const PROVIDER_PANE_HEADER_HEIGHT = 'min-h-[72px]';
+export const PROVIDER_PANE_HEADER_CLASS = `flex ${PROVIDER_PANE_HEADER_HEIGHT} shrink-0 flex-col justify-center px-5 py-3`;
+
 /** The same account header in local and cloud settings; no local data hooks. */
 export function ProviderAccountHeader({
   icon,
@@ -23,7 +31,7 @@ export function ProviderAccountHeader({
   menu?: ReactNode;
 }) {
   return (
-    <div className="shrink-0 px-5 py-4">
+    <div className={PROVIDER_PANE_HEADER_CLASS}>
       {/* 可折行:最小窗口(右栏 ~275px)放不下「状态 + 操作」时整组换行,
             不被卡片 overflow-hidden 裁掉(PR #1102 review 第三轮)。 */}
       <div className="flex flex-wrap items-center gap-3 gap-y-2">

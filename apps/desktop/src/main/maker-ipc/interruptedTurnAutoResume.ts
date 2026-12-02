@@ -300,6 +300,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   // 见 `isAcceptedTurnContinuationOnlyReason`。
   if (
     reason === UPSTREAM_OVERLOAD_REASON ||
+    reason === 'acp-overloaded' ||
     reason === 'empty-response' ||
     isAcceptedTurnContinuationOnlyReason(reason)
   ) {
@@ -381,13 +382,14 @@ export function isSubstantiveProgressEvent(event: {
 /**
  * 一次中断事件里最多连续自动重连几次。
  *
- * 额度模型是「连续失败上限 + 人工介入周期硬上限」两层：
+ * 额度模型是「连续失败上限 + 滑动时间窗硬上限」两层：
  *  - 连续 5 次重连都没能让模型产出任何东西 → 判定真的连不上，停下等人。
- *  - 中间只要有一次**模型有实质产出**（assistant 文本 / 工具调用），计数归零，
+ *  - 中间只要有一次**模型有实质产出**（assistant 文本 / 工具调用），连续失败计数归零，
  *    后面又可以再来 5 次。
- *  - 但同一次人工介入之后最多自动重连 10 次；只有真人再发消息、手动 Retry 或重置
- *    会话才重新充值。这样「每次只产出一点又断」也不可能无止境循环。
- *  - 会话累计仍只用于展示，不直接做限制；真正的硬边界是本次人工介入周期。
+ *  - 但同一滑动时间窗（30 分钟）内最多自动重连 20 次；真人再发消息、手动 Retry 或重置
+ *    会话会立即清零窗口，过期记录也会随时间自然滑出。这样「每次只产出一点又断」仍受硬
+ *    上界保护，而持续推进的长任务或跨小时运行的定时任务不会被旧过载永久锁死。
+ *  - 会话累计仍只用于展示，不直接做限制；真正的硬边界是连续失败上限与滑动时间窗。
  *
  * 为什么这样比「按人话充值」对：判据落在「是否在推进」而不是「人说了几句话」。长
  * 任务跑一小时不说话时不该被扣光额度；而真正连不上时，5 次退避（约 3+6+12+20+20
@@ -395,8 +397,11 @@ export function isSubstantiveProgressEvent(event: {
  */
 export const INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS = 5;
 
-/** 一次真人介入之后最多允许多少次自动重连；有模型产出也不会重置。 */
-export const INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS = 10;
+/** 同一滑动时间窗内最多允许多少次自动重连；有模型产出也不会重置该窗口计数。 */
+export const INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS = 20;
+
+/** 滑动时间窗长度（ms）：超过该时长的历史自动续跑记录自然滑出，不再锁死后续长任务或定时轮次。 */
+export const INTERRUPTED_TURN_EPISODE_WINDOW_MS = 30 * 60_000;
 
 /** 首次续跑前的退避基数。 */
 const RESUME_BACKOFF_BASE_MS = 3_000;
@@ -465,10 +470,10 @@ interface GuardLogger {
 }
 
 interface SessionGuardState {
-  /** 本轮连续重连次数（模型有产出 / 人工介入即归零）。 */
+  /** 本轮连续重连次数（模型有产出 / 人工介入 / 新一轮自动任务即归零）。 */
   consecutiveAttempts: number;
-  /** 自上一次真人介入起的自动重连总数；模型有产出也不归零。 */
-  episodeAttempts: number;
+  /** 当前滑动时间窗内的自动重连时间戳；模型有产出不归零，过期自然滑出，人工介入立即清空。 */
+  episodeAttemptTimestamps: number[];
   /** 会话累计自动重连次数（只增，仅展示）。 */
   sessionTotalResumes: number;
   lastTurnStartAt: number;
@@ -477,7 +482,7 @@ interface SessionGuardState {
   currentAttemptToken: number | null;
   /** 尚未被新 turn 接走或明确失败的 attempt。 */
   pendingAttemptToken: number | null;
-  /** 本次人工介入周期内已确认切换过一次来源；用户发新消息或重置会话时清零。 */
+  /** 本次人工介入周期内已确认切换过一次来源；用户发新消息、新自动轮次或重置会话时清零。 */
   sourceSwitched: boolean;
   exhaustedWarned: boolean;
   /** Provider-group reservations that have not yet become a real resume. */
@@ -520,7 +525,9 @@ export class InterruptedTurnAutoResumeGuard {
    */
   claimExternalAutomaticRecovery(sessionId: string): ExternalAutomaticRecoveryDecision {
     const s = this.state(sessionId);
-    const exhaustedReason = s.episodeAttempts >= INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
+    const now = this.now();
+    const episodeAttempts = this.pruneEpisodeWindow(s, now);
+    const exhaustedReason = episodeAttempts >= INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
       ? 'episode' : s.consecutiveAttempts >= INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS
         ? 'consecutive' : null;
     if (exhaustedReason) {
@@ -529,19 +536,19 @@ export class InterruptedTurnAutoResumeGuard {
         this.deps.log.warn('automatic recovery budget exhausted', {
           sessionId, reason: exhaustedReason,
           consecutiveAttempts: s.consecutiveAttempts,
-          episodeAttempts: s.episodeAttempts,
+          episodeAttempts,
         });
       }
       return { action: 'exhausted', reason: exhaustedReason,
-        consecutiveAttempts: s.consecutiveAttempts, episodeAttempts: s.episodeAttempts };
+        consecutiveAttempts: s.consecutiveAttempts, episodeAttempts };
     }
     s.consecutiveAttempts += 1;
-    s.episodeAttempts += 1;
+    s.episodeAttemptTimestamps.push(now);
     s.sessionTotalResumes += 1;
     s.externalRecoveryClaims += 1;
     return { action: 'allow', attempt: s.consecutiveAttempts,
       maxAttempts: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
-      episodeAttempt: s.episodeAttempts,
+      episodeAttempt: s.episodeAttemptTimestamps.length,
       maxEpisodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS };
   }
 
@@ -551,9 +558,10 @@ export class InterruptedTurnAutoResumeGuard {
     if (!s || s.externalRecoveryClaims <= 0) return false;
     s.externalRecoveryClaims -= 1;
     s.consecutiveAttempts = Math.max(0, s.consecutiveAttempts - 1);
-    s.episodeAttempts = Math.max(0, s.episodeAttempts - 1);
+    s.episodeAttemptTimestamps.pop();
     s.sessionTotalResumes = Math.max(0, s.sessionTotalResumes - 1);
-    if (s.exhaustedWarned && s.episodeAttempts < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
+    const episodeAttempts = this.pruneEpisodeWindow(s, this.now());
+    if (s.exhaustedWarned && episodeAttempts < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
       && s.consecutiveAttempts < INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS) {
       s.exhaustedWarned = false;
     }
@@ -570,8 +578,10 @@ export class InterruptedTurnAutoResumeGuard {
 
   isBudgetExhausted(sessionId: string): boolean {
     const s = this.sessions.get(sessionId);
-    return Boolean(s?.exhaustedWarned && (
-      s.episodeAttempts >= INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS ||
+    if (!s) return false;
+    const episodeAttempts = this.pruneEpisodeWindow(s, this.now());
+    return Boolean(s.exhaustedWarned && (
+      episodeAttempts >= INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS ||
       s.consecutiveAttempts >= INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS
     ));
   }
@@ -580,12 +590,32 @@ export class InterruptedTurnAutoResumeGuard {
     return this.deps.now ? this.deps.now() : Date.now();
   }
 
+  private pruneEpisodeWindow(
+    s: SessionGuardState,
+    now: number,
+    maxEpisodeAttempts = INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+    maxConsecutiveAttempts = INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+  ): number {
+    if (s.episodeAttemptTimestamps.length > 0) {
+      const cutoff = now - INTERRUPTED_TURN_EPISODE_WINDOW_MS;
+      s.episodeAttemptTimestamps = s.episodeAttemptTimestamps.filter((ts) => ts > cutoff);
+    }
+    if (
+      s.exhaustedWarned &&
+      s.episodeAttemptTimestamps.length < maxEpisodeAttempts &&
+      s.consecutiveAttempts < maxConsecutiveAttempts
+    ) {
+      s.exhaustedWarned = false;
+    }
+    return s.episodeAttemptTimestamps.length;
+  }
+
   private state(sessionId: string): SessionGuardState {
     let s = this.sessions.get(sessionId);
     if (!s) {
       s = {
         consecutiveAttempts: 0,
-        episodeAttempts: 0,
+        episodeAttemptTimestamps: [],
         sessionTotalResumes: 0,
         lastTurnStartAt: 0,
         lastUserSendAt: 0,
@@ -634,20 +664,37 @@ export class InterruptedTurnAutoResumeGuard {
   }
 
   /**
-   * 真实用户消息发出 → 连续失败计数归零（人工介入是新起点）。
+   * 真实用户消息发出 → 连续失败计数与滑动时间窗一并归零（人工介入是新起点）。
    * 自动补发的续跑指令**绝不能**调用本方法（调用方靠 `isAutoResumeUserMessage`
    * 排除），否则等于自己给自己重置，连续失败上限就形同虚设。
    */
   noteUserSend(sessionId: string): void {
     const s = this.state(sessionId);
     s.consecutiveAttempts = 0;
-    s.episodeAttempts = 0;
+    s.episodeAttemptTimestamps = [];
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     s.sourceSwitched = false;
     s.exhaustedWarned = false;
     s.externalRecoveryClaims = 0;
     s.lastUserSendAt = this.now();
+  }
+
+  /**
+   * 后台自动输入（定时任务、协同消息、工具直投等，非自动续跑）开启新一轮独立 turn：
+   * 重置上一轮残留的连续失败计数与陈旧 attempt 归属，避免早先的连续失败让后续新轮次
+   * 0 次重试直接报错；同时保留滑动时间窗内的 episodeAttemptTimestamps，不推进
+   * lastUserSendAt，确保自动输入无法绕过窗口硬上限。
+   */
+  noteAutomaticTurn(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    s.consecutiveAttempts = 0;
+    s.currentAttemptToken = null;
+    s.pendingAttemptToken = null;
+    s.sourceSwitched = false;
+    s.externalRecoveryClaims = 0;
+    this.pruneEpisodeWindow(s, this.now());
   }
 
   /**
@@ -728,7 +775,7 @@ export class InterruptedTurnAutoResumeGuard {
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     s.consecutiveAttempts = 0;
-    s.episodeAttempts = 0;
+    s.episodeAttemptTimestamps = [];
     s.sourceSwitched = false;
     s.exhaustedWarned = false;
     s.externalRecoveryClaims = 0;
@@ -770,10 +817,12 @@ export class InterruptedTurnAutoResumeGuard {
       });
       return { action: 'skip', why: 'superseded' };
     }
+    const now = this.now();
     const maxEpisodeAttempts = options?.maxEpisodeAttempts ?? INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS;
     const maxConsecutiveAttempts = options?.maxConsecutiveAttempts ?? INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS;
+    const episodeAttempts = this.pruneEpisodeWindow(s, now, maxEpisodeAttempts, maxConsecutiveAttempts);
     const exhaustedReason =
-      s.episodeAttempts >= maxEpisodeAttempts
+      episodeAttempts >= maxEpisodeAttempts
         ? 'episode'
         : s.consecutiveAttempts >= maxConsecutiveAttempts
           ? 'consecutive'
@@ -787,7 +836,7 @@ export class InterruptedTurnAutoResumeGuard {
             sessionId,
             reason: exhaustedReason,
             consecutiveAttempts: s.consecutiveAttempts,
-            episodeAttempts: s.episodeAttempts,
+            episodeAttempts,
           },
         );
       }
@@ -795,11 +844,12 @@ export class InterruptedTurnAutoResumeGuard {
         action: 'exhausted',
         reason: exhaustedReason,
         consecutiveAttempts: s.consecutiveAttempts,
-        episodeAttempts: s.episodeAttempts,
+        episodeAttempts,
       };
     }
     s.consecutiveAttempts += 1;
-    s.episodeAttempts += 1;
+    s.episodeAttemptTimestamps.push(now);
+    const nextEpisodeAttempts = s.episodeAttemptTimestamps.length;
     s.sessionTotalResumes += 1;
     const attemptToken = s.sessionTotalResumes;
     s.currentAttemptToken = attemptToken;
@@ -810,7 +860,7 @@ export class InterruptedTurnAutoResumeGuard {
       sessionId,
       attempt,
       maxAttempts: maxConsecutiveAttempts,
-      episodeAttempt: s.episodeAttempts,
+      episodeAttempt: nextEpisodeAttempts,
       maxEpisodeAttempts,
       sessionTotal: s.sessionTotalResumes,
       attemptToken,
@@ -820,7 +870,7 @@ export class InterruptedTurnAutoResumeGuard {
       action: 'resume',
       attempt,
       maxAttempts: maxConsecutiveAttempts,
-      episodeAttempt: s.episodeAttempts,
+      episodeAttempt: nextEpisodeAttempts,
       maxEpisodeAttempts,
       sessionTotal: s.sessionTotalResumes,
       attemptToken,

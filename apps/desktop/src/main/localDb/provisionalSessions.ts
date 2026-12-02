@@ -140,6 +140,11 @@ export function isProvisionalSession(sessionId: string): boolean {
   return live.has(sessionId) || loadLeftovers().some((entry) => entry.id === sessionId);
 }
 
+/** Snapshot the same visibility boundary for remote reads that filter before pagination. */
+export function listProvisionalSessionIds(): string[] {
+  return [...live.keys(), ...loadLeftovers().map((entry) => entry.id)];
+}
+
 /**
  * 转正 / 删除前确认这条未发送任务属于当前账号库。属于其它账号(中途切换了账号)时
  * 不碰当前库，把它留作残留，等那个账号下次就绪时清理。

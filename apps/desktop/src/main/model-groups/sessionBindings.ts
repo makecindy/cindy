@@ -77,7 +77,7 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
-  return selection && pickedKey !== null && at !== null
+  return selection && pickedKey && at !== null
     ? { selection, pickedKey, at, ...(raw.taskEffort === true ? { taskEffort: true as const } : {}) }
     : null;
 }
@@ -94,7 +94,7 @@ function emptyState(): BindingsState {
 }
 
 function cloneState(state: BindingsState): BindingsState {
-  return { ...state, bindings: new Map(state.bindings), detached: new Map(state.detached) };
+  return { bindings: new Map(state.bindings), detached: new Map(state.detached) };
 }
 
 function parseState(content: string | null): BindingsState {
@@ -212,7 +212,6 @@ function writeTo(file: string, state: BindingsState): boolean {
     .sort((a, b) => b[1] - a[1])
     .slice(0, MODEL_GROUP_SESSION_BINDINGS_MAX);
   const nextState: BindingsState = {
-    ...state,
     bindings: new Map(newestBindings),
     detached: new Map(newestDetached),
   };

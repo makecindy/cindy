@@ -139,6 +139,24 @@ function parse(result: SchedulerToolResult): Record<string, any> {
 }
 
 describe("cindy_scheduler cross-device routing", () => {
+  it("returns the selected run and the device that actually passed the plugin host check", async () => {
+    const s = setup();
+    const completed = {
+      id: "ran", status: "success",
+      preRunHookResult: { automationHost: { reason: "HOST_VERIFIED", attemptedDeviceId: "mbp" } },
+    };
+    const skipped = {
+      id: "skipped", status: "skipped",
+      preRunHookResult: { automationHost: { reason: "HOST_MISMATCH", attemptedDeviceId: "mbp" } },
+    };
+    s.invoke.mockResolvedValueOnce({ ok: true, data: [skipped, completed] });
+    const reply = parse(await s.registry.call("schedule_list_runs", { scheduleId: "r1", runId: "ran", device: "mbp" }));
+    expect(reply.groups).toMatchObject([{ deviceId: "mbp", data: [{ ...completed, execution_device_id: "mbp" }] }]);
+    s.invoke.mockResolvedValueOnce({ ok: true, data: [skipped, completed] });
+    const other = parse(await s.registry.call("schedule_list_runs", { scheduleId: "r1", runId: "skipped", device: "mbp" }));
+    expect(other.groups[0].data).toEqual([skipped]);
+  });
+
   it("keeps the local shape by default and states that the result is local only", async () => {
     const s = setup();
     const payload = parse(await s.registry.call("schedule_list", {}));

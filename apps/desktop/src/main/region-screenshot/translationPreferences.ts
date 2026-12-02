@@ -1,6 +1,10 @@
 import { app } from 'electron';
 import path from 'node:path';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file';
+import {
+  createOverrideSettingsFile,
+  portableOverrideSettings,
+  type PortableOverrideSettings,
+} from '../maker-host/override-settings-file';
 import { createLogger } from '../logger';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isScreenshotTranslationPreference, type ScreenshotTranslationPreference } from '../../shared/screenshotTranslation';
@@ -45,3 +49,21 @@ export async function writeScreenshotTranslationPreference(value: unknown): Prom
   }
   return value;
 }
+
+const basePortableSettings = portableOverrideSettings(store);
+
+/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
+export const screenshotTranslationPortableSettings: PortableOverrideSettings = {
+  readCustomized: () => basePortableSettings.readCustomized(),
+  async applyPatch(select) {
+    const written = await basePortableSettings.applyPatch(select);
+    if (written) {
+      const value = readScreenshotTranslationPreference();
+      for (const listener of listeners) {
+        try { listener(value); }
+        catch { log.warn('translation language listener failed'); }
+      }
+    }
+    return written;
+  },
+};
