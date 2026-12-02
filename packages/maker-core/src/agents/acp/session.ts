@@ -26,7 +26,11 @@ import {
   type TurnChangeCaptureHooks,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
-import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import {
+  ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
+  ACP_SIGN_IN_REQUIRED_MESSAGE,
+} from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
@@ -2060,6 +2064,7 @@ export class AcpSession {
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
+    this.translator.beginPrompt();
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2103,6 +2108,11 @@ export class AcpSession {
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
           }
+          return;
+        }
+        if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {
+          // An account failure, not an answer: the pool cools the account and clients explain the license.
+          this.finishTurn(turn.token, { error: ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
         this.finishTurn(turn.token, { stopReason });

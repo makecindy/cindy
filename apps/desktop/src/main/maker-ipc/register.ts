@@ -1400,7 +1400,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
-import { isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
+import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { registerSessionHandoffIpc, type SessionHandoffControlDeps } from './sessionHandoffIpc.js';
 import { verifyTaskActionReceiptRemotely } from './remoteTaskActionReceipt.js';
 import {
@@ -2477,7 +2477,11 @@ const providerGroupHeldErrors = createProviderGroupHeldTurnErrors<DeferredTurnEr
       (agentMeta ?? null) as AgentMeta | null,
     ),
   persist: (sessionId, row) => {
-    persistDeferredTurnError(sessionId, row);
+    const persistId = persistDeferredTurnError(sessionId, row);
+    const msg = typeof row.content.message === 'string' ? row.content.message : '';
+    if (persistId && msg) {
+      agentInputCoordinatorHolder?.bindErrorPersistId(sessionId, persistId, msg, { emit: true });
+    }
   },
   surface: (sessionId, detail) => surfaceSuppressedAutoResumeErrorInAgentIsland(sessionId, detail),
   settleFailure: settleDeferredProductTurnFailure,
@@ -2544,7 +2548,13 @@ const {
     // agentMeta 传 null:补落时原事件已不在手上(接管决策可能发生在延后结算路径、或退避
     // 3–20 秒之后),onTurnErrorEvent 无 agentMeta 时按 register 记录的 turnDedupId 做多窗
     // dedup(saveTurnStartedAtForDeferred 已在压住那一刻存好 turn 开始时刻)。
-    persistSuppressedError: (sessionId, detail) => onTurnErrorEvent(sessionId, detail, null),
+    persistSuppressedError: (sessionId, detail) => {
+      const persistId = onTurnErrorEvent(sessionId, detail, null);
+      if (persistId && typeof detail.message === 'string' && detail.message) {
+        agentInputCoordinatorHolder?.bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
+      }
+      return persistId;
+    },
     surfaceSuppressedError: (sessionId, detail) => {
       surfaceSuppressedAutoResumeErrorInAgentIsland(sessionId, detail);
       settleDeferredProductTurnFailure(sessionId);
@@ -2557,8 +2567,8 @@ const {
       void markAutoResumeOutcome(sessionId, clientId, outcome);
     },
     // holder 是可变绑定,必须懒读(模块初始化时 coordinator 还没建)。
-    abandonTakeover: (sessionId, message, attemptToken) =>
-      agentInputCoordinatorHolder?.abandonAutoResume(sessionId, message, attemptToken),
+    abandonTakeover: (sessionId, message, attemptToken, persistId) =>
+      agentInputCoordinatorHolder?.abandonAutoResume(sessionId, message, attemptToken, persistId),
     onAutoResumeFailed: (sessionId, attemptToken) =>
       failPendingSchedulerAutoResume(sessionId, attemptToken),
     log: (message, fields) => log.debug(message, fields),
@@ -13410,7 +13420,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourcePlugin,
       autoReviewUserText: params.autoReviewUserText,
       persistedText: extractPlainText(persistedContent ?? message),
-      ...((queuedOrigin?.kind === 'session' || isIndependentSchedulerOrigin(queuedOrigin))
+      ...(canRecoverDirectSessionOrigin(queuedOrigin)
         && typeof params.autoReviewUserText === 'object'
         && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
         recoveryItem: async (session: Session, clientId: string) => {
@@ -22786,7 +22796,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         autoResumeBookkeeping.stashSuppressedError(sessionId, { message }, attemptToken);
         return;
       }
-      onTurnErrorEvent(
+      return onTurnErrorEvent(
         sessionId,
         {
           message,

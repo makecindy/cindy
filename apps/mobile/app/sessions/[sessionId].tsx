@@ -7219,6 +7219,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       options.draftOverride === undefined &&
       options.documentOverride === undefined
     ) {
+      Keyboard.dismiss();
       await finishVoiceRecording({ sendAfterTranscribe: true });
       return;
     }
@@ -7295,6 +7296,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       return;
     }
+    // 点击发送后先收起输入框与软键盘(与下拉收起同口径)，不等附件准备/上传或网络往返。
+    // Android WebView 已在上方 flushDocument 捕获组字快照后再失焦，避免打断组字提交。
+    const collapseComposerAfterSend = () => {
+      setComposerVoiceHoldArmed(false);
+      composerInputRef.current?.blur();
+      Keyboard.dismiss();
+    };
     const connectionDispatchBlockedAtSend = outboxConnectionBlockedNow();
     invalidateHistoryRecoveryNavigation();
     // 自动恢复中的 error 也是 outbox 的派发门；先清掉会让刚入队的消息在下一帧
@@ -7328,6 +7336,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (outboxEligible && earlyDesktopCommand?.name === 'side') {
       if (!canUseSideChats) { setError(t('session.sideChat.unavailable')); return; }
       if (willHaveAttachments || hasAttachmentInput()) { setError(t('session.sideChat.commandAttachments')); return; }
+      collapseComposerAfterSend();
       const child = await createSideChat(undefined, buildMobileSideChatDraft(documentAtSend));
       if (!child) return;
       if (composerDocumentsEqual(composerDocumentRef.current, documentAtSend)) {
@@ -7346,6 +7355,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       }
       if (goalBusy) return;
+      collapseComposerAfterSend();
       const commandOwner = getMobileAuthOwner();
       const commandScopeAlive = () => isMobileAuthOwnerCurrent(commandOwner)
         && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId;
@@ -7433,6 +7443,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       sendInFlightRef.current = false;
       setSending(false);
       return;
+    }
+    if (!independent && !options.messageEditResend) {
+      collapseComposerAfterSend();
     }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
     if (!useDurableOutbox && finishHandoff) {
@@ -7571,13 +7584,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 乐观清空已持久删除 A 草稿；切到 B 后不能再读写共享 composer ref。
       // 直接按捕获的发送快照合并回 A 的草稿库，并保留 A 期间新输入的后续文字。
       restoreRecoverableItemsToDraft(sessionId, [capturedDraftRecoveryItem()]);
-    };
-    // 消息被接收后收起输入框与软键盘(与下拉收起同口径),把屏幕让给对话。
-    // 只在输入框已因本次发送清空时调用:等待期间用户又打了字就不打断输入;
-    // 发送失败不收起,附件托盘与恢复的草稿留在原处供重试。
-    const collapseComposerAfterSend = () => {
-      setComposerVoiceHoldArmed(false);
-      composerInputRef.current?.blur();
     };
     if (!independent && text && !useDurableOutbox
       && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
@@ -7720,7 +7726,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (!independent && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
             applyComposerDocument(documentAfterOptimisticClear);
-            collapseComposerAfterSend();
           }
           rememberSentAttachmentPreviews(record.item.clientId, readyAttachments, (attachment) => {
             const slot = item.attachmentSlots.findIndex((a) => a?.id === attachment.id);
@@ -8149,10 +8154,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 取消归档属于任务本身,不属于页面:电脑已接收就要做,即使用户已离开这个页面。
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;
-      if (enqueueAccepted && !independent
-        && composerDocumentsEqual(composerDocumentRef.current, documentAfterOptimisticClear)) {
-        collapseComposerAfterSend();
-      }
       if (sessionAtSend.permissionMode === 'plan') {
         // 一次性语义(对齐桌面 PR#494 / 产品决策):计划模式只对本条消息生效,发送后
         // 自动恢复进入前的权限档;本条消息通常已按 plan 派发,切换只影响后续消息。
@@ -9096,6 +9097,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setMessageEditSubmitting(true);
     const lockGeneration = ++messageEditLockGenerationRef.current;
     setError(null);
+    // 点击发送后先收起软键盘，不等回退 RPC 与重发完成。
+    setComposerVoiceHoldArmed(false);
+    composerInputRef.current?.blur();
+    Keyboard.dismiss();
     try {
       let updated: Awaited<ReturnType<typeof maker.rewindCommit>>;
       try {
@@ -9129,7 +9134,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 同步只是尽力而为,失败不得打断重发与草稿恢复。
       // send 靠「输入框内容 == 发送文档」判断成功后是否清空,先把输入框换成同一份文档。
       if (resendDocument !== document) {
-        composerInputRef.current?.applyDocumentAndSetSelectionToEnd(resendDocument);
+        composerInputRef.current?.applyDocumentAndSetSelection(
+          resendDocument,
+          composerDocumentProjectedText(resendDocument).length,
+        );
         applyComposerDocument(resendDocument, { persist: false });
       }
       const accepted = await send({ documentOverride: resendDocument, messageEditResend: true });
