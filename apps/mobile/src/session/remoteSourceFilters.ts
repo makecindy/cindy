@@ -9,23 +9,28 @@ export function remoteFilterId(deviceId: string, providerId: string): string {
 }
 
 /**
- * 来源页分块:被控电脑自己的格(全部 / 收藏 / 各供应商)一块,其他电脑每台一块(块标题 = 电脑名),
- * 块与块内顺序保持传入顺序。
+ * 来源页分块(块与块内顺序保持传入顺序)：
+ * - `pinned`：最上面的「全部」「收藏」；
+ * - `routes`：「智能路由」那一块——模型组和各个合并后的供应商(2026-11-30 用户裁决：合并后的供应商收在智能路由里)；
+ * - `local`：被控电脑自己的插件引擎与各供应商(合并进路由的成员照常列在这里)；
+ * - `devices`：其他电脑每台一块(块标题 = 电脑名)。
  */
-export function groupSourceFilters<T extends { remote?: { deviceId: string; deviceName: string } }>(
+export function groupSourceFilters<T extends { id: string; routeBlock?: true; remote?: { deviceId: string; deviceName: string } }>(
   filters: readonly T[],
-): { local: T[]; devices: { deviceId: string; name: string; filters: T[] }[] } {
+): { pinned: T[]; routes: T[]; local: T[]; devices: { deviceId: string; name: string; filters: T[] }[] } {
+  const pinned: T[] = [];
+  const routes: T[] = [];
   const local: T[] = [];
   const devices: { deviceId: string; name: string; filters: T[] }[] = [];
   for (const filter of filters) {
     const remote = filter.remote;
     if (!remote) {
-      local.push(filter);
+      (filter.routeBlock ? routes : filter.id === 'all' || filter.id === 'favorites' ? pinned : local).push(filter);
       continue;
     }
     const device = devices.find((item) => item.deviceId === remote.deviceId);
     if (device) device.filters.push(filter);
     else devices.push({ deviceId: remote.deviceId, name: remote.deviceName, filters: [filter] });
   }
-  return { local, devices };
+  return { pinned, routes, local, devices };
 }

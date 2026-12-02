@@ -1,6 +1,10 @@
 import { DEFAULT_LOCALE, type SupportedLocale } from '../../shared/locale.js';
+import { forwardedRequestCopyTable } from '../i18n.js';
 import type { AutoReviewHistoryMessage } from './autoReviewUserIntent.js';
-import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, setForwardedRequestCopyTable, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+
+// This facade also serves the headless Host; both processes already load these catalogs for i18n.
+setForwardedRequestCopyTable(forwardedRequestCopyTable);
 
 export interface RequestInputEvidence {
   clientId: string;
@@ -52,7 +56,10 @@ export async function ownerChannelInputEvidence(
 ): Promise<RequestInputEvidence | null> {
   if (!lane?.requesterIsOwner || !lane.inputClientId) return null;
   const text = await readUserText(lane.inputClientId);
-  return text?.trim() ? { clientId: lane.inputClientId, authoredText: text } : null;
+  return {
+    clientId: lane.inputClientId,
+    ...(text?.trim() ? { authoredText: text } : {}),
+  };
 }
 
 /**

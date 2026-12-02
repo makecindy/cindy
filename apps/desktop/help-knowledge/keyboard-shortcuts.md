@@ -11,9 +11,9 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Run command** — Mod+Shift+P (open the command palette in command mode)
 - **New session** — Mod+N
 - **Search tasks** — Mod+Shift+K (expand and focus sidebar search)
-- **Toggle Task Inbox** — Mod+Shift+T
+- **Toggle Task Inbox** — Mod+I
 - **Previous / Next task in list** — Alt+↑ / Alt+↓ (Option on macOS; yields inside code editors)
-- **Next task needing attention** — Mod+Shift+J
+- **Next task needing attention** — Mod+U
 - **Previous / Next task (history)** — macOS: ⌘[ / ⌘]; Windows / Linux: Alt+← / Alt+→
 - **Quick switch to visible tasks 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
 - **Keyboard shortcut cheatsheet** — Mod+/
@@ -23,14 +23,14 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 
 - **Archive or complete task** — Mod+E (marks the current task complete in Task Inbox mode, or archives it in the regular task list; both support Undo)
 - **Snooze task** — Mod+Shift+H (opens a keyboard-navigable snooze picker)
-- **Edit task tags** — Mod+Shift+L
+- **Edit task tags** — Mod+T
 - **Delete task** — Mod+Shift+Backspace (always confirms before deleting)
 - Optional (unset by default, bindable in Settings or callable from the Command Palette): **Pin or unpin task**, **Rename task**, **Mute or unmute notifications**, **Continue in new task**, **Copy session link**, **Copy conversation as Markdown**, **Open task in new window**
 
 **Composer & Model:**
 
 - **Focus message composer** — Mod+J
-- **Switch model** — Mod+Shift+M
+- **Switch model** — Mod+.
 - **Cycle permission mode** — Shift+Tab (while the message box is focused)
 - Optional (unset by default): **Toggle Plan mode**, **Toggle Fast mode**, **Increase reasoning effort**, **Decrease reasoning effort**
 
@@ -39,7 +39,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Toggle sidebar** — Mod+B
 - **Toggle right sidebar** — Mod+Shift+B
 - **Open terminal** — Ctrl+` (opens or focuses the right-sidebar terminal; works even while the terminal is focused)
-- **Toggle review panel** — Mod+Shift+D
+- **Toggle review panel** — Mod+D (yields inside code editors)
 - **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
 - **Screenshot (Global)** — macOS: ⌃⇧A; Windows / Linux: Alt+Shift+A

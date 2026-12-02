@@ -90,6 +90,23 @@ it('ignores forged App requests and Host responses from the Renderer, relaying o
   receive({ source: f.frame.contentWindow, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-escape' } });
   expect(f.parent.postMessage).not.toHaveBeenCalled();
 });
+// MCP Apps link contract, unit: a WindowProxy survives a resource navigation.
+// A message from a replacement origin cannot use that identity for Cindy links.
+it('forwards Cindy links only from the mounted resource origin without gating HTTP', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const send = (origin: string, url: string) => receive({
+    source: f.frame.contentWindow, origin,
+    data: { jsonrpc: '2.0', id: 1, method: 'ui/open-link', params: { url } },
+  });
+  const url = 'cindy://session/target';
+  send('https://different.invalid', url);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  send('cindy-mcp-app://view-view', url);
+  send('https://different.invalid', 'https://example.invalid');
+  expect(f.fetch.mock.calls.slice(1).map(([, request]) => JSON.parse(request.body).message.params.url))
+    .toEqual([url, 'https://example.invalid']);
+});
 // PR #11917, unit: an authenticated poll can report revocation before the
 // document-removal notice arrives. Exercise the script that runs in the frame.
 it.each(['MCP_PLUGIN_UNAVAILABLE', 'MCP_APP_SERVER_CHANGED'])('preserves %s from an outstanding sandbox poll', async code => {

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { AttentionDot } from './AttentionDot';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useTaskListModeSwitch } from '@/features/cc-agent/sidebar/TaskInboxIntro';
 
 /**
@@ -37,6 +38,7 @@ export function TaskListModeToggle({ hasUnread }: { hasUnread: boolean }) {
   const inbox = mode === 'inbox';
   const showUnread = !inbox && hasUnread;
   const label = t(inbox ? 'ccAgent.sidebar.taskListMode.leaveInbox' : 'ccAgent.sidebar.taskListMode.enterInbox');
+  const toggleInboxShortcut = useAppShortcutDisplay('toggle-inbox');
   return (
     <>
       <ChromeIconButton
@@ -44,6 +46,7 @@ export function TaskListModeToggle({ hasUnread }: { hasUnread: boolean }) {
         aria-pressed={inbox}
         aria-description={showUnread ? t('bots.devicePicker.unread') : undefined}
         tooltip={label}
+        tooltipShortcut={toggleInboxShortcut}
         tooltipSide="bottom"
         data-task-list-mode-toggle=""
         data-mode={mode}

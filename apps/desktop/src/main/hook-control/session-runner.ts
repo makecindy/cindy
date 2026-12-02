@@ -29,7 +29,8 @@
 
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { refineCreatedTaskTitle } from '../maker-ipc/createdTaskTitles.js';
-import { beginChannelToolScope } from '../im/shared/channelToolScope.js';
+import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelToolScope.js';
+import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
 import { randomUUID } from 'node:crypto';
@@ -42,7 +43,8 @@ import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/s
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
-import { MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
+import { MAIN_OWNED_SEND_CONTEXT, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 
 import type {
   AgentKind,
@@ -117,14 +119,19 @@ import { isQuotaExhaustionFailure, terminalErrorText } from '../im/shared/turnRe
 import { createTurnPresenter } from '../im/shared/turnPresenter.js';
 import { setActivityNotice } from '../im/shared/turnActivity.js';
 import {
-  CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
-  channelOverloadRetryDelayMs,
+  decideChannelOverloadRecovery,
   formatChannelOverloadRetryNotice,
-  isChannelOverloadRetryable,
-  shouldRetryChannelOverload,
+  formatChannelOverloadSwitchNotice,
+  isChannelOverloadError,
 } from '../im/shared/overloadAutoRetry.js';
 import { resolveSessionErrorContext } from '../im/shared/sessionProviderLabel.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
+import {
+  EXTERNAL_IM_RENDER_CAPABILITIES,
+  hasOutboundRichAnswer,
+  projectRichAnswerForCapabilities,
+  type ClientRenderCapabilities,
+} from '../im/shared/outboundRichAnswer.js';
 import { fingerprintImDefaultSettings } from '../im/shared/channelDefaultRoute.js';
 import { createDefaultRouteFollower } from '../im/shared/channelDefaultRouteSync.js';
 import { isHookDefaultRouteRow, writeHookDefaultRouteRecord } from './defaultRouteFollow.js';
@@ -215,6 +222,18 @@ async function sendHookTurn(
 }
 
 type MainOwnedImChannel = Extract<TurnPermissionOrigin, { kind: 'im' }>['channel'];
+
+function ownerAuthenticatedHookSource(value: string | undefined): HookTurnScope['hookSource'] | null {
+  switch (value) {
+    case 'telegram':
+    case 'feishu':
+    case 'slack':
+    case 'discord':
+      return value;
+    default:
+      return null;
+  }
+}
 
 function mainOwnedChannelOrigin(value: string | undefined): TurnPermissionOrigin | null {
   switch (value) {
@@ -880,10 +899,12 @@ async function collectOutboundForFinalText(
   log: { warn(msg: string): void },
   provider?: string,
   relayXVideo?: HookRunRequest['relayXVideo'],
+  renderCapabilities: ClientRenderCapabilities = EXTERNAL_IM_RENDER_CAPABILITIES,
 ): Promise<{ finalText: string; attachments?: HookRunOutcome['attachments']; xMediaIds?: string[] }> {
-  // Defense in depth for X/Slack/Telegram: live Codex traffic is normalized in
-  // maker-core, but older persisted/continuation text and future adapters must
-  // never forward private Web citation delimiters to an external channel.
+  // Defense in depth for all external IM hooks (Telegram/Slack/Feishu/Discord/X):
+  // degrade Cindy-native cindy-ui blocks into readable Markdown before image
+  // materialization/attachment collection, and never forward internal web
+  // citation delimiters to external channels. Session persistence keeps raw events.
   // Remote runtimes do not grant access to this host's files or media cache.
   // Still run the shared caption/warning projection without granting local IO.
   const canReadLocal = allowedFileRoots.length > 0;
@@ -891,7 +912,24 @@ async function collectOutboundForFinalText(
   // once so a temporary source changing cannot split the body from its attachment.
   // 按工作目录写的相对路径图片先补成绝对路径, 再与绝对路径的图片一起导入(否则它们不会被发出,
   // 引用还会原样留在正文里)。
-  const sourceScanText = stripInternalWebCitations(texts.wholeTurn);
+  const projectedWholeTurn = projectRichAnswerForCapabilities(
+    texts.wholeTurn,
+    renderCapabilities,
+    { final: true },
+  );
+  const projectedPublicText = texts.wholeTurn === texts.publicText
+    ? projectedWholeTurn
+    : projectRichAnswerForCapabilities(texts.publicText, renderCapabilities, { final: true });
+  const sourceScanText = stripInternalWebCitations(projectedWholeTurn);
+  const sourcePublicText = texts.wholeTurn === texts.publicText
+    ? sourceScanText
+    : stripInternalWebCitations(projectedPublicText);
+  // Check before outbound image stripping so an image-only cindy-ui block with
+  // empty alt does not emit an "incomplete" fallback after its image becomes an attachment.
+  const publicNeedsIncompleteFallback =
+    !renderCapabilities.supportsCindyUi
+    && !sourcePublicText.trim()
+    && hasOutboundRichAnswer(texts.publicText);
   const relativeImages = canReadLocal
     ? await resolveRelativeImageRefs(sourceScanText, allowedFileRoots)
     : new Map<string, string>();
@@ -910,11 +948,16 @@ async function collectOutboundForFinalText(
     } catch { /* 文件已不在: 按普通的未能发送提示 */ }
   }
   // Recipients cannot open this computer's files: links to local paths keep only their label.
-  const publicText = unlinkLocalFileLinks(texts.wholeTurn === texts.publicText ? wholeTurn
-    : rewriteTaskImageReferences(
-      rewriteTaskImageReferences(stripInternalWebCitations(texts.publicText), relativeImages),
-      materialized.replacements,
-    ));
+  const publicText = publicNeedsIncompleteFallback
+    ? ports.translate('richAnswer.incomplete')
+    : unlinkLocalFileLinks(
+      texts.wholeTurn === texts.publicText
+        ? wholeTurn
+        : rewriteTaskImageReferences(
+            rewriteTaskImageReferences(sourcePublicText, relativeImages),
+            materialized.replacements,
+          ),
+    );
   if (!hasOutboundRefs(wholeTurn) && extraImageAbsPaths.length === 0) {
     return { finalText: publicText };
   }
@@ -1531,9 +1574,12 @@ export function createMakerHookSessionRunner(
       };
       /** 单次 attempt 结束时的资源回收（过载重试前复用，保留 headlessTurn.closed = false 以便下一轮重新登记）。 */
       let releaseXCompanionScope: (() => void) | undefined;
+      let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
+      let hookUserMessagePersisted = false;
       const releaseAttemptResources = (): void => {
         releaseXCompanionScope?.();
         releaseXCompanionScope = undefined;
+        activeHookTurnScope = undefined;
         headlessTurn.release?.();
         headlessTurn.release = null;
         interactionRouteLease?.release('hook_turn_terminal');
@@ -1601,6 +1647,7 @@ export function createMakerHookSessionRunner(
       // 过程区步骤与正文，并在重试退避窗内维持过程区状态行与耗时 ticker。
       const sharedPresenter = createTurnPresenter({
         mode: 'finalized-segments',
+        renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
         ...(req.onProgress ? { onProgress: req.onProgress } : {}),
         ...(useTelegramProgressParity ? { progressBodyMode: 'whole' as const } : {}),
       });
@@ -1620,7 +1667,7 @@ export function createMakerHookSessionRunner(
           presenter: sharedPresenter,
           onTurnTerminal: () => notifyTurnTerminalOnce(),
           shouldDeferErrorTerminalNotify: (errorData, errorReason) =>
-            isChannelOverloadRetryable(errorData, errorReason),
+            isChannelOverloadError(errorData, errorReason),
           ...(useTelegramProgressParity ? { flushProgressOnDone: true } : {}),
           onToolResult: (fullText) => {
             if (allowedFileRoots.length > 0) collectOutboundMedia(fullText, extraImageAbsPaths, log, req.source?.im);
@@ -1881,6 +1928,7 @@ export function createMakerHookSessionRunner(
       const turnChangeAnchorClientId = randomUUID();
       let turnChangeSetStarted = false;
       const trustedChannelOrigin = mainOwnedChannelOrigin(req.source?.im);
+      const ownerHookSource = ownerAuthenticatedHookSource(req.source?.im);
       // Same projection as personal IM: the server-stamped reply target (captured before
       // display bounding) and the attachments actually delivered, never parsed from the prompt.
       const autoReviewReferences = trustedChannelOrigin
@@ -1916,6 +1964,23 @@ export function createMakerHookSessionRunner(
             scope: { channel: 'x', botId: req.companionBotId, companion: true,
               chatId: req.origin.externalKey, laneUserId: req.origin.externalKey,
               chatKind: 'group', requesterIsOwner: true },
+          });
+        } else if (ownerHookSource && session.instanceId && req.origin.externalKey.trim()) {
+          activeHookTurnScope = {
+            channel: 'hook',
+            hookSource: ownerHookSource,
+            botId: req.origin.connectionId,
+            laneUserId: req.origin.externalKey,
+            chatId: req.origin.externalKey,
+            chatKind: req.laneKind === 'group' ? 'group' : 'direct',
+            requesterIsOwner: true,
+            companion: Boolean(req.companionBotId),
+            ...(hookUserMessagePersisted ? { inputClientId: turnChangeAnchorClientId } : {}),
+          };
+          releaseXCompanionScope = beginChannelToolScope({
+            sessionId: session.id,
+            sessionInstanceId: session.instanceId,
+            scope: activeHookTurnScope,
           });
         }
         const routeOrigin: RoutedTurnOrigin =
@@ -2007,6 +2072,7 @@ export function createMakerHookSessionRunner(
             releaseSendLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(session.id);
             assertAccount?.();
           }
+          const readHookAutoReviewHistory = readImRuntimePorts().readAutoReviewHistory;
           const outcome = await sendHookTurn(session, outgoingMessage, req.origin.connectionId, {
             origin,
             planMode: false,
@@ -2021,6 +2087,18 @@ export function createMakerHookSessionRunner(
                     // fall back to the decorated prompt.
                     rawChannelText: userText,
                     ...(autoReviewReferences ? { autoReviewReferences } : {}),
+                  },
+                }
+              : {}),
+            ...(ownerHookSource && readHookAutoReviewHistory
+              ? {
+                  resolveAutoReviewUserIntent: async () => {
+                    const history = await readHookAutoReviewHistory(session.id).catch(() => []);
+                    return restoreAutoReviewUserIntent(history, {
+                      clientId: turnChangeAnchorClientId,
+                      content: typeof userMessageContent === 'string' ? { text: userMessageContent } : userMessageContent,
+                      authoredText: userText,
+                    });
                   },
                 }
               : {}),
@@ -2047,12 +2125,14 @@ export function createMakerHookSessionRunner(
               // (桌面端聊天记录据此渲染出图片; parseUserContent 只认这种形态,
               // 裸 path 的 image block 会被忽略), 无图为纯文本 string。
               readImRuntimePorts().sessionControl.noteSilentStopUserSend(session.id);
+              readImRuntimePorts().sessionControl.startSessionRuntimeFallbackTurn?.(session.id);
               await ports.createMessage(session.id, {
                 clientId: turnChangeAnchorClientId,
                 role: 'user',
                 content: userMessageContent,
                 agentMeta: {
                   origin,
+                  ...(ownerHookSource ? { autoReviewUserText: userText, delivery: 'turn' as const } : {}),
                   ...(req.source
                     ? {
                         hookSource: {
@@ -2066,6 +2146,8 @@ export function createMakerHookSessionRunner(
                     : {}),
                 },
               });
+              hookUserMessagePersisted = true;
+              if (activeHookTurnScope) activeHookTurnScope.inputClientId = turnChangeAnchorClientId;
               getModelGroupStartBridge()?.dispatched(session.id, turnChangeAnchorClientId);
               await readImRuntimePorts().sessionControl.beginTurnChangeSetAtDispatch(session, turnChangeAnchorClientId);
               turnChangeSetStarted = true;
@@ -2106,9 +2188,11 @@ export function createMakerHookSessionRunner(
         }
 
         // turn 不设时长上限(见常量注释): 收口全靠 observer, 兜底在 maker-core
-        // 的 turn stall 看门狗。上游容量过载(upstream-overload)终态时，有界自动重试并在
-        // 同池存在健康账号时经 prepareUnhealthySessionForSend 切号续跑。
-        let retryAttempt = 0;
+        // 的 turn stall 看门狗。上游容量过载(upstream-overload / acp-overloaded / 529)终态时，
+        // 结合同池换号与智能路由（model-groups.md §4.1）做有界自动重试或换源续跑。
+        const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
+        let sameSourceRetryAttempt = 0;
+        let totalOverloadAttempts = 0;
         let hadAnyOutput = false;
         while (true) {
           try {
@@ -2117,20 +2201,7 @@ export function createMakerHookSessionRunner(
           } catch (err) {
             observer.stop();
             hadAnyOutput = hadAnyOutput || observer.hasOutput;
-            const canSwitch = !req.isCancelRequested?.() && accountStillCurrent()
-              ? await readImRuntimePorts().sessionControl.canSwitchTaskAccount(req.sessionId).catch(() => false)
-              : false;
-            const canRetry = !req.isCancelRequested?.()
-              && accountStillCurrent()
-              && shouldRetryChannelOverload({
-                errorData: observer.errorData,
-                errorReason: observer.errorReason,
-                attempt: retryAttempt,
-                hasOutput: hadAnyOutput,
-                hadInTurnOverloadRetry: observer.hadOverloadRetryNotice,
-                canSwitchAccount: canSwitch,
-              });
-            if (!canRetry) {
+            const failTerminally = async (): Promise<HookRunOutcome> => {
               notifyTurnTerminalOnce();
               const collected = observer.errorReason === 'output-limit'
                 ? await collectOutboundForFinalText(
@@ -2147,53 +2218,121 @@ export function createMakerHookSessionRunner(
                 })
                 : err instanceof Error ? err.message : String(err);
               return { ...fail(message, '', observer.errorReason), ...collected };
+            };
+            const activeSessionControl = readImRuntimePorts().sessionControl;
+            const canEvaluateRecovery = !req.isCancelRequested?.() && accountStillCurrent();
+            const [canSwitch, modelGroupAutoSwitch] = canEvaluateRecovery
+              ? await Promise.all([
+                  activeSessionControl.canSwitchTaskAccount(req.sessionId).catch(() => false),
+                  activeSessionControl.canUseModelGroupOverloadFallback
+                    ? activeSessionControl.canUseModelGroupOverloadFallback(req.sessionId).catch(() => false)
+                    : Promise.resolve(false),
+                ])
+              : [false, false];
+            const recovery = canEvaluateRecovery && !req.isCancelRequested?.() && accountStillCurrent()
+              ? decideChannelOverloadRecovery({
+                  errorData: observer.errorData,
+                  errorReason: observer.errorReason,
+                  sameSourceAttempt: sameSourceRetryAttempt,
+                  totalAttempt: totalOverloadAttempts,
+                  hasOutput: hadAnyOutput,
+                  hadInTurnOverloadRetry: observer.hadOverloadRetryNotice,
+                  canSwitchAccount: canSwitch,
+                  modelGroupAutoSwitch,
+                })
+              : { action: 'stop' as const };
+            if (recovery.action === 'stop') {
+              return await failTerminally();
             }
             releaseAttemptResources();
-            retryAttempt += 1;
-            const delayMs = channelOverloadRetryDelayMs(retryAttempt, canSwitch);
-            log.warn(
-              `hook turn hit upstream-overload; retrying (session=${session.id.slice(-8)}, attempt=${retryAttempt}/${CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
-            );
-            if (setActivityNotice(sharedPresenter.activity, formatChannelOverloadRetryNotice(retryAttempt))) {
-              sharedPresenter.ensureProgressTicker();
-              sharedPresenter.scheduleProgress();
-            }
-            await new Promise<void>((resolve) => {
-              const shouldStop = (): boolean =>
-                Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;
-              if (shouldStop()) {
-                resolve();
-                return;
-              }
-              let settled = false;
-              let timer: ReturnType<typeof setTimeout> | null = null;
-              let poll: ReturnType<typeof setInterval> | null = null;
-              const finish = (): void => {
-                if (settled) return;
-                settled = true;
-                if (timer !== null) clearTimeout(timer);
-                if (poll !== null) clearInterval(poll);
-                req.cancelSignal?.removeEventListener('abort', finish);
-                resolve();
-              };
-              req.cancelSignal?.addEventListener('abort', finish, { once: true });
-              timer = setTimeout(finish, delayMs);
-              timer.unref?.();
-              // 兼容未传 cancelSignal 的调用方以及账号切换边界，无需等完整个退避窗口。
-              poll = setInterval(() => {
-                if (shouldStop()) finish();
-              }, 200);
-              poll.unref?.();
-            });
-            if (req.isCancelRequested?.() || !accountStillCurrent()) {
-              notifyTurnTerminalOnce();
-              return fail(
-                req.isCancelRequested?.()
-                  ? imText('imBot.text.hook.run.cancelledBeforeRun')
-                  : (err instanceof Error ? err.message : String(err)),
-                '',
-                observer.errorReason,
+            let sourceSwitch: { from: string; to: string } | undefined;
+            let recoveryMaxAttempts: number;
+            if (recovery.action === 'switch-model-group') {
+              totalOverloadAttempts += 1;
+              recoveryMaxAttempts = recovery.maxTotalAttempts;
+              log.warn(
+                `hook turn hit upstream-overload; switching Smart Routing source (session=${session.id.slice(-8)}, totalAttempt=${totalOverloadAttempts}/${recovery.maxTotalAttempts}, hasOutput=${hadAnyOutput})`,
               );
+              // 必须在获取 send 锁前执行：maybeApplySessionRuntimeFallback 内部会获取 send 锁。
+              const fallbackResult = activeSessionControl.tryChannelModelGroupOverloadFallback
+                ? await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
+                    hasImages,
+                    ...(!hadAnyOutput ? { retryClientId: turnChangeAnchorClientId } : {}),
+                    isCurrent: () =>
+                      !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
+                  })
+                : { outcome: 'unchanged' as const };
+              if (req.isCancelRequested?.() || !accountStillCurrent()) {
+                notifyTurnTerminalOnce();
+                return fail(
+                  req.isCancelRequested?.()
+                    ? imText('imBot.text.hook.run.cancelledBeforeRun')
+                    : (err instanceof Error ? err.message : String(err)),
+                  '',
+                  observer.errorReason,
+                );
+              }
+              if (fallbackResult.outcome !== 'switched') {
+                log.warn(
+                  `hook Smart Routing overload switch did not switch (session=${session.id.slice(-8)}, outcome=${fallbackResult.outcome})`,
+                );
+                return await failTerminally();
+              }
+              sameSourceRetryAttempt = 0;
+              sourceSwitch = fallbackResult.sourceSwitch;
+              if (sourceSwitch && setActivityNotice(sharedPresenter.activity, formatChannelOverloadSwitchNotice(sourceSwitch))) {
+                sharedPresenter.ensureProgressTicker();
+                sharedPresenter.scheduleProgress();
+              }
+            } else {
+              sameSourceRetryAttempt = recovery.attempt;
+              totalOverloadAttempts += 1;
+              recoveryMaxAttempts = recovery.maxAttempts;
+              const delayMs = recovery.delayMs;
+              log.warn(
+                `hook turn hit upstream-overload; retrying (session=${session.id.slice(-8)}, attempt=${recovery.attempt}/${recovery.maxAttempts}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
+              );
+              if (setActivityNotice(sharedPresenter.activity, formatChannelOverloadRetryNotice(recovery.attempt, recovery.maxAttempts))) {
+                sharedPresenter.ensureProgressTicker();
+                sharedPresenter.scheduleProgress();
+              }
+              await new Promise<void>((resolve) => {
+                const shouldStop = (): boolean =>
+                  Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;
+                if (shouldStop()) {
+                  resolve();
+                  return;
+                }
+                let settled = false;
+                let timer: ReturnType<typeof setTimeout> | null = null;
+                let poll: ReturnType<typeof setInterval> | null = null;
+                const finish = (): void => {
+                  if (settled) return;
+                  settled = true;
+                  if (timer !== null) clearTimeout(timer);
+                  if (poll !== null) clearInterval(poll);
+                  req.cancelSignal?.removeEventListener('abort', finish);
+                  resolve();
+                };
+                req.cancelSignal?.addEventListener('abort', finish, { once: true });
+                timer = setTimeout(finish, delayMs);
+                timer.unref?.();
+                // 兼容未传 cancelSignal 的调用方以及账号切换边界，无需等完整个退避窗口。
+                poll = setInterval(() => {
+                  if (shouldStop()) finish();
+                }, 200);
+                poll.unref?.();
+              });
+              if (req.isCancelRequested?.() || !accountStillCurrent()) {
+                notifyTurnTerminalOnce();
+                return fail(
+                  req.isCancelRequested?.()
+                    ? imText('imBot.text.hook.run.cancelledBeforeRun')
+                    : (err instanceof Error ? err.message : String(err)),
+                  '',
+                  observer.errorReason,
+                );
+              }
             }
             let releaseRetryLock = (): void => {};
             let retryTurnChangeSetStarted = false;
@@ -2206,27 +2345,71 @@ export function createMakerHookSessionRunner(
                     onHandoff: (_full: string, forRetry: string) => { retryHandoff = forRetry; },
                   }
                 : undefined;
-              if (await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption)) {
+              const needsRouteRefresh = recovery.action === 'switch-model-group'
+                || await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption);
+              if (needsRouteRefresh) {
                 createOpts.resumeSessionId = undefined;
                 const recovered = await getSessionRowSnapshotStrict(req.sessionId);
                 assertAccount?.();
-                if (!recovered || recovered.status === 'deleted') throw new Error('The task route changed');
-                const runtimeOverride = getSessionRuntimeStartOverride(req.sessionId, effectiveAgentKind, createOpts.agentDeviceId);
-                Object.assign(createOpts, { providerId: recovered.providerId ?? null }, runtimeOverride);
-                if (runtimeOverride.model) {
-                  setSessionEffort(req.sessionId, runtimeOverride.effort);
-                  setSessionFastMode(req.sessionId, runtimeOverride.fastMode ?? false);
+                if (!recovered || recovered.status === 'deleted' || recovered.status === 'archived') {
+                  throw new Error('The task route changed');
+                }
+                const recoveredAgentKind = recovered.agentKind
+                  ? dbToMakerEngineKind(recovered.agentKind)
+                  : effectiveAgentKind;
+                effectiveAgentKind = recoveredAgentKind;
+                createOpts.agentKind = recoveredAgentKind;
+                if (recovered.model) createOpts.model = recovered.model;
+                if (recovered.agentDeviceId) createOpts.agentDeviceId = recovered.agentDeviceId;
+                else if (recovered.agentDeviceId === null || recovery.action === 'switch-model-group') {
+                  delete createOpts.agentDeviceId;
+                }
+                if (recovered.permissionMode) createOpts.permissionMode = recovered.permissionMode as PermissionMode;
+                createOpts.resumeSessionId = recovered.sdkSessionId ?? undefined;
+                if (recoveredAgentKind === 'acp') {
+                  createOpts.providerId = recovered.providerId ?? null;
+                  if (recovered.effort) createOpts.effort = recovered.effort as Effort;
+                  else delete createOpts.effort;
+                  delete createOpts.fastMode;
+                } else {
+                  const runtimeOverride = getSessionRuntimeStartOverride(req.sessionId, recoveredAgentKind, createOpts.agentDeviceId);
+                  const nextProviderId = runtimeOverride.providerId === undefined
+                    ? (recovered.providerId ?? null)
+                    : runtimeOverride.providerId;
+                  createOpts.providerId = nextProviderId;
+                  if (runtimeOverride.model) createOpts.model = runtimeOverride.model;
+                  const nextEffort = runtimeOverride.model
+                    ? runtimeOverride.effort
+                    : (recovered.effort !== undefined ? (recovered.effort || undefined) : createOpts.effort);
+                  if (nextEffort) createOpts.effort = nextEffort as Effort;
+                  else if (runtimeOverride.model || recovered.effort !== undefined) delete createOpts.effort;
+                  if (runtimeOverride.fastMode !== undefined || recovered.fastMode !== undefined) {
+                    const nextFastMode = runtimeOverride.fastMode ?? recovered.fastMode ?? false;
+                    createOpts.fastMode = nextFastMode;
+                    setSessionFastMode(req.sessionId, nextFastMode);
+                  }
+                  if (runtimeOverride.model || recovered.effort !== undefined) {
+                    setSessionEffort(req.sessionId, nextEffort);
+                  }
+                  if (recovery.action === 'switch-model-group') {
+                    setSessionProvider(req.sessionId, nextProviderId);
+                  }
                 }
                 rowProviderId = createOpts.providerId ?? null;
                 sessionProviderId = rowProviderId;
-                createOpts.providerId = rowProviderId;
               }
               if (req.isCancelRequested?.()) {
                 notifyTurnTerminalOnce();
                 return fail(imText('imBot.text.hook.run.cancelledBeforeRun'), '', observer.errorReason);
               }
               session = await startSession(createOpts);
-              hydrateSessionProvider(session.id, sessionProviderId);
+              if (session.agentKind !== 'acp') {
+                if (recovery.action === 'switch-model-group') {
+                  setSessionProvider(session.id, sessionProviderId);
+                } else {
+                  hydrateSessionProvider(session.id, sessionProviderId);
+                }
+              }
               if (!req.isNew && req.isDirAuthorized && !req.isDirAuthorized(session.workDir)) {
                 log.warn(
                   `hook overload retry aborted: live session ${req.sessionId} runs in a directory that is no longer in the workspace map`,
@@ -2238,7 +2421,10 @@ export function createMakerHookSessionRunner(
               observer = attachAttemptObserver(session);
               activeObserver = observer;
 
-              const retryPendingHandoff = await readImRuntimePorts().pendingHandoff.peek(session.id);
+              const retryPendingHandoff = await readImRuntimePorts().pendingHandoff.peek(
+                session.id,
+                !hadAnyOutput ? turnChangeAnchorClientId : undefined,
+              );
               const effectiveHandoff = retryHandoff ?? retryPendingHandoff;
               const retryBaseContent = hadAnyOutput ? CONTINUE_AFTER_ERROR_PROMPT : sendContent;
               const retryMessage: UserMessage = effectiveHandoff
@@ -2249,6 +2435,7 @@ export function createMakerHookSessionRunner(
                 : { type: 'user', content: retryBaseContent };
               assertAccount?.();
               const retryClientId = randomUUID();
+              const readHookRetryAutoReviewHistory = readImRuntimePorts().readAutoReviewHistory;
               const retryOutcome = await sendHookTurn(session, retryMessage, req.origin.connectionId, {
                 origin,
                 planMode: false,
@@ -2258,6 +2445,19 @@ export function createMakerHookSessionRunner(
                         origin: trustedChannelOrigin,
                         rawChannelText: hadAnyOutput ? CONTINUE_AFTER_ERROR_PROMPT : userText,
                         ...(autoReviewReferences ? { autoReviewReferences } : {}),
+                      },
+                    }
+                  : {}),
+                ...(ownerHookSource && readHookRetryAutoReviewHistory
+                  ? {
+                      resolveAutoReviewUserIntent: async () => {
+                        const history = await readHookRetryAutoReviewHistory(session.id).catch(() => []);
+                        if (hadAnyOutput) return restoreAutoReviewUserIntent(history);
+                        return restoreAutoReviewUserIntent(history, {
+                          clientId: turnChangeAnchorClientId,
+                          content: typeof userMessageContent === 'string' ? { text: userMessageContent } : userMessageContent,
+                          authoredText: userText,
+                        });
                       },
                     }
                   : {}),
@@ -2275,7 +2475,25 @@ export function createMakerHookSessionRunner(
                       clientId: retryClientId,
                       role: 'user',
                       content: CONTINUE_AFTER_ERROR_PROMPT,
-                      agentMeta: { origin, autoResume: true },
+                      agentMeta: {
+                        origin,
+                        autoResume: true,
+                        ...(sourceSwitch
+                          ? {
+                              autoResumeInfo: {
+                                reason: UPSTREAM_OVERLOAD_REASON,
+                                attempt: totalOverloadAttempts,
+                                maxAttempts: recoveryMaxAttempts,
+                                sessionTotal: totalOverloadAttempts,
+                                agentSwitch: {
+                                  from: sourceSwitch.from,
+                                  to: sourceSwitch.to,
+                                  cause: 'overload' as const,
+                                },
+                              },
+                            }
+                          : {}),
+                      },
                     });
                   }
                   await readImRuntimePorts().sessionControl.beginTurnChangeSetAtDispatch(
@@ -2438,6 +2656,7 @@ function beginContinuationWatch(
   const useTelegramProgressParity = req.source?.im === 'telegram';
   const observer = observeHookTurn(session, {
     onTurnTerminal: req.onSettling,
+    renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
     // 与 run() 同一呈现；Telegram 续跑同样累计正文并在 done 冲刷最后一帧。
     onProgress: (text) => {
       // 认领之前不发进度: 那时 server 还没把这条消息挂到新 requestId 上。

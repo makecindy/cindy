@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -5747,7 +5748,45 @@
       "title": "應答動效",
       "label": "字漸現",
       "hint": "應答中之新文字漸次顯現。闔則徑顯；系統開啟減少動態效果時不啟。",
-      "toggleAria": "切換應答文字漸顯之效"
+      "toggleAria": "切換應答文字漸顯之效",
+      "runningIndicator": {
+        "label": "狀態動畫",
+        "hint": "應答之際，輸入框上方狀態旁之動畫，隨當前步驟易其動作；系統開啟減少動態效果時示靜態之畫。",
+        "aria": "擇狀態動畫",
+        "options": {
+          "sparkle": "閃光",
+          "orb": "光球",
+          "cat": "像素貓"
+        }
+      },
+      "sparkleColor": {
+        "label": "閃光之色",
+        "presets": {
+          "orange": "暖橙",
+          "crimson": "緋紅",
+          "ocean": "海洋",
+          "aurora": "極光",
+          "violet": "紫羅蘭",
+          "silver": "銀白"
+        }
+      },
+      "orbColor": {
+        "label": "光球之色",
+        "presets": {
+          "crimson": "緋紅",
+          "aurora": "極光",
+          "ocean": "海洋",
+          "sunset": "日落",
+          "mint": "薄荷",
+          "silver": "銀白"
+        }
+      },
+      "colorPicker": {
+        "hue": "色相",
+        "hex": "色碼",
+        "custom": "自定之色",
+        "customSelected": "自定之色：{{color}}"
+      }
     },
     "personalization": {
       "title": "個性",
@@ -9240,7 +9279,9 @@
         "originLocalFolder": "此機卷匣",
         "originSourceChanged": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。唯信上列之儲存庫，方可續之。",
         "sourceChangedIsolated": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。",
-        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。"
+        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。",
+        "runningEngineTasksWarning": "目下有 {{count}} 樁差事正用此法器之引擎。更新將重啟引擎並中斷諸差事。",
+        "confirmUpdateRunningEngine": "中斷差事並更新"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9790,12 +9831,12 @@
         "cancel": "罷"
       },
       "library": {
-        "title": "久藏之庫",
+        "title": "法器儲藏",
         "loading": "方讀庫之資訊…",
         "loadFailed": "庫之資訊讀取未成",
         "refresh": "重整",
         "locationLabel": "存放之處",
-        "locationDefault": "Cindy 所管之處(系統資料目錄)",
+        "locationDefault": "Cindy 默置之處",
         "locationCustomPrefix": "自擬：",
         "usageLabel": "所佔",
         "filesUnit": "卷",
@@ -9822,7 +9863,7 @@
         "cloudWarningTitle": "雲端同步目錄之警",
         "cloudWarningProceed": "仍用此處",
         "cloudWarningToast": "已用雲端同步目錄；資料庫檔案或因同步遭改寫，宜速易其處",
-        "deleteData": "刪作品資料…",
+        "deleteData": "刪所儲之資料…",
         "deleteBusy": "方刪…",
         "deleteConfirmTitle": "刪此法器之全部作品資料乎？",
         "deleteConfirmDescription": "此與卸除法器為兩事。刪之則資料移入回收站，留存 30 天，期滿徹底清除；卸除或重納法器，皆不影響此等資料。",
@@ -12457,7 +12498,7 @@
       "pinFailed": "同伴置首未能更易",
       "hideFailed": "同伴隱顯未能更易",
       "moreActions": "{{name}} 之餘事",
-      "viewIcons": "圖標",
+      "viewIcons": "頭像",
       "showCollapsedTeammateAvatars": "收時示頭像",
       "sectionExpand": "展同伴",
       "showLess": "收",
@@ -12830,6 +12871,7 @@
         "allHint": "僅真人",
         "label": "點名同伴",
         "allBots": "諸同伴",
+        "groupBuddyTag": "群中同伴",
         "allBotsHint": "僅同伴"
       },
       "composer": {
@@ -15820,7 +15862,11 @@
     "worktreeCreatingOverlay": {
       "heading": "方建 worktree · 輸入已停",
       "subtitle": "目標分支 {{branch}} · 畢則自解",
-      "elapsed": "已候 {{duration}}"
+      "elapsed": "已候 {{duration}}",
+      "progressCloningFiles": "方複製 {{count}} 個檔案",
+      "progressCloning": "方複製檔案",
+      "progressCheckout": "方檢出檔案",
+      "progressRefreshingIndex": "方更新索引"
     },
     "worktree": {
       "detecting": "方察環境…",
@@ -17940,6 +17986,7 @@
       "limitedUntil": "此差事所用訂閱帳號，用量已盡，預計 {{resetAt}} 重設。可待重設後再試，或另選模型來源。",
       "loginRequired": "此差事所用訂閱帳號需要重新登入。請在執行差事的電腦上重新登入該帳號，再重試。",
       "verificationRequired": "此差事所用 Google 帳號需要驗證。請在瀏覽器中以該帳號登入 Google 完成驗證，再重試；亦可在模型供應商設定中改用他號。",
+      "licenseRequired": "此差事所用 Google 帳號無此服務之許可。公司或學校之號，請告管理員分配許可；私人之號，請將 Antigravity 更至最新版並重新登入，再重試。亦可在模型供應商設定中改用他號。",
       "signingIn": "此差事所用訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
@@ -22643,7 +22690,9 @@
       "bytedance": "字節跳動",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "階躍星辰"
     },
     "families": {
       "qwen": "千問",
@@ -24585,8 +24634,8 @@
         "hint": "訂閱限額餘多而將重設者先用，不使虛擲；限額不可讀之源居後。"
       },
       "order": {
-        "title": "依序",
-        "hint": "居前者不可用，方用其次。"
+        "title": "依序而用",
+        "hint": "常先居前者；不可用方易其次，復常則歸。"
       },
       "rotate": {
         "title": "輪值",
@@ -24597,16 +24646,16 @@
         "hint": "訂閱尚有限額者先用，不另費錢；餘者依標價由低至高，無標價者居後。"
       },
       "drain": {
-        "title": "盡而後易",
+        "title": "盡其一再易",
         "hint": "恆用前番之源，待其限額盡或不可用乃易其次；前者復可用，亦不復歸。"
       },
       "headroom": {
-        "title": "餘多者先",
+        "title": "所餘最多者先",
         "hint": "餘額之比最高者先用（有週限者視週限）；不得其限額者居後。"
       },
       "weighted": {
-        "title": "依權",
-        "hint": "新差事依諸源之權，錯落分之；不可用者此番不與。"
+        "title": "按比例分",
+        "hint": "新差事依各源比例交錯分派；不可用者此番不與。"
       }
     },
     "picker": {
@@ -24615,13 +24664,18 @@
       "deviceTitle": "智慧路由 · {{device}}",
       "switched": "「{{name}}」已將此差事易為 {{model}}",
       "switchUnavailable": "「{{name}}」今無可供此差事之源，模型未易。",
+      "selectedRouteUnavailable": "所擇路由暫無可用之源，訊息未發。",
       "chooseUnavailable": "「{{name}}」今無可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "額度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
-      "detached": "已解智慧路由常管，仍用今之模型"
+      "detached": "已解智慧路由常管，仍用今之模型",
+      "autoTab": "自動",
+      "routeDefault": "路定",
+      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
+      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
@@ -24644,7 +24698,7 @@
       "drainNext": "前源已盡或不可用，易至此",
       "headroom": "餘額最多",
       "headroomQuota": "限額尚餘 {{left}}%，多於諸源",
-      "weighted": "依權此番分至彼",
+      "weighted": "按比例此番分至彼",
       "noVision": "訊中有圖，彼不能觀圖",
       "exceptionImage": "訊中有圖，唯於能觀圖之源中擇",
       "exceptionImageFallback": "訊中有圖，然無能觀圖之源，照常擇之",
@@ -24686,7 +24740,7 @@
       "effortHint": "所擇模型不支此檔時，依其常例而行。",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
-      "weightHint": "依權分時，權愈重者得新差事愈多，一至一千。",
+      "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可納不同模型 · 實用何者皆書於差事之中 · 於下增已連線之模型",
       "sourcesEmptyMerged": "尚無源。於下增已連線之供應者。",
