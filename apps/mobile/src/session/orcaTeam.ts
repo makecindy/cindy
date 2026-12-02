@@ -598,6 +598,7 @@ export async function updateOrcaWorker(
  */
 const DISPATCH_SNAPSHOT_OPEN_WINDOW_MS = 60_000_000;
 const DISPATCH_SNAPSHOT_MIN_STRICT_SPAN_MS = 1_000;
+const DISPATCH_SNAPSHOT_MIN_RETAINED_SPAN_MS = 100;
 const DISPATCH_SNAPSHOT_COMPACT_WINDOW_MS = 60_000;
 
 export function resolveOrcaDispatchSnapshotBeforeMs(params: {
@@ -628,14 +629,11 @@ export function resolveOrcaDispatchSnapshotBeforeMs(params: {
   historyTimestamps.sort((a, b) => a - b);
 
   let baseMs: number | null = null;
-  let prevWindowMs: number | null = null;
+  let windowStartIndex = 0;
   const hasLoadedRecentWindow = historyTimestamps.length > 0;
   if (hasLoadedRecentWindow) {
-    const windowStartIndex = Math.max(0, historyTimestamps.length - recentLimit);
+    windowStartIndex = Math.max(0, historyTimestamps.length - recentLimit);
     baseMs = historyTimestamps[windowStartIndex];
-    if (windowStartIndex > 0) {
-      prevWindowMs = historyTimestamps[windowStartIndex - 1];
-    }
   } else if (params.session) {
     baseMs = parseMs(params.session.userSendAt)
       ?? parseMs(params.session.lastActivityAt)
@@ -644,23 +642,46 @@ export function resolveOrcaDispatchSnapshotBeforeMs(params: {
   }
 
   // 保证边界不晚于提交时刻，避免本地时钟超前或同毫秒边界漏掉刚落库的讨论。
-  const upperBound = Math.max(
+  const maxAllowedMs = Math.max(0, nowMs - 1);
+  let upperBound = Math.max(
     0,
-    Math.floor(baseMs !== null ? Math.min(baseMs, Math.max(0, nowMs - 1)) : Math.max(0, nowMs - 1)),
+    Math.floor(baseMs !== null ? Math.min(baseMs, maxAllowedMs) : maxAllowedMs),
   );
   // 宿主机 runAssignmentOnce 以 (leadSessionId, workerSessionId, snapshotBeforeMs) 在整个主进程生命周期永久去重。
   // 在安全区间 [lowerBound, upperBound] 内结合提交时刻与随机盐分散取点，避免跨页面重挂/App 重启后二次派单撞上旧去重键：
-  // 1) 历史已加载且窗口前一条与窗口首条间距 >= 1s 时，精准落在 (prevWindowMs, upperBound]，不带入更早消息；
-  // 2) 若边界消息同毫秒或亚秒级过窄（< 1s），放宽至至少 60s 保障分散槽位，避免 span 塌缩为 1 导致重启后静默吞单；
-  // 3) 历史已加载且总条数 <= recentLimit 时无更早消息，可使用完整开放窗口；
-  // 4) 历史未加载仅回退 session 元数据时使用紧凑 60s 窗口，避免下探到数小时前的旧历史。
+  // 1) 历史已加载且存在更早消息（windowStartIndex > 0）时，优先在最近窗口内向后寻找首个宽度 >= 1s 的相邻消息间隔
+  //    (historyTimestamps[i - 1], min(historyTimestamps[i], nowMs - 1)]：既严格排除窗口前的旧消息、保证最新讨论都在
+  //    read_lead_history(order="asc", limit=8) 首屏内，又能提供充足去重分散槽位；若无 >= 1s 间隔则保留窗口内最宽
+  //    (>= 100ms) 的间隔；仅当整个最近窗口全部挤在 < 100ms 内（如同毫秒批量写入）才向更早放宽 60s 防止 span 塌缩为 1；
+  // 2) 历史已加载且总条数 <= recentLimit 时无更早消息，可使用完整开放窗口；
+  // 3) 历史未加载仅回退 session 元数据时使用紧凑 60s 窗口，避免下探到数小时前的旧历史。
   const compactLowerBound = Math.max(0, upperBound - DISPATCH_SNAPSHOT_COMPACT_WINDOW_MS + 1);
   let lowerBound: number;
-  if (prevWindowMs !== null) {
-    const strictLower = prevWindowMs < upperBound ? prevWindowMs + 1 : upperBound;
-    lowerBound = upperBound - strictLower + 1 >= DISPATCH_SNAPSHOT_MIN_STRICT_SPAN_MS
-      ? strictLower
-      : compactLowerBound;
+  if (hasLoadedRecentWindow && windowStartIndex > 0) {
+    let selectedRange: { lo: number; hi: number } | null = null;
+    let widestRange: { lo: number; hi: number; span: number } | null = null;
+    for (let i = windowStartIndex; i < historyTimestamps.length; i += 1) {
+      const hi = Math.max(0, Math.floor(Math.min(historyTimestamps[i], maxAllowedMs)));
+      const prev = historyTimestamps[i - 1];
+      const lo = prev < hi ? prev + 1 : hi;
+      const gapSpan = hi - lo + 1;
+      if (gapSpan >= DISPATCH_SNAPSHOT_MIN_STRICT_SPAN_MS) {
+        selectedRange = { lo, hi };
+        break;
+      }
+      if (!widestRange || gapSpan > widestRange.span) {
+        widestRange = { lo, hi, span: gapSpan };
+      }
+    }
+    if (selectedRange) {
+      lowerBound = selectedRange.lo;
+      upperBound = selectedRange.hi;
+    } else if (widestRange && widestRange.span >= DISPATCH_SNAPSHOT_MIN_RETAINED_SPAN_MS) {
+      lowerBound = widestRange.lo;
+      upperBound = widestRange.hi;
+    } else {
+      lowerBound = compactLowerBound;
+    }
   } else if (hasLoadedRecentWindow) {
     lowerBound = Math.max(0, upperBound - DISPATCH_SNAPSHOT_OPEN_WINDOW_MS);
   } else {

@@ -540,18 +540,63 @@ describe('mobile Orca collaboration mutations', () => {
     expect(sessionFallback).toBeGreaterThanOrEqual(sessionAnchor - 60_000 + 1);
     expect(sessionFallback).toBeLessThanOrEqual(sessionAnchor);
 
-    // 边界消息同毫秒或间隔 1ms 时不得把分散区间塌缩为 1，跨重启/不同盐仍须算出不同去重键。
-    const sameMsMsgs = Array.from({ length: 10 }, (_, idx) => ({
+    // 窗口前边界与窗口首条消息同毫秒或间距 < 1s 时，优先在最近 8 条窗口内向后取首个 >= 1s 的间隔，
+    // 严格排除更早历史（防止 60s 内 >8 条消息把最新讨论挤出 order="asc", limit=8 首屏）且保持跨重启去重分散。
+    const denseMinuteMsgs = [
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        createdAt: new Date(10_000_000 + idx * 2_000).toISOString(), // 0..11: 10_000_000 .. 10_022_000
+      })),
+      // index 12 (recent 8 首条) 仅晚于 index 11 500ms (< 1s)，后续 index 13..19 每隔 2s 一条
+      { role: 'user', createdAt: new Date(10_022_500).toISOString() },
+      ...Array.from({ length: 7 }, (_, offset) => ({
+        role: offset % 2 === 0 ? 'assistant' : 'user',
+        createdAt: new Date(10_024_500 + offset * 2_000).toISOString(),
+      })),
+    ];
+    const denseSnapA = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: denseMinuteMsgs,
+      nowMs: 10_050_000,
+      salt: 11,
+    });
+    const denseSnapB = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: denseMinuteMsgs,
+      nowMs: 10_050_000,
+      salt: 29,
+    });
+    // 落在 (index 12 = 10_022_500, index 13 = 10_024_500] 内，排除 index 0..11，首屏覆盖最新 7 条讨论。
+    expect(denseSnapA).toBeGreaterThan(10_022_500);
+    expect(denseSnapA).toBeLessThanOrEqual(10_024_500);
+    expect(denseSnapB).toBeGreaterThan(10_022_500);
+    expect(denseSnapB).toBeLessThanOrEqual(10_024_500);
+    expect(denseSnapB).not.toBe(denseSnapA);
+
+    // 若最近窗口内间隔均为亚秒级（如 300ms >= 100ms），保留最宽窗口内间隔而非向更早放宽 60s。
+    const rapidSubSecondMsgs = Array.from({ length: 12 }, (_, idx) => ({
       role: idx % 2 === 0 ? 'user' : 'assistant',
-      createdAt: new Date(idx <= 2 ? 10_000_000 : 10_000_000 + idx * 1_000).toISOString(),
+      createdAt: new Date(10_000_000 + idx * 300).toISOString(),
+    }));
+    const rapidSnap = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: rapidSubSecondMsgs,
+      nowMs: 10_050_000,
+      salt: 7,
+    });
+    // index 3 = 10_000_900, index 4 = 10_001_200：落在 (10_000_900, 10_001_200] 内，保留全部最近 8 条。
+    expect(rapidSnap).toBeGreaterThan(10_000_900);
+    expect(rapidSnap).toBeLessThanOrEqual(10_001_200);
+
+    // 极端场景：整个最近窗口内所有消息全部同毫秒，退回 60s 紧凑分散区间避免跨重启塌缩成固定值。
+    const allSameMsMsgs = Array.from({ length: 10 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      createdAt: new Date(10_000_000).toISOString(),
     }));
     const burstSnapA = resolveOrcaDispatchSnapshotBeforeMs({
-      messages: sameMsMsgs,
+      messages: allSameMsMsgs,
       nowMs: 10_100_000,
       salt: 11,
     });
     const burstSnapB = resolveOrcaDispatchSnapshotBeforeMs({
-      messages: sameMsMsgs,
+      messages: allSameMsMsgs,
       nowMs: 10_100_000,
       salt: 29,
     });
