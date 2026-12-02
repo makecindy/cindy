@@ -15973,7 +15973,11 @@
       "editSaveAria": "Simpan perubahan (Enter)",
       "editCancelAria": "Batalkan perubahan (Esc)",
       "syntheticContinueLabel": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
-      "syntheticTriggerLabel": "Instruksi sistem"
+      "syntheticTriggerLabel": "Instruksi sistem",
+      "holdAction": "Jeda pengiriman",
+      "releaseHoldAction": "Lanjutkan pengiriman",
+      "heldRowLabel": "Dijeda mulai pesan ini",
+      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan."
     },
     "newChatView": {
       "missing": {
@@ -24718,6 +24722,7 @@
       "deviceTitle": "Grup model · {{device}}",
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti.",
+      "selectedRouteUnavailable": "Rute yang dipilih tidak memiliki sumber yang tersedia saat ini. Pesan tidak dikirim.",
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
