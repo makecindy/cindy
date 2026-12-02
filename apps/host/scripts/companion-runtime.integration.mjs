@@ -50,13 +50,18 @@ import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 
-const until = async (check, reason) => {
-  const end = Date.now() + 5000;
+const until = async (check, reason, timeoutMs = 5000) => {
+  const end = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > end) assert.fail(reason);
     await new Promise(resolve => setTimeout(resolve, 15));
   }
 };
+
+// These fixtures materialize real Host profiles, Git workspaces and schedules.
+// CI #14598 hit the old 5s wait; a Windows one-CPU control completed the same
+// installation in 22.6s. Bound preparation separately from behavior checks.
+const INSTALL_FIXTURE_TIMEOUT_MS = 30_000;
 
 // Test value (§3.2): start and send through Host assembly, queue and Device Link.
 // B2 N1/N3 and P3 need one handed-over actor, an expiring proof, and a claim
@@ -526,7 +531,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assembly.refresh();
   await until(() => assembly.runtime(), 'Host did not mount the companion runtime');
   runtime = assembly.runtime();
-  await until(() => subscribed && runtime.canRun(actor.externalId), 'Host did not take over the registered actor');
+  await until(() => subscribed && runtime.canRun(actor.externalId),
+    'Host did not take over the registered actor', INSTALL_FIXTURE_TIMEOUT_MS);
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 3 });
   projectAutomation = true;
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 4 });
@@ -1041,7 +1047,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
     imported.clear();
     dropMove = false;
     changed(actorChanged);
-    await until(() => runtime.canRun(id), 'Host did not install the deletion fixture');
+    await until(() => runtime.canRun(id),
+      'Host did not install the deletion fixture', INSTALL_FIXTURE_TIMEOUT_MS);
     return deleteFixture(id);
   };
   const retireAtDesktop = async () => {

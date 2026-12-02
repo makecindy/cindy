@@ -48,6 +48,7 @@ function manualJobDeadlines() {
 const bridges: BrowserExtensionBridge[] = [];
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((b) => b.close()));
+  vi.useRealTimers();
 });
 
 async function credential() {
@@ -821,11 +822,30 @@ describe('WebSocket keepalive and instant job wakeup', () => {
 
   function nextWsMessage(ws: WebSocket) {
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      ws.once('message', (raw) => {
-        resolve(JSON.parse(raw.toString('utf8')) as Record<string, unknown>);
-      });
-      ws.once('close', (code) => reject(new Error(`WS_CLOSED:${code}`)));
-      ws.once('error', reject);
+      const cleanup = () => {
+        ws.off('message', onMessage);
+        ws.off('close', onClose);
+        ws.off('error', onError);
+      };
+      const onMessage = (raw: Buffer) => {
+        cleanup();
+        try {
+          resolve(JSON.parse(raw.toString('utf8')) as Record<string, unknown>);
+        } catch (error) {
+          reject(error);
+        }
+      };
+      const onClose = (code: number) => {
+        cleanup();
+        reject(new Error(`WS_CLOSED:${code}`));
+      };
+      const onError = (error: Error) => {
+        cleanup();
+        reject(error);
+      };
+      ws.once('message', onMessage);
+      ws.once('close', onClose);
+      ws.once('error', onError);
     });
   }
 
@@ -864,12 +884,14 @@ describe('WebSocket keepalive and instant job wakeup', () => {
   });
 
   it('keeps client alive via host-driven ping/pong, pushes job_available immediately, and detects sudden disconnect', async () => {
+    // CI Windows job 142997176701: the old 20s status check passed on the previous lease,
+    // then jumped to 40s before the host read the pong. Control only interval scheduling;
+    // HTTP/WS I/O and deadlines stay real. Use the production 15s ping / 35s pong defaults.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let now = Date.now();
     const f = await fixture({
       now: () => now,
       pollTimeout: 5000,
-      wsPingIntervalMs: 30,
-      wsPongTimeoutMs: 35_000,
     });
     const c = await f.client({ paired: true });
     const health = await c.health();
@@ -887,13 +909,17 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     expect(await c.request('/poll?nowait=1')).toMatchObject({ status: 200, job: null });
     expect(Date.now() - idlePollStart).toBeLessThan(1000);
 
-    // Advance clock past the 35s lease in two 20s steps without any HTTP /health or /poll:
-    // host-driven WS pings + client pongs keep the client continuously connected.
+    // At each ping, the preceding pong is at most 35s old. After sending the reply,
+    // read status at the old lease's expiry: it can pass only after the host consumes
+    // this pong, not merely because the previous lease is still live. No HTTP renewal.
     for (let step = 0; step < 2; step++) {
-      now += 20_000;
-      const ping = await nextWsMessage(ws!);
+      now += 15_000;
+      const nextPing = nextWsMessage(ws!);
+      vi.advanceTimersByTime(15_000);
+      const ping = await nextPing;
       expect(ping.type).toBe('ping');
       ws!.send(JSON.stringify({ type: 'pong', ts: ping.ts }));
+      now += 20_000;
       await vi.waitFor(async () => {
         expect(await f.bridge.status()).toMatchObject({ extension_connected: true });
       });
@@ -918,6 +944,7 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     expect(await wakePromise).toEqual({ type: 'job_available' });
     const polled = await c.request('/poll?nowait=1');
     expect(polled.job?.action).toBe('tabs');
+    expect(await c.request('/poll?nowait=1')).toMatchObject({ status: 200, job: null });
     expect((await c.request('/ack', { id: polled.job.id })).ok).toBe(true);
     expect((await c.request('/result', { id: polled.job.id, result: { ok: true, tabs: [] } })).ok).toBe(true);
     expect(await pendingAct).toMatchObject({ ok: true, tabs: [] });
@@ -927,6 +954,30 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     await vi.waitFor(async () => {
       expect(await f.bridge.status()).toMatchObject({ extension_connected: false, clients: [] });
     });
+  });
+
+  // Same real ticket/auth/WS entry as keepalive. The positive clock fixture must still
+  // expose silence past 35s and loss of pairing; no production grace or auth relaxation.
+  it.each(['pong timeout', 'pairing revoked'] as const)('closes the socket after %s', async (reason) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now = Date.now();
+    const f = await fixture({ now: () => now });
+    const c = await f.client({ paired: true, native: false });
+    const health = await c.health();
+    const { ticket } = await c.request('/ws/ticket', {});
+    const { ws } = await openWs(f.url.replace(/^http:/, 'ws:') + '/ws', { Origin: c.origin });
+    const authOk = nextWsMessage(ws!);
+    ws!.send(JSON.stringify({ type: 'auth', clientId: c.id, session: health.session, ticket }));
+    expect(await authOk).toEqual({ type: 'auth_ok' });
+    const closed = new Promise<number>((resolve) => ws!.once('close', resolve));
+    if (reason === 'pong timeout') {
+      now += 35_001;
+      vi.advanceTimersByTime(15_000);
+    } else {
+      f.bridge.setTrustedClients([]);
+    }
+    expect(await closed).toBe(reason === 'pong timeout' ? 1006 : 4403);
+    expect(await f.bridge.status()).toMatchObject({ extension_connected: false });
   });
 
   it('does not break an in-flight job /result when the WS drops mid-operation', async () => {

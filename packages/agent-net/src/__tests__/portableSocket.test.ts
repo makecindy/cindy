@@ -1326,3 +1326,104 @@ it('publishes refreshed REST directory certificates and delegations to onDirecto
     socket.close();
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：`AgentNetSocket` 经 `adopt()` 接管同一对端的新连接通道时，旧通道关闭回调须以 `SESSION_REPLACED`
+ *   而非 `DEVICE_OFFLINE` 结束旧 `SessionPeer`；真正无替代通道的断开仍报 `DEVICE_OFFLINE`。
+ * - Bug／规则依据：生产 SLS `agent-net session closed code=DEVICE_OFFLINE hadLink=true` 与 `generation=1..16` 抖动根因（G5）：
+ *   双端同时拨号或通道无缝换代时，旧通道 `onClose` 误报 `DEVICE_OFFLINE`，导致上层把在线对端置离线并触发整链重开风暴。
+ * - 现有覆盖缺口：已有测试只覆盖单次连接与断开，未覆盖通道无缝换代时旧 `SessionPeer` 的关闭原因区分。
+ * - 最小失败输入：同一已认证对端先建通道 A（挂一笔在途 `request`），对端入站通道 B 接管触发通道 A 关闭，随后通道 B 真正断开。
+ * - tier：unit（内存传输替身）。
+ */
+it('disposes a superseded peer session with SESSION_REPLACED on channel takeover and DEVICE_OFFLINE on genuine close', async () => {
+  const local = generateIdentity('b-local'), remote = generateIdentity('a-remote');
+  const { root, bootstrap } = createPrivateNetwork('Session takeover reason', local);
+  const remoteKey = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const device: DeviceView = {
+    name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [],
+    certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' }),
+  };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [device], delegations: [],
+    send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+
+  const makeChannel = () => {
+    let closeCb: (() => void) | null = null;
+    const close = vi.fn(() => { closeCb?.(); });
+    const channel: PeerChannel = {
+      remoteId: remoteKey,
+      send() {},
+      onData() {},
+      onClose: (cb) => { closeCb = cb; },
+      close,
+      path: () => 'relay',
+      declareSessions() {},
+      onSessionCapable(handler) { handler(); },
+      sessionFeatures: () => ['presence-v1'],
+      sessionWire: () => ({ write() {}, bufferedAmount: 0, onData() {} }),
+    };
+    return { channel, triggerClose: () => { closeCb?.(); } };
+  };
+
+  const first = makeChannel();
+  const second = makeChannel();
+  let onIncoming: ((ch: PeerChannel) => void) | undefined;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async (opts) => {
+        onIncoming = opts.onIncoming;
+        return {
+          id: 'local',
+          dial: {},
+          close: async () => undefined,
+          connect: async () => first.channel,
+        };
+      },
+    },
+  });
+
+  const seenSessions: Array<{ session: ReturnType<AgentNetSocket['session']> }> = [];
+  socket.useSessions({
+    laneFor: () => 'normal',
+    handlers: () => ({}),
+  });
+  socket.onSession((_peer, session) => {
+    seenSessions.push({ session });
+  });
+
+  try {
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+    await vi.waitFor(() => expect(socket.session('a-remote')).toBeTruthy());
+    const sessionA = socket.session('a-remote')!;
+    const reqA = sessionA.request('test:in-flight', [], { timeoutMs: 5_000 });
+
+    // Inbound replacement channel takes over `a-remote`: old channel closes with SESSION_REPLACED.
+    onIncoming!(second.channel);
+    const outcomeA = await reqA;
+    expect(outcomeA).toMatchObject({ ok: false, error: { code: 'SESSION_REPLACED' } });
+    expect(sessionA.closedReason).toBe('SESSION_REPLACED');
+
+    // Genuine close of the active replacement channel still disposes with DEVICE_OFFLINE.
+    const sessionB = socket.session('a-remote')!;
+    expect(sessionB).not.toBe(sessionA);
+    const reqB = sessionB.request('test:genuine-close', [], { timeoutMs: 5_000 });
+    second.triggerClose();
+    const outcomeB = await reqB;
+    expect(outcomeB).toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+    expect(sessionB.closedReason).toBe('DEVICE_OFFLINE');
+    expect(seenSessions).toHaveLength(2);
+  } finally {
+    socket.close();
+  }
+});
