@@ -220,6 +220,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private readonly historyViewDelta = new HistoryViewDeltaCache();
   /** 正等着会话就绪的对端：同一个对端的等待共用一个，按到达顺序放行。 */
   private readonly sessionWaits = new Map<string, { promise: Promise<void>; dialing?: boolean; release(): void; until(ms: number): void }>();
+  /** 本进程内已成功建立过 Agent-Net 会话的对端：重连时给予完整中转宽限，避免蜂窝/换网 2～3 秒拨号期间误回退到旧单流 Device Link。 */
+  private readonly sessionCapablePeers = new Set<string>();
   /** 在途请求在等这个对端的控制链路在新会话上重开（awaitReopened）；链路状态一变就各自复查。 */
   private readonly reopenWaiters = new Map<string, Set<() => void>>();
   private readonly streamIds = new WeakMap<SessionHandle, string>();
@@ -318,7 +320,29 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    */
   async openAttested(dst: string, payload: unknown, timeoutMs: number | undefined,
     primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload> {
-    if (this.stopped || isScopedPeer(dst)) return primary();
+    if (this.stopped) return primary();
+    if (isScopedPeer(dst)) {
+      const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
+      const deadline = performance.now() + waitMs;
+      while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
+        if (this.options.agentNetPeer?.(dst) !== 'online') break;
+        if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        if (this.options.connect && this.options.connectedAt?.(dst) == null) {
+          await this.prepareSession(dst, Math.min(CONNECT_WAIT_MS, remaining), remaining);
+          if (this.available(dst) || this.stopped) break;
+          if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+          const afterConnect = deadline - performance.now();
+          if (afterConnect > 0) await this.awaitSession(dst, Math.min(150, afterConnect));
+        } else {
+          await this.awaitSession(dst, Math.min(100, remaining));
+        }
+      }
+      if (!this.available(dst)) return primary();
+      this.options.log.debug(`agent-net session took the attested re-open peer=${shortDeviceRef(dst)}`);
+      return this.openLink(dst, payload, timeoutMs);
+    }
     const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
     const deadline = performance.now() + waitMs;
     while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
@@ -337,7 +361,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    * 又拨 3 秒，共 6 秒）。拨不了（对方刚下线）立即放行；连上了却没有会话的旧版对端，只等连接后的那段宽限期。
    */
   private connectFirst(deviceId: string): Promise<void> {
-    const wait = this.awaitSession(deviceId, SESSION_GRACE_MAX_MS);
+    const initialGraceMs = this.sessionCapablePeers.has(deviceId) ? RELAY_SESSION_GRACE_MAX_MS : SESSION_GRACE_MAX_MS;
+    const wait = this.awaitSession(deviceId, initialGraceMs);
     const current = this.sessionWaits.get(deviceId)!;
     if (current.dialing) return wait;
     current.dialing = true;
@@ -353,19 +378,23 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    * 还没连着对方电脑时：先连上（受邀者按需拨号，同账号对方此刻在线才拨），连上后会话还没到就再等一小段（sessionPendingMs）。
    * 连不上、对方不在线、对方是旧版（连上了但不宣告会话）都按时放行，由调用方照旧走 Device Link；拨号本来也是 Device Link 那条路要等的。
    */
-  async prepareSession(deviceId: string): Promise<void> {
+  async prepareSession(deviceId: string, connectWaitMs = CONNECT_WAIT_MS, totalBudgetMs?: number): Promise<void> {
     if (this.stopped || this.available(deviceId) || !this.options.connect) return;
+    const deadline = totalBudgetMs === undefined ? undefined : performance.now() + Math.max(0, totalBudgetMs);
+    const dialBudget = deadline === undefined ? connectWaitMs : Math.min(connectWaitMs, Math.max(0, deadline - performance.now()));
+    if (dialBudget <= 0) return;
     let connected = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       connected = await Promise.race([this.options.connect(deviceId),
         new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), CONNECT_WAIT_MS);
+          timer = setTimeout(() => resolve(false), Math.max(0, dialBudget));
           (timer as { unref?: () => void }).unref?.();
         })]);
     } catch { return; } finally { clearTimeout(timer); }
     if (!connected || this.stopped || this.available(deviceId)) return;
-    const wait = this.sessionPendingMs(deviceId);
+    const pending = this.sessionPendingMs(deviceId);
+    const wait = deadline === undefined ? pending : Math.min(pending, Math.max(0, deadline - performance.now()));
     if (wait > 0) await this.awaitSession(deviceId, wait);
   }
 
@@ -389,6 +418,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   /** 交给 socket.useSessions 的每个对端的处理者。 */
   handlers(deviceId: string): SessionHandlers {
+    this.sessionCapablePeers.add(deviceId);
     this.options.log.info(`agent-net session ready peer=${shortDeviceRef(deviceId)}`);
     // 处理者在会话登记到连接上之前取走；等登记完（这一轮同步代码之后）再放行等着的建链与调用。
     const waiting = this.sessionWaits.get(deviceId);
@@ -501,7 +531,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
-    options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile' }): Promise<InvokeResultPayload> {
+    options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+      /** Same local-only write receipt as Device Link `invoke`: runs before the call settles once a session took its request. */
+      onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
     if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const queuedAt = performance.now();
@@ -523,6 +555,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       }
       const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.requestTimeout(), 30_000);
       const sentAt = performance.now();
+      let requestWritten = false;
+      const noteRequestWritten = () => {
+        if (requestWritten) return;
+        requestWritten = true;
+        try { options?.onRequestWritten?.(); } catch (error) { this.options.log.debug('agent-net session onRequestWritten callback failed', error); }
+      };
       // 跨账号对端和 Device Link 一样不用历史页增量和结果缓存（对方也不按这两样编码给受邀者的结果）。
       const scoped = isScopedPeer(dst);
       const attempt = async (fullHistory: boolean, timeout: number | undefined): Promise<Attempt> => {
@@ -556,6 +594,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           priority === 'background' || backgroundLane,
           retired && retired.length > 0 ? () => this.retiredReadInvokes.acknowledge(dst, retired) : undefined,
           setUnderlyingControls,
+          noteRequestWritten,
         );
         const result = transfer ? await transfer.decode(raw) : raw;
         if (transfer?.retryWithoutBase()) return { result, retry: 'remaining-budget' };
@@ -720,6 +759,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     this.messageReuse.clear();
     this.historyViewDelta.clear();
     this.peers.clear();
+    this.sessionCapablePeers.clear();
     for (const dst of [...this.reopenWaiters.keys()]) this.notifyReopen(dst);
   }
 
@@ -771,6 +811,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (decoded !== push.payload) push = { ...push, payload: decoded };
     this.messageReuse.receive(src, push.channel, decoded);
     this.historyViewDelta.receive(src, push.channel, decoded);
+    this.listingReadCoalescer.onSourcePush(src, push.channel);
     const peer = this.peers.get(src);
     if (peer) peer.receivedAt = performance.now();
     return this.emit({ v: PROTOCOL_VERSION, kind: 'push', src, dst: this.options.selfDeviceId() ?? undefined, payload: push } as Envelope);
@@ -847,6 +888,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     background?: boolean,
     onDispatched?: () => void,
     setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
+    /** The caller's write receipt (see `invoke` `onRequestWritten`). */
+    onWritten?: () => void,
   ): Promise<InvokeResultPayload> {
     let session = this.live(dst);
     if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
@@ -885,7 +928,10 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           isInFlight: () => true,
           sharesProgressTimeout: true,
         });
-        outcome = await pending;
+        // A handle that throws instead of answering may already have handed the request to the peer.
+        try { outcome = await pending; } catch (error) { onWritten?.(); throw error; }
+        // Only NOT_SENT proves the session never took the request; anything else may have reached the peer.
+        if (outcome.ok || outcome.error.code !== 'NOT_SENT') onWritten?.();
         if (attempt > 0 && outcome.ok) {
           const result = outcome.result as InvokeResultPayload;
           if (result?.ok === false && result.error?.code === 'INVOKE_TIMEOUT') {

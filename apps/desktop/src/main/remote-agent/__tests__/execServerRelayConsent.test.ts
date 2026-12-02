@@ -398,13 +398,12 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     context.workspace.setVirtualRoot('/agent/runs/task-1');
     const reply = async (id: number, line: Record<string, unknown>) => {
       spawned.outputs[0].write(JSON.stringify({ id, ...line }) + '\n');
-      // 回包要等中继把输出路径投影回虚拟路径（异步 realpath；Windows 上同一个目标还要再解析一次
-      // 8.3 短名），才推给对方。Testing Library 与 vi.waitFor 的默认等待窗口都只有 1 秒，
-      // Windows runner 负载高时投影本身就能超过它，这里放宽到 5 秒。
+      // 回包经过真实的异步路径投影；Windows 还要解析长路径和 8.3 短名。
+      // CI 的 1s 查询期限会先于文件系统返回；只为 Windows 留出 5s，仍要求对应 id 到达。
       await vi.waitFor(() => expect(
         context.replies.some((item) => item.id === id),
-        `reply ${id}; received ${JSON.stringify(context.replies.map((item) => item.id))}; warnings ${JSON.stringify(context.warnings.mock.calls)}`,
-      ).toBe(true), { timeout: 5_000 });
+        `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}; warnings ${JSON.stringify(context.warnings.mock.calls)}`,
+      ).toBe(true), { timeout: process.platform === 'win32' ? 5_000 : 1_000 });
       return context.replies.find((item) => item.id === id)!;
     };
     return { ...context, shadow, project, reply, uri: (agentPath: string) => `file://${agentPath}` };

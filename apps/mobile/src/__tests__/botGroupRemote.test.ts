@@ -16,7 +16,7 @@ import {
   parseBotGroupChatData,
   canManageBotGroup,
 } from '@/session/botGroupRemote';
-import { BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 
 function chatData(overrides: Record<string, unknown> = {}) {
   return {
@@ -62,6 +62,13 @@ describe('parseBotGroupChatData', () => {
       fallbackMarkdown: 'History', data: chatData({ supportsGroupExecution: false }) }] });
     expect(parsed?.supportsGroupExecution).toBe(false);
   });
+  // G2 unit: only an explicit boolean in the execution block opens the composer.
+  it.each([[true, true], [false, false], [undefined, false], ['true', false]])(
+    'for the cloud execution primitive parses capability %s as %s', (wire, expected) => {
+      const parsed = botGroupChatDataFromResource({ blocks: [{ id: 'chat', primitive: BOT_GROUP_EXECUTION_PRIMITIVE,
+        fallbackMarkdown: 'History', data: chatData({ supportsGroupExecution: wire }) }] });
+      expect(parsed?.supportsGroupExecution).toBe(expected);
+    });
   // Unit regression: exercise the real wire parser and stop predicate. Existing member
   // fixtures omitted public Cindy; losing assistant hid the requester's valid stop control.
   it.each([[true, true, true], [true, false, false], [undefined, true, false], ['true', true, false]])(
@@ -85,6 +92,18 @@ describe('parseBotGroupChatData', () => {
       kind: 'notice', authorKind: 'system', authorName: 'Bot', content: '', createdAt: 1,
       runtimeFailureCode: code, runtimeFailureReason: reason }] }))!;
     expect(parsed.messages[0].runtimeFailureReason).toBe(expected);
+  });
+
+  // Rule: bot-group-chat.md「群里显示什么」第 3 条. Computers already send a teammate's live task card, but this
+  // parser dropped it, so a phone reading through a computer showed an empty bubble (found 2026-12-01).
+  it('keeps the live task card a computer sends on a teammate message, and only there', () => {
+    const liveTask = { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Lin', botName: 'Abu' };
+    const parsed = parseBotGroupChatData(chatData({ messages: [
+      { id: 'card', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Abu', content: '', createdAt: 1, liveTask },
+      { id: 'person', sequence: 2, kind: 'message', authorKind: 'user', authorName: 'Lin', content: 'x', createdAt: 2, liveTask },
+    ] }))!;
+    expect(parsed.messages[0].liveTask).toMatchObject({ title: 'Fix login', state: 'running', requesterName: 'Lin' });
+    expect(parsed.messages[1].liveTask).toBeUndefined();
   });
 
   it('preserves bounded executor-local runtimeFailureDiagnostic on failure notices and drops malformed ones', () => {

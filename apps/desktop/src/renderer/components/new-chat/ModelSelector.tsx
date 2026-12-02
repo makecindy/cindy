@@ -56,6 +56,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { flashScrollbar } from '@/lib/scrollbarAutoHide';
+import { toast } from '@/lib/toast';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
@@ -138,7 +139,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { retryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
 import { useModelAccessStatus } from '@/hooks/useModelAccessStatus';
-import { requestPluginEnginesRefresh } from '@/hooks/usePluginEngines';
+import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
 import { withSubscriptionDisplayModels } from '@/lib/localCatalogSnapshot';
 import { LocalModelCatalogNotice } from './LocalModelCatalogNotice';
@@ -909,6 +910,10 @@ export interface ModelSelectorBaseProps {
   purpose: ModelSelectorPurpose;
   /** Nonzero request from a terminal-error recovery action; selection still uses the normal transaction. */
   openRequest?: number;
+  /** The current model switch is queued behind native context compaction. */
+  switchWaitingForCompaction?: boolean;
+  /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
+  toggleRequest?: number;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
   'data-setting-id'?: string;
@@ -1438,7 +1443,13 @@ export function resolveRemoteModelListStatus({
     && !isTemporaryFailureWithSnapshot(state.error, state.capabilities != null))) return 'error';
   if (providers.error && !providers.unsupported
     && !isTemporaryFailureWithSnapshot(providers.error, (providers.providers?.length ?? 0) > 0)) return 'error';
-  if (providers.loading || required.some((state) => state.loading || state.capabilities == null)) {
+  // Re-syncing in the background while an already-cached bounded snapshot is on screen
+  // must keep the models visible and selectable rather than replacing the list with a spinner.
+  const hasProviderSnapshot = providers.unsupported === true || (providers.providers?.length ?? 0) > 0;
+  if (required.some((state) => state.capabilities == null)) {
+    return 'loading';
+  }
+  if (providers.loading && !hasProviderSnapshot) {
     return 'loading';
   }
   return 'ready';
@@ -1529,9 +1540,7 @@ function ModelSelectorContentView({
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
   const readCatalogue = pluginEngines?.readCatalogue
     ?? (hasPluginEngines ? requestPluginEnginesRefresh : undefined);
-  useEffect(() => {
-    readCatalogue?.();
-  }, [readCatalogue]);
+  useEffect(() => retainActivePluginEnginePicker(readCatalogue), [readCatalogue]);
   // 当前来源解析器:已建会话 = 实际路由口径(含停用拷贝),其余 = 准入口径。
   const resolveCurrentSourceId = actualRoute ? actualSourceIdForModel : effectiveSourceIdForModel;
   const { t, i18n } = useTranslation();
@@ -2654,7 +2663,8 @@ function ModelSelectorContentView({
       return isCodexGatewayWireModel(id) && !hasSavedKey;
     }
     if (remoteModelListStatus !== 'ready') return true;
-    if (remoteProviders.error) return remoteProviders.unsupported ? false : true;
+    // Legacy hosts provide selectable models through capabilities without a provider catalog.
+    if (remoteProviders.unsupported) return false;
     const rowAgentKind = rowAgent ?? resolveVisibleModelAgentKind({
       modelId: id,
       agentKind,
@@ -4802,7 +4812,9 @@ function useTailCollapse(
 }
 
 export function ModelSelector({
+  switchWaitingForCompaction = false,
   openRequest = 0,
+  toggleRequest = 0,
   onOpenRequestConsumed,
   pluginModels,
   modelGroups,
@@ -4893,10 +4905,11 @@ export function ModelSelector({
   // 只列该插件引擎模型的面板(任务不能换引擎时)；能换引擎时与内置任务同一个面板。
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
   const [keepOpenForAgentSwitch, setKeepOpenForAgentSwitch] = useState(false);
-  const composerResizeGenerationRef = useRef(0);
+  const dismissGenerationRef = useRef(0);
   useProviderShareQuotaViewing(open || keepOpenForAgentSwitch);
   // 打开触发的那次模型发现是否仍在途(并发语义与理由见 useModelDiscoveryPending)。
   const discovery = useModelDiscoveryPending();
+  const resetDiscovery = discovery.reset;
   const [showDiscoveryPending, setShowDiscoveryPending] = useState(false);
   const showDiscoveryPendingRef = useRef(false);
   const discoveryIndicatorTimerRef = useRef<number | null>(null);
@@ -4929,13 +4942,29 @@ export function ModelSelector({
     (next: boolean): void => {
       openRef.current = next;
       if (!next) {
-        discovery.reset();
+        resetDiscovery();
         resetDiscoveryPresentation();
       }
       setOpen(next);
     },
-    [discovery, resetDiscoveryPresentation],
+    [resetDiscovery, resetDiscoveryPresentation],
   );
+  useLayoutEffect(() => {
+    if (!switchWaitingForCompaction) return;
+    // The request is still in flight. Its eventual result must not reopen the closed picker.
+    dismissGenerationRef.current += 1;
+    setKeepOpenForAgentSwitch(false);
+    setOpenWithoutAutoRefresh(false);
+  }, [switchWaitingForCompaction, setOpenWithoutAutoRefresh]);
+  const compactionWaitMessage = switchWaitingForCompaction
+    ? t('newChat.chatInput.agentSwitch.waitingForCompaction')
+    : undefined;
+  useEffect(() => {
+    if (!compactionWaitMessage) return;
+    const id = toast.loading(compactionWaitMessage);
+    return () => toast.dismiss(id);
+  }, [compactionWaitMessage]);
+  const remoteModelListStatusRef = useRef<RemoteModelListStatus>('idle');
   const handleOpenChange = useCallback(
     (next: boolean): void => {
       const nextOpen = disabled ? false : next;
@@ -4943,6 +4972,16 @@ export function ModelSelector({
       openRef.current = nextOpen;
       if (nextOpen && !wasOpen && providersOverrideState) {
         providersOverrideState.refresh();
+      } else if (nextOpen && !wasOpen && deviceId && !providersOverride && !pluginEngineSessionActive) {
+        // Stale remote catalogs keep cached models visible across brief disconnects and
+        // refreshes; opening the picker triggers a quiet background re-sync when the fresh
+        // cache is empty (0 RPCs when already warm).
+        if (remoteModelListStatusRef.current === 'ready') {
+          void Promise.allSettled([
+            prefetchDeviceProviders(deviceId),
+            prefetchDeviceCapabilities(deviceId),
+          ]);
+        }
       } else if (nextOpen && !wasOpen && !deviceId && !providersOverride && !pluginEngineSessionActive) {
         // 插件引擎任务的面板只列该引擎的模型，不读供应商目录，也就不触发目录发现。
         // SSH:远端 Codex 清单按需读取(首次打开才读),其余引擎照常刷新本机目录。
@@ -4969,6 +5008,13 @@ export function ModelSelector({
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, disabled, handleOpenChange, onOpenRequestConsumed]);
 
+  const consumedToggleRequest = useRef(0);
+  useEffect(() => {
+    if (!toggleRequest || consumedToggleRequest.current === toggleRequest || disabled) return;
+    consumedToggleRequest.current = toggleRequest;
+    handleOpenChange(!openRef.current);
+  }, [toggleRequest, disabled, handleOpenChange]);
+
   useEffect(() => {
     const composer = composerRef?.current;
     if (!composer || !(open || keepOpenForAgentSwitch) || typeof ResizeObserver === 'undefined') return;
@@ -4977,7 +5023,7 @@ export function ModelSelector({
       const nextWidth = composer.clientWidth;
       if (nextWidth === width) return;
       width = nextWidth;
-      composerResizeGenerationRef.current += 1;
+      dismissGenerationRef.current += 1;
       setKeepOpenForAgentSwitch(false);
       handleOpenChange(false);
     });
@@ -4994,17 +5040,17 @@ export function ModelSelector({
       args: Parameters<typeof onCrossEngineSelect>[0],
       configuring: boolean,
     ): Promise<boolean> => {
-      const resizeGeneration = composerResizeGenerationRef.current;
+      const dismissGeneration = dismissGenerationRef.current;
       setKeepOpenForAgentSwitch(true);
       try {
         const applied = await onCrossEngineSelect(args);
         // 配置浮层里的切换保持展开；选中模型行成功后才收起。
-        if (composerResizeGenerationRef.current === resizeGeneration) {
+        if (dismissGenerationRef.current === dismissGeneration) {
           setOpenWithoutAutoRefresh(configuring || applied === false);
         }
         return applied !== false;
       } catch {
-        if (composerResizeGenerationRef.current === resizeGeneration) setOpenWithoutAutoRefresh(true);
+        if (dismissGenerationRef.current === dismissGeneration) setOpenWithoutAutoRefresh(true);
         return false;
       } finally {
         setKeepOpenForAgentSwitch(false);
@@ -5054,6 +5100,7 @@ export function ModelSelector({
     pi,
     providers: remoteProviders,
   });
+  remoteModelListStatusRef.current = remoteModelListStatus;
   const remoteModelLoading = draftModelPending || providersOverrideState?.status === 'loading' ||
     (sshCodexCurrent && sshCodex?.status === 'loading') || (!!deviceId && remoteModelListStatus === 'loading');
   const localModelLoading = !deviceId && !providersOverride && !sshCodexCurrent && !localProviders.loadFailed && (

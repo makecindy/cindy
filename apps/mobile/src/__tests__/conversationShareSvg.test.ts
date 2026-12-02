@@ -543,3 +543,62 @@ describe("ConversationShareSvg 与聊天气泡同款渲染", () => {
     );
   });
 });
+
+describe("ConversationShareSvg 群聊头像与发言人布局", () => {
+  it("renders left avatars for other members/bots and right avatars for self, collapsing adjacent runs and restoring after gaps", () => {
+    const aliceAvatar = "data:image/png;base64,abc";
+    const layout = buildConversationShareSvgLayout({
+      allShareableIds: ["m1", "m2", "m3", "m4", "m5"],
+      colors,
+      messages: [
+        {
+          clientId: "m1",
+          kind: "assistant",
+          body: "Hello from Alice",
+          author: { key: "user:alice", name: "Alice", avatarUri: "https://cdn.example/alice.png", avatarText: "A" },
+          images: new Map([["https://cdn.example/alice.png", { uri: aliceAvatar, width: 64, height: 64 }]]),
+        },
+        {
+          clientId: "m2",
+          kind: "assistant",
+          body: "Adjacent from Alice",
+          author: { key: "user:alice", name: "Alice", avatarText: "A" },
+        },
+        {
+          clientId: "m4",
+          kind: "assistant",
+          body: "After gap from Alice",
+          author: { key: "user:alice", name: "Alice", avatarPreset: "cindy", avatarText: "A" },
+        },
+        {
+          clientId: "m5",
+          kind: "user",
+          ownUserBubble: true,
+          body: "Self reply",
+          author: { key: "self:me", name: "Me", avatarText: "M", isBuddy: true },
+        },
+      ],
+      width: 390,
+    });
+
+    // m1 (left), m2 collapsed (no duplicate avatar), m4 after gap (restored left), m5 self (right)
+    // A delegated reply on the right gets a single icon with room beside the name.
+    const marked = layout.bubbles.filter(bubble => bubble.buddyIcon);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]!.textBlocks[0]!.lines).toEqual(["Me"]);
+    expect(marked[0]!.buddyIcon!.x).toBeGreaterThan(marked[0]!.textBlocks[0]!.x);
+    expect(layout.avatars).toHaveLength(3);
+    expect(layout.avatars[0]).toMatchObject({ x: 16, size: 28, imageUri: aliceAvatar, text: "A" });
+    expect(layout.avatars[1]).toMatchObject({ x: 16, size: 28, preset: "cindy" });
+    expect(layout.avatars[2]).toMatchObject({ x: 390 - 16 - 28, size: 28, text: "M" });
+    expect(layout.gaps).toHaveLength(1);
+    const renderedNames = layout.bubbles.flatMap((b) =>
+      b.textBlocks.filter((tb) => tb.bold).flatMap((tb) => tb.lines),
+    );
+    expect(renderedNames).toEqual(["Alice", "Alice", "Me"]);
+    const selfNameBlock = layout.bubbles
+      .flatMap((b) => b.textBlocks)
+      .find((tb) => tb.bold && tb.lines[0] === "Me");
+    expect(selfNameBlock?.textAnchor).toBe("end");
+  });
+});

@@ -408,7 +408,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       agentSwitchPending: createPendingAgentSwitchRegistry(), applySessionRuntimeSelection,
       readSessionRuntimeProfiles: async () => ({ effective: effective(), control: getSessionRuntimeControlSnapshot('s1') }),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
-      updateScheduledPreference: async () => true, reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+      keepSessionTaskChoice: async () => {},
       // As register.ts binds it.
       settlePendingRuntimeControlIfIdle: (id: string) => { if (!state.inTurn) settle(id, 'agent-change-after-turn-end'); },
     } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);

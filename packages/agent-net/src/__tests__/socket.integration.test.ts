@@ -32,9 +32,9 @@ import { AgentNetWorkerSocket, type AgentNetAppSocket } from '../workerSocket.js
 import { startRelayGateway } from '../gateway.js';
 import { StunClient } from '../stun.js';
 import { createCoreTransport } from '../transport.js';
-import { Endpoint, type Connection, type RecvStream } from '@cindy/agent-net-core/node';
+import { Connection, Endpoint, type RecvStream } from '@cindy/agent-net-core/node';
 import { LanDiscovery } from '../lan.js';
-import type { PeerChannel, UdpRebindReason } from '../types.js';
+import { ChannelEvents, type PeerChannel, type UdpRebindReason } from '../types.js';
 import WebSocket, { WebSocketServer } from 'ws';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -153,6 +153,96 @@ function serve(host: DeviceLinkClient) {
     }
   });
 }
+/** Test value: real DeviceLinkClient.openLink, certified relay and encrypted WASM channels.
+ * A cold simultaneous dial can finish its preferred handshake before admitting
+ * the other channel, whose link-open is buffered or still in flight. Local send
+ * ACKs cannot end the receive grace early. Existing worker shutdown
+ * coverage leaves that ordering to chance. Integration tier; no deadline changes.
+ */
+it.each(['buffered', 'in-flight'] as const)('accepts the first link-open %s on the losing simultaneous-dial channel', async mode => {
+  const f = await network(false); f.host.stop(); f.controller.stop();
+  const incoming = new Map<string, Array<{ admit(): void; connection: Connection }>>();
+  let holdPeerData = false;
+  const heldDatagrams: Array<() => void> = [];
+  const open = AgentNetSocket.openWithBindings;
+  const intercepted = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(function (options) {
+    return open.call(AgentNetSocket, { ...options, bindings: { ...options.bindings,
+      createTransport: request => options.bindings.createTransport({ ...request,
+        ...(request.relay && options.client.identity.deviceId === 'b-controller' ? { relay: { ...request.relay,
+          uplink: { ...request.relay.uplink, send(id, data) {
+            // Delay encrypted data packets (including retransmits), while
+            // small ACK-only packets can still finish the local send drain.
+            if (holdPeerData && data.byteLength > 128) {
+              const bytes = data.slice();
+              heldDatagrams.push(() => request.relay!.uplink.send(id, bytes));
+            } else request.relay!.uplink.send(id, data);
+          } },
+        } } : {}),
+        onIncoming(channel) {
+          const pending = incoming.get(options.client.identity.deviceId) ?? [];
+          pending.push({ admit: () => request.onIncoming(channel), connection: (channel as unknown as { connection: Connection }).connection });
+          incoming.set(options.client.identity.deviceId, pending);
+        },
+      }),
+    } });
+  });
+  cleanup.push(() => intercepted.mockRestore());
+  const bytes = vi.spyOn(ChannelEvents.prototype, 'data');
+  cleanup.push(() => bytes.mockRestore());
+  const options = { userId: f.bootstrap.ownerCertificate.subject, module: f.module, udp: false, lanDiscovery: false };
+  const host = await AgentNetSocket.open({ ...options, client: f.a });
+  cleanup.push(() => host.close());
+  const controller = await AgentNetSocket.open({ ...options, client: f.b });
+  cleanup.push(() => controller.close());
+  await vi.waitFor(() => expect(host.knowsPeer('b-controller')).toBe(true));
+  // Finish the core handshakes while admission is held on each receiving end.
+  // Neither socket has a local hello yet, so directory events do not auto-dial.
+  await host.dial('b-controller');
+  await controller.dial('a-host');
+  await vi.waitFor(() => {
+    expect(incoming.get('a-host')).toHaveLength(1);
+    expect(incoming.get('b-controller')).toHaveLength(1);
+    expect(host.pathTo('b-controller')).toBe('relay');
+    expect(controller.pathTo('a-host')).toBe('relay');
+  });
+  const business = (socket: AgentNetSocket, remoteControlEnabled: boolean) => {
+    const client = new DeviceLinkClient({ getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'local-node-marker',
+      getHello: () => ({ deviceName: socket.deviceId, platform: 'test', appVersion: 'test', remoteControlEnabled, busy: false }),
+      createWebSocket: () => { setImmediate(() => socket.emit('open')); return socket; },
+      timing: { requestTimeoutMs: 4000 }, logger: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    cleanup.push(() => client.stop()); client.start(); return client;
+  };
+  const hostClient = business(host, true), controllerClient = business(controller, false);
+  await Promise.all([hostClient.waitUntilOnline(3000), controllerClient.waitUntilOnline(3000)]);
+  serve(hostClient);
+  const losing = incoming.get('a-host')![0];
+  await vi.waitFor(() => expect(losing.connection.drained).toBe(true));
+  holdPeerData = mode === 'in-flight';
+  const opening = controllerClient.openLink('a-host', openPayload);
+  if (mode === 'buffered') {
+    await vi.waitFor(() => expect(bytes.mock.calls.some(([chunk]) => Buffer.from(chunk).includes(Buffer.from('link-open')))).toBe(true));
+  } else {
+    // Hold the actual encrypted packet after the sender wrote it, before the
+    // receiver's core sees it. Control ACKs can still drain the losing channel.
+    await vi.waitFor(() => expect(heldDatagrams.length).toBeGreaterThan(0));
+    expect(bytes.mock.calls.some(([chunk]) => Buffer.from(chunk).includes(Buffer.from('link-open')))).toBe(false);
+  }
+  losing.admit();
+  incoming.get('b-controller')![0].admit();
+  if (mode === 'in-flight') {
+    // real-wait: model a packet arriving after local FIN/ACK completion, while
+    // still well inside the transport's existing two-second receive drain.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(losing.connection.closed || losing.connection.drained).toBe(true));
+    expect(bytes.mock.calls.some(([chunk]) => Buffer.from(chunk).includes(Buffer.from('link-open')))).toBe(false);
+    holdPeerData = false;
+    for (const release of heldDatagrams.splice(0)) release();
+  }
+  await opening;
+  expect(await controllerClient.invoke('a-host', { channel: 'test:echo', args: ['first handshake survived'] }))
+    .toMatchObject({ ok: true, result: 'first handshake survived' });
+});
 it.each(['gateway'] as const)('serves real V1 and encrypted V2 clients on one origin with isolated auth (%s)', async (ingress) => {
   const f = await network(false, ingress); serve(f.host);
   await f.controller.openLink('a-host', openPayload);
@@ -227,7 +317,10 @@ it('runs encrypted RPC in isolated workers while the host retains its outbound n
   // RPC assertions only exercised that path after opening the control link. Integration, real worker and relay.
   const hostSocket = f.sockets.find((socket) => socket.deviceId === 'a-host');
   if (!(hostSocket instanceof AgentNetWorkerSocket)) throw new Error('Expected the host transport in a worker');
-  await vi.waitFor(() => expect(hostSocket.peerRoutes()).toMatchObject([{ deviceId: 'b-controller', path: 'relay' }]));
+  // Local hello can finish before peer authentication and Main's route snapshot.
+  // Allow the transport's 3s dial budget plus the 1s snapshot cadence and scheduling
+  // margin, rather than vi.waitFor's default 1s. This is readiness, not a connection SLA.
+  await vi.waitFor(() => expect(hostSocket.peerRoutes()).toMatchObject([{ deviceId: 'b-controller', path: 'relay' }]), { timeout: 5_000 });
   expect(f.host.getPeerLinkSnapshots()).toEqual([]);
   await f.controller.openLink('a-host', openPayload);
   expect(await f.controller.invoke('a-host', { channel: 'test:echo', args: ['worker-business-value'] })).toMatchObject({ ok: true, result: 'worker-business-value' });
@@ -659,6 +752,33 @@ it('tells a directly connected peer right away when the transport closes', async
   channel.onClose(() => { closed = true; });
   await source.close();
   await vi.waitFor(() => expect(closed).toBe(true), { timeout: 2_000 });
+});
+
+it('probes only usable UDP candidates on the IPv4 WASM transport', async () => {
+  const peer = await Endpoint.create({
+    identity: generateIdentity('dual-stack-peer').transportPrivateKey,
+    prologue: 'cindy/agent-net/device-link/2',
+    bind: { address: '127.0.0.1' },
+    accept: { admit: () => true },
+  });
+  cleanup.push(() => peer.close());
+  const peerAddress = peer.address();
+  const ipv6Address = { address: '2001:db8::1', port: peerAddress.port };
+  peer.on('connection', (connection: Connection) => {
+    const control = connection.openStream('interactive');
+    control.write(Buffer.from('C' + JSON.stringify({ candidates: [ipv6Address, peerAddress] }) + '\n'));
+  });
+
+  const probes = vi.spyOn(Connection.prototype, 'probe');
+  cleanup.push(() => probes.mockRestore());
+  const transport = await createCoreTransport({ bindAddress: '127.0.0.1', admit: () => true, onIncoming() {} });
+  cleanup.push(() => transport.close());
+  const id = Buffer.from(peer.publicKey).toString('hex');
+  const channel = await transport.connect({ id, dial: { udp: peerAddress } });
+  expect(channel.path?.()).toBe('direct');
+  await vi.waitFor(() => expect(probes).toHaveBeenCalledWith(peerAddress));
+  expect(probes).not.toHaveBeenCalledWith(ipv6Address);
+  await expect(transport.connect({ id, dial: { udp: ipv6Address } })).rejects.toThrow('no way to reach the peer');
 });
 /** 测试价值（Desktop 通道收正文流的边界）
  * - 生产入口与可观察结果：Desktop worker 与 Node Host 用的 createCoreTransport 通道（CoreChannel）收到对端开的正文流（0x33）。
@@ -1180,9 +1300,53 @@ it('measures both direct and relay RTTs and symmetrically switches a live peer b
 // Integration tier: real signed loopback multicast LAN beacons + Noise UDP,
 // while the relay is stopped before either node opens. Bind both discovery and
 // transport to loopback so the result does not depend on a runner's VPN/LAN route.
-it('rediscovers certified peers on the LAN after both nodes restart without any server', async () => {
+// Coverage gap: a completed dial may close before its asynchronous result is
+// admitted. Hold that result, queue the first real link-open, close the channels,
+// then reject that dial without waiting for another dial or a request timeout.
+// A later independent link-open must be the only request delivered to the host;
+// the failed first request must not linger and flush on that new connection.
+it.each(['normal', 'closed-before-admission'] as const)('rediscovers certified peers on the LAN after both nodes restart without any server (%s)', async mode => {
   const f = await network(true), directory = await f.a.directory();
   f.host.stop(); f.controller.stop(); await f.relay.close();
+  const incoming = new Map<string, { channel: PeerChannel; admit(): void }>();
+  const outgoing = new Map<string, { channel: PeerChannel; admit(): void }>();
+  let holdAdmission = true;
+  let resumeHostDiscovery: (() => void) | undefined;
+  if (mode === 'closed-before-admission') {
+    const open = AgentNetSocket.openWithBindings;
+    const intercepted = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(function (options) {
+      return open.call(AgentNetSocket, { ...options, bindings: { ...options.bindings,
+        // This controlled case binds its transport to loopback. Use the real
+        // signed UDP discovery on that same interface; Node's combined factory
+        // also accepts Bonjour addresses from other, unreachable interfaces.
+        createDiscovery: request => new LanDiscovery({ ...request,
+          identity: options.client.identity.deviceId === 'a-host' ? f.a.identity : f.b.identity,
+          interfaceAddress: '127.0.0.1',
+          onCandidate(id, address) {
+            // Start the guest's first dial before allowing the host to dial.
+            // Real LAN discovery need not complete two simultaneous handshakes.
+            if (holdAdmission && options.client.identity.deviceId === 'a-host') {
+              resumeHostDiscovery = () => request.onCandidate(id, address);
+            } else request.onCandidate(id, address);
+          },
+        }),
+        createTransport: async request => {
+          const transport = await options.bindings.createTransport({ ...request,
+            onIncoming(channel) {
+              if (holdAdmission) incoming.set(options.client.identity.deviceId, { channel, admit: () => request.onIncoming(channel) });
+              else request.onIncoming(channel);
+            },
+          });
+          return { ...transport, async connect(entry) {
+            const channel = await transport.connect(entry);
+            if (!holdAdmission) return channel;
+            return new Promise<PeerChannel>(resolve => outgoing.set(options.client.identity.deviceId, { channel, admit: () => resolve(channel) }));
+          } };
+        },
+      } });
+    });
+    cleanup.push(() => intercepted.mockRestore());
+  }
   const opened: AgentNetSocket[] = [];
   const makeOffline = (api: AgentNetClient, remoteControlEnabled: boolean) => {
     const client = new DeviceLinkClient({ getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'local',
@@ -1195,9 +1359,33 @@ it('rediscovers certified peers on the LAN after both nodes restart without any 
     cleanup.push(() => client.stop()); client.start(); return client;
   };
   const host = makeOffline(f.a, true), guest = makeOffline(f.b, false); serve(host);
+  const receivedOpens: string[] = [];
+  host.onFrame(frame => { if (frame.kind === 'link-open' && frame.id) receivedOpens.push(frame.id); });
   await Promise.all([host.waitUntilOnline(3000), guest.waitUntilOnline(3000)]);
+  if (mode === 'closed-before-admission') {
+    await vi.waitFor(() => {
+      expect(outgoing.has('b-controller')).toBe(true);
+      expect(incoming.has('a-host')).toBe(true);
+    }, { timeout: 8000 });
+    const firstOpening = guest.openLink('a-host', openPayload);
+    const rejected = expect(firstOpening).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+    // Both ends of the guest's handshake completed; close them before either
+    // application socket admits the channel. A reverse dial is not required.
+    outgoing.get('b-controller')!.channel.close({ drain: false });
+    incoming.get('a-host')!.channel.close({ drain: false });
+    outgoing.get('b-controller')!.admit();
+    incoming.get('a-host')!.admit();
+    await rejected;
+    expect(receivedOpens).toEqual([]);
+    // Only after the failed request settled, establish an independent route:
+    // the old request must not be delivered when that route appears.
+    holdAdmission = false;
+    expect(resumeHostDiscovery).toBeDefined();
+    resumeHostDiscovery!();
+  }
   await vi.waitFor(() => expect(opened.some((s) => s.pathTo('a-host') === 'direct')).toBe(true), { timeout: 8000 });
   await guest.openLink('a-host', openPayload);
+  expect(receivedOpens).toHaveLength(1);
   expect(await guest.invoke('a-host', { channel: 'test:echo', args: ['cold-start-offline'] })).toMatchObject({ ok: true, result: 'cold-start-offline' });
 });
 

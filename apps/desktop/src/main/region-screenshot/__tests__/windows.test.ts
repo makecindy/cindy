@@ -401,6 +401,97 @@ describe('screenshot window lifecycle', () => {
     expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
   });
 
+  // 依据：无 snapshot helper 时自动滚动和按键采集不可用，但旧逻辑仍把 auto 按钮放进命中区并暴露可用入口。
+  // 覆盖缺口：已有自动滚动测试只测有 helper 场景。最小失败输入：isAvailable() 返回 false 时启动 scroll/video。
+  // tier: unit。
+  it('gates live capture capabilities and auto-scroll hit area by snapshot helper availability', async () => {
+    const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
+    mocks.screen.getAllDisplays.mockReturnValue([largeDisplay]);
+    const overlay = pool.ensure(largeDisplay)!;
+    const owner = overlay.window.webContents;
+    pool.markShellReady(owner, owner.mainFrame);
+    const bitmap = { width: 400, height: 300, data: new Uint8Array(400 * 300 * 4) };
+    const crop = { getSize: () => ({ width: 400, height: 300 }), toBitmap: () => Buffer.from(bitmap.data), resize: () => crop };
+    const source = { getSize: () => ({ width: 1280, height: 900 }), toBitmap: () => Buffer.alloc(1280 * 900 * 4), crop: () => crop } as unknown as NativeImage;
+    const keys = vi.fn(async () => ['Ctrl']);
+    const target = { handle: 99, pid: 1, rect: [0, 0, 1280, 900] as [number, number, number, number] };
+    const unavailableHelper = {
+      isAvailable: () => false,
+      scroll: vi.fn(async () => true),
+      scrollTarget: vi.fn(async () => target),
+      keys,
+    } as unknown as SnapshotHelper;
+
+    const scrollSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: unavailableHelper,
+      windows: [target],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    try {
+      await scrollSession.open();
+      scrollSession.painted(owner, owner.mainFrame, scrollSession.token);
+      const cursorSpy = vi.spyOn(mocks.screen, 'getCursorScreenPoint').mockReturnValue({ x: 0, y: 0 });
+      const begin = scrollSession.startLive(owner, owner.mainFrame, scrollSession.token, 'scroll', { x: 100, y: 100, width: 400, height: 300 });
+      expect(begin?.capabilities).toEqual({ autoScroll: false, keys: false });
+      expect(scrollSession.autoScroll(owner, owner.mainFrame, scrollSession.token, true)).toBe(false);
+      // Moving over the hidden auto button area must remain click-through; actions stays interactive.
+      const autoRect = begin!.scrollLayout!.auto;
+      const actionsRect = begin!.scrollLayout!.actions;
+      cursorSpy.mockReturnValue({ x: autoRect.x + 1, y: autoRect.y + 1 });
+      await vi.advanceTimersByTimeAsync(35);
+      expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(true, { forward: true });
+      cursorSpy.mockReturnValue({ x: actionsRect.x + 1, y: actionsRect.y + 1 });
+      await vi.advanceTimersByTimeAsync(35);
+      expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
+    } finally {
+      scrollSession.close();
+    }
+
+    const videoSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: unavailableHelper,
+      windows: [target],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    try {
+      await videoSession.open();
+      videoSession.painted(owner, owner.mainFrame, videoSession.token);
+      const begin = videoSession.startLive(owner, owner.mainFrame, videoSession.token, 'video', { x: 100, y: 100, width: 400, height: 300 });
+      expect(begin?.capabilities).toEqual({ autoScroll: false, keys: false });
+      mocks.liveCapture.mockResolvedValueOnce(bitmap);
+      const frame = await videoSession.liveFrame(owner, owner.mainFrame, videoSession.token, true);
+      expect(frame?.keys).toBeNull();
+      expect(keys).not.toHaveBeenCalled();
+    } finally {
+      videoSession.close();
+    }
+
+    const availableSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: { ...unavailableHelper, isAvailable: () => true } as unknown as SnapshotHelper,
+      windows: [target],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    try {
+      await availableSession.open();
+      availableSession.painted(owner, owner.mainFrame, availableSession.token);
+      const begin = availableSession.startLive(owner, owner.mainFrame, availableSession.token, 'scroll', { x: 100, y: 100, width: 400, height: 300 });
+      expect(begin?.capabilities).toEqual({ autoScroll: true, keys: false });
+    } finally {
+      availableSession.close();
+    }
+  });
+
   // 用户反馈开始录制时整屏抖动。Electron macOS 的 blur 会 orderOut 再 orderBack，
   // 现有首帧测试未覆盖开始采集时的层级切换。最小输入：已显示的面板开始采集。
   // tier: unit；内存窗口模拟原生 blur 的显隐，不能让采集开始重排正在显示的面板。

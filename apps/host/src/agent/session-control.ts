@@ -311,5 +311,5 @@ export function createHostSessionControl(ports: {
       write(params.targetSessionId, check => service.moveQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
     isSelfDeviceId: ports.isSelfDeviceId,
   };
-  return controlled;
+  return { ...controlled, readLocalActivity: activity };
 }

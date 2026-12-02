@@ -54,6 +54,8 @@ const h = vi.hoisted(() => ({
   pool: null as import('../../../shared/subscriptionAccounts.js').SubscriptionPoolConfig | null,
   claudePool: null as import('../../../shared/subscriptionAccounts.js').SubscriptionPoolConfig | null,
   claudeModelRefresh: vi.fn<() => Promise<boolean>>(async () => false),
+  codexModelRefresh: vi.fn<() => Promise<void>>(async () => undefined),
+  poolRead: vi.fn<() => Promise<void>>(async () => undefined),
   legacyLoggedIn: new Set<string>(),
   /** `${kind}:${accountId}` -> provider the account belongs to (placement.ts); absent = built-in. */
   placement: {} as Record<string, string>,
@@ -67,6 +69,7 @@ const h = vi.hoisted(() => ({
   openAiSiblingHealthy: false,
   retainedOpenAiModels: null as import('@cindy/model-providers').CatalogModel[] | null,
   poolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
+  claudePoolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
   poolModelsByProvider: {} as Record<string, import('@cindy/model-providers').CatalogModel[]>,
   boundPoolModelsByProvider: {} as Record<string, import('@cindy/model-providers').CatalogModel[]>,
   boundAccountIdsByProvider: {} as Record<string, string[]>,
@@ -108,6 +111,12 @@ vi.mock('../../subscription-accounts/placement.js', async (importOriginal) => {
       if (h.placementError) throw h.placementError;
       return h.actualPlacement ? actual.readCreatedSubscriptionProvidersIfReadable() : h.created;
     },
+    // Same-module lexical calls in the actual resolver do not see the fixture's
+    // exported readCreatedSubscriptionProviders replacement above.
+    resolveSubscriptionPoolProvider: (id: string | null | undefined) =>
+      !h.actualPlacement && id && h.created[id]
+        ? { kind: h.created[id].kind, providerId: id, ownAccount: h.created[id].account, created: true }
+        : actual.resolveSubscriptionPoolProvider(id),
   };
 });
 vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
@@ -119,18 +128,20 @@ vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
       id === 'openai' && h.retainedOpenAiModels ? h.openAiSiblingHealthy || options?.includeLastConfirmed === true : h.poolConnectionByProvider[id]
       ? h.poolConnectionByProvider[id][options?.includeBoundAccounts ? 'bound' : 'serving']
       : (h.created[id] || h.pool?.legacyCodexAccounts?.[id]
-        ? h.refreshed.has(id) || h.legacyLoggedIn.has(id) : Boolean(h.pool && !h.pool.disconnected)),
+        ? h.refreshed.has(id) || h.legacyLoggedIn.has(id)
+        : Boolean(id === 'anthropic' ? h.claudePool && !h.claudePool.disconnected : h.pool && !h.pool.disconnected)),
     hasUnavailableSubscriptionPoolAccount: (id: string) => id === 'openai' && h.retainedOpenAiModels !== null,
     lastConfirmedSubscriptionModelsAt: (id: string) => id === 'openai' && h.retainedOpenAiModels ? 123 : undefined,
     // No real CLI homes here: a read only records which provider was read.
     refreshSubscriptionPool: async (id: string) => {
+      await h.poolRead();
       h.refreshed.add(id);
       if (h.poolRefreshError) throw h.poolRefreshError;
       return { providerId: id, configured: true, strategy: 'expiring' as const, accounts: [] };
     },
-    refreshSubscriptionPoolCodexModels: async () => undefined,
+    refreshSubscriptionPoolCodexModels: h.codexModelRefresh,
     refreshSubscriptionPoolClaudeModels: h.claudeModelRefresh,
-    readSubscriptionPoolClaudeModels: () => null,
+    readSubscriptionPoolClaudeModels: () => h.claudePoolModels,
     readSubscriptionPoolCodexModels: (providerId = 'openai', options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) =>
       (providerId === 'openai' && h.retainedOpenAiModels ? [
         ...(options?.includeLastConfirmed ? h.retainedOpenAiModels : []),
@@ -396,6 +407,116 @@ function activeMarker(): string | undefined {
 }
 
 describe('provider catalog realm reload', () => {
+  // G7, unit. Real desktop provider-list wiring: earlier tests held only the Claude
+  // model probe, leaving account/read, Codex model/list and picker preflight uncovered.
+  // A single pending upstream read must leave all concurrent directory readers usable;
+  // draining it must make the next snapshot see the newly discovered models.
+  it.each([
+    { kind: 'openai', stage: 'account', picker: false },
+    { kind: 'openai', stage: 'models', picker: false },
+    { kind: 'openai', stage: 'account', picker: true },
+    { kind: 'openai', stage: 'models', picker: true },
+    { kind: 'anthropic', stage: 'account', picker: false },
+    { kind: 'anthropic', stage: 'models', picker: true },
+  ] as const)('returns snapshots while $kind $stage hangs (picker=$picker)', async ({ kind, stage, picker }) => {
+    const previous = getActiveCatalog();
+    const previousOwner = h.owner;
+    h.owner = `g7-${kind}-${stage}-${picker}`;
+    const pool = { strategy: 'expiring' as const, accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    if (kind === 'openai') h.pool = pool;
+    else h.claudePool = pool;
+    const model = { id: 'g7-known', name: 'Known', contextWindow: 100_000, efforts: [], defaultEffort: null };
+    if (kind === 'openai') h.poolModels = [model];
+    else h.claudePoolModels = [model];
+    let release!: () => void;
+    const upstream = new Promise<void>(resolve => { release = resolve; });
+    h.poolRead.mockClear();
+    h.codexModelRefresh.mockClear();
+    h.claudeModelRefresh.mockClear();
+    if (stage === 'account') h.poolRead.mockImplementation(() => upstream);
+    const publish = async () => {
+      if (stage === 'models') await upstream;
+      const next = [{ ...model, id: 'g7-updated' }];
+      if (kind === 'openai') h.poolModels = next;
+      else h.claudePoolModels = next;
+    };
+    if (kind === 'openai') h.codexModelRefresh.mockImplementation(publish);
+    else h.claudeModelRefresh.mockImplementation(async () => { await publish(); return true; });
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    let completed = 0;
+    const reads = Array.from({ length: 65 }, () => service.listProviders({
+      allowSideEffects: false, waitForDiscovery: true,
+      ...(picker ? { picker: { scope: 'available' as const } } : {}),
+    }).then(rows => { completed++; return rows; }));
+    // The same confirmed snapshot also keeps trusted warm-page reads fast.
+    reads.push(service.listProviders({ allowSideEffects: true }).then(rows => { completed++; return rows; }));
+    try {
+      await vi.waitFor(() => expect(completed).toBe(66));
+      const rows = await Promise.all(reads);
+      const agent = kind === 'openai' ? 'codex' : 'claude-code';
+      expect(rows[0].find(p => p.id === kind)?.models[agent]?.map(m => m.id)).toContain(model.id);
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      const modelRefresh = kind === 'openai' ? h.codexModelRefresh : h.claudeModelRefresh;
+      if (stage === 'models') expect(modelRefresh).toHaveBeenCalledTimes(1);
+      await service.listProviders({ snapshotOnly: true, picker: { scope: 'available' } });
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      release();
+      await service.discoverProviders!();
+      expect((await service.listProviders()).find(p => p.id === kind)?.models[agent]?.[0].id).toBe('g7-updated');
+    } finally {
+      release();
+      await Promise.all(reads);
+      h.poolRead.mockReset().mockResolvedValue(undefined);
+      h.codexModelRefresh.mockReset().mockResolvedValue(undefined);
+      h.claudeModelRefresh.mockReset().mockResolvedValue(false);
+      h.pool = null;
+      h.claudePool = null;
+      h.poolModels = null;
+      h.claudePoolModels = null;
+      h.owner = previousOwner;
+      setActiveCatalog(previous);
+    }
+  });
+  // G7, unit: a failed account read must not be amplified by guest retries, and an
+  // old owner's completed account read must not start model discovery as the next owner.
+  // Existing realm cases guard catalog downloads, not these chained pool probes.
+  it('backs off failed pool reads and retires old-owner discovery before its next phase', async () => {
+    const previousOwner = h.owner;
+    h.owner = 'g7-backoff';
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    h.poolRead.mockReset().mockRejectedValue(new Error('offline'));
+    h.codexModelRefresh.mockClear();
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    vi.useFakeTimers();
+    let release!: () => void;
+    try {
+      await service.listProviders();
+      await vi.advanceTimersByTimeAsync(0);
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await service.listProviders();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.poolRead).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(2);
+      h.owner = 'g7-pending-owner';
+      h.poolRead.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(3);
+      h.owner = 'g7-next-owner';
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.codexModelRefresh).not.toHaveBeenCalled();
+    } finally {
+      release?.();
+      vi.useRealTimers();
+      h.poolRead.mockReset().mockResolvedValue(undefined);
+      h.pool = null;
+      h.owner = previousOwner;
+    }
+  });
   // Unit: all task/provider consumers share this reader. A pending Claude SDK query
   // must not hold Codex/API/remote catalog reads; only explicit discovery waits for it.
   it('keeps ordinary provider reads responsive while Claude discovery is pending', async () => {
@@ -407,7 +528,7 @@ describe('provider catalog realm reload', () => {
     let explicitDone = false;
     const service = getDesktopProviderService({ allowSideEffects: false });
     const ordinary = service.listProviders({ allowSideEffects: false }).then(result => { ordinaryDone = true; return result; });
-    const explicit = service.listProviders({ allowSideEffects: false, waitForDiscovery: true }).then(() => { explicitDone = true; });
+    const explicit = service.discoverProviders!({ allowSideEffects: false }).then(() => { explicitDone = true; });
     try {
       await vi.waitFor(() => expect(ordinaryDone).toBe(true));
       expect(h.claudeModelRefresh).toHaveBeenCalled();
@@ -713,7 +834,7 @@ describe('provider catalog realm reload', () => {
       await refreshCustomProvidersIntoCatalog();
       const service = getDesktopProviderService({ allowSideEffects: false });
       const created = async (snapshotOnly: boolean) =>
-        (await service.listProviders({ snapshotOnly })).find(provider => provider.id === 'openai-sub-fixture');
+        (await service.listProviders({ allowSideEffects: true, snapshotOnly })).find(provider => provider.id === 'openai-sub-fixture');
       expect((await created(true))?.connected).toBe(false);
       activeCatalogForHostParity.setOpenAiImagesApiKeyConfigured(true);
       expect(await created(false)).toMatchObject({

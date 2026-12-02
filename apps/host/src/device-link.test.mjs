@@ -40,7 +40,7 @@ import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-l
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostGroupEntry } from './agent/group-entry.ts';
-import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
@@ -296,6 +296,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       return { deferred: true };
     },
     input: {
+      updateText: async (sessionId, clientId, text, opts) => ({ sessionId, clientId, text, opts }),
+      setEditLock: async (sessionId, clientId, locked, opts) => ({ sessionId, clientId, locked, opts }),
       projection: async sessionId => ({
         sessionId, pendingQueue: sessionId === 'outbox-task' ? outboxPending : [],
         turnInProgress: false, clearBoundaryMs: null,
@@ -964,6 +966,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       'another member’s private computer notice stays out of the list preview');
     assert.equal(chat?.data?.supportsGroupExecution, false);
     assert.equal(chat?.data?.round.canStop, false);
+    const newController = { ...client, primitives: [...client.primitives, BOT_GROUP_EXECUTION_PRIMITIVE] };
+    const stillReadOnly = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL, args: [{ client: newController, ref }] });
+    assert.equal(stillReadOnly.ok, true, JSON.stringify(stillReadOnly));
+    assert.equal(stillReadOnly.result.blocks[0].primitive, BOT_GROUP_READ_ONLY_PRIMITIVE);
     assert.equal(hasGroupViewer(groupId), false, 'a legacy link is not a focused group viewer');
     const update = input => clients[2].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
       args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'update', resourceRef: ref, input }] });
@@ -1296,8 +1302,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
    * peer can refuse an ineligible run with UNSUPPORTED_CAPABILITY. Tier: integration.
    */
   await t.test('mobile Pi control adapter routes four actions and separates old channel from capability refusal', async t => {
-    const target = { deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
-    const detail = { parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
+    const target = { provider: 'pi', deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
+    const detail = { provider: 'pi', parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
     const mobileInvoke = async (deviceId, channel, args, options) => {
       options?.preSend?.();
       const reply = await clients[0].invoke(deviceId, { channel, args });
@@ -1577,6 +1583,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const unsupported = await clients[2].invoke('host', { channel: 'maker:session:prewarm',
     args: ['task', { purpose: 'pi-skill-dispatch', workingDir: '/project', model: 'pi-test', pendingPiRoute: { agentDeviceId: 'other' } }] });
   assert.equal(unsupported.ok, false);
+
+  // PR 13686 / integration: Desktop falls back to update-text after full editing is declined.
+  const editOpts = { expectedClearBoundaryMs: null };
+  const editArgs = ['task', 'queued'];
+  const controller = clients[2];
+  const fullEdit = await controller.invoke('host', { channel: 'maker:input:update-content', args: [...editArgs, { text: 'edited' }] });
+  assert.equal(fullEdit.error?.code, 'CHANNEL_NOT_ALLOWED');
+  const editLock = await controller.invoke('host', { channel: 'maker:input:set-edit-lock', args: [...editArgs, true, editOpts] });
+  assert.deepEqual(editLock.result, { sessionId: 'task', clientId: 'queued', locked: true, opts: editOpts });
+  const edit = await controller.invoke('host', { channel: 'maker:input:update-text', args: [...editArgs, 'edited', null, null, editOpts] });
+  assert.deepEqual(edit.result, { sessionId: 'task', clientId: 'queued', text: 'edited', opts: editOpts });
 
   // A phone asks the v1 channel, as the desktop answers it: flat USD fields, CNY quotes left out.
   const v1 = await clients[0].invoke('host', { channel: 'maker:usage:model-pricing', args: [] });

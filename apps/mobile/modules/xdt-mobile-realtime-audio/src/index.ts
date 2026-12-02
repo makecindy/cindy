@@ -34,6 +34,8 @@ export type XdtMobileRealtimeAudioStartOptions = {
   captureId?: string;
   /** Enable full-duplex hardware AEC + streaming PCM playback for companion voice calls. */
   voiceProcessing?: boolean;
+  /** Keep full-duplex voice-call capture alive across phone backgrounding (active CarPlay calls only). */
+  allowBackground?: boolean;
   /** Downlink PCM16 playback sample rate (defaults to 24000 Hz for Realtime APIs). */
   playbackSampleRate?: number;
 };
