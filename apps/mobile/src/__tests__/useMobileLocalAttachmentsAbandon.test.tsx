@@ -22,6 +22,7 @@ const runtime = vi.hoisted(() => ({
   pickCamera: vi.fn(),
   pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
+  deleteFile: vi.fn(async () => undefined),
   durablePreviewUri: null as string | null,
 }));
 
@@ -49,7 +50,7 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({
 }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
-  deleteAsync: async () => undefined,
+  deleteAsync: runtime.deleteFile,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
   retainComposerAttachmentFile: async (_owner: string, id: string) => `file:///stage/${id}`,
@@ -87,6 +88,8 @@ beforeEach(() => {
   runtime.pickCamera.mockReset();
   runtime.pickLibrary.mockReset();
   runtime.pickDocument.mockReset();
+  runtime.deleteFile.mockReset();
+  runtime.deleteFile.mockResolvedValue(undefined);
   runtime.durablePreviewUri = null;
   root = createRoot(document.createElement('div'));
 });
@@ -513,4 +516,25 @@ it('keeps the pipeline sign-in prompt instead of collapsing it to generic copy',
   expect(harness.options.onError).toHaveBeenCalledWith(
     signInPrompt, { uploadLocalId: expect.any(String) },
   );
+});
+
+it('defers candidate.cleanupLocalUris until unmount without deleting unowned file URIs directly', async () => {
+  const harness = mount('session-a');
+  const cleanup = vi.fn(async () => undefined);
+  act(() => harness.first.enqueueUploads([{
+    kind: 'image',
+    uri: 'file:///photos/original.png',
+    name: 'original.png',
+    size: 1000,
+    mimeType: 'image/png',
+    cleanupLocalUris: cleanup,
+  }], { token: 'token' }));
+  await act(async () => { await flush(); });
+  await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+  // Without a durable preview replacement, cleanup waits until unmount.
+  expect(cleanup).not.toHaveBeenCalled();
+  act(() => root.unmount());
+  expect(cleanup).toHaveBeenCalledExactlyOnceWith(['file:///photos/original.png']);
+  // Only staging file should be deleted directly; candidate's unowned photo URI goes through cleanupLocalUris.
+  expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/original.png', expect.anything());
 });

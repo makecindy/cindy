@@ -5,7 +5,10 @@ import { Linking, Platform } from 'react-native';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { i18n } from '@/i18n';
-import { planMobileImageLongEdgeResize } from '@/session/mobileImagePreprocess';
+import {
+  MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
+  planMobileImageLongEdgeResize,
+} from '@/session/mobileImagePreprocess';
 import { canBrowsePhotoLibraryDirectly } from '@/session/photoLibraryPolicy';
 
 /** Context 面板媒体列表的单个资产(展示 + 附加所需的最小字段)。 */
@@ -204,9 +207,19 @@ async function getAssetInfoWithTimeout(assetId: string): Promise<MediaLibrary.As
  * 转 JPEG 的同一次 manipulate 里顺带把长边压到上传上限(见 mobileImagePreprocess),
  * 避免「先转码再降采样」两次有损编码;optimized=true 告知调用方不必再 preprocess。
  */
+async function statLocalFileSize(uri: string): Promise<number> {
+  try {
+    const { getInfoAsync } = await import('expo-file-system/legacy');
+    const info = await getInfoAsync(uri);
+    return info.exists && typeof info.size === 'number' && Number.isFinite(info.size) ? info.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function resolveContextSheetMediaAssetForUpload(
   asset: ContextSheetMediaAsset,
-): Promise<{ uri: string; filename: string; width?: number; height?: number; optimized?: boolean }> {
+): Promise<{ uri: string; filename: string; width?: number; height?: number; size?: number; optimized?: boolean }> {
   let info: MediaLibrary.AssetInfo | undefined;
   try {
     info = await getAssetInfoWithTimeout(asset.id);
@@ -222,6 +235,10 @@ export async function resolveContextSheetMediaAssetForUpload(
   const height = typeof info?.height === 'number' ? info.height : asset.height;
   if (!HEIC_EXT_PATTERN.test(asset.filename) && !HEIC_EXT_PATTERN.test(uri)) {
     return { filename: asset.filename, uri, width, height };
+  }
+  const size = await statLocalFileSize(uri);
+  if (size > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) {
+    return { filename: asset.filename, uri, width, height, size };
   }
   const context = ImageManipulator.manipulate(uri);
   const resize = planMobileImageLongEdgeResize(width, height);
