@@ -13,6 +13,7 @@
   "usageTitle": "Resumo de utilização",
   "usageOnlyDevice": "Apenas {{name}}",
   "usagePlans": "Quotas disponíveis",
+  "usagePlanExpiresAt": "O plano expira em {{time}}",
   "usageBudget": "Orçamento restante do período",
   "usageWaiting": "As quotas e a utilização de hoje aparecem assim que o seu computador se ligar",
   "usageUpdateDesktop": "Atualize o Cindy no seu computador para ver a utilização",

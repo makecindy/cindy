@@ -56,6 +56,7 @@ export function buildUsageWidgetSnapshot(
       emphasized: cell.emphasized,
       when: cell.when,
       resetsAtMs: cell.resetsAtMs ?? null,
+      ...(cell.planExpiresAtMs !== undefined ? { planExpiresAtMs: cell.planExpiresAtMs } : {}),
       ...(cell.stale ? { stale: true } : {}),
       ...(cell.unusedAtReset ? { unusedAtReset: true } : {}),
       ...(detail ? {

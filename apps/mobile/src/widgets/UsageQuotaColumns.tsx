@@ -13,6 +13,10 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconStroke, spacing, textStyles } from '@/theme/tokens';
 
 type Strings = MobileUsageWidgetSnapshot['strings'];
+// The verified Qoder plugin is a local install. Quota snapshots may prefix its
+// device or append an account suffix, but the plugin instance and harness stay exact.
+const QODER_SOURCE_ID = /^(?:remote:[^:]+:)?acp-plugin:_ns__local__cindy-qoder-acp:qoder(?:~[a-z0-9]{8})?(?::account:[^:]+)?$/;
+
 const providerMarks = { claude: 'anthropic', codex: 'openai', grok: 'xai', cindy: 'cindy', kimi: undefined };
 
 function resetLabel(source: Source, now: number, strings: Strings, compact: boolean, expired: string) {
@@ -76,7 +80,7 @@ function QuotaTube({ source, small, stale, panel, opening }: {
 export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, locale = 'en-US' }: {
   sources: Source[]; strings: Strings; compact?: boolean; stale?: boolean; palette?: 'widget' | 'panel'; opening?: boolean; locale?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const s = useThemedStyles(styles);
   const [now, setNow] = useState(Date.now);
@@ -100,8 +104,17 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
       const when = resetLabel(source, now, strings, compact, expired);
       const level = resetTimeLevel((source.resetsAtMs ?? 0) - now, !source.stale && !!source.unusedAtReset);
       const fullWhen = compact ? resetLabel(source, now, strings, false, expired) : when;
+      const expiry = source.planExpiresAtMs ?? 0;
+      const planExpiry = !compact && Number.isSafeInteger(expiry) && expiry > 0 && expiry <= 8.64e15
+        ? t('devices.usagePlanExpiresAt', {
+          time: new Date(expiry).toLocaleString(i18n.language, {
+            year: 'numeric', month: 'short', day: 'numeric',
+            hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+          }),
+        })
+        : undefined;
       return <View key={source.id} style={[s.column, { width: `${100 / columns}%` }]} accessible
-        accessibilityLabel={[source.name, value + (unit ?? ''), fullWhen].filter(Boolean).join(', ')}>
+        accessibilityLabel={[source.name, value + (unit ?? ''), fullWhen, planExpiry].filter(Boolean).join(', ')}>
         <Text style={[s.value, compact && s.smallValue]} adjustsFontSizeToFit numberOfLines={1}>
           {opening && source.value != null ? <CountUp text={value} locale={locale} delay={index * TUBE_STAGGER} play /> : value}
           {unit && !source.reserve && <Text style={s.unit}>{unit}</Text>}
@@ -109,12 +122,15 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
         {hasCreditUnit && <Text numberOfLines={1} style={s.unit}>{source.reserve ? unit : ' '}</Text>}
         <QuotaTube source={source} small={compact} stale={stale || !!source.stale} panel={palette === 'panel'} opening={opening ? index : undefined} />
         <View style={[s.identity, compact && s.stackedIdentity]}>
-          {isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)
-            ? <PluginEngineMark iconDataUrl={ANTIGRAVITY_MARK_DATA_URL} tint={colors.textPrimary} />
-            : <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary}
-                logoKind={source.logo ? providerMarks[source.logo] : undefined} providerId={source.logo === 'kimi' ? 'kimi-coding' : undefined} />}
+          {QODER_SOURCE_ID.test(source.id)
+            ? <PluginEngineMark bundledIcon={require('../../assets/brand-marks/qoder.png')} />
+            : isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)
+              ? <PluginEngineMark iconDataUrl={ANTIGRAVITY_MARK_DATA_URL} tint={colors.textPrimary} />
+              : <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary}
+                  logoKind={source.logo ? providerMarks[source.logo] : undefined} providerId={source.logo === 'kimi' ? 'kimi-coding' : undefined} />}
           <Text numberOfLines={compact ? 1 : 2} style={[s.name, compact && s.centerName]}>{source.name}</Text>
         </View>
+        {planExpiry && <Text style={s.expiry}>{planExpiry}</Text>}
         {!!when && <Text numberOfLines={compact ? 1 : 2} style={[s.when, level === 'crit' && s.quotaResetCrit, level === 'warn' && s.quotaResetWarn]}>{when}</Text>}
       </View>;
     })}
@@ -133,5 +149,6 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   quotaResetCrit: { color: c.quotaBarCrit },
   quotaResetWarn: { color: c.quotaBarWarn },
   name: { ...textStyles.caption, color: c.textPrimary, flexShrink: 1 },
+  expiry: { ...textStyles.footnote, fontWeight: fontWeight.regular, color: c.textSecondary, textAlign: 'center' },
   when: { ...textStyles.caption, color: c.textSecondary, textAlign: 'center', fontVariant: ['tabular-nums'] },
 });

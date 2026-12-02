@@ -60,6 +60,8 @@ export interface MobileUsageWidgetSource {
   when: string;
   /** Reset of the window the tube shows, so the widget can keep the countdown current. */
   resetsAtMs: number | null;
+  /** Subscription expiry, separate from the reset of the displayed quota window. */
+  planExpiresAtMs?: number;
   /** Last reading of a computer that is offline now; `when` says how old it is. */
   stale?: boolean;
   /** Will reset with quota unused at the current pace: the widget colors the reset time by how

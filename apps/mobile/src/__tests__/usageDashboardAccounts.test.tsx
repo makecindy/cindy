@@ -13,7 +13,9 @@ const sync = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('@/widgets/usageWidgetSync', () => ({
   automaticUsageState: () => sync.state, readUsageWidgetStore: () => null, subscribeUsageWidgetStore: () => () => {},
 }));
-vi.mock('@/session/MobileProviderMark', () => ({ MobileProviderMark: () => null }));
+vi.mock('@/session/MobileProviderMark', () => ({
+  MobileProviderMark: ({ name }: { name: string }) => <span data-monogram={name} />,
+}));
 // Reduce Motion as the phone last reported it; null is "not known yet".
 const motion = vi.hoisted(() => ({ reduced: true as boolean | null }));
 vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => motion.reduced }));
@@ -34,19 +36,20 @@ vi.mock('react-native-svg', () => ({
   Defs: () => null, ClipPath: () => null, LinearGradient: () => null, Stop: () => null,
 }));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { time?: string }) => options?.time ? key + ' ' + options.time : key, i18n: { language: 'en' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
 vi.mock('react-native', () => ({
   // Chart segments carry their series color as an inline background.
   View: ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } }) =>
     <div data-fill={style?.backgroundColor}>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
+  Image: ({ source }: { source: string }) => <img alt="" src={source} />,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 // Every theme color resolves to its own token name, so assertions can name colors.
 vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: new Proxy({}, { get: (_, token) => token }) }), useThemedStyles: () => ({}),
-  iconSize: { sm: 16 },
+  iconSize: { sm: 16 }, radius: { micro: 2 },
 }));
 
 const subscription: Source = { id: 'plan', kind: 'subscription', name: 'Claude Pro', logo: null,
@@ -107,6 +110,42 @@ describe('widget quota countdowns', () => {
     expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli', name: 'Office Mac', detail }))
       .toContain(ANTIGRAVITY_MARK_PATH);
     expect(columns(legacy)).not.toContain(ANTIGRAVITY_MARK_PATH);
+  });
+  // Unit: exercise the rendered quota column with only snapshot data. The
+  // stable source ID still works when its name is masked or an account is pooled.
+  it('renders the bundled Qoder mark and keeps the same-name fallback and percentage', () => {
+    const pngLoader = require.extensions['.png'];
+    require.extensions['.png'] = (module, filename) => { module.exports = filename; };
+    try {
+      const source = { ...subscription, value: '93', unit: '%', name: 'Qoder', monogram: 'Q' };
+      const id = 'acp-plugin:_ns__local__cindy-qoder-acp:qoder';
+      for (const [sourceId, compact] of [[id, false], [`remote:computer:${id}:account:second`, true]] as const) {
+        const html = columns({ ...source, id: sourceId, name: compact ? 'Work account' : 'Antigravity' }, compact);
+        const body = new DOMParser().parseFromString(html, 'text/html').body;
+        expect(body.querySelector('img')?.getAttribute('src')).toMatch(/brand-marks\/qoder\.png$/);
+        expect(body.textContent).toContain('93%');
+      }
+      const fallback = columns({ ...source, id: 'acp-plugin:unrelated:qoder' });
+      expect(fallback).toContain('data-monogram="Q"');
+      expect(fallback).not.toContain('<img');
+    } finally {
+      if (pngLoader) require.extensions['.png'] = pngLoader;
+      else delete require.extensions['.png'];
+    }
+  });
+  // Unit: the full card keeps the organization quota and adds the separate
+  // subscription deadline. A legacy snapshot has no deadline line.
+  it('shows plan expiry alongside 93% without treating it as a quota reset', () => {
+    const source = { ...subscription, value: '93', fill: 0.9265 };
+    const planExpiresAtMs = Date.UTC(2026, 11, 22, 16);
+    const text = (input: Source) => new DOMParser().parseFromString(columns(input), 'text/html').body.textContent;
+    expect(text(source)).not.toContain('devices.usagePlanExpiresAt');
+    const rendered = text({ ...source, planExpiresAtMs });
+    expect(rendered).toContain('93%');
+    expect(rendered).toContain('devices.usagePlanExpiresAt ' + new Date(planExpiresAtMs).toLocaleString('en', {
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    }));
+    expect(rendered).not.toContain('session.menu.usage.awaitingRefresh');
   });
   it('uses the reset deadline in both layouts and rounds compact durations to the largest unit', () => {
     const source = { ...subscription, when: 'old time', resetsAtMs: Date.now() + 36 * 3_600_000 + 30_000 };

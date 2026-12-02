@@ -13,6 +13,7 @@
   "usageTitle": "Aperçu de l’utilisation",
   "usageOnlyDevice": "{{name}} uniquement",
   "usagePlans": "Quotas restants",
+  "usagePlanExpiresAt": "Expiration du forfait : {{time}}",
   "usageBudget": "Budget restant pour la période",
   "usageWaiting": "Les quotas et la consommation du jour s’afficheront dès que votre ordinateur sera connecté",
   "usageUpdateDesktop": "Mettez à jour Cindy sur votre ordinateur pour voir la consommation",

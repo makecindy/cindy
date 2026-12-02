@@ -79,6 +79,7 @@ export interface MenubarSubscriptionInput {
   /** Account email when the provider exposes one (Codex accounts). */
   account: string | null;
   plan: string | null;
+  planExpiresAtMs?: number;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
   /** Currency balances reported by a plugin engine (may accompany or replace percentage windows). */
@@ -862,6 +863,7 @@ class Builder {
       when,
       whenLevel,
       resetsAtMs: seenAtMs !== null ? null : limit.window.resetsAtMs,
+      ...(source.planExpiresAtMs !== undefined ? { planExpiresAtMs: source.planExpiresAtMs } : {}),
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
       accessibilityLabel: reserve

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { parseGhostHarnessUsage } from '@cindy/plugin-protocol';
+import { pluginEngineSource } from '../collect';
 
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/menubarQuota';
 import type { SupportedLocale } from '../../../shared/locale';
@@ -478,6 +480,22 @@ describe('buildUsageWidgetSnapshot', () => {
     expect(snapshot?.usage.days).toHaveLength(30);
     expect(snapshot?.usage.days.at(-1)).toBe(view.usage.days.at(-1));
     expect(snapshot?.strings['durationShort.daysHours']).toContain('{{d}}');
+  });
+
+  // Unit: exercise the worker response parser and both desktop projections
+  // so an expiry cannot disappear or change the organization quota semantics.
+  it('preserves a plugin plan expiry separately from a quota window reset', () => {
+    const planExpiresAt = NOW + DAY;
+    const engine = { key: 'qoder:qoder', providerId: 'acp-plugin:qoder:qoder', name: 'Qoder' };
+    const raw = { updatedAt: NOW, windows: [{ label: 'Qoder Organization Credits', remainingPercent: 92.65 }] };
+    const project = (value: unknown) => {
+      const usage = parseGhostHarnessUsage({ ...raw, planExpiresAt: value });
+      const view = buildMenubarView(input([pluginEngineSource(engine, usage ?? null, NOW)]));
+      return buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0];
+    };
+    expect(project(planExpiresAt)).toMatchObject({ planExpiresAtMs: planExpiresAt, value: '93', resetsAtMs: null });
+    expect(project('invalid')).toMatchObject({ value: '93', resetsAtMs: null });
+    expect(project('invalid')).not.toHaveProperty('planExpiresAtMs');
   });
 
   it('carries a period quota reset so the widget counts it down like the subscriptions', () => {
