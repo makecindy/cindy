@@ -554,6 +554,43 @@ function staticWaitCalls(code) {
   return waits;
 }
 
+function staticPropertyName(ts, node, unwrapExpr) {
+  if (!node) return null;
+  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
+  if (ts.isComputedPropertyName(node)) {
+    const expr = unwrapExpr(node.expression);
+    return expr && ts.isStringLiteralLike(expr) ? expr.text : null;
+  }
+  return null;
+}
+
+// Single-owner last-write-wins resolver for static object-literal options bags
+// (reused by both `toFake` and `bigint` checks). A spread, dynamic computed
+// key, or accessor/method on the key resets state to `unknown`; any subsequent
+// explicit property assignment for `keyName` overwrites it back to `known`.
+function resolveObjectLiteralProperty(ts, objectLiteral, keyName, unwrapExpr) {
+  let state = { kind: 'absent' };
+  for (const prop of objectLiteral.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      state = { kind: 'unknown' };
+      continue;
+    }
+    if (ts.isShorthandPropertyAssignment(prop)) {
+      if (prop.name.text === keyName) state = { kind: 'known', expression: prop.name };
+      continue;
+    }
+    const key = staticPropertyName(ts, prop.name, unwrapExpr);
+    if (key === null) {
+      state = { kind: 'unknown' };
+      continue;
+    }
+    if (key !== keyName) continue;
+    if (ts.isPropertyAssignment(prop)) state = { kind: 'known', expression: prop.initializer };
+    else state = { kind: 'unknown' };
+  }
+  return state;
+}
+
 function timerScopes(code, timerEvents) {
   const ts = typescript ??= requireDesktop('typescript');
   const source = parseTestSource(ts, code);
@@ -725,14 +762,9 @@ function timerScopes(code, timerEvents) {
     if (!call || call.arguments.length === 0) return true;
     const option = unwrap(call.arguments[0]);
     if (!option || !ts.isObjectLiteralExpression(option)) return true;
-    let toFakeExpr = null;
-    for (const prop of option.properties) {
-      if (ts.isSpreadAssignment(prop)) return true;
-      if (ts.isPropertyAssignment(prop) && propertyName(prop.name) === 'toFake') toFakeExpr = prop.initializer;
-      else if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'toFake') toFakeExpr = prop.name;
-    }
-    if (!toFakeExpr) return true;
-    let target = unwrap(toFakeExpr);
+    const resolved = resolveObjectLiteralProperty(ts, option, 'toFake', unwrap);
+    if (resolved.kind !== 'known') return true;
+    let target = unwrap(resolved.expression);
     if (ts.isIdentifier(target)) {
       const bound = binding(target);
       if (bound && ts.isVariableDeclaration(bound) && (bound.parent.flags & ts.NodeFlags.Const) && bound.initializer && !writes.has(bound)) {
@@ -963,15 +995,7 @@ function countNonBigintInodes(sourceCode) {
     }
   }
   for (const lhs of assignments) markAssigned(lhs);
-  const propertyName = node => {
-    if (!node) return null;
-    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
-    if (ts.isComputedPropertyName(node)) {
-      const expr = unwrap(node.expression);
-      return expr && ts.isStringLiteralLike(expr) ? expr.text : null;
-    }
-    return null;
-  };
+  const propertyName = node => staticPropertyName(ts, node, unwrap);
   function importModuleKind(bound) {
     let declaration = bound;
     while (declaration && !ts.isImportDeclaration(declaration)) declaration = declaration.parent;
@@ -1040,6 +1064,21 @@ function countNonBigintInodes(sourceCode) {
     if (/^(?:node:)?fs\/promises$/.test(arg.text)) return 'fs-promises';
     return null;
   }
+  function memberOwnerKind(owner, key) {
+    if (!owner || !key) return null;
+    if (key === 'default') return owner;
+    if (key === 'promises' && owner === 'fs') return 'fs-promises';
+    return null;
+  }
+  function bindingPatternOwnerKind(pattern, seen) {
+    const parent = pattern.parent;
+    if (ts.isVariableDeclaration(parent) && parent.initializer) return fsOwnerKind(parent.initializer, seen);
+    if (ts.isBindingElement(parent) && ts.isObjectBindingPattern(parent.parent) && !parent.dotDotDotToken) {
+      const key = propertyName(parent.propertyName ?? parent.name);
+      return memberOwnerKind(bindingPatternOwnerKind(parent.parent, seen), key);
+    }
+    return null;
+  }
   function fsOwnerKind(node, seen = new Set()) {
     node = unwrap(node);
     if (!node || seen.has(node)) return null;
@@ -1047,26 +1086,24 @@ function countNonBigintInodes(sourceCode) {
     const reqKind = requireModuleKind(node);
     if (reqKind) return reqKind;
     if (ts.isPropertyAccessExpression(node)) {
-      if (node.name.text === 'promises' && fsOwnerKind(node.expression, seen) === 'fs') return 'fs-promises';
-      if (node.name.text === 'default') return fsOwnerKind(node.expression, seen);
-      return null;
+      return memberOwnerKind(fsOwnerKind(node.expression, seen), node.name.text);
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const arg = unwrap(node.argumentExpression);
+      return arg && ts.isStringLiteralLike(arg) ? memberOwnerKind(fsOwnerKind(node.expression, seen), arg.text) : null;
     }
     if (!ts.isIdentifier(node)) return null;
     const bound = binding(node);
     if (!bound) return null;
     if (ts.isNamespaceImport(bound) || ts.isImportClause(bound)) return importModuleKind(bound);
     if (ts.isImportSpecifier(bound)) {
-      const imported = bound.propertyName?.text ?? bound.name.text;
-      if (imported === 'promises' && importModuleKind(bound) === 'fs') return 'fs-promises';
-      return null;
+      const imported = propertyName(bound.propertyName ?? bound.name);
+      return memberOwnerKind(importModuleKind(bound), imported);
     }
     if (ts.isVariableDeclaration(bound) && bound.initializer && !reassignedBindings.has(bound)) return fsOwnerKind(bound.initializer, seen);
     if (ts.isBindingElement(bound) && ts.isObjectBindingPattern(bound.parent) && !bound.dotDotDotToken && !reassignedBindings.has(bound)) {
       const key = propertyName(bound.propertyName ?? bound.name);
-      const owner = bound.parent.parent;
-      if (key === 'promises' && ts.isVariableDeclaration(owner) && owner.initializer && fsOwnerKind(owner.initializer, seen) === 'fs') {
-        return 'fs-promises';
-      }
+      return memberOwnerKind(bindingPatternOwnerKind(bound.parent, seen), key);
     }
     return null;
   }
@@ -1074,8 +1111,11 @@ function countNonBigintInodes(sourceCode) {
     node = unwrap(node);
     if (!node || seen.has(node)) return false;
     seen = new Set(seen).add(node);
-    if (ts.isPropertyAccessExpression(node) || (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression))) {
-      const prop = ts.isPropertyAccessExpression(node) ? node.name.text : node.argumentExpression.text;
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const prop = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : (() => { const arg = unwrap(node.argumentExpression); return arg && ts.isStringLiteralLike(arg) ? arg.text : null; })();
+      if (!prop) return false;
       const owner = fsOwnerKind(node.expression, seen);
       if (owner === 'fs') return STAT_METHODS.test(prop);
       if (owner === 'fs-promises') return PROMISE_STAT_METHODS.test(prop);
@@ -1085,7 +1125,8 @@ function countNonBigintInodes(sourceCode) {
     const bound = binding(node);
     if (!bound) return false;
     if (ts.isImportSpecifier(bound)) {
-      const imported = bound.propertyName?.text ?? bound.name.text;
+      const imported = propertyName(bound.propertyName ?? bound.name);
+      if (!imported) return false;
       const mod = importModuleKind(bound);
       if (mod === 'fs') return STAT_METHODS.test(imported);
       if (mod === 'fs-promises') return PROMISE_STAT_METHODS.test(imported);
@@ -1094,9 +1135,8 @@ function countNonBigintInodes(sourceCode) {
     if (ts.isVariableDeclaration(bound) && bound.initializer && !reassignedBindings.has(bound)) return isFsStatFunction(bound.initializer, seen);
     if (ts.isBindingElement(bound) && ts.isObjectBindingPattern(bound.parent) && !bound.dotDotDotToken && !reassignedBindings.has(bound)) {
       const key = propertyName(bound.propertyName ?? bound.name);
-      const owner = bound.parent.parent;
-      if (!key || !ts.isVariableDeclaration(owner) || !owner.initializer) return false;
-      const mod = fsOwnerKind(owner.initializer, seen);
+      const mod = bindingPatternOwnerKind(bound.parent, seen);
+      if (!key) return false;
       if (mod === 'fs') return STAT_METHODS.test(key);
       if (mod === 'fs-promises') return PROMISE_STAT_METHODS.test(key);
     }
@@ -1131,21 +1171,10 @@ function countNonBigintInodes(sourceCode) {
     const option = unwrap(call.arguments[1]);
     if (!option || staticBooleanOrUndefined(option) === undefined) return true;
     if (!ts.isObjectLiteralExpression(option)) return false;
-    let bigintValueExpr = null;
-    for (const property of option.properties) {
-      if (ts.isSpreadAssignment(property)) return false;
-      if (ts.isShorthandPropertyAssignment(property)) {
-        if (property.name.text === 'bigint') bigintValueExpr = property.name;
-        continue;
-      }
-      const key = propertyName(property.name);
-      if (key === null) return false;
-      if (key !== 'bigint') continue;
-      if (ts.isPropertyAssignment(property)) bigintValueExpr = property.initializer;
-      else return false;
-    }
-    if (!bigintValueExpr) return true;
-    const resolved = staticBooleanOrUndefined(bigintValueExpr);
+    const prop = resolveObjectLiteralProperty(ts, option, 'bigint', unwrap);
+    if (prop.kind === 'absent') return true;
+    if (prop.kind === 'unknown') return false;
+    const resolved = staticBooleanOrUndefined(prop.expression);
     return resolved === false || resolved === undefined;
   }
   const nonBigintStatCalls = new Set();
