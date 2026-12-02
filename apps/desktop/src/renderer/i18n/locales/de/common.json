@@ -7732,7 +7732,7 @@
         "subtitleFallback": "Updates für Remote-Gerät",
         "versionSectionTitle": "Version & Updates",
         "statusChecking": "Wird geprüft",
-        "statusHostManaged": "Headless Host",
+        "statusHostManaged": "Cindy-Hintergrunddienst",
         "statusAvailable": "Version {{version}}",
         "statusDownloading": "Wird heruntergeladen",
         "statusRelaunching": "Wird neu gestartet",
@@ -7740,7 +7740,7 @@
         "statusUnsupported": "Nicht unterstützt",
         "statusUnavailable": "Nicht verfügbar",
         "recheck": "Erneut prüfen",
-        "hostNote": "Ein Headless Host wird über Paketmanager oder CLI der Maschine aktualisiert. Für den Pi-Kernel öffnen Sie die Remote-Einstellungen.",
+        "hostNote": "Aktualisieren Sie den Cindy-Hintergrunddienst über den Paketmanager oder die Kommandozeile des Computers. Den Pi-Kernel verwalten Sie in den Remote-Einstellungen.",
         "openRemoteSettings": "Remote-Einstellungen öffnen",
         "availableNote": "Update von {{current}} auf {{target}} verfügbar. Jetzt aktualisieren lädt die Version herunter und startet Cindy neu.",
         "busyHint": "Auf diesem Gerät laufen gerade Aufgaben oder Hintergrundprozesse. Ein sofortiges Update unterbricht sie.",
@@ -25331,8 +25331,8 @@
     }
   },
   "cloudComputer": {
-    "badge": "Cloud-Host",
-    "defaultNameWithPlace": "Cloud-Host · {{place}}",
+    "badge": "Cloud-Computer",
+    "defaultNameWithPlace": "Cloud-Computer · {{place}}",
     "specs": {
       "compact": "{{cpu}} vCPU · {{ram}} GB",
       "cpu": "{{count}} vCPU",
@@ -25356,7 +25356,7 @@
       "unknown": "Unbekannt"
     },
     "menu": {
-      "aria": "Cloud-Host-Aktionen",
+      "aria": "Cloud-Computer-Aktionen",
       "start": "Starten",
       "stop": "Herunterfahren",
       "reboot": "Neu starten",
@@ -25364,13 +25364,13 @@
       "billing": "Abrechnung & Verlängerung",
       "resize": "Konfiguration ändern",
       "reinstall": "System neu installieren…",
-      "delete": "Cloud-Host löschen"
+      "delete": "Cloud-Computer löschen"
     },
     "banner": {
-      "stopped": "Dieser Cloud-Host ist ausgeschaltet. Starten Sie ihn, um Fernsteuerung und geplante Aufgaben fortzusetzen.",
-      "reconnecting": "Ein 15-Minuten-Zeitfenster für die Wiederverbindung ist offen. Warte auf Rückmeldung des Cloud-Hosts (meist 1–5 Minuten)…",
+      "stopped": "Dieser Cloud-Computer ist ausgeschaltet. Starten Sie ihn, um Fernsteuerung und geplante Aufgaben fortzusetzen.",
+      "reconnecting": "Ein 15-Minuten-Zeitfenster für die Wiederverbindung ist offen. Warte auf Rückmeldung des Cloud-Computers (meist 1–5 Minuten)…",
       "viewProgress": "Fortschritt anzeigen",
-      "likelyLostAuth": "Dieser Cloud-Host ist eingeschaltet, aber offline (Anmeldung möglicherweise abgelaufen). Aufgaben und Dateien bleiben erhalten.",
+      "likelyLostAuth": "Dieser Cloud-Computer ist eingeschaltet, aber offline (Anmeldung möglicherweise abgelaufen). Aufgaben und Dateien bleiben erhalten.",
       "powerFailed": "Die letzte Energieaktion wurde nicht abgeschlossen. Status aktualisieren und erneut versuchen."
     },
     "billing": {
@@ -25389,7 +25389,7 @@
       "specsLabel": "Konfiguration",
       "sshLabel": "SSH",
       "runtimeDesktop": "Ubuntu Desktop",
-      "runtimeHost": "Ubuntu Host",
+      "runtimeHost": "Ubuntu (ohne Desktop)",
       "sshReady": "Bereit",
       "sshPending": "Wird eingerichtet",
       "sshUnavailable": "Nicht verfügbar",
@@ -25401,35 +25401,35 @@
         "stop": "Herunterfahren angefordert",
         "reboot": "Neustart angefordert"
       },
-      "stateChanged": "Status des Cloud-Hosts hat sich geändert. Aktualisiert – bitte erneut versuchen.",
-      "permissionDenied": "Ihr Konto ist nicht berechtigt, diesen Cloud-Host zu steuern.",
+      "stateChanged": "Status des Cloud-Computers hat sich geändert. Aktualisiert – bitte erneut versuchen.",
+      "permissionDenied": "Ihr Konto ist nicht berechtigt, diesen Cloud-Computer zu steuern.",
       "failed": "Energieaktion fehlgeschlagen. Bitte erneut versuchen."
     },
     "confirm": {
       "stopTitle": "„{{name}}“ herunterfahren?",
       "stopDescription": "Remote-Desktop, Fernsteuerung, geplante Aufgaben und IM-Bots pausieren im ausgeschalteten Zustand. Dateien bleiben erhalten.",
       "rebootTitle": "„{{name}}“ neu starten?",
-      "rebootDescription": "Ein Neustart unterbricht laufende Aufgaben und Verbindungen kurzzeitig. Danach verbindet sich der Cloud-Host automatisch wieder.",
+      "rebootDescription": "Ein Neustart unterbricht laufende Aufgaben und Verbindungen kurzzeitig. Danach verbindet sich der Cloud-Computer automatisch wieder.",
       "reinstallTitle": "System auf „{{name}}“ neu installieren?",
       "reinstallDescription": "Durch die Neuinstallation werden Systemlaufwerk und Umgebung zurückgesetzt. Weiter öffnet die Web-Konsole zur Bestätigung.",
       "reinstallAction": "Konsole zur Neuinstallation öffnen"
     },
     "reconnect": {
       "title": "Neu verbinden · {{name}}",
-      "readyIntro": "Keine Neuinstallation nötig – Dateien, Umgebung und geplante Aufgaben bleiben erhalten. Es wird ein einmaliges 15-Minuten-Fenster geöffnet, über das sich der Cloud-Host erneut anmeldet.",
-      "waitingIntro": "Das Zeitfenster ist offen. Der Cloud-Host meldet sich meist innerhalb von 1–5 Minuten wieder online. Sie können dies im Hintergrund laufen lassen.",
-      "doneIntro": "Der Cloud-Host wurde wieder verbunden und ist online. Remote-Desktop, IM-Bots und geplante Aufgaben sind bereit.",
+      "readyIntro": "Keine Neuinstallation nötig – Dateien, Umgebung und geplante Aufgaben bleiben erhalten. Es wird ein einmaliges 15-Minuten-Fenster geöffnet, über das sich der Cloud-Computer erneut anmeldet.",
+      "waitingIntro": "Das Zeitfenster ist offen. Der Cloud-Computer meldet sich meist innerhalb von 1–5 Minuten wieder online. Sie können dies im Hintergrund laufen lassen.",
+      "doneIntro": "Der Cloud-Computer wurde wieder verbunden und ist online. Remote-Desktop, IM-Bots und geplante Aufgaben sind bereit.",
       "startAction": "Wiederverbindung starten",
       "runInBackground": "Im Hintergrund fortsetzen",
       "doneAction": "Fertig",
-      "errorUnavailable": "Dieser Cloud-Host kann derzeit nicht neu verbunden werden (möglicherweise ausgeschaltet oder abgelaufen). Aktualisieren und erneut versuchen.",
-      "errorPermission": "Ihr Konto hat keine Berechtigung zum Wiederverbinden dieses Cloud-Hosts.",
+      "errorUnavailable": "Dieser Cloud-Computer kann derzeit nicht neu verbunden werden (möglicherweise ausgeschaltet oder abgelaufen). Aktualisieren und erneut versuchen.",
+      "errorPermission": "Ihr Konto hat keine Berechtigung zum Wiederverbinden dieses Cloud-Computers.",
       "errorFailed": "Wiederverbindung konnte nicht gestartet werden. Bitte erneut versuchen.",
       "steps": {
         "windowTitle": "15-Minuten-Fenster öffnen",
-        "windowDetail": "Einmalig nutzbar, läuft automatisch ab und gilt nur für diesen Cloud-Host.",
-        "checkinTitle": "Auf Rückmeldung des Cloud-Hosts warten",
-        "checkinDetail": "Der Cloud-Host fragt alle paar Minuten beim Server an (meist 1–5 Minuten).",
+        "windowDetail": "Einmalig nutzbar, läuft automatisch ab und gilt nur für diesen Cloud-Computer.",
+        "checkinTitle": "Auf Rückmeldung des Cloud-Computers warten",
+        "checkinDetail": "Der Cloud-Computer fragt alle paar Minuten beim Server an (meist 1–5 Minuten).",
         "checkinRemaining": "Warte auf Rückmeldung (noch ca. {{minutes}} Min.)…",
         "verifyTitle": "Instanzidentität prüfen & neue Zugangsdaten ausstellen",
         "verifyDetail": "Prüft den Startschlüssel und erneuert die Gerätezugangsdaten ohne Verlust von Dateien oder Aufgaben.",

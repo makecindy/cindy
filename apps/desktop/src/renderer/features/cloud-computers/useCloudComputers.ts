@@ -20,6 +20,8 @@ import {
 
 const TRANSITION_POLL_MS = 10_000;
 
+type PendingPower = { action: CloudComputerPowerAction; revision: number; afterRead: number };
+
 export type CloudComputerPowerOutcome =
   | { ok: true }
   | { ok: false; code: 'STATE_CHANGED' | 'PERMISSION_DENIED' | 'FAILED' };
@@ -69,7 +71,7 @@ export function useCloudComputers(options: {
   const member = enabled && user?.membershipKind === 'org' ? user.id : undefined;
   const org = enabled ? user?.orgId : undefined;
   const ownerKey = JSON.stringify([member, org, generation]);
-  const ownerRef = useRef(ownerKey);
+  const ownerRef = useRef<string | null>(ownerKey);
   ownerRef.current = ownerKey;
 
   const [state, setState] = useState<{
@@ -88,13 +90,14 @@ export function useCloudComputers(options: {
     maxComputers: 0,
   });
 
-  const [pendingPower, setPendingPower] = useState<Record<string, CloudComputerPowerAction>>({});
+  const [pending, setPending] = useState<Record<string, PendingPower>>({});
   const [powerSubmittingId, setPowerSubmittingId] = useState<string | null>(null);
   const operationIdsRef = useRef(new Map<string, string>());
   const inflightRef = useRef<Promise<void> | null>(null);
+  const readSequence = useRef(0);
   const prevOnlineRef = useRef<ReadonlySet<string>>(new Set());
 
-  const applyResult = useCallback((targetOwner: string, result: CloudComputerListResult) => {
+  const applyResult = useCallback((targetOwner: string, result: CloudComputerListResult, readNumber: number) => {
     if (ownerRef.current !== targetOwner) return;
     setState({
       owner: targetOwner,
@@ -104,39 +107,43 @@ export function useCloudComputers(options: {
       machines: result.machines,
       maxComputers: result.maxComputers,
     });
-    setPendingPower((prev) => {
+    setPending((prev) => {
       if (Object.keys(prev).length === 0) return prev;
-      const next: Record<string, CloudComputerPowerAction> = {};
+      const next: Record<string, PendingPower> = {};
+      for (const [key, operation] of Object.entries(prev)) {
+        if (readNumber <= operation.afterRead) next[key] = operation;
+      }
       for (const machine of result.machines) {
         const key = machine.computerId ?? machine.id;
-        const pendingAction = prev[key];
-        if (!pendingAction) continue;
-        const powerState = machine.power?.state;
-        const settled =
-          (pendingAction === 'start' && powerState === 'running')
-          || (pendingAction === 'stop' && powerState === 'stopped')
-          || (pendingAction === 'reboot' && powerState === 'running' && !isCloudComputerTransitioning(machine))
-          || machine.power?.failed === true;
-        if (!settled) {
-          next[key] = pendingAction;
-        }
+        const operation = prev[key];
+        if (!operation || next[key]) continue;
+        const power = machine.power;
+        const settled = power && power.revision > operation.revision && (
+          power.failed || (!isCloudComputerTransitioning(machine) &&
+            power.state === (operation.action === 'stop' ? 'stopped' : 'running'))
+        );
+        if (!settled) next[key] = operation;
       }
       return next;
     });
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (afterPowerWrite = false) => {
     if (!member || !org) return;
     const read = window.electronAPI?.deviceLink?.cloudComputerList;
     if (!read) return;
+    const targetOwner = ownerRef.current;
+    if (targetOwner !== ownerKey) return;
+    if (afterPowerWrite && inflightRef.current) await inflightRef.current;
+    if (ownerRef.current !== targetOwner) return;
     if (inflightRef.current) return inflightRef.current;
 
-    const targetOwner = ownerRef.current;
+    const readNumber = ++readSequence.current;
     let task: Promise<void> | null = null;
     task = (async () => {
       try {
         const result = await read();
-        applyResult(targetOwner, result);
+        applyResult(targetOwner, result, readNumber);
       } catch {
         if (ownerRef.current === targetOwner) {
           setState((prev) =>
@@ -158,11 +165,12 @@ export function useCloudComputers(options: {
     })();
     inflightRef.current = task;
     return task;
-  }, [applyResult, member, org]);
+  }, [applyResult, member, org, ownerKey]);
 
   useEffect(() => {
+    ownerRef.current = ownerKey;
     operationIdsRef.current.clear();
-    setPendingPower({});
+    setPending({});
     setPowerSubmittingId(null);
     if (!member || !org) {
       setState({
@@ -184,9 +192,15 @@ export function useCloudComputers(options: {
       maxComputers: 0,
     });
     void refresh();
+    return () => {
+      if (ownerRef.current === ownerKey) ownerRef.current = null;
+    };
   }, [member, org, ownerKey, refresh]);
 
   const currentMachines = state.owner === ownerKey ? state.machines : [];
+  const pendingPower = useMemo(() => Object.fromEntries(
+    Object.entries(pending).map(([key, operation]) => [key, operation.action]),
+  ), [pending]);
 
   const needsPolling = useMemo(() => {
     const now = Date.now();
@@ -277,8 +291,9 @@ export function useCloudComputers(options: {
         await api({ computerId, action, operationId, revision });
         if (ownerRef.current === targetOwner) {
           operationIdsRef.current.delete(opKey);
-          setPendingPower((prev) => ({ ...prev, [computerId]: action }));
-          void refresh();
+          const afterRead = readSequence.current;
+          setPending((prev) => ({ ...prev, [computerId]: { action, revision, afterRead } }));
+          void refresh(true);
         }
         return { ok: true };
       } catch (error) {

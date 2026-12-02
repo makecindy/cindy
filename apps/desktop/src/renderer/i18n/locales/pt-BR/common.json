@@ -7799,7 +7799,7 @@
         "subtitleFallback": "Atualizações do dispositivo remoto",
         "versionSectionTitle": "Versão e atualizações",
         "statusChecking": "Verificando",
-        "statusHostManaged": "Host sem interface",
+        "statusHostManaged": "Serviço em segundo plano do Cindy",
         "statusAvailable": "Nova versão {{version}}",
         "statusDownloading": "Baixando",
         "statusRelaunching": "Reiniciando",
@@ -7807,7 +7807,7 @@
         "statusUnsupported": "Não suportado",
         "statusUnavailable": "Indisponível",
         "recheck": "Verificar novamente",
-        "hostNote": "O Host sem interface é atualizado pelo gerenciador de pacotes ou CLI da máquina. Para o kernel Pi, abra as configurações remotas.",
+        "hostNote": "Atualize o serviço em segundo plano do Cindy pelo gerenciador de pacotes ou pela linha de comando do computador. Para atualizar o kernel Pi, abra as configurações remotas.",
         "openRemoteSettings": "Abrir configurações remotas",
         "availableNote": "Atualize de {{current}} para {{target}}. Atualizar agora baixa a versão neste dispositivo e reinicia o Cindy.",
         "busyHint": "Este dispositivo tem tarefas em execução ou trabalho em segundo plano. Atualizar agora irá interrompê-los.",
@@ -25583,8 +25583,8 @@
     }
   },
   "cloudComputer": {
-    "badge": "Host na Nuvem",
-    "defaultNameWithPlace": "Host na Nuvem · {{place}}",
+    "badge": "Computador na nuvem",
+    "defaultNameWithPlace": "Computador na nuvem · {{place}}",
     "specs": {
       "compact": "{{cpu}} vCPU · {{ram}} GB",
       "cpu": "{{count}} vCPU",
@@ -25608,7 +25608,7 @@
       "unknown": "Desconhecido"
     },
     "menu": {
-      "aria": "Ações do Host na Nuvem",
+      "aria": "Ações do computador na nuvem",
       "start": "Ligar",
       "stop": "Desligar",
       "reboot": "Reiniciar",
@@ -25616,13 +25616,13 @@
       "billing": "Faturamento e renovação",
       "resize": "Alterar configuração",
       "reinstall": "Reinstalar sistema…",
-      "delete": "Excluir Host na Nuvem"
+      "delete": "Excluir computador na nuvem"
     },
     "banner": {
-      "stopped": "Este Host na Nuvem está desligado. Ligue-o para retomar o controle remoto e as tarefas agendadas.",
-      "reconnecting": "Uma janela de reconexão de 15 minutos está aberta. Aguardando resposta do Host na Nuvem (geralmente 1–5 minutos)…",
+      "stopped": "Este computador na nuvem está desligado. Ligue-o para retomar o controle remoto e as tarefas agendadas.",
+      "reconnecting": "Uma janela de reconexão de 15 minutos está aberta. Aguardando resposta do computador na nuvem (geralmente 1–5 minutos)…",
       "viewProgress": "Ver progresso",
-      "likelyLostAuth": "Este Host na Nuvem está ligado mas offline (o login pode ter expirado). Suas tarefas e arquivos continuam intactos.",
+      "likelyLostAuth": "Este computador na nuvem está ligado mas offline (o login pode ter expirado). Suas tarefas e arquivos continuam intactos.",
       "powerFailed": "A última operação de energia não foi concluída. Atualize o status e tente novamente."
     },
     "billing": {
@@ -25641,7 +25641,7 @@
       "specsLabel": "Configuração",
       "sshLabel": "SSH",
       "runtimeDesktop": "Ubuntu Desktop",
-      "runtimeHost": "Ubuntu Host",
+      "runtimeHost": "Ubuntu (sem área de trabalho)",
       "sshReady": "Pronto",
       "sshPending": "Configurando",
       "sshUnavailable": "Indisponível",
@@ -25653,35 +25653,35 @@
         "stop": "Desligamento solicitado",
         "reboot": "Reinicialização solicitada"
       },
-      "stateChanged": "O status do Host na Nuvem mudou. Status atualizado — tente novamente.",
-      "permissionDenied": "Sua conta não tem permissão para gerenciar este Host na Nuvem.",
+      "stateChanged": "O status do computador na nuvem mudou. Status atualizado — tente novamente.",
+      "permissionDenied": "Sua conta não tem permissão para gerenciar este computador na nuvem.",
       "failed": "A operação de energia falhou. Tente novamente."
     },
     "confirm": {
       "stopTitle": "Desligar “{{name}}”?",
       "stopDescription": "Área de trabalho remota, controle remoto, tarefas agendadas e bots de IM ficam pausados enquanto estiver desligado. Os arquivos do disco são mantidos.",
       "rebootTitle": "Reiniciar “{{name}}”?",
-      "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e conexões remotas. O Host na Nuvem reconectará automaticamente.",
+      "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e conexões remotas. O computador na nuvem reconectará automaticamente.",
       "reinstallTitle": "Reinstalar o sistema em “{{name}}”?",
       "reinstallDescription": "Reinstalar apaga o disco do sistema e restaura a imagem inicial. Continue para confirmar no console web.",
       "reinstallAction": "Abrir console para reinstalar"
     },
     "reconnect": {
       "title": "Reconectar · {{name}}",
-      "readyIntro": "Não é preciso reinstalar: arquivos, ambiente e tarefas agendadas permanecem intactos. Será aberta uma janela única de 15 minutos para o Host na Nuvem entrar novamente.",
-      "waitingIntro": "A janela de reconexão está aberta. O Host na Nuvem costuma voltar a ficar online em 1–5 minutos. Você pode continuar em segundo plano.",
-      "doneIntro": "O Host na Nuvem foi reconectado e está online. Área de trabalho remota, bots de IM e tarefas agendadas estão prontos.",
+      "readyIntro": "Não é preciso reinstalar: arquivos, ambiente e tarefas agendadas permanecem intactos. Será aberta uma janela única de 15 minutos para o computador na nuvem entrar novamente.",
+      "waitingIntro": "A janela de reconexão está aberta. O computador na nuvem costuma voltar a ficar online em 1–5 minutos. Você pode continuar em segundo plano.",
+      "doneIntro": "O computador na nuvem foi reconectado e está online. Área de trabalho remota, bots de IM e tarefas agendadas estão prontos.",
       "startAction": "Iniciar reconexão",
       "runInBackground": "Continuar em segundo plano",
       "doneAction": "Concluído",
-      "errorUnavailable": "Este Host na Nuvem não pode reconectar agora (pode estar desligado ou expirado). Atualize e tente novamente.",
-      "errorPermission": "Sua conta não tem permissão para reconectar este Host na Nuvem.",
+      "errorUnavailable": "Este computador na nuvem não pode reconectar agora (pode estar desligado ou expirado). Atualize e tente novamente.",
+      "errorPermission": "Sua conta não tem permissão para reconectar este computador na nuvem.",
       "errorFailed": "Não foi possível iniciar a reconexão. Tente novamente.",
       "steps": {
         "windowTitle": "Abrir janela de reconexão de 15 minutos",
-        "windowDetail": "De uso único, expira automaticamente e válida apenas para este Host na Nuvem.",
-        "checkinTitle": "Aguardar contato do Host na Nuvem",
-        "checkinDetail": "O Host na Nuvem consulta o servidor a cada poucos minutos (normalmente 1–5 minutos).",
+        "windowDetail": "De uso único, expira automaticamente e válida apenas para este computador na nuvem.",
+        "checkinTitle": "Aguardar contato do computador na nuvem",
+        "checkinDetail": "O computador na nuvem consulta o servidor a cada poucos minutos (normalmente 1–5 minutos).",
         "checkinRemaining": "Aguardando contato (~{{minutes}} min restantes)…",
         "verifyTitle": "Verificar identidade da instância e emitir novas credenciais",
         "verifyDetail": "Valida a chave de inicialização e renova as credenciais do dispositivo sem afetar arquivos ou tarefas.",

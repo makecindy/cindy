@@ -191,7 +191,7 @@ function AccessRow({
 }) {
   return (
     <>
-      <span className="select-none pt-1.5 text-12 leading-4 text-[var(--text-secondary)]">
+      <span className="select-none pt-1.5 text-12 leading-[1.333] text-[var(--text-secondary)]">
         {label}
       </span>
       <div className="flex min-w-0 flex-col gap-1">

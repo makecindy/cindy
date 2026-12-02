@@ -7799,7 +7799,7 @@
         "subtitleFallback": "Actualizaciones del dispositivo remoto",
         "versionSectionTitle": "Versión y actualizaciones",
         "statusChecking": "Comprobando",
-        "statusHostManaged": "Host sin interfaz",
+        "statusHostManaged": "Servicio en segundo plano de Cindy",
         "statusAvailable": "Nueva versión {{version}}",
         "statusDownloading": "Descargando",
         "statusRelaunching": "Reiniciando",
@@ -7807,7 +7807,7 @@
         "statusUnsupported": "No compatible",
         "statusUnavailable": "No disponible",
         "recheck": "Comprobar de nuevo",
-        "hostNote": "El Host sin interfaz se actualiza mediante el gestor de paquetes o la CLI del equipo. Para actualizar el núcleo Pi, abre los ajustes remotos.",
+        "hostNote": "Actualiza el servicio en segundo plano de Cindy con el gestor de paquetes o la línea de comandos del equipo. Para actualizar el núcleo Pi, abre los ajustes remotos.",
         "openRemoteSettings": "Abrir ajustes remotos",
         "availableNote": "Actualiza de {{current}} a {{target}}. Al actualizar ahora se descargará la versión en este dispositivo y se reiniciará Cindy.",
         "busyHint": "Este dispositivo tiene tareas en ejecución o trabajo en segundo plano. Actualizar ahora los interrumpirá.",
@@ -25582,8 +25582,8 @@
     }
   },
   "cloudComputer": {
-    "badge": "Host en la nube",
-    "defaultNameWithPlace": "Host en la nube · {{place}}",
+    "badge": "Equipo en la nube",
+    "defaultNameWithPlace": "Equipo en la nube · {{place}}",
     "specs": {
       "compact": "{{cpu}} vCPU · {{ram}} GB",
       "cpu": "{{count}} vCPU",
@@ -25607,7 +25607,7 @@
       "unknown": "Desconocido"
     },
     "menu": {
-      "aria": "Acciones del Host en la nube",
+      "aria": "Acciones del equipo en la nube",
       "start": "Encender",
       "stop": "Apagar",
       "reboot": "Reiniciar",
@@ -25615,13 +25615,13 @@
       "billing": "Facturación y renovación",
       "resize": "Cambiar configuración",
       "reinstall": "Reinstalar sistema…",
-      "delete": "Eliminar Host en la nube"
+      "delete": "Eliminar equipo en la nube"
     },
     "banner": {
-      "stopped": "Este Host en la nube está apagado. Enciéndelo para restablecer el control remoto y las tareas programadas.",
-      "reconnecting": "Se abrió una ventana de reconexión de 15 minutos. Esperando a que el Host en la nube responda (suele tardar 1–5 minutos)…",
+      "stopped": "Este equipo en la nube está apagado. Enciéndelo para restablecer el control remoto y las tareas programadas.",
+      "reconnecting": "Se abrió una ventana de reconexión de 15 minutos. Esperando a que el equipo en la nube responda (suele tardar 1–5 minutos)…",
       "viewProgress": "Ver progreso",
-      "likelyLostAuth": "Este Host en la nube está encendido pero sin conexión (es posible que el inicio de sesión haya expirado). Tus tareas y archivos siguen intactos.",
+      "likelyLostAuth": "Este equipo en la nube está encendido pero sin conexión (es posible que el inicio de sesión haya expirado). Tus tareas y archivos siguen intactos.",
       "powerFailed": "La última operación de energía no se completó. Actualiza el estado y vuelve a intentarlo."
     },
     "billing": {
@@ -25640,7 +25640,7 @@
       "specsLabel": "Configuración",
       "sshLabel": "SSH",
       "runtimeDesktop": "Ubuntu Desktop",
-      "runtimeHost": "Ubuntu Host",
+      "runtimeHost": "Ubuntu (sin escritorio)",
       "sshReady": "Listo",
       "sshPending": "Configurando",
       "sshUnavailable": "No disponible",
@@ -25652,35 +25652,35 @@
         "stop": "Apagado solicitado",
         "reboot": "Reinicio solicitado"
       },
-      "stateChanged": "El estado del Host en la nube cambió. Se ha actualizado la vista; inténtalo de nuevo.",
-      "permissionDenied": "Tu cuenta no tiene permisos para gestionar este Host en la nube.",
+      "stateChanged": "El estado del equipo en la nube cambió. Se ha actualizado la vista; inténtalo de nuevo.",
+      "permissionDenied": "Tu cuenta no tiene permisos para gestionar este equipo en la nube.",
       "failed": "La operación de energía falló. Inténtalo de nuevo."
     },
     "confirm": {
       "stopTitle": "¿Apagar «{{name}}»?",
       "stopDescription": "El escritorio remoto, el control remoto, las tareas programadas y los bots de IM quedarán en pausa mientras esté apagado. Los archivos del disco se conservan.",
       "rebootTitle": "¿Reiniciar «{{name}}»?",
-      "rebootDescription": "Reiniciar interrumpirá brevemente las tareas en ejecución y las conexiones remotas. El Host en la nube volverá a conectarse automáticamente.",
+      "rebootDescription": "Reiniciar interrumpirá brevemente las tareas en ejecución y las conexiones remotas. El equipo en la nube volverá a conectarse automáticamente.",
       "reinstallTitle": "¿Reinstalar el sistema en «{{name}}»?",
       "reinstallDescription": "Reinstalar borra el disco del sistema y restaura la imagen inicial. Continúa para abrir la consola web y confirmar.",
       "reinstallAction": "Abrir consola para reinstalar"
     },
     "reconnect": {
       "title": "Reconectar · {{name}}",
-      "readyIntro": "No hace falta reinstalar: tus archivos, entorno y tareas programadas permanecen intactos. Al iniciar se abre una ventana única de 15 minutos para que el Host en la nube vuelva a iniciar sesión.",
-      "waitingIntro": "La ventana de reconexión está abierta. El Host en la nube suele responder y volver a conectarse en 1–5 minutos. Puedes continuar en segundo plano.",
-      "doneIntro": "El Host en la nube se ha vuelto a conectar y está en línea. El escritorio remoto, los bots de IM y las tareas programadas ya funcionan.",
+      "readyIntro": "No hace falta reinstalar: tus archivos, entorno y tareas programadas permanecen intactos. Al iniciar se abre una ventana única de 15 minutos para que el equipo en la nube vuelva a iniciar sesión.",
+      "waitingIntro": "La ventana de reconexión está abierta. El equipo en la nube suele responder y volver a conectarse en 1–5 minutos. Puedes continuar en segundo plano.",
+      "doneIntro": "El equipo en la nube se ha vuelto a conectar y está en línea. El escritorio remoto, los bots de IM y las tareas programadas ya funcionan.",
       "startAction": "Iniciar reconexión",
       "runInBackground": "Continuar en segundo plano",
       "doneAction": "Listo",
-      "errorUnavailable": "Este Host en la nube no puede reconectarse ahora (puede estar apagado o vencido). Actualiza e inténtalo de nuevo.",
-      "errorPermission": "Tu cuenta no tiene permisos para reconectar este Host en la nube.",
+      "errorUnavailable": "Este equipo en la nube no puede reconectarse ahora (puede estar apagado o vencido). Actualiza e inténtalo de nuevo.",
+      "errorPermission": "Tu cuenta no tiene permisos para reconectar este equipo en la nube.",
       "errorFailed": "No se pudo iniciar la reconexión. Inténtalo de nuevo.",
       "steps": {
         "windowTitle": "Abrir ventana de reconexión de 15 minutos",
-        "windowDetail": "De un solo uso y caduca automáticamente; válida solo para este Host en la nube.",
-        "checkinTitle": "Esperar la respuesta del Host en la nube",
-        "checkinDetail": "El Host en la nube consulta al servidor cada pocos minutos (normalmente 1–5 minutos).",
+        "windowDetail": "De un solo uso y caduca automáticamente; válida solo para este equipo en la nube.",
+        "checkinTitle": "Esperar la respuesta del equipo en la nube",
+        "checkinDetail": "El equipo en la nube consulta al servidor cada pocos minutos (normalmente 1–5 minutos).",
         "checkinRemaining": "Esperando respuesta (~{{minutes}} min restantes)…",
         "verifyTitle": "Verificar identidad de la instancia y emitir nuevas credenciales",
         "verifyDetail": "Valida la clave de arranque y renueva las credenciales del dispositivo sin afectar a tus archivos ni tareas.",

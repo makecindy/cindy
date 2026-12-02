@@ -7731,7 +7731,7 @@
         "subtitleFallback": "Remote device updates",
         "versionSectionTitle": "Version & updates",
         "statusChecking": "Checking",
-        "statusHostManaged": "Headless Host",
+        "statusHostManaged": "Cindy background service",
         "statusAvailable": "Update {{version}}",
         "statusDownloading": "Downloading",
         "statusRelaunching": "Restarting",
@@ -7739,7 +7739,7 @@
         "statusUnsupported": "Unsupported",
         "statusUnavailable": "Unavailable",
         "recheck": "Check again",
-        "hostNote": "Headless Host is updated via its host package manager or CLI. To update the Pi kernel, open Remote settings.",
+        "hostNote": "Update the Cindy background service with the computer’s package manager or command line. To update the Pi kernel, open Remote settings.",
         "openRemoteSettings": "Open remote settings",
         "availableNote": "Update from {{current}} to {{target}}. Updating now downloads the release on this device and restarts Cindy.",
         "busyHint": "This device currently has running tasks or background work. Updating now will interrupt them.",
@@ -25329,8 +25329,8 @@
     }
   },
   "cloudComputer": {
-    "badge": "Cloud Host",
-    "defaultNameWithPlace": "Cloud Host · {{place}}",
+    "badge": "Cloud computer",
+    "defaultNameWithPlace": "Cloud computer · {{place}}",
     "specs": {
       "compact": "{{cpu}} vCPU · {{ram}} GB",
       "cpu": "{{count}} vCPU",
@@ -25354,7 +25354,7 @@
       "unknown": "Unknown"
     },
     "menu": {
-      "aria": "Cloud Host actions",
+      "aria": "Cloud computer actions",
       "start": "Start",
       "stop": "Shut down",
       "reboot": "Reboot",
@@ -25362,13 +25362,13 @@
       "billing": "Billing & renewal",
       "resize": "Change specs",
       "reinstall": "Reinstall OS…",
-      "delete": "Delete Cloud Host"
+      "delete": "Delete cloud computer"
     },
     "banner": {
-      "stopped": "This Cloud Host is powered off. Start it to bring remote control and scheduled tasks back online.",
-      "reconnecting": "A 15-minute reconnect window is open. Waiting for the Cloud Host to check in (usually 1–5 minutes)…",
+      "stopped": "This cloud computer is powered off. Start it to bring remote control and scheduled tasks back online.",
+      "reconnecting": "A 15-minute reconnect window is open. Waiting for the cloud computer to check in (usually 1–5 minutes)…",
       "viewProgress": "View progress",
-      "likelyLostAuth": "This Cloud Host is powered on but offline (sign-in may have expired). Your tasks and files are intact.",
+      "likelyLostAuth": "This cloud computer is powered on but offline (sign-in may have expired). Your tasks and files are intact.",
       "powerFailed": "The last power operation did not complete. Refresh status and try again."
     },
     "billing": {
@@ -25387,7 +25387,7 @@
       "specsLabel": "Specs",
       "sshLabel": "SSH",
       "runtimeDesktop": "Ubuntu Desktop",
-      "runtimeHost": "Ubuntu Host",
+      "runtimeHost": "Ubuntu (no desktop)",
       "sshReady": "Ready",
       "sshPending": "Configuring",
       "sshUnavailable": "Unavailable",
@@ -25399,35 +25399,35 @@
         "stop": "Shutdown requested",
         "reboot": "Reboot requested"
       },
-      "stateChanged": "Cloud Host state changed. Status refreshed — try again.",
-      "permissionDenied": "Your account does not have permission to manage this Cloud Host.",
+      "stateChanged": "Cloud computer state changed. Status refreshed — try again.",
+      "permissionDenied": "Your account does not have permission to manage this cloud computer.",
       "failed": "Power operation failed. Try again."
     },
     "confirm": {
       "stopTitle": "Shut down “{{name}}”?",
       "stopDescription": "Remote desktop, remote control, scheduled tasks, and IM bots will pause while powered off. Disk files are preserved.",
       "rebootTitle": "Reboot “{{name}}”?",
-      "rebootDescription": "Rebooting briefly interrupts running tasks and remote connections. The Cloud Host will reconnect automatically once started.",
+      "rebootDescription": "Rebooting briefly interrupts running tasks and remote connections. The cloud computer will reconnect automatically once started.",
       "reinstallTitle": "Reinstall OS on “{{name}}”?",
       "reinstallDescription": "Reinstalling wipes the system disk and restores the initial image. Continue to open the web console to confirm.",
       "reinstallAction": "Open console to reinstall"
     },
     "reconnect": {
       "title": "Reconnect · {{name}}",
-      "readyIntro": "No reinstall needed—your files, environment, and scheduled tasks stay intact. Starting opens a single-use 15-minute window so the Cloud Host can sign in again on its next check-in.",
-      "waitingIntro": "Reconnect window is open. The Cloud Host usually checks in and comes back online within 1–5 minutes. You can run this in the background.",
-      "doneIntro": "The Cloud Host has reconnected and is back online. Remote desktop, IM bots, and scheduled tasks are ready.",
+      "readyIntro": "No reinstall needed—your files, environment, and scheduled tasks stay intact. Starting opens a single-use 15-minute window so the cloud computer can sign in again on its next check-in.",
+      "waitingIntro": "Reconnect window is open. The cloud computer usually checks in and comes back online within 1–5 minutes. You can run this in the background.",
+      "doneIntro": "The cloud computer has reconnected and is back online. Remote desktop, IM bots, and scheduled tasks are ready.",
       "startAction": "Start reconnect",
       "runInBackground": "Run in background",
       "doneAction": "Done",
-      "errorUnavailable": "This Cloud Host cannot reconnect right now (it may be powered off or expired). Refresh and try again.",
-      "errorPermission": "Your account does not have permission to reconnect this Cloud Host.",
+      "errorUnavailable": "This cloud computer cannot reconnect right now (it may be powered off or expired). Refresh and try again.",
+      "errorPermission": "Your account does not have permission to reconnect this cloud computer.",
       "errorFailed": "Failed to start reconnect. Try again.",
       "steps": {
         "windowTitle": "Open 15-minute reconnect window",
-        "windowDetail": "Single-use and expires automatically; valid only for this Cloud Host.",
-        "checkinTitle": "Wait for Cloud Host check-in",
-        "checkinDetail": "The Cloud Host polls every few minutes (typically 1–5 minutes).",
+        "windowDetail": "Single-use and expires automatically; valid only for this cloud computer.",
+        "checkinTitle": "Wait for cloud computer check-in",
+        "checkinDetail": "The cloud computer polls every few minutes (typically 1–5 minutes).",
         "checkinRemaining": "Waiting for check-in (~{{minutes}} min left in window)…",
         "verifyTitle": "Verify instance identity & issue new credentials",
         "verifyDetail": "Validates the boot key and refreshes device credentials without touching your files or tasks.",

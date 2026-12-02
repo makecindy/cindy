@@ -8,10 +8,11 @@
  * - Bug/规则依据：2026-12-02 Dash 确认的「1/2 全设备通用，3/4 云主机专属，界面不展示预装软件清单」。
  * - tier：unit（jsdom + 内存 electronAPI mock，无真实网络或计时器阻塞）。
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { CloudComputerSlotProvider } from '../CloudComputerSlotProvider';
+import { useCloudComputers } from '../useCloudComputers';
 import { DeviceUpdateDialog } from '../../device-link/DeviceUpdateDialog';
 import { peerUpdateStore } from '../../remote-connection-v2/peerAppUpdate';
 import type { CloudComputerMachine } from '../../../../shared/cloudComputer';
@@ -75,6 +76,38 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     cleanup();
     peerUpdateStore.resetForTest();
     vi.restoreAllMocks();
+  });
+
+  it('keeps a reboot pending until a post-write read confirms a newer power revision', async () => {
+    const machine = makeMachine();
+    const list = (revision: number, failed = false) => ({
+      supported: true,
+      maxComputers: 2,
+      machines: [makeMachine({ power: { ...machine.power!, revision, failed } })],
+    });
+    let resolveOldRead!: (value: ReturnType<typeof list>) => void;
+    const oldRead = new Promise<ReturnType<typeof list>>((resolve) => { resolveOldRead = resolve; });
+    const cloudComputerList = vi.fn()
+      .mockResolvedValueOnce(list(1))
+      .mockReturnValueOnce(oldRead)
+      .mockResolvedValueOnce(list(1))
+      .mockResolvedValueOnce(list(2, true));
+    const cloudComputerPower = vi.fn().mockResolvedValue({ id: 'operation-id', status: 'accepted' });
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { cloudComputerList, cloudComputerPower },
+    };
+    const { result } = renderHook(() => useCloudComputers({ enabled: true }));
+    await waitFor(() => expect(result.current.machines[0]?.power?.revision).toBe(1));
+    act(() => { void result.current.refresh(); });
+    await act(async () => { expect(await result.current.runPower(machine, 'reboot')).toEqual({ ok: true }); });
+    expect(cloudComputerList).toHaveBeenCalledTimes(2);
+    expect(result.current.pendingPower[COMPUTER_ID]).toBe('reboot');
+    await act(async () => { resolveOldRead(list(2)); });
+    expect(cloudComputerList).toHaveBeenCalledTimes(3);
+    expect(result.current.pendingPower[COMPUTER_ID]).toBe('reboot');
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.pendingPower[COMPUTER_ID]).toBeUndefined();
+    expect(result.current.machines[0]?.power?.failed).toBe(true);
   });
 
   it('offers a retry when the first cloud host list read fails with no cached machines', async () => {
