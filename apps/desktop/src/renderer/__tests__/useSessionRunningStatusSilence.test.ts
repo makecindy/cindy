@@ -92,6 +92,20 @@ async function emitSnapshot(snapshot: ReadonlyMap<string, SessionStatusInfo>): P
   });
 }
 
+// Review P1, unit: the sidebar's production passive-read effect on a cold address.
+it('preserves attention before the viewed address is confirmed to be an ordinary Session', () => {
+  vi.mocked(clearSessionAttention).mockClear();
+  const view = renderHook(({ source }: { source?: string | null }) => useSessionRunningStatus(
+    'unlisted-task', { viewedSessionSource: source },
+  ), { initialProps: { source: undefined } as { source?: string | null } });
+  expect(clearSessionAttention).not.toHaveBeenCalled();
+  view.rerender({ source: 'plugin-page' });
+  expect(clearSessionAttention).not.toHaveBeenCalled();
+  view.rerender({ source: null });
+  expect(clearSessionAttention).toHaveBeenCalledWith('unlisted-task');
+  view.unmount();
+});
+
 describe('useSessionRunningStatus silenced completion handling', () => {
   afterEach(() => {
     storeMock.snapshot = new Map();

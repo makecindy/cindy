@@ -218,7 +218,7 @@ export type SessionStartupPreferences = Readonly<Pick<StartSessionOptions,
   'userPrompt' | 'makerMemoryEnabled' | 'displayReasoning'>>;
 
 export interface SessionOptions {
-  beforeTurn?: (session: Session) => Promise<void>;
+  beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
   hostStartupPreferences?: SessionStartupPreferences;
   id: string;
   /** 与 Agent MCP context 同源的本次内存实例代号；省略时由 Session 自铸。 */
@@ -416,6 +416,8 @@ export type SessionSendResult =
       accepted: false;
       reason: 'cancelled-before-dispatch' | 'provider-rejected-before-dispatch';
       diagnostic?: TurnDispatchRejectedError['diagnostic'];
+      /** 上游拒绝这次派发时的 HTTP 状态（400–599），有界数值。 */
+      upstreamStatus?: number;
     };
 
 export interface SessionTurnControlSnapshot {
@@ -433,6 +435,36 @@ export type SessionGracefulStopResult =
   | { status: 'requested'; turnGeneration: number }
   | { status: 'unconfirmed'; turnGeneration: number; reason: string };
 
+const MAX_STALL_DIAGNOSTIC_TOOLS = 5;
+const SAFE_TOOL_LABEL_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+/** ACP 规范定义的固定 ToolKind 白名单；ACP 的 toolName 来自展示标题，不能当工具标识符放行。 */
+const ACP_TOOL_KIND_ALLOWLIST: ReadonlySet<string> = new Set([
+  'read',
+  'edit',
+  'delete',
+  'move',
+  'search',
+  'execute',
+  'think',
+  'fetch',
+  'switch_mode',
+  'other',
+]);
+
+/**
+ * 仅保留受控工具标识，供超时告警日志与错误详情使用：
+ * ACP 会话只认固定 ToolKind 白名单，避免标题里的短文件名（如 payroll.csv / .env）或命令进入诊断。
+ */
+function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown>): string | null {
+  if (agentKind === 'acp' || typeof data.acpKind === 'string') {
+    const acpKind = typeof data.acpKind === 'string' ? data.acpKind.trim().toLowerCase() : '';
+    return ACP_TOOL_KIND_ALLOWLIST.has(acpKind) ? acpKind : null;
+  }
+  const toolName = typeof data.toolName === 'string' ? data.toolName.trim() : '';
+  if (toolName && SAFE_TOOL_LABEL_RE.test(toolName)) return toolName;
+  return null;
+}
+
 type TurnControlState = {
   generation: number;
   toolLoopMonitor: ToolLoopMonitor | null;
@@ -440,8 +472,11 @@ type TurnControlState = {
   /** 已送达完整结果、尚未送达结果摘要的工具;终态错误必须排在它们的摘要之后。 */
   awaitingToolResultSummaries: Set<string>;
   activeToolIds: Set<string>;
+  /** 仅保存无用户正文的安全工具标签（短标识符或 ACP kind），供超时诊断使用。 */
+  activeToolLabels: Map<string, string>;
   anonymousActiveTools: number;
-  pendingInteractionToolIds: Map<string, number>;
+  // The null bucket counts blocking requests with no associated tool.
+  pendingInteractionToolIds: Map<string | null, number>;
   gracefulStopState: SessionGracefulStopState;
   gracefulStopPromise: Promise<SessionGracefulStopResult> | null;
 };
@@ -477,6 +512,50 @@ function createSendReservation(generation: number): SendReservation {
   };
 }
 
+/**
+ * Align declared capabilities with the methods actually exposed by a remote
+ * device handle (`agentDeviceId`). A peer may run an older or newer Cindy build
+ * (including after a reconnect), so never advertise a capability whose backing
+ * handle method is absent on this computer.
+ */
+function capabilitiesForRemoteHandle(base: Capabilities, handle: AgentSessionHandle): Capabilities {
+  const overrides: Partial<Capabilities> = {};
+  let changed = false;
+  if (base?.rewind?.supported && typeof handle.commitRewindFiles !== 'function') {
+    overrides.rewind = {
+      supported: false,
+      reason: 'platform-limited',
+      message: 'Update Cindy on the computer running the agent to rewind this task',
+    };
+    changed = true;
+  }
+  if (base?.extraDirs?.supported && typeof handle.setExtraDirs !== 'function') {
+    overrides.extraDirs = {
+      supported: false,
+      reason: 'platform-limited',
+      message: 'Update Cindy on the computer running the agent to change extra directories',
+    };
+    changed = true;
+  }
+  if (base?.writableDirs?.supported && typeof handle.setWritableDirs !== 'function') {
+    overrides.writableDirs = {
+      supported: false,
+      reason: 'platform-limited',
+      message: 'Update Cindy on the computer running the agent to change writable directories',
+    };
+    changed = true;
+  }
+  if (base?.manualCompact?.supported && typeof handle.compactSession !== 'function') {
+    overrides.manualCompact = {
+      supported: false,
+      reason: 'platform-limited',
+      message: 'Update Cindy on the computer running the agent to compact this task',
+    };
+    changed = true;
+  }
+  return changed ? { ...base, ...overrides } : base;
+}
+
 export class Session {
   /** Caller preferences before generated context; memory-only recovery input. */
   readonly hostStartupPreferences?: SessionStartupPreferences;
@@ -491,9 +570,10 @@ export class Session {
   readonly workDir: string;
   private readonly initialCapabilities: Capabilities;
   get capabilities(): Capabilities {
-    return this.agentKind === 'acp'
+    const base = this.agentKind === 'acp'
       ? this.handle.negotiatedCapabilities ?? this.initialCapabilities
       : this.initialCapabilities;
+    return this.agentDeviceId ? capabilitiesForRemoteHandle(base, this.handle) : base;
   }
 
   /** ACP-only command names used when sanitizing host-added wire notes. */
@@ -665,12 +745,18 @@ export class Session {
   private abortRecoveryScheduledFor: number | null = null;
   /** Host operations can start new work without creating a user-turn generation. */
   private abortRecoveryEpoch = 0;
+  /**
+   * 最近一次由真实事件流（非看门狗/宿主合成）观测到终态的 turn 代号。
+   * 用于确认被 abort 的 turn 已经真正收口，从而退役其复核定时器，避免同代际上
+   * 随后启动的 provider-initiated / carried-steer turn 被旧定时器误杀。
+   */
+  private providerTerminalObservedGeneration: number | null = null;
   private lastEventType: string | null = null;
   /** 优雅停止所需的 turn 控制事实；不承担 UI/MCP 会话状态投影。 */
   private turnControlState: TurnControlState | null = null;
   private readonly asyncUserQuestions: AsyncUserQuestions;
 
-  private readonly beforeTurn?: (session: Session) => Promise<void>;
+  private readonly beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
 
   constructor(opts: SessionOptions) {
     this.beforeTurn = opts.beforeTurn;
@@ -698,19 +784,38 @@ export class Session {
       currentOrigin: () => this.currentTurnOrigin,
       isActive: (generation) => this.status === 'active' && !this.terminationStarted
         && generation === this.turnGeneration,
-      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.(),
+      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
+        || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
-      deliver: async (text, signal, requestId, displayText, origin) => {
-        if (this.asyncQuestionAnswerDispatcher) return this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
+      deliver: async (text, signal, requestId, displayText, origin, attachments) => {
+        if (this.asyncQuestionAnswerDispatcher) {
+          return attachments?.length
+            ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
+            : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
+        }
         const options = { signal, [ASYNC_QUESTION_ANSWER]: true as const };
+        const payload: UserMessage | string = attachments?.length
+          ? {
+              type: 'user',
+              content: [
+                ...(text ? [{ type: 'text' as const, text }] : []),
+                ...attachments.map((img) => ({
+                  type: 'image' as const,
+                  path: img.url || img.path,
+                  mimeType: img.mimeType,
+                  ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
+                })),
+              ],
+            }
+          : text;
         if (this.handle.isTurnRunning?.()) {
-          try { await this.steer(text, options); return; } catch (error) {
+          try { await this.steer(payload, options); return; } catch (error) {
             // Only a definite idle rejection can start a new turn. Unknown delivery is never replayed.
             if (!/has no active turn to steer/.test(String(error))) throw error;
           }
         }
         if (signal.aborted) return;
-        const result = await this.send(text, options);
+        const result = await this.send(payload, options);
         if (!result.accepted) throw new Error('Async question answer was not accepted');
       },
       dismiss: (requestId, reason, withdrawalReason) => this.fanOutEvent({
@@ -733,7 +838,7 @@ export class Session {
         if (!this.interactionListener) {
           this.logger.warn('interaction request received but no listener attached, denying', { kind: req.kind, requestId: req.requestId });
           if (req.kind === 'ask_user_question') {
-            return { kind: 'ask_user_question', answers: {} };
+            return { kind: 'ask_user_question', answers: {}, dismissed: true };
           }
           if (req.kind === 'plan_review') {
             return { kind: 'plan_review', behavior: 'deny', reason: 'no_listener_attached', dismissed: true };
@@ -904,13 +1009,29 @@ export class Session {
     return snapshot;
   }
 
-  private asyncQuestionAnswerDispatcher?: (text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null) => Promise<void>;
+  private asyncQuestionAnswerDispatcher?: (
+    text: string,
+    signal: AbortSignal,
+    requestId: string,
+    displayText: string,
+    origin: SendOrigin | null,
+    attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
+  ) => Promise<void>;
 
   /**
    * Hosts with a durable input queue own admission/persistence of question replies.
    * `text` is the model's copy; `displayText` is what history and queues show.
    */
-  setAsyncQuestionAnswerDispatcher(dispatch: (text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null) => Promise<void>): void {
+  setAsyncQuestionAnswerDispatcher(
+    dispatch: (
+      text: string,
+      signal: AbortSignal,
+      requestId: string,
+      displayText: string,
+      origin: SendOrigin | null,
+      attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
+    ) => Promise<void>,
+  ): void {
     this.asyncQuestionAnswerDispatcher = dispatch;
   }
 
@@ -1072,7 +1193,15 @@ export class Session {
       const cancelledBeforePreparation = finishCancelledBeforeDispatch();
       if (cancelledBeforePreparation !== null) return cancelledBeforePreparation;
       if (afterTurnReserved) await afterTurnReserved();
-      await this.beforeTurn?.(this);
+      if (this.beforeTurn) {
+        try {
+          await this.beforeTurn(this, reservation.abortController.signal);
+        } catch (error) {
+          const cancelled = finishCancelledBeforeDispatch();
+          if (cancelled !== null) return cancelled;
+          throw error;
+        }
+      }
       const cancelledAfterReservation = finishCancelledBeforeDispatch();
       if (cancelledAfterReservation !== null) return cancelledAfterReservation;
       this.handle.validateSendOptions?.(handleOpts);
@@ -1175,6 +1304,9 @@ export class Session {
             accepted: false,
             reason: reservation.cancelled ? 'cancelled-before-dispatch' : 'provider-rejected-before-dispatch',
             ...(!reservation.cancelled && e.diagnostic ? { diagnostic: e.diagnostic } : {}),
+            ...(!reservation.cancelled && e.upstreamStatus !== undefined
+              ? { upstreamStatus: e.upstreamStatus }
+              : {}),
           };
         }
         // Cancellation cannot downgrade an explicitly ambiguous provider result
@@ -1425,6 +1557,14 @@ export class Session {
       if (this.status === 'aborting') {
         this.setStatus('active');
       }
+      if (
+        this.turnGeneration === abortGeneration &&
+        this.providerTerminalObservedGeneration === abortGeneration &&
+        !this.isTurnRunning() &&
+        !this.hasUnsettledTurn()
+      ) {
+        this.retireAbortRecoveryForGeneration(abortGeneration);
+      }
       this.settleHostTurnContinuation(abortGeneration);
     }
   }
@@ -1567,14 +1707,15 @@ export class Session {
     await this.handle.stopBackgroundTask(taskId);
   }
 
-  async resumeBackgroundTask(taskId: string, message: string, childId?: string): Promise<void> {
+  async resumeBackgroundTask(taskId: string, message: string, childId?: string,
+    assertWriteAuthority?: () => void): Promise<void> {
     if (this.status === 'closed' || this.status === 'error') {
       throw new NotSupportedError('resumeBackgroundTask', { supported: false, reason: 'not-implemented' });
     }
     if (!this.handle.resumeBackgroundTask) {
       throw new NotSupportedError('resumeBackgroundTask', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.resumeBackgroundTask(taskId, message, childId);
+    await this.handle.resumeBackgroundTask(taskId, message, childId, assertWriteAuthority);
   }
 
   /**
@@ -1667,9 +1808,9 @@ export class Session {
   }
 
   /** Self-close: only claims the cause when no teardown has started yet. */
-  private closeFromRuntime(): Promise<void> {
+  private closeFromRuntime(crashMessage?: string): Promise<void> {
     if (!this.terminationStarted && this.status !== 'closed') this.runtimeInitiatedClose = true;
-    return this.close();
+    return this.beginClose({ reason: 'navigation' }, crashMessage);
   }
 
   /**
@@ -1678,6 +1819,10 @@ export class Session {
    * Account boundaries go through `detach({ reason: 'account-boundary' })`.
    */
   close(opts?: AgentSessionTeardownOptions): Promise<void> {
+    return this.beginClose(opts ?? { reason: 'navigation' });
+  }
+
+  private beginClose(teardown: AgentSessionTeardownOptions, crashMessage?: string): Promise<void> {
     if (this.closePromise) return this.closePromise;
     if (this.status === 'closed') return Promise.resolve();
 
@@ -1695,7 +1840,7 @@ export class Session {
       reject = onReject;
     });
     this.closePromise = closing;
-    void this.performClose(opts ?? { reason: 'navigation' }).then(resolve, reject);
+    void this.performClose(teardown, crashMessage).then(resolve, reject);
     return closing;
   }
 
@@ -1785,14 +1930,22 @@ export class Session {
     return true;
   }
 
-  private async performClose(teardown: AgentSessionTeardownOptions): Promise<void> {
+  private async performClose(teardown: AgentSessionTeardownOptions, crashMessage?: string): Promise<void> {
     let closeSucceeded = false;
     try {
       // close() fences late provider events before entering here. Settle the
       // owned product turn ourselves before listeners and its claim are lost.
       // Never retry: tools may already have performed external side effects.
-      this.settleUnfinishedTurn(SESSION_CLOSED_MID_TURN_MESSAGE,
-        teardown.reason === 'navigation' && this.handle.isCompactingDeliveredReply?.());
+      const interruptedCompaction = teardown.reason === 'navigation' && this.handle.isCompactingDeliveredReply?.();
+      if (crashMessage !== undefined) {
+        // A crash before the first send also belongs to this runtime. Publish
+        // once, under the close fence, before cancelling the send reservation.
+        if (this.terminalEventObservedGeneration !== this.turnGeneration) {
+          this.emitUnfinishedTurn(crashMessage, 'session_event_loop_crashed', interruptedCompaction);
+        }
+      } else {
+        this.settleUnfinishedTurn(SESSION_CLOSED_MID_TURN_MESSAGE, 'session_closed_mid_turn', interruptedCompaction);
+      }
       this.clearTurnStallWatchdog();
       this.clearTerminalErrorDrain();
       this.cancelSendReservation(this.sendReservation);
@@ -1832,16 +1985,20 @@ export class Session {
     }
   }
 
-  private settleUnfinishedTurn(message: string, interruptedCompaction = false): void {
+  private settleUnfinishedTurn(message: string, reason: string, interruptedCompaction = false): void {
     if (!this.hasUnsettledTurn()) return;
+    this.emitUnfinishedTurn(message, reason, interruptedCompaction);
+  }
+
+  private emitUnfinishedTurn(message: string, reason: string, interruptedCompaction = false): void {
     const usage = this.handle.getPendingTurnUsage?.();
     if (interruptedCompaction || this.abortRecoveryScheduledFor === this.turnGeneration) {
       this.fanOutEvent({ type: 'done', data: { status: 'cancelled', ...(usage ? { usage } : {}) }, source: this.eventSource });
     } else {
       this.fanOutEvent({ type: 'error', data: {
-        message, isTerminal: true, reason: 'session_event_loop_crashed',
+        message, isTerminal: true, reason,
         ...(usage ? { usage } : {}),
-      }, source: this.eventSource });
+      }, source: this.eventSource, sessionTurnGeneration: this.turnGeneration });
     }
   }
 
@@ -1895,7 +2052,7 @@ export class Session {
       if (this.handle.detach) {
         await this.handle.detach(teardown);
       } else {
-        if (this.handle.getPendingTurnUsage) this.settleUnfinishedTurn(SESSION_CLOSED_MID_TURN_MESSAGE);
+        if (this.handle.getPendingTurnUsage) this.settleUnfinishedTurn(SESSION_CLOSED_MID_TURN_MESSAGE, 'session_closed_mid_turn');
         await this.handle.close(teardown);
       }
       detachSucceeded = true;
@@ -1947,6 +2104,13 @@ export class Session {
     listener: (manifest: PiRuntimeCapabilityManifest | undefined) => void,
   ): () => void {
     return this.handle.onRuntimeCapabilitiesChange?.(listener) ?? (() => undefined);
+  }
+
+  /** Subscribe to per-session negotiated capability changes (plugin ACP engines). */
+  onCapabilitiesChange(listener: (capabilities: Capabilities) => void): () => void {
+    return this.handle.onCapabilitiesChange?.((next) => {
+      listener(this.agentDeviceId ? capabilitiesForRemoteHandle(next, this.handle) : next);
+    }) ?? (() => undefined);
   }
 
   async getContextUsage(): Promise<ContextUsageData> {
@@ -2329,7 +2493,9 @@ export class Session {
     if (this.agentKind === 'codex' && (this.sendReservation !== null || this.hostTurnLeases.size > 0)) {
       throw new Error('Cannot compact while a Codex send is reserved');
     }
-    if (!this.capabilities.manualCompact?.supported) {
+    // A plugin engine's command list can arrive just after a resume: AcpSession.compactSession
+    // waits for it, then refuses with NotSupportedError itself when `/compact` is not offered.
+    if (this.agentKind !== 'acp' && !this.capabilities.manualCompact?.supported) {
       throw new NotSupportedError(
         'manualCompact',
         this.capabilities.manualCompact ?? { supported: false, reason: 'not-implemented' },
@@ -2338,6 +2504,8 @@ export class Session {
     if (!this.handle.compactSession) {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
+    // The agent's `/compact` is a turn of its own; it must not overlap a reserved or running send.
+    if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
     if (this.agentKind === 'codex') {
       // Only a fully settled prior turn may yield to native compaction. Retire
       // its Stop check without inventing a new user turn; a Stop on the compact
@@ -2410,7 +2578,12 @@ export class Session {
    * 不写 DB —— 持久化由调用方 (main IPC 协调 local-db:sessions:update) 负责,
    * 跟 setModel/setEffort 双 IPC 协调先例一致。
    */
-  async setExtraDirs(dirs: string[], libraryRoot?: string | null, remote?: { hostId: string; directories: string[] }): Promise<void> {
+  async setExtraDirs(
+    dirs: string[],
+    libraryRoot?: string | null,
+    remote?: { hostId: string; directories: string[] },
+    ...options: [options?: { rollback: true }]
+  ): Promise<void> {
     this.ensureActive();
     if (!this.capabilities.extraDirs.supported) {
       throw new NotSupportedError('extraDirs', this.capabilities.extraDirs);
@@ -2418,7 +2591,15 @@ export class Session {
     if (!this.handle.setExtraDirs) {
       throw new NotSupportedError('extraDirs', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.setExtraDirs(dirs, libraryRoot, remote);
+    await this.handle.setExtraDirs(dirs, libraryRoot, remote, ...options);
+  }
+
+  /**
+   * 附加只读目录变更后是否需要回收并重建运行时；仅对真正把 `extraDirs` 冻结在
+   * 建连握手期的适配器返回 true，避免无谓重启靠 prompt 注入热更新的会话。
+   */
+  requiresRuntimeRecycleForExtraDirs(): boolean {
+    return this.handle.requiresRuntimeRecycleForExtraDirs?.() === true;
   }
 
   /**
@@ -2603,7 +2784,9 @@ export class Session {
     if (this.agentKind === 'codex') throw new Error('Codex uses native async questions');
     this.ensureActive();
     if (!this.interactionListener) throw new Error('Question UI is unavailable');
-    if (!this.capabilities.sameTurnSteer.supported) {
+    // A host input queue can admit an answer for the next turn even when the
+    // provider cannot steer. Standalone sessions need their direct delivery path.
+    if (!this.asyncQuestionAnswerDispatcher && !this.capabilities.sameTurnSteer.supported) {
       throw new NotSupportedError('sameTurnSteer', this.capabilities.sameTurnSteer);
     }
     return this.asyncUserQuestions.ask(questions, this.turnGeneration);
@@ -2679,6 +2862,7 @@ export class Session {
       pendingToolLoop: null,
       awaitingToolResultSummaries: new Set(),
       activeToolIds: new Set(),
+      activeToolLabels: new Map(),
       anonymousActiveTools: 0,
       pendingInteractionToolIds: new Map(),
       gracefulStopState: 'none',
@@ -2704,12 +2888,10 @@ export class Session {
     const control = this.turnControlState;
     if (!control || control.generation !== this.turnGeneration) return null;
     const toolUseId = request.toolUseId?.trim() || null;
-    if (toolUseId) {
-      control.pendingInteractionToolIds.set(
-        toolUseId,
-        (control.pendingInteractionToolIds.get(toolUseId) ?? 0) + 1,
-      );
-    }
+    control.pendingInteractionToolIds.set(
+      toolUseId,
+      (control.pendingInteractionToolIds.get(toolUseId) ?? 0) + 1,
+    );
     if (
       control.gracefulStopState === 'waiting-for-safe-point' &&
       this.isGracefulStopSafePoint(control)
@@ -2724,11 +2906,9 @@ export class Session {
   ): void {
     if (!observation || this.turnControlState !== observation.control) return;
     const { control, toolUseId } = observation;
-    if (toolUseId) {
-      const remaining = (control.pendingInteractionToolIds.get(toolUseId) ?? 0) - 1;
-      if (remaining > 0) control.pendingInteractionToolIds.set(toolUseId, remaining);
-      else control.pendingInteractionToolIds.delete(toolUseId);
-    }
+    const remaining = (control.pendingInteractionToolIds.get(toolUseId) ?? 0) - 1;
+    if (remaining > 0) control.pendingInteractionToolIds.set(toolUseId, remaining);
+    else control.pendingInteractionToolIds.delete(toolUseId);
   }
 
   private isGracefulStopSafePoint(control: TurnControlState): boolean {
@@ -2802,8 +2982,14 @@ export class Session {
       if (data.runtimeActivity === 'snapshot') {
         return;
       }
-      if (toolUseId) control.activeToolIds.add(toolUseId);
-      else control.anonymousActiveTools += 1;
+      if (toolUseId) {
+        control.activeToolIds.add(toolUseId);
+        const label = safeActiveToolLabel(this.agentKind, data);
+        if (label) control.activeToolLabels.set(toolUseId, label);
+        else control.activeToolLabels.delete(toolUseId);
+      } else {
+        control.anonymousActiveTools += 1;
+      }
       return;
     }
     if (event.type === 'tool_result_full' || event.type === 'tool_result') {
@@ -2813,7 +2999,10 @@ export class Session {
           ? data.toolUseIds.filter((id): id is string => typeof id === 'string')
           : []),
       ];
-      for (const id of ids) control.activeToolIds.delete(id);
+      for (const id of ids) {
+        control.activeToolIds.delete(id);
+        control.activeToolLabels.delete(id);
+      }
       if (ids.length === 0 && control.anonymousActiveTools > 0) {
         control.anonymousActiveTools -= 1;
       }
@@ -2901,6 +3090,10 @@ export class Session {
     ) {
       return false;
     }
+    if (this.providerTerminalObservedGeneration === generation && this.status !== 'aborting') {
+      this.retireAbortRecoveryForGeneration(generation);
+    }
+    this.providerTerminalObservedGeneration = null;
     this.unsolicitedTurnGeneration = generation;
     const carriedSteer = this.steerAcceptedGeneration === generation;
     this.steerAcceptedGeneration = null;
@@ -2922,6 +3115,21 @@ export class Session {
       }
       return generation;
     };
+    if (this.isPreDispatchReservation()) {
+      // handle.send() has not started for this reservation yet, so no provider
+      // event can belong to this.turnGeneration (including across subsequent
+      // event-loop iterations while onAccepted / beforeProviderStart awaits).
+      const priorGeneration = Math.max(0, this.turnGeneration - 1);
+      if (this.pendingPriorGeneration === priorGeneration) {
+        if (event.type === 'done' || isTerminalAgentErrorEvent(event)) {
+          this.pendingPriorGeneration = null;
+          this.staleTerminalQueuedGeneration = null;
+        } else if (this.isIdleStatusEvent(event)) {
+          this.staleTerminalQueuedGeneration = priorGeneration;
+        }
+      }
+      return attributed(priorGeneration);
+    }
     const inFlightGeneration =
       this.sendReservation?.generation ??
       (this.isUnacceptedCurrentSend() ? this.unacceptedSendGeneration : null);
@@ -3079,6 +3287,11 @@ export class Session {
     if (event.sessionInstanceId === undefined) {
       event.sessionInstanceId = this.instanceId;
     }
+    const preDispatchReservation = this.isPreDispatchReservation();
+    const unsettledPriorDuringPreDispatch =
+      preDispatchReservation &&
+      this.pendingPriorGeneration !== null &&
+      this.pendingPriorGeneration === this.turnGeneration - 1;
     this.lastResolvedInFlightSend = false;
     if (event.sessionTurnGeneration === undefined) {
       event.sessionTurnGeneration = this.resolveSessionTurnGeneration(
@@ -3088,11 +3301,16 @@ export class Session {
       );
     }
     const resolvedGeneration = event.sessionTurnGeneration ?? observedGeneration;
+    const settlesUnsettledPriorDuringPreDispatch =
+      unsettledPriorDuringPreDispatch &&
+      resolvedGeneration === this.turnGeneration - 1;
     // Both the source stamp and the dequeued wait must name this turn.
     // A leftover tail can be stamped N while next() recaptures N+1, or the
     // reverse when an in-flight start-failure adopts the new generation from
-    // an older wait. Current-turn cleanup requires agreement.
+    // an older wait. Current-turn cleanup requires agreement, and a reservation
+    // still awaiting pre-dispatch hooks can never own a provider event.
     const isCurrentGeneration =
+      !preDispatchReservation &&
       resolvedGeneration === this.turnGeneration &&
       observedGeneration === this.turnGeneration;
     // leftover / 旧 generation 的产品事件不能把当前 turn 的 stall 日志时钟往前拨。
@@ -3143,7 +3361,6 @@ export class Session {
     // to it: Codex can enqueue the previous turn's terminal error after flipping
     // its handle idle. Only runEventLoop's generation adoption may transfer
     // ownership to the new attempt.
-    const preDispatchReservation = this.isPreDispatchReservation();
     const sameGenerationError =
       this.terminalEventObservedGeneration === this.turnGeneration &&
       this.terminalEventObservedKind === 'error';
@@ -3159,6 +3376,7 @@ export class Session {
     const reservationWindowLeftover =
       isTerminal &&
       !isBackgroundEvent &&
+      !settlesUnsettledPriorDuringPreDispatch &&
       this.isUnacceptedCurrentSend() &&
       resolvedGeneration !== this.turnGeneration &&
       (
@@ -3179,6 +3397,9 @@ export class Session {
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
       this.terminalEventObservedGeneration = this.turnGeneration;
+      if (fromEventLoop) {
+        this.providerTerminalObservedGeneration = this.turnGeneration;
+      }
       this.lastObservedTerminalGeneration = this.turnGeneration;
       this.lastObservedTerminalKind = event.type === 'error' ? 'error' : 'done';
       if (event.type === 'error') {
@@ -3250,10 +3471,17 @@ export class Session {
       this.unsolicitedTurnGeneration = null;
       this.clearTurnControl(resolvedGeneration);
     }
+    // A prior turn whose own terminal had not arrived before the next send was
+    // reserved (`phase === 'accepting'`) must still finish settling (usage,
+    // leases, listeners) on its prior generation while the next send has not
+    // yet crossed into `dispatching`. Unsolicited pre-first-turn terminals
+    // (`pendingPriorGeneration === null`) and duplicate tails remain fenced.
     const isLeftoverProductTerminal =
       !isBackgroundEvent &&
+      !settlesUnsettledPriorDuringPreDispatch &&
       (
         resolvedGeneration < this.turnGeneration ||
+        preDispatchReservation ||
         lateErrorAfterDoneSnapshot ||
         reservationWindowLeftover
       ) &&
@@ -3317,6 +3545,14 @@ export class Session {
       this.currentTurnAttemptToken = null;
       // 终态之后不再计 stall 额度。
       this.clearTurnStallWatchdog();
+      if (
+        fromEventLoop &&
+        this.status !== 'aborting' &&
+        !this.isTurnRunning() &&
+        !this.hasUnsettledTurn()
+      ) {
+        this.retireAbortRecoveryForGeneration(this.turnGeneration);
+      }
       // Only an actual Host claim keeps the executor available for bounded
       // silent-stop continuation; an unowned terminal can retire normally.
       this.finishRetirementIfSettled();
@@ -3571,12 +3807,36 @@ export class Session {
     if (this.hasRunningBackgroundTasks()) return;
     const now = Date.now();
     const msSinceLastEvent = this.lastEventAt > 0 ? now - this.lastEventAt : null;
+    const control =
+      this.turnControlState?.generation === this.turnGeneration
+        ? this.turnControlState
+        : null;
+    const activeToolCount = control
+      ? control.activeToolIds.size + control.anonymousActiveTools
+      : 0;
+    const activeToolIds = control
+      ? [...control.activeToolIds].slice(0, MAX_STALL_DIAGNOSTIC_TOOLS)
+      : [];
+    const activeTools = control
+      ? activeToolIds.map((id) => {
+          const label = control.activeToolLabels.get(id);
+          return label ? `${label}/${id}` : id;
+        })
+      : [];
     this.logger.warn('turn stall watchdog tripped — no product activity, interrupting turn', {
       turnStallMs: this.turnStallMs,
       lastEventType: this.lastEventType,
       msSinceLastEvent,
+      ...(activeToolCount > 0 ? { activeToolCount } : {}),
+      ...(activeTools.length > 0 ? { activeTools } : {}),
     });
     const minutes = Math.round(this.turnStallMs / 60_000);
+    const activeToolDetail = activeTools.length > 0
+      ? `: ${activeTools.join(', ')}${activeToolCount > activeTools.length ? `, +${activeToolCount - activeTools.length} more` : ''}`
+      : '';
+    const stallCause = activeToolCount > 0
+      ? `${activeToolCount} unfinished tool call${activeToolCount === 1 ? '' : 's'} still pending${activeToolDetail}`
+      : 'upstream, tools and the agent subprocess were all silent';
     this.fanOutEvent({
       type: 'error',
       data: {
@@ -3584,7 +3844,7 @@ export class Session {
         // message 仅作非 renderer 消费方(IM / orca / 日志)的英文兜底。
         message:
           `This turn produced no activity at all for ${minutes} minutes ` +
-          '(upstream, tools and the agent subprocess were all silent); ' +
+          `(${stallCause}); ` +
           'it was interrupted automatically. You can send the next message to continue.',
         isTerminal: true,
         reason: this.handle.isPreparingUserTurn?.()
@@ -3593,6 +3853,8 @@ export class Session {
         turnStallMs: this.turnStallMs,
         lastEventType: this.lastEventType,
         msSinceLastEvent,
+        ...(activeToolCount > 0 ? { activeToolCount } : {}),
+        ...(activeToolIds.length > 0 ? { activeToolIds } : {}),
       },
       source: this.eventSource,
     } as AgentEvent);
@@ -3608,6 +3870,12 @@ export class Session {
     void this.abort().catch((e) => {
       this.logger.warn('turn stall watchdog abort failed', { error: String(e) });
     });
+  }
+
+  private retireAbortRecoveryForGeneration(generation: number): void {
+    if (this.abortRecoveryScheduledFor !== generation) return;
+    this.abortRecoveryEpoch += 1;
+    this.abortRecoveryScheduledFor = null;
   }
 
   /**
@@ -3773,10 +4041,20 @@ export class Session {
     try {
       const iterator = this.handle.events()[Symbol.asyncIterator]();
       while (true) {
-        const awaitingGeneration = this.turnGeneration;
+        // While a send reservation is still in pre-dispatch (`accepting`),
+        // `this.turnGeneration` has been reserved ahead of `handle.send()`.
+        // Anchor `awaitingGeneration` to the prior generation across multi-event
+        // bursts so follow-up events cannot adopt `turnGeneration` early. Once
+        // the prior turn has settled (`pendingPriorGeneration === null`), the
+        // parked wait may adopt `turnGeneration` as soon as dispatch begins.
+        const preDispatch = this.isPreDispatchReservation();
+        const awaitingGeneration = preDispatch
+          ? Math.max(0, this.turnGeneration - 1)
+          : this.turnGeneration;
         const awaitingCanAdoptNextGeneration =
           awaitingGeneration === 0 ||
-          this.terminalEventObservedGeneration === awaitingGeneration;
+          this.terminalEventObservedGeneration === awaitingGeneration ||
+          (preDispatch && this.pendingPriorGeneration === null);
         this.eventLoopAwaiting = true;
         let result: IteratorResult<AgentEvent>;
         try {
@@ -3838,25 +4116,16 @@ export class Session {
         this.fanOutEvent(event, observedGeneration, awaitingGeneration, true);
       }
     } catch (e) {
-      this.logger.error('event loop crashed', { error: String(e) });
-      if (this.closePromise || this.status === 'closed') return;
-      // 先占住 closing gate，避免 terminal error listener 在死掉的 iterator 上重新 send。
-      const closing = this.closeFromRuntime();
-      if (this.terminalEventObservedGeneration !== this.turnGeneration) {
-        this.fanOutEvent({
-          type: 'error',
-          data: {
-            message: `Session event loop stopped unexpectedly: ${String(e)}`,
-            isTerminal: true,
-            reason: 'session_event_loop_crashed',
-          },
-          source: this.eventSource,
-        });
-      }
+      if (this.terminationStarted || this.status === 'closed') return;
+      const detail = redactSensitiveText(String(e));
+      this.logger.error('event loop crashed', {
+        error: detail,
+        ...(e instanceof Error && e.stack ? { stack: redactSensitiveText(e.stack) } : {}),
+      });
       try {
-        await closing;
+        await this.closeFromRuntime(`Session event loop stopped unexpectedly: ${detail}`);
       } catch (closeError) {
-        this.logger.warn('event-loop crash handle close failed', { error: String(closeError) });
+        this.logger.warn('event-loop crash handle close failed', { error: redactSensitiveText(String(closeError)) });
       }
       return;
     }
@@ -3877,11 +4146,35 @@ export class Session {
     if (this.terminationStarted || this.status === 'closed' || this.status === 'error') return;
     const unfinishedTurn =
       this.hasUnsettledTurn();
-    this.logger.debug('event loop ended (handle dead), auto-closing session', { unfinishedTurn });
+    let handleDiag: Record<string, string | number | boolean | null> | undefined;
+    try {
+      const rawDiag = this.handle.getCloseDiagnostics?.();
+      if (rawDiag && typeof rawDiag === 'object') {
+        handleDiag = {};
+        for (const [k, v] of Object.entries(rawDiag)) {
+          if (typeof v === 'string') handleDiag[k] = redactSensitiveText(v).slice(0, 128);
+          else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || v === null) handleDiag[k] = v;
+        }
+      }
+    } catch { /* diagnostic collection must never break teardown */ }
+    const loopMeta = {
+      unfinishedTurn,
+      turnGeneration: this.turnGeneration,
+      // Reuse fan-out/watchdog observations; diagnostics add no per-event work.
+      lastEventType: this.lastEventType,
+      lastProductActivityAgoMs: this.lastEventAt > 0 ? Math.max(0, Date.now() - this.lastEventAt) : null,
+      handleTurnRunning: this.isHandleTurnRunning(),
+      ...(handleDiag ? { handle: handleDiag } : {}),
+    };
+    if (unfinishedTurn) {
+      this.logger.warn('event loop ended unexpectedly mid-turn without a terminal event', loopMeta);
+    } else {
+      this.logger.debug('event loop ended (handle dead), auto-closing session', loopMeta);
+    }
     this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();
-    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event');
+    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event', 'session_event_loop_crashed');
     this.clearTurnStallWatchdog();
     this.cancelSendReservation(this.sendReservation);
     this.sendReservation = null;
@@ -3959,9 +4252,17 @@ export class Session {
   ): boolean {
     // Only a wait that already saw N's terminal can mis-adopt leftover done as N+1.
     if (awaitingGeneration <= 0) return false;
-    if (this.lastObservedTerminalGeneration !== awaitingGeneration) return false;
     // Only an error-then-paired-done leftover can look like N+1 success.
-    if (this.lastObservedTerminalKind !== 'error') return false;
+    const priorObservedError =
+      (
+        this.lastObservedTerminalGeneration === awaitingGeneration &&
+        this.lastObservedTerminalKind === 'error'
+      ) ||
+      (
+        this.terminalObservedDuringReservation?.kind === 'error' &&
+        awaitingGeneration === this.turnGeneration - 1
+      );
+    if (!priorObservedError) return false;
     if (this.isNewTurnProgressEvent(event) || this.isForegroundRunningStatus(event)) {
       return false;
     }

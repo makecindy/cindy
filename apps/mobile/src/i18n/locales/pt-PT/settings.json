@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Passeio escarlate",
         "cindy-neon": "Silhueta néon",
         "cindy-prism": "Fragmentos de prisma"
-      }
+      },
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Aplica-se a toda a aplicação com este amigo. A seguir a imagem de fundo da aplicação: {{name}}.",
+      "companionHint": "Aplica-se a toda a aplicação com este amigo. Escolha Seguir aplicação para repor a imagem de fundo da aplicação."
     },
     "userBubble": {
       "title": "Cor do meu balão de mensagem",
@@ -134,6 +137,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {
@@ -317,7 +321,29 @@
     "refreshAccessibility": "Atualizar dicionário",
     "readOnlyHint": "Consulte no telemóvel; adicione ou remova entradas num computador.",
     "offlineHint": "Os seus computadores estão offline. A mostrar o último dicionário sincronizado.",
-    "noDesktops": "Inicie sessão na mesma conta num computador para sincronizar o dicionário."
+    "noDesktops": "Inicie sessão na mesma conta num computador para sincronizar o dicionário.",
+    "addEntry": "Adicionar termo",
+    "addModalTitle": "Novo termo do dicionário",
+    "editModalTitle": "Editar termo",
+    "edit": "Editar",
+    "tapToEditHint": "Toque para editar o termo e os aliases",
+    "termLabel": "Termo",
+    "termPlaceholder": "Introduza a grafia correta",
+    "termRequired": "Introduza um termo antes de guardar.",
+    "aliasesLabel": "Frequentemente ouvido como",
+    "aliasesPlaceholder": "Um erro de reconhecimento por linha",
+    "aliasesHint": "Introduza um alias por linha.",
+    "searchPlaceholder": "Pesquisar termos ou aliases",
+    "noSearchResults": "Nenhum termo encontrado.",
+    "save": "Guardar",
+    "saving": "A guardar…",
+    "saveFailed": "Não foi possível guardar a alteração no dicionário.",
+    "cancel": "Cancelar",
+    "delete": "Eliminar",
+    "deleteConfirmTitle": "Eliminar termo?",
+    "deleteConfirmMessage": "Remover “{{term}}” do dicionário sincronizado nos seus dispositivos.",
+    "editableHint": "As alterações sincronizam através do computador online para todos os dispositivos. Os termos em cache mantêm-se legíveis offline.",
+    "upgradeDesktopHint": "Atualize o Cindy no computador para editar termos neste telemóvel. Os termos em cache continuam visíveis."
   },
   "voiceSpeakerFilter": {
     "actionFailed": "Não foi possível guardar a alteração. Tente novamente.",
@@ -549,5 +575,14 @@
   },
   "navigation": {
     "unavailable": "Não foi possível abrir as definições do computador de destino. Verifique se está online e permite controlo remoto; atualize o Cindy se tiver uma versão antiga."
+  },
+  "qrLogin": {
+    "scanTitle": "Ler para iniciar sessão",
+    "hintLogin": "Leia o código que o Cindy mostra no computador",
+    "hintLoginDetail": "No computador: ícone de telemóvel ao lado do avatar → Controlar Cindy remotamente",
+    "cameraNeeded": "O Cindy precisa da câmara para ler",
+    "grantCamera": "Permitir câmara",
+    "openSettings": "Abrir Definições",
+    "wrongCode": "Este não é um código de início de sessão Cindy"
   }
 }

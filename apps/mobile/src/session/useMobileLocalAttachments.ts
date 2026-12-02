@@ -22,6 +22,8 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
 import { formatRemoteError } from '@/device-link/remoteStatus';
+import { i18n } from '@/i18n';
+import { attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -95,6 +97,7 @@ async function deleteLocalUris(uris: readonly string[]): Promise<void> {
 }
 
 export interface UseMobileLocalAttachmentsResult {
+  getUploadPreview: MobileLocalAttachmentUploadController['claimableTasks'];
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
@@ -182,6 +185,11 @@ export function useMobileLocalAttachments(
   const disposedRef = useRef(false);
   /** 本 hook 拥有的 WebView 粘贴缓存；注册持久缩略图后或卸载时统一回收。 */
   const pastedImageLocalUrisRef = useRef(new Set<string>());
+  /** 预览仍引用原 URI 的已上传候选(按 attachmentId 索引):预览移除/发出或卸载时经各自 cleanupLocalUris 回收。 */
+  const deferredCleanupEntriesRef = useRef(new Map<string, {
+    uris: readonly string[];
+    cleanup: (uris: readonly string[]) => Promise<void>;
+  }>());
   const cleanupPastedImageLocalUris = async (uris: readonly string[]): Promise<void> => {
     await deleteLocalUris(uris);
     for (const uri of uris) pastedImageLocalUrisRef.current.delete(uri);
@@ -321,12 +329,10 @@ export function useMobileLocalAttachments(
         const durablePreviewUri = ossRef ? getSentAttachmentThumbUri(ossRef) : null;
         if (durablePreviewUri) deliveredCandidate = { ...candidate, uri: durablePreviewUri };
       }
-      if (candidate.cleanupLocalUris) {
-        for (const uri of localUris) {
-          if (uri.startsWith('file://')) pastedImageLocalUrisRef.current.add(uri);
-        }
+      if (!isActive()) {
+        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+        return;
       }
-      if (!isActive()) return;
       // Keep the actual PUT bytes for all file kinds until the composer hands them off.
       // Thumbnail caches are evictable and cannot be the only source of an unsent attachment.
       const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size);
@@ -334,6 +340,7 @@ export function useMobileLocalAttachments(
       if (!isActive()) {
         await FileSystem.deleteAsync(stageUri, { idempotent: true });
         stagingUrisRef.current.delete(stageUri);
+        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
         return;
       }
       uploadedSourcesRef.current.set(attachment.id, {
@@ -342,10 +349,14 @@ export function useMobileLocalAttachments(
         onAbandoned: undefined, onConsumed: undefined,
       });
       optionsRef.current.onUploaded(attachment, deliveredCandidate, localId);
-      if (candidate.cleanupLocalUris && (candidate.kind === 'file' || deliveredCandidate.uri !== candidate.uri)) {
-        // Staging owns retry/send bytes. Images additionally require a replacement
-        // preview before deleting their source; ordinary files have no URI preview.
-        void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+      if (candidate.cleanupLocalUris) {
+        if (candidate.kind === 'file' || deliveredCandidate.uri !== candidate.uri) {
+          // Staging owns retry/send bytes. Images additionally require a replacement
+          // preview before deleting their source; ordinary files have no URI preview.
+          void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+        } else {
+          deferredCleanupEntriesRef.current.set(attachment.id, { uris: localUris, cleanup: candidate.cleanupLocalUris });
+        }
       }
     },
     onFailed: (err, localId, candidate) => {
@@ -354,7 +365,16 @@ export function useMobileLocalAttachments(
         optionsRef.current.attachmentScopeKey !== candidateScopeKey
         || candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current
       )) return;
-      optionsRef.current.onError(formatRemoteError(err), { uploadLocalId: localId });
+      // 只把传输层的内部码(FILE_PEER_*)换成「中断 / 超时 / 电脑不可达」人话。
+      // 其余错误一律保留上传管线自己的文案(取不到 token 的「登录已过期,请重新登录」、
+      // 预处理超时等已经是翻译好的具体提示):交给 humanizeRemoteError 会把它们全部
+      // 压成通用的「操作没完成,请稍后重试」,用户就不知道需要重新登录。
+      // 文案用 i18n 实例取,不用 render 期的 t:这个回调是 memo 闭包,语言切过后要取新值。
+      const failureKey = attachmentUploadFailureKey(err);
+      optionsRef.current.onError(
+        failureKey ? i18n.t(failureKey) : formatRemoteError(err),
+        { uploadLocalId: localId },
+      );
     },
   }), []);
 
@@ -413,6 +433,12 @@ export function useMobileLocalAttachments(
   useEffect(() => () => {
     disposedRef.current = true;
     controller.dispose();
+    const deferredCleanups = [...deferredCleanupEntriesRef.current.values()];
+    deferredCleanupEntriesRef.current.clear();
+    for (const entry of deferredCleanups) {
+      const releasable = entry.uris.filter((uri) => !controller.isRetainingUri(uri));
+      if (releasable.length > 0) void entry.cleanup(releasable).catch(() => undefined);
+    }
     const pastedUris = [...pastedImageLocalUrisRef.current].filter((uri) => !controller.isRetainingUri(uri));
     void deleteLocalUris([...stagingUrisRef.current]);
     stagingUrisRef.current.clear();
@@ -627,6 +653,7 @@ export function useMobileLocalAttachments(
   };
 
   return {
+    getUploadPreview: controller.claimableTasks,
     beginOutboxAttachmentHandoff: async () => {
       for (;;) {
         await controller.waitForDelivering();
@@ -652,6 +679,12 @@ export function useMobileLocalAttachments(
     getUploadedAttachmentId: (localId) => [...uploadedSourcesRef.current].find(([, source]) => source.localId === localId)?.[0],
     releaseUploadedSources: (ids) => {
       for (const id of ids) {
+        const deferred = deferredCleanupEntriesRef.current.get(id);
+        if (deferred) {
+          deferredCleanupEntriesRef.current.delete(id);
+          const releasable = deferred.uris.filter((uri) => !controller.isRetainingUri(uri));
+          if (releasable.length > 0) void deferred.cleanup(releasable).catch(() => undefined);
+        }
         const source = uploadedSourcesRef.current.get(id);
         if (!source) continue;
         uploadedSourcesRef.current.delete(id);

@@ -19,7 +19,11 @@ import {
   type AppShortcutOverrides,
 } from '../../shared/appShortcuts.js';
 import { isSystemReservedShortcut } from '../../shared/keyboardReserved.js';
-import { createOverrideSettingsFile, type OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
+import {
+  createOverrideSettingsFile,
+  type OverrideSettingsCommitOptions,
+  type PortableOverrideSettings,
+} from '../maker-host/override-settings-file.js';
 
 const log = createLogger('app-shortcuts:store');
 
@@ -128,8 +132,8 @@ export class AppShortcutStore {
     return getAppShortcutDefinition(id).getDefaultCombos(this.options.platform);
   }
 
-  getEffectiveMap(): Map<AppShortcutId, AppShortcutCombo[]> {
-    return getEffectiveAppShortcuts(this.load(), this.options.platform);
+  getEffectiveMap(yieldToCombos?: readonly AppShortcutCombo[]): Map<AppShortcutId, AppShortcutCombo[]> {
+    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos);
   }
 
   /**
@@ -192,6 +196,54 @@ export class AppShortcutStore {
     const current = this.load();
     if (Object.keys(current).length === 0) return;
     this.replaceOverrides({});
+  }
+
+  /**
+   * New-computer setup (docs/product-rules/new-device-setup-migration.md):
+   * per-shortcut override handle, validated through this store's own platform & conflict rules.
+   */
+  portableSettings(): PortableOverrideSettings {
+    return {
+      readCustomized: () => {
+        const out: Record<string, unknown> = {};
+        for (const [id, combo] of Object.entries(this.getOverrides())) {
+          if (isAppShortcutId(id) && combo !== undefined) {
+            out[id] = combo === null ? null : { ...combo };
+          }
+        }
+        return out;
+      },
+      applyPatch: async (select) => {
+        let writtenOverrides: AppShortcutOverrides | null = null;
+        await this.hostFile().updateAtomic((state) => {
+          const current = normalizeAppShortcutOverrides(state.value.overrides, this.options.platform);
+          const customizedHere: Record<string, unknown> = {};
+          for (const [id, combo] of Object.entries(current)) {
+            if (combo !== undefined) customizedHere[id] = combo === null ? null : { ...combo };
+          }
+          const requested = select(customizedHere);
+          const next: AppShortcutOverrides = { ...current };
+          let changed = false;
+          for (const [id, rawCombo] of Object.entries(requested)) {
+            if (Object.prototype.hasOwnProperty.call(current, id)) continue;
+            if (this.validateOverride(id, rawCombo, next) !== null) continue;
+            next[id as AppShortcutId] = rawCombo === null ? null : normalizeAppShortcutCombo(rawCombo)!;
+            changed = true;
+          }
+          if (!changed) return null;
+          writtenOverrides = next;
+          return { version: 1, overrides: next };
+        }, { preserveDefaults: true });
+        if (!writtenOverrides) return false;
+        this.overrides = writtenOverrides;
+        const snapshot = { ...(writtenOverrides as AppShortcutOverrides) };
+        try { this.options.onChanged?.(snapshot); } catch { /* menu refresh must not fail a saved write */ }
+        for (const listener of this.changeListeners) {
+          try { listener(snapshot); } catch { /* listener failure must not fail a saved write */ }
+        }
+        return true;
+      },
+    };
   }
 
   private load(): AppShortcutOverrides {

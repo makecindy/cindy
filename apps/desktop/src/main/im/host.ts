@@ -17,6 +17,7 @@ import { botProfiles } from '../localDb/schema';
 import { eq } from 'drizzle-orm';
 import { authorizedIMessageRoute, readBotImConnection } from './shared/botImConnectionStore';
 import { app, ipcMain, BrowserWindow, net, shell } from 'electron';
+import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
 
 import {
   createIM,
@@ -30,6 +31,7 @@ import {
   type DingTalkIM,
   type DiscordChannelAccessStore,
   type DiscordIM,
+  type DiscordIMOptions,
   type FeishuIM,
   type IMHost,
   type TelegramBehaviorConfig,
@@ -39,13 +41,12 @@ import {
 import { TencentIlinkTransport } from '@cindy/wechat-ilink';
 
 import { inboundFileStaging } from './shared/inboundFileStaging';
-import { verifiedInboundMediaMime } from './shared/inboundMediaVerify';
+import { createImMediaCache } from './shared/imMediaCache.js';
 import { createLogger } from '../logger';
 import { resolveSafe as resolveXdtImageUrl } from '../imageCacheStore.desktop';
 import { resolveSafe as resolveCindyMediaUrl } from '../cindy-media/blobStore.desktop';
 import {
   integrationCacheGet,
-  integrationCacheKey,
   integrationCachePut,
 } from '../cindy-media/integrationCache';
 import { pinBlob } from '../cindy-media/ledger';
@@ -53,6 +54,8 @@ import { t } from '../i18n.desktop';
 import { discordUiText } from './discord/uiText';
 import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { discordFinalTextStorage } from './discord/finalTextStorage';
+import { openDiscordWebSocket } from './discord/gatewaySocket';
+import { createOutboundHttpAgent, guardedOutboundFetch, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { telegramUiText } from './telegram/uiText';
 import {
   patchTelegramBehavior,
@@ -66,6 +69,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { imHostAccountScope } from './accountScopeBridge';
 import { blueBubblesStateStorage } from './imessage/storage';
+import { activeOwnerScopeKey } from '../appSessionState.js';
 import { ownerScopedImSecrets } from './ownerScopedStorage';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from './accountBoundary';
 import { getDbClient } from '../localDb/client/current';
@@ -76,9 +80,30 @@ import {
 } from './wechat/compatibilityPolicy';
 import { fetchPublicImageBytes } from './publicImageFetch';
 import { buildPersonalBotCommandMenu } from './shared/botCommands';
+import { createPersonalTelegramTransport } from './telegram/personalTransport.js';
 import { shouldAnnounceFeishuLifecycle } from './feishu/lifecycleAnnouncements';
 // lizi-im 传输层文案随界面语言：注册一次解析器，缺 key 时回退包内中文。
 import './transportText';
+import { imChatMembersAllowed } from './shared/chatSettingsStore';
+import { clearPersonalChannelState } from './shared/personalChannelIpc';
+import { readPersonalChannelChoice, type PersonalChannel } from './shared/personalChannelStore';
+
+const PERSONAL_DISCONNECT_CHANNEL: Partial<Record<string, PersonalChannel>> = {
+  'telegramBot:disconnect': 'telegram',
+  'feishuBot:clear': 'feishu',
+  'discordBot:disconnect': 'discord',
+  'wecomBot:disconnect': 'wecom',
+  'dingtalkBot:clear': 'dingtalk',
+};
+
+/**
+ * 设置页那份个人机器人的「群成员也能提问」(由 Cindy 自己回复时)。交给伙伴回复期间「群聊」总表
+ * 收起, 这几个原本只认主人的平台照旧只认主人。
+ */
+function personalChatMembersAllowed(channel: 'feishu' | 'discord' | 'wecom', botId: string, chatId: string): boolean {
+  if (readPersonalChannelChoice(channel).companionBotId) return false;
+  return imChatMembersAllowed(channel, botId, chatId);
+}
 
 const log = createLogger('im/host');
 
@@ -87,6 +112,24 @@ function resolveManagedImageAbsPath(url: string): string {
   return url.startsWith('cindy-media://')
     ? resolveCindyMediaUrl(url).absPath
     : resolveXdtImageUrl(url).absPath;
+}
+
+/** 表单 POST: 飞书授权协议与各渠道 API 共用的唯一出口。 */
+export async function postForm(
+  url: string,
+  form: URLSearchParams,
+): Promise<{ status: number; body: unknown }> {
+  const res = await net.fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  const text = await res.text();
+  try {
+    return { status: res.status, body: JSON.parse(text) as unknown };
+  } catch {
+    return { status: res.status, body: { error: text || `HTTP ${res.status}` } };
+  }
 }
 
 const host: IMHost = {
@@ -99,75 +142,13 @@ const host: IMHost = {
   },
   // cindy-media 媒体总仓回调(规则 25):IM 入站图片按平台 token
   // 免重下、内容寻址去重、isCache=true 吃缓存回收策略;包侧只摸字节和字符串。
-  media: {
-    cacheImage: async ({ integration, token, buffer, mimeType, staging }) => {
-      const hit = await integrationCachePut({
-        cacheKey: integrationCacheKey(integration, token),
-        integration,
-        buffer,
-        mimeType: verifiedInboundMediaMime(buffer, mimeType, 'image'),
-        // 常规入站图直接按用户附件保存；需要跨账户竞态保护的 transport 可先
-        // 以可回收 staging 写入，确认归属后由消息落库的 pinBlob 提升为用户附件。
-        isCache: staging === true,
-      });
-      return {
-        absPath: hit.absPath,
-        url: hit.url,
-        mimeType: hit.mimeType,
-        ...(staging ? { discard: hit.rollbackRef } : {}),
-      };
-    },
-    cacheMedia: async ({ integration, token, buffer, mimeType }) => {
-      const hit = await integrationCachePut({
-        cacheKey: integrationCacheKey(integration, token),
-        integration,
-        buffer,
-        mimeType: verifiedInboundMediaMime(buffer, mimeType, 'av'),
-        // IM 入站媒体最终属于用户附件；在消息落库挂 session owner 前先按
-        // 可回收暂存处理，失效账户只回滚本次新增的 cache ref。
-        isCache: true,
-      });
-      return {
-        absPath: hit.absPath,
-        url: hit.url,
-        mimeType: hit.mimeType,
-        discard: hit.rollbackRef,
-      };
-    },
-    getCachedImage: async (integration, token, options) => {
-      const hit = await integrationCacheGet(integrationCacheKey(integration, token));
-      if (!hit) return null;
-      // Cache lookup can outlive logout/account replacement. Re-check the
-      // transport-owned boundary immediately before pinning so stale media is
-      // not promoted without a message/session owner.
-      if (options?.shouldReuse?.() === false) return null;
-      // 背景附件复用保留 isCache 状态，由缓存回收管理生命周期。
-      // 普通入站命中不走 cacheImage,但 IM 复用的可能是 MCP 侧 isCache=true 的缓存
-      // blob(feishu 两边有意共用 `feishu:<token>` 命名空间)——IM 语义是用户
-      // 附件,同 cacheImage 口径降级为非 cache(review P1);降级失败只警告,
-      // 不阻断附件复用(消息落库挂账钩子的 pinBlob 是第二道自愈)。
-      try {
-        if (!options?.staging) await pinBlob(hit.hash);
-      } catch (err) {
-        log.warn('im getCachedImage: pinBlob failed', {
-          integration,
-          hash: hit.hash,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      return { absPath: hit.absPath, url: hit.url, mimeType: hit.mimeType };
-    },
-    resolveMediaUrl: (url) => {
-      try {
-        return url.startsWith('cindy-media://') || url.startsWith('xdt-image://')
-          ? resolveManagedImageAbsPath(url)
-          : null;
-      } catch {
-        return null;
-      }
-    },
-    fetchRemoteImage: (url, maxBytes) => fetchPublicImageBytes(url, maxBytes),
-  },
+  media: createImMediaCache({
+    put: (...args) => integrationCachePut(...args),
+    get: (...args) => integrationCacheGet(...args),
+    pin: hash => pinBlob(hash),
+    resolveImage: resolveManagedImageAbsPath,
+    fetchPublicImage: (url, maxBytes) => fetchPublicImageBytes(url, maxBytes),
+  }),
   // 入站非媒体文件: 按账号暂存, 路由到任务后由 turnRunner 移入任务附件目录;
   // 不再写下方 paths 里的 cc-agent/*-media(冻结的历史兼容层, 仅供读取旧消息)。
   files: inboundFileStaging,
@@ -175,13 +156,22 @@ const host: IMHost = {
   ipc: {
     throwIpcError,
     handle(channel, handler) {
-      registerCloudImCall(channel, handler);
+      const disconnectChannel = PERSONAL_DISCONNECT_CHANNEL[channel];
+      const wrapped = disconnectChannel
+        ? async (payload: unknown) => {
+            const ownerKey = activeOwnerScopeKey();
+            const result = await handler(payload);
+            await clearPersonalChannelState(disconnectChannel, ownerKey);
+            return result;
+          }
+        : handler;
+      registerCloudImCall(channel, wrapped);
       // IM 凭证/配置通道(set-config/get-status/disconnect 等)全部是敏感面:
       // 统一在适配器入口验可信 app renderer, 包侧 handler 拿不到 event 也
       // 不会漏鉴权(review P1 — 不受信 WebContents 不得读 owner id/换 token)。
       ipcMain.handle(channel, (e, payload) => {
         assertTrustedAppRendererEvent(e);
-        return handler(payload);
+        return wrapped(payload);
       });
     },
     broadcast(channel, payload) {
@@ -190,24 +180,14 @@ const host: IMHost = {
       }
     },
   },
-  async httpPostForm(url, form) {
-    const res = await net.fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form.toString(),
-    });
-    const text = await res.text();
-    try {
-      return { status: res.status, body: JSON.parse(text) as unknown };
-    } catch {
-      return { status: res.status, body: { error: text || `HTTP ${res.status}` } };
-    }
-  },
+  httpPostForm: postForm,
   createLogger,
 };
 
-export const feishuIm = createFeishuIM(host, {
+export const feishuIm: FeishuIM = createFeishuIM(host, {
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
+  // 设置 → IM 机器人 → 飞书 →「群聊」里勾了「群成员也能提问」的群(按群现读)。
+  guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
 });
 /**
  * 伙伴自有飞书 / Lark 连接的传输层实例: 凭证与 TOFU 主人按连接前缀隔离、不注册设置卡
@@ -221,22 +201,47 @@ export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
     shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   });
 }
+
+type DiscordGatewayOptions = NonNullable<DiscordIMOptions['gatewayOptions']>;
+const discordGatewayOptions: DiscordGatewayOptions = {
+  createWebSocket: (url, options, isCurrent) => openDiscordWebSocket(url, options, createOutboundHttpAgent, () => {
+    if (!isCurrent()) throw new Error('Discord Gateway connection changed');
+  }),
+  async makeRequest(url, init, sdkRequest) {
+    // The REST discovery request also needs the proxy in order to reach the
+    // socket factory. Use the same undici version as the proxy dispatcher.
+    const dispatcher = await resolveOutboundDispatcher(url, { signal: init.signal ?? undefined });
+    if (!dispatcher) return sdkRequest(url, init);
+    return undiciFetch(url, {
+      method: init.method,
+      headers: new Headers(init.headers as HeadersInit),
+      body: init.body as UndiciRequestInit['body'],
+      signal: init.signal,
+      redirect: 'manual',
+      dispatcher,
+    });
+  },
+};
+
 export const discordIm = createDiscordIM(host, {
+  gatewayOptions: discordGatewayOptions,
+  requestAttachment: (url, signal) => guardedOutboundFetch(url, { signal, redirect: 'error' }, () => {}),
   finalTextStorage: () => discordFinalTextStorage('personal', true),
   channelAccess: discordChannelAccessStore,
   ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
   resolveImageUrl: resolveManagedImageAbsPath,
   expiredCardNotice: () => discordUiText.expiredCardNotice,
   ownerNoticeText: (phase) => t(`settings.discordBot.ownerNotice.${phase}`),
+  // 白名单里的频道再按「群聊」总表的「群成员也能提问」放行成员(按频道现读)。
+  admitMember: (lane) =>
+    personalChatMembersAllowed('discord', discordIm.botContextId, `${lane.guildId}/${lane.channelId}`),
 });
-export const telegramIm = createTelegramIM(host, {
+export const telegramIm = createPersonalTelegramTransport(host, {
   resolveImageUrl: resolveManagedImageAbsPath,
   expiredCardNotice: () => telegramUiText.expiredCardNotice,
-  ownerNoticeText: (phase) => t(`settings.telegramBot.ownerNotice.${phase}`),
   // 行为配置 getter: transport 每次使用时现读 → 设置卡改动即生效。
   behavior: readTelegramBehavior,
-  // owner 私聊的 "/" 命令菜单(BotCommandScopeChat 只发 owner, 其他人不可见)。
-  commandMenu: buildPersonalBotCommandMenu((key) => t(key)),
+  translate: key => t(key),
 });
 /**
  * 伙伴自有 Telegram 连接的传输层实例: 与设置页那份同一套宿主能力, 但凭证按连接
@@ -262,7 +267,10 @@ export function createBotTelegramIM(
 export const dingtalkIm = createDingTalkIM(host, {
   fetcher: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
 });
-export const wecomIm = createWecomIM(host);
+export const wecomIm: WecomIM = createWecomIM(host, {
+  // 「群聊」总表里勾了「群成员也能提问」的群(按群现读)。
+  admitMember: (chatId) => personalChatMembersAllowed('wecom', wecomIm.getConfigState().botId ?? '', chatId),
+});
 /**
  * 伙伴自有企业微信 / 钉钉 / Discord 连接的传输层实例: 与设置页那份同一套宿主能力,
  * 凭证按连接前缀隔离、不注册设置卡 IPC。三者的主人认定沿用各自传输层(企业微信 / 钉钉
@@ -283,6 +291,8 @@ export function createBotDiscordIM(
   options: { channelAccess?: DiscordChannelAccessStore } = {},
 ): DiscordIM {
   return createDiscordIM(host, {
+    gatewayOptions: discordGatewayOptions,
+    requestAttachment: (url, signal) => guardedOutboundFetch(url, { signal, redirect: 'error' }, () => {}),
     finalTextStorage: () => discordFinalTextStorage(secretKeyPrefix, false),
     // 服务器频道白名单按连接各一份、由连接记录提供（缺省 = 不开放任何频道）。
     ...(options.channelAccess ? { channelAccess: options.channelAccess } : {}),

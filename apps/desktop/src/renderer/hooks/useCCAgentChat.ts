@@ -100,6 +100,7 @@ interface UseCCAgentChatReturn {
   pendingQueueLength: number;
   /** F-QUEUE-DEFER: 队列里"还没进消息流"的全部消息(头→尾,head=最先派发)。 */
   pendingQueue: QueuedMessage[];
+  unsentInputs?: SessionChatState['unsentInputs'];
   /** 正在尝试插话投递的队列项 clientId。 */
   steeringQueueClientIds: string[];
   /** 当前引擎不能同轮插话：不提供插话入口，消息等这一轮结束再发。 */
@@ -203,6 +204,7 @@ interface UseCCAgentChatReturn {
   /** 当前 terminal error 的稳定 reason key(如 'silent-stop-exhausted');ErrorBanner
    *  据此渲染专用 action。仅 error 非空时有意义。 */
   errorReason: string | null;
+  reconnectHandoff?: ChatMessage['reconnectHandoff'];
   /** Structured details for a tool-loop terminal error, when available. */
   toolLoop: ToolLoopErrorDetails | null;
   outputLimit: OutputLimitDetails | null;
@@ -261,7 +263,11 @@ interface UseCCAgentChatReturn {
   /** F-AUQ-DRAFT: Persist in-progress wizard state for the current question batch. */
   setAskUserDraft: (next: AskUserDraft | null) => void;
   /** F7.4/F7.5: Answer a pending ask-user-question */
-  answerUserQuestion: (requestId: string, answers: Record<string, string>) => void;
+  answerUserQuestion: (
+    requestId: string,
+    answers: Record<string, string>,
+    optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
+  ) => void;
   /** FP-3: Currently pending plan review */
   pendingPlanReview: PendingPlanReview | null;
   /** FP-3: Respond to a pending plan review */
@@ -296,6 +302,7 @@ interface UseCCAgentChatReturn {
   pendingInputHandoff: InputHandoffSnapshot | null;
   /** ghost_grant_confirm: Respond to the pending ghost file-grant confirm card */
   respondToGhostGrantConfirm: (
+    requestId: string,
     result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
   ) => void;
   /** FP-3: Current plan viewer display state */
@@ -318,6 +325,7 @@ interface UseCCAgentChatReturn {
   lastExpandedPlanViewerState: 'expanded' | 'half' | 'edit';
   /** Whether the initial message history has been fetched for this session */
   historyLoaded: boolean;
+  historyReadSource?: SessionChatState['historyReadSource'];
   /** True when no message has ever been sent in this session (pre-clear sessions are false) */
   isFirstMessage: boolean;
   /** Fast Mode toggle state — session-level, OFF by default. */
@@ -538,15 +546,11 @@ export function useCCAgentChat(
 
   const stopSession = useCallback(() => {
     if (!sessionId) return;
-    // Queue Stop semantics (2026-06): if anything is queued, Stop means
-    // "abort current turn and pause the whole queue", not "remove the newest
-    // queued draft" or "shift immediately to the next one".
-    const snap = makerChatStore.getSnapshot(sessionId);
-    if (snap.pendingQueue.length > 0) {
-      makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
-      return;
-    }
-    makerChatStore.stopSession(sessionId);
+    // Queue Stop semantics: always preserve and pause any queued or not-yet-dispatched
+    // messages on main (including pre-dispatch turns, pending steers, or messages that
+    // arrived on main ahead of the renderer snapshot). If main has no queued/returned
+    // items, pauseQueue stays a no-op.
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
   const clearSession = useCallback(() => {
@@ -643,17 +647,24 @@ export function useCCAgentChat(
   );
 
   const respondToGhostGrantConfirm = useCallback(
-    (result: { confirmed: true; allowDirs?: boolean } | { confirmed: false }) => {
+    (
+      requestId: string,
+      result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
+    ) => {
       if (!sessionId) return;
-      makerChatStore.respondToGhostGrantConfirm(sessionId, result);
+      makerChatStore.respondToGhostGrantConfirm(sessionId, requestId, result);
     },
     [sessionId],
   );
 
   const answerUserQuestion = useCallback(
-    (requestId: string, answers: Record<string, string>) => {
+    (
+      requestId: string,
+      answers: Record<string, string>,
+      optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
+    ) => {
       if (!sessionId) return;
-      makerChatStore.answerUserQuestion(sessionId, requestId, answers);
+      makerChatStore.answerUserQuestion(sessionId, requestId, answers, optionsOrAttachments);
     },
     [sessionId],
   );
@@ -877,6 +888,7 @@ export function useCCAgentChat(
     isAgentBusy,
     pendingQueueLength,
     pendingQueue: lightState.pendingQueue,
+    unsentInputs: lightState.unsentInputs,
     steeringQueueClientIds: lightState.steeringQueueClientIds,
     steerUnsupported: lightState.steerUnsupported,
     queuePaused: lightState.queuePaused,
@@ -916,6 +928,7 @@ export function useCCAgentChat(
         : lightState.recoverableError != null
           ? (lightState.errorReason ?? null)
           : null,
+    reconnectHandoff: lightState.error ? lightState.reconnectHandoff : undefined,
     toolLoop: lightState.error ? (lightState.toolLoop ?? null) : null,
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
     // 当前 error 是非终止 recoverableError(turn 在跑,daemon 自动重试中):
@@ -967,6 +980,7 @@ export function useCCAgentChat(
     updatePlanContent,
     lastExpandedPlanViewerState: lightState.lastExpandedPlanViewerState,
     historyLoaded: lightState.historyLoaded,
+    historyReadSource: heavyState.historyReadSource,
     isFirstMessage: lightState.isFirstMessage,
     fastMode: lightState.fastMode,
     setFastMode,

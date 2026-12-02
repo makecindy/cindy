@@ -20,6 +20,7 @@ import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import {
+  PinnedSearchChip,
   SearchFilterMenu,
   type useConversationSearch,
 } from './ConversationSearchBox';
@@ -66,7 +67,7 @@ export function SidebarInlineSearch({
   const [forceOpen, setForceOpen] = useState(false);
 
   // 展开条件:hover / 焦点在行内 / 选项菜单打开 / 有查询 / 程序化展开。任一成立即呈搜索框。
-  const expanded = hovered || focusWithin || menuOpen || forceOpen || search.query.length > 0;
+  const expanded = hovered || focusWithin || menuOpen || forceOpen || search.pinnedOnly || search.query.length > 0;
 
   // 项目右键「在此项目内搜索」会把搜索锁定到该项目(projectSelection 固定为它)。展开态里用一颗
   // 可关闭的 chip 呈现锁定项目,点 X 调 clearLock 解锁回到全局搜索——否则内联形态没有任何解锁入口
@@ -135,7 +136,14 @@ export function SidebarInlineSearch({
       )}
     >
       {/* 与顶部三行同规格同色(15/1.8 + CINDY nav text)。 */}
-      <Search size={15} strokeWidth={1.8} className="shrink-0 text-[var(--sidebar-nav-text)]" />
+      {search.pinnedOnly ? (
+        <PinnedSearchChip onRemove={() => {
+          search.setProjectSelection('all');
+          inputRef.current?.focus();
+        }} />
+      ) : (
+        <Search size={15} strokeWidth={1.8} className="shrink-0 text-[var(--sidebar-nav-text)]" />
+      )}
       {expanded ? (
         <>
           {(search.lockedProjectKey || search.lockedSessionGroupName) && (
@@ -198,6 +206,8 @@ export function SidebarInlineSearch({
                紧凑纯图标形态,与搜索框合为一体(无分隔线、无文字提示)。
                菜单开合上报 → 打开期间保持展开,不因鼠标移到菜单而收起。 */}
           <SearchFilterMenu
+            matchAll={search.matchAll}
+            onMatchAllChange={search.setMatchAll}
             status={search.statusFilter}
             agentKind={search.agentFilter}
             lastActivity={search.lastActivityFilter}

@@ -426,5 +426,19 @@ module.exports = (context = {}) => {
     }
   }
 
+  // Keep the CarPlay config plugin out of ordinary builds entirely. Config plugins
+  // are part of Expo's resolved config and runtime fingerprint even when they are
+  // passed an `enabled: false` option; registering it here would cold-change Android
+  // and iOS builds that do not opt into CarPlay.
+  if (process.env.CINDY_MOBILE_CARPLAY === '1') {
+    next = { ...next, plugins: [...next.plugins, ['./plugins/with-carplay', { enabled: true }]] };
+  }
+
+  // Keep the watchOS companion app target plugin out of ordinary builds until
+  // Watch App IDs and provisioning profiles are enabled for the build line.
+  if (process.env.CINDY_MOBILE_WATCH === '1') {
+    next = { ...next, plugins: [...next.plugins, ['./plugins/with-watch-voice', { enabled: true }]] };
+  }
+
   return next;
 };

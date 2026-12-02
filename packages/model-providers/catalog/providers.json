@@ -440,20 +440,17 @@
         "claude-code": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "codex": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "pi": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         }
       }
     },
@@ -2527,6 +2524,29 @@
         "pi": {
           "baseUrl": "https://amr-link.open-design.ai/v1",
           "modelsUrl": "https://amr-link.open-design.ai/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "command-code",
+      "name": "Command Code",
+      "docsUrl": "https://commandcode.ai/docs/provider",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.commandcode.ai/provider",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.commandcode.ai/provider/v1",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.commandcode.ai/provider/v1",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
           "wireProtocol": "openai-chat"
         }
       }

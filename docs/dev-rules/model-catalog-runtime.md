@@ -274,6 +274,22 @@ Fast 合入 discovery 层；仅适用于 `https://api.openai.com/v1` Responses �
 Ultra 由 Codex 原生解释（含多 Agent 行为及普通 HTTP effort 映射），不能把字符串
 `ultra` 直接当成公共 Responses API 的 reasoning effort。
 
+在 [#13713](https://github.com/makecindy/cindy/issues/13713) 的本地对照中，以
+`codexTerraProxy.integration.test.ts` 的真实 Codex、Desktop 代理和回环 Responses
+上游模拟自定义连接。Codex CLI 0.167.2 的原生目录未列出精确型号
+`codex/gpt-6.2-astra`。普通任务的实测字段如下。
+
+| `turn/start.effort` | 代理入口 `reasoning.effort` | 回环上游收到的 `reasoning.effort` |
+| --- | --- | --- |
+| ultra | medium | medium |
+| high | high | high |
+| xhigh | xhigh | xhigh |
+| max | max | max |
+
+排查同类反馈时，在同一次请求上关联这三个位置，并检查 `x-openai-subagent`。
+本次以上样本均未带该请求头，Ultra 到普通 HTTP 档位的转换在进入 Desktop 代理前已经发生。
+此结果仅覆盖本地合成路由。真实 Magpie 的目录、转发、日志展示、模型计算量及子任务档位仍需各自的证据。
+
 ### 型号标准与 Gateway 控制（2026-09-07 用户裁决）
 
 Gateway 下发不是所有模型事实的唯一依据。先对照官方规格、当前原生目录和实际通道，
@@ -325,8 +341,8 @@ Server 对应入口为 `model-access-server/src/routes/modelCatalog.ts`、`servi
 - `https://{endpoint}/v1` 是整段自托管地址模板，允许 HTTP(S)、端口和部署前缀；绑定后
   模型发现 URL 必须落在相同站点。普通站点地址补 `/v1`，已给出的 `/v1` 与
   `/backend-api/codex` 保留。未完成的模板与内嵌凭证不得发请求或保存。
-- 预设查询 `models?client_version=0.147.0`，取得 Sub2API 的 Codex 格式能力清单；此参数
-  仅协商清单格式，不代表使用者运行该版本 Codex。404/405 时仅去掉该参数查询普通列表，
+- 预设和隐式 Codex Responses 查询优先使用当前托管 Codex 安装包的版本，安装包清单不可用时以随包版本兜底。请求携带 `client_version`，上游按此版本筛选兼容型号。
+  存量 Sub2API 预设连接在刷新时识别旧默认目录地址。404/405 时仅去掉该参数查询普通列表，
   不对鉴权、限流或服务异常做静默回退。新预设随客户端 bundled 合并，旧线上目录缺少该
   条目也不会遮掉它；不改变已有自定义连接地址。
 - 通用解析器兼容 `supported_reasoning_levels/default_reasoning_level` 与 Grok 的

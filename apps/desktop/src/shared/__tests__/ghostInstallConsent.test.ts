@@ -38,12 +38,46 @@ function installed(
 }
 
 describe('plugin install consent', () => {
+  // Unit: the real permission projection must expose the opt-in on install and
+  // upgrades, while an installed declaration and permission removal stay silent.
+  it('confirms newly enabled Node environment inheritance without a separate approval record', () => {
+    const node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' };
+    const base = manifest({ node });
+    const next = manifest({ node: { ...node, inheritEnv: true } });
+    expect(evaluateGhostInstallConsent(null, next)).toMatchObject({ kind: 'install',
+      permissions: expect.arrayContaining([expect.objectContaining({ key: 'node:inherit-env' })]) });
+    for (const previous of [base, manifest({ node: { ...node, inheritEnv: false } })]) {
+      expect(evaluateGhostInstallConsent(installed(previous), next)).toMatchObject({ kind: 'update',
+        added: [expect.objectContaining({ key: 'node:inherit-env' })] });
+    }
+    expect(evaluateGhostInstallConsent(installed(next), next)).toBeNull();
+    expect(evaluateGhostInstallConsent(installed(next), base)).toBeNull();
+    expect(evaluateGhostInstallConsent(installed(next), manifest({ node: { ...node, inheritEnv: false } }))).toBeNull();
+    for (const inheritEnv of ['true', 1, null]) {
+      expect(validateGhostManifest({ ...base, node: { ...node, inheritEnv } }).ok).toBe(false);
+    }
+  });
+
   it.each(['browser', 'computer', 'ssh', 'docs', 'discovery', 'usage'] as const)('retains an installed %s declaration and confirms newly added declarations', group => {
     const next = manifest({ agent: { hostTools: [group] } });
     const old = installed(next);
     expect(evaluateGhostInstallConsent(old, next)).toBeNull();
     expect(evaluateGhostInstallConsent(installed(manifest()), next)).toMatchObject({ kind: 'update',
       added: expect.arrayContaining([expect.objectContaining({ key: `agent:host-tools:${group}` })]) });
+  });
+
+  // Unit: installed approvals and the install/update dialog use this projection.
+  // One new group must display both localized permission keys without re-prompting
+  // for an unchanged package or for retaining the previously approved history group.
+  it('shows the GitHub grant on first install and when added to an approved package', () => {
+    const previous = manifest({ agent: { hostTools: ['history'] } });
+    const next = manifest({ agent: { hostTools: ['history', 'github'] } });
+    const github = { key: 'agent:host-tools:github', labelKey: 'hostTools_github', detailKey: 'hostTools_githubDetail' };
+    expect(evaluateGhostInstallConsent(null, next)).toMatchObject({ kind: 'install',
+      permissions: expect.arrayContaining([expect.objectContaining(github)]) });
+    expect(evaluateGhostInstallConsent(installed(previous), next)).toMatchObject({ kind: 'update',
+      added: [expect.objectContaining(github)] });
+    expect(evaluateGhostInstallConsent(installed(next), next)).toBeNull();
   });
 
   // Unit: installation grants existing declarations, while a package adding

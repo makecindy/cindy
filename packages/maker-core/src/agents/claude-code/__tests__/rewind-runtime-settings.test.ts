@@ -217,6 +217,8 @@ async function startRewindableSession(
     providerId?: string;
     resolveModelCompactionPct?: AgentDeps['resolveModelCompactionPct'];
     resolveModelEfforts?: AgentDeps['resolveModelEfforts'];
+    needsClaudeMidConversationSystemFallback?: AgentDeps['runtimeConfig']['needsClaudeMidConversationSystemFallback'];
+    resumeSessionId?: string;
     shouldHandoffAfterContextAssessment?: (tokens: number, window: number) => boolean;
     stream?: ReturnType<typeof createControlledStream>;
   } = {},
@@ -242,6 +244,7 @@ async function startRewindableSession(
     ...createDeps(
       {
         autoCompactThresholdPct: options.autoCompactThresholdPct,
+        needsClaudeMidConversationSystemFallback: options.needsClaudeMidConversationSystemFallback,
         shouldHandoffAfterContextAssessment: options.shouldHandoffAfterContextAssessment,
       },
       (message) => {
@@ -265,6 +268,7 @@ async function startRewindableSession(
     permissionMode: 'acceptEdits',
     ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
     ...(options.fastModePolicy ? { fastModePolicy: options.fastModePolicy } : {}),
+    ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
     ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
   });
 
@@ -290,6 +294,49 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent runtime settings during rewind window', () => {
+  // Unit, #14219: inspect the SDK spawn options from real ClaudeCodeAgent startup.
+  // Existing rewind cases did not cover a resumed task on a route that rejects system turns.
+  it.each([undefined, '00000000-0000-4000-8000-000000000001'])(
+    'uses the route fallback only for the matching child (resume %s)',
+    async (resumeSessionId) => {
+      const key = 'CLAUDE_CODE_MODEL_CAPABILITIES';
+      vi.stubEnv(key, undefined);
+      const { handle } = await startRewindableSession({
+        model: resumeSessionId ? 'deepseek/deepseek-v4.1-flash[1m]' : 'deepseek/deepseek-v4.1-flash',
+        providerId: 'fixture-messages',
+        resumeSessionId,
+        needsClaudeMidConversationSystemFallback: ({ providerId }) => providerId === 'fixture-messages',
+      });
+      try {
+        const options = sdkMock.query.mock.calls[0][0].options;
+        expect(options.resume).toBe(resumeSessionId);
+        // The same process can also make Agent/Task calls through other providers.
+        expect(options.env[key]).toBe('deepseek/deepseek-v4.1-flash=-mid_conv_system');
+        expect(process.env[key]).toBeUndefined();
+        expect(await handle.requiresModelSwitchRebuild?.(handle.model!, { providerId: 'fixture-other' })).toBe(true);
+        expect(await handle.requiresModelSwitchRebuild?.(handle.model!, { providerId: 'fixture-messages' })).toBe(false);
+        expect(await handle.requiresModelSwitchRebuild?.('another/model', { providerId: 'fixture-messages' })).toBe(true);
+      } finally {
+        await handle.close();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([undefined, '*=mid_conv_system'])('preserves the child env for an unrelated route or an explicit value (%s)', async (value) => {
+    const key = 'CLAUDE_CODE_MODEL_CAPABILITIES';
+    vi.stubEnv(key, value);
+    const { handle } = await startRewindableSession({
+      needsClaudeMidConversationSystemFallback: () => value !== undefined,
+    });
+    try {
+      expect(sdkMock.query.mock.calls[0][0].options.env[key]).toBe(value);
+      expect(await handle.requiresModelSwitchRebuild?.(handle.model!, { providerId: 'fixture-other' })).toBe(false);
+    } finally {
+      await handle.close();
+      vi.unstubAllEnvs();
+    }
+  });
   it.each([false, true])('fences an in-flight rewind preview and releases the fence on completion (failure: %s)', async (fail) => {
     const { agent, handle, firstQuery, workingDir } = await startRewindableSession();
     let finish!: () => void;
@@ -372,12 +419,13 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     } finally { await handle.close(); }
   });
 
-  it('restores the original output environment when a live model switch removes the route limit', async () => {
+  it.each([false, true])('restores the original output environment when a live model switch removes the route limit (Messages fallback %s)', async (fallback) => {
     const original = process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS;
     process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '20000';
     const { handle, firstQuery } = await startRewindableSession({
       providerId: 'connection-a',
       resolveModelMaxOutputTokens: (_provider, model) => model === 'claude-opus-4-6' ? 48_000 : null,
+      needsClaudeMidConversationSystemFallback: () => fallback,
     });
     try {
       void (async () => { for await (const _event of handle.events()) { /* drain */ } })();

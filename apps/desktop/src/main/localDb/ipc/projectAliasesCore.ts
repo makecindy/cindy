@@ -50,7 +50,7 @@ export async function upsertProjectAlias(
   projectKeyRaw: unknown,
   aliasRaw: unknown,
   localPlatform: NodeJS.Platform = process.platform,
-  scope?: { client: DbClient; assertCurrent: () => void },
+  scope?: { client: DbClient; assertCurrent: () => void; preSend?: () => void },
 ): Promise<ProjectAlias | null> {
   const projectKey = requireProjectKey(projectKeyRaw);
   const alias = sanitizeAlias(aliasRaw);
@@ -62,13 +62,17 @@ export async function upsertProjectAlias(
     ? (projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey)
     : projectKey;
   scope?.assertCurrent();
-  const saved = await (scope?.client ?? getDbClient()).tx('projectAliases.replaceIdentity', {
+  const client = scope?.client ?? getDbClient();
+  const input = {
     projectKey,
     comparisonKey,
     foldCase,
     alias,
     updatedAt: now,
-  });
+  };
+  const saved = scope?.preSend
+    ? await client.tx('projectAliases.replaceIdentity', input, undefined, scope.preSend)
+    : await client.tx('projectAliases.replaceIdentity', input);
   scope?.assertCurrent();
   return saved == null
     ? null

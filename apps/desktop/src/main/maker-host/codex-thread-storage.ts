@@ -1,7 +1,7 @@
 import { activeOwnerScopeKey, getActiveAppSession } from '../appSessionState.js';
 import { codexAccountHome } from './codex-account-auth.desktop.js';
 import { getCodexHome } from './codex-home-path.js';
-import { readCodexThreadStorageForArchiveAsync, prepareCodexRolloutForResume, prepareExternalCodexSessionForResume } from './codex-local-sessions.js';
+import { locateChildRollout, readCodexThreadStorageForArchiveAsync, prepareCodexRolloutForResume, prepareExternalCodexSessionForResume } from './codex-local-sessions.js';
 import { CodexThreadLocations } from './codex-thread-locations.js';
 import { createCodexThreadStorage } from './codexThreadStorageCore.js';
 
@@ -27,6 +27,11 @@ export async function readCodexThreadStorageReadOnly(threadId: string): Promise<
   { historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined
 > {
   return storage.readCodexThreadStorageReadOnly(threadId);
+}
+
+export async function locateCodexChild(parent: string, child: string) {
+  const storage = await readCodexThreadStorageReadOnly(parent);
+  return storage && locateChildRollout(storage, child);
 }
 
 export async function prepareCodexResumeSession(threadId: string): Promise<string | undefined> {

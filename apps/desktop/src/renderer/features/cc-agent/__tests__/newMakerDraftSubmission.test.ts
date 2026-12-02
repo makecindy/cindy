@@ -7,11 +7,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { createWorkerLabel } from '../workerLabel';
+import * as draftStore from '@/state/newMakerDraft';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { resolveSessionExecutionSelection } from '../../../../main/maker-ipc/sessionExecutionSelection';
 import * as draftEffort from '../newMakerDraftModelPrefs';
 import { resolveDeviceLinkSubmission } from '../deviceLinkCreateArgs';
-import { parseRemoteWorktreeCreateResult, precreateRemoteDraftWorktree, RemotePrecreatedWorktreeOwnerChangedError, isRemotePrecreatedWorktreeOwnerChangedError, __testing as precreatedWorktreeTesting } from '../remotePrecreatedWorktree';
+import {
+  classifyRemoteWorktreeDiscardFailure,
+  getRemoteWorktreeCleanupPendingMessage,
+  parseRemoteWorktreeCreateResult,
+  precreateRemoteDraftWorktree,
+  RemotePrecreatedWorktreeOwnerChangedError,
+  isRemotePrecreatedWorktreeOwnerChangedError,
+  __testing as precreatedWorktreeTesting,
+} from '../remotePrecreatedWorktree';
 import { prepareLocalGoalWorktree } from '../localGoalWorktree';
 import { create as createSessionViaIpc } from '@/lib/sessionService';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -23,16 +32,18 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
+import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { extractIpcError } from '@/utils/ipcError';
 import { createIpcError } from '../../../../shared/ipc-errors';
-import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
+import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../../shared/agentKindConversion';
 import { askPluginModelRoute, writePluginModelRouteNote } from '../pluginModelRoute';
 import { recallAgentDeviceSelection } from '../agentDeviceDraftMemory';
 import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../../../../shared/draftModelCalibration';
 import type { GhostStartTaskRouteResult } from '../../../../shared/ghost';
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
-import type { ModelGroupResolveResult } from '../../../../shared/modelGroups';
-import { createRemoteSessionForPreview, previewRemoteCreation } from '../remoteSessionHandoff';
+import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
+import { buildTaskCreationPreview, createRemoteSessionForPreview, previewRemoteCreation } from '../remoteSessionHandoff';
 import {
   pluginEnginePermissionMode,
   pluginEngineSessionCreateFields,
@@ -40,7 +51,9 @@ import {
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
 import { checkDraftBranchBeforeStart } from '../newMakerDraftBranchCheck';
-import { modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
+import { applyAlternateDraftModel } from '../alternateDraftModel';
+import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
+import { implicitSourceRouteSelection } from '../../model-groups/sourceRouteProviders';
 
 vi.mock('@/lib/makerTransport', () => ({ makerApiFor: vi.fn() }));
 const remoteProjectsStore = vi.hoisted(() => ({
@@ -73,13 +86,26 @@ function visit(node: ts.Node) {
     routeDeclarations.push(`const ${node.getText(source)};`);
   }
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
-    && ['pluginEnginesAllowed', 'rememberedPluginEngineDeviceId'].includes(node.name.text)) {
+    && ['draft', 'pluginEnginesAllowed', 'rememberedPluginEngineDeviceId'].includes(node.name.text)) {
     pluginEngineDeclarations.push(`const ${node.getText(source)};`);
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['createSession', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
+    }
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
+    && node.arguments[0]?.getText(source).includes('fallbackUnavailableVendor(')) {
+    callbacks.catalogRefresh = node.arguments[0];
+  }
+  if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'CreateWorkerPopover') {
+    for (const prop of node.attributes.properties) {
+      if (!ts.isJsxAttribute(prop) || !prop.initializer || !ts.isJsxExpression(prop.initializer)) continue;
+      const name = prop.name.getText(source);
+      if (prop.initializer.expression && ['onCreate', 'pluginEnginesEnabled'].includes(name)) {
+        callbacks[name] = prop.initializer.expression;
+      }
     }
   }
   ts.forEachChild(node, visit);
@@ -109,6 +135,39 @@ function executable(name: string) {
   executableCache.set(name, code);
   return code;
 }
+
+// 补足首页输入阶段：真实 typing callback 建本地临时任务，但尚未选路时不能调用预热。
+it.each(['direct', 'saved route', 'implicit route', 'changed during create'] as const)(
+  'respects the current routing selection before provisional prewarm (%s)', async (kind) => {
+    const args = { id: 'draft', agentKind: 'codex', model: 'gpt', effort: '', permissionMode: 'default', providerId: 'old-b' };
+    const renderedDraft = { modelGroup: null as null | { type: 'route'; id: string } };
+    let currentDraft = renderedDraft;
+    const provisionalDraftRoutingRef = { current: { draft: renderedDraft, awaitingRoute: kind === 'saved route' || kind === 'implicit route' } };
+    let finishCreate!: (row: { id: string; workingDir: string }) => void;
+    const created = new Promise<{ id: string; workingDir: string }>(resolve => { finishCreate = resolve; });
+    const ensureProvisionalDraftTask = vi.fn(() => created);
+    const prewarmSession = vi.fn();
+    const setSessionRuntime = vi.fn();
+    const open = runInNewContext(executable('openProvisionalDraftTask'), {
+      provisionalDraftArgsRef: { current: args }, provisionalDraftRoutingRef,
+      getDraft: () => currentDraft,
+      canOpenProvisionalDraftTask: () => true,
+      ensureProvisionalDraftTask, provisionalDraftTaskId: () => args.id,
+      provisionalDraftTaskGeneration: () => 1, provisionalSeededKeyRef: { current: null },
+      makerChatStore: { setSessionRuntime, prewarmSession }, dbToMakerAgentKind,
+      refreshProvisionalTitle: vi.fn(), getComposerDraftPresence: () => true,
+      armProvisionalEmptyCheck: vi.fn(), NEW_MAKER_DRAFT_KEY: 'draft',
+    });
+    open();
+    if (kind === 'changed during create') currentDraft = { modelGroup: { type: 'route', id: 'new-choice' } };
+    finishCreate({ id: args.id, workingDir: '/virtual/project' });
+    await created;
+    expect(ensureProvisionalDraftTask).toHaveBeenCalledWith(args);
+    expect(setSessionRuntime).toHaveBeenCalledOnce();
+    expect(prewarmSession.mock.calls).toEqual(kind === 'direct'
+      ? [[args.id, args.model, args.effort, args.permissionMode, '/virtual/project']] : []);
+  },
+);
 
 // #7395: execute the actual route wrapper with its real recovery controller.
 // Other cases inject createSession, so they cannot observe this error handoff.
@@ -161,9 +220,14 @@ async function submit(options: {
   pluginRoute?: () => Promise<GhostStartTaskRouteResult>;
   /** 选了模型组：发送时解析出的结果。 */
   modelGroupRoute?: ModelGroupResolveResult;
+  /** 底栏给这个任务单独调过的推理强度(键 = 设备 id + 换行 + 路由 id)。 */
+  routeTaskEffort?: { key: string; effort: string };
+  /** 这台电脑的路由配置里有供应商路由展开出来的路由；草稿没有记着任何路由。 */
+  sourceRoutes?: ModelGroupsConfig;
   /** 草稿那台电脑的模型目录读到哪一步；默认 ready。 */
   remoteModelListStatus?: 'ready' | 'loading' | 'error';
   rememberedPluginEngineDeviceId?: string;
+  localAlternate?: boolean;
   effort?: Effort;
   submittedEffort?: Effort;
   model?: string;
@@ -181,6 +245,7 @@ async function submit(options: {
   skills?: AgentSkillCommand[];
   worktreeSkills?: AgentSkillCommand[];
   deviceId?: string;
+  deviceName?: string;
   navigate?: (path: string, options: unknown) => void;
   onPreview?: (params: { remoteSessionId: string }, title: unknown, message: { clientId: string; createdAt: string; content: string }) => void;
   createRemote?: (id: string) => Promise<{ sessionId: string; workDir: string }>;
@@ -349,9 +414,16 @@ async function submit(options: {
     deviceDisplayName, dbToMakerAgentKind, chatEligibleSourcesForModel, askPluginModelRoute, writePluginModelRouteNote, modelCatalogKey,
     controlledModelRoute: { catalogHostDeviceId: options.catalogHostDeviceId },
     // 没选模型组的用例：发送路径不解析、不写说明、不记绑定。
-    activeModelGroup: options.modelGroupRoute ? { type: 'route', id: 'r1' } : null,
+    activeModelGroup: options.modelGroupRoute && !options.sourceRoutes ? { type: 'route', id: 'r1' } : null,
+    // 草稿直接选着供应商路由成员的模型、没记路由：发送时仍按那条路由选成员。
+    sourceRoutesImplicit: !!options.sourceRoutes && !options.deviceId,
+    modelGroupsConfig: options.sourceRoutes ?? { routes: [] },
+    implicitSourceRouteSelection,
+    // 底栏给这个任务单独调过的推理强度(按路由记)；用例不传时为没调过。
+    routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
+    setRouteTaskEffort: vi.fn(),
     // 远程控制草稿由被控那台选；这里直接给出那台(或本机)的选路结果。
-    modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.modelGroupRoute ?? null), writeModelGroupRouteNote: noop,
+    isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.modelGroupRoute ?? null), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => undefined), commitDeviceModelGroupDecision: vi.fn(),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
@@ -366,13 +438,29 @@ async function submit(options: {
     setAlternateModel: vi.fn(),
     localModelIssueText: options.localModelIssueText ?? null,
     rememberedPluginEngineDeviceId: runInNewContext(pluginEngineSelectionCode, {
+      applyAlternateDraftModel,
       isDeviceLinkDraft: !!options.deviceId,
       effectiveRemoteHostId: options.remoteHostId,
-      draft: { vendor: agentKind, pluginEngine: options.rememberedPluginEngineDeviceId
-        ? { deviceId: options.rememberedPluginEngineDeviceId }
-        : null },
+      savedDraft: {
+        vendor: agentKind,
+        lastByVendor: { [agentKind]: { model: selectedModel, providerId: selectedProviderId, effort: options.effort ?? 'medium' } },
+        pluginEngine: options.rememberedPluginEngineDeviceId
+          ? { deviceId: options.rememberedPluginEngineDeviceId }
+          : null,
+      },
+      localAlternate: options.localAlternate
+        ? {
+            ownerGeneration: 1,
+            pageKey: 'draft',
+            vendor: agentKind,
+            prefs: { model: selectedModel, providerId: selectedProviderId, effort: options.effort ?? 'medium' },
+            fast: false,
+            favoriteUid: null,
+            agentDevice: options.agentDeviceId ? { deviceId: options.agentDeviceId, name: options.agentDeviceId } : null,
+          }
+        : null,
     }),
-    ...draftEffort, getModel, reconcileInvocationEffort, recallAgentDeviceSelection, window,
+    ...draftEffort, getModel, reconcileInvocationEffort, recallAgentDeviceSelection, window, setTimeout, clearTimeout,
     localProviders: providers, draftLocalProviders: providers, localProvidersLoading: false, providers,
     sshCodexDraftHostId: agentKind === 'codex' ? options.remoteHostId : null,
     sshDraftSelection: { model: selectedModel, effort: options.effort ?? 'medium', fastMode: false },
@@ -393,7 +481,7 @@ async function submit(options: {
     effectiveRemoteHostId: options.remoteHostId, effectiveAgentDeviceId: options.agentDeviceId,
     effectiveWorkingDir: options.workingDir ?? (hasWorktree || options.worktree ? baseRepo : options.remoteHostId ? '/remote/project' : null),
     effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: false,
-    effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceId,
+    effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceName ?? options.deviceId,
     catalogDeviceId: modelCatalogKey(options.agentDeviceId ?? options.deviceId, options.catalogHostDeviceId),
     agentCatalogProviders: providers, deviceProvidersLoading: false, deviceProvidersUnsupported: false,
     deviceModelVisibilityOverrides: undefined, isModelSelectableForNewRoute, isDeviceModelVisible,
@@ -412,13 +500,15 @@ async function submit(options: {
     getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture' }), dataOwnerId: 'fixture',
     isDataOwnerGenerationCurrent: () => currentOwner,
     markSendInFlight: (value: boolean) => { if (value) started = true; else done(); },
-    t: (key: string) => key, authVendor: agentKind,
+    t: (key: string, values?: { deviceName?: string }) => values?.deviceName ? key + ': ' + values.deviceName : key, authVendor: agentKind,
     vendorAuthGate: { checkAndConfirm },
     localDraftSessionIdRef: { current: 'draft-id' },
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
     remoteProjectsStore,
     createSession, rememberCreatedWorkspace: vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
-    makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop }, sessionsStore: { patchLocal: noop },
+    makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
+    buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
+    sessionsStore: { patchLocal: noop, setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
     markSessionStarting: noop, clearSessionStarting: noop,
     rehomeDraftAttachments: options.copyAttachments ?? (async () => []), getComposerDraft: () => options.builtInSkillIntent
       ? { builtInSkillIntent: options.builtInSkillIntent } : null,
@@ -453,10 +543,12 @@ async function submit(options: {
     dispatchDeferredUiAssignment: async () => {},
     isRemotePrecreatedWorktreeOwnerChangedError,
     isRemotePrecreatedWorktreeCleanupPendingError: () => false,
+    classifyRemoteWorktreeDiscardFailure,
+    getRemoteWorktreeCleanupPendingMessage,
     // The real two-step precreation, over an in-memory cleanup ledger.
     precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    getRemoteWorkingDirErrorMessage: () => null,
+    getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -519,6 +611,22 @@ async function submit(options: {
 }
 
 describe('homepage submission to Main admission and first-message handoff', () => {
+  // #14211, unit: exercise the real ordinary/goal submit callbacks after a confirmed
+  // deletion, even if a catalog later offers the exact same source ID again.
+  // The existing unavailable-source cases only covered missing catalog entries.
+  it.each(['send', 'goal'] as const)('requires explicit reselection before %s even when the source reappears', async entry => {
+    const issue = draftEffort.savedDraftModelIssue({
+      agent: 'pi', model: modelId, providerId, selectionPending: true,
+      engineAvailable: true, enginesLoaded: true, enginesLoading: false,
+      providers: [provider()], providersLoading: false, providersLoadFailed: false,
+    });
+    expect(issue).toBe('source');
+    const result = await submit({ entry, localModelIssueText: issue ? `savedModel.${issue}` : undefined });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+  });
   it.each(['send', 'goal'] as const)('keeps the draft when the saved route blocks %s', async (entry) => {
     const result = await submit({ entry, localModelIssueText: 'Saved engine unavailable' });
     expect(result.ipcCreate).not.toHaveBeenCalled();
@@ -559,6 +667,49 @@ describe('homepage submission to Main admission and first-message handoff', () =
   it.each(['send', 'goal'] as const)('allows %s after switching the task computer with a remembered plugin engine', async (entry) => {
     const result = await submit({ entry, deviceId: 'task-computer', rememberedPluginEngineDeviceId: 'engine-computer' });
     expect(result.invokeRemote).toHaveBeenCalledWith('task-computer', 'maker:create-session', [expect.objectContaining({ agentKind: 'pi' })]);
+  });
+  // Cloud status gap 5 / unit: real send and goal callbacks receive a create
+  // refusal for a named target. Guidance must name that computer before sending or setting the goal.
+  it.each(['send', 'goal'] as const)('names the computer with no engine during %s', async (entry) => {
+    const result = await submit({
+      entry, deviceId: 'task-computer', deviceName: 'Fixture Tower',
+      createRemote: async () => { throw new Error('[PRECONDITION_FAILED] binary_not_ready: No Agent engine is available'); },
+    });
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('logic.errors.remoteEngineMissingOnDevice: Fixture Tower');
+    else expect(result.errors.at(-1)).toMatchObject({ message: 'logic.errors.remoteEngineMissingOnDevice: Fixture Tower' });
+  });
+
+  it.each([
+    { name: 'task-computer', reason: 'binary_not_ready', expected: 'logic.errors.remoteEngineMissing' },
+    { name: 'Fixture Tower', reason: 'pi_selection_invalid', expected: 'logic.errors.remotePiSelectionInvalidOnDevice: Fixture Tower' },
+    { name: 'Fixture Tower', reason: 'MODEL_VISIBILITY_NOT_READY', expected: 'ccAgent.draft.createSessionFailed' },
+  ])('shows the correct send recovery for $reason', async ({ name, reason, expected }) => {
+    const result = await submit({
+      deviceId: 'task-computer', deviceName: name,
+      createRemote: async () => { throw new Error('[PRECONDITION_FAILED] ' + reason + ': Could not create the task.'); },
+    });
+    expect(result.toastError).toHaveBeenCalledWith(expected);
+    expect(result.sendMessage).not.toHaveBeenCalled();
+  });
+
+  // Choosing a one-task alternate model (for example a built-in model on another
+  // agent computer) must mask any stale remote plugin engine stored on savedDraft,
+  // instead of blocking submission with newChat.pluginEngines.unavailable.
+  it.each(['send', 'goal'] as const)('allows %s when a one-task alternate model overrides a remembered remote plugin engine', async (entry) => {
+    const result = await submit({
+      entry,
+      agentDeviceId: 'agent-computer',
+      providers: [provider(providerId, ['medium'])],
+      rememberedPluginEngineDeviceId: 'engine-computer',
+      localAlternate: true,
+    });
+    expect(result.toastWarning).not.toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
+    expect(result.createSession).toHaveBeenCalledTimes(1);
+    if (entry === 'send') expect(result.sendMessage).toHaveBeenCalledTimes(1);
+    else expect(result.setGoal).toHaveBeenCalledTimes(1);
   });
   // Unit regression: hold both real submission boundaries open. The previous
   // route only opened after both resolved and navigated even after the user left.
@@ -821,6 +972,24 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.invokeRemote).toHaveBeenCalledWith('host-b', 'maker:create-session', [expect.objectContaining({ agentDeviceId: 'source-a' })]);
   });
+  // Unit regression: the draft hid the engine picker and converted its ACP form
+  // to Claude. Exercise the popover bindings and first-send callback up to IPC.
+  it('offers local plugin engines and starts the first Worker with the selected agy model', async () => {
+    const enabled = executable('pluginEnginesEnabled');
+    for (const [device, ssh, expected] of [[null, null, true], ['peer', null, false], [null, 'host', false]] as const) {
+      expect(runInNewContext(enabled, { effectiveDeviceLinkDeviceId: device, effectiveRemoteHostId: ssh })).toBe(expected);
+    }
+    const patchCollab = vi.fn<(draft: CollabDraft) => void>();
+    const { engine, modelId } = syntheticPluginEngine;
+    runInNewContext(executable('onCreate'), { patchCollab, setCreateWorkerOpen: vi.fn() })({
+      role: 'developer', agent: 'acp', providerId: engine.providerId, model: modelId,
+    });
+    const result = await submit({ entry: 'send', collab: patchCollab.mock.calls[0]![0] });
+    expect(result.errors).toEqual([]);
+    expect(result.enableOrca).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
+      workerAgent: 'acp', providerId: engine.providerId, model: modelId,
+    }));
+  });
   // PR #6787, unit: the form stored both computers but the real draft builder
   // dropped the model computer. Existing route tests stubbed that builder. Use
   // the same production callback harness with the actual builder and assert IPC.
@@ -929,7 +1098,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
       }));
       expect(result.invokeRemote.mock.calls.every(([target]) => target === deviceId)).toBe(true);
     } else {
-      expect(result.environment.saveComposerDraft).toHaveBeenCalledWith('created', expect.objectContaining({
+      expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith('created', expect.objectContaining({
         text: plainTextToTiptapDoc('/cindy-plugin-creator Make a plugin'),
         builtInSkillIntent: { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' },
       }));
@@ -1024,6 +1193,23 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(commitModelGroupDecision.mock.invocationCallOrder[0]).toBeGreaterThan(result.sendMessage.mock.invocationCallOrder[0]);
   });
 
+  // 2026-11-29 用户裁决「只改这一个任务」/ unit：草稿在底栏给选中的路由调过推理强度时，两条新建路径都把它当作任务自己的
+  // 传给选路，任务按选路给的档位建，并在绑定上记下(之后换来源沿用)。没调过时照旧，不多传。
+  it.each(['send', 'goal'] as const)('passes a route draft\'s own effort to routing and the binding (%s)', async (entry) => {
+    // 夹具模型没有档位：选路(主进程)核对后不带档，这里只看草稿把什么交给选路和绑定。
+    const route = { agentKind: 'pi' as const, model: modelId, providerId };
+    const result = await submit({ entry, routeTaskEffort: { key: '\nr1', effort: 'high' }, modelGroupRoute: {
+      outcome: 'routed', groupName: 'Fixture', modelName: modelId, sourceName: 'Local',
+      route, why: 'order', quota: null, trace: [], decisionId: 'decision',
+    } });
+    expect(result.errors).toEqual([]);
+    const { resolveDraftModelGroup, bindModelGroupSession } = result.environment;
+    expect(resolveDraftModelGroup).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      context: expect.objectContaining({ effort: 'high', taskEffort: true }),
+    }));
+    expect(bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, route, { taskEffort: true, taskEffortLevel: 'high' });
+  });
+
   // 模型组选到另一台电脑上的来源：两条新建路径都要把运行位置带进任务，登录检查读那台的目录，
   // 撞配额用的记录也带上位置。之前只有插件选路覆盖了这条路径。Tier: unit。
   it.each(['send', 'goal'] as const)('creates %s on the computer a model group picked', async (entry) => {
@@ -1036,8 +1222,45 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.checkAndConfirm).toHaveBeenCalledWith('pi', { deviceId: 'dev-2' });
     expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentDeviceId: 'dev-2', providerId, model: modelId });
-    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute);
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route);
   });
+  // 2026-11-24 用户裁决(供应商路由在面板里是一个普通供应商，成员不单列) / unit：草稿直接选着某个成员的模型、没记路由
+  // (升级前的草稿、最近、收藏)时，发送仍按那条路由选成员并记下来。失效后果：面板显示在合并条目下，任务却固定用
+  // 那一个成员，出问题也不会换。
+  it.each(['send', 'goal'] as const)('routes a %s whose draft points straight at a provider-route member', async (entry) => {
+    const modelGroupRoute: ModelGroupResolveResult = {
+      outcome: 'routed', groupName: 'Merged', modelName: modelId, sourceName: 'Other member',
+      route: { agentKind: 'pi', model: modelId, providerId }, why: 'expiring', quota: null, trace: [], decisionId: 'implicit',
+    };
+    const sourceRoutes: ModelGroupsConfig = { routes: [{
+      id: 'src:1', name: modelId, strategy: 'expiring', parent: { id: 'merged', name: 'Merged' },
+      candidates: [{ agentKind: 'pi', providerId, model: modelId }],
+    }] };
+    const result = await submit({ entry, modelGroupRoute, sourceRoutes });
+    expect(result.errors).toEqual([]);
+    expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'src:1' }, expect.anything());
+    // 发送与目标都在首轮派发前先记下选中的路由(首轮失败也能立即接替)。
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'src:1' }, modelGroupRoute.route);
+  });
+
+  // #13483 / unit：草稿选着 ACP 成员，混合路由实际选中内置引擎时，建任务和绑定都必须用同一次结果。
+  it('creates and binds the routed builtin model when the draft points at an ACP member', async () => {
+    const candidate = { agentKind: 'acp' as const, providerId: syntheticPluginEngine.engine.providerId, model: syntheticPluginEngine.modelId };
+    const route = { agentKind: 'pi' as const, providerId, model: modelId };
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      sourceRoutes: { routes: [{
+        id: 'src:mixed', name: 'Mixed', strategy: 'order', parent: { id: 'merged', name: 'Merged' },
+        candidates: [candidate, route],
+      }] },
+      modelGroupRoute: { outcome: 'routed', groupName: 'Mixed', modelName: modelId, sourceName: 'Builtin',
+        route, why: 'order', quota: null, trace: [] },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate.mock.calls[0][0]).toMatchObject(route);
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'src:mixed' }, route);
+  });
+
   it.each(['send', 'goal'] as const)('keeps the model group when opening a collaboration Lead via %s', async (entry) => {
     const modelGroupRoute: ModelGroupResolveResult = {
       outcome: 'routed', groupName: 'Lead', modelName: modelId, sourceName: 'Local',
@@ -1047,7 +1270,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ model: modelId, providerId });
     expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(
-      expect.any(String), { type: 'route', id: 'r1' }, entry === 'send' ? modelGroupRoute.route : modelGroupRoute,
+      expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route,
     );
   });
 
@@ -1066,6 +1289,20 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(env.writeDeviceModelGroupRouteNote).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ source: 'model-group' }));
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();
+  });
+  // #13787, unit: the controlled computer reports no authorized route.
+  // A ready original model is not evidence of a permitted remote source.
+  it.each(['send', 'goal'] as const)('does not create a remote %s when the route has no authorized source', async entry => {
+    const result = await submit({
+      entry, deviceId: 'host', providers: [provider(providerId, ['medium'])],
+      modelGroupRoute: { outcome: 'unavailable', groupName: 'Host', trace: [] },
+    });
+    expect(result.invokeRemote.mock.calls.some(([, channel]) => channel === 'maker:create-session')).toBe(false);
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+    else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
   });
   // #10240 / unit: real creation callbacks must not commit a model-group choice
   // after a cancelled auth gate or a rejected create. Success-only coverage missed both.
@@ -1098,6 +1335,32 @@ describe('homepage submission to Main admission and first-message handoff', () =
     if (entry === 'send') expect(kept.toastError).toHaveBeenCalledWith('newChat.modelSelector.remoteLoadFailed');
     else expect(String(kept.errors.at(-1))).toContain('newChat.modelSelector.remoteLoadFailed');
   });
+  // 旧草稿记着并入前的账号，或记着已逐账号停用的池。同模型还有连接时首发曾绕过选路。
+  // 经真实发送和新建目标入口验证，在创建任务前保留输入；其它独立的原模型仍可兜底。
+  describe.each(['send', 'goal'] as const)('%s with no eligible route accounts', entry => {
+    const providers: ProviderView[] = [
+      provider(), { ...provider('old-b'), subscriptionPoolAlias: true, subscriptionPoolTarget: providerId }, provider('independent'),
+    ];
+    const modelGroupRoute: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Saved', trace: [{
+        agentKind: 'pi', providerId, accountId: 'b', model: modelId,
+        modelName: modelId, sourceName: 'B', state: 'skipped', why: 'off', quota: null,
+      }],
+    };
+    it.each(['old-b', providerId])('rejects fallback to %s and retains the draft', async fallbackId => {
+      const result = await submit({ entry, providerId: fallbackId, providers, modelGroupRoute });
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+      else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
+    });
+    it('retains the original independent provider when it can run the model', async () => {
+      const result = await submit({ entry, providerId: 'independent', providers, modelGroupRoute });
+      expect(result.ipcCreate).toHaveBeenCalledOnce();
+    });
+  });
+
   // #10084 / unit：输入框为模型组、插件模型让出了「原模型没有已连接来源」的检查；选路沿用原模型时，
   // 发送与新建目标都要补上它：不建任务、提示先连接，输入保留。选路选到别处时不受原模型来源影响。
   // PR #10193 review：新建目标一开始漏了这道检查。Tier: unit。
@@ -1164,11 +1427,59 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
   });
-  it('preserves the supported Pi selection and SSH host routing', async () => {
-    const result = await submit({ remoteHostId: 'fixture-host', providers: [provider(providerId, ['medium'])] });
-    expect(result.errors).toEqual([]);
-    expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
-    expect(result.ipcCreate.mock.calls[0][0].remoteHostId).toBe('fixture-host');
+  // #14129: the send fixture alone starts after vendor reconciliation. Exercise the route's
+  // picker and catalog effect with the persistent draft before its first submission (unit).
+  it.each([
+    { target: 'SSH', manual: true, expected: 'pi' },
+    { target: 'SSH', manual: false, expected: 'cc' },
+    { target: 'Device Link', manual: true, expected: 'cc' },
+  ])('reconciles a $target catalog refresh with manual=$manual', async ({ target, manual, expected }) => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', { localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    } });
+    draftStore.__resetForTest();
+    try {
+      if (manual) {
+        runInNewContext(executable('handleUnifiedDraftSelect'), {
+          ...draftStore, normalizeDbAgentKind, isDeviceLinkDraft: false, usesDeviceCatalog: false,
+          effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined, localAlternate: null,
+          localModelIssue: null, setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+          setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
+        })({ vendor: 'pi', modelId, providerId, effort: 'medium', fast: false, favoriteUid: null });
+      } else {
+        draftStore.applySuggestedDefaultTuple({ vendor: 'pi', model: modelId, providerId });
+      }
+      expect(draftStore.getDraft().vendor).toBe('pi');
+      const remoteHostId = target === 'SSH' ? 'fixture-host' : undefined;
+      for (const vendors of [['cc'], ['cc', 'pi']]) {
+        runInNewContext(executable('catalogRefresh'), {
+          availableAgentsLoaded: true, localAlternate: null, availableVendors: new Set(vendors),
+          usesDeviceCatalog: target === 'Device Link', effectiveRemoteHostId: remoteHostId,
+          fallbackUnavailableVendor: draftStore.fallbackUnavailableVendor,
+        })();
+        const saved = JSON.parse(storage.get(draftStore.__STORAGE_KEY)!);
+        expect(saved).toMatchObject({ vendor: expected, lastByVendor: { pi: { model: modelId, providerId } } });
+      }
+      if (target === 'SSH' && manual) {
+        const { vendor, lastByVendor } = draftStore.getDraft();
+        const { model, providerId: sourceId } = lastByVendor[vendor];
+        expect({ model, sourceId }).toEqual({ model: modelId, sourceId: providerId });
+        const dualProvider = provider(providerId, ['medium']);
+        dualProvider.agents.push('claude-code');
+        dualProvider.models['claude-code'] = dualProvider.models.pi;
+        const result = await submit({ remoteHostId, agentKind: dbToMakerAgentKind(vendor),
+          model: model ?? undefined, providerId: sourceId ?? undefined, providers: [dualProvider] });
+        expect(result.errors).toEqual([]);
+        expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentKind: 'pi', remoteHostId, model: modelId, providerId });
+        expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
+      }
+    } finally {
+      draftStore.__resetForTest();
+      vi.unstubAllGlobals();
+    }
   });
   it('blocks a late non-native Codex route before creating an SSH task', async () => {
     const result = await submit({
@@ -1334,14 +1645,17 @@ describe('local plugin engine worktree submission', () => {
   it('waits for the selected branch checkout before sending in the returned task directory', async () => {
     const entered = Promise.withResolvers<void>();
     const checkout = Promise.withResolvers<void>();
+    // Slow checkout must leave the new-task form before the engine can read marker.txt (unit).
+    const navigate = vi.fn();
     const onFirstSend = vi.fn();
     const attempt = submit({
-      activePluginEngine: syntheticPluginEngine, message: 'Read marker.txt', onFirstSend,
+      activePluginEngine: syntheticPluginEngine, message: 'Read marker.txt', onFirstSend, navigate,
       worktree: { enabled: true, sourceBranch: 'feature/marker' },
       finishPluginCheckout: () => { entered.resolve(); return checkout.promise; },
     });
     try {
       await Promise.race([entered.promise, attempt]);
+      expect(navigate).toHaveBeenCalledWith('/cc-agent/remote-created', expect.any(Object));
       expect(onFirstSend).not.toHaveBeenCalled();
     } finally {
       checkout.resolve();
@@ -1359,6 +1673,7 @@ describe('local plugin engine worktree submission', () => {
       '/fixture/repo/.cindy-worktrees/creator', [], [], expect.any(Object),
     );
     expect(result.clearDraft).toHaveBeenCalledOnce();
+    expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.environment.navigate).toHaveBeenCalledWith(`/cc-agent/${created.id}`, expect.any(Object));
   });
 
@@ -1372,9 +1687,19 @@ describe('local plugin engine worktree submission', () => {
     });
     expect(result.errors).toEqual([expect.objectContaining({ message: 'fixture checkout failed' })]);
     expect(result.sendMessage).not.toHaveBeenCalled();
-    expect(result.clearDraft).not.toHaveBeenCalled();
-    expect(result.environment.attachmentState.clearFiles).not.toHaveBeenCalled();
-    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.environment.rememberCreatedWorkspace).not.toHaveBeenCalled();
+    const [preview] = result.environment.sessionsStore.setCreationPreview.mock.calls[0];
+    expect(preview.message.content).toBe('Read marker.txt');
+    expect(preview.row.workingDir).toBe('');
+    expect(result.environment.navigate).toHaveBeenCalledTimes(1);
+    const [failure] = result.environment.sessionsStore.setCreationPreview.mock.calls.at(-1)!;
+    await failure.editAfterFailure();
+    expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith('remote-create-draft-remote-created',
+      expect.objectContaining({ text: plainTextToTiptapDoc('Read marker.txt'), attachments: [file] }));
+    expect(result.environment.patchDraft).toHaveBeenCalledWith(expect.objectContaining({
+      pluginEngine: expect.objectContaining({ providerId: syntheticPluginEngine.engine.providerId }),
+    }));
+    expect(result.environment.navigate).toHaveBeenLastCalledWith('/cc-agent/new', expect.any(Object));
   });
 
   it('blocks a checked worktree whose source branch is not ready instead of sending in the repo', async () => {
@@ -1386,6 +1711,10 @@ describe('local plugin engine worktree submission', () => {
     expect(result.clearDraft).not.toHaveBeenCalled();
   });
 
+  // 2026-11-26 回归：本机使用插件引擎（acp）新建任务时漏调 rememberCreatedWorkspace()，
+  // 导致曾经在另一台电脑建过任务后，此后本机新建任务默认设备一直回到旧远程设备。
+  // 生产入口：NewMakerDraftRoute 真实 handleSend -> sendWithPluginEngine 本机分支（项目 / 对话 / worktree）。
+  // 最小失败输入：本机草稿选中 activePluginEngine 并成功发送，rememberCreatedWorkspace 未被调用；tier：unit。
   it.each([
     ['/fixture/repo', { enabled: false, sourceBranch: 'remembered' }],
     ['/fixture/linked', { enabled: true, sourceBranch: 'remembered', confirmedIneligible: true }],
@@ -1394,6 +1723,7 @@ describe('local plugin engine worktree submission', () => {
     const [[created]] = result.ipcCreate.mock.calls;
     expect(created).toMatchObject({ workingDir, agentKind: 'acp' });
     expect(created).not.toHaveProperty('localPluginWorktree');
+    expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.sendMessage).toHaveBeenCalledExactlyOnceWith(
       created.id, 'hello', syntheticPluginEngine.modelId, '', 'default',
       workingDir, [], [], expect.any(Object),
@@ -1408,6 +1738,7 @@ describe('local plugin engine worktree submission', () => {
     const [[created]] = result.ipcCreate.mock.calls;
     expect(created).toMatchObject({ workspaceKind: 'dialogue', agentKind: 'acp' });
     expect(created).not.toHaveProperty('localPluginWorktree');
+    expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.sendMessage).toHaveBeenCalledExactlyOnceWith(
       created.id, 'hello', syntheticPluginEngine.modelId, '', 'default',
       '/isolated/dialogue', [], [], expect.any(Object),
@@ -1450,6 +1781,7 @@ describe('local plugin engine worktree submission', () => {
       created.id, 'hello', syntheticPluginEngine.modelId, '', 'default',
       '/fixture/repo/.cindy-worktrees/creator', [], [], expect.any(Object),
     );
+    expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.toastError).not.toHaveBeenCalled();
   });
 });

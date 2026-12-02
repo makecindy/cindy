@@ -9,14 +9,37 @@ import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } 
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  inboxCelebrationRowKey,
+  recordInboxOrigin,
+  resetInboxClearCelebrationForTest,
+  takeInboxClear,
+} from '@/session/inboxClearCelebration';
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), online: true, presenceEpochs: new Map<string, number>() }));
+vi.mock('@react-native-async-storage/async-storage', () => {
+  const values = new Map<string, string>();
+  return { default: {
+    getAllKeys: async () => [...values.keys()],
+    multiRemove: async (keys: readonly string[]) => { for (const key of keys) values.delete(key); },
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => { values.set(key, value); },
+    removeItem: async (key: string) => { values.delete(key); },
+  } };
+});
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() }, Platform: { OS: 'ios' } }));
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: mocks.invoke }) }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
+  invoke: mocks.invoke,
+  connectionEpoch: 12,
+  getPresenceAvailability: () => mocks.online,
+  getDevicePresenceEpoch: (deviceId: string) => mocks.presenceEpochs.get(deviceId) ?? 0,
+}) }));
 vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: (error: Error) => error.message }));
 vi.mock('@/session/newSessionCreation', () => ({ withNewSessionCreationRemoval: vi.fn() }));
 
@@ -28,9 +51,9 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let actions: ReturnType<typeof useSessionListActions>;
 const task = { id: 'task', deviceLinkDeviceId: 'old-shard', canonicalDeviceId: 'host' } as RemoteSession;
-function mount(preferredRpcDeviceId?: string, hasActiveAutomation?: (session: RemoteSession) => boolean) {
+function mount(preferredRpcDeviceId?: string, hasActiveAutomation?: (session: RemoteSession) => boolean, userId?: string) {
   function Probe() {
-    actions = useSessionListActions({ preferredRpcDeviceId, hasActiveAutomation });
+    actions = useSessionListActions({ preferredRpcDeviceId, hasActiveAutomation, userId });
     return null;
   }
   act(() => root.render(createElement(Probe)));
@@ -40,7 +63,10 @@ async function markRead(session = task) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.online = true;
+  mocks.presenceEpochs.clear();
   resetScheduleIndexThrottleForTesting();
+  resetInboxClearCelebrationForTest();
   remoteSessionStore.clear();
   mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
     if (channel === 'maker:schedule:list') return [];
@@ -49,7 +75,108 @@ beforeEach(() => {
   });
   root = createRoot(document.createElement('div'));
 });
-afterEach(() => act(() => root.unmount()));
+afterEach(() => { act(() => root.unmount()); setMobileAuthOwner(null); });
+
+// Unit: the list and the rename dialog share a generation RPC but have different write contracts.
+// Two taps before a render, a cancelled request, and a host missing the channel exercise those boundaries.
+describe('home AI rename', () => {
+  const row = { ...task, title: 'Old title', status: 'active' as const };
+  function choose(action: 'rename' | 'aiRename', session = row) {
+    act(() => actions.showSessionOptions(session));
+    act(() => actions.handleSessionSheetAction(action));
+    act(() => actions.handleSessionSheetClosed());
+  }
+  it.each([false, true])('generates once and only fills a still-open draft (cancel=%s)', async cancel => {
+    let finish!: (value: { title: string }) => void;
+    mocks.invoke.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    mount();
+    choose('rename');
+    act(() => { actions.generateAiRename!(); actions.generateAiRename!(); });
+    expect(actions.aiRenameBusy).toBe(true);
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'maker:regenerate-title')).toHaveLength(1);
+    if (cancel) act(() => actions.closeRenameSession());
+    await act(async () => finish({ title: '  Draft title  ' }));
+    expect(actions.renameSessionDraft).toBe(cancel ? 'Old title' : 'Draft title');
+    expect(mocks.invoke.mock.calls.some(([, channel]) => channel === 'local-db:sessions:patch-meta')).toBe(false);
+    expect(actions.aiRenameBusy).toBe(false);
+  });
+  it('keeps a newer draft active when the cancelled generation returns', async () => {
+    const replies: ((value: { title: string }) => void)[] = [];
+    mocks.invoke.mockImplementation(() => new Promise(resolve => replies.push(resolve)));
+    mount();
+    choose('rename');
+    act(() => actions.generateAiRename!());
+    act(() => actions.closeRenameSession());
+    choose('rename');
+    act(() => actions.generateAiRename!());
+    await act(async () => replies[0]!({ title: 'Cancelled' }));
+    expect(actions.renameSessionDraft).toBe(row.title);
+    expect(actions.aiRenameBusy).toBe(true);
+    await act(async () => replies[1]!({ title: 'Latest' }));
+    expect(actions.renameSessionDraft).toBe('Latest');
+  });
+  it('writes the menu result to its host even while an unrelated task is edited', async () => {
+    let finish!: (value: { title: string }) => void;
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel) => channel === 'maker:regenerate-title'
+      ? new Promise(resolve => { finish = resolve; }) : { ...row, title: 'Generated title' });
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('aiRename');
+    choose('rename', { ...row, id: 'second', title: 'Second title' });
+    await act(async () => finish({ title: 'Generated title' }));
+    expect(actions.renameSessionDraft).toBe('Second title');
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Generated title' }]]]);
+    expect(remoteSessionStore.getSessions().find(item => item.id === 'task')?.title).toBe('Generated title');
+  });
+  it('keeps an offline task manually editable without offering a host generation', () => {
+    mocks.online = false;
+    mount();
+    act(() => actions.showSessionOptions(row));
+    expect(actions.allowMenuAiRename).toBe(false);
+    choose('rename');
+    expect(actions.renameSessionDraft).toBe(row.title);
+    expect(actions.generateAiRename).toBeUndefined();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+  it.each(['CHANNEL_NOT_ALLOWED', 'VERSION_MISMATCH'])('keeps manual rename available after %s', async code => {
+    mocks.invoke.mockRejectedValue(new Error(code));
+    mount();
+    choose('aiRename');
+    await act(async () => {});
+    expect(Alert.alert).toHaveBeenCalledWith('devices.list.alert.renameFailed', 'session.menu.aiRenameUnsupported');
+    act(() => actions.showSessionOptions(row));
+    expect(actions.allowMenuAiRename).toBe(false);
+    choose('rename');
+    expect(actions.renameSessionTarget?.id).toBe(row.id);
+    expect(actions.generateAiRename).toBeUndefined();
+  });
+  it('restores AI rename only for the host that reconnects on the same relay', async () => {
+    const other = { ...row, id: 'other-task', canonicalDeviceId: 'other-host' };
+    mocks.invoke.mockRejectedValue(new Error('CHANNEL_NOT_ALLOWED'));
+    mount();
+    choose('aiRename');
+    await act(async () => {});
+    choose('aiRename', other);
+    await act(async () => {});
+
+    mocks.presenceEpochs.set('other-host', 1);
+    act(() => actions.showSessionOptions(row));
+    expect(actions.allowMenuAiRename).toBe(false);
+
+    choose('aiRename', other);
+    await act(async () => {});
+    mocks.presenceEpochs.set('host', 2);
+    act(() => actions.showSessionOptions(other));
+    expect(actions.allowMenuAiRename).toBe(false);
+    choose('rename');
+    expect(actions.generateAiRename).toBeTypeOf('function');
+    mocks.invoke.mockResolvedValueOnce({ title: 'Generated after upgrade' });
+    await act(async () => actions.generateAiRename?.());
+    expect(actions.renameSessionDraft).toBe('Generated after upgrade');
+  });
+});
 
 describe('task list mark-read', () => {
   it.each(['unchanged', 'error', 'completed', 'restart-and-complete'])('checks queued attention against the swipe snapshot (%s)', async (change) => {
@@ -273,13 +400,212 @@ it('archives with one tap from inbox Done, while ordinary archive still reminds 
 
 // 2026-11-18 user decision: with an active automation bound, inbox Done only marks the round
 // read (the task returns to Working); archiving would recycle the worktree every round.
-it('only marks the task read from inbox Done while an active automation is bound', async () => {
-  const original = { ...task, status: 'active' } as RemoteSession;
+it.each(['pinned', 'automation'])('only marks the %s task read from inbox Done', async reason => {
+  const original = { ...task, status: 'active', pinnedAt: reason === 'pinned' ? '2026-11-25T00:00:00Z' : null } as RemoteSession;
   remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
-  mount(undefined, (session) => session.id === 'task');
+  mount(undefined, (session) => reason === 'automation' && session.id === 'task');
   await act(async () => actions.sessionSwipeControls.onComplete?.(original));
   expect(mocks.invoke).not.toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', expect.anything(), expect.anything());
   expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention',
     expect.arrayContaining(['task']), expect.anything());
   expect(Alert.alert).not.toHaveBeenCalled();
+});
+
+// Unit: archiving stamps optimistic archivedAt, settles to the host value (or clears
+// to null when an older host does not return archivedAt), and restoring clears it.
+it.each([
+  { label: 'modern host', hostArchivedAt: '2026-11-27T10:00:00.000Z', expected: '2026-11-27T10:00:00.000Z' },
+  { label: 'legacy host', hostArchivedAt: undefined, expected: null },
+])('reconciles archivedAt on archive and clears it on restore ($label)', async ({ hostArchivedAt, expected }) => {
+  const original = { ...task, id: 'archive-task', status: 'active', archivedAt: null } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
+  vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  let resolvePatch: ((value: unknown) => void) | undefined;
+  mocks.invoke.mockImplementation((_device: string, channel: string) => {
+    if (channel === 'local-db:sessions:patch-meta') {
+      return new Promise((resolve) => { resolvePatch = resolve; });
+    }
+    return Promise.resolve(channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : []);
+  });
+  const applyPatchSpy = vi.spyOn(remoteSessionStore, 'applySessionPatch');
+  mount();
+  let pending!: Promise<void>;
+  act(() => {
+    pending = actions.patchSession(original, { status: 'archived' });
+  });
+  await vi.waitFor(() => expect(resolvePatch).toBeDefined());
+  expect(applyPatchSpy).toHaveBeenCalledWith('old-shard', 'archive-task', {
+    status: 'archived',
+    archivedAt: expect.any(String),
+    snoozedUntil: null,
+    snoozedAt: null,
+  });
+  applyPatchSpy.mockClear();
+  await act(async () => {
+    resolvePatch!(
+      hostArchivedAt === undefined
+        ? { ...original, status: 'archived' }
+        : { ...original, status: 'archived', archivedAt: hostArchivedAt },
+    );
+    await pending;
+  });
+  expect(applyPatchSpy).toHaveBeenCalledWith(
+    'old-shard',
+    'archive-task',
+    expect.objectContaining({ status: 'archived', archivedAt: expected }),
+  );
+  applyPatchSpy.mockRestore();
+
+  const archived = { ...original, status: 'archived' as const, archivedAt: '2026-11-27T10:00:00.000Z' };
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Host', archived);
+  mocks.invoke.mockResolvedValue({ ...archived, status: 'active', archivedAt: null });
+  await act(async () => {
+    await actions.patchSession(archived, { status: 'active' });
+  });
+  expect(remoteSessionStore.getSessions().find(s => s.id === 'archive-task')).toMatchObject({
+    status: 'active',
+    archivedAt: null,
+  });
+});
+
+// Unit, #14359: a cache-only sibling and another account survive a cold reopen.
+it.each([
+  { lastRow: true, status: 'deleted' }, { lastRow: false, status: 'deleted' },
+  { lastRow: true, status: 'archived' },
+] as const)('reopens the saved inbox after $status (last row: $lastRow)', async ({ lastRow, status }) => {
+  const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+  const original = { ...task, id: 'cold-row', status: 'active', createdAt: '2026-11-01T00:00:00Z' } as RemoteSession;
+  const sibling = { ...original, id: 'untouched' };
+  await cacheHomeListSnapshot('owner', lastRow ? [original] : [original, sibling]);
+  await cacheHomeListSnapshot('second-owner', [original]);
+  expect((await getCachedHomeListSnapshot('owner'))[0].sessions.map(row => row.id)).toContain(original.id);
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
+  vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  mocks.invoke.mockRejectedValue(new Error('[NOT_FOUND] Session 不存在'));
+  setMobileAuthOwner('owner');
+  mount();
+  await act(async () => { await actions.patchSession(original, { status }); });
+  remoteSessionStore.clear();
+  for (const device of await getCachedHomeListSnapshot('owner')) {
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, device.deviceName, device.sessions);
+  }
+  expect(remoteSessionStore.getSessions().map(row => row.id)).toEqual(lastRow ? [] : [sibling.id]);
+  expect((await getCachedHomeListSnapshot('second-owner'))[0].sessions[0].id).toBe(original.id);
+});
+
+// Unit, native alert and list projection after the same receipt the remote
+// transport returns. A timeout used to replay an ordinary delete in this hook.
+it.each(['confirmed', 'missing', 'wrong host', 'hidden', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {
+  const original = { ...task, id: 'delete-fixture', title: 'Fixture', status: 'active' } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
+  vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  mocks.invoke.mockImplementation(async (_host, channel) => {
+    if (channel !== 'local-db:sessions:patch-meta') return;
+    if (outcome === 'revoked') {
+      markDeviceAccessRevoked('host');
+      clearDeviceAccessRevoked('host');
+    }
+    if (outcome === 'unknown' || outcome === 'revoked') {
+      throw new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed');
+    }
+    if (outcome === 'timeout') throw new Error('[INVOKE_TIMEOUT] original response lost');
+    if (outcome === 'missing' || outcome === 'wrong host') throw new Error('[NOT_FOUND] Session 不存在');
+    if (outcome === 'hidden') throw new Error('[NOT_FOUND] Session does not exist');
+    return { id: original.id, status: 'deleted' };
+  });
+  mount(outcome === 'wrong host' ? 'other-host' : undefined);
+  await act(async () => { actions.showSessionOptions(original); });
+  await act(async () => { actions.handleSessionSheetAction('delete'); });
+  await act(async () => { actions.handleSessionSheetClosed(); });
+  const confirm = vi.mocked(Alert.alert).mock.calls[0]?.[2]?.find(button => button.style === 'destructive');
+  vi.mocked(Alert.alert).mockClear();
+  const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
+  try {
+    await act(async () => { confirm?.onPress?.(); });
+    if (outcome === 'unknown') expect(reseed).not.toHaveBeenCalled();
+  } finally {
+    reseed.mockRestore();
+  }
+  const writes = mocks.invoke.mock.calls.filter(call => call[1] === 'local-db:sessions:patch-meta');
+  expect(writes).toHaveLength(1);
+  if (outcome === 'unknown') {
+    expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('session.screen.deleteUnconfirmed');
+  } else if (outcome === 'timeout' || outcome === 'wrong host' || outcome === 'hidden') {
+    expect(Alert.alert).toHaveBeenCalledOnce();
+    expect(remoteSessionStore.getSessions().map(s => s.id)).toContain(original.id);
+  } else {
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getSessions().some(s => s.id === original.id)).toBe(false);
+  }
+});
+
+describe('inbox clear celebration disposition settling', () => {
+  it('waits for Done RPC before settling success and keeps the touch origin', async () => {
+    const original = { ...task, id: 'inbox-done', status: 'active' } as RemoteSession;
+    const key = inboxCelebrationRowKey(original);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    let resolvePatch!: (value: RemoteSession) => void;
+    mocks.invoke.mockImplementation((_host, channel) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        return new Promise<RemoteSession>((resolve) => { resolvePatch = resolve; });
+      }
+      return Promise.resolve([]);
+    });
+    function InboxProbe() {
+      actions = useSessionListActions({ inboxMode: true });
+      return null;
+    }
+    act(() => root.render(createElement(InboxProbe)));
+    recordInboxOrigin({ x: 310, y: 260 });
+    await act(async () => {
+      actions.sessionSwipeControls.onComplete?.(original);
+    });
+    await vi.waitFor(() => expect(resolvePatch).toBeDefined());
+    expect(takeInboxClear([key])).toEqual({ status: 'waiting' });
+
+    await act(async () => {
+      resolvePatch({ ...original, status: 'archived' });
+    });
+    expect(takeInboxClear([key])).toEqual({ status: 'success', origin: { x: 310, y: 260 } });
+  });
+
+  it('invalidates disposition when Done RPC fails and settles null origin after Snooze sheet closes', async () => {
+    const failedTask = { ...task, id: 'inbox-fail', status: 'active' } as RemoteSession;
+    const snoozeTask = { ...task, id: 'inbox-snooze', status: 'active' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', failedTask);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', snoozeTask);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    const until = '2026-12-05T09:00:00.000Z';
+    mocks.invoke.mockImplementation(async (_host, channel, args) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        if (args[0] === 'inbox-fail') throw new Error('WRITE_FAILED');
+        return { ...snoozeTask, snoozedUntil: until };
+      }
+      return [];
+    });
+    function InboxProbe() {
+      actions = useSessionListActions({ inboxMode: true });
+      return null;
+    }
+    act(() => root.render(createElement(InboxProbe)));
+    recordInboxOrigin({ x: 200, y: 200 });
+    await act(async () => {
+      actions.sessionSwipeControls.onComplete?.(failedTask);
+    });
+    expect(takeInboxClear([inboxCelebrationRowKey(failedTask)])).toEqual({ status: 'invalid' });
+
+    // Snooze via sheet settles with null origin so HomeSurface uses the Pending header center.
+    recordInboxOrigin({ x: 99, y: 99 });
+    await act(async () => {
+      actions.sessionSwipeControls.onSnooze?.(snoozeTask);
+    });
+    await act(async () => {
+      actions.confirmSnooze(until);
+    });
+    await act(async () => {
+      actions.handleSnoozeClosed();
+    });
+    expect(takeInboxClear([inboxCelebrationRowKey(snoozeTask)])).toEqual({ status: 'success', origin: null });
+  });
 });

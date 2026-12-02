@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "调节",
+    "chooseToAdjust": "选择要调节的模型",
+    "useModel": "使用模型",
+    "otherModels": "其他模型（{{count}}）",
     "title": "模型",
     "permissionTitle": "权限",
     "searchAccessibility": "搜索模型",
@@ -92,8 +96,8 @@
     "remoteProvider": "{{provider}} · {{device}}",
     "remoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
     "providerGroup": "{{provider}} · {{group}}",
-    "groupBadge_one": "供应商组 · {{count}} 台电脑",
-    "groupBadge_other": "供应商组 · {{count}} 台电脑",
+    "groupBadge_one": "电脑组 · {{count}} 台电脑",
+    "groupBadge_other": "电脑组 · {{count}} 台电脑",
     "harness": "Harness",
     "restoreRecommended": "恢复推荐",
     "saveFailed": "未能保存，请重试。",
@@ -110,23 +114,43 @@
     "quotaResetSoon": "即将重置",
     "quotaResetIn": "{{duration}}后重置",
     "quotaAverageHint": "周配额 · 按账号等权平均",
-    "quotaResetHint": "按当前使用速度，重置时可能仍有余量：24 小时内为黄色，6 小时内为红色。"
+    "quotaResetHint": "按当前使用速度，重置时可能仍有余量：24 小时内为黄色，6 小时内为红色。",
+    "mixed": {
+      "current": "正在用",
+      "sources": "全部来源",
+      "expiringShort": "快过期",
+      "expiringTitle_one": "{{count}} 份配额快过期，还没用完",
+      "expiringTitle_other": "{{count}} 份配额快过期，还没用完",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置后不保留，趁现在多用。",
+      "memberNote": "{{name}}：{{note}}",
+      "off": "没在用",
+      "unreadable": "读不到余额"
+    },
+    "brandTabs": "按厂商筛选"
   },
   "modelGroups": {
     "title": "模型组",
+    "routing": "智能路由",
     "sourceCount_one": "{{count}} 个来源",
     "sourceCount_other": "{{count}} 个来源",
     "strategy": {
-      "expiring": "快作废的先用",
-      "order": "按顺序",
+      "expiring": "自动",
+      "order": "按顺序用",
       "rotate": "轮流",
       "cheapest": "最省钱",
-      "drain": "用完再换",
-      "headroom": "余量最多的先用",
-      "weighted": "按权重"
+      "drain": "用完一个再换",
+      "headroom": "剩得最多的先用",
+      "weighted": "按比例分配"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "已在这个路由里停用",
+      "unavailable": "没有连接，或这个模型现在不可选",
+      "limited": "配额用完了",
+      "tight": "5 小时配额快满了，先不用",
+      "noVision": "消息里有图片，它看不了图",
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
       "expiring": "按配额排在最前",
       "order": "排在最前面的可用来源",
@@ -140,18 +164,37 @@
       "drainNext": "上一个来源用完或用不了，换到它",
       "headroom": "剩余配额最多",
       "headroomQuota": "还剩 {{left}}% 配额，比其他来源都多",
-      "weighted": "按权重这次分到它",
+      "weighted": "按比例这次分到它",
       "exceptionImage": "消息里有图片，只在能看图的来源里选",
       "exceptionImageFallback": "消息里有图片，但没有能看图的来源，照常选",
       "exceptionHours": "这个时段改走「{{name}}」",
-      "separator": "；"
+      "separator": "；",
+      "usageHabit": "根据你平时的用量优先选它",
+      "usageHabitQuota": "根据你平时的用量优先选它（还剩 {{left}}% 配额）",
+      "autoBalance": "其他来源配额偏紧或已有任务，优先用它分担",
+      "autoBalanceQuota": "综合余量与负载优先选它（还剩 {{left}}% 配额）",
+      "lessBusy": "其他来源正在运行任务，先用空闲的它",
+      "paygFallback": "订阅与共享暂不可用，改用按量付费来源兜底"
     },
     "picker": {
       "switched": "「{{name}}」把这个任务换成了 {{model}}",
       "switchUnavailable": "「{{name}}」里现在没有能给这个任务用的来源，模型没换。",
-      "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。"
+      "selectedRouteUnavailable": "所选路由暂时没有可用来源，消息未发送。",
+      "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
+      "managedBy": "当前由「{{name}}」持续托管",
+      "detach": "解除托管",
+      "detached": "已解除智能路由托管，保留当前模型",
+      "autoTab": "自动",
+      "routeDefault": "路由默认",
+      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
+      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
     },
-    "anotherDevice": "另一台电脑"
+    "anotherDevice": "另一台电脑",
+    "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 个来源）",
+    "sourceRouteTitle_other": "{{name}} · 智能路由（{{count}} 个来源）",
+    "switchOffer": {
+      "button": "切换到 {{model}} 并继续"
+    }
   },
   "pluginEngines": {
     "genericName": "插件引擎",

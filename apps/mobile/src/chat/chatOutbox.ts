@@ -1,5 +1,6 @@
 import type { BotGroupMessageView, BotGroupQuoteView } from '@cindy/maker-shared/botGroupChat';
 import type { DurableOutboxRecord, DurableOutboxStore } from '@/session/durableOutbox';
+import { recordMobileBotGroupMentionedTargets } from '@/session/botGroupMentionRecency';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { chatAccessLost, chatRejection, chatThreadMetadata, type ChatSendInput, type createChatServerClient } from './chatServerClient';
 import { cacheChatMessages, peekChatMessages } from './chatMessageCache';
@@ -139,8 +140,9 @@ export function createChatOutboxDelivery(deps: {
           const [members, self] = await Promise.all([client.members(room), client.me()]); guard();
           const joined = members.filter(member => member.state === 'joined');
           if (input.mentions.botIds.some(id => !joined.some(member => member.id === id))) throw new Error('MENTION_UNAVAILABLE');
-          const recipients = [...input.mentions.botIds, ...joined.filter(member => (input.mentions.all && member.kind === 'human') || (input.mentions.allBots && member.kind === 'bot')).map(member => member.id)];
-          input = { ...input, mentions: { ...input.mentions, botIds: [...new Set(recipients.filter(id => id !== self))] } };
+          const explicit = input.conversationKind === 'direct' ? input.mentions.botIds.filter(id => id !== self) : input.mentions.botIds;
+          const recipients = [...explicit, ...joined.filter(member => member.id !== self && ((input.mentions.all && member.kind === 'human') || (input.mentions.allBots && member.kind === 'bot'))).map(member => member.id)];
+          input = { ...input, mentions: { ...input.mentions, botIds: [...new Set(recipients)] } };
         }
         row = await store.update(row, { state: 'sending', error: undefined,
           ...(row.chat!.body ? { enqueueStarted: true } : {}) }); guard();
@@ -151,7 +153,13 @@ export function createChatOutboxDelivery(deps: {
         if (!receipt || typeof receipt.id !== 'string' || !receipt.id) throw new Error('INVALID_CHAT_RECEIPT');
         // Keep the receipt until a durable history page contains the actual message.
         // This closes the restart gap between POST success and the next history read.
+        const original = row.chat!.input;
         await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
+        const actorId = original.mentionRecencyActorId;
+        if (actorId) {
+          const targets = original.conversationKind === 'direct' ? original.mentions.botIds.filter(id => id !== actorId) : original.mentions.botIds;
+          recordMobileBotGroupMentionedTargets(actorId, room, targets);
+        }
       } catch (error) {
         if (!current(row) || !deps.current()) return;
         const status = (error as { status?: number })?.status;
@@ -159,7 +167,7 @@ export function createChatOutboxDelivery(deps: {
           ? chatAccessLost(error) ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
           : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
         const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-          || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED'].includes(message);
+          || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN'].includes(message);
         blocked.add(room);
         try {
           await store.update(row, { state: refused ? 'failed' : 'queued', error: message,

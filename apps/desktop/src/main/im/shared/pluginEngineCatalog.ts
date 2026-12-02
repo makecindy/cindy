@@ -1,6 +1,5 @@
 import { createLogger } from '../../logger';
-import { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc';
-import { readRemotePluginEngines } from '../../remote-agent/controller/deviceCatalog';
+import { readImRuntimePorts } from './runtimePorts.js';
 
 const log = createLogger('im:plugin-engine-catalog');
 
@@ -11,6 +10,7 @@ export async function readImPluginEngine(route: {
 }) {
   if (!route.providerId) return undefined;
   try {
+    const { readRemotePluginEngines, listPluginEngineViews } = readImRuntimePorts();
     const engines = route.agentDeviceId
       ? await readRemotePluginEngines(route.agentDeviceId)
       : listPluginEngineViews();

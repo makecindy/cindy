@@ -86,7 +86,10 @@ export default defineConfig({
     sequence: {
       sequencer: createTimingSequencer(path.resolve(__dirname, 'src/test/vitest/fileTimings.json')),
     },
-    setupFiles: ['./src/test/vitest/user-data-dir-setup.ts'],
+    setupFiles: [
+      './src/test/vitest/user-data-dir-setup.ts',
+      './src/test/vitest/jsdom-teardown-setup.ts',
+    ],
     // Main-process tests do real IO (loopback HTTP servers, git subprocesses,
     // heavy module imports through the vite-node transform). On Windows those
     // are markedly slower and, under the full desktop suite's worker-pool

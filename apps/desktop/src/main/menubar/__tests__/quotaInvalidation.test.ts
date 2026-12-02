@@ -9,8 +9,12 @@ import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 const mocks = vi.hoisted(() => ({
   app: { isPackaged: true },
   auth: { mode: 'cloud', dataOwnerId: 'owner' as string | null, ownerGeneration: 1, user: { id: 'member', membershipKind: 'org' } },
+  authRealm: 'global',
+  balanceEndpoint: 'https://credits.example.test',
   authListeners: new Set<(state: { isAuthenticated: boolean }) => void>(),
+  usageListeners: new Set<() => void>(),
   sharedRead: vi.fn(), sharedChanged: null as null | (() => void), sharedAccessEpoch: 0,
+  balanceFetch: vi.fn(),
   revision: 0, listeners: new Set<() => void>(), refresh: vi.fn(), collect: vi.fn(),
   quota: null as null | { spend: number; maxBudget: number; currency: string; fetchedAt: number; todaySpend: null },
   activities: [] as AgentIslandSessionSnapshot[], attentionListeners: new Set<() => void>(), publish: vi.fn(),
@@ -18,9 +22,13 @@ const mocks = vi.hoisted(() => ({
   openRemoteSettings: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
   pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(),
   poolListeners: new Set<() => void>(),
-  pluginEngines: [] as Array<{ key: string; providerId: string; ghostId: string; harnessId: string; name: string; availability: { state: 'available' | 'unavailable' | 'unknown' }; reportsUsage?: true; models: Array<{ id: string; displayName: string }>; permissionModes: []; defaultPermissionMode: 'ask' }>,
+  pluginEngines: [] as import('../../../shared/pluginEngines').PluginEngineView[],
+  pluginAccountListeners: new Set<() => void>(), pluginPoolRead: vi.fn(),
   pluginUsageRead: vi.fn(),
   pluginEngineListeners: new Set<() => void>(),
+  presentationListeners: new Set<() => void>(),
+  providerName: 'OpenAI',
+  providerCustomName: false,
   applyDraftRoute: vi.fn(),
   settings: {} as Partial<typeof DEFAULT_MENUBAR_SETTINGS>, deviceLink: false, listDevices: vi.fn(),
 }));
@@ -43,11 +51,11 @@ vi.mock('../../appSessionState.js', async importOriginal => {
     getActiveAppSession: () => ({ dataOwnerId: mocks.auth.dataOwnerId, mode: mocks.auth.mode, generation: mocks.auth.ownerGeneration }),
   };
 });
-vi.mock('../../authManager.js', () => ({ getAuthState: () => mocks.auth, onAuthStateChange: (changed: (state: { isAuthenticated: boolean }) => void) => {
+vi.mock('../../authManager.js', () => ({ getActiveAuthRealm: () => mocks.authRealm, getAuthState: () => mocks.auth, onAuthStateChange: (changed: (state: { isAuthenticated: boolean }) => void) => {
   mocks.authListeners.add(changed); return () => { mocks.authListeners.delete(changed); };
 } }));
-vi.mock('../../billing/projection.js', () => ({}));
-vi.mock('../../clientEndpointsService.js', () => ({}));
+vi.mock('../../billing/projection.js', async importOriginal => importOriginal());
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => mocks.balanceEndpoint }));
 vi.mock('../../deepLink.js', () => ({ openMainWindowRemoteControlSettings: mocks.openRemoteSettings, openMainWindowSession: mocks.openLocalSession }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   providerShareAccessEpoch: () => mocks.sharedAccessEpoch,
@@ -63,12 +71,25 @@ vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'en', mai
 vi.mock('../../localDb/ipc/sessions.js', () => ({}));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => mocks.pool ? [{
-  id: mocks.pool.providerId, subscriptionAccountPool: mocks.pool.kind, connected: true, auth: { method: 'oauth', native: 'codex' },
+  id: mocks.pool.providerId, name: mocks.providerName, source: 'builtin', ...(mocks.providerCustomName ? { customName: true as const } : {}), subscriptionAccountPool: mocks.pool.kind, connected: true, auth: { method: 'oauth', native: 'codex' },
 }] : [] }) }));
+vi.mock('../../maker-host/provider-presentation-store.js', () => ({
+  onProviderPresentationChanged: (listener: () => void) => {
+    mocks.presentationListeners.add(listener);
+    return () => mocks.presentationListeners.delete(listener);
+  },
+}));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSubscriptionPool: (...args: unknown[]) => mocks.poolRead(...args),
   refreshSubscriptionPool: (...args: unknown[]) => mocks.poolRefresh(...args),
   onSubscriptionAccountsChanged: (listener: () => void) => { mocks.poolListeners.add(listener); return () => mocks.poolListeners.delete(listener); },
+}));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  readPluginEnginePoolView: (...args: unknown[]) => mocks.pluginPoolRead(...args),
+  onPluginEngineAccountsChanged: (listener: () => void) => {
+    mocks.pluginAccountListeners.add(listener);
+    return () => mocks.pluginAccountListeners.delete(listener);
+  },
 }));
 vi.mock('../../subscription-accounts/store.js', () => ({ readPool: (providerId: string) => providerId === 'openai' ? mocks.pool : null }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
@@ -85,17 +106,22 @@ vi.mock('../../maker-ipc/appDefaultModelControl.js', () => ({}));
 vi.mock('../../maker-ipc/register.js', () => ({ applyNewMakerDraftRoute: (route: unknown) => mocks.applyDraftRoute(route) }));
 vi.mock('../../maker-ipc/usage.js', () => ({}));
 vi.mock('../../notificationService.js', () => ({}));
-vi.mock('../../serverApiClient.desktop.js', () => ({}));
+vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: (...args: unknown[]) => mocks.balanceFetch(...args) }));
 vi.mock('../../usage/claudeAccountUsage.js', () => ({ readClaudeAccountUsageRevision: () => mocks.revision, observeClaudeAccountUsage: (listener: () => void) => { mocks.listeners.add(listener); return () => { mocks.listeners.delete(listener); }; }, triggerClaudeAccountUsageRefresh: () => mocks.refresh(), readClaudeAccountUsageSnapshot: () => mocks.quota }));
 vi.mock('../../usage/ledgerCurrency.js', () => ({ currentLedgerCurrency: () => 'USD' }));
 vi.mock('../../usage/usageHistory.js', () => ({}));
-vi.mock('../../usageBroadcaster.js', () => ({ observeUsageChanges: () => () => {} }));
+vi.mock('../../usageBroadcaster.js', () => ({
+  observeUsageChanges: (listener: () => void) => {
+    mocks.usageListeners.add(listener);
+    return () => { mocks.usageListeners.delete(listener); };
+  },
+}));
 vi.mock('../settingsStore.js', () => ({ readMenubarSettings: () => ({ ...DEFAULT_MENUBAR_SETTINGS, ...mocks.settings }), writeMenubarSettings: (value: object) => ({ ...DEFAULT_MENUBAR_SETTINGS, ...value }) }));
 vi.mock('../MacMenubarNativeHost.js', () => ({ MacMenubarNativeHost: class {
   constructor(options: { onMessage: (message: MenubarHelperMessage) => void }) { mocks.onHelperMessage = options.onMessage; }
   resetFailure() {} prepare() {} suspend() {} stop() {} publish(view: unknown) { mocks.publish(view); }
 } }));
-vi.mock('../creditSamples.js', () => ({ CreditSampleStore: class { record() { return []; } }, estimateDailyBurn: () => null }));
+vi.mock('../creditSamples.js', () => ({ CreditSampleStore: class { record() { return []; } }, estimateDailyBurn: () => null, largestCreditSample: () => null }));
 vi.mock('../collect.js', async (importOriginal) => ({ ...await importOriginal<typeof import('../collect')>(), collectMenubarInputs: (...args: unknown[]) => mocks.collect(...args) }));
 import { MenubarService } from '../service';
 import { QuotaPanelController } from '../../quota-overview/panelController';
@@ -108,18 +134,356 @@ beforeEach(() => {
   mocks.app.isPackaged = true;
   vi.useFakeTimers(); mocks.revision = 0; mocks.listeners.clear(); mocks.refresh.mockReset(); mocks.collect.mockReset();
   mocks.sharedRead.mockReset(); mocks.sharedChanged = null; mocks.sharedAccessEpoch = 0;
-  mocks.authListeners.clear();
+  mocks.balanceFetch.mockReset(); mocks.auth.user.membershipKind = 'org';
+  mocks.authRealm = 'global'; mocks.balanceEndpoint = 'https://credits.example.test';
+  mocks.authListeners.clear(); mocks.usageListeners.clear();
   mocks.auth.mode = 'cloud'; mocks.auth.dataOwnerId = 'owner'; mocks.auth.ownerGeneration = 1;
   mocks.activities = []; mocks.attentionListeners.clear(); mocks.publish.mockReset();
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
   mocks.openRemoteSettings.mockReset(); mocks.onHelperMessage = null;
   mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolListeners.clear();
-  mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear(); mocks.applyDraftRoute.mockReset();
+  mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear();
+  mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
+  mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
+  mocks.applyDraftRoute.mockReset();
   mocks.settings = {}; mocks.deviceLink = false; mocks.listDevices.mockReset();
   subscriptions.__testing.reset();
   mocks.quota = { spend: 2, maxBudget: 10, currency: 'CNY', fetchedAt: Date.now(), todaySpend: null };
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+function creditUsageFixture(available = '7') {
+  return {
+    available,
+    plan: { remaining: available, used: '0', total: available },
+    purchased: { remaining: '0', used: '0', total: '0' },
+    promotional: { remaining: '0', used: '0', total: '0' },
+    promotionalGrants: [],
+    promotionalGrantsComplete: true,
+    promotionalGrantConsistency: 'OBSERVED' as const,
+    ledgerUpdatedAt: null,
+    scale: 9,
+    observedAt: new Date().toISOString(),
+  };
+}
+
+// Unit, engineering-conventions §3.2 & server-channel-review: acquire -> real collector -> balance read.
+// Existing tests only checked 429 vs 404, missing 503/5xx/network amplification where a failing
+// server got hit twice per rebuild (/credit-usage then /balance). Only 404/405/501 may fall back.
+it.each([
+  { statusCode: 429, fallback: false },
+  { statusCode: 503, fallback: false },
+  { statusCode: 500, fallback: false },
+  { statusCode: 502, fallback: false },
+  { statusCode: 504, fallback: false },
+  { statusCode: 401, fallback: false },
+  { statusCode: 0, fallback: false },
+  { statusCode: 404, fallback: true },
+  { statusCode: 405, fallback: true },
+  { statusCode: 501, fallback: true },
+])('handles credit usage HTTP $statusCode (fallback=$fallback)', async ({ statusCode, fallback }) => {
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.balanceFetch.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode }));
+  mocks.balanceFetch.mockResolvedValue({ available: '7', planCredits: '7', purchasedCredits: '0', promotionalCredits: '0',
+    scale: 9, observedAt: new Date().toISOString() });
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.balanceFetch.mock.calls.map(([path]) => path)).toEqual(fallback
+      ? ['/api/model-access/credit-usage', '/api/model-access/balance'] : ['/api/model-access/credit-usage']);
+    expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(fallback ? 1 : 0);
+  } finally { release(); }
+});
+
+// Unit, server-channel-review: production 503 storm on ios12-mac_mini_m1 sent 10 rounds (20 GETs)
+// in 32s because failed balance reads set no cooldown while usage broadcasts kept triggering rebuilds.
+// Minimal failing input: one 503 followed by repeated usage broadcasts within 32s, then backoff & recovery.
+it('backs off exponentially with jitter after 503 and resets cooldown after recovery', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5); // +10% jitter -> 33s, 66s
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+  mocks.balanceFetch.mockRejectedValue(Object.assign(new Error('请求失败 (503)'), { statusCode: 503 }));
+  const triggerUsageRebuild = async () => {
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(400);
+  };
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.balanceFetch.mock.calls.map(([path]) => path)).toEqual(['/api/model-access/credit-usage']);
+
+    // Simulate 9 more rebuild triggers across 30s (within the 33s first backoff window).
+    for (let i = 0; i < 9; i++) {
+      await vi.advanceTimersByTimeAsync(2_600);
+      await triggerUsageRebuild();
+    }
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+
+    // Advance past 33s first backoff -> 2nd attempt fires and gets 503 -> backs off 66s.
+    await vi.advanceTimersByTimeAsync(6_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+
+    // Still inside 66s second backoff at +60s -> blocked.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+
+    // Advance past 66s -> 3rd attempt succeeds, populating balance and resetting backoff.
+    mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('12'));
+    await vi.advanceTimersByTimeAsync(6_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(3);
+    expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(1);
+
+    // After normal closed freshness expires (10 min), a new 503 starts fresh at 33s (not 132s)
+    // and keeps showing the last known balance while backed off.
+    mocks.balanceFetch.mockRejectedValueOnce(Object.assign(new Error('请求失败 (503)'), { statusCode: 503 }));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(4);
+    expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(1);
+
+    // Inside fresh 33s window -> skipped; past 33s -> retries (proving backoff reset on recovery).
+    await vi.advanceTimersByTimeAsync(30_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(4);
+    mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('11'));
+    await vi.advanceTimersByTimeAsync(4_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(5);
+  } finally {
+    release();
+    randomSpy.mockRestore();
+  }
+});
+
+// Unit, server-channel-review: a server Retry-After longer than local backoff must govern cooldown.
+it('respects a server Retry-After longer than local balance backoff', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+  const release = overview.acquire();
+  try {
+    mocks.balanceFetch.mockRejectedValueOnce(
+      Object.assign(new Error('请求失败 (503)'), { statusCode: 503, retryAt: Date.now() + 120_000 }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+
+    mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('9'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
+    randomSpy.mockRestore();
+  }
+});
+
+// Unit, PR #14306 Codex review: repeated explicit refreshes rejected locally by the shared
+// Retry-After gate never hit the server and must not escalate local exponential backoff.
+it('does not escalate balance backoff on transport-gated manual refreshes or shared deadlines', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); // 30s -> 60s -> 120s ...
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+  const triggerUsageRebuild = async () => {
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(400);
+  };
+  const release = overview.acquire();
+  try {
+    // 1. Initial physical 503 with 45s Retry-After sets failures=1 and retryAt=+45s.
+    const deadline = Date.now() + 45_000;
+    mocks.balanceFetch.mockRejectedValueOnce(
+      Object.assign(new Error('请求失败 (503)'), { statusCode: 503, retryAt: deadline }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+
+    // 2. Five repeated manual refreshes during the 45s window are transport-gated before HTTP.
+    mocks.balanceFetch.mockRejectedValue(
+      Object.assign(new Error('Credit usage is temporarily unavailable'), {
+        statusCode: 503, retryAt: deadline, transportGated: true,
+      }),
+    );
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      overview.refresh(true);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(6);
+
+    // 3. Ordinary rebuild right after the 45s Retry-After expires must immediately retry
+    // (previously the 5 gated refreshes escalated retryAtMs up to the 10-minute cap).
+    mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('14'));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(7);
+    expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(1);
+
+    // 4. Symmetric path: first encounter is transport-gated by another reader's 15s Retry-After.
+    // Wait only the 15s server deadline, and keep failure count at 0 until a physical failure occurs.
+    const sharedDeadline = Date.now() + 10 * 60_000 + 15_000;
+    mocks.balanceFetch.mockRejectedValueOnce(
+      Object.assign(new Error('Credit usage is temporarily unavailable'), {
+        statusCode: 503, retryAt: sharedDeadline, transportGated: true,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(8);
+
+    // Blocked at +10s, probes at +15s (not +30s). If that physical probe fails, next backoff is 30s (step 1).
+    await vi.advanceTimersByTimeAsync(10_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(8);
+
+    mocks.balanceFetch.mockRejectedValueOnce(Object.assign(new Error('请求失败 (503)'), { statusCode: 503 }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(9);
+
+    mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('13'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(10);
+  } finally {
+    release();
+    randomSpy.mockRestore();
+  }
+});
+
+// Unit: concurrent callers for the same account share one in-flight read and one backoff step.
+it('coalesces concurrent balance reads and increments backoff only once per failed attempt', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); // 30s for 1st failure, 60s for 2nd
+  mocks.auth.user.membershipKind = 'personal';
+  let rejectFetch!: (error: Error) => void;
+  mocks.balanceFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFetch = reject; }));
+  try {
+    const first = overview['readBalance'](false, Date.now());
+    const second = overview['readBalance'](false, Date.now());
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    rejectFetch(Object.assign(new Error('请求失败 (503)'), { statusCode: 503 }));
+    expect(await Promise.all([first, second])).toEqual([null, null]);
+
+    // Still backed off at +29s, retries at +30s (proving failure count is 1, not 2).
+    expect(await overview['readBalance'](false, Date.now() + 29_000)).toBeNull();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('8'));
+    const recovered = await overview['readBalance'](false, Date.now() + 30_000);
+    expect(recovered?.available).toBe(8);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+  } finally {
+    randomSpy.mockRestore();
+  }
+});
+
+// Unit: account/realm/endpoint switch, sign-out and manual refresh must not stay stuck in old cooldown.
+it.each(['account', 'realm', 'endpoint', 'sign-out', 'manual-refresh'] as const)(
+  'clears or bypasses balance 503 cooldown immediately on %s',
+  async trigger => {
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    mocks.auth.user.membershipKind = 'personal';
+    mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+      readUsage: async () => null, activities: () => [],
+    }));
+    mocks.balanceFetch.mockRejectedValueOnce(Object.assign(new Error('请求失败 (503)'), { statusCode: 503 }));
+    const release = overview.acquire();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+
+      mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('15'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (trigger === 'account') {
+        mocks.auth.dataOwnerId = 'owner-b';
+        mocks.auth.ownerGeneration++;
+        for (const listener of mocks.authListeners) listener({ isAuthenticated: true });
+        await vi.advanceTimersByTimeAsync(400);
+      } else if (trigger === 'realm') {
+        mocks.authRealm = 'cn';
+        overview.rebuildSoon();
+        await vi.advanceTimersByTimeAsync(0);
+      } else if (trigger === 'endpoint') {
+        mocks.balanceEndpoint = 'https://credits-cn.example.test';
+        overview.rebuildSoon();
+        await vi.advanceTimersByTimeAsync(0);
+      } else if (trigger === 'sign-out') {
+        for (const listener of mocks.authListeners) listener({ isAuthenticated: false });
+        await vi.advanceTimersByTimeAsync(400);
+        for (const listener of mocks.authListeners) listener({ isAuthenticated: true });
+        await vi.advanceTimersByTimeAsync(400);
+      } else {
+        overview.refresh(true);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+      expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(1);
+    } finally {
+      release();
+      randomSpy.mockRestore();
+    }
+  },
+);
+
+// Same public collection path: a generation change during credit reading must
+// stop the old collection before it asks /balance using the newer account state.
+it('does not fall back to balance after the account generation changes during a credit read', async () => {
+  mocks.auth.user.membershipKind = 'personal';
+  let reject!: (reason: Error) => void;
+  mocks.balanceFetch.mockImplementationOnce(() => new Promise((_resolve, no) => { reject = no; }));
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.auth.ownerGeneration++;
+    reject(new Error('obsolete read'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.balanceFetch.mock.calls.map(([path]) => path)).toEqual(['/api/model-access/credit-usage']);
+    expect(overview.latest()).toBeNull();
+  } finally { release(); }
+});
+
+// Unit (#13776): pausing an account changes its pool without changing the engine catalog.
+it('removes a paused plugin account from the live overview on its pool notification', async () => {
+  const providerId = 'acp-plugin:agy:agy';
+  mocks.pluginEngines = [{ key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, reportsUsage: true, models: [], permissionModes: [], defaultPermissionMode: 'ask',
+    accounts: { methods: [{ id: 'login', label: 'Login', kind: 'browser' }] } }];
+  const account = { id: 'extra', paused: false, limit: 1, weight: 1, directory: '', running: 0,
+    status: 'ready' as const, usage: { plugin: { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 61 }] } } };
+  mocks.pluginPoolRead.mockResolvedValue({ providerId, configured: true, strategy: 'rotate', accounts: [account] });
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const stop = overview.acquire();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(overview.latest()?.view.sources).toMatchObject([{ id: providerId + ':account:extra', value: '61' }]);
+  account.paused = true;
+  for (const notify of mocks.pluginAccountListeners) notify();
+  await vi.advanceTimersByTimeAsync(400);
+  expect(overview.latest()?.view.sources).toEqual([]);
+  stop();
+  expect(mocks.pluginAccountListeners.size).toBe(0);
+});
 
 // #10110 review, unit: real native refresh message -> overview -> collector ->
 // panel/widget. A cached DTO alone never exercises the explicit-refresh path;
@@ -127,7 +491,7 @@ afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 // #10405 extends the same user entry to a named target; readPool only accepts kinds,
 // so the old overview gate discarded it before the collector could show its accounts.
 it.each(['openai', 'legacy-target'])('refreshes the %s account pool through the native refresh button', async providerId => {
-  mocks.pool = { providerId, kind: 'openai', configured: true, strategy: 'round', accounts: [{
+  mocks.pool = { providerId, kind: 'openai', configured: true, strategy: 'rotate', accounts: [{
     id: 'extra', paused: false, limit: 4, weight: 1, directory: '/fixture/extra', running: 0,
     identity: 'extra@example.com', status: 'ready', usage: { codex: { credits: null, buckets: { codex: {
       limitId: 'codex', limitName: null, updatedAt: Date.now(), primary: null,
@@ -157,7 +521,7 @@ it.each(['openai', 'legacy-target'])('refreshes the %s account pool through the 
 // account changes. Earlier tests mocked the collector and only covered ledger invalidation.
 // Minimal input: one pooled account changes its quota, then is removed during a read.
 it('refreshes pooled quota in panel and widgets and rejects a read overtaken by account removal', async () => {
-  mocks.pool = { providerId: 'openai', configured: true, strategy: 'round', accounts: [{
+  mocks.pool = { providerId: 'openai', configured: true, strategy: 'rotate', accounts: [{
     id: 'extra', paused: false, limit: 4, weight: 1, directory: '/fixture/extra', running: 0,
     identity: 'extra@example.com', plan: 'pro', status: 'ready', usage: { codex: { credits: null, buckets: {
       codex: { limitId: 'codex', limitName: null, updatedAt: Date.now(), primary: null,
@@ -646,4 +1010,71 @@ it('collects, refreshes and launches plugin engine quota sources through the ove
   expect(overview.latest()?.view.sources).toEqual([]);
   service.stop();
   expect(mocks.pluginEngineListeners.size).toBe(0);
+});
+
+/* 测试价值：QuotaOverviewService 此前未订阅供应商展示名变更，设置页重命名供应商后菜单栏仍停留在旧的邮箱前缀。
+ * 真实入口：MenubarService + QuotaOverviewService -> collectMenubarInputs -> buildMenubarView / buildUsageWidgetSnapshot。
+ * 可观察结果：触发 onProviderPresentationChanged 后菜单栏与小组件立即从邮箱前缀切换为自定义名称，恢复默认后回到邮箱前缀，停止后退订监听。
+ * 最小失败输入：单账号池 pricky@gmail.com 重命名供应商为 Work OpenAI 再恢复默认。tier：unit。 */
+it('rebuilds menu bar and widget labels immediately when a subscription provider is renamed or reset', async () => {
+  mocks.pool = {
+    providerId: 'openai',
+    kind: 'openai',
+    configured: true,
+    strategy: 'expiring',
+    accounts: [{
+      id: 'default',
+      paused: false,
+      limit: 4,
+      weight: 1,
+      directory: '/fixture/.codex',
+      running: 0,
+      identity: 'pricky@gmail.com',
+      planType: 'pro',
+      status: 'ready',
+      usage: {
+        codex: {
+          credits: null,
+          buckets: {
+            codex: {
+              limitId: 'codex',
+              limitName: null,
+              updatedAt: Date.now(),
+              primary: null,
+              secondary: { usedPercent: 22, windowMinutes: 10_080, resetsAt: Date.now() / 1000 + 86_400 },
+            },
+          },
+        },
+      },
+    }],
+  };
+  mocks.poolRead.mockImplementation(async () => mocks.pool);
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({
+    ...deps,
+    readUsage: async () => null,
+    readBalance: async () => null,
+    activities: () => [],
+  }));
+  const service = new MenubarService({ openNewTask() {}, overview });
+  service.init();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(overview.latest()?.view.sources).toMatchObject([{ id: 'openai', name: 'pricky' }]);
+
+  mocks.providerName = 'Work OpenAI';
+  mocks.providerCustomName = true;
+  for (const listener of mocks.presentationListeners) listener();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(overview.latest()?.view.sources).toMatchObject([{ id: 'openai', name: 'Work OpenAI' }]);
+  expect(buildUsageWidgetSnapshot(overview.latest()!.view, Date.now(), () => null)?.sources).toMatchObject([
+    { id: 'openai', name: 'Work OpenAI' },
+  ]);
+
+  mocks.providerName = 'OpenAI';
+  mocks.providerCustomName = false;
+  for (const listener of mocks.presentationListeners) listener();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(overview.latest()?.view.sources).toMatchObject([{ id: 'openai', name: 'pricky' }]);
+
+  service.stop();
+  expect(mocks.presentationListeners.size).toBe(0);
 });
