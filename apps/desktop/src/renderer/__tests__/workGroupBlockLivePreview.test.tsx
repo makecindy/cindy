@@ -267,6 +267,47 @@ describe('WorkGroupBlock — running latest-five preview', () => {
     await waitFor(() => expect(screen.queryByTestId('assistant-progress')).toBeNull());
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：展开工作过程后，其中包含未保存标注预览时点击组头收起，
+  //   组仍保持展开、预览留在 DOM 并获得焦点；无标注时再点击可正常收起。
+  // - Bug／规则依据：#11952 round 40 review PRRT_kwDOTgdRUs6-b5fi。
+  // - 现有覆盖缺口：既有折叠测试只覆盖普通文本/工具行，没有覆盖组内局部挂载的
+  //   MarkdownImageLightboxHost 与未保存标注标记。
+  // - 最小失败输入：展开组 + data-preview-annotation-unsaved=true 的预览节点 -> 点击组头；
+  //   修复前 Collapse 退场后卸载节点。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('keeps an unsaved image annotation mounted before collapsing work details', () => {
+    const previewNode = createElement('div', {
+      'data-preview-annotation-unsaved': 'true',
+      'data-preview-annotation-trim-host': '',
+      tabIndex: -1,
+    });
+    const childItems: WorkGroupChild[] = [{
+      kind: 'rendered',
+      key: 'annotated-image',
+      renderNode: () => previewNode,
+    }];
+    render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      compact: true,
+      blockId: 'work:annotation',
+      isStreaming: false,
+      durationMs: 3000,
+      childItems,
+    }));
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true');
+    const preview = document.querySelector<HTMLElement>(
+      '[data-preview-annotation-unsaved="true"]',
+    );
+    expect(preview).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('[data-preview-annotation-unsaved="true"]')).toBe(preview);
+    expect(document.activeElement).toBe(preview);
+  });
+
   it('keeps lazy teammate history load and retry controls reachable without a live preview', () => {
     const setVisible = vi.fn();
     const retry = vi.fn();

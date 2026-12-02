@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { act, useRef, useState } from 'react';
+import { act, useCallback, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { expect, it, vi } from 'vitest';
@@ -72,6 +72,14 @@ visitRailStatements(component.body!);
 const railReanchorCode = ts.transpileModule(railReanchorStatement!.getText(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
+
+const trimGuardStatement = component.body!.statements.find(node => ts.isVariableStatement(node) &&
+  node.declarationList.declarations.some(d =>
+    d.name.getText(source) === 'blockAnnotationRenderWindowTrim'))!;
+const trimGuardCode = ts.transpileModule(
+  trimGuardStatement.getText(source) + '\nreturn blockAnnotationRenderWindowTrim;',
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+).outputText;
 
 function mountJumpFixture(
   preview: HTMLElement | null,
@@ -359,6 +367,7 @@ it('guards rail navigation re-anchor outside the current window', () => {
 
   runReanchor();
   expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledTimes(1);
+  expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledWith(true);
   expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
   expect(setAnchoredForwardItems).not.toHaveBeenCalled();
 
@@ -368,4 +377,36 @@ it('guards rail navigation re-anchor outside the current window', () => {
   runReanchor();
   expect(setFirstVisibleItemKey).toHaveBeenCalledWith('target');
   expect(setAnchoredForwardItems).toHaveBeenCalledWith(15);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 blockAnnotationRenderWindowTrim 在默认尾窗
+//   （firstVisibleItemKeyRef=null）且明确会裁剪当前宿主时仍聚焦未保存标注预览；
+//   默认参数不裁剪时不聚焦。
+// - Bug／规则依据：#11952 round 40 review PRRT_kwDOTgdRUs6-b5fn。
+// - 现有覆盖缺口：上一轮把“已有历史锚点”当成唯一裁剪条件，默认尾窗出发的轮次
+//   重锚直接跳过 DOM 查询。
+// - 最小失败输入：默认尾窗 + 未保存预览 + hostWillBeTrimmed=true；修复前返回 false。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('guards host-trimming navigation from the default tail window', () => {
+  const preview = document.body.appendChild(document.createElement('div'));
+  preview.dataset.previewAnnotationUnsaved = 'true';
+  preview.dataset.previewAnnotationTrimHost = '';
+  preview.tabIndex = -1;
+  const bindings = {
+    useCallback: (callback: () => unknown) => callback,
+    focusBlockingAnnotationPreview,
+    firstVisibleItemKeyRef: { current: null },
+  };
+  try {
+    const guard = new Function(
+      ...Object.keys(bindings),
+      trimGuardCode,
+    )(...Object.values(bindings)) as (hostWillBeTrimmed?: boolean) => boolean;
+    expect(guard(true)).toBe(true);
+    expect(document.activeElement).toBe(preview);
+    expect(guard()).toBe(false);
+  } finally {
+    preview.remove();
+  }
 });

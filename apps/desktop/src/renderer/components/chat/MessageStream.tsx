@@ -4653,9 +4653,12 @@ export function MessageStream({
   windowCoversEndRef.current = windowCoversEnd;
   const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
   firstVisibleItemKeyRef.current = firstVisibleItemKey;
-  // One predicate for every path that trims the historical render window.
+  // One predicate for every path that can trim the current preview host. Rail
+  // navigation passes `true` because its target outside the visible rows trims
+  // the current host even when the default tail window has no anchor.
   const blockAnnotationRenderWindowTrim = useCallback(
-    () => focusBlockingAnnotationPreview(firstVisibleItemKeyRef.current !== null),
+    (hostWillBeTrimmed = firstVisibleItemKeyRef.current !== null) =>
+      focusBlockingAnnotationPreview(hostWillBeTrimmed),
     [],
   );
   // One writer for every anchor → null return to the tail window. `sync` keeps
@@ -6795,7 +6798,7 @@ export function MessageStream({
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
       // Re-anchoring outside the current window would trim its message rows and
       // unmount any row-owned annotation editor. Settle that leave guard first.
-      if (blockAnnotationRenderWindowTrim()) return;
+      if (blockAnnotationRenderWindowTrim(true)) return;
       // 目标在渲染窗口外:先把窗口锚到目标。本 effect 因 visibleRenderItems
       // 变化重跑,下一轮走下面的滚动分支(focus-jump 同款两段式)。
       setFirstVisibleItemKey(targetKey);

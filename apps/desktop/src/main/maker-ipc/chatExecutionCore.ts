@@ -631,7 +631,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   /** Reads one message by ID; a message the reader can no longer see resolves to undefined. */
   async function readMessage(roomId: string, messageId: string, work = false): Promise<Message | undefined> {
     try {
-      const message = await (work ? workApi : api)<Message>(`/conversations/${roomId}/messages/${id.parse(messageId)}`);
+      const message = await (work ? workApi : api)<Message>(`/conversations/${id.parse(roomId)}/messages/${id.parse(messageId)}`);
       return message?.id === messageId && Array.isArray(message.content) ? message : undefined;
     } catch (error) {
       if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) return undefined;
