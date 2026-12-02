@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Scharlachroter Spaziergang",
         "cindy-neon": "Neonsilhouette",
         "cindy-prism": "Prismensplitter"
-      }
+      },
+      "followApp": "Wie App",
+      "followAppHint": "Gilt für die gesamte App mit diesem Freund. Folgt derzeit dem App-Hintergrundbild: {{name}}.",
+      "companionHint": "Gilt für die gesamte App mit diesem Freund. Wähle „Wie App“, um zum App-Hintergrundbild zurückzukehren."
     },
     "userBubble": {
       "title": "Farbe meiner Nachrichtenblasen",
@@ -117,6 +120,22 @@
         "wordmark": "Cindy-Wortmarke",
         "mark": "Cindy-Symbol"
       }
+    },
+    "readingScale": {
+      "title": "Leseschriftgröße",
+      "options": {
+        "xs": "Sehr klein",
+        "sm": "Klein",
+        "md": "Standard",
+        "lg": "Groß",
+        "xl": "Sehr groß"
+      },
+      "preview": "Ich habe die wichtigsten Punkte zum Nachlesen zusammengestellt.",
+      "saveFailed": "Diese Einstellung konnte nicht gespeichert werden."
+    },
+    "colorBlindFriendly": {
+      "title": "Farben für barrierefreie Statusanzeigen",
+      "saveFailed": "Diese Einstellung konnte nicht gespeichert werden."
     }
   },
   "language": {
@@ -134,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

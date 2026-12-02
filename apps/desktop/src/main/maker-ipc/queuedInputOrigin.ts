@@ -1,12 +1,16 @@
 /** Host-owned input provenance; shared by desktop and headless queue execution. */
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
+import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { extractPlainText } from './agentHandoff.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
 
-// Process-local only: never accepted from IPC, exposed in queue projections,
-// or restored from disk as proof of the origin of an earlier input.
-export const OWNER_REMOTE_INPUT = Symbol('owner-remote-input');
+export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
+  return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);
+}
+
+export function canRecoverDirectSessionOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
+  return !origin || origin.kind === 'session' || isIndependentSchedulerOrigin(origin);
+}
 
 export const TRUSTED_DESKTOP_QUEUE_ORIGIN = Symbol('trusted-desktop-queue-origin');
 export const TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT = 'trustedDesktopPiCommandAuthorization';
@@ -100,11 +104,8 @@ export function stampTrustedDeviceLinkQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
   sourceDevice?: MessageSourceDevice,
-  ownerRemoteInput = false,
 ): AgentInputQueuedMessage {
-  const stamped: AgentInputQueuedMessage & { [OWNER_REMOTE_INPUT]?: true } = { ...item };
-  delete stamped[OWNER_REMOTE_INPUT];
-  if (deviceLinkInvoke && ownerRemoteInput) stamped[OWNER_REMOTE_INPUT] = true;
+  const stamped = { ...item };
   if (deviceLinkInvoke) stamped.fromDeviceLinkClient = true;
   else delete stamped.fromDeviceLinkClient;
   // 跳过插件消息钩子只能由本机界面发起；手机/其它电脑的请求一律经执行电脑上的插件过一遍。

@@ -67,6 +67,7 @@ const SESSION_MESSAGE_COUNT_SQL = sql<number>`(
  */
 const LATEST_MSG_EXTRACT_SQL = sql<string | null>`(
   CASE
+    WHEN sessions.source = 'plugin-page' THEN NULL
     WHEN NULLIF(${sessions.listPreview}, '') IS NOT NULL THEN NULL
     ELSE (
       SELECT ${sql.raw(LIST_PREVIEW_EXTRACT_SQL)} FROM messages m
@@ -79,6 +80,7 @@ const LATEST_MSG_EXTRACT_SQL = sql<string | null>`(
 )`.as('latest_message_extract');
 const LATEST_MSG_ROLE_SQL = sql<string | null>`(
   CASE
+    WHEN sessions.source = 'plugin-page' THEN NULL
     WHEN ${sessions.listPreviewRole} IS NOT NULL AND ${sessions.listPreview} IS NOT '' THEN ${sessions.listPreviewRole}
     ELSE (
       SELECT m.role FROM messages m
@@ -97,13 +99,25 @@ export interface SessionListRow {
   latestMessageExtract: string | null;
   latestMessageRole: string | null;
   orcaLeadSessionId?: string | null;
+  pluginSessionJson?: string | null;
   tagsJson?: string;
   companionJson?: string | null;
 }
 
-function sessionReadSelection() {
+/** The primary-key receipt supplies only display metadata, in the same SELECT.
+ * SQLite short-circuits the lookup for every existing task kind.
+ */
+export const PLUGIN_SESSION_SOURCE_SQL = sql<string | null>`CASE WHEN sessions.source = 'plugin-page' THEN (
+  SELECT CASE WHEN json_valid(r.payload) THEN
+    json_object('instanceId', r.plugin_id, 'name', json_extract(r.payload, '$.name'),
+      'hoverText', json_extract(r.payload, '$.hoverText'), 'phase', json_extract(r.payload, '$.phase')) END
+  FROM plugin_task_requests r WHERE r.id = sessions.id AND r.operation = 'createPage'
+) END`.as('plugin_session_json');
+
+function sessionReadSelection(includePluginSession: boolean) {
   return {
     session: sessions,
+    ...(includePluginSession ? { pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL } : {}),
     companionJson: historyCompanionJson(OUTER_SESSION_ID_SQL).as('companion_json'),
     tagsJson:
       sql<string>`(SELECT coalesce(json_group_array(json_object('id',t.id,'name',t.name,'nameCustomized',json(CASE WHEN t.name_customized THEN 'true' ELSE 'false' END),'color',t.color,'favoriteOrder',t.favorite_order,'sortOrder',t.sort_order,'revision',t.revision)), '[]') FROM task_tags t JOIN session_task_tags st ON st.tag_id=t.id WHERE st.session_id=${OUTER_SESSION_ID_SQL})`.as(
@@ -116,7 +130,7 @@ function sessionReadSelection() {
 }
 
 export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount {
-  return { ...row.session,
+  return { ...row.session, pluginSessionJson: row.pluginSessionJson,
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
     tags: normalizeTaskTags(JSON.parse(row.tagsJson ?? '[]')), messageCount: row.messageCount,
@@ -139,26 +153,30 @@ export function projectSessionDetail(
 ) {
   const start = settledProductEndedAt === undefined ? row.activeTurnStartedAt : productStartedAt;
   const end = settledProductEndedAt === undefined ? row.lastTurnEndedAt : settledProductEndedAt;
-  const turnElapsedMs = start != null && start > (row.clearedAt ?? 0)
+  const turnElapsedMs = row.status !== 'deleted' && start != null && start > (row.clearedAt ?? 0)
     ? Math.max(0, (end != null && end >= start ? end : Date.now()) - (productStartedAt ?? start))
     : null;
   return { ...projectSessionReadResult(row, resolve), turnElapsedMs };
 }
 
 /** No settled cache: every read observes the database and uses the same projection. */
-export async function selectSessionsByIds(db: DbClient['drizzle'], ids: readonly string[]): Promise<SessionRowWithCount[]> {
+export async function selectSessionsByIds(
+  db: DbClient['drizzle'], ids: readonly string[], includePluginSession = false,
+): Promise<SessionRowWithCount[]> {
   const unique = [...new Set(ids)];
   const result = new Map<string, SessionRowWithCount>();
   for (let offset = 0; offset < unique.length; offset += 256) {
-    const rows = await db.select(sessionReadSelection()).from(sessions)
+    const rows = await db.select(sessionReadSelection(includePluginSession)).from(sessions)
       .where(inArray(sessions.id, unique.slice(offset, offset + 256)));
     for (const row of rows) result.set(row.session.id, flattenSessionReadRow(row));
   }
   return unique.flatMap((id) => { const row = result.get(id); return row ? [row] : []; });
 }
 
-export async function selectSessionWithCount(db: DbClient['drizzle'], id: string): Promise<SessionRowWithCount | undefined> {
-  return (await selectSessionsByIds(db, [id]))[0];
+export async function selectSessionWithCount(
+  db: DbClient['drizzle'], id: string, includePluginSession = false,
+): Promise<SessionRowWithCount | undefined> {
+  return (await selectSessionsByIds(db, [id], includePluginSession))[0];
 }
 
 /**
@@ -210,6 +228,7 @@ export async function selectOrdinarySessionListRows(
     cap: number;
     statusFilter: 'active' | 'archived' | null;
     includePinned?: boolean;
+    includePluginSession?: boolean;
     before?: { updatedAt: number; id: string };
     ids?: readonly string[];
   },
@@ -220,10 +239,10 @@ export async function selectOrdinarySessionListRows(
     query.statusFilter ? eq(sessions.status, query.statusFilter) : ne(sessions.status, 'deleted'),
     query.ids ? inArray(sessions.id, [...query.ids]) : undefined,
   );
-  const rows = await selectSessionListRows(db, where, query.cap, query.before);
+  const rows = await selectSessionListRows(db, where, query.cap, query.before, query.includePluginSession);
   if (!query.includePinned) return rows;
 
-  const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null);
+  const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession);
   const seen = new Set(rows.map(row => row.session.id));
   for (const row of pinnedRows) {
     if (seen.has(row.session.id)) continue;
@@ -258,6 +277,7 @@ export function selectSessionListRows(
   where: SQL | undefined,
   cap: number | null,
   before?: { updatedAt: number; id: string },
+  includePluginSession = false,
 ): Promise<SessionListRow[]> {
   if (before) where = and(where, sql`(${sessions.updatedAt} < ${before.updatedAt}
     OR (${sessions.updatedAt} = ${before.updatedAt} AND ${sessions.id} < ${before.id}))`);
@@ -272,7 +292,7 @@ export function selectSessionListRows(
   return db
     .with(picked)
     .select({
-      ...sessionReadSelection(),
+      ...sessionReadSelection(includePluginSession),
       orcaLeadSessionId: sql<string | null>`CASE WHEN sessions.orca_role = 'worker' THEN (
         SELECT t.lead_session_id FROM orca_workers w JOIN orca_teams t ON t.id = w.team_id
         WHERE w.session_id = ${OUTER_SESSION_ID_SQL} AND t.status = 'active'

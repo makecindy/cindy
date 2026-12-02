@@ -158,6 +158,8 @@ export interface GhostInstallReceipt {
    * 读到时按未知字段忽略,不判损坏。
    */
   approvedHarnesses?: string[];
+  /** 同意过 `subscribe.defaultOn`;旧 receipt 缺字段 = 未同意。 */
+  approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
@@ -453,9 +455,9 @@ export class GhostInstallReceiptStore {
    * 写入批准事实。`skillSourceDir` 是快照缺失时的取字节来源:装入/更新传新
    * 内容目录，纯状态改写(启停)传当前安装目录即可自愈。
    *
-   * `requireSkillSnapshot: false` 用于**必须成功的收敛方向**(停用):快照
-   * 已被外部删掉时不该把插件卡在"既不能用也不能关"的状态，此时按无 skill
-   * 落链继续写批准事实，由对账撤掉链接。
+   * `requireSkillSnapshot: false` 用于**必须成功的收敛方向**(停用)。停用时保留
+   * 现有快照，不启动快照子进程验证或重建；由对账撤掉链接，下次启用仍须验证／重建。
+   * 启用状态的恢复写入仍尝试重建，只在显式允许时容忍快照不可用。
    */
   async write(
     receipt: GhostInstallReceipt,
@@ -473,10 +475,12 @@ export class GhostInstallReceiptStore {
     const receiptFile = this.receiptPath(relId);
     fs.mkdirSync(root, { recursive: true });
     this.assertPathParentSync(receiptFile, true);
-    try {
-      await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir);
-    } catch (error) {
-      if (options.requireSkillSnapshot !== false) throw error;
+    if (validated.receipt.enabled || options.requireSkillSnapshot !== false) {
+      try {
+        await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir);
+      } catch (error) {
+        if (options.requireSkillSnapshot !== false) throw error;
+      }
     }
     // 此处**绝不**自动写 migration ledger —— 自动写 completed 的旧逻辑会在迁移
     // 扫描因瞬时故障失败、且 builtin/市场写入首份 receipt 后永久关闭迁移门，使所有
@@ -1350,6 +1354,11 @@ export function approvedHarnessesField(raw: unknown, manifest: GhostManifest): {
   return approved.length > 0 ? { approvedHarnesses: approved } : {};
 }
 
+/** 清单仍声明 `subscribe.defaultOn` 且确认里同意过才保留;清单不再声明时同意随之作废。 */
+export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { approvedRuntimeDefaultOn?: true } {
+  return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
+}
+
 export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostManifest): {
   approvedFileOpenerExtensions?: string[];
 } {
@@ -1360,6 +1369,7 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
 
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
+  approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
@@ -1416,6 +1426,7 @@ export function createGhostInstallReceipt(input: {
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
+    ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
@@ -1640,6 +1651,7 @@ function validateReceipt(
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
+      ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),

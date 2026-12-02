@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "赤夜緩步",
         "cindy-neon": "霓裳側影",
         "cindy-prism": "稜鏡碎玉"
-      }
+      },
+      "followApp": "從應用",
+      "followAppHint": "入此同伴時，全應用易為此桌布；今從應用桌布：{{name}}。",
+      "companionHint": "入此同伴時，全應用易為此桌布；擇「從應用」即可復舊。"
     },
     "userBubble": {
       "title": "君訊氣泡之色",
@@ -117,6 +120,22 @@
         "wordmark": "Cindy 字標",
         "mark": "Cindy 符記"
       }
+    },
+    "readingScale": {
+      "title": "閱字大小",
+      "options": {
+        "xs": "至小",
+        "sm": "小",
+        "md": "常",
+        "lg": "大",
+        "xl": "至大"
+      },
+      "preview": "已撮所議之要，備君後覽。",
+      "saveFailed": "此外觀設定未能儲存。"
+    },
+    "colorBlindFriendly": {
+      "title": "色盲友善狀態色",
+      "saveFailed": "此外觀設定未能儲存。"
     }
   },
   "language": {
@@ -134,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

@@ -90,9 +90,9 @@ IM 机器人是对话入口：有人找机器人，就开或续一个对话。�
   和 `fields`（单值 ≤1000 字符、合计约 4000 字符，超出丢弃并标记 `fieldsTruncated`）。这份有界副本以
   `untrustedJsonBlock` 附在本轮消息后，不进 system 段，也不写进任务 prompt；前置检查脚本与脚本模式任务
   收到同样的元数据，可据此跳过（例如 `fromSelf`）。
-- **两轮之间至少间隔 5 分钟这一条，对插件来源暂时保留。** 它原本是控制费用的主要手段，按裁决 4 费用由用户
-  负责，但聊天类场景隔 5 分钟才响应可能太慢；是否对插件来源调整或取消，待用户决定后修改本条与
-  `SCHEDULE_WEBHOOK_LIMITS`。
+- **两轮冷却与次数熔断（2026-11-30 裁决）**：
+  - 插件来源的两轮最小间隔由 5 分钟调整为 **15 秒**（`SCHEDULE_WEBHOOK_LIMITS.pluginMinGapMs = 15_000`，合批防抖仍为 15 秒），满足飞书等聊天跟进场景的及时响应；普通 Webhook 与 GitHub App 继续保持 5 分钟冷却。
+  - `webhookTrigger.maxRuns`（1–1000，可选）为所有事件触发自动化提供通用次数熔断：累计成功派发满该次数后，队列丢弃积压事件并自动暂停任务（同时停止对应插件监听），`webhookStatus` 保留 `dispatched / maxRuns / limitReachedAt` 供卡片与详情展示；任务被恢复（`resume`）或修改 `maxRuns` 时清零计数重新开始。跨电脑写入非空 `maxRuns` 前先检查目标的 `supportsScheduleWebhookMaxRuns`，缺失时拒绝并返回 `REMOTE_UNSUPPORTED`（清空 `null` 不要求）。
 
 ### 界面与 Agent
 

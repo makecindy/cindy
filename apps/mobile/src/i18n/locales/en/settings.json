@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Scarlet Stroll",
         "cindy-neon": "Neon Silhouette",
         "cindy-prism": "Prism Shards"
-      }
+      },
+      "followApp": "Follow app",
+      "followAppHint": "Applies to the whole app while viewing this buddy. Currently following app wallpaper: {{name}}.",
+      "companionHint": "Applies to the whole app while viewing this buddy. Choose Follow app to restore the app wallpaper."
     },
     "userBubble": {
       "title": "My message bubble color",
@@ -117,6 +120,22 @@
         "wordmark": "Cindy wordmark",
         "mark": "Cindy symbol"
       }
+    },
+    "readingScale": {
+      "title": "Reading size",
+      "options": {
+        "xs": "Extra small",
+        "sm": "Small",
+        "md": "Default",
+        "lg": "Large",
+        "xl": "Extra large"
+      },
+      "preview": "I’ve gathered the main points so you can read them again later.",
+      "saveFailed": "Could not save this appearance setting."
+    },
+    "colorBlindFriendly": {
+      "title": "Color-blind friendly status colors",
+      "saveFailed": "Could not save this appearance setting."
     }
   },
   "language": {
@@ -134,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

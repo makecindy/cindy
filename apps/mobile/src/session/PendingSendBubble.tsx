@@ -82,6 +82,7 @@ import {
   type ThemeColors,
 } from '@/theme';
 import { radius, spacing, typeScale } from '@/theme/tokens';
+import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 
 /** 与已发送消息上的来源标签同一组图标(自动化 Timer / 任务 Send / Orca Bot / 插件 Ghost)。 */
@@ -106,6 +107,7 @@ export interface PendingSendBubbleActions {
   onReconnectComputer?(): void;
   onRetryOutbox(clientId: string): void;
   onRemoveOutbox(clientId: string): void;
+  onMutateUnsent?(mutation: import('@cindy/device-link').UnsentInputMutation): void;
   busy?: boolean;
 }
 
@@ -333,7 +335,7 @@ export function PendingSendBubble({
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = usePendingReadingStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
   // 待发送的一定是自己的消息;与落定后的正式气泡同色,避免发出瞬间换色。
@@ -341,6 +343,12 @@ export function PendingSendBubble({
   const spinning = pendingSendSpins(item.phase);
   const editing = item.phase === 'editing';
   const failed = item.phase === 'failed';
+  const mutateFailed = (action: 'retry' | 'delete') => {
+    if (item.unsentGeneration) {
+      actions.onMutateUnsent?.({ clientId: item.clientId, generation: item.unsentGeneration, action });
+    } else if (action === 'retry') actions.onRetryOutbox(item.clientId);
+    else actions.onRemoveOutbox(item.clientId);
+  };
   const errorText = item.errorText ? describeOutboxEnqueueRefusal(item.errorText) ?? item.errorText : null;
   // Local outbox rows have not reached the desktop queue yet, but users must
   // still be able to cancel them while upload/enqueue is in flight. Settling
@@ -531,7 +539,7 @@ export function PendingSendBubble({
               <AttachmentThumbStrip
                 gap={layout.attachmentGap}
                 onOpenImage={onOpenImage}
-                onRetry={failed ? () => actions.onRetryOutbox(item.clientId) : undefined}
+                onRetry={failed && !item.unsentGeneration ? () => actions.onRetryOutbox(item.clientId) : undefined}
                 renderImage={renderImage}
                 resolveRemoteMedia={resolveRemoteMedia}
                 thumbs={item.thumbs}
@@ -634,11 +642,13 @@ export function PendingSendBubble({
               {failedImages > 0 ? t('message.queue.imagesNotUploaded', { count: failedImages }) : t('message.queue.notSent')}
             </Text>
             <View style={styles.statusDivider} />
-            <StatusAction busy={actions.busy} label={t('message.queue.retry')} primary
-              onPress={() => actions.onRetryOutbox(item.clientId)} testID={`pendingSend.outboxRetry.${item.clientId}`} />
+            <StatusAction busy={actions.busy} disabled={!!item.unsentGeneration && !actions.onMutateUnsent}
+              label={t('message.queue.retry')} primary
+              onPress={() => mutateFailed('retry')} testID={`pendingSend.outboxRetry.${item.clientId}`} />
             {item.canCancel !== false ? (
-              <StatusAction busy={actions.busy} label={t('message.queue.delete')}
-                onPress={() => actions.onRemoveOutbox(item.clientId)} testID={`pendingSend.outboxRemove.${item.clientId}`} />
+              <StatusAction busy={actions.busy} disabled={!!item.unsentGeneration && !actions.onMutateUnsent}
+                label={t('message.queue.delete')}
+                onPress={() => mutateFailed('delete')} testID={`pendingSend.outboxRemove.${item.clientId}`} />
             ) : null}
           </>
         ) : waiting && statusShown ? (
@@ -904,3 +914,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   statusActionTextDisabled: { color: colors.textTertiary, fontWeight: fontWeight.regular },
   pressed: { opacity: 0.72 },
 });
+
+const usePendingReadingStyles = createReadingStyles(makeStyles, ['bubbleText']);

@@ -10,6 +10,7 @@ import { useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
 import { useAdaptiveWindow, useAdaptiveWindowDimensions } from '@/platform/AdaptiveWindowContext';
 import { useSessionHeaderHeight } from './useSessionHeaderHeight';
+import { PluginSessionPage } from './PluginSessionPage';
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
 import { SessionTaskDrawerProvider } from './SessionTaskDrawer';
 import { buildWideSessionNavLayout } from './wideSessionNav';
@@ -25,6 +26,7 @@ import { resolveSessionLinkDeviceId } from './sessionLinks';
 
 export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
+  deferSendNavigationRef: RefObject<((leave: () => void) => boolean) | null>;
   newSessionActionRef: RefObject<(() => void) | null>;
 }
 
@@ -33,15 +35,18 @@ export interface SessionTaskChrome {
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
-  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; focusClientId?: string; taskListEntry?: string }>();
+  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; focusClientId?: string; taskListEntry?: string }>();
   const sessionId = readRouteParam(params.sessionId) ?? '';
   const linkedDeviceId = readRouteParam(params.deviceId);
   const listedSession = useRemoteSessionLinkTarget(sessionId);
-  const deviceId = resolveSessionLinkDeviceId({
+  const explicitlyLinked = useRemoteSessionDetail(linkedDeviceId ?? '', sessionId);
+  const pageLink = explicitlyLinked?.source === 'plugin-page' || listedSession?.source === 'plugin-page';
+  const deviceId = ((pageLink ? linkedDeviceId : undefined) ?? resolveSessionLinkDeviceId({
     listedDeviceId: listedSession?.canonicalDeviceId ?? listedSession?.deviceLinkDeviceId,
     linkedDeviceId,
+    deviceIdSource: readRouteParam(params.deviceIdSource),
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
-  }) ?? '';
+  })) ?? '';
   const session = useRemoteSessionDetail(deviceId, sessionId);
   const navigation = useNavigation<SessionRouteParamsNavigation>();
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
@@ -67,15 +72,22 @@ export function SessionTaskLayout({ children }: {
     && (adaptiveWindow.barEdge !== 'none' || adaptiveWindow.regions.some(region => region.kind === 'occlusion'));
   const { t } = useTranslation();
   const beforeSessionSwitchRef = useRef<(() => void) | null>(null);
+  const deferSendNavigationRef = useRef<((leave: () => void) => boolean) | null>(null);
   const newSessionActionRef = useRef<(() => void) | null>(null);
+  const runSidebarNavigation = useCallback((action: () => void) => {
+    if (!deferSendNavigationRef.current?.(action)) action();
+  }, []);
   const switchConversation = useCallback((href: Href) => {
     const target = drawerConversationTarget(href);
     if (!target) return false;
     if (target.deviceId === deviceId && target.sessionId === sessionId
       && (target.resourceId ?? null) === readRouteParam(params.resourceId)
       && !target.focusClientId && !target.companionSettings) return true;
-    beforeSessionSwitchRef.current?.();
-    switchDrawerSessionInPlace(navigation, target);
+    const performSwitch = () => {
+      beforeSessionSwitchRef.current?.();
+      switchDrawerSessionInPlace(navigation, target);
+    };
+    if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
     return true;
   }, [navigation, deviceId, sessionId, params.resourceId]);
   // In-place navigation has no native transitionEnd. Release after the new identity commits.
@@ -91,15 +103,19 @@ export function SessionTaskLayout({ children }: {
     const target = item.session as RemoteSession;
     const focusClientId = 'searchFocusClientId' in item
       ? (item as { searchFocusClientId?: string }).searchFocusClientId : undefined;
-    if (target.id === sessionId && !focusClientId && !('searchLocallyCached' in item)) return;
+    if (target.id === sessionId && (target.source !== 'plugin-page' || target.deviceLinkDeviceId === deviceId)
+      && !focusClientId && !('searchLocallyCached' in item)) return;
     const destination = taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id));
     if (!destination) {
       Alert.alert(t('devices.list.error.sessionDeviceNotFound'));
       return;
     }
-    beforeSessionSwitchRef.current?.();
-    switchDrawerSessionInPlace(navigation, destination);
-  }, [navigation, sessionId, t]);
+    const performSwitch = () => {
+      beforeSessionSwitchRef.current?.();
+      switchDrawerSessionInPlace(navigation, destination);
+    };
+    if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
+  }, [deviceId, navigation, sessionId, t]);
   if (legacyHistory && deviceId) return null;
   return <SessionDrawerNavigationContext.Provider value={switchConversation}><View style={styles.root}>
     <SessionTaskDrawerProvider enabled={shareDrawer} focused={focused}
@@ -111,7 +127,7 @@ export function SessionTaskLayout({ children }: {
           newSessionInSystemBar={Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}
           onClose={ignoreClose}
           onSelectSession={selectSession}
-          runNavigation={runNavigation}
+          runNavigation={runSidebarNavigation}
           persistent={paneLayout.persistent}
           open={paneLayout.persistent}
           width={paneLayout.sidebarWidth}
@@ -119,8 +135,10 @@ export function SessionTaskLayout({ children }: {
       }>
       <SideChatTaskBoundary key={JSON.stringify([deviceId, sessionId])} deviceId={deviceId}
         sessionId={sessionId} enabled={session?.source === 'side-chat'}>
-        <CindyMakeSessionGate sessionId={sessionId} deviceId={deviceId || undefined} ownsSessionSubscription>
-          {children({ beforeSessionSwitchRef, newSessionActionRef })}
+        <CindyMakeSessionGate sessionId={sessionId} deviceId={deviceId || undefined} ownsSessionSubscription
+          renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
+            <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice} />}>
+          {children({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef })}
         </CindyMakeSessionGate>
       </SideChatTaskBoundary>
     </SessionTaskDrawerProvider>
@@ -128,7 +146,6 @@ export function SessionTaskLayout({ children }: {
 }
 
 const ignoreClose = () => undefined;
-const runNavigation = (action: () => void) => action();
 const styles = StyleSheet.create({ root: { flex: 1 } });
 
 function readRouteParam(value: unknown): string | null {

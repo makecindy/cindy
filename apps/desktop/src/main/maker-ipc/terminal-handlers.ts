@@ -33,6 +33,7 @@ import {
   getDefaultShellPref,
   setDefaultShellPref,
 } from '../terminal/terminalPrefsStore.js';
+import { getMultiboxEnvForWorkingDir } from '../worktree/WorktreeManager.js';
 
 const VALID_SHELL_PREFS: ReadonlySet<ShellId> = new Set<ShellId>([
   'auto',
@@ -82,9 +83,11 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     // choice and restart keeps using the same preference even if Settings
     // changes later. Explicit `auto`, a concrete shell, and `null` keep their
     // existing caller-provided semantics.
+    const multiboxEnv = getMultiboxEnvForWorkingDir(opts.cwd);
     const resolvedOpts: CreateOptions = {
       ...opts,
       shellPref: opts.shellPref === undefined ? getDefaultShellPref() : opts.shellPref,
+      ...(multiboxEnv ? { env: { ...multiboxEnv, ...opts.env } } : {}),
     };
     try {
       const result = manager.create(resolvedOpts);

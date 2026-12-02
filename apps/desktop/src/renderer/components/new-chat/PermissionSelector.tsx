@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/menu-row';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Tip } from '@/components/ui/tooltip';
+import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import {
   useAgentCapabilities,
   type AgentKind,
@@ -33,7 +33,7 @@ import type { PermissionMode } from '@/lib/userPreferences.types';
 
 interface PermissionSelectorProps {
   /** Optional Host task action, mounted only while the menu is visible. */
-  footer?: ReactNode;
+  footer?: ReactNode | ((close: () => void) => ReactNode);
   permissionMode: PermissionMode;
   onPermissionModeChange: (mode: PermissionMode) => void;
   vendorKey?: 'cc' | 'codex' | 'pi';
@@ -77,6 +77,8 @@ interface PermissionSelectorProps {
    * `newChat.permissionSelector.modes.acp.*`.
    */
   pluginEngineModes?: readonly PermissionModeDescriptor[];
+  /** 可选快捷键提示（来自 useAppShortcutDisplay('cycle-permission-mode')，仅在快捷键生效的输入框传入）。 */
+  shortcut?: string;
 }
 
 /**
@@ -138,9 +140,13 @@ export function PermissionSelector({
   allowedModes,
   fallbackModeLabel,
   pluginEngineModes,
+  shortcut,
 }: PermissionSelectorProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const footerContent = open && !disabled
+    ? typeof footer === 'function' ? footer(() => setOpen(false)) : footer
+    : null;
   const [focusedOptionId, setFocusedOptionId] = useState<string | null>(null);
   const selectedOptionRef = useRef<HTMLButtonElement>(null);
   // The panel's glide highlight follows keyboard focus; MorphPopover owns the width.
@@ -237,9 +243,25 @@ export function PermissionSelector({
 
   // trigger 与选项列表在 chip(Morph)/ field(Radix)两个弹层原语间共用 —— 权限语义、
   // 归一化、中性呈现只此一份,分叉的只有弹层壳。
+  const triggerTooltipText = isIconOnly ? (
+    t('newChat.permissionSelector.triggerAria', { label: triggerLabel })
+  ) : shortcut && triggerDescription ? (
+    <span className="flex flex-col gap-0.5">
+      <span className="inline-flex items-center justify-between gap-2 font-medium">
+        <span>{triggerLabel}</span>
+        <TooltipShortcutKbd shortcut={shortcut} />
+      </span>
+      <span className="text-[color-mix(in_srgb,var(--tooltip-text)_82%,transparent)]">
+        {triggerDescription}
+      </span>
+    </span>
+  ) : (
+    triggerDescription
+  );
   const triggerButton = (
         <Tip
-          text={isIconOnly ? t('newChat.permissionSelector.triggerAria', { label: triggerLabel }) : triggerDescription}
+          text={triggerTooltipText}
+          shortcut={isIconOnly || !triggerDescription ? shortcut : undefined}
           side="top"
           contentClassName="max-w-[280px] whitespace-normal break-words text-left"
         >
@@ -432,7 +454,7 @@ export function PermissionSelector({
           )}
         >
           {optionsList}
-          {open && !disabled ? footer : null}
+          {footerContent}
         </PopoverContent>
       </Popover>
     );
@@ -452,7 +474,7 @@ export function PermissionSelector({
       trigger={triggerButton}
     >
       {optionsList}
-      {open && !disabled ? footer : null}
+      {footerContent}
     </MorphPopover>
   );
 }

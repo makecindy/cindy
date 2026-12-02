@@ -121,7 +121,8 @@ export interface Capabilities {
    */
   sessionHtmlExport?: CapabilityStatus;
   /**
-   * 手动压缩会话上下文 —— Pi compact / Codex thread/compact/start 原生 RPC。
+   * 手动压缩会话上下文 —— Pi compact / Codex thread/compact/start 原生 RPC；插件引擎(acp)
+   * 在对端经 available_commands_update 上报自己的 `compact` 命令时支持，随上报变化。
    * 支持时 handle 实现 compactSession;UI 据此决定是否显示「压缩会话」入口。
    * Claude Code 的 /compact 走内置斜杠命令，不经此能力。聚焦指令仅 Pi 支持。
    */
@@ -237,6 +238,12 @@ export interface ModelDescriptor {
    * AgentDeps.resolveVerifiedContextWindow。
    */
   contextWindow: number;
+  /**
+   * 模型物理/上游最大上下文容量 (tokens)，在默认工作窗口低于物理容量时保留
+   * （例如 Claude 1M 模型默认 400K、GPT 1.05M 模型默认 272K）。用于 Claude SDK
+   * `[1m]` 通道选择，避免把 1M 模型误降到 200K；运行期自动压缩仍按工作窗口配置。
+   */
+  contextWindowMax?: number;
   /** 该模型支持的 effort 列表; 空数组表示不支持 effort 切换 (如 Haiku)。 */
   efforts: readonly Effort[];
   /**

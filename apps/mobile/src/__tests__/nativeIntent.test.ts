@@ -81,6 +81,20 @@ describe('mobile native deep-link redirects', () => {
     }
   });
 
+  // Server contract docs/chat-server-public-addresses.md: a group's public address opens the same confirmation
+  // (never a route), from its native link or its share-site link, as one canonical intent. Unit tier, no network.
+  it('opens a group public address from either link form as one canonical invitation', () => {
+    for (const path of ['cindy://public-group/cindy', 'cindycn://public-group/cindy', '/public-group/cindy', 'https://share.example.test/g/cindy']) {
+      expect(redirectSystemPath({ path, initial: true })).toBe('/');
+      expect(getChatInviteIntent()).toMatchObject({ link: 'cindy://public-group/cindy', hasOtherInvitation: false });
+      clearChatInvite();
+    }
+    // A malformed address still never routes; it opens the sheet that says the link is invalid.
+    expect(redirectSystemPath({ path: 'cindy://public-group/Bad_Name', initial: false })).toBeNull();
+    expect(getChatInviteIntent()).toMatchObject({ link: 'cindy://chat-invite/' });
+    clearChatInvite();
+  });
+
   // Unit regression: two ingress hosts for one share ID must keep one intent;
   // the prior same-URL case did not distinguish invitation identity from its host.
   it('keeps opaque share references outside router state and deduplicates the same share', () => {

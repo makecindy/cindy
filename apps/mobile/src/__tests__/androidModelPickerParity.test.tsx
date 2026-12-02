@@ -202,6 +202,8 @@ vi.mock("@/theme", async () => {
     useThemedStyles: (factory: (c: unknown) => unknown) => factory(colors),
   };
 });
+vi.mock("@/components/QuietSyncIndicator", () => ({ QuietSyncIndicator: () => null }));
+vi.mock("@/hooks/useLoopingAnimation", () => ({ useLoopingAnimation: () => false }));
 vi.mock("@/platform/chrome", async () => {
   const { createElement: el } = await import("react");
   return {
