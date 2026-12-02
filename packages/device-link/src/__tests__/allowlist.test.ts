@@ -23,7 +23,12 @@ import {
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
 } from '../allowlist.js';
-import { SESSION_ACTIVITY_CHANNEL, topicForPush } from '../topics.js';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  SESSION_ACTIVITY_CHANNEL,
+  topicForPush,
+} from '../topics.js';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
@@ -109,6 +114,15 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(topicForPush(REMOTE_RESOURCE_CHANGED_CHANNEL, {
       collectionId: 'teammates',
     })).toBe('sessions');
+  });
+
+  it('allows the empty plugin-engines invalidation push while keeping the full local view push off the wire', () => {
+    expect(PUSH_FORWARD_ALLOWLIST.has(PLUGIN_ENGINES_CHANGED_CHANNEL)).toBe(true);
+    expect(topicForPush(PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
+    expect(PUSH_FORWARD_ALLOWLIST.has(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)).toBe(true);
+    expect(topicForPush(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
+    // The local Electron push carries icons and settings-only fields; it must never cross device-link.
+    expect(PUSH_FORWARD_ALLOWLIST.has('maker:plugin-engines-changed')).toBe(false);
   });
 
   it('放行核心会话链路', () => {

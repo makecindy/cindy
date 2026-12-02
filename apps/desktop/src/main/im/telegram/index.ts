@@ -41,6 +41,7 @@ export interface WireTelegramOrchestratorOptions {
   companionBotId?: string | (() => string | null);
   registerSessionAuth?(config: ImOrchestratorConfig): void;
   ambientReplyJudge?: TelegramAdapterOptions['ambientReplyJudge'];
+  supportsChannelTools?: TelegramAdapterOptions['supportsChannelTools'];
   describeSelfForAmbientJudge?: TelegramAdapterOptions['describeSelfForAmbientJudge'];
 }
 
@@ -60,6 +61,7 @@ export function wireTelegramOrchestrator(
         : {}),
       // 全响应群消息先问辅助模型该不该插话(个人 bot 与伙伴连接同一条链)。
       ambientReplyJudge: options.ambientReplyJudge,
+      supportsChannelTools: options.supportsChannelTools,
     }),
     {
       ...(options.instanceKey ? { instanceKey: options.instanceKey } : {}),

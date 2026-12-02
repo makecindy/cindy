@@ -82,6 +82,17 @@ Cindy Make 的设置入口和指令前置弹窗共用源码准备流程：切到
 准备阶段填充的 pnpm store 缓存，并执行必要的安装脚本；各 worktree 仍保留独立的 `node_modules`，不复制或
 链接个人分支的依赖目录。安装失败或取消可在现有 checkout 上重试，不重置个人分支。
 
+## 待跟进：添加依赖补丁时的锁文件改动范围
+
+在 [#14000](https://github.com/makecindy/cindy/pull/14000) 中，只为
+`@discordjs/ws@1.2.3` 新增补丁时，pnpm 11.28.9 的
+`pnpm install --lockfile-only --offline --no-frozen-lockfile` 把锁文件重算为
++525/−811 行，涉及与 Discord 无关的 peer 快照。该 PR 从 pnpm 生成结果中保留补丁登记、摘要
+和对应快照及引用，去掉这些标记即可逐字节还原原锁文件。
+
+后续复现并定位 hoisted workspace 的 peer 快照重算。验收条件是只添加一个版本固定的补丁时，
+锁文件只更新该补丁的登记与引用，无关依赖图保持一致，并通过冻结安装与供应链策略检查。
+
 ## macOS：SwiftUI helper 缺少宏插件
 
 开发版的菜单栏 helper 会由本机 `swiftc` 按需编译；正式安装包使用随包提供的二进制。

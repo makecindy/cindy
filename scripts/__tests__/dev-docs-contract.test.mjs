@@ -445,7 +445,7 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	assert.ok(tcMobile, "client CI must run Mobile typecheck in parallel");
 	assert.match(tcMobile, /^    needs: changes$/m);
 	assert.match(tcMobile, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
-	assert.match(tcMobile, /^        run: pnpm --filter mobile typecheck$/m);
+	assert.match(tcMobile, /^        run: pnpm mobile:typecheck$/m);
 
 	const shards = workflowJob(workflow, "linux-unit-shards");
 	assert.ok(shards, "client CI must define Linux desktop unit shards");

@@ -10,8 +10,9 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
  * 状态不变量:**勾选状态只属于用户**——
  *   - 系统/环境因素(切项目、探测结果、播种)永远不改 checkbox;资格不满足只是
  *     在 OFF 时禁用开启;
- *   - 用户点击 checkbox 本体或显式「改用 worktree」按钮，写入同一勾选记忆;
- *   - 未勾时分支选择只切换主目录；已勾时才写源分支记忆，不联动 checkbox。
+ *   - 用户切换开关、点击「用 worktree 开始」/「都不动，改用 worktree」、或在主目录不可原地切分支
+ *     (busy / operation / occupied) 时直接点选列表里的其它分支，均写入同一勾选记忆;
+ *   - 主目录可切且未勾时，选分支只切换主目录，不写源分支记忆、不联动开关。
  *
  * 2026-08-07 用户裁决(取代 2026-07-29「已 ON 保留关闭入口 + fail-closed」形态):
  * 勾选记忆**只对具备 worktree 资格的目录生效**——
@@ -62,7 +63,7 @@ import {
 } from './FolderPickerPopover';
 import { useBranchSync } from '@/hooks/useBranchSync';
 import { useWorkspaceClutter } from '@/hooks/useWorkspaceClutter';
-import { resolveBranchPick } from './branchPick';
+import { getMainCheckoutBlock, resolveBranchPick } from './branchPick';
 import { useCheckout } from '@/hooks/useCheckout';
 import {
   CheckoutError,
@@ -140,6 +141,10 @@ export interface WorktreeChipsRowProps {
   onEnabledChange: (v: boolean) => void;
   sourceBranch: string;
   onSourceBranchChange: (v: string) => void;
+  /** Parent's authoritative preference write state, including remote reconciliation. */
+  preferenceSaving?: boolean;
+  branchPreferenceSaving?: boolean;
+  branchPreferenceError?: boolean;
   onDefaultSourceBranchChange?: (value: WorktreeDefaultSource) => void;
   onCheckoutBranchViewChange?: (value: CheckoutBranchView | null) => void;
   onCheckoutBusyChange?: (busy: boolean) => void;
@@ -200,6 +205,9 @@ export function WorktreeChipsRow({
   onEnabledChange,
   sourceBranch,
   onSourceBranchChange,
+  preferenceSaving = false,
+  branchPreferenceSaving = false,
+  branchPreferenceError = false,
   onDefaultSourceBranchChange,
   onCheckoutBusyChange,
   onCheckoutBranchViewChange,
@@ -320,12 +328,18 @@ export function WorktreeChipsRow({
 
   // ── 分支 chip 状态 ──
   const currentBranch = detect.data?.currentBranch ?? null;
+  const autoWorktreeFallbackRef = useRef<((branch: string) => boolean) | undefined>(undefined);
+  const onAutoWorktree = useCallback(
+    (branch: string) => autoWorktreeFallbackRef.current?.(branch) === true,
+    [],
+  );
   const checkout = useCheckout(
     baseRepo,
     deviceLinkDeviceId,
     detect.data?.supportsCheckout === true,
     onCheckoutBusyChange,
     !effectiveWorktreeEnabled && !environmentDisabled && !advancedHidden,
+    onAutoWorktree,
   );
   const actualBranch = checkout.status
     ? checkout.status.current === checkout.status.head
@@ -380,26 +394,95 @@ export function WorktreeChipsRow({
     baseRepo !== null &&
     (effectiveWorktreeEnabled || detect.data?.supportsCheckout === true);
 
+  const canUseWorktree =
+    !switchDisabled && !environmentDisabled && !effectiveWorktreeEnabled && !checkout.busy;
+  const canAutoWorktreeFromPreflight =
+    !switchDisabled && !environmentDisabled && !effectiveWorktreeEnabled && !branchDisabled;
+  const canFallbackToWorktree = canUseWorktree && !branchDisabled;
+  const [pendingAutoWorktree, setPendingAutoWorktree] = useState<{
+    branch: string;
+    repo: string | null;
+    deviceId: string | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!pendingAutoWorktree) return;
+    if (
+      pendingAutoWorktree.repo !== baseRepo ||
+      pendingAutoWorktree.deviceId !== (deviceLinkDeviceId ?? null)
+    ) {
+      setPendingAutoWorktree(null);
+      return;
+    }
+    if (preferenceSaving || branchPreferenceSaving) return;
+    if (enabled && sourceBranch === pendingAutoWorktree.branch && !branchPreferenceError) {
+      toast.info(
+        t('newChat.checkout.autoWorktreeEnabled', {
+          branch: pendingAutoWorktree.branch.replace(/^refs\/remotes\//, ''),
+        }),
+        { duration: 4000 },
+      );
+    } else {
+      toast.error(t('newChat.checkout.autoWorktreeSaveFailed'));
+    }
+    setPendingAutoWorktree(null);
+  }, [
+    pendingAutoWorktree,
+    baseRepo,
+    deviceLinkDeviceId,
+    preferenceSaving,
+    branchPreferenceSaving,
+    branchPreferenceError,
+    enabled,
+    sourceBranch,
+    t,
+  ]);
+  const useWorktree = useCallback(
+    (branch?: string, opts?: { notify?: boolean }) => {
+      if (branch) onSourceBranchChange(branch);
+      onEnabledChange(true);
+      checkout.usedWorktree();
+      if (opts?.notify && branch) {
+        setPendingAutoWorktree({ branch, repo: baseRepo, deviceId: deviceLinkDeviceId ?? null });
+      }
+    },
+    [onSourceBranchChange, onEnabledChange, checkout.usedWorktree, baseRepo, deviceLinkDeviceId],
+  );
+  autoWorktreeFallbackRef.current = (branch: string) => {
+    if (!canAutoWorktreeFromPreflight) return false;
+    useWorktree(branch, { notify: true });
+    return true;
+  };
+  const menuStatus = !effectiveWorktreeEnabled ? checkout.status : undefined;
+
   const handleBranchPick = useCallback(
     (picked: string) => {
+      const fallbackBlock = !effectiveWorktreeEnabled
+        ? getMainCheckoutBlock(menuStatus, actualBranch, picked)
+        : null;
       const effect = resolveBranchPick(
-        { worktreeEnabled: effectiveWorktreeEnabled, currentBranch: actualBranch, sourceBranch },
+        {
+          worktreeEnabled: effectiveWorktreeEnabled,
+          currentBranch: actualBranch,
+          sourceBranch,
+          fallbackToWorktree: canFallbackToWorktree && fallbackBlock !== null,
+        },
         picked,
       );
       if (effect.kind === 'set-source') onSourceBranchChange(effect.branch);
+      if (effect.kind === 'use-worktree') useWorktree(effect.branch, { notify: true });
       if (effect.kind === 'checkout') void checkout.pick(effect.branch);
     },
-    [effectiveWorktreeEnabled, actualBranch, sourceBranch, onSourceBranchChange, checkout.pick],
+    [
+      effectiveWorktreeEnabled,
+      menuStatus,
+      actualBranch,
+      sourceBranch,
+      canFallbackToWorktree,
+      onSourceBranchChange,
+      useWorktree,
+      checkout.pick,
+    ],
   );
-
-  const canUseWorktree =
-    !switchDisabled && !environmentDisabled && !effectiveWorktreeEnabled && !checkout.busy;
-  const useWorktree = (branch?: string) => {
-    if (branch) onSourceBranchChange(branch);
-    onEnabledChange(true);
-    checkout.usedWorktree();
-  };
-  const menuStatus = !effectiveWorktreeEnabled ? checkout.status : undefined;
   const branchWorktree = showBranchChip ? (
     <>
       <div className="min-w-0">
@@ -432,10 +515,19 @@ export function WorktreeChipsRow({
               : (branch) => {
                   if (branch === actualBranch) return undefined;
                   if (!menuStatus) return t('newChat.worktree.detecting');
-                  if (menuStatus.blocked === 'busy' || menuStatus.blocked === 'operation')
-                    return t(`newChat.checkout.errors.${menuStatus.blocked}`);
+                  const block = getMainCheckoutBlock(menuStatus, actualBranch, branch);
+                  if (block === 'busy' || block === 'operation') {
+                    return canFallbackToWorktree
+                      ? undefined
+                      : t(`newChat.checkout.errors.${block}`);
+                  }
                   return undefined;
                 }
+          }
+          optionAutoWorktree={
+            !effectiveWorktreeEnabled && canFallbackToWorktree && menuStatus
+              ? (branch) => getMainCheckoutBlock(menuStatus, actualBranch, branch) !== null
+              : undefined
           }
           currentBranchRunning={
             !effectiveWorktreeEnabled &&
@@ -648,12 +740,14 @@ export function BranchWorktreeChip({
   menuHeader,
   currentBranchRunning,
   optionDisabledReason,
+  optionAutoWorktree,
   onResolveBranchConflict,
   onOrganizeWorkspace,
 }: {
   menuHeader?: ReactNode;
   currentBranchRunning?: boolean;
   optionDisabledReason?: (branch: string) => string | undefined;
+  optionAutoWorktree?: (branch: string) => boolean;
   onResolveBranchConflict?: (info: DivergedBranchResolveInfo) => void;
   onOrganizeWorkspace?: (info: WorkspaceCleanupRequestInfo) => void;
   baseRepo?: string;
@@ -1214,6 +1308,7 @@ export function BranchWorktreeChip({
                           const index = visibleBranches.indexOf(b);
                           const isSelected = b === branchLabel;
                           const isRemoteOption = b === remoteDefaultBranch;
+                          const autoWorktree = !!optionAutoWorktree?.(b);
                           return (
                             <div
                               key={b}
@@ -1256,18 +1351,28 @@ export function BranchWorktreeChip({
                                   </div>
                                 ) : isRemoteOption ? (
                                   <div className="mt-0.5 text-11 text-muted-foreground">
-                                    {t('newChat.workspaceCapsule.remoteOptionSub')}
+                                    {autoWorktree
+                                      ? t('newChat.checkout.remoteAutoWorktreeSub')
+                                      : t('newChat.workspaceCapsule.remoteOptionSub')}
                                   </div>
                                 ) : null}
                               </div>
-                              {isSelected && (
+                              {isSelected ? (
                                 <Check
                                   size={14}
                                   strokeWidth={2.2}
                                   aria-hidden
                                   className="shrink-0 text-[var(--text-primary)]"
                                 />
-                              )}
+                              ) : autoWorktree && !isRemoteOption && index === clampedActiveIndex ? (
+                                <span
+                                  aria-hidden
+                                  data-testid="branch-option-auto-worktree-hint"
+                                  className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium text-[var(--text-secondary)]"
+                                >
+                                  worktree
+                                </span>
+                              ) : null}
                             </div>
                           );
                         })}

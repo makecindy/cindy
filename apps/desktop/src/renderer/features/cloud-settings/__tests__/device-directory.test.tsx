@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
 import type { CloudInstanceView } from '../../../../shared/cloudInstanceControl';
@@ -82,6 +83,7 @@ const withPolicy = (deviceId: string, autoUpdate = true) => ({
   },
 });
 let api: Record<string, ReturnType<typeof vi.fn>>;
+const getRemoteResource = vi.fn();
 
 function renderDevices() {
   const router = createMemoryRouter(
@@ -143,8 +145,12 @@ beforeEach(() => {
     instanceClaim: vi.fn(),
     instancePower: vi.fn(),
   };
+  getRemoteResource.mockReset().mockRejectedValue(
+    new Error("[NOT_FOUND] remote resource collection 'pi-kernel' does not exist"),
+  );
   vi.stubGlobal('electronAPI', {
     cloudSettings: api,
+    deviceLink: { invoke: getRemoteResource },
     cloudLoginWindow: { open: vi.fn(), onCompleted: vi.fn(() => () => undefined) },
     openRemoteDesktop: vi.fn(),
   });
@@ -573,43 +579,25 @@ describe('the card ⋯ menu', () => {
   );
 });
 
-describe('claiming another cloud Cindy and refusals on the card', () => {
+describe('no claiming and refusals on the card', () => {
   const cloudRow = () => row(CLOUD);
-  it('offers another one below the limit, asks first, and signs in the new one', async () => {
+  // Claiming new cloud instances is closed: an admitted owner with none sees no claim row, and one
+  // with an instance below the limit CIS reports sees no 「再领取一台」 or count.
+  it('offers no claim without an instance, nor another one below the limit', async () => {
+    api.instanceList!.mockResolvedValue([]);
+    renderDevices();
+    await waitFor(() => expect(api.instanceList).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claim' })).toBeNull();
+    expect(screen.queryByText('cloudSettings.onboarding.emptyTitle')).toBeNull();
+    cleanup();
     api.instanceList!.mockResolvedValue([view(CLOUD)]);
     api.instanceCapacity = vi.fn().mockResolvedValue({ limit: 2, used: 1 });
-    const added = view(PENDING, { loginRequired: true, ready: false, runtimeState: 'starting', nameSequence: 2 });
-    api.instanceClaim!.mockResolvedValue([view(CLOUD), added]);
     renderDevices();
-    const claim = await screen.findByRole('button', { name: 'cloudSettings.onboarding.claimAnother' });
-    expect(screen.getByText('cloudSettings.onboarding.capacity 1 2')).toBeTruthy();
-    // Declined: nothing is claimed.
-    fireEvent.click(claim);
-    await waitFor(() => expect(mock.confirm).toHaveBeenCalledTimes(1));
+    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
+    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
+    expect(screen.queryByText('cloudSettings.onboarding.capacity 1 2')).toBeNull();
     expect(api.instanceClaim).not.toHaveBeenCalled();
-    mock.confirm.mockResolvedValue(true);
-    fireEvent.click(claim);
-    await waitFor(() => expect(api.instanceClaim).toHaveBeenCalledExactlyOnceWith({ another: true }));
-    expect(mock.confirm).toHaveBeenLastCalledWith(
-      expect.objectContaining({ title: 'cloudSettings.onboarding.claimAnotherTitle' }),
-    );
-    // The new one waits for its sign-in, which opens on its own.
-    const login = (window as unknown as { electronAPI: { cloudLoginWindow: { open: ReturnType<typeof vi.fn> } } })
-      .electronAPI.cloudLoginWindow.open;
-    await waitFor(() => expect(login).toHaveBeenCalledWith({ deviceId: PENDING }));
-  });
-
-  it('offers no further one at the limit or when CIS does not say', async () => {
-    api.instanceList!.mockResolvedValue([view(CLOUD)]);
-    api.instanceCapacity = vi.fn().mockResolvedValue({ limit: 1, used: 1 });
-    renderDevices();
-    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
-    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
-    cleanup();
-    api.instanceCapacity = vi.fn().mockResolvedValue(null);
-    renderDevices();
-    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
-    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
   });
 
   it('says why CIS refused a wake, without a retry or a read-back', async () => {
@@ -623,9 +611,56 @@ describe('claiming another cloud Cindy and refusals on the card', () => {
     expect((await within(cloudRow()).findByRole('alert')).textContent).toBe(
       'cloudSettings.refusal.CLOUD_SETTINGS_INSTANCE_TRANSFERRED',
     );
+    expect(getRemoteResource).not.toHaveBeenCalled();
     expect(within(cloudRow()).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
     // Nothing changed: the card shows the state CIS lists, not one under way.
     await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.asleep$/);
     expect(api.instancePower).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The real device card must distinguish CIS runtime state from directory presence, and
+// distinguish a missing Pi collection on older Hosts from an operational error.
+describe('Pi versions on cloud device cards', () => {
+  const cloudRow = () => row(CLOUD);
+
+  it('hides the Pi card when the running Host does not offer the collection', async () => {
+    api.instanceList!.mockResolvedValue([view(CLOUD)]);
+    renderDevices();
+    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
+    expect(getRemoteResource).toHaveBeenCalledExactlyOnceWith(
+      CLOUD,
+      REMOTE_RESOURCE_GET_CHANNEL,
+      expect.any(Array),
+    );
+    expect(within(cloudRow()).queryByRole('region', { name: 'cloudSettings.piKernel.title' })).toBeNull();
+    expect(within(cloudRow()).queryByRole('alert')).toBeNull();
+  });
+
+  it('shows the returned Pi version and controls only after a running Host supplies its state', async () => {
+    api.instanceList!.mockResolvedValue([view(CLOUD)]);
+    let answer!: (resource: unknown) => void;
+    getRemoteResource.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    renderDevices();
+    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
+    expect(getRemoteResource).toHaveBeenCalledTimes(1);
+    expect(within(cloudRow()).queryByRole('region', { name: 'cloudSettings.piKernel.title' })).toBeNull();
+    await act(async () => {
+      answer({ blocks: [{ id: 'state', data: { state: { currentVersion: '1.2.3' } } }] });
+    });
+    const card = within(cloudRow()).getByRole('region', { name: 'cloudSettings.piKernel.title' });
+    expect(within(card).getByText('cloudSettings.piKernel.current 1.2.3')).toBeTruthy();
+    getRemoteResource.mockResolvedValueOnce({ effects: [] }).mockResolvedValueOnce({
+      blocks: [{ id: 'state', data: { state: { currentVersion: '1.2.3', official: { release: { version: '1.2.4' } } } } }],
+    });
+    fireEvent.click(within(card).getByRole('button', { name: 'cloudSettings.piKernel.refresh' }));
+    expect(getRemoteResource).toHaveBeenNthCalledWith(
+      2,
+      CLOUD,
+      REMOTE_RESOURCE_INVOKE_CHANNEL,
+      [expect.objectContaining({ actionId: 'check' })],
+    );
+    await within(card).findByText('cloudSettings.piKernel.official: 1.2.4');
+    expect(getRemoteResource).toHaveBeenNthCalledWith(3, CLOUD, REMOTE_RESOURCE_GET_CHANNEL, expect.any(Array));
   });
 });

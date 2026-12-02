@@ -1,10 +1,22 @@
 import { shareAvailabilityRequest } from './providerShareAvailabilityTransport.js';
+import {
+  classifyStandbySyncFailure,
+  expectedErrorsForStandbyProbe,
+  isStandbyDisabledConverged,
+  isStandbyUsageAbsentConverged,
+  markStandbyUsageAbsentConverged,
+  standbyUsageImportBackoff,
+  standbyUsageReportBackoff,
+} from './providerShareAvailabilityBackoff.js';
 import fs from 'node:fs';
+import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { createLogger } from '../logger.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
+import { isAgentNetProviderShare, providerShareOwnerKey } from './providerShareApi.js';
 import { getProviderShareUsageStore, providerUsageLocalDay } from './providerShareUsageStore.js';
 
 const COUNTERS = ['turns', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens', 'sdkCostUsd'] as const;
@@ -53,6 +65,50 @@ export async function recordStandbyUsage(identity: Pick<Pending, 'shareId' | 'me
     return { entries };
   });
 }
+function usageScopePrefix(): string {
+  return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl')]);
+}
+function usageImportKey(shareId: string): string {
+  return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), shareId]);
+}
+function usageReportKey(shareId: string, entryKey: string): string {
+  return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), shareId, entryKey]);
+}
+/** Rotate past the last scanned key and interleave by shareId so a failing backlog never starves healthy shares. */
+const flushCursors = new Map<string, string>();
+function selectFlushBatch(entries: Record<string, Pending>, scopePrefix: string, limit: number): Array<[string, Pending]> {
+  const all = Object.entries(entries);
+  const lastKey = flushCursors.get(scopePrefix);
+  let ordered = all;
+  if (lastKey) {
+    const idx = all.findIndex(([key]) => key === lastKey);
+    if (idx >= 0 && idx + 1 < all.length) ordered = [...all.slice(idx + 1), ...all.slice(0, idx + 1)];
+  }
+  const ready = ordered.filter(
+    ([key, row]) => row.sent !== row.sequence && standbyUsageReportBackoff.remaining(usageReportKey(row.shareId, key)) === 0,
+  );
+  if (ready.length <= 1) return ready.slice(0, limit);
+  const byShare = new Map<string, Array<[string, Pending]>>();
+  for (const item of ready) {
+    const bucket = byShare.get(item[1].shareId) ?? [];
+    bucket.push(item);
+    byShare.set(item[1].shareId, bucket);
+  }
+  const batch: Array<[string, Pending]> = [];
+  const queues = [...byShare.values()];
+  for (let offset = 0; batch.length < limit; offset++) {
+    let added = false;
+    for (const queue of queues) {
+      if (offset < queue.length) {
+        batch.push(queue[offset]);
+        added = true;
+        if (batch.length >= limit) break;
+      }
+    }
+    if (!added) break;
+  }
+  return batch;
+}
 let flushing: Promise<void> | undefined;
 export function flushStandbyUsage(): Promise<void> {
   if (flushing) return flushing;
@@ -62,10 +118,29 @@ export function flushStandbyUsage(): Promise<void> {
     outbox.invalidateIfChanged();
     const entries = outbox.read().entries;
     if (!entries) throw new Error('Standby usage history is unavailable');
-    // Bound one background pass. New/changed totals remain pending for the next pass.
-    for (const [key, row] of Object.entries(entries).filter(([, row]) => row.sent !== row.sequence).slice(0, 100)) {
+    const scopePrefix = usageScopePrefix();
+    // Bound one background pass. Cooled-down entries do not starve healthy shares.
+    const pending = selectFlushBatch(entries, scopePrefix, 100);
+    for (const [key, row] of pending) {
       assertCurrent();
-      await shareAvailabilityRequest(row.shareId, 'usage-report', { usage: row });
+      flushCursors.set(scopePrefix, key);
+      if (flushCursors.size > 64) flushCursors.delete(flushCursors.keys().next().value!);
+      const backoffKey = usageReportKey(row.shareId, key);
+      const priorKind = standbyUsageReportBackoff.kind(backoffKey);
+      const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
+      try {
+        await shareAvailabilityRequest(row.shareId, 'usage-report', { usage: row }, undefined, probeOptions);
+      } catch (error) {
+        assertCurrent();
+        if (usageReportKey(row.shareId, key) !== backoffKey) throw new ProviderShareScopeChangedError();
+        const kind = classifyStandbySyncFailure(error);
+        if (!kind) throw error;
+        const state = standbyUsageReportBackoff.fail(backoffKey, kind);
+        const details = { action: 'usage-report', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
+        if (state.firstFailure) log.warn('shared standby usage sync unavailable', details);
+        else log.debug('shared standby usage sync still unavailable', details);
+        continue;
+      }
       assertCurrent();
       await outbox.updateAtomic(({ value }) => {
         assertCurrent();
@@ -73,6 +148,7 @@ export function flushStandbyUsage(): Promise<void> {
         const current = value.entries[key];
         return { entries: { ...value.entries, ...(current ? { [key]: { ...current, sent: row.sequence } } : {}) } };
       });
+      standbyUsageReportBackoff.success(backoffKey);
     }
   })();
   flushing = work;
@@ -80,16 +156,45 @@ export function flushStandbyUsage(): Promise<void> {
 }
 export async function importStandbyUsage(shareId: string): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
+  if (isAgentNetProviderShare(shareId)) return;
   const usage = getProviderShareUsageStore();
   if (!usage) return;
+  const key = usageImportKey(shareId);
+  if (isStandbyUsageAbsentConverged(key)) return;
+  if (standbyUsageImportBackoff.remaining(key) > 0) return;
+  const priorKind = standbyUsageImportBackoff.kind(key);
+  const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
   let cursor = '';
   // Pages are bounded server-side. Re-reading is idempotent, including after restart.
   for (;;) {
-    const rows = await shareAvailabilityRequest<StandbyUsageTotal[]>(shareId, 'usage-read', { cursor });
+    let rows: StandbyUsageTotal[];
+    try {
+      rows = await shareAvailabilityRequest<StandbyUsageTotal[]>(shareId, 'usage-read', { cursor }, undefined, probeOptions);
+    } catch (error) {
+      assertCurrent();
+      if (usageImportKey(shareId) !== key) throw new ProviderShareScopeChangedError();
+      const kind = classifyStandbySyncFailure(error);
+      if (!kind) throw error;
+      if (kind === 'not_found' && cursor === '' && isStandbyDisabledConverged(key)) {
+        markStandbyUsageAbsentConverged(key);
+        standbyUsageImportBackoff.success(key);
+        log.debug('shared standby usage absent while locally disabled', { action: 'usage-read', kind });
+        return;
+      }
+      const state = standbyUsageImportBackoff.fail(key, kind);
+      const details = { action: 'usage-read', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
+      if (state.firstFailure) log.warn('shared standby usage sync unavailable', details);
+      else log.debug('shared standby usage sync still unavailable', details);
+      return;
+    }
     assertCurrent();
     for (const row of rows) await usage.importStandbyTotal(shareId, row);
     assertCurrent();
-    if (rows.length < 100) return;
+    if (rows.length < 100) {
+      // 仅在全部页面拉取并导入完成后清除退避，避免首页成功重置后续页失败的指数退避。
+      standbyUsageImportBackoff.success(key);
+      return;
+    }
     const next = rows.at(-1)!.id;
     if (next <= cursor) throw new Error('Invalid standby usage cursor');
     cursor = next;

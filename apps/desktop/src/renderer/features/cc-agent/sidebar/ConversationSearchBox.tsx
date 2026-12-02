@@ -1,10 +1,23 @@
+import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
+import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
+import { PluginSessionIcon } from './PluginSessionIcon';
 import { TaskTagDots } from '@/features/task-tags/TaskTags';
 import { parseConversationSearchQuery, setConversationSearchAll } from '@cindy/maker-shared/conversation-search';
-import { getSearchDraft, getSearchMatchAll, setSearchDraft, setSearchMatchAll, subscribeSearchDraft } from './conversationSearchDraft';
+import {
+  getSearchDraft,
+  getSearchMatchAll,
+  getSearchProjectScope,
+  setSearchDraft,
+  setSearchMatchAll,
+  setSearchProjectScope,
+  subscribeSearchDraft,
+  type ProjectSelection,
+} from './conversationSearchDraft';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import {
   Fragment,
   useCallback,
@@ -33,7 +46,9 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { requestFollowLatest } from '@/components/chat/autoFollowIntent';
 import type { Session } from '@/lib/ccAgent.types';
+import { resetSessionScrollToLatest } from '@/lib/sessionScrollStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
 import { prefetchDirtyWorktreeForRemoval } from '@/lib/worktreeRemovalWarning';
@@ -59,6 +74,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -68,6 +84,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
+import { usePinnedSearchOrigins } from './usePinnedSearchOrigins';
 import { searchConversations } from '@/lib/conversationSearchService';
 import {
   mergeConversationSearchFanout,
@@ -119,13 +136,15 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 
 const DEBOUNCE_MS = 250;
+// Radix also renders the search popover itself with role="dialog".
+const OTHER_DIALOG_SELECTOR = '[role="dialog"]:not([data-conversation-search-popover]),[role="alertdialog"]';
 const SEMANTIC_SEARCH_DEBOUNCE_MS = 900;
 const SEARCH_LIMIT = 24;
 const MAX_VISIBLE_HITS_PER_RESULT = 3;
 const EMPTY_SESSION_IDS: string[] = [];
+const NO_PINNED_SESSIONS: readonly Session[] = [];
 const EMPTY_SEARCH_DEVICES: ConversationSearchDevice[] = [];
 
-type ProjectSelection = 'all' | string[];
 type Option<T extends string> = {
   value: T;
   labelKey: string;
@@ -196,6 +215,8 @@ export interface UseConversationSearchParams {
   allKnownProjects: ProjectNodeData[];
   /** Kept for callers; explicit local/SSH project scope uses the project node sessions. */
   allowedSessionIds?: readonly string[];
+  pinnedSessions?: readonly Session[];
+  pluginSources?: PluginSessionFilter;
   projectFilterRequest?: ConversationSearchScopeRequest | null;
   machineSelection?: MachineSelection;
   searchDevices?: readonly ConversationSearchDevice[];
@@ -209,13 +230,15 @@ export interface UseConversationSearchParams {
  * useConversationSearch —— 会话搜索状态机(query / 排序 / 筛选 / 项目锁定 / 两段防抖搜索)。
  * 从 ConversationSearchBox 抽出,供 popover 形态(rail 图标)与内联形态(展开侧栏首行)复用,
  * 保证两处搜索行为、防抖节奏、结果口径完全一致(不复制逻辑、不引入行为漂移)。
- * 排序选择跨会话记住(localStorage,见 conversationSearchPrefs);其余筛选每次回到默认。
+ * 排序持久化，项目范围和关键词一起在窗口内共享。
  */
 export function useConversationSearch({
   enabled,
   navigate,
   allKnownProjects,
   allowedSessionIds: _allowedSessionIds,
+  pinnedSessions = NO_PINNED_SESSIONS,
+  pluginSources,
   projectFilterRequest,
   machineSelection = MACHINE_ALL,
   searchDevices = EMPTY_SEARCH_DEVICES,
@@ -224,11 +247,13 @@ export function useConversationSearch({
 }: UseConversationSearchParams) {
   const { t } = useTranslation();
   const localPlatform = window.electronAPI.platform;
+  const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
   // 「尚未起名」会话的显示文案。main 拿它算标题匹配与命中下标、结果行拿它渲染
   // (两侧都过 conversationSearchTitle),所以它必须进请求 **和** effect 依赖:
   // 切语言后要重发一次搜索,否则下标还按旧语言的串算、高亮会错位。
   const unnamedLabel = t('ccAgent.common.unnamedSession');
   const query = useSyncExternalStore(subscribeSearchDraft, getSearchDraft);
+  const projectScope = useSyncExternalStore(subscribeSearchDraft, getSearchProjectScope);
   const menuMatchAll = useSyncExternalStore(subscribeSearchDraft, getSearchMatchAll);
   const matchAll = menuMatchAll || parseConversationSearchQuery(query).all;
   // The menu controls matching without rewriting the user's input. Encode it
@@ -254,17 +279,22 @@ export function useConversationSearch({
   const [agentFilter, setAgentFilter] = useState<ConversationSearchAgentFilter>('all');
   const [lastActivityFilter, setLastActivityFilter] =
     useState<ConversationSearchLastActivityFilter>('all');
-  const [projectSelection, setProjectSelection] = useState<ProjectSelection>('all');
-  const [lockedProjectKey, setLockedProjectKey] = useState<string | null>(null);
-  const [lockedProjectName, setLockedProjectName] = useState<string | null>(null);
-  const [lockedProjectSessionIds, setLockedProjectSessionIds] = useState<string[]>([]);
-  const [lockedProjectWorkingDir, setLockedProjectWorkingDir] = useState<string | null>(null);
-  const [lockedProjectDeviceId, setLockedProjectDeviceId] = useState<string | null>(null);
-  const [lockedSessionGroup, setLockedSessionGroup] = useState<{
-    name: string;
-    sessionIds: string[];
-    machineSelectionKey: string;
-  } | null>(null);
+  const lock = typeof projectScope === 'object' && !Array.isArray(projectScope) ? projectScope : null;
+  const lockedProject = lock?.kind === 'project' ? lock : null;
+  const lockedProjectKey = lockedProject?.key ?? null;
+  const lockedProjectName = lockedProject?.name ?? null;
+  const lockedProjectSessionIds = lockedProject?.sessionIds ?? EMPTY_SESSION_IDS;
+  const lockedProjectWorkingDir = lockedProject?.workingDir ?? null;
+  const lockedProjectDeviceId = lockedProject?.deviceId ?? null;
+  const lockedSessionGroup = lock?.kind === 'session-group' ? lock : null;
+  const projectSelection = useMemo<ProjectSelection>(() => {
+    if (Array.isArray(projectScope) || typeof projectScope === 'string') return projectScope;
+    return projectScope.kind === 'project' ? [projectScope.key] : 'all';
+  }, [projectScope]);
+  const pinnedOnly = projectSelection === 'pinned';
+  const setProjectSelection = useCallback((next: ProjectSelection) => {
+    if (!lock && getSearchProjectScope() === projectScope) setSearchProjectScope(next);
+  }, [lock, projectScope]);
   const [status, setStatus] = useState<'idle' | 'searching' | 'done' | 'error'>('idle');
   const [response, setResponse] = useState<ConversationSearchResponse | null>(null);
   const requestSeqRef = useRef(0);
@@ -281,11 +311,11 @@ export function useConversationSearch({
   );
   const requestId = projectFilterRequest?.requestId ?? 0;
 
-  const trimmed = active ? query.trim() : '';
+  const trimmed = active && enabled ? query.trim() : '';
   void _allowedSessionIds;
   const selectedProjectSessionIds = useMemo(() => {
     if (lockedSessionGroup) return lockedSessionGroup.sessionIds;
-    if (projectSelection === 'all') return null;
+    if (!Array.isArray(projectSelection)) return null;
     const selected = buildProjectKeyComparisonSet(projectSelection, localPlatform);
     const selectedProjects = allKnownProjects.filter((project) => {
       const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
@@ -323,7 +353,7 @@ export function useConversationSearch({
   ]);
   const selectedProjectTargets = useMemo(() => {
     if (lockedSessionGroup) return null;
-    if (projectSelection === 'all') return null;
+    if (!Array.isArray(projectSelection)) return null;
     const selected = buildProjectKeyComparisonSet(projectSelection, localPlatform);
     const fromVisible = allKnownProjects
       .filter((project) => {
@@ -360,7 +390,7 @@ export function useConversationSearch({
     projectSelection,
     lockedSessionGroup,
   ]);
-  const searchOrigins = useMemo(
+  const ordinaryOrigins = useMemo(
     () =>
       resolveConversationSearchOrigins({
         machineSelection,
@@ -371,8 +401,15 @@ export function useConversationSearch({
       }),
     [machineSelection, searchDevices, selectedProjectSessionIds, selectedProjectTargets],
   );
+  const searchOrigins = usePinnedSearchOrigins({
+    enabled: pinnedOnly && !!trimmed, origins: ordinaryOrigins, pinnedSessions,
+  });
   // Store refreshes rebuild arrays even when the actual search scope is unchanged.
+  const localPinIds = useMemo(() => pinnedOnly
+    ? pinnedSessions.filter(session => !session.deviceLinkDeviceId).map(session => session.id).sort()
+    : null, [pinnedOnly, pinnedSessions]);
   const searchScopeKey = JSON.stringify({
+    localPinIds,
     origins: searchOrigins
       .map((origin) => ({
         ...origin,
@@ -387,7 +424,7 @@ export function useConversationSearch({
     sessionIds: selectedProjectSessionIds,
   });
   const activeFilterCount = useMemo(() => {
-    let count = matchAll ? 1 : 0;
+    let count = Number(matchAll);
     if (statusFilter !== 'all') count += 1;
     if (agentFilter !== 'all') count += 1;
     if (lastActivityFilter !== 'all') count += 1;
@@ -397,19 +434,24 @@ export function useConversationSearch({
 
   useEffect(() => {
     if (!requestProjectKey && requestGroupName === null) return;
-    setLockedSessionGroup(
-      requestGroupName === null ? null : {
+    const sessionIds = [...new Set(requestProjectSessionIds)];
+    if (requestGroupName !== null) {
+      setSearchProjectScope({
+        kind: 'session-group',
         name: requestGroupName,
-        sessionIds: [...new Set(requestProjectSessionIds)].sort(),
+        sessionIds: sessionIds.sort(),
         machineSelectionKey,
-      },
-    );
-    setLockedProjectKey(requestProjectKey);
-    setLockedProjectName(requestProjectName);
-    setLockedProjectSessionIds([...new Set(requestProjectSessionIds)]);
-    setLockedProjectWorkingDir(requestProjectWorkingDir);
-    setLockedProjectDeviceId(requestProjectDeviceId);
-    setProjectSelection(requestProjectKey ? [requestProjectKey] : 'all');
+      });
+    } else if (requestProjectKey) {
+      setSearchProjectScope({
+        kind: 'project',
+        key: requestProjectKey,
+        name: requestProjectName,
+        sessionIds,
+        workingDir: requestProjectWorkingDir,
+        deviceId: requestProjectDeviceId,
+      });
+    }
     onProgrammaticOpen?.(); // popover:打开面板并上报托盘;内联:聚焦输入框
     setActive(true);
     setResponse(null);
@@ -437,6 +479,8 @@ export function useConversationSearch({
       setResponse(null);
       return;
     }
+    const requestOwner = getDataOwnerGeneration();
+    const isCurrent = () => seq === requestSeqRef.current && isDataOwnerIdCurrent(requestOwner);
     setStatus('searching');
     const scope = JSON.parse(searchScopeKey) as {
       origins: ReturnType<typeof resolveConversationSearchOrigins>;
@@ -448,6 +492,7 @@ export function useConversationSearch({
       sortBy,
       unnamedLabel,
       filters: {
+        ...(pluginSource && { pluginSource }),
         status: statusFilter,
         agentKind: agentFilter,
         lastActivity: lastActivityFilter,
@@ -461,7 +506,7 @@ export function useConversationSearch({
       && scope.origins.some((origin) => origin.kind === 'local');
     let semanticSettled = !hasLocalOrigin;
     const publishResults = () => {
-      if (seq !== requestSeqRef.current) return;
+      if (!isCurrent()) return;
       const localPage = semanticPage ?? keywordPage;
       if (!localPage) {
         if (keywordSettled && semanticSettled) setStatus('error');
@@ -496,6 +541,7 @@ export function useConversationSearch({
       setStatus('done');
     };
     const keywordTimer = window.setTimeout(() => {
+      if (!isCurrent()) return;
       searchConversations(
         {
           ...request,
@@ -513,7 +559,7 @@ export function useConversationSearch({
         });
     }, DEBOUNCE_MS);
     const semanticTimer = window.setTimeout(() => {
-      if (!hasLocalOrigin) return;
+      if (!hasLocalOrigin || !isCurrent()) return;
       searchConversations(
         {
           ...request,
@@ -542,6 +588,7 @@ export function useConversationSearch({
     agentFilter,
     lastActivityFilter,
     enabled,
+    pluginSource,
     searchScopeKey,
     sortBy,
     statusFilter,
@@ -567,15 +614,8 @@ export function useConversationSearch({
 
   /** 清除项目或任务组锁定，回到全局搜索。 */
   const clearLock = useCallback(() => {
-    if (!lockedProjectKey && !lockedSessionGroup) return;
-    setLockedSessionGroup(null);
-    setLockedProjectKey(null);
-    setLockedProjectName(null);
-    setLockedProjectSessionIds([]);
-    setLockedProjectWorkingDir(null);
-    setLockedProjectDeviceId(null);
-    setProjectSelection('all');
-  }, [lockedProjectKey, lockedSessionGroup]);
+    if (lock && getSearchProjectScope() === lock) setSearchProjectScope('all');
+  }, [lock]);
 
   // A group lock is an explicit snapshot, not a synthetic project. Changing the
   // machine scope releases it, just as leaving a locked project's machine does.
@@ -591,8 +631,8 @@ export function useConversationSearch({
     setStatusFilter('all');
     setAgentFilter('all');
     setLastActivityFilter('all');
-    setProjectSelection(lockedProjectKey ? [lockedProjectKey] : 'all');
-  }, [lockedProjectKey, setMatchAll]);
+    setProjectSelection('all');
+  }, [setMatchAll, setProjectSelection]);
 
   const handleSelect = useCallback(
     async (
@@ -605,7 +645,7 @@ export function useConversationSearch({
         if (remoteDeviceId) {
           remoteProjectsStore.pinSessionOrigin(remoteDeviceId, item.session.id);
         }
-        const hit = hitOverride ?? item.contentHit;
+        const hit = hitOverride ?? null;
         // popover 形态:onResultChosen 关闭面板并通知托盘(SidebarActionBar 减 openChildCount),
         // 两种形态都保留 query。内联展开态不传 onResultChosen，
         // 结果 overlay 继续显示,用户可连续点开多条结果;只有点搜索区域以外才收起(见 conversationSearchContext)。
@@ -623,6 +663,10 @@ export function useConversationSearch({
           return;
         }
         const baseRoute = standardSessionRoute(item.session.id, remoteDeviceId);
+        if (!hit) {
+          resetSessionScrollToLatest(item.session.id);
+          requestFollowLatest(item.session.id);
+        }
         navigate(baseRoute, {
           state: hit
             ? {
@@ -647,6 +691,7 @@ export function useConversationSearch({
   return {
     query,
     setQuery,
+    pinnedOnly,
     matchAll,
     setMatchAll,
     trimmed,
@@ -934,6 +979,8 @@ export interface ConversationSearchBoxProps {
   navigate: NavigateFunction;
   allKnownProjects: ProjectNodeData[];
   allowedSessionIds: readonly string[];
+  pinnedSessions?: readonly Session[];
+  pluginSources?: PluginSessionFilter;
   hiddenProjectKeys: ReadonlySet<string>;
   projectFilterRequest?: ConversationSearchScopeRequest | null;
   machineSelection?: MachineSelection;
@@ -957,6 +1004,8 @@ export function ConversationSearchBox({
   navigate,
   allKnownProjects,
   allowedSessionIds,
+  pinnedSessions,
+  pluginSources,
   hiddenProjectKeys,
   projectFilterRequest,
   machineSelection = MACHINE_ALL,
@@ -989,6 +1038,8 @@ export function ConversationSearchBox({
     enabled: open,
     navigate,
     allowedSessionIds,
+    pinnedSessions,
+    pluginSources,
     allKnownProjects,
     projectFilterRequest,
     machineSelection,
@@ -998,6 +1049,7 @@ export function ConversationSearchBox({
   });
   searchDismissRef.current = search.dismiss;
   useEffect(() => {
+    if (!open) return;
     const lockedProjectKey = search.lockedProjectKey;
     if (lockedProjectKey) {
       if (
@@ -1018,7 +1070,7 @@ export function ConversationSearchBox({
       }
       return;
     }
-    if (search.projectSelection === 'all') return;
+    if (!Array.isArray(search.projectSelection)) return;
     const next = reconcileProjectSelectionWithVisibleProjects(
       search.projectSelection,
       allKnownProjects,
@@ -1030,6 +1082,7 @@ export function ConversationSearchBox({
     ) return;
     search.setProjectSelection(next.length > 0 ? next : 'all');
   }, [
+    open,
     allKnownProjects,
     hiddenProjectKeys,
     machineSelection,
@@ -1113,6 +1166,7 @@ export function ConversationSearchBox({
         </Tip>
       </PopoverTrigger>
       <PopoverContent
+        data-conversation-search-popover
         align="start"
         side="right"
         sideOffset={8}
@@ -1126,7 +1180,7 @@ export function ConversationSearchBox({
           const target = event.target as Element | null;
           if (
             target?.closest(CONVERSATION_SEARCH_KEEPALIVE_SELECTOR) ||
-            document.querySelector('[role="dialog"],[role="alertdialog"]')
+            document.querySelector(OTHER_DIALOG_SELECTOR)
           ) {
             event.preventDefault();
           }
@@ -1139,7 +1193,7 @@ export function ConversationSearchBox({
           const target = event.target as Element | null;
           if (
             target?.closest(CONVERSATION_SEARCH_KEEPALIVE_SELECTOR) ||
-            document.querySelector('[role="dialog"],[role="alertdialog"]')
+            document.querySelector(OTHER_DIALOG_SELECTOR)
           ) {
             event.preventDefault();
           }
@@ -1152,7 +1206,7 @@ export function ConversationSearchBox({
           const target = event.target as Element | null;
           if (
             target?.closest('[data-search-result-rename="true"]') ||
-            document.querySelector('[role="dialog"],[role="alertdialog"]')
+            document.querySelector(OTHER_DIALOG_SELECTOR)
           ) {
             event.preventDefault();
           }
@@ -1165,7 +1219,14 @@ export function ConversationSearchBox({
       >
         <div className="border-b border-[var(--cmd-palette-border)] p-2">
           <div className="flex h-9 items-center gap-2 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3">
-            <Search size={15} className="shrink-0 text-[var(--cmd-palette-item-icon)]" />
+            {search.pinnedOnly ? (
+              <PinnedSearchChip onRemove={() => {
+                search.setProjectSelection('all');
+                inputRef.current?.focus();
+              }} />
+            ) : (
+              <Search size={15} className="shrink-0 text-[var(--cmd-palette-item-icon)]" />
+            )}
             <input
               ref={inputRef}
               onFocus={search.resume}
@@ -1225,6 +1286,25 @@ export function ConversationSearchBox({
         />
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Replace the magnifier while the pinned filter is active. The whole token clears it. */
+export function PinnedSearchChip({ onRemove }: { onRemove: () => void }) {
+  const { t } = useTranslation();
+  const label = t('ccAgent.search.filter.removePinned');
+  return (
+    <Tip text={label} side="bottom">
+      <button
+        type="button"
+        aria-label={label}
+        onClick={onRemove}
+        className="flex h-6 min-w-0 max-w-[35%] shrink items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      >
+        <span className="truncate">{t('ccAgent.sidebar.pinned')}</span>
+        <X size={12} aria-hidden="true" className="shrink-0" />
+      </button>
+    </Tip>
   );
 }
 
@@ -1298,17 +1378,21 @@ export function SearchFilterMenu({
   const lockedProjectLabel = lockedProject
     ? projectDisplayLabelWithMachine(lockedProject)
     : lockedProjectName;
+  const pinnedOnly = projects === 'pinned';
   const projectValue =
     lockedSessionGroupName ?? (
       lockedProjectKey && lockedProjectLabel
         ? lockedProjectLabel
         : projects === 'all'
           ? t('ccAgent.search.filter.allProjects')
-          : t('ccAgent.sidebar.filterSelectedProjects', { count: projects.length })
+          : pinnedOnly
+            ? t('ccAgent.sidebar.pinned')
+            : t('ccAgent.sidebar.filterSelectedProjects', { count: projects.length })
     );
   const selectedProjects =
-    projects === 'all' ? null : buildProjectKeyComparisonSet(projects, localPlatform);
+    Array.isArray(projects) ? buildProjectKeyComparisonSet(projects, localPlatform) : null;
   const projectsLocked = lockedProjectKey !== null || lockedSessionGroupName != null;
+  const allProjects = projects === 'all' && !projectsLocked;
 
   return (
     <DropdownMenu onOpenChange={onOpenChange}>
@@ -1415,38 +1499,42 @@ export function SearchFilterMenu({
         </MenuSubRow>
 
         <MenuSubRow label={t('ccAgent.sidebar.filterProjectsHeading')} value={projectValue}>
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault();
-              if (projectsLocked) return;
-              onProjectsChange('all');
-            }}
+          <DropdownMenuCheckboxItem
+            checked={pinnedOnly}
             disabled={projectsLocked}
-            className={MENU_ITEM_CLASS}
+            onCheckedChange={(checked) => onProjectsChange(checked ? 'pinned' : 'all')}
+            onSelect={(event) => event.preventDefault()}
+            className={projectsLocked ? MENU_ITEM_CLASS : MENU_ROW_CLASS}
+          >
+            <span className="truncate" title={t('ccAgent.search.filter.pinnedOnly')}>{t('ccAgent.search.filter.pinnedOnly')}</span>
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={allProjects}
+            disabled={projectsLocked}
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={() => onProjectsChange('all')}
+            className={projectsLocked ? MENU_ITEM_CLASS : MENU_ROW_CLASS}
           >
             <span className="truncate">{t('ccAgent.search.filter.allProjects')}</span>
-            {projects === 'all' && <Check size={15} className="ml-auto shrink-0 text-[var(--text-primary)]" />}
-          </DropdownMenuItem>
-          {choosableProjects.length > 0 && (
-            <DropdownMenuSeparator className="my-1 bg-[var(--cmd-palette-border)]" />
-          )}
+          </DropdownMenuCheckboxItem>
+          {choosableProjects.length > 0 && <DropdownMenuSeparator />}
           <div className="max-h-[280px] overflow-y-auto">
             {choosableProjects.map((project) => {
               const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
               const selected = comparisonKey != null && (selectedProjects?.has(comparisonKey) ?? false);
               const remoteIdentity = getRemoteProjectMachineIdentity(project);
               return (
-                <DropdownMenuItem
+                <DropdownMenuCheckboxItem
                   key={project.projectKey}
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    if (projectsLocked) return;
+                  checked={selected}
+                  onSelect={(event) => event.preventDefault()}
+                  onCheckedChange={() => {
                     onProjectsChange(
                       nextProjectSelection(projects, project.projectKey, localPlatform),
                     );
                   }}
                   disabled={projectsLocked}
-                  className={MENU_ITEM_CLASS}
+                  className={projectsLocked ? MENU_ITEM_CLASS : MENU_ROW_CLASS}
                 >
                   {project.scope === 'remote' ? (
                     <Tip text={remoteIdentity?.displayLabel ?? project.remoteHostId ?? ''}>
@@ -1468,8 +1556,7 @@ export function SearchFilterMenu({
                   <span className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
                     {project.sessions.length}
                   </span>
-                  {selected && <Check size={15} className="shrink-0 text-[var(--text-primary)]" />}
-                </DropdownMenuItem>
+                </DropdownMenuCheckboxItem>
               );
             })}
           </div>
@@ -1556,7 +1643,7 @@ function nextProjectSelection(
   projectKey: string,
   localPlatform: string,
 ): ProjectSelection {
-  if (prev === 'all') return [projectKey];
+  if (!Array.isArray(prev)) return [projectKey];
   const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
   if (comparisonKey == null) return prev;
   if (prev.some((key) => projectKeyComparisonKey(key, localPlatform) === comparisonKey)) {
@@ -1645,34 +1732,38 @@ function SearchResultRow({
   const unnamedLabel = t('ccAgent.common.unnamedSession');
   // 与 main 的匹配串同源:未起名会话在结果行里也不能露出英文哨兵,且 titleMatchIndices
   // 就是按这个串算出来的,换成原始 title 会让高亮下标错位。重命名后关闭旧高亮下标。
-  const displayTitle = conversationSearchTitle(resolvedSession.title, unnamedLabel);
+  const page = item.session.source === 'plugin-page';
+  const displayTitle = page ? resolvedSession.title : conversationSearchTitle(resolvedSession.title, unnamedLabel);
   const titleMatchIndices =
     resolvedSession.title === item.session.title ? item.titleMatchIndices : [];
+  const highlightedTitle = highlightSegments(displayTitle, titleMatchIndices, {
+    highlightClassName: SEARCH_INLINE_MARK_CLASS,
+  });
   const renamePrefillTitle = getSessionDisplayTitle(resolvedSession, unnamedLabel, t);
   const effectiveTags = resolvedSession.tags ?? item.session.tags;
-  const effectiveWorkingDir = resolvedSession.workingDir;
+  const highlightedDir = resolvedSession.workingDir &&
+    renderKeywordHighlights(resolvedSession.workingDir, query, SEARCH_INLINE_MARK_CLASS, MAX_PATH_MARKS);
 
   const primaryHit = item.contentHit;
-  const allHits = item.contentHits ?? (primaryHit ? [primaryHit] : []);
+  const allHits = item.contentHits?.length ? item.contentHits : (primaryHit ? [primaryHit] : []);
   const visibleHits = expanded ? allHits : allHits.slice(0, MAX_VISIBLE_HITS_PER_RESULT);
   const hiddenHitCount = Math.max(0, allHits.length - visibleHits.length);
   const subtitle = primaryHit
     ? renderSnippet(primaryHit.snippet, query) ?? renderKeywordHighlights(primaryHit.preview, query)
-    : effectiveWorkingDir || '';
+    : highlightedDir;
   const activityIso = item.session.updatedAt;
   const activityText = formatSidebarTime(activityIso, t);
   const sourceText = primaryHit ? searchSourceLabel(primaryHit, t) : t('ccAgent.search.source.titleOnly');
   const deviceLabel = item.session.deviceLinkDeviceName?.trim() || null;
   const meta = [
-    item.session.companion?.name,
+    item.session.pluginSession?.name ?? item.session.companion?.name,
     sourceText,
     activityText,
     deviceLabel,
-    item.session.companion ? null : effectiveWorkingDir,
   ].filter(Boolean).join(' · ');
   const tooltip = (
     <div className="space-y-2">
-      <div className="font-medium leading-snug">{displayTitle}</div>
+      <div className="font-medium leading-snug">{highlightedTitle}</div>
       {primaryHit?.preview && (
         <div className="border-t border-[var(--cmd-palette-border)] pt-2 text-12 leading-snug text-[var(--tooltip-text)]">
           {renderSnippet(primaryHit.snippet, query) ?? renderKeywordHighlights(primaryHit.preview, query)}
@@ -1824,7 +1915,8 @@ function SearchResultRow({
   const rowHeaderContent = (
     <>
       <div className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--cmd-palette-item-icon)]">
-        <MessageSquare size={13} />
+        {page ? <PluginSessionIcon source={resolvedSession.pluginSession ?? item.session.pluginSession}
+          deviceId={resolvedSession.deviceLinkDeviceId} size={13} /> : <MessageSquare size={13} />}
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
@@ -1847,7 +1939,7 @@ function SearchResultRow({
           ) : (
             <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
               <span className="min-w-0 flex-[1_0_6rem] truncate text-13 font-medium text-[var(--text-primary)]">
-                {highlightSegments(displayTitle, titleMatchIndices)}
+                {highlightedTitle}
               </span>
               <span className="max-w-full overflow-x-auto">
                 <TaskTagDots tags={effectiveTags} />
@@ -1869,6 +1961,7 @@ function SearchResultRow({
         {meta && (
           <div className="mt-1 truncate text-11 leading-none text-[var(--text-tertiary)]">
             {meta}
+            {!item.session.companion && highlightedDir && <> · {highlightedDir}</>}
           </div>
         )}
         {visibleHits.length === 0 && subtitle && (
@@ -2073,16 +2166,21 @@ function renderSnippet(snippet: string | null | undefined, query: string): React
   });
 }
 
-function renderKeywordHighlights(text: string, query: string): React.ReactNode {
+function renderKeywordHighlights(
+  text: string,
+  query: string,
+  markClass = SEARCH_MARK_CLASS,
+  maxMergedRanges?: number,
+): React.ReactNode {
   if (!text) return '';
-  const ranges = keywordRanges(text, query);
+  const ranges = keywordRanges(text, query, maxMergedRanges);
   if (ranges.length === 0) return text;
   const out: React.ReactNode[] = [];
   let cursor = 0;
   ranges.forEach((range, index) => {
     if (range.start > cursor) out.push(text.slice(cursor, range.start));
     out.push(
-      <mark key={`${index}-${range.start}-${range.end}`} className={SEARCH_MARK_CLASS}>
+      <mark key={`${index}-${range.start}-${range.end}`} className={markClass}>
         {text.slice(range.start, range.end)}
       </mark>,
     );
@@ -2092,8 +2190,9 @@ function renderKeywordHighlights(text: string, query: string): React.ReactNode {
   return out;
 }
 
-const SEARCH_MARK_CLASS =
-  'rounded-[2px] bg-search-match-bg px-0.5 font-medium text-search-match-fg';
+const SEARCH_INLINE_MARK_CLASS = 'rounded-[2px] bg-search-match-bg text-search-match-fg font-semibold';
+const SEARCH_MARK_CLASS = cn(SEARCH_INLINE_MARK_CLASS, 'px-0.5 font-medium');
+const MAX_PATH_MARKS = 8;
 
 const SEARCH_TOOL_BUTTON_CLASS = cn(
   'flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-default)]',

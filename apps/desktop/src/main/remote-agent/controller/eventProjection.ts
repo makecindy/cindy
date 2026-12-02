@@ -7,13 +7,15 @@ import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
 import { mapJsonPathText, pathTextContext, type ExecutorWorkspace, type PathTextContext } from '../executor/workspace';
 
 // 文件链接仍按 Markdown 分隔符与中文标点取路径；其它 URL 的括号、IPv6 方括号等属于地址，不能当成本机路径正文。
-const URL_TEXT = /(?:file|xdt-(?:file|audio|image)):\/\/[^\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]+|[a-z][a-z0-9+.-]*:\/\/[^\s\x60"'<>]+/gi;
+const FILE_URL_SCHEMES = new Set(['file', 'xdt-file', 'xdt-audio', 'xdt-image']);
+const FILE_URL_BODY = /[^\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]+/y;
+const OTHER_URL_BODY = /[^\s\x60"'<>]+/y;
 /** Markdown 链接 `[名称](file:///绝对路径)` 与 `[名称](xdt-file:///绝对路径)` 开头；支持前导水平空白。 */
 const MARKDOWN_FILE_LINK_OPEN = /\]\(([ \t]*(?:file:\/\/|xdt-(?:file|image):\/\/\/))/gi;
 const FILE_URL_SCHEME = /^(?:file|xdt-(?:file|audio|image)):\/\//i;
 const BARE_URL_LINE_STOP = /[\r\n\x60"'<>]/;
 const BARE_URL_STOP = /[\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]/;
-const FILE_URL_PREFIX_BEFORE_PATH = /(?:file|xdt-(?:file|audio|image)):\/\/(?:localhost)?\/?$/i;
+const FILE_URL_PREFIX_BEFORE_PATH = /(?:file|xdt-(?:file|audio|image)):\/\/(?:localhost)?\/*$/i;
 
 /**
  * 扫描 Markdown 链接 `](...)` 内容直到匹配的闭合 `)`；支持路径中的成对括号，并跳过空白后的引号标题
@@ -46,15 +48,39 @@ function findMarkdownLinkEnd(text: string, contentStart: number): number {
   return -1;
 }
 
+function mappedAlias(remote: string, workspace: ExecutorWorkspace): string | null {
+  const local = workspace.mapAlias(remote);
+  return local === remote ? null : local;
+}
+
+/**
+ * 文件 URL 指向的影子路径还原成本机路径，不是影子路径时返回 null。不能用本机平台的 fileURLToPath
+ * 解析另一台电脑的 Windows/POSIX URL。Agent 会把绝对路径直接接在 `file:///` 后写成 `file:////Users/…`
+ * (执行电脑是 Windows 时，工具输出里的 `file:///C:/…` 投影成影子路径后也是这个形态)；多出的前导斜杠
+ * 只有去掉后命中影子目录才按同一路径还原，带主机名或未命中影子目录的 UNC 路径保持原样。
+ */
+function localPathOfFileUrl(url: URL, workspace: ExecutorWorkspace): string | null {
+  const pathname = decodeURIComponent(url.pathname);
+  if (url.hostname) return mappedAlias('//' + url.hostname + pathname, workspace);
+  const remote = pathname.replace(/^\/(?=[A-Za-z]:[\\/])/, '');
+  const local = mappedAlias(remote, workspace);
+  if (local !== null || !/^[\\/]{2}/.test(remote)) return local;
+  return mappedAlias(remote.replace(/^[\\/]+(?=[A-Za-z]:[\\/])/, '').replace(/^[\\/]{2,}/, '/'), workspace);
+}
+
+/** `file://` 与影子目录前缀之间的斜杠数：盘符前一个，以及 Agent 多写的(`file:////Users/…`)；UNC 前缀自带 `//`。 */
+function fileUrlPathLead(afterScheme: string, target: string, windows: boolean): number {
+  if (target.startsWith('//')) return 0;
+  const slashes = /^[\\/]*/.exec(afterScheme)![0].length;
+  return Math.max(0, slashes - (windows ? 0 : 1));
+}
+
 function fileUrlExistsLocally(urlValue: string, workspace: ExecutorWorkspace): boolean {
   try {
     const url = new URL(urlValue);
     if (url.protocol !== 'file:' && url.protocol !== 'xdt-file:' && url.protocol !== 'xdt-image:') return false;
-    const remote = url.hostname
-      ? '//' + url.hostname + decodeURIComponent(url.pathname)
-      : decodeURIComponent(url.pathname).replace(/^\/(?=[A-Za-z]:[\\/])/, '');
-    const local = workspace.mapAlias(remote);
-    return local !== remote && fs.existsSync(local);
+    const local = localPathOfFileUrl(url, workspace);
+    return local !== null && fs.existsSync(local);
   } catch {
     return false;
   }
@@ -62,8 +88,11 @@ function fileUrlExistsLocally(urlValue: string, workspace: ExecutorWorkspace): b
 
 /** 分离 Markdown 链接目标与尾部空白 / 三种合法标题定界形式（`"..."`、`'...'`、`(...)`）。 */
 function splitMarkdownLinkTarget(raw: string, workspace: ExecutorWorkspace): { target: string; suffix: string } {
-  const trimmedEnd = raw.replace(/[ \t]+$/, '');
-  const trailingSpace = raw.slice(trimmedEnd.length);
+  // 逆向扫描尾部空白与括号标题，避免 `[ \t]+$` 在长水平空白上二次方回溯。
+  let trimmedLen = raw.length;
+  while (trimmedLen > 0 && (raw[trimmedLen - 1] === ' ' || raw[trimmedLen - 1] === '\t')) trimmedLen -= 1;
+  const trimmedEnd = raw.slice(0, trimmedLen);
+  const trailingSpace = raw.slice(trimmedLen);
   const lastChar = trimmedEnd.at(-1);
   if (lastChar === '"' || lastChar === "'") {
     for (let index = trimmedEnd.length - 2; index > 0; index -= 1) {
@@ -80,9 +109,15 @@ function splitMarkdownLinkTarget(raw: string, workspace: ExecutorWorkspace): { t
     }
   }
   if (lastChar === ')') {
-    const parenTitle = /([ \t]+\([^()\r\n]*\))$/.exec(trimmedEnd);
-    if (parenTitle && !fileUrlExistsLocally(trimmedEnd.replace(/\s/g, encodeURIComponent), workspace)) {
-      return { target: trimmedEnd.slice(0, parenTitle.index), suffix: parenTitle[1] + trailingSpace };
+    const open = trimmedEnd.lastIndexOf('(');
+    if (open > 0
+      && (trimmedEnd[open - 1] === ' ' || trimmedEnd[open - 1] === '\t')
+      && trimmedEnd.indexOf(')', open + 1) === trimmedEnd.length - 1
+      && !/[\r\n]/.test(trimmedEnd.slice(open + 1, -1))
+      && !fileUrlExistsLocally(trimmedEnd.replace(/\s/g, encodeURIComponent), workspace)) {
+      let sep = open - 1;
+      while (sep > 0 && (trimmedEnd[sep - 1] === ' ' || trimmedEnd[sep - 1] === '\t')) sep -= 1;
+      return { target: trimmedEnd.slice(0, sep), suffix: trimmedEnd.slice(sep) + trailingSpace };
     }
   }
   return { target: trimmedEnd, suffix: trailingSpace };
@@ -143,11 +178,11 @@ function extendDelimitedFileUrl(
   const restStart = start + scheme[0].length;
   const afterScheme = value.slice(restStart);
   for (const { target, windows } of delimited) {
-    const driveLead = windows && /^[\\/]/.test(afterScheme) && !target.startsWith('//') ? 1 : 0;
-    const candidate = afterScheme.slice(driveLead, driveLead + target.length).replace(/\\/g, '/');
+    const lead = fileUrlPathLead(afterScheme, target, windows);
+    const candidate = afterScheme.slice(lead, lead + target.length).replace(/\\/g, '/');
     const compared = windows ? candidate.toLowerCase() : candidate;
     if (compared !== target) continue;
-    let end = driveLead + target.length;
+    let end = lead + target.length;
     const next = afterScheme[end];
     if (next !== undefined && next !== '/' && next !== '\\' && next !== '?' && next !== '#' && !BARE_URL_STOP.test(next)) continue;
     while (end < afterScheme.length && !BARE_URL_STOP.test(afterScheme[end])) end += 1;
@@ -163,12 +198,8 @@ function localFileUrl(value: string, workspace: ExecutorWorkspace): string {
   try {
     const url = new URL(value);
     if (url.protocol === 'file:') {
-      // 不能用本机平台的 fileURLToPath 解析另一台电脑的 Windows/POSIX URL。
-      const remote = url.hostname
-        ? '//' + url.hostname + decodeURIComponent(url.pathname)
-        : decodeURIComponent(url.pathname).replace(/^\/(?=[A-Za-z]:[\\/])/, '');
-      const local = workspace.mapAlias(remote);
-      if (local === remote) return value;
+      const local = localPathOfFileUrl(url, workspace);
+      if (local === null) return value;
       const result = pathToFileURL(local);
       result.search = url.search;
       result.hash = url.hash;
@@ -176,9 +207,8 @@ function localFileUrl(value: string, workspace: ExecutorWorkspace): string {
     }
     if ((url.protocol === 'xdt-file:' || url.protocol === 'xdt-image:') && !url.hostname && !url.searchParams.has('path')) {
       // 无 host 形态由出站收集器按本机路径读盘；括号也要编码，否则会提前闭合 Markdown 链接。
-      const remote = decodeURIComponent(url.pathname).replace(/^\/(?=[A-Za-z]:[\\/])/, '');
-      const local = workspace.mapAlias(remote);
-      if (local === remote) return value;
+      const local = localPathOfFileUrl(url, workspace);
+      if (local === null) return value;
       return url.protocol + pathToFileURL(local).href.slice('file:'.length).replace(/\(/g, '%28').replace(/\)/g, '%29');
     }
     if (url.protocol === 'xdt-file:' || url.protocol === 'xdt-audio:') {
@@ -191,6 +221,52 @@ function localFileUrl(value: string, workspace: ExecutorWorkspace): string {
     }
   } catch { /* 普通文本和无法解析的 URL 保持既有行为。 */ }
   return value;
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isUrlSchemeChar(code: number): boolean {
+  return isAsciiLetter(code)
+    || (code >= 0x30 && code <= 0x39)
+    || code === 0x2b /* + */
+    || code === 0x2d /* - */
+    || code === 0x2e /* . */;
+}
+
+/**
+ * 以 `://` 为锚点线性扫描下一个 URL：避免 `[a-z][a-z0-9+.-]*://` 在大段 Base64（ASCII 文本编码后几乎
+ * 不含 `/`）或长标识符上从每个字符位置重复向右扫描导致 O(N²) 阻塞主进程。
+ * 匹配边界与原两分支 URL 正则等价：文件链接按 Markdown 分隔符与中文标点截断，其它 URL 保留括号等字符。
+ */
+function nextUrlMatch(value: string, from: number): { start: number; raw: string; fileScheme: boolean } | null {
+  for (let searchFrom = from; ;) {
+    const sep = value.indexOf('://', searchFrom);
+    if (sep < 0) return null;
+    // `:` 不是 scheme 字符，向左扫描不超过 searchFrom，整串最坏只扫一遍。
+    let runStart = sep;
+    while (runStart > searchFrom && isUrlSchemeChar(value.charCodeAt(runStart - 1))) runStart -= 1;
+    let start = runStart;
+    while (start < sep && !isAsciiLetter(value.charCodeAt(start))) start += 1;
+    const bodyStart = sep + 3;
+    if (start < sep && bodyStart < value.length) {
+      const fileScheme = FILE_URL_SCHEMES.has(value.slice(start, sep).toLowerCase());
+      let body: RegExpExecArray | null = null;
+      if (fileScheme) {
+        FILE_URL_BODY.lastIndex = bodyStart;
+        body = FILE_URL_BODY.exec(value);
+      }
+      if (!body) {
+        OTHER_URL_BODY.lastIndex = bodyStart;
+        body = OTHER_URL_BODY.exec(value);
+      }
+      if (body) {
+        return { start, raw: value.slice(start, bodyStart + body[0].length), fileScheme };
+      }
+    }
+    searchFrom = bodyStart;
+  }
 }
 
 /** 事件正文与 MCP 文本入参共用的还原；URL、JSON 转义和源码分隔符沿用同一判据。 */
@@ -223,14 +299,15 @@ export function localText(value: string, workspace: ExecutorWorkspace, context: 
   // URL 分词会在裸空格处截断路径，Markdown 文件链接先按括号取完整地址；未映射的保持原文。
   value = replaceMarkdownFileLinks(value, workspace);
   // URL 单独解析；HTTP 与媒体仓标识不得被普通路径替换改写。
+  const first = nextUrlMatch(value, 0);
+  if (!first) return workspace.mapTextFromAgent(value, context);
   const parts: string[] = [];
   let end = 0;
-  for (const match of value.matchAll(URL_TEXT)) {
-    const start = match.index!;
-    if (start < end) continue;
-    let raw = match[0];
-    let mapped = localFileUrl(raw, workspace);
-    if (mapped === raw && FILE_URL_SCHEME.test(raw)) {
+  for (let match: ReturnType<typeof nextUrlMatch> = first; match; match = nextUrlMatch(value, end)) {
+    const { start, fileScheme } = match;
+    let { raw } = match;
+    let mapped = fileScheme ? localFileUrl(raw, workspace) : raw;
+    if (fileScheme && mapped === raw) {
       const extended = extendDelimitedFileUrl(value, start, raw, workspace);
       if (extended) {
         raw = extended.raw;
@@ -300,8 +377,7 @@ function isBareFileUrlEnded(suffix: string, workspace: ExecutorWorkspace): boole
   if (!delimited.length) return true;
   const normalized = suffix.replace(/^localhost(?=[\\/])/i, '');
   for (const { target, windows } of delimited) {
-    const driveLead = windows && /^[\\/]/.test(normalized) && !target.startsWith('//') ? 1 : 0;
-    const body = normalized.slice(driveLead).replace(/\\/g, '/');
+    const body = normalized.slice(fileUrlPathLead(normalized, target, windows)).replace(/\\/g, '/');
     const compared = windows ? body.toLowerCase() : body;
     if (target.startsWith(compared)) return false;
     if (compared.startsWith(target)) {

@@ -9,7 +9,6 @@ import {
   subscribeMobileAuthOwner,
 } from "@/auth/authOwnerGeneration";
 import { useDeviceLink, type DeviceLinkInvokeOptions } from "@/device-link/DeviceLinkContext";
-import { parseSharedTaskPeer } from "@cindy/device-link";
 import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import {
   describeOutboxEnqueueRefusal,
@@ -30,14 +29,10 @@ import {
   cleanupOutboxResources,
 } from "./mobileDurableOutbox";
 import {
-  durableOutboxUploadUri,
   initializeComposerAttachmentStage,
   initializeOutboxFiles,
 } from "./durableOutboxFiles";
-import {
-  uploadMobileAttachmentFromFile,
-  discardMobileUploadedAttachment,
-} from "./mobileAttachmentUpload";
+import { uploadRetainedAttachment } from "./newSessionAttachmentUploads";
 import {
   buildRemoteCreateSessionOptions,
   normalizeCreateSessionResult,
@@ -72,7 +67,7 @@ import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
 import type { DurableOutboxRecord } from "./durableOutbox";
-import type { RemoteSession } from "./types";
+import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
   clearOutboxSessionHandoffs,
@@ -122,9 +117,9 @@ export function MobileOutboxBridge() {
     const needsReconciliation = (record: DurableOutboxRecord) =>
       outboxNeedsReconciliation(record,
         findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
-    // Learned from this host's own projection / enqueue replies. A first send in
-    // a task whose boundary is known needs no projection round trip.
-    const durableHosts = new Map<string, number>();
+    // A Host can support durable input for only some tasks. Reuse evidence from
+    // this task and connection when its clear boundary is also known.
+    const durableTasks = new Map<string, number>();
     const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
     // What a host answered belongs to the connection it answered on: a host that
     // restarted or was replaced by an older build must be asked again.
@@ -135,10 +130,11 @@ export function MobileOutboxBridge() {
     const learnProjection = (r: DurableOutboxRecord, projection: unknown, epoch: number) => {
       if (!projection || typeof projection !== 'object') return;
       const value = projection as { inputDeliveryVersion?: unknown; clearBoundaryMs?: unknown };
-      if (value.inputDeliveryVersion === 1) durableHosts.set(r.deviceId, epoch);
+      const key = outboxSessionKey(r);
+      if (value.inputDeliveryVersion === 1) durableTasks.set(key, epoch);
       if (value.clearBoundaryMs === null
         || (typeof value.clearBoundaryMs === 'number' && Number.isFinite(value.clearBoundaryMs))) {
-        knownClearBoundaries.set(outboxSessionKey(r), { epoch, value: value.clearBoundaryMs });
+        knownClearBoundaries.set(key, { epoch, value: value.clearBoundaryMs });
       }
     };
     const { hidden, invokeOwned, readSessionOnce, canRun, sessionPolicy } = createOutboxSessionAccess({
@@ -283,8 +279,9 @@ export function MobileOutboxBridge() {
       },
       knownProjection: (r) => {
         const epoch = connectionEpochFor(r.deviceId);
-        if (durableHosts.get(r.deviceId) !== epoch) return undefined;
-        let boundary = knownClearBoundaries.get(outboxSessionKey(r));
+        const key = outboxSessionKey(r);
+        if (durableTasks.get(key) !== epoch) return undefined;
+        let boundary = knownClearBoundaries.get(key);
         if (boundary?.epoch !== epoch) {
           const handedOffBoundary = peekOutboxSessionClearBoundary({
             accountKey: owner.accountKey,
@@ -295,7 +292,7 @@ export function MobileOutboxBridge() {
           });
           if (handedOffBoundary === undefined) return undefined;
           boundary = { epoch, value: handedOffBoundary };
-          knownClearBoundaries.set(outboxSessionKey(r), boundary);
+          knownClearBoundaries.set(key, boundary);
         }
         return {
           ...EMPTY_INPUT_PROJECTION,
@@ -370,38 +367,8 @@ export function MobileOutboxBridge() {
           r.deviceId,
         );
       },
-      upload: async (r, upload) => {
-        const token = await latest.current.auth.getAccessToken();
-        guard();
-        if (!mobileDurableOutbox.getSnapshot().includes(r))
-          throw new Error("OUTBOX_STALE_WRITE");
-        const attachment = await uploadMobileAttachmentFromFile(
-          upload,
-          durableOutboxUploadUri(r, upload),
-          {
-            token,
-            deviceId: r.deviceId,
-            sharedTaskId: parseSharedTaskPeer(r.deviceId)?.sharedTaskId,
-            isActive: () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r),
-          },
-        );
-        if (!isCurrent() || !mobileDurableOutbox.getSnapshot().includes(r)) {
-          // Use the captured credential for this old owner's object, never a new account's token.
-          discardMobileUploadedAttachment(attachment, {
-            getToken: async () => token,
-          });
-          throw new Error("OUTBOX_OWNER_CHANGED");
-        }
-        return upload.annotated
-          ? {
-              ...attachment,
-              annotated: true,
-              ...(upload.annotationRegions?.length
-                ? { annotationRegions: upload.annotationRegions }
-                : {}),
-            }
-          : attachment;
-      },
+      upload: (r, upload) => uploadRetainedAttachment(r, upload, () => latest.current.auth.getAccessToken(),
+        () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r)),
       onHandedOff: endNewSessionBackgroundDelivery,
       validateResource: async (r, ref) => {
         await latest.current.link.openLink(r.deviceId);
@@ -433,14 +400,23 @@ export function MobileOutboxBridge() {
         );
         return projection;
       },
-      cancel: async (r) => {
+      retainedInView: (r) => remoteSessionStore.getSessionDeviceId(r.item.sessionId) === r.deviceId
+        && remoteSessionStore.getInputProjection(r.item.sessionId).unsentInputs?.some(
+          ({ item }) => item.clientId === r.item.clientId,
+        ) === true,
+      cancel: async (r, unsentGeneration) => {
+        const apply = unsentGeneration ? bindOutboxProjection(
+          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+        ) : undefined;
         const result = await invokeOwned(r)<{
           inputDeliveryCancelled?: boolean;
-        }>(r.deviceId, "maker:input:remove", [
+        } & InputProjection>(r.deviceId, "maker:input:remove", [
           r.item.sessionId,
-          r.item.clientId,
-          { durableDelivery: true },
+          unsentGeneration ? null : r.item.clientId,
+          unsentGeneration ? { unsentInput: { action: 'delete', clientId: r.item.clientId, generation: unsentGeneration } }
+            : { durableDelivery: true },
         ]);
+        if (apply && isCurrent()) apply(result);
         return result.inputDeliveryCancelled === true;
       },
       history: async (r, fresh) => {

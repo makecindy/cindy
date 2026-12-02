@@ -95,6 +95,6 @@ describe('session activity projection', () => {
     expect(getSessionArchivedActivityAt({ ...base, archivedAt: null })).toBe(base.lastActivityAt);
     expect(getSessionArchivedActivityAt({ ...base, archivedAt: undefined, lastActivityAt: null })).toBe(base.userSendAt);
     expect(getSessionArchivedActivityAt({ updatedAt: base.updatedAt })).toBe(base.updatedAt);
-    expect(getSessionArchivedActivityAt({})).toBeUndefined();
+    expect(getSessionArchivedActivityAt({ updatedAt: undefined })).toBeUndefined();
   });
 });

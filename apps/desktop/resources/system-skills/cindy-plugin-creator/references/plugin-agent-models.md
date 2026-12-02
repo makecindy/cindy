@@ -33,8 +33,10 @@ button.addEventListener('click', async () => {
     anchor: { x, y, width, height },
     // initial: savedRoute,
     // allowRemote: false, // 默认 true；只能消费本机配置的调用方须显式关闭。
+    // ...(window.cindyUI.supportsClearOption ? { clearOption: { label: '跟随当前任务', selected: !savedRoute } } : {}),
   });
-  if (result.ok) savedRoute = result.route; // 完整保存，包括可选 agentDeviceId。
+  if (result.ok && result.cleared) savedRoute = null;
+  else if (result.ok) savedRoute = result.route; // 完整保存，包括可选 agentDeviceId / modelGroup。
 });
 ```
 
@@ -71,7 +73,11 @@ if (selected.ok) {
 }
 ```
 
-成功：`{ok:true,route:{agentKind,providerId,model,effort,fastMode,agentDeviceId?}}`。
+成功：`{ok:true,route:{agentKind,providerId,model,effort,fastMode,agentDeviceId?,modelGroup?}}`。
+用户选的是智能路由（包括合并了整个供应商的路由）时带 `modelGroup`（路由 id），其余字段是路由此刻选中的来源，
+也是路由被删或暂时选不出来源时的回落；`agentKind` 可能是插件引擎 `acp`。原样保存并交给 `cindy.tasks`：
+新建任务由路由选来源并纳入它的托管，续用同一路由的任务不再重新选。无参 `/agent-models` 的可选 `modelGroups`
+列出用户自建的路由（`id`、`name` 等，仅作展示）；合并供应商的路由不在其中，按它代表的模型名显示。
 `allowRemote:true` 显式开启同账号电脑与供应商分享；未传时保持本机选择，远程答案也会被拒绝。
 `agentDeviceId` 相对插件执行电脑；省略表示该电脑，`share:<shareId>` 表示其收到的供应商分享。
 本机、远程 Desktop 设置页与手机选择器使用同一来源语义，调用方须完整保存并回传；
@@ -79,7 +85,7 @@ if (selected.ok) {
 `tasks.capabilities().remoteRoutes:true` 表示自建任务的 create、setModel、发送、结果与取消
 支持此字段；缺少该标记时须显式 `allowRemote:false`，不能删掉来源后执行。
 `will-start-task` 路由继续支持此字段。
-`agentKind` 为 `cc | codex | pi`，`effort` 为空串表示未指定，
+`agentKind` 为 `cc | codex | pi | acp`（`acp` 是插件引擎：`providerId` 以 `acp-plugin:` 开头，`fastMode` 恒为 false），`effort` 为空串表示未指定，
 `fastMode` 为布尔值或 `"ultrafast"`。保留完整组合，不根据模型名重新猜来源或引擎。
 失败：`{ok:false,errorCode,message}`；`CANCELLED` 表示本次选择已取消，
 `BUSY` 表示已有选择器，`UNAVAILABLE` 表示没有可用宿主页面，
