@@ -1619,7 +1619,13 @@ describe('ModelSelector trigger variants', () => {
 
   // Unit: the saved route is unchanged while its first account model read times out.
   // A complete empty list and a failed read previously rendered the same red error.
+  // Windows CI run 46749184550: finding the retry button did not mean discovery had
+  // settled. Hold the opening read in flight to cover that missing lifecycle boundary
+  // through the real selector, then retry and select from the confirmed catalog.
   it('keeps Astra identifiable and retries an unconfirmed subscription catalog', async () => {
+    let finishAutoRefresh!: (value: { ok: true }) => void;
+    const autoRefresh = new Promise<{ ok: true }>((resolve) => { finishAutoRefresh = resolve; });
+    requestProviderModelsAutoRefresh.mockImplementationOnce(() => autoRefresh);
     const source = { id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], routing: { codex: {} } };
     providersRef.providers = [{
       ...source, connected: false, subscriptionReadUnavailable: true, subscriptionModelsConfirmedAt: 123,
@@ -1634,13 +1640,26 @@ describe('ModelSelector trigger variants', () => {
     const view = render(React.createElement(ModelSelector, props));
     const trigger = screen.getByRole('button', { name: /模型列表暂未更新.*Astra from last confirmed list/i });
     fireEvent.click(trigger);
-    const retry = await screen.findByRole('button', { name: '重新读取模型' });
+    const retry = await screen.findByRole<HTMLButtonElement>('button', { name: '重新读取模型' });
+    expect(requestProviderModelsAutoRefresh).toHaveBeenCalledOnce();
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => { finishAutoRefresh({ ok: true }); await autoRefresh; });
+    await waitFor(() => { expect(retry.disabled).toBe(false); });
     await act(async () => { fireEvent.click(retry); });
     expect(refresh).toHaveBeenCalledWith('openai');
+    expect(refresh).toHaveBeenCalledOnce();
     expect(props.onReconnectSource).not.toHaveBeenCalled();
-    providersRef.providers = [{ ...source, models: { codex: [{ id: props.modelId, name: 'GPT-6.2 Astra', efforts: ['high'] }] } }];
+    providersRef.providers = [{ ...source, models: { codex: [
+      { id: props.modelId, name: 'GPT-6.2 Astra', efforts: ['high'] },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['high'] },
+    ] } }];
     view.rerender(React.createElement(ModelSelector, { ...props, sourceDisconnected: false }));
     expect(screen.getByRole('button', { name: /Select model.*GPT-6.2 Astra/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重新读取模型' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /GPT-6.2 Sol/ })); });
+    expect(props.onModelChange).toHaveBeenCalledWith('gpt-6.2-sol');
   });
 
   // Unit: a model read that could not reach the provider names the connection, not a stale list.
