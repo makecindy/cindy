@@ -36,6 +36,7 @@ import ts from 'typescript';
 
 import { describe, expect, it, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import { isIndependentSchedulerOrigin } from '../queuedInputOrigin.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
@@ -283,6 +284,7 @@ function botTaskDispatchHarness(
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
+    isIndependentSchedulerOrigin,
     toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
@@ -1143,6 +1145,140 @@ describe('idle forwarded request authorization', () => {
     binding = null;
     await tagDirectSessionModelGroupInput(id, captured[0].createOpts);
     expect(modelGroupInputs.has(captured[0].createOpts)).toBe(false);
+  });
+
+  // 测试价值：验证 createDefaults 路径（脚本自动化 sessions.dispatch）在携带 modelGroup 与无 runId 的
+  // scheduler origin 时按智能路由选路、绑定持续托管、写消息 origin 并在首轮直发挂 recoveryItem 以支持
+  // 首轮过载/限额故障接替；依据 model-groups.md §6.3 与 2026-12-02 实机问题；生产入口 sendToSessionInternal；
+  // 最小失败输入为带 createDefaults + modelGroup + scheduler origin 的新建请求；tier: guard。
+  it('routes createDefaults sessions through modelGroup and preserves scheduler origin with direct recovery', async () => {
+    const origin = { kind: 'scheduler', scheduleId: 'sched-xdt', scheduleName: 'XDT PR 自动审核' };
+    const openedBodies: Array<Record<string, unknown>> = [];
+    const bootstrappedOpts: Array<Record<string, unknown>> = [];
+    const persistedMeta: Array<Record<string, unknown>> = [];
+    const pinned: Array<[string, string, string | undefined]> = [];
+    const capturedRecovery: Array<{ origin?: unknown; createOpts: object }> = [];
+    const taggedSessions: string[] = [];
+
+    const prepare = vi.fn(async () => ({
+      token: 'mg-token-1',
+      route: {
+        agentKind: 'cc',
+        model: 'claude-sonnet-5-5',
+        providerId: 'anthropic',
+        effort: 'xhigh',
+        fastMode: false,
+        agentDeviceId: null,
+        accountId: 'acct-1',
+      },
+    }));
+
+    const directSendOpts: Array<Record<string, unknown>> = [];
+    const runtime = {
+      id: 'script-child', agentKind: 'claude-code', remoteHostId: null,
+      isTurnRunning: () => false, getStatus: () => 'active', getTurnGeneration: () => 1,
+      stablePermissionModeState: { mode: 'bypassPermissions', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+      send: async (_msg: unknown, opts: { onAccepted?: () => Promise<void>; onDispatching?: () => void } & Record<string, unknown>) => {
+        directSendOpts.push(opts);
+        await opts.onAccepted?.();
+        opts.onDispatching?.();
+        return { accepted: true };
+      },
+    };
+
+    const h = botTaskDispatchHarness({}, {}, {
+      assertDesktopSendDispatched,
+      modelGroupSessionStart: { prepare },
+      pinRoutedLocalSource: async (sessionId: string, providerId: string, accountId?: string) => {
+        pinned.push([sessionId, providerId, accountId]);
+      },
+      sessionQueueOriginForDispatcher: (input: { explicitOrigin?: unknown }) => input.explicitOrigin,
+      openSession: async (input: { body: Record<string, unknown> }, create: (row: Record<string, unknown>, guard: () => Promise<void>) => Promise<unknown>) => {
+        openedBodies.push(input.body);
+        const row = { id: 'script-child', ...input.body };
+        return { row, value: await create(row, async () => {}) };
+      },
+      bootstrapSession: async (opts: Record<string, unknown>) => {
+        bootstrappedOpts.push(opts);
+        return { session: runtime };
+      },
+      persistUserTurnMessage: async (_sid: string, msg: { agentMeta?: Record<string, unknown> }) => {
+        if (msg.agentMeta) persistedMeta.push(msg.agentMeta);
+      },
+      broadcastSessionCreated: () => {},
+      inputCoordinator: {
+        ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+        getInputAbortSignal: () => new AbortController().signal,
+        rememberDirectSessionInput: (_rt: object, _gen: number, item: { origin?: unknown; createOpts: object }) => {
+          capturedRecovery.push(item);
+          return () => {};
+        },
+      },
+      buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+      tagDirectSessionModelGroupInput: async (sessionId: string) => { taggedSessions.push(sessionId); },
+    });
+
+    const res = await h.sendToSessionInternal({
+      message: 'check PR #662',
+      title: 'XDT PR #662 合入收尾',
+      origin,
+      modelGroup: 'group-worker',
+      autoReviewUserText: { kind: 'agent-request' },
+      createDefaults: {
+        agentKind: 'codex',
+        model: '',
+        providerId: null,
+        workingDir: '/tmp/xdt-ops',
+        workspaceKind: 'project',
+        projectDir: '/tmp/xdt',
+        permissionMode: 'bypassPermissions',
+        modelGroupLocalOnly: true,
+      },
+    });
+
+    expect(res).toMatchObject({
+      ok: true,
+      targetSessionId: 'script-child',
+      agentKind: 'claude-code',
+      wakeKind: 'created',
+      modelGroup: 'group-worker',
+    });
+    expect(prepare).toHaveBeenCalledWith('group-worker', {
+      keptModelName: 'codex',
+      scheduled: true,
+      localOnly: true,
+    });
+    expect(openedBodies[0]).toMatchObject({
+      agentKind: 'cc',
+      model: 'claude-sonnet-5-5',
+      providerId: 'anthropic',
+      effort: 'xhigh',
+    });
+    expect(bootstrappedOpts[0]).toMatchObject({ modelGroupStart: 'mg-token-1' });
+    expect(pinned).toEqual([['script-child', 'anthropic', 'acct-1']]);
+    expect(persistedMeta[0]).toMatchObject({ origin });
+    expect(directSendOpts[0]).toMatchObject({ origin });
+    expect(capturedRecovery).toHaveLength(1);
+    expect(capturedRecovery[0]?.origin).toEqual(origin);
+    expect(taggedSessions).toEqual(['script-child']);
+
+    // When modelGroup has no available candidate and createDefaults has no fallback model, fail closed.
+    prepare.mockResolvedValueOnce({ token: 'mg-token-empty' } as never);
+    const unavailable = await h.sendToSessionInternal({
+      message: 'check PR #663',
+      origin,
+      modelGroup: 'group-worker',
+      autoReviewUserText: { kind: 'agent-request' },
+      createDefaults: {
+        agentKind: 'codex',
+        model: '',
+        providerId: null,
+        workingDir: '/tmp/xdt-ops',
+        permissionMode: 'bypassPermissions',
+      },
+    });
+    expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
   });
 
   // 2026-10-27 / unit: a new recipient must accept the same durable provenance as
