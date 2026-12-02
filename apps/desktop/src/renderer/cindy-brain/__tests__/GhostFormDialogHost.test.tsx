@@ -387,4 +387,73 @@ describe('GhostFormDialogHost', () => {
       },
     });
   });
+
+  it('智能路由选路在途时阻止保存旧值，解析完成或被新选择取代后再恢复保存', async () => {
+    const spec: GhostFormSpec = {
+      title: '选路中',
+      description: null,
+      fields: [
+        { type: 'model', key: 'route', label: '模型', hint: null, placeholder: null, clearLabel: '跟随项目设置', allowRemote: false, required: false },
+      ],
+      values: { route: null },
+      submitText: null,
+      cancelText: null,
+      action: null,
+    };
+
+    let finishFirst!: (result: ModelGroupResolveResult | null) => void;
+    mocks.resolveModelGroup.mockImplementationOnce(
+      () => new Promise<ModelGroupResolveResult | null>((resolve) => { finishFirst = resolve; }),
+    );
+    open('r-resolving', spec);
+
+    const saveBtn = screen.getByRole('button', { name: 'settings.ghosts.form.save' }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+
+    // 启动慢选路：保存按钮立即禁用，点保存不能提前提交旧值 null；取消按钮仍可用
+    fireEvent.click(screen.getByRole('button', { name: 'pick-group-模型' }));
+    expect(saveBtn.disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'settings.ghosts.form.cancel' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(saveBtn);
+    expect(resolveForm).not.toHaveBeenCalled();
+
+    // 选路完成后恢复保存，并提交解析出的新路由
+    await act(async () => {
+      finishFirst({
+        outcome: 'routed',
+        route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false },
+      } as unknown as ModelGroupResolveResult);
+    });
+    expect(saveBtn.disabled).toBe(false);
+
+    // 再起一次慢选路，中途改点普通模型：应立即释放等待、不被旧请求卡住保存
+    let finishSecond!: (result: ModelGroupResolveResult | null) => void;
+    mocks.resolveModelGroup.mockImplementationOnce(
+      () => new Promise<ModelGroupResolveResult | null>((resolve) => { finishSecond = resolve; }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'pick-group-模型' }));
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '模型' }));
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      finishSecond({
+        outcome: 'routed',
+        route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-7', effort: 'max', fastMode: false },
+      } as unknown as ModelGroupResolveResult);
+    });
+
+    fireEvent.click(saveBtn);
+    expect(resolveForm).toHaveBeenCalledWith('r-resolving', {
+      outcome: 'submit',
+      values: {
+        route: {
+          agentKind: 'codex',
+          providerId: 'openai',
+          model: 'gpt-5.4',
+          effort: 'high',
+          fastMode: false,
+        },
+      },
+    });
+  });
 });

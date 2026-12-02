@@ -186,12 +186,15 @@ function GhostFormModelFieldControl({
   value,
   modelGroupsConfig,
   onChange,
+  onResolvingChange,
 }: {
   control: FormFieldControlProps;
   field: GhostFormModelField;
   value: PluginModelPickerRoute | null;
   modelGroupsConfig: ModelGroupsConfig;
   onChange: (value: PluginModelPickerRoute | null) => void;
+  /** 异步解析智能路由期间通知表单阻止保存，避免选路未完成就提交旧值。 */
+  onResolvingChange: (delta: 1 | -1) => void;
 }) {
   const { t } = useTranslation();
   const route = value && (field.allowRemote || !value.agentDeviceId) ? value : null;
@@ -213,15 +216,28 @@ function GhostFormModelFieldControl({
     : null;
   const pickSeq = useRef(0);
   const mounted = useRef(true);
+  const activeResolves = useRef(new Set<number>());
+  const onResolvingChangeRef = useRef(onResolvingChange);
+  onResolvingChangeRef.current = onResolvingChange;
+
+  const finishResolve = (seq: number) => {
+    if (activeResolves.current.delete(seq)) onResolvingChangeRef.current(-1);
+  };
+  const clearPendingResolves = () => {
+    for (const seq of [...activeResolves.current]) finishResolve(seq);
+  };
+
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      clearPendingResolves();
     };
   }, []);
 
   const apply = (next: PluginModelPickerRoute | null) => {
     pickSeq.current += 1;
+    clearPendingResolves();
     onChange(next);
   };
 
@@ -258,6 +274,9 @@ function GhostFormModelFieldControl({
     context?: { effort?: string; fastMode?: true | 'ultrafast' },
   ): Promise<boolean> => {
     const seq = ++pickSeq.current;
+    clearPendingResolves();
+    activeResolves.current.add(seq);
+    onResolvingChangeRef.current(1);
     let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
     try {
       resolved = await resolveModelGroup(
@@ -267,6 +286,8 @@ function GhostFormModelFieldControl({
       );
     } catch {
       resolved = null;
+    } finally {
+      finishResolve(seq);
     }
     if (!mounted.current || seq !== pickSeq.current) return false;
     if (resolved?.outcome !== 'routed' || (!field.allowRemote && resolved.route.agentDeviceId)) {
@@ -412,6 +433,10 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   });
   const [showErrors, setShowErrors] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [pendingResolves, setPendingResolves] = useState(0);
+  const resolving = pendingResolves > 0;
+  const onModelResolvingChange = (delta: 1 | -1) =>
+    setPendingResolves((count) => Math.max(0, count + delta));
   // 表单卸载(保存、取消、被 main 撤销)时取消还开着的二次确认,并拦住它的旧回调。
   const lifetime = useRef(new AbortController());
   useEffect(() => {
@@ -447,6 +472,7 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   };
 
   const save = () => {
+    if (confirming || resolving) return;
     const unfilled = ghostFormMissingRequired(spec.fields, values);
     if (unfilled.length) {
       setShowErrors(true);
@@ -541,6 +567,7 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
                 value={isPluginModelPickerRoute(value) ? value : null}
                 modelGroupsConfig={modelGroupsConfig}
                 onChange={onChange}
+                onResolvingChange={onModelResolvingChange}
               />
             )}
           </FormField>
@@ -698,7 +725,7 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
               <Button variant="secondary" size="lg" palette="confirmation" disabled={confirming} onClick={() => onDone({ outcome: 'cancel' })}>
                 {spec.cancelText ?? t('settings.ghosts.form.cancel')}
               </Button>
-              <Button variant="primary" size="lg" palette="confirmation" className="min-w-[96px]" disabled={confirming} onClick={save}>
+              <Button variant="primary" size="lg" palette="confirmation" className="min-w-[96px]" disabled={confirming || resolving} onClick={save}>
                 {spec.submitText ?? t('settings.ghosts.form.save')}
               </Button>
             </div>

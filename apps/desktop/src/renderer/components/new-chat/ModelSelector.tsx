@@ -2268,7 +2268,10 @@ function ModelSelectorContentView({
     [modelGroupsProp, mergedSourceRoutesEnabled, deviceModelGroupChoices],
   );
   const modelGroupRows = useModelGroupPickerRows(modelGroups?.config ?? MODEL_GROUPS_DEFAULTS);
-  const favoriteModelGroupCount = useFavoriteModelGroupCount(modelGroups?.config ?? MODEL_GROUPS_DEFAULTS);
+  const favoriteModelGroupCount = useFavoriteModelGroupCount(
+    modelGroups?.config ?? MODEL_GROUPS_DEFAULTS,
+    preferenceStore?.modelGroupFavorites?.items,
+  );
   // 目录还在读或读取失败的其他电脑(分享不算):收藏区里它们的收藏置灰列出,不当作模型已下架。
   const remoteAgentUnavailableDeviceIds = useMemo(
     () =>
@@ -4194,12 +4197,14 @@ function ModelSelectorContentView({
                       variant={query.trim() ? 'search' : 'all'}
                       activeEffort={activeRouteEffort ?? null}
                       overlayClassName={overlayContentClassName}
+                      favoritesOverride={preferenceStore?.modelGroupFavorites}
                     />
                   )}
                   {/* 搜索时也列出其他电脑命中的模式，每台一段、标题带电脑名(不搜索时它们在各自那一格) */}
                   {modelGroups && query.trim() && deviceModelGroupChoices.map((device) => (
                     <ModelGroupsPickerSection key={`model-groups:${device.deviceId}`} picker={modelGroups} query={query}
-                      deviceId={device.deviceId} onPicked={() => onDismiss?.()} variant="search" />
+                      deviceId={device.deviceId} onPicked={() => onDismiss?.()} variant="search"
+                      favoritesOverride={preferenceStore?.modelGroupFavorites} />
                   ))}
                 </>
               ),
@@ -4217,6 +4222,7 @@ function ModelSelectorContentView({
                   onPicked={() => onDismiss?.()}
                   activeEffort={activeRouteEffort ?? null}
                   overlayClassName={overlayContentClassName}
+                  favoritesOverride={preferenceStore?.modelGroupFavorites}
                 />
               ),
               modelGroupsAutoView: (
@@ -4227,6 +4233,7 @@ function ModelSelectorContentView({
                   hideSectionTitle
                   activeEffort={activeRouteEffort ?? null}
                   overlayClassName={overlayContentClassName}
+                  favoritesOverride={preferenceStore?.modelGroupFavorites}
                 />
               ),
             } : {})}
@@ -4270,6 +4277,7 @@ function ModelSelectorContentView({
                       variant="favorites"
                       activeEffort={activeRouteEffort ?? null}
                       overlayClassName={overlayContentClassName}
+                      favoritesOverride={preferenceStore?.modelGroupFavorites}
                     />
                   )}
                 </>
@@ -4282,7 +4290,8 @@ function ModelSelectorContentView({
               // 其他电脑自己的模式：每台一格，排进那台电脑那一段；由那台选来源(model-groups.md §6.3)。
               deviceModelGroupTabs: deviceModelGroupChoices.map((device) => ({ deviceId: device.deviceId, name: device.name })),
               renderDeviceModelGroups: (deviceId: string) => (
-                <ModelGroupsPickerSection picker={modelGroups} query="" deviceId={deviceId} onPicked={() => onDismiss?.()} />
+                <ModelGroupsPickerSection picker={modelGroups} query="" deviceId={deviceId} onPicked={() => onDismiss?.()}
+                  favoritesOverride={preferenceStore?.modelGroupFavorites} />
               ),
             } : {})}
             {...(effectivePluginEngines && effectivePluginEngines.engines.length > 0 ? {
