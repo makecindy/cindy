@@ -69,6 +69,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  canRecoverDirectSessionOrigin,
   isIndependentSchedulerOrigin,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -654,7 +655,7 @@ export interface AgentInputCoordinatorDeps {
    * attemptToken is an existing automatic recovery owner: stash once in its
    * bookkeeping instead of persisting an error that recovery is still handling.
    */
-  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => void;
+  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => string | void;
   /** 已落库但 vendor reject：宿主可关掉卡住的原生会话，等用户重试再换窗。 */
   onPersistedSendRejected?: (
     sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean,
@@ -1498,8 +1499,7 @@ export class AgentInputCoordinator {
   rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
     modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>,
     options?: { allowTrustedHostDirect?: boolean }): () => void {
-    const trustedOrigin = item.origin?.kind === 'session'
-      || isIndependentSchedulerOrigin(item.origin)
+    const trustedOrigin = canRecoverDirectSessionOrigin(item.origin)
       || Boolean(item.sourcePlugin)
       || options?.allowTrustedHostDirect === true;
     if (item.createOpts.orcaRole || !trustedOrigin) return () => {};
@@ -5152,10 +5152,22 @@ export class AgentInputCoordinator {
    * The live event delivers the ID; future projection reads must retain the same identity.
    * Keep the message with it so a different dispatch/sticky error cannot inherit the row.
    */
-  bindErrorPersistId(sessionId: string, persistId: string, message: string): void {
+  bindErrorPersistId(
+    sessionId: string,
+    persistId: string,
+    message: string,
+    opts?: { emit?: boolean },
+  ): void {
     const state = this.states.get(sessionId);
-    if (!persistId || !message || !state?.error || state.error !== message) return;
-    state.errorPersistBinding = { message, persistId };
+    if (!persistId || !message || !state?.error) return;
+    const redactedStateError = redactSensitiveText(state.error);
+    const redactedMessage = redactSensitiveText(message);
+    if (state.error !== message && redactedStateError !== message && redactedStateError !== redactedMessage) return;
+    const changed =
+      state.errorPersistBinding?.persistId !== persistId ||
+      state.errorPersistBinding?.message !== state.error;
+    state.errorPersistBinding = { message: state.error, persistId };
+    if (opts?.emit && changed) this.emit(sessionId);
   }
 
   /**
@@ -9319,7 +9331,7 @@ export class AgentInputCoordinator {
     return state.pendingQueue.find(item => item.clientId === recovery.clientId);
   }
 
-  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number): void {
+  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string): void {
     const state = this.getState(sessionId);
     if (attemptToken !== undefined && state.autoResumeAttemptToken !== attemptToken) {
       return;
@@ -9335,6 +9347,13 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(state);
       if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
     }
+    const canBindPersistId = Boolean(
+      persistId &&
+      state.error &&
+      (!message ||
+        state.error === message ||
+        redactSensitiveText(state.error) === redactSensitiveText(message)),
+    );
     if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
     if (
       state.activeTurn === null &&
@@ -9345,6 +9364,9 @@ export class AgentInputCoordinator {
       // that attempt ends, the runner settles the failed run; keeping Retry
       // here would block every later fire (and replay outside run accounting).
       this.setActiveTurnRecovery(state, state.recovery.item, { persistedFailure: true });
+      if (canBindPersistId) {
+        state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+      }
       // Reuse normal scheduler failure settlement, including its bounded wait
       // for a paired done, so an old terminal cannot clear the next turn.
       this.markPendingExternalTerminalDone(sessionId, state);
@@ -9352,9 +9374,17 @@ export class AgentInputCoordinator {
       this.scheduleDrainAfterExternalTurnSettles(sessionId, 'scheduler-auto-resume-abandoned');
       return;
     }
+    const boundPersistId = Boolean(
+      canBindPersistId &&
+      (state.errorPersistBinding?.persistId !== persistId ||
+        state.errorPersistBinding?.message !== state.error),
+    );
+    if (boundPersistId) {
+      state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+    }
     // cancelPreparedAutoResume 已为队列 / active 变化 emit；纯退避态仍需
     // 单独投影接管结束。没有任何接管状态时保持既有 no-op 语义。
-    if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage)) this.emit(sessionId);
+    if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage || boundPersistId)) this.emit(sessionId);
   }
 
   private notifyUndispatchedUserTurn(
@@ -9457,8 +9487,13 @@ export class AgentInputCoordinator {
   private persistTerminalSendError(sessionId: string, message: string, attemptToken?: number): void {
     if (!message.trim()) return;
     try {
-      if (attemptToken === undefined) this.deps.persistTerminalSendError?.(sessionId, message);
-      else this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
+      const persistId =
+        attemptToken === undefined
+          ? this.deps.persistTerminalSendError?.(sessionId, message)
+          : this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
+      if (typeof persistId === 'string' && persistId) {
+        this.bindErrorPersistId(sessionId, persistId, message);
+      }
     } catch (err) {
       log.warn('persistTerminalSendError failed', {
         sessionId,

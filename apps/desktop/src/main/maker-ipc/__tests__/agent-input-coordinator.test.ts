@@ -3011,6 +3011,50 @@ describe('AgentInputCoordinator persisted error identity', () => {
     h.coordinator.onTurnEvent(sid, 'error', 'another failure');
     expect(h.coordinator.getProjection(sid).errorPersistId).toBeUndefined();
   });
+
+  // 测试价值：验证延迟/压住补落（abandonAutoResume、persistTerminalSendError、provider-group 延后绑定）
+  // 都会把落库行 id 写进投影 errorPersistId，且脱敏前后文案能对上，避免关闭实时横幅后弹出第二层尾部错误横幅；
+  // 此前仅实时 sessionEventDelivery 调 bindErrorPersistId，其余三路均遗漏；生产入口 AgentInputCoordinator；
+  // 最小失败输入为 abandonAutoResume / persistTerminalSendError / bindErrorPersistId({ emit: true })；tier: unit。
+  it('binds errorPersistId across abandonAutoResume, persistTerminalSendError, and deferred emit bindings', async () => {
+    const h = createHarness();
+    h.persistTerminalSendError.mockReturnValue('send-err-row');
+    const sid = 'deferred-error-identity';
+
+    // 1. bindErrorPersistId({ emit: true }) matches redacted text and emits updated projection
+    h.coordinator.onTurnEvent(sid, 'error', 'failed api_key=private-test-value');
+    const projectionsBeforeBind = h.projections.length;
+    h.coordinator.bindErrorPersistId(sid, 'held-row', 'failed api_key=[REDACTED]', { emit: true });
+    expect(h.coordinator.getProjection(sid).errorPersistId).toBe('held-row');
+    expect(h.projections.length).toBeGreaterThan(projectionsBeforeBind);
+    expect(latestProjection(h.projections).errorPersistId).toBe('held-row');
+    h.coordinator.clearError(sid);
+
+    // 2. abandonAutoResume carries persisted error row id into the surfaced projection
+    const sidAuto = 'deferred-auto-resume-identity';
+    const takeoverInfo = { attempt: 1, maxAttempts: 5, sessionTotal: 1, reason: 'upstream-overload' };
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover(takeoverInfo);
+    h.coordinator.enqueue(sidAuto, makeItem('u1', 'work'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sidAuto, 'error', 'Selected model is at capacity.', { reason: 'upstream-overload' });
+    expect(h.coordinator.getProjection(sidAuto).error).toBeNull();
+    h.coordinator.abandonAutoResume(sidAuto, 'Selected model is at capacity.', takeoverInfo.sessionTotal, 'suppressed-row');
+    expect(h.coordinator.getProjection(sidAuto).errorPersistId).toBe('suppressed-row');
+    h.coordinator.clearError(sidAuto);
+
+    // 3. persistTerminalSendError binds the returned persistId into the projection
+    const sid2 = 'send-error-identity';
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _opts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      return sessionDispatchFailure('SEND/send-error-identity/send');
+    });
+    h.coordinator.enqueue(sid2, makeItem('u2', 'send failure'));
+    await flush();
+    expect(h.persistTerminalSendError).toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid2).errorPersistId).toBe('send-err-row');
+  });
 });
 
 describe('AgentInputCoordinator trusted session reference snapshots', () => {
@@ -19281,16 +19325,18 @@ describe('usage-limit wait (ordinary tasks)', () => {
   // #13900, unit: one terminal from a directly dispatched session input used to have no
   // recovery. Restore the wait into a fresh coordinator and observe the actual retry's
   // authority, its wire options, and cancellation. Queued input keeps its existing scope.
-  it.each(['direct', 'script', 'cancelled', 'queued'] as const)('recovers a %s session input within its original scope', async mode => {
+  it.each(['direct', 'script', 'originless', 'cancelled', 'queued'] as const)('recovers %s session input within its original scope', async mode => {
     const sid = 'limited-task';
     const runtime = { instanceId: 'live' };
     const h = createHarness();
     h.setTurnSessionIdentity(runtime);
     h.setTurnGeneration(1);
     const item = makeItem('mail', 'inspect fixtures', {
-      origin: mode === 'script'
-        ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
-        : { kind: 'session', senderSessionId: 'sender', displayText: 'inspect fixtures' },
+      ...(mode === 'originless' ? {} : {
+        origin: mode === 'script'
+          ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
+          : { kind: 'session', senderSessionId: 'sender', displayText: 'inspect fixtures' },
+      }),
       autoReviewUserText: { kind: 'agent-request' },
     });
     if (mode === 'queued') {
@@ -19323,7 +19369,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(restored.sendToAgent.mock.lastCall?.[3].persistUserMessage?.origin).toEqual(item.origin);
     expect(restored.coordinator.isActiveInputAccountScoped(sid)).toBe(mode === 'queued');
     expect(restored.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
-    if (mode === 'direct' || mode === 'script') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
+    if (mode !== 'queued') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
       directSessionRecovery: { permissionMode: 'auto', planMode: false }, [AUTO_REVIEW_USER_INTENT]: '',
     });
   });
@@ -19332,13 +19378,14 @@ describe('usage-limit wait (ordinary tasks)', () => {
   // 其余终态错误也打开 errorCanContinue 避免横幅无按钮；依据 usage-limit-auto-continue.md 与真实 #14052 过载截图事故；
   // 此前仅测试了 LIMIT_SIGNALS，直投过载和非限额失败均会落空；生产入口 AgentInputCoordinator.onTurnEvent；
   // 最小失败输入为 rememberDirectSessionInput + upstream-overload / invalid_request 终态；tier: unit。
-  it.each(['overload-resumable', 'script-overload', 'bot-direct-overload', 'provider-group-switch', 'non-resumable'] as const)(
+  it.each(['overload-resumable', 'script-overload', 'originless-overload', 'bot-direct-overload', 'provider-group-switch', 'non-resumable', 'originless-non-resumable'] as const)(
     'handles direct send_to_session terminal errors for %s without losing retry or authority fences',
     async scenario => {
       const sid = `direct-send-${scenario}`;
       const runtime = { instanceId: 'live-direct' };
       const providerGroupSwitchCandidate = vi.fn(() => scenario === 'provider-group-switch' ? 'overload' as const : null);
-      const resumable = scenario === 'overload-resumable' || scenario === 'script-overload' || scenario === 'bot-direct-overload';
+      const nonResumable = scenario.endsWith('non-resumable');
+      const resumable = !nonResumable && scenario !== 'provider-group-switch';
       const h = createHarness({ providerGroupSwitchCandidate });
       h.setTurnSessionIdentity(runtime);
       h.setTurnGeneration(2);
@@ -19351,9 +19398,11 @@ describe('usage-limit wait (ordinary tasks)', () => {
         scenario === 'bot-direct-overload'
           ? {}
           : {
-              origin: scenario === 'script-overload'
-                ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
-                : { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
+              ...(scenario.startsWith('originless-') ? {} : {
+                origin: scenario === 'script-overload'
+                  ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
+                  : { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
+              }),
               autoReviewUserText: { kind: 'agent-request' },
             },
       );
@@ -19366,10 +19415,10 @@ describe('usage-limit wait (ordinary tasks)', () => {
         scenario === 'bot-direct-overload' ? { allowTrustedHostDirect: true } : undefined,
       );
       h.setRunning(false);
-      const signals = scenario === 'non-resumable'
+      const signals = nonResumable
         ? { sdkError: 'invalid_request', errorStatus: 400 }
         : { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
-      const message = scenario === 'non-resumable'
+      const message = nonResumable
         ? 'Prompt invalid'
         : 'Selected model is at capacity. Please try a different model.';
       h.coordinator.onTurnEvent(sid, 'error', message, signals,

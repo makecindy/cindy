@@ -335,7 +335,7 @@ Release 构建必须使用 `NODE_ENV=production BABEL_ENV=production`，包括�
 `dev` 标志统一编译模式，防止外部开发环境把动画调试堆栈编进 Release 包，同时保留开发包调试能力。
 
 ```bash
-pnpm --filter mobile typecheck
+pnpm mobile:typecheck
 pnpm --filter mobile exec vitest run <测试文件路径>
 pnpm --filter mobile test
 pnpm --filter mobile test:scope
