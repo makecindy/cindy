@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Sesuaikan",
+    "chooseToAdjust": "Pilih model untuk disesuaikan",
+    "useModel": "Gunakan model",
+    "otherModels": "Model lain ({{count}})",
     "title": "Model",
     "permissionTitle": "Izin",
     "searchAccessibility": "Cari model",
