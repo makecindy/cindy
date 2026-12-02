@@ -23,7 +23,9 @@
  */
 export {
   APP_EXIT_INTERRUPTED_REASON,
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
   UI_ACTION_TRIGGER_PREFIX,
+  isRemoteExecBackgroundWakeupClientId,
   isSyntheticTriggerText,
   syntheticTriggerKind,
   CONTINUE_AFTER_APP_EXIT_PROMPT,

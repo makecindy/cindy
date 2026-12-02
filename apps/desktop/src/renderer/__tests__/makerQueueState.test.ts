@@ -380,6 +380,17 @@ describe('isQueuePausedWithPending', () => {
     expect(isQueuePausedWithPending(state({ queuePaused: true, pendingQueue: [] }))).toBe(false);
   });
 
+  it('is false when the paused queue contains only hidden entries', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: true,
+          pendingQueue: [queued('remote-exec-bg:job-1'), queued('question-reply:answered:q1')],
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it('is false when there are pending messages but the queue is not paused (it is draining)', () => {
     expect(
       isQueuePausedWithPending(state({ queuePaused: false, pendingQueue: [queued('a')] })),

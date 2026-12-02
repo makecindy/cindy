@@ -190,7 +190,11 @@ import {
 } from '../credential-mode.js';
 import { repairForkedClaudeSessionJsonl, type RepairForkedClaudeJsonlResult } from './fork-jsonl-repair.js';
 import { ensureClaudeTranscriptInWorkingDir } from './transcript-relocation.js';
-import { findClaudeSessionJsonl } from './claude-projects-fs.js';
+import {
+  findClaudeSessionJsonl,
+  normalizedExistingPath,
+  parseClaudeToolResultPath,
+} from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
 import { translateSdkMessage, newRuntimeState, type TurnState, type RuntimeState } from './translator.js';
@@ -1680,6 +1684,27 @@ export class ClaudeCodeAgent extends BaseAgent {
       // 拿到这份 env 之后做 —— 扫描需要 env 里的 CLAUDE_CONFIG_DIR 才能找对目录。
       subagentModel: null,
     });
+    const hostedClaudeConfigDirs: string[] = [];
+    const hostedShadowCwds: string[] = [];
+    const recordHostedClaudeConfigDir = (dir: string): void => {
+      const trimmed = dir.trim();
+      if (!trimmed || !path.isAbsolute(trimmed)) return;
+      const resolved = path.resolve(trimmed);
+      if (!hostedClaudeConfigDirs.includes(resolved)) hostedClaudeConfigDirs.push(resolved);
+      hosted?.onClaudeConfigDir?.(resolved);
+    };
+    if (hosted) {
+      const rawConfigDir = env.CLAUDE_CONFIG_DIR?.trim()
+        || process.env.CLAUDE_CONFIG_DIR?.trim()
+        || path.join(os.homedir(), '.claude');
+      recordHostedClaudeConfigDir(rawConfigDir);
+      const realConfigDir = await normalizedExistingPath(path.resolve(rawConfigDir));
+      if (!hostedClaudeConfigDirs.includes(realConfigDir)) hostedClaudeConfigDirs.push(realConfigDir);
+      const resolvedShadow = path.resolve(opts.workingDir);
+      hostedShadowCwds.push(resolvedShadow);
+      const realShadow = await normalizedExistingPath(resolvedShadow);
+      if (realShadow !== resolvedShadow) hostedShadowCwds.push(realShadow);
+    }
 
     // 「Subagent 模型」设置的默认值语义(见 subagent-model-default.ts):
     // 平台的 CLAUDE_CODE_SUBAGENT_MODEL 是最高优先级**强制覆盖**,会静默盖掉用户手写
@@ -2966,7 +2991,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       const readRoots = [hosted.workingDir, ...mutableExtraDirs, ...mutableWritableDirs];
       switch (builtin) {
         case 'Read':
-          return hostedInside(input.file_path, readRoots);
+          return hostedInside(input.file_path, readRoots)
+            || (typeof input.file_path === 'string'
+              && parseClaudeToolResultPath(input.file_path, hostedClaudeConfigDirs, hostedShadowCwds) !== null);
         case 'BashOutput':
         case 'KillShell':
           return true;
@@ -4763,6 +4790,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {
+                  if (hosted && spawnOptions.env.CLAUDE_CONFIG_DIR) {
+                    recordHostedClaudeConfigDir(spawnOptions.env.CLAUDE_CONFIG_DIR);
+                  }
                   if (nativeCliAuth && process.platform === 'win32') {
                     localQueryTokenRef.version = localSettingSources.includes('user')
                       ? claudeLongLivedTokenFileVersion('settings', spawnOptions.env.CLAUDE_CONFIG_DIR) ?? null
