@@ -4200,7 +4200,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(seen).toEqual([
       {
         kind: 'ask_user_question',
-        requestId: 'acp-elicitation-1',
+        requestId: expect.stringMatching(/^acp-elicitation-[0-9a-f-]+$/i),
         toolUseId: 'call_ask_1',
         questions: [
           {
@@ -4299,6 +4299,76 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(aborted).toBe(true);
     agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
     await session.close();
+  });
+
+  // Bug #14791: Desktop indexes pending interactions globally by requestId across sessions.
+  // Minimal failing input: two concurrent AcpSession instances each open their first elicitation
+  // and permission request; per-session sequential IDs collided on `acp-elicitation-1` / `acp-permission-1`,
+  // clobbering the first session's resolver and routing its answer to the second session.
+  // Tier: unit.
+  it('assigns globally unique interaction requestIds across concurrent ACP sessions for elicitation and permission', async () => {
+    const agentA = createFakeAgent();
+    const agentB = createFakeAgent();
+    const { session: sessionA } = await open(agentA, { permissionMode: 'ask' });
+    const { session: sessionB } = await open(agentB, { permissionMode: 'ask' });
+
+    const pendingByRequestId = new Map<string, { session: 'A' | 'B'; resolve: (d: InteractionDecision) => void }>();
+    const idsA: string[] = [];
+    const idsB: string[] = [];
+    const attach = (session: typeof sessionA, tag: 'A' | 'B', ids: string[]) => {
+      session.setInteractionResolver((request) => {
+        ids.push(request.requestId);
+        return new Promise<InteractionDecision>((resolve) => {
+          pendingByRequestId.set(request.requestId, { session: tag, resolve });
+        });
+      });
+    };
+    attach(sessionA, 'A', idsA);
+    attach(sessionB, 'B', idsB);
+
+    const schema = {
+      type: 'object',
+      properties: { choice: { type: 'string', title: 'Pick one' } },
+      required: ['choice'],
+    };
+    const elicitA = agentA.requestElicitation({ mode: 'form', requestedSchema: schema });
+    const elicitB = agentB.requestElicitation({ mode: 'form', requestedSchema: schema });
+    await vi.waitFor(() => {
+      expect(idsA).toHaveLength(1);
+      expect(idsB).toHaveLength(1);
+    });
+    expect(idsA[0]).toMatch(/^acp-elicitation-/);
+    expect(idsB[0]).toMatch(/^acp-elicitation-/);
+    expect(idsA[0]).not.toBe(idsB[0]);
+    expect(pendingByRequestId.size).toBe(2);
+
+    pendingByRequestId.get(idsA[0]!)!.resolve({ kind: 'ask_user_question', answers: { choice: 'from-A' } });
+    pendingByRequestId.get(idsB[0]!)!.resolve({ kind: 'ask_user_question', answers: { choice: 'from-B' } });
+    expect(await elicitA).toMatchObject({ result: { action: 'accept', content: { choice: 'from-A' } } });
+    expect(await elicitB).toMatchObject({ result: { action: 'accept', content: { choice: 'from-B' } } });
+
+    const permA = agentA.requestPermission({
+      toolCall: { toolCallId: 'call-1', title: 'Write A', kind: 'edit' },
+      options: PERMISSION_OPTIONS,
+    });
+    const permB = agentB.requestPermission({
+      toolCall: { toolCallId: 'call-1', title: 'Write B', kind: 'edit' },
+      options: PERMISSION_OPTIONS,
+    });
+    await vi.waitFor(() => {
+      expect(idsA).toHaveLength(2);
+      expect(idsB).toHaveLength(2);
+    });
+    expect(idsA[1]).toMatch(/^acp-permission-/);
+    expect(idsB[1]).toMatch(/^acp-permission-/);
+    expect(idsA[1]).not.toBe(idsB[1]);
+
+    pendingByRequestId.get(idsA[1]!)!.resolve({ kind: 'permission', behavior: 'allow' });
+    pendingByRequestId.get(idsB[1]!)!.resolve({ kind: 'permission', behavior: 'deny', reason: 'no' });
+    expect(await permA).toMatchObject({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(await permB).toMatchObject({ outcome: { outcome: 'selected', optionId: 'no' } });
+
+    await Promise.all([sessionA.close(), sessionB.close()]);
   });
 
   // Rule: ACP `plan` and `plan_update` notifications emit Cindy's standard `update_plan` snapshot tool_use

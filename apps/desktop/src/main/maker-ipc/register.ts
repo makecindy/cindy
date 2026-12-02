@@ -6250,6 +6250,16 @@ export function installDesktopInteractionListener(session: {
     ) {
       return Promise.resolve(defaultDecisionForPending(req.kind, 'stale_turn'));
     }
+    if (!req.requestId || pendingInteractionResolvers.has(req.requestId)) {
+      const existing = req.requestId ? pendingInteractionResolvers.get(req.requestId) : undefined;
+      log.warn('Ignoring interaction request with missing or duplicate requestId', {
+        requestId: req.requestId,
+        sessionId: session.id,
+        existingSessionId: existing?.sessionId,
+        kind: req.kind,
+      });
+      return Promise.resolve(defaultDecisionForPending(req.kind, 'duplicate_request_id'));
+    }
     flushAssistantBlock(session.id);
     // F1-a Phase 5: ask_user / plan_review 的消息本身也收口 main 单点落库(单 persistId,
     // 修 F1 重复),persistId 盖进 payload 让 renderer 用同一 id 建气泡 + answered 回写命中。
@@ -6304,6 +6314,8 @@ export function installDesktopInteractionListener(session: {
       );
     });
   }, (requestId, decision) => {
+    const entry = pendingInteractionResolvers.get(requestId);
+    if (!entry || entry.sessionId !== session.id) return;
     cancelPendingInteraction(requestId, decision);
   }, (requestId, decision) => {
     const entry = pendingInteractionResolvers.get(requestId);
