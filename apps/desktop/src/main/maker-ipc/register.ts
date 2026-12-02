@@ -84,8 +84,10 @@ import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetRevie
 import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
 import {
   applyPluginTaskModelRoute,
+  normalizeImProjectPermissionMode,
   resolvePluginTaskReadRoute,
   resolveRemotePluginTaskRoute,
+  resolveSharedImProjectPluginRoute,
   savedPluginTaskRemoteRoute,
 } from './pluginTaskModelRoute.js';
 import { readPluginImProjectCatalog, currentPluginImProjectWorkspaces } from '../hook-control/ipc.js';
@@ -93,7 +95,7 @@ import { resolveSharedImProjectConfig, sharedImProjectFingerprint } from '../hoo
 import { getSharedProjectPref } from '../hook-control/sharedProjectPrefs.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 import { pluginTaskMatchesImProject } from './pluginTaskService.js';
-import { GHOST_ERRAND_PERMISSION_MODES, type GhostErrandPermissionMode } from '../../shared/ghost.js';
+import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import { resolvePluginWorkerDirectory } from './pluginWorkerDirectory.js';
 import { PluginWriteAccessGate } from './pluginWriteAccessGate.js';
 import { pluginWorkerCompletedAt } from './pluginWorkerCompletion.js';
@@ -16237,12 +16239,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const live = maker.getSession(taskId);
       return live && (live.isTurnRunning() || live.getTurnControlSnapshot().pendingInteractionCount > 0) ? { instanceId: live.instanceId, generation: live.getTurnGeneration() } : null;
     };
-    const readImProjectPermissionMode = (alias: string): GhostErrandPermissionMode => {
-      const mode = getSharedProjectPref(alias).permissionMode ?? 'bypassPermissions';
-      if (!(GHOST_ERRAND_PERMISSION_MODES as readonly string[]).includes(mode))
-        throw new PluginTaskError('ROUTE_UNAVAILABLE', 'The selected project permission is unavailable');
-      return mode as GhostErrandPermissionMode;
-    };
+    const readImProjectPermissionMode = (alias: string): GhostErrandPermissionMode =>
+      normalizeImProjectPermissionMode(getSharedProjectPref(alias).permissionMode);
     const resolveImProjectTarget = async (pluginId: string, project: string) => {
       assertPlugin(pluginId);
       const catalog = await readPluginImProjectCatalog();
@@ -16290,14 +16288,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return { ...target, permissionMode: readImProjectPermissionMode(alias), route: selectedRoute };
         }
         const config = await resolveSharedImProjectConfig(alias, log);
-        target.assertCurrent();
-        if (config.agentKind === 'acp' || !config.providerId || !(GHOST_ERRAND_PERMISSION_MODES as readonly string[]).includes(config.permissionMode))
-          throw new PluginTaskError('ROUTE_UNAVAILABLE', 'The selected project configuration is unavailable');
-        return { ...target,
-          permissionMode: config.permissionMode as GhostErrandPermissionMode,
-          route: { agentKind: config.agentKind === 'claude-code' ? 'cc' : config.agentKind,
-            model: config.model, providerId: config.providerId, effort: config.effort ?? '', fastMode: false,
-            ...(config.agentDeviceId ? { agentDeviceId: config.agentDeviceId } : {}) } };
+        const resolved = await resolveSharedImProjectPluginRoute(config, {
+          assertCurrent: target.assertCurrent,
+          admitLocalPluginEngine: admitLocalPluginEngineTaskRoute,
+          readProviders: readPluginRouteProviders,
+          readPluginEngines: readRemotePluginEngines,
+          isRemotePluginEngineDisabled: (deviceId, providerId) =>
+            isProviderDisabled(readModelDisableOverrides(), remoteProviderDisableKey(deviceId, providerId)),
+        });
+        return { ...target, ...resolved };
       },
       assertImProjectDispatch: (pluginId, project, task, granted) => {
         const selected = readImProject(pluginId, project);
