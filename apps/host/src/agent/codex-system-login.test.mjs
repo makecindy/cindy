@@ -167,6 +167,12 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
   const systemAuth = path.join(root, 'fake-home', '.codex', 'auth.json');
   fs.mkdirSync(path.dirname(systemAuth), { recursive: true });
   fs.writeFileSync(systemAuth, authJson('system-token-held'), { mode: 0o600 });
+  if (process.platform === 'win32') {
+    // Use the shared-directory layout so reconciliation can bind the owner on
+    // a Windows account without file-symlink privileges.
+    fs.rmdirSync(codexHome);
+    fs.symlinkSync(path.dirname(systemAuth), codexHome, 'junction');
+  }
   const real = createHostCodexSystemLogin({ codexHome, systemAuthPath: systemAuth, loginActive: () => false });
   let reconciles = 0;
   const systemLogin = { ...real, reconcile: (...args) => { reconciles++; return real.reconcile(...args); } };
