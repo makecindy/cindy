@@ -1,4 +1,5 @@
 export const VITEST_MAX_WORKERS_ENV: 'CINDY_VITEST_MAX_WORKERS';
+export const DEFAULT_LOCAL_VITEST_MAX_WORKERS: 8;
 
 export type ParsedVitestMaxWorkersEnv =
   | { mode: 'default' }

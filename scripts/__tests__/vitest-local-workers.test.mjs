@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  DEFAULT_LOCAL_VITEST_MAX_WORKERS,
   VITEST_MAX_WORKERS_ENV,
   isVitestCiEnvironment,
   parseVitestMaxWorkersEnv,
@@ -44,9 +45,9 @@ test('CI environment always skips local maxWorkers cap even when env override is
   );
 });
 
-test('core-count adaptive default preserves low-core performance and caps high-core sprawl monotonically', () => {
-  // 1~4 cores: no extra cap so low-core hosts keep Vitest native behavior.
-  for (const cores of [0, 1, 2, 3, 4, Number.NaN, -2]) {
+test('core-count default keeps native behavior up to 8 cores and caps higher-core hosts at the benchmarked 8-worker ceiling', () => {
+  // 1~8 cores (and invalid values): no extra cap so low/mid-core hosts keep Vitest native behavior.
+  for (const cores of [0, 1, 2, 3, 4, 5, 6, 7, 8, Number.NaN, -2]) {
     assert.equal(
       resolveLocalVitestMaxWorkers({ env: {}, availableParallelism: cores }),
       undefined,
@@ -54,33 +55,13 @@ test('core-count adaptive default preserves low-core performance and caps high-c
     );
   }
 
-  const expectedByCores = [
-    [5, 4],
-    [6, 4],
-    [7, 5],
-    [8, 6],
-    [10, 6],
-    [12, 6],
-    [14, 7],
-    [16, 8],
-    [20, 10],
-    [24, 12],
-    [32, 12],
-    [64, 12],
-  ];
-  for (const [cores, expected] of expectedByCores) {
+  // >8 cores: align with the committed Desktop 8-worker ceiling instead of spawning 16~32+ workers.
+  for (const cores of [9, 10, 12, 14, 16, 20, 24, 32, 64]) {
     assert.equal(
       resolveLocalVitestMaxWorkers({ env: {}, availableParallelism: cores }),
-      expected,
+      DEFAULT_LOCAL_VITEST_MAX_WORKERS,
       `cores=${cores}`,
     );
-  }
-
-  let prev = 0;
-  for (let cores = 5; cores <= 64; cores += 1) {
-    const cur = resolveLocalVitestMaxWorkers({ env: {}, availableParallelism: cores });
-    assert.ok(typeof cur === 'number' && cur >= prev, `non-monotonic at cores=${cores}: ${cur} < ${prev}`);
-    prev = cur;
   }
 });
 

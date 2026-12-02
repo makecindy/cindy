@@ -1,7 +1,10 @@
 import os from 'node:os';
 
 import { nodeWebstorageEnabled } from './shared/node-webstorage.mjs';
-import { resolveExplicitLocalVitestMaxWorkers } from './shared/vitest-local-workers.mjs';
+import {
+  DEFAULT_LOCAL_VITEST_MAX_WORKERS,
+  resolveExplicitLocalVitestMaxWorkers,
+} from './shared/vitest-local-workers.mjs';
 
 const vitestBin = (...args) => ({ type: 'packageBin', bin: 'vitest', args });
 // The unit tier pins the threads pool. Vitest's default `forks` pool keeps
@@ -353,7 +356,7 @@ export function desktopUnitWorkerCount(
   const available = Number.isFinite(availableParallelism)
     ? Math.floor(availableParallelism)
     : 1;
-  return Math.max(1, Math.min(8, available));
+  return Math.max(1, Math.min(DEFAULT_LOCAL_VITEST_MAX_WORKERS, available));
 }
 
 const noCollectableWorkspace = (name, cwd, reason = noCollectableTestsReason) => ({

@@ -1,6 +1,10 @@
 import os from 'node:os';
 
 export const VITEST_MAX_WORKERS_ENV = 'CINDY_VITEST_MAX_WORKERS';
+// 与 docs/dev-rules/desktop-unit-test-performance.md（32 CPU Windows 1/2/4/8 实测）
+// 及 scripts/test-workspaces.config.mjs（desktopUnitWorkerCount）保持同一正式上限，
+// 避免本机直跑 Vitest 在高核机器上拉起 16~32+ worker，同时不引入未经基准验证的新档位。
+export const DEFAULT_LOCAL_VITEST_MAX_WORKERS = 8;
 
 const UNLIMITED_ENV_VALUES = new Set(['0', 'auto', 'unlimited']);
 
@@ -44,12 +48,15 @@ export function resolveExplicitLocalVitestMaxWorkers(env = process.env) {
 
 /**
  * 根据逻辑核心数计算非 CI 本机 Vitest 默认 `maxWorkers`：
- * - 1~4 核（低配）：返回 `undefined`，保持 Vitest 原生默认，不额外压低性能
- * - 5~8 核（中配）：`max(4, floor(cores * 0.75))`（6→4、8→6），兼顾前台流畅度与吞吐
- * - 9~16 核（高配）：`max(6, floor(cores / 2))`（12→6、14→7、16→8，对齐 Desktop 基准甜蜜点）
- * - >16 核（超高配工作站）：`min(12, floor(cores / 2))`（20→10、24+→12），保留高配算力同时避免默认拉起 20~30+ worker 爆内存
+ * - 1~8 核：返回 `undefined`，保持 Vitest 原生默认，不引入未经基准验证的降速
+ * - >8 核：返回 `DEFAULT_LOCAL_VITEST_MAX_WORKERS`（8），与
+ *   `docs/dev-rules/desktop-unit-test-performance.md` 已实测的 Desktop 单池 8-worker 正式基线
+ *   及 `scripts/test-workspaces.config.mjs` 的 `desktopUnitWorkerCount` 对齐，避免高核机器
+ *   直跑 Vitest 时拉起 16~32+ worker 抢占 CPU/内存。
  *
- * 优先级：Vitest CLI `--maxWorkers`（由 Vitest 原生覆盖配置） > `CINDY_VITEST_MAX_WORKERS` > 本默认曲线。
+ * 优先级：Vitest CLI `--maxWorkers`（由 Vitest 原生覆盖配置） > `CINDY_VITEST_MAX_WORKERS` > 本默认上限。
+ * 需要更低并发（如多 worktree 并行）或更高并发（如高配工作站压榨吞吐）时，可通过
+ * `CINDY_VITEST_MAX_WORKERS=<正整数>` 或 `0`/`auto`/`unlimited` 自主控制。
  * CI 环境（`CI` / `GITHUB_ACTIONS`）一律返回 `undefined`，完全不干预 CI 行为。
  */
 export function resolveLocalVitestMaxWorkers({
@@ -65,7 +72,6 @@ export function resolveLocalVitestMaxWorkers({
   const cores = Number.isFinite(availableParallelism)
     ? Math.floor(availableParallelism)
     : 0;
-  if (cores <= 4) return undefined;
-  if (cores <= 8) return Math.max(4, Math.floor(cores * 0.75));
-  return Math.min(12, Math.max(6, Math.floor(cores / 2)));
+  if (cores <= DEFAULT_LOCAL_VITEST_MAX_WORKERS) return undefined;
+  return DEFAULT_LOCAL_VITEST_MAX_WORKERS;
 }
