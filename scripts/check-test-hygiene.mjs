@@ -716,6 +716,28 @@ function timerScopes(code, timerEvents) {
     if (name === 'useFakeTimers' && call && !fakesSetTimeout(call)) return 'useRealTimers';
     return name;
   }
+  function enclosingBranches(node) {
+    const ranges = [];
+    for (let current = node, parent = node?.parent; parent && !isFunction(parent); current = parent, parent = parent.parent) {
+      if (ts.isIfStatement(parent)) {
+        if (current === parent.thenStatement) ranges.push({ start: parent.thenStatement.getStart(source), end: parent.thenStatement.end });
+        else if (current === parent.elseStatement) ranges.push({ start: parent.elseStatement.getStart(source), end: parent.elseStatement.end });
+      } else if (ts.isConditionalExpression(parent)) {
+        if (current === parent.whenTrue) ranges.push({ start: parent.whenTrue.getStart(source), end: parent.whenTrue.end });
+        else if (current === parent.whenFalse) ranges.push({ start: parent.whenFalse.getStart(source), end: parent.whenFalse.end });
+      } else if (ts.isBinaryExpression(parent) && current === parent.right
+        && (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+          || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken
+          || parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
+        ranges.push({ start: parent.right.getStart(source), end: parent.right.end });
+      } else if (ts.isCaseClause(parent) || ts.isDefaultClause(parent) || ts.isCatchClause(parent)
+        || ts.isForStatement(parent) || ts.isForInStatement(parent) || ts.isForOfStatement(parent)
+        || ts.isWhileStatement(parent)) {
+        ranges.push({ start: parent.getStart(source), end: parent.end });
+      }
+    }
+    return ranges;
+  }
   function helperEvents(fn, seen = new Set()) {
     if (!fn?.body || seen.has(fn)) return [];
     seen = new Set(seen).add(fn);
@@ -725,16 +747,26 @@ function timerScopes(code, timerEvents) {
       if (ts.isCallExpression(node)) {
         const expression = node.expression;
         const name = identity(expression);
-        if (isTimer(name)) events.push(timerEventName(name, node));
-        else events.push(...helperEvents(helper(expression), seen));
+        const conditional = enclosingBranches(node).length > 0;
+        if (isTimer(name)) events.push({ name: timerEventName(name, node), conditional });
+        else {
+          for (const nested of helperEvents(helper(expression), seen)) {
+            events.push({ name: nested.name, conditional: conditional || nested.conditional });
+          }
+        }
       }
       ts.forEachChild(node, inspect);
     }
     inspect(fn.body);
     return events;
   }
-  function addEvents(names, index) {
-    names.forEach((name, order) => timerEvents.push({ 1: name, index: index + (order + 1) / 1e6 }));
+  function addEvents(entries, index, callBranches = []) {
+    entries.forEach((entry, order) => {
+      const name = typeof entry === 'string' ? entry : entry.name;
+      const conditional = typeof entry === 'object' && entry.conditional;
+      const branches = conditional ? [{ start: -1, end: -1 }] : callBranches;
+      timerEvents.push({ 1: name, index: index + (order + 1) / 1e6, branches });
+    });
   }
   // A helper definition does not change timer mode. Apply its reachable timer
   // calls only where it is actually invoked or registered as a framework hook.
@@ -742,11 +774,12 @@ function timerScopes(code, timerEvents) {
     const index = call.getStart(source);
     if (scopes.find(scope => scope.start <= index && index < scope.end)?.kind === 'helper') continue;
     const name = identity(call.expression);
-    addEvents(isTimer(name) ? [timerEventName(name, call)] : helperEvents(helper(call.expression)), index);
+    const branches = enclosingBranches(call);
+    addEvents(isTimer(name) ? [{ name: timerEventName(name, call), conditional: false }] : helperEvents(helper(call.expression)), index, branches);
   }
   for (const { argument, scope } of registeredHelpers) {
     const name = identity(argument);
-    addEvents(isTimer(name) ? [name] : helperEvents(helper(argument)), scope.start);
+    addEvents(isTimer(name) ? [{ name, conditional: false }] : helperEvents(helper(argument)), scope.start);
   }
   timerEvents.sort((a, b) => a.index - b.index);
   return scopes;
@@ -762,10 +795,21 @@ function timerStateAt(index, timerEvents, scopes) {
   const belongsToWait = (scope) => !scope || scope.kind === 'describe' && scope.start < index && index < scope.end;
   const events = timerEvents.map(event => ({ event, scope: scopeAt(event.index) }));
   let fake = false;
+  // Conditional useFakeTimers() only guarantees fake timers inside its own
+  // branch; conditional useRealTimers() conservatively clears fake timers.
+  const applyEvent = (event) => {
+    if (event[1] === 'useRealTimers') {
+      fake = false;
+    } else if (event[1] === 'useFakeTimers') {
+      if (!event.branches?.length || event.branches.every(branch => branch.start <= index && index < branch.end)) {
+        fake = true;
+      }
+    }
+  };
   // Registration-time calls and before hooks are distinct from calls in a
   // sibling test or an after hook. Inherit hooks from outer describes first.
   const inherited = events.filter(({ event, scope }) => event.index < index && belongsToWait(scope));
-  for (const { event } of inherited) fake = event[1] === 'useFakeTimers';
+  for (const { event } of inherited) applyEvent(event);
   if (waitScope && /^(?:it|test)$/.test(waitScope.kind)) {
     // Registration-time setup, like beforeAll, runs only once. An afterEach
     // restoring real timers can invalidate it before a later test runs.
@@ -788,11 +832,11 @@ function timerStateAt(index, timerEvents, scopes) {
       // An afterEach restoring real timers invalidates beforeAll-only setup
       // for subsequent tests. Be conservative rather than exempt a real wait.
       if (scope.kind === 'beforeAll' && hasRestoredTimers(describeAt(scope))) continue;
-      fake = event[1] === 'useFakeTimers';
+      applyEvent(event);
     }
   }
   for (const { event, scope } of events) {
-    if ((scope === waitScope || scope === localWaitScope) && event.index < index) fake = event[1] === 'useFakeTimers';
+    if ((scope === waitScope || scope === localWaitScope) && event.index < index) applyEvent(event);
   }
   return fake;
 }
@@ -1039,12 +1083,14 @@ function countNonBigintInodes(sourceCode) {
     return false;
   }
   const isUndefinedIdentifier = node => Boolean(node) && ts.isIdentifier(node) && node.text === 'undefined' && !binding(node);
+  const isStaticNullish = node => Boolean(node)
+    && (node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.UndefinedKeyword || isUndefinedIdentifier(node) || ts.isVoidExpression(node));
   function staticBooleanOrUndefined(node, seen = new Set()) {
     node = unwrap(node);
     if (!node) return undefined;
     if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
     if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
-    if (node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.UndefinedKeyword || isUndefinedIdentifier(node)) return undefined;
+    if (isStaticNullish(node)) return undefined;
     if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
       const inner = staticBooleanOrUndefined(node.operand, seen);
       if (inner === true) return false;
@@ -1095,9 +1141,8 @@ function countNonBigintInodes(sourceCode) {
     if (ts.isConditionalExpression(node)) {
       const whenTrue = unwrap(node.whenTrue);
       const whenFalse = unwrap(node.whenFalse);
-      const isNullish = expr => Boolean(expr) && (expr.kind === ts.SyntaxKind.NullKeyword || expr.kind === ts.SyntaxKind.UndefinedKeyword || isUndefinedIdentifier(expr));
-      if (isNonBigintStatExpr(whenTrue) && (isNullish(whenFalse) || isNonBigintStatExpr(whenFalse))) return true;
-      if (isNonBigintStatExpr(whenFalse) && isNullish(whenTrue)) return true;
+      if (isNonBigintStatExpr(whenTrue) && (isStaticNullish(whenFalse) || isNonBigintStatExpr(whenFalse))) return true;
+      if (isNonBigintStatExpr(whenFalse) && isStaticNullish(whenTrue)) return true;
     }
     return false;
   }

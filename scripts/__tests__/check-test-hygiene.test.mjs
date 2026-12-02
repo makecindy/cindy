@@ -369,9 +369,13 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 		["useFakeTimers({ toFake: ['Date'] }) does not fake setTimeout and still counts shortRealWaits", "vi.useFakeTimers({ toFake: ['Date'] }); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 1 }],
 		["useFakeTimers({ toFake: ['setTimeout', 'Date'] }) fakes setTimeout and exempts shortRealWaits", "vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] }); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 0 }],
 		["useFakeTimers({ toFake: ['Date'] }) overrides earlier full useFakeTimers for setTimeout", "beforeEach(() => vi.useFakeTimers()); it('x', async () => { vi.useFakeTimers({ toFake: ['Date'] }); await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["conditional useFakeTimers does not exempt a wait outside its branch", "it.each([false, true])('x', async (fake) => { if (fake) vi.useFakeTimers(); await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["conditional useFakeTimers still exempts a wait inside the same branch", "it('x', async () => { if (fake) { vi.useFakeTimers(); await new Promise(r => setTimeout(r, 25)); } });", { realWaits: 0, shortRealWaits: 0 }],
+		["conditional useFakeTimers inside helper does not exempt caller wait", "function setup(fake) { if (fake) vi.useFakeTimers(); } it('x', async () => { setup(flag); await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
 		// nonBigintInode (stat/lstat/fstat .ino reads without { bigint: true })
 		["inline fs.statSync().ino without bigint counts", "import fs from 'node:fs'; expect(fs.statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
 		["explicit undefined options argument still counts", "import fs from 'node:fs'; expect(fs.statSync(p, undefined).ino).toBe(1);", { nonBigintInode: 1 }],
+		["explicit void 0 options and void 0 bigint value still count", "import fs from 'node:fs'; expect(fs.statSync(p, void 0).ino).toBe(1); expect(fs.statSync(p, { bigint: void 0 }).ino).toBe(1); const st = flag ? fs.statSync(p) : void 0; expect(st?.ino).toBe(1);", { nonBigintInode: 3 }],
 		["ternary branch with undefined still tracks non-bigint stat variable", "import fs from 'node:fs'; const st = flag ? fs.statSync(p) : undefined; expect(st?.ino).toBe(1);", { nonBigintInode: 1 }],
 		["shadowed local undefined parameter is treated conservatively as dynamic options", "import fs from 'node:fs'; function wrap(undefined) { return fs.statSync(p, undefined).ino; }", { nonBigintInode: 0 }],
 		["shorthand bigint bound to false counts", "import fs from 'node:fs'; const bigint = false; expect(fs.statSync(p, { bigint }).ino).toBe(1);", { nonBigintInode: 1 }],
