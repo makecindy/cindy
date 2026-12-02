@@ -196,6 +196,12 @@ describe('ErrorMessageCard', () => {
       'acp-auth-required',
       'chat.subscriptionAccountError.verificationRequired',
     ],
+    // Google #3501: the account lacks a license; a bare "sign in again" hid the admin / account choice.
+    [
+      'The Google account has no valid license for this product.',
+      'acp-auth-required',
+      'chat.subscriptionAccountError.licenseRequired',
+    ],
   ])('localizes persisted plugin-engine error (%s, reason=%s)', (raw, reason, expectedKey) => {
     render(createElement(ErrorMessageCard, { message: raw, reason }));
     expect(screen.getByText(expectedKey)).toBeTruthy();

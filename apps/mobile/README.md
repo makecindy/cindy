@@ -32,7 +32,7 @@ return to the scheme selected by the build region.
 Headless checks:
 
 ```bash
-pnpm --filter mobile typecheck
+pnpm mobile:typecheck
 pnpm --filter mobile test
 pnpm --filter mobile test:smoke
 pnpm --filter mobile test:web-smoke
