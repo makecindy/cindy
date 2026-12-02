@@ -294,6 +294,24 @@ describe('computeGatewayTurnCost', () => {
     ).toBe(5);
   });
 
+  // PR #14194 (unit): a dropped-frame delta may span two 150k requests. The
+  // production quote path must keep their tokens without guessing a 300k tariff.
+  it('leaves a cumulative gap unpriced for request-size tariffs', () => {
+    const baseline = quote('m', 5, 30);
+    const banded = {
+      ...baseline,
+      inputTokenPriceBands: [{ minInputTokens: 272_001, inputPerMtok: 10, outputPerMtok: 45 }],
+    };
+    const gap = { inputTokens: 300_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const last = { ...gap, inputTokens: 150_000 };
+    const totals = { ...gap, inputTokens: 450_000 };
+    const segments = normalizeTurnUsageSegments([{ ...gap, requestBoundaryUnknown: true }, last]);
+
+    expect(computePriceQuoteTurnMoney(totals, banded, segments)).toBeNull();
+    expect(computePriceQuoteTurnMoney(totals, baseline, segments)?.amount).toBe(2.25);
+    expect(computePriceQuoteTurnMoney(last, banded, [last])?.amount).toBe(0.75);
+  });
+
   it('replays the audited Codex turn as 92 baseline requests for $1.3124601', () => {
     const price = quote('codex/gpt-5.6-sol', 5, 30, {
       cacheReadPerMtok: 0.5,

@@ -341,8 +341,8 @@ Server 对应入口为 `model-access-server/src/routes/modelCatalog.ts`、`servi
 - `https://{endpoint}/v1` 是整段自托管地址模板，允许 HTTP(S)、端口和部署前缀；绑定后
   模型发现 URL 必须落在相同站点。普通站点地址补 `/v1`，已给出的 `/v1` 与
   `/backend-api/codex` 保留。未完成的模板与内嵌凭证不得发请求或保存。
-- 预设查询 `models?client_version=0.147.0`，取得 Sub2API 的 Codex 格式能力清单；此参数
-  仅协商清单格式，不代表使用者运行该版本 Codex。404/405 时仅去掉该参数查询普通列表，
+- 预设和隐式 Codex Responses 查询优先使用当前托管 Codex 安装包的版本，安装包清单不可用时以随包版本兜底。请求携带 `client_version`，上游按此版本筛选兼容型号。
+  存量 Sub2API 预设连接在刷新时识别旧默认目录地址。404/405 时仅去掉该参数查询普通列表，
   不对鉴权、限流或服务异常做静默回退。新预设随客户端 bundled 合并，旧线上目录缺少该
   条目也不会遮掉它；不改变已有自定义连接地址。
 - 通用解析器兼容 `supported_reasoning_levels/default_reasoning_level` 与 Grok 的

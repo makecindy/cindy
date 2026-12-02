@@ -117,6 +117,13 @@ export class VoiceInputDataStore {
     return this.getSnapshot().settings;
   }
 
+  /** Keyboard dispatch must not load or clone the dictation history. */
+  getLoadedShortcut(): VoiceInputSettings['shortcut'] {
+    if (!this.state || this.stateOwnerId !== getActiveAppSession().dataOwnerId) return null;
+    const shortcut = this.state.settings.shortcut;
+    return shortcut ? { ...shortcut, modifiers: { ...shortcut.modifiers } } : null;
+  }
+
   getHistory(limit?: number): VoiceInputHistoryEntry[] {
     const history = this.load().history;
     return cloneHistory(typeof limit === 'number' ? history.slice(0, Math.max(0, limit)) : history);

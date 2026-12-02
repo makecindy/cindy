@@ -723,7 +723,7 @@ it('keeps a load failure visible and retries without silently switching provider
   await screen.findByText('bots.voiceMode.preferenceError');
   expect(start).not.toHaveBeenCalled();
   expect(configure).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.resume' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.reconnect' }));
   await waitFor(() => expect(audio.start).toHaveBeenCalledOnce());
 });
 

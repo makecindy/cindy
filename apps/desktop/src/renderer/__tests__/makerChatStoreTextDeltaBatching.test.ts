@@ -2852,6 +2852,94 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(30);
     });
 
+    // 远端设备在线时，本窗口从未打开过的远程会话（尚未建 remoteHistoryView）首次打开会从
+    // 远端主库拉取完整历史，必须同样走 MEM-OPT-3 裁剪，避免后台远端任务长跑泄漏内存。
+    it('caps the rows of an unopened remote session while its device is online', () => {
+      const sessionId = backgroundSession('background-remote-online');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: sessionId, status: 'active', title: 'Online remote task' } as Session,
+      ]);
+
+      broadcastRow(sessionId, 'bg-remote-huge', 'x'.repeat(300 * 1024), 0);
+      for (let index = 1; index <= 30; index += 1) {
+        broadcastRow(sessionId, `bg-row-${index}`, `row-${index}`, index);
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(rows.length).toBeLessThanOrEqual(10);
+      expect(rows.some((row) => typeof row.content === 'string' && row.content.length > 100 * 1024)).toBe(false);
+      expect(rows[rows.length - 1]?.content).toBe('row-30');
+    });
+
+    it('retires durable Read tool pairs for an unopened online remote session during maintenance', () => {
+      const onlineSessionId = backgroundSession('background-remote-retire-online');
+      const offlineSessionId = backgroundSession('background-remote-retire-offline');
+      const anchorSessionId = backgroundSession('maintenance-anchor');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Online Mac', [
+        { id: onlineSessionId, status: 'active', title: 'Online remote task' } as Session,
+      ]);
+      remoteProjectsStore.setDeviceSessions('device-offline', 'Offline Mac', [
+        { id: offlineSessionId, status: 'active', title: 'Offline remote task' } as Session,
+      ]);
+      remoteProjectsStore.markDeviceDisconnected('device-offline');
+
+      const seedStreamingWithReadPair = (sessionId: string) => {
+        emitTextDelta('streaming reply', sessionId, 'stream-row');
+        vi.advanceTimersByTime(32);
+        emitDbMessageCreated({
+          id: `${sessionId}-use`,
+          clientId: `${sessionId}-use`,
+          role: 'tool_use',
+          content: { toolUseId: 'tu-read-1', toolName: 'Read', input: { file_path: '/tmp/a.ts' } },
+          toolUseId: 'tu-read-1',
+          createdAt: '2026-11-12T00:00:01.000Z',
+        }, sessionId);
+        emitDbMessageCreated({
+          id: `${sessionId}-res`,
+          clientId: `${sessionId}-res`,
+          role: 'tool_result',
+          content: 'line 1\nline 2',
+          toolUseId: 'tu-read-1',
+          createdAt: '2026-11-12T00:00:02.000Z',
+        }, sessionId);
+      };
+
+      seedStreamingWithReadPair(onlineSessionId);
+      seedStreamingWithReadPair(offlineSessionId);
+      const leaveAnchor = makerChatStore.enterView(anchorSessionId);
+      try {
+        vi.advanceTimersByTime(31_000);
+      } finally {
+        leaveAnchor();
+      }
+
+      expect(makerChatStore.getSnapshot(onlineSessionId).messages.some((m) => m.toolUseId === 'tu-read-1')).toBe(false);
+      expect(makerChatStore.getSnapshot(offlineSessionId).messages.filter((m) => m.toolUseId === 'tu-read-1')).toHaveLength(2);
+    });
+
+    it('does not materialize an unopened remote session slice on remote sessions:patched', () => {
+      const sessionId = backgroundSession('background-remote-patched');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: sessionId, status: 'active', title: 'Remote task', fastMode: false } as Session,
+      ]);
+
+      onRemotePush?.({
+        deviceId: 'device-1',
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId,
+          patch: { fastMode: true, agentKind: 'codex', providerId: 'openai', planModeEnabled: true },
+        },
+      });
+
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      expect(remoteProjectsStore.getDeviceSessions('device-1')[0]).toMatchObject({
+        id: sessionId,
+        fastMode: true,
+        agentKind: 'codex',
+      });
+    });
+
     // 群专线面板的 BotGroupProcessNotes 直接读这个会话的 messages —— 那是用户正在看的
     // 界面内容，不是「打开时能重读」的历史。
     it('keeps the rows of a session a visible surface is consuming', () => {
@@ -3278,7 +3366,30 @@ describe('makerChatStore text delta batching', () => {
     expect(snap.messages.some((m) => m.role === 'user' && m.content === 'next')).toBe(false);
   });
 
-  it('does not flip product isRunning for background compact status', () => {
+  it('projects an active Codex manual compaction until its foreground status ends', () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'status',
+        source: 'codex',
+        data: {
+          status: 'Compacting context…', isRunning: true, manualCompact: true,
+          tokenUsage: 0, contextTokens: 415010, contextWindow: 500000,
+        },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBe(true);
+
+    emitStatus({ status: 'Done', isRunning: false });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBeUndefined();
+  });
+
+  // ACP sends the manual marker on a background status. The picker wait
+  // behavior in model-selector-unified.md only uses the foreground Codex status.
+  it.each([
+    { source: 'pi', compactFields: { tokenUsage: 0 } },
+    { source: 'acp', compactFields: { manualCompact: true } },
+  ])('keeps $source background compaction out of the foreground turn state', ({ source, compactFields }) => {
     emitStatus({ status: 'Done', isRunning: false });
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
 
@@ -3286,12 +3397,12 @@ describe('makerChatStore text delta batching', () => {
       sessionId: SESSION_ID,
       event: {
         type: 'status',
-        source: 'pi',
+        source,
         turnScope: 'background',
         data: {
           status: 'Compacting context…',
           isRunning: true,
-          tokenUsage: 0,
+          ...compactFields,
           contextTokens: 415010,
           contextWindow: 500000,
         },
@@ -3300,6 +3411,7 @@ describe('makerChatStore text delta batching', () => {
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
     expect(snap.agentStatus.isRunning).toBe(false);
+    expect(snap.agentStatus.manualCompact).toBeUndefined();
     expect(snap.agentStatus.status).toBe('Compacting context…');
     expect(snap.agentStatus.contextTokens).toBe(415010);
     expect(snap.agentStatus.contextWindow).toBe(500000);
@@ -4926,10 +5038,10 @@ describe('makerChatStore text delta batching', () => {
     ).resolves.toBe(true);
     await flushPromises();
 
-    // pinSessionOrigin starts the normal remote-origin reconciliation probe;
-    // the outbox itself must reuse the hydrated token rather than issue another
-    // probe before enqueue.
-    expect(projectionProbes).toBe(1);
+    // The outbox reuses the hydrated clear token without issuing a probe before
+    // enqueue, and origin reconciliation must not trigger a spurious reload on a
+    // session that never loaded history.
+    expect(projectionProbes).toBe(0);
     expect(enqueueOpts).toEqual(
       expect.objectContaining({ expectedClearBoundaryMs: clearBoundaryMs }),
     );

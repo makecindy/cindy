@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
 import type { EngineKind, Maker } from '@cindy/maker-core';
-import { projectSessionActivity, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
-import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.js';
 import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getRemoteWorkerByProxySession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -13,6 +12,7 @@ import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection 
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
+import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../../../desktop/src/main/maker-ipc/sessionControlService.js';
 import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/sessionQueueControl.js';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
@@ -74,29 +74,11 @@ export function createHostSessionControl(ports: {
     assertCurrent();
     return assertCurrent;
   }
-  const activity = async (id: string): Promise<SessionActivitySnapshot> => {
-    const live = ports.getLiveActivity(id);
-    if (live) return live;
-    const [row] = await getDbClient().drizzle.select({
-      status: sessions.status, title: sessions.title, startedAt: sessions.activeTurnStartedAt,
-      endedAt: sessions.lastTurnEndedAt, clearedAt: sessions.clearedAt,
-    }).from(sessions).where(eq(sessions.id, id)).limit(1);
-    if (!row) return projectSessionActivity({ sessionId: id, source: 'fallback' });
-    const terminal = await readLatestSessionTerminal(id, row.clearedAt);
-    const boundary = Math.max(row.endedAt ?? 0, row.clearedAt ?? 0);
-    const interrupted = row.startedAt !== null && row.startedAt > boundary;
-    const completed = row.endedAt !== null && row.endedAt > (row.clearedAt ?? 0)
-      && (row.startedAt === null || row.endedAt >= row.startedAt);
-    const failed = terminal !== undefined || interrupted;
-    return projectSessionActivity({ sessionId: id, recordStatus: row.status, title: row.title,
-      source: 'persisted', terminal: failed ? 'error' : completed ? 'completed' : null,
-      startedAtMs: row.startedAt,
-      lastActivityAtMs: terminal?.createdAt ?? (interrupted ? row.startedAt : row.endedAt ?? row.startedAt),
-      currentActionSummary: terminal ? '上次运行出错' : interrupted ? '上次运行未正常结束'
-        : completed ? '上次运行已正常结束' : null,
-      attention: failed,
-    });
-  };
+  const activity = createSessionActivityReader({
+    getLiveSnapshot: (id) => ports.getLiveActivity(id),
+    getPersistedFacts: readPersistedSessionActivityFacts,
+    getLatestTerminal: readLatestSessionTerminal,
+  });
   const deps: SessionControlServiceDeps = {
     getPluginCaller: () => {
       const plugin = getPluginHostToolCaller();
@@ -329,5 +311,5 @@ export function createHostSessionControl(ports: {
       write(params.targetSessionId, check => service.moveQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
     isSelfDeviceId: ports.isSelfDeviceId,
   };
-  return controlled;
+  return { ...controlled, readLocalActivity: activity };
 }

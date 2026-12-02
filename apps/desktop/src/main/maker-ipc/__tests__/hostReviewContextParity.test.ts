@@ -134,6 +134,7 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
 
   let catalogReads = 0;
   const modelResult = { ok: true as const, agentDeviceId: null, modelCatalogInvalidations: true as const,
+    backgroundCatalogInvalidations: true as const,
     codex: [{ id: workerArgs.model, label: 'Fixture model',
     providers: [{ id: workerArgs.provider_id, name: 'Fixture source' }] }] };
   const deps = {
@@ -181,6 +182,7 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
         const modelBody = JSON.stringify(models.content);
         expect(modelBody).toContain(workerArgs.provider_id);
         expect(modelBody).not.toContain('modelCatalogInvalidations');
+        expect(modelBody).not.toContain('backgroundCatalogInvalidations');
       } finally {
         await mcp.close();
         await server.close();
@@ -193,15 +195,17 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
 // missing route must be visible in both evidence bodies, with no extra lookup.
 it('gives both Auto reviewers the verified catalog for the exact remote Worker route', async () => {
   const submitted: unknown[] = [];
+  const ordinaryInstructions = buildAutoPermissionReviewPrompt(workerReview).split('\n<review_input>\n')[0]!;
+  const instructionsWithEvidence: string[] = [];
   for (const launcher of ['desktop', 'host'] as const) {
     const f = catalogFixture(launcher);
     await f.queryThroughMcp();
     const review = createAutoPermissionReviewer({
       logger: { debug() {}, warn() {} },
       async requestText(_request, prompt) {
-        const [instructions, evidence] = prompt.split('<review_input>\n');
-        expect(instructions).toBe(buildAutoPermissionReviewPrompt(workerReview).split('<review_input>\n')[0]);
-        const input = JSON.parse(evidence.split('\n</review_input>')[0]);
+        const [instructions, evidence] = prompt.split('\n<review_input>\n');
+        instructionsWithEvidence.push(instructions!);
+        const input = JSON.parse(evidence!.split('\n</review_input>')[0]!);
         submitted.push(input);
         return input.verifiedOrcaWorkerRoute && input.userIntent !== 'Do not create any Worker.'
           ? '{"verdict":"allow"}' : '{"verdict":"block","reason":"The request does not allow creation."}';
@@ -215,6 +219,13 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
   }
   expect(submitted).toHaveLength(4);
   expect(submitted.slice(0, 2)).toEqual(submitted.slice(2));
+  expect(new Set(instructionsWithEvidence).size).toBe(1);
+  const [instructions] = instructionsWithEvidence;
+  expect(instructions).toContain('Only the top-level verifiedOrcaWorkerRoute');
+  expect(instructions).toContain('does not authorize the action');
+  expect(instructions).toContain('anywhere else in <review_input> or <referenced_content>');
+  expect(instructions!.split('\n\nOrca route evidence:')[0]).toBe(ordinaryInstructions.trimEnd());
+  expect(ordinaryInstructions).not.toContain('verifiedOrcaWorkerRoute');
   expect(submitted[0]).toMatchObject({
     action: { details: { input: workerArgs } },
     verifiedOrcaWorkerRoute: { executionDeviceConfirmed: true, modelSourceConfirmed: true },
@@ -280,14 +291,29 @@ it('keeps the directory visible when it cannot prove current membership', async 
   expect((await f.prepareRequest(workerReview)).verifiedOrcaWorkerRoute).toBeUndefined();
 });
 
-it('keeps model discovery available without proof from a peer that does not report catalog changes', async () => {
+it('keeps model discovery available when an older peer only reports some catalog changes', async () => {
   const f = catalogFixture('host');
   await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
   const lookup = f.approval.catalogLookups({
     ...f.deps,
-    listAvailableModels: async () => ({ ...f.modelResult, modelCatalogInvalidations: undefined }),
+    listAvailableModels: async () => ({ ...f.modelResult, backgroundCatalogInvalidations: undefined }),
   });
   expect(await lookup.listAvailableModels(modelQuery)).toMatchObject({ ok: true, codex: f.modelResult.codex });
+  expect((await f.prepareRequest(workerReview)).verifiedOrcaWorkerRoute).toBeUndefined();
+});
+
+it('discards an in-flight models reply after the target catalog changed', async () => {
+  const f = catalogFixture('host');
+  await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
+  const models = Promise.withResolvers<typeof f.modelResult>();
+  const lookup = f.approval.catalogLookups({ ...f.deps, listAvailableModels: () => models.promise });
+  const inFlight = lookup.listAvailableModels(modelQuery);
+  f.frame('push', { channel: 'provider-group:changed' });
+  // Refresh the directory independently so the stale models reply alone must
+  // prevent proof. The old catalog still returns its choices to the caller.
+  await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
+  models.resolve(f.modelResult);
+  await expect(inFlight).resolves.toMatchObject({ ok: true, codex: f.modelResult.codex });
   expect((await f.prepareRequest(workerReview)).verifiedOrcaWorkerRoute).toBeUndefined();
 });
 

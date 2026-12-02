@@ -20,6 +20,55 @@ import * as worktreeDetection from '../../worktree/detectCwd';
 
 const workingDir = 'C:\\project';
 
+// #11839 / unit: discovery must still show an unrelated registered project when
+// a historical path's filesystem identity cannot be read. Existing alias tests
+// do not hold the initial discovery probe indefinitely.
+it('continues discovery when a historical identity probe stalls', async () => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-stalled-'));
+  const stalled = path.join(root, 'missing');
+  const registered = path.join(root, 'registered');
+  const realpathImpl = fs.realpath.bind(fs);
+  const directRealpath = vi.spyOn(fs, 'realpath').mockImplementation(((dir: string) => {
+    if (dir === stalled) return new Promise<never>(() => {});
+    return realpathImpl(dir);
+  }) as typeof fs.realpath);
+  const backgroundRealpath = vi.spyOn(workdirProbe, 'realpathAutomationDirectory').mockImplementation(async (dir) => {
+    if (dir === stalled) throw new MainProcessWorkdirProbeError('WORKDIR_PROBE_TIMEOUT', 'queue exhausted', true);
+    if (dir === registered) return new Promise<never>(() => {});
+    return dir;
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const file = path.join(registered, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
+    const loader = new ProjectAutomationLoader({
+      scheduler: {} as Scheduler,
+      storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+      getDb: () => ({
+        select: () => ({ from: (table: unknown) => {
+          if (table === sessions) return { where: async () => [stalled, registered].map(dir => ({ workingDir: dir })) };
+          if (table === schedules) return { where: async () => [] };
+          if (table === recentWorkdirs) return { orderBy: async () => [{ path: registered }] };
+          if (table === projectAutomationConsents) return { where: () => ({ limit: async () => [] }) };
+          throw new Error('Unexpected discovery table');
+        } }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+      logger: {},
+    });
+    // real-wait: prove the public discovery completes even if native realpath never settles.
+    const timedOut = new Promise<'stalled'>(resolve => { timer = setTimeout(() => resolve('stalled'), 500); });
+    const result = await Promise.race([loader.listPendingImports(), timedOut]);
+    expect(result).not.toBe('stalled');
+    if (result !== 'stalled') expect(result.map(item => item.workingDir)).toEqual([registered]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    backgroundRealpath.mockRestore();
+    directRealpath.mockRestore();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 // #11839 / unit: the loader's public discovery gives the renderer its list.
 // Existing tests exercise explicit reconcile only. A session-only linked
 // checkout and a stalled registration probe are enough to expose the gap.
@@ -36,9 +85,10 @@ it('preserves direct registrations and retries deferred aliases on the next disc
   const savedAlias = path.join(root, 'saved-alias');
   const dirs = [review, registered, saved, unknown, unknownGit, direct];
   let aliasBlocked = true;
+  let stalledBlocked = true;
   const timeout = Object.assign(new Error('synthetic probe timeout'), { code: 'WORKDIR_PROBE_TIMEOUT' });
   const realpath = vi.spyOn(workdirProbe, 'realpathAutomationDirectory').mockImplementation(async (dir) => {
-    if (dir === stalled || dir === unknown) throw timeout;
+    if ((dir === stalled && stalledBlocked) || dir === unknown) throw timeout;
     if (dir === registeredAlias && aliasBlocked) {
       throw new MainProcessWorkdirProbeError('WORKDIR_PROBE_TIMEOUT', 'synthetic queued probe timeout', true);
     }
@@ -56,6 +106,12 @@ it('preserves direct registrations and retries deferred aliases on the next disc
       await fs.mkdir(path.dirname(file), { recursive: true });
       await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
     }
+    try {
+      await fs.symlink(saved, savedAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+      throw error;
+    }
     const loader = new ProjectAutomationLoader({
       scheduler: {} as Scheduler,
       storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
@@ -72,12 +128,14 @@ it('preserves direct registrations and retries deferred aliases on the next disc
       }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
       logger: {},
     });
-    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([review, registered, saved, unknown, unknownGit, direct]);
+    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([savedAlias, review, registered, unknown, unknownGit, direct]);
     aliasBlocked = false;
     realpath.mockClear();
-    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([review, registered, saved, unknown, unknownGit, direct]);
+    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([savedAlias, review, registered, unknown, unknownGit, direct]);
     const probed = realpath.mock.calls.map(([dir]) => dir);
     expect(probed.indexOf(registeredAlias)).toBeLessThan(probed.indexOf(stalled));
+    stalledBlocked = false;
+    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([savedAlias, registered, unknown, unknownGit, direct]);
   } finally {
     detect.mockRestore();
     realpath.mockRestore();
@@ -156,6 +214,74 @@ describe('project automation persistent task binding', () => {
       expect((await storage.get(heartbeat.id))?.targetSessionId).toBe('explicit-task');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// #13669 / unit: one physical project reached through two spellings (a junction or
+// symlinked app-data root) must stay one project. The reported symptom was a pending
+// "import repository automations" prompt that never clears and a second schedule created
+// under the alias path on confirmation.
+describe('project automation working dir aliases', () => {
+  it('keeps an aliased spelling on the same project instead of asking again', async () => {
+    const real = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-alias-'));
+    const alias = `${real}-alias`;
+    try {
+      const file = path.join(real, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const content = JSON.stringify({ version: 1, schedules: [projectConfig()] });
+      await fs.writeFile(file, content);
+      try {
+        await fs.symlink(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (err) {
+        // Creating symlinks can be denied to unprivileged Windows agents.
+        if ((err as { code?: string }).code === 'EPERM') return;
+        throw err;
+      }
+
+      type Row = Parameters<typeof scheduleToCamel>[0];
+      const rows = new Map<string, Row>();
+      const storage = {
+        list: async () => [...rows.values()].map(scheduleToCamel),
+        get: async (id: string) => rows.has(id) ? scheduleToCamel(rows.get(id)!) : null,
+        insert: async (schedule: Schedule) => {
+          rows.set(schedule.id, scheduleCreateToRow(schedule) as Row);
+          return scheduleToCamel(rows.get(schedule.id)!);
+        },
+        update: async (id: string, patch: Partial<Schedule>) => {
+          if (!rows.has(id)) return null;
+          rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow(patch) });
+          return scheduleToCamel(rows.get(id)!);
+        },
+      };
+      const scheduler = new Scheduler({ storage: storage as ScheduleStorage, runner: { fire: vi.fn() } });
+      const loader = new ProjectAutomationLoader({
+        scheduler,
+        storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({
+          select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+          insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+        }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: { warn: vi.fn() },
+        getTeammateProjectState: async () => null,
+      });
+      const configHash = loader.computeHash(content);
+
+      await loader.reconcile(real, configHash);
+      expect(rows.size).toBe(1);
+
+      // Discovery walks the alias spelling: it is the same project, not a new one.
+      const discovery = await loader.reconcile(alias);
+      expect(discovery.pendingImport).toBeUndefined();
+      expect(discovery).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
+      // Confirming from the alias must not add a second schedule for the same config.
+      await loader.reconcile(alias, configHash);
+      expect(rows.size).toBe(1);
+      // ...and must not rewrite the spelling the row was created with.
+      expect((await storage.list())[0].workingDir).toBe(real);
+    } finally {
+      await fs.rm(alias, { recursive: true, force: true });
+      await fs.rm(real, { recursive: true, force: true });
     }
   });
 });

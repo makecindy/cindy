@@ -70,6 +70,8 @@ export interface ModelSelectorRoutingMode {
   activeExpandedRoute: ModelGroupRoute | null;
   /** 打开面板时当前选择是否落在合并供应商路由下（决定初始浏览目录与是否保留具体成员单列）。 */
   activeSourceRouteAtOpen: boolean;
+  /** 打开面板时当前是否选着或由「自定义智能路由」持续托管（此时留在宿主目录并直接落到智能路由栏）。 */
+  customModelGroupActiveAtOpen: boolean;
   /** 进行中任务未绑定合并路由时，保留当前真实运行成员单列，不强行收进 `sroute:`。 */
   keepCurrentMember: boolean;
   /** 读取合并路由里的跨机/分享成员目录时，应向哪台电脑发起目录转发（undefined = 本机）。 */
@@ -105,6 +107,7 @@ export function resolveModelSelectorRoutingMode(
 
   const effectiveActive: ModelGroupSelection | null = modelGroups?.active ?? (
     modelGroups?.onAttach && !providersOverride && !sshCatalog && !(checkSavedSource && currentProviderId)
+    && !modelGroups.memberPinned
       ? implicitSourceRouteSelection(modelGroups.config, {
           providerId: currentProviderId,
           model: modelId,
@@ -119,7 +122,10 @@ export function resolveModelSelectorRoutingMode(
       ) ?? null
     : null;
 
-  const activeSourceRouteAtOpen = !!activeExpandedRoute;
+  const activeSourceRouteAtOpen = !!activeExpandedRoute || modelGroups?.managedMeta?.isSourceRoute === true;
+  const customModelGroupActiveAtOpen =
+    (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
+    || (!!effectiveActive && !activeSourceRouteAtOpen && !modelGroups?.managedMeta?.isSourceRoute);
   const keepCurrentMember = !modelGroups?.onAttach && !activeSourceRouteAtOpen;
   // 远控被控电脑但未传 remoteAgent（如协同/无跨机位置列表的会话或设置页）时，回退到 deviceIdProp，
   // 避免被控端合并路由中的分享/跨机成员误查控制端本机目录。
@@ -131,6 +137,7 @@ export function resolveModelSelectorRoutingMode(
     effectiveActive,
     activeExpandedRoute,
     activeSourceRouteAtOpen,
+    customModelGroupActiveAtOpen,
     keepCurrentMember,
     sourceRouteCatalogHostId,
   };
@@ -220,20 +227,18 @@ export function resolveStoredSourceRouteIdentity(
   return localCandidate ? { providerId: localCandidate.providerId, modelId: localCandidate.model } : null;
 }
 
-/** 将收藏 / 最近里保存的真实本机成员映射到面板当前展示的合并供应商路由行。 */
+/**
+ * 将收藏 / 最近里保存的真实本机成员映射到合并后的供应商里的那一行。收藏与最近只记模型、不记「只用这一家」：
+ * 成员已并进一条合并的供应商时，它们照旧算作交给路由(与升级前相同)，显示在合并后的那一行上。
+ */
 export function resolveStoredSourceRouteAlias(
-  sourceRoutes: Pick<SourceRouteProviders, 'shownAs' | 'shownModelId'>,
+  sourceRoutes: Pick<SourceRouteProviders, 'mergedOf'>,
   sourceRoutesListed: boolean,
   providerId: string,
   storedModelId: string,
 ): { providerId: string; modelId: string } | null {
   if (!sourceRoutesListed) return null;
-  const shown = sourceRoutes.shownAs(providerId, null, null);
-  if (!shown) return null;
-  return {
-    providerId: shown,
-    modelId: sourceRoutes.shownModelId(providerId, storedModelId, null, null) ?? storedModelId,
-  };
+  return sourceRoutes.mergedOf(providerId, storedModelId, null);
 }
 
 export function buildMergedPickContext(
@@ -339,7 +344,8 @@ export function resolveModelSelectorTriggerRouting(
       : null;
 
   const activeManagedRouteName = modelGroups?.managedMeta?.routeName ?? null;
-  const activeRouteBadgeName = activeSourceRouteName ?? activeManagedRouteName;
+  const isManagedCustomRoute = !!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute;
+  const activeRouteBadgeName = activeSourceRouteName ?? (modelGroups?.managedMeta?.isSourceRoute ? activeManagedRouteName : null);
 
   const activeModelGroupDevice = modelGroups?.active?.deviceId
     ? modelGroups.devices?.find((device) => device.deviceId === modelGroups.active?.deviceId)
@@ -358,11 +364,19 @@ export function resolveModelSelectorTriggerRouting(
       ).find((row) => isModelGroupSelected(modelGroups.active, row.selection)) ?? null
     : null;
 
-  // 供应商路由下的模型在草稿里保留具体模型名；进行中任务托管时也保留实际运行的模型名（图标叠路由角标）。
+  // 合并供应商路由下的模型（草稿或托管）保留具体模型名（图标叠路由角标）；
+  // 自定义智能路由（草稿、设置项或进行中任务持续托管，2026-12-02 用户裁决）始终显示自定义路由名，不切成其挑出的具体模型名。
   const shownModelGroupRow =
-    modelGroups?.managedMeta || (activeModelGroupRow?.parent && (modelGroups?.onAttach || modelGroups?.onPickMerged))
+    modelGroups?.managedMeta?.isSourceRoute || (activeModelGroupRow?.parent && (modelGroups?.onAttach || modelGroups?.onPickMerged))
       ? null
-      : activeModelGroupRow;
+      : activeModelGroupRow ?? (isManagedCustomRoute && modelGroups?.managedMeta
+          ? {
+              selection: modelGroups.managedMeta.selection,
+              name: modelGroups.managedMeta.routeName,
+              hint: '',
+              hintWithoutEffort: '',
+            }
+          : null);
 
   return {
     effectiveTriggerModelGroup: mode.effectiveActive,
@@ -422,6 +436,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   } = options;
 
   const remoteAgentDeviceId = remoteAgent?.selectedDeviceId ?? null;
+  const listMembers = !!modelGroupsProp?.listMembers;
 
   const {
     mergedSourceRoutesEnabled,
@@ -476,16 +491,6 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     [sourceRouteRemoteIds, sourceRouteRemoteCatalogKeys, sourceRouteRemoteCatalogs],
   );
 
-  const sourceRouteCurrent = useMemo(
-    () => ({
-      providerId: currentProviderIdProp,
-      modelId,
-      agentDeviceId: remoteAgentDeviceId,
-      keepMember: keepCurrentMember,
-    }),
-    [currentProviderIdProp, modelId, remoteAgentDeviceId, keepCurrentMember],
-  );
-
   const sourceRoutePluginCurrent = useMemo(
     () =>
       pluginEngines?.active
@@ -500,21 +505,21 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   );
 
   const sourceRoutes = useMemo(
-    () => withSourceRouteProviders(listedProviders, sourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel),
-    [listedProviders, sourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel],
+    () => withSourceRouteProviders(listedProviders, sourceRouteConfig, sourceRouteRemote, sourceRouteLabel),
+    [listedProviders, sourceRouteConfig, sourceRouteRemote, sourceRouteLabel],
   );
 
   // 有其他电脑可选时，宿主侧栏独立从宿主目录构建，切去浏览「其他电脑」时左栏本机/宿主合并格保持稳定。
   const homeSourceRoutes = useMemo(
-    () => withSourceRouteProviders(homeBaseProviders, homeSourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel),
-    [homeBaseProviders, homeSourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel],
+    () => withSourceRouteProviders(homeBaseProviders, homeSourceRouteConfig, sourceRouteRemote, sourceRouteLabel),
+    [homeBaseProviders, homeSourceRouteConfig, sourceRouteRemote, sourceRouteLabel],
   );
 
   // 插件引擎格同样属于左栏稳定区：使用 homeSourceRouteConfig（而非随 remoteBrowse 置空的 sourceRouteConfig），
   // 防止切去浏览其他电脑时左栏合并的插件引擎格瞬间拆散成单个成员。
   const sourceRoutePluginEngines = useMemo<SourceRoutePluginEngines>(
-    () => withSourceRoutePluginEngines(pluginEngines?.engines ?? [], homeSourceRouteConfig, sourceRoutePluginCurrent, sourceRouteLabel),
-    [pluginEngines?.engines, homeSourceRouteConfig, sourceRoutePluginCurrent, sourceRouteLabel],
+    () => withSourceRoutePluginEngines(pluginEngines?.engines ?? [], homeSourceRouteConfig, sourceRoutePluginCurrent, sourceRouteLabel, listMembers),
+    [pluginEngines?.engines, homeSourceRouteConfig, sourceRoutePluginCurrent, sourceRouteLabel, listMembers],
   );
 
   const currentProviderId =
@@ -533,13 +538,15 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   const attachSourceRoute = modelGroupsProp?.onAttach;
   const pickMerged = modelGroupsProp?.onPickMerged;
 
-  // 存下的选择是用户建的路由(不是托管中的任务，也不是供应商合并路由)：引擎那一格不点亮路由此刻挑中的成员，
-  // 否则面板里同时亮着路由和一个具体模型，看起来像是自己选的那个模型。内置模型行在面板体里同样处理。
-  const savedUserRouteActive = !!modelGroupsProp?.active && !modelGroupsProp.managedMeta && !activeSourceRoute;
+  // 存下的选择或进行中任务托管是用户建的自定义路由（非合并供应商路由）：引擎那一格不点亮路由此刻挑中的成员，
+  // 面板里只高亮自定义路由本身（2026-12-02 用户裁决）。内置模型行在面板体里同样处理。
+  const customRouteActive =
+    (!!modelGroupsProp?.managedMeta && !modelGroupsProp.managedMeta.isSourceRoute)
+    || (!!modelGroupsProp?.active && !activeSourceRoute && !modelGroupsProp.managedMeta?.isSourceRoute);
   const effectivePluginEngines = useMemo<PluginEnginesPickerProps | undefined>(() => {
     if (!pluginEngines) return undefined;
     const mapSelection = (sel: PluginEnginesPickerProps['active']): PluginEnginesPickerProps['active'] => {
-      if (!sel || savedUserRouteActive) return null;
+      if (!sel || customRouteActive) return null;
       const shown = sourceRoutePluginEngines.shownAs(sel.providerId, effectiveModelGroupsActive?.id, sel.deviceId);
       if (!shown) return sel;
       return { ...sel, providerId: shown, deviceId: undefined };
@@ -568,7 +575,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute);
       },
     };
-  }, [pluginEngines, sourceRoutePluginEngines, effectiveModelGroupsActive?.id, pickMerged, attachSourceRoute, savedUserRouteActive]);
+  }, [pluginEngines, sourceRoutePluginEngines, effectiveModelGroupsActive?.id, pickMerged, attachSourceRoute, customRouteActive]);
 
   const resolveStoredProviderAlias = useCallback(
     (providerId: string, storedModelId: string) =>

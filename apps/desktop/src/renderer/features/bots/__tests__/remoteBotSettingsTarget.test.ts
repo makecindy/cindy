@@ -13,7 +13,7 @@ import { BOT_MEMORY_CHANGED } from '../../../../shared/botMemory';
 import type { BotSettingsOp } from '../../../../shared/botRemoteSettings';
 import { extractIpcError } from '../../../utils/ipcError';
 
-const host = vi.hoisted(() => ({ invoke: vi.fn() }));
+const host = vi.hoisted(() => ({ invoke: vi.fn(), deleteWallpaper: vi.fn() }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()), useAvailableAgents: () => ({ availableVendors: new Set(), loaded: false }) }));
 
@@ -40,7 +40,11 @@ function create(ops: BotSettingsOp[] = ALL_OPS) {
 
 beforeEach(() => {
   host.invoke.mockReset();
-  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: host.invoke } } });
+  host.deleteWallpaper.mockReset().mockResolvedValue({});
+  vi.stubGlobal('window', { electronAPI: {
+    deviceLink: { invoke: host.invoke },
+    companionWallpapers: { deleteEntry: host.deleteWallpaper },
+  } });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -211,11 +215,19 @@ it('builds the capability lists from the host catalog without the fixed baseline
   expect(catalog.toolset?.map((item) => item.id)).toEqual(['browser']);
 });
 
-it('does not re-read a deleted teammate after the lifecycle action', async () => {
+it('cleans up the viewing computer’s remote wallpaper key without re-reading the deleted teammate', async () => {
   const { target } = create();
   host.invoke.mockResolvedValueOnce(ok({ botId: 'bot-1', action: 'delete', status: 'deleted', affected: {} }));
   await target.lifecycle.run({ botId: 'bot-1', action: 'delete', confirmName: 'Sora' });
   expect(host.invoke).toHaveBeenCalledTimes(1);
+  expect(host.deleteWallpaper).toHaveBeenCalledWith('remote:mac:bot-1');
+});
+
+it('preserves the local wallpaper when the remote host refuses to delete the teammate', async () => {
+  const { target } = create();
+  host.invoke.mockResolvedValueOnce(refused('PRECONDITION_FAILED', 'Name changed'));
+  await expect(target.lifecycle.run({ botId: 'bot-1', action: 'delete', confirmName: 'Sora' })).rejects.toThrow();
+  expect(host.deleteWallpaper).not.toHaveBeenCalled();
 });
 
 it('never takes credentials and leaves browser sign-in and folder choosing to the teammate computer', async () => {
@@ -232,8 +244,9 @@ it('never takes credentials and leaves browser sign-in and folder choosing to th
 });
 
 it('offers only the pages whose operations the host implements', () => {
-  expect([...remoteBotSettingsPages(new Set(ALL_OPS))].sort()).toEqual(['capabilities', 'channels', 'history', 'memory', 'model', 'personality', 'profile', 'voice']);
-  expect([...remoteBotSettingsPages(new Set<BotSettingsOp>(['caps', 'profile.get', 'profile.update']))].sort()).toEqual(['personality', 'profile']);
+  // Wallpaper is stored locally in this Desktop profile, so it is always available for remote buddies.
+  expect([...remoteBotSettingsPages(new Set(ALL_OPS))].sort()).toEqual(['capabilities', 'channels', 'history', 'memory', 'model', 'personality', 'profile', 'voice', 'wallpaper']);
+  expect([...remoteBotSettingsPages(new Set<BotSettingsOp>(['caps', 'profile.get', 'profile.update']))].sort()).toEqual(['personality', 'profile', 'wallpaper']);
   // The Home folder is a path on the teammate's computer: no remote host ever offers it.
   expect(remoteBotSettingsPages(new Set(ALL_OPS)).has('advanced')).toBe(false);
 });

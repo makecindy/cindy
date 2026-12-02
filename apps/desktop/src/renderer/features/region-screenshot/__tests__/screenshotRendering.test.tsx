@@ -256,6 +256,36 @@ describe('screenshot rendering recovery', () => {
     expect(screen.getByRole('alert').textContent).toBe('regionScreenshot.live.autoUnavailable');
     expect(screen.getByRole('button', { name: 'regionScreenshot.live.autoScroll' })).toBeTruthy();
   });
+  // 依据：缺少自动滚动能力时不应展示可点击但无效的自动滚动按钮，手动滚动与完成操作保持可用。
+  // 覆盖缺口：已有长截图渲染测试只覆盖按钮可用场景。最小失败输入：capabilities.autoScroll 为 false。
+  // tier: unit。
+  it('hides the auto-scroll button when capabilities report autoScroll unavailable', () => {
+    vi.stubGlobal('ImageData', class {
+      data: Uint8ClampedArray;
+      constructor(readonly width: number, readonly height: number) {
+        this.data = new Uint8ClampedArray(width * height * 4);
+      }
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      putImageData: vi.fn(), drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    const image = { width: 64, height: 64, data: new Uint8Array(64 * 64 * 4) };
+    const bridge = {
+      liveFrame: vi.fn(() => new Promise<RegionCaptureFrame>(() => {})),
+      autoScroll: vi.fn(async () => false),
+      holdCapture: vi.fn(async () => {}),
+    } as unknown as RegionScreenshotOverlayBridge;
+    render(<ScrollCaptureOverlay token="capture" bridge={bridge} onEdit={vi.fn()} begin={{
+      mode: 'scroll', first: image, selection: { x: 10, y: 10, width: 64, height: 64 },
+      capabilities: { autoScroll: false, keys: false },
+      scrollLayout: {
+        viewport: { width: 800, height: 600 }, preview: { x: 100, y: 10, width: 64, height: 128 },
+        actions: { x: 100, y: 150, width: 128, height: 32 }, auto: { x: 10, y: 90, width: 128, height: 32 },
+      },
+    }} />);
+    expect(screen.queryByRole('button', { name: 'regionScreenshot.live.autoScroll' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'regionScreenshot.live.finish' })).toBeTruthy();
+  });
   // Unit: packed-pixel conversion must preserve alpha, immutable input and byte
   // views from IPC. Existing geometry/rendering tests do not inspect these bytes.
   it.each([0, 1])('round-trips screenshot pixels with byte offset %s', (offset) => {

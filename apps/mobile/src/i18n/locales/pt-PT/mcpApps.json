@@ -1,4 +1,12 @@
 {
+  "sessionDisabled": "O plug-in desta tarefa está desativado.",
+  "sessionUninstalled": "O plug-in desta tarefa foi desinstalado.",
+  "sessionPluginDetails": "Gerir plug-in",
+  "sessionSource": "Origem da tarefa",
+  "sessionSource_all": "Todas as tarefas",
+  "sessionSource_ordinary": "Tarefas comuns",
+  "sessionSource_plugins": "Tarefas de plug-ins",
+  "sessionOffline": "O computador que fornece esta página está offline.",
   "sharedTaskReadOnly": "Só o proprietário da sessão pode interagir com este cartão.",
   "retry": "Recarregar",
   "viewLimit": "Há demasiadas páginas abertas. Desloque outra página para fora da área visível ou recolha-a para que esta se abra automaticamente.",

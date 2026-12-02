@@ -35,11 +35,20 @@ async function directoryOperation(
   return result;
 }
 
-export async function statWorkingDirectory(
+async function statDirectory(
   dir: string,
+  client: MainProcessWorkdirProbeClient,
 ): Promise<{ isDirectory(): boolean; dev?: number }> {
-  const result = await directoryOperation(dir, 'probe');
+  const result = await directoryOperation(dir, 'probe', undefined, client);
   return { isDirectory: () => result.isDirectory, dev: result.device };
+}
+
+export function statWorkingDirectory(dir: string): Promise<{ isDirectory(): boolean; dev?: number }> {
+  return statDirectory(dir, workdirProbeHostClient);
+}
+
+export function statAutomationDirectory(dir: string): Promise<{ isDirectory(): boolean; dev?: number }> {
+  return statDirectory(dir, automationDiscoveryProbeClient);
 }
 
 export async function mkdirWorkingDirectory(

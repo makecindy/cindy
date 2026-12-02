@@ -6,7 +6,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { SettingsBlock, SettingsPageHeader, SettingsPageScope } from '@/components/ui/settings-rows';
-import { capabilitiesFollowingDefault, capabilitiesWithModelChain } from '@/features/bots/botModelChainPatch';
+import {
+  capabilitiesFollowingDefault,
+  capabilitiesWithModelChain,
+  createBuddyModelSaveQueue,
+} from '@/features/bots/botModelChainPatch';
 import type { BotProfile } from '@/features/bots/botStore';
 import { useBotTranslation } from '@/features/bots/botPronounContext';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
@@ -68,10 +72,39 @@ export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; 
   }, [deviceId, botIds]);
 
   const saveFailed = useCallback(() => toast.error(t('modelGroups.buddies.saveFailed')), [t]);
+  const latestRef = useRef({ loaded, saveFailed });
+  latestRef.current = { loaded, saveFailed };
   const run = async (work: () => Promise<void>) => {
     setSaving(true);
     try { await work(); } catch { saveFailed(); } finally { setSaving(false); }
   };
+  const saveQueueRef = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
+  useEffect(() => {
+    let active = true;
+    const queue = createBuddyModelSaveQueue({
+      async save(id, chain) {
+        const store = stores.current.get(id);
+        const currentLoaded = latestRef.current.loaded;
+        const profile = currentLoaded?.profiles[id];
+        if (!store || !currentLoaded || !profile) return;
+        const next = chain
+          ? capabilitiesWithModelChain(profile.capabilities, chain)
+          : capabilitiesFollowingDefault(profile.capabilities, currentLoaded.defaultChain);
+        if (!next) return;
+        const saved = await store.update({ capabilities: next });
+        if (active) setLoaded((current) => current && { ...current, profiles: { ...current.profiles, [id]: saved } });
+      },
+      onError: () => latestRef.current.saveFailed(),
+      onBusyChange: setSaving,
+    });
+    saveQueueRef.current = queue;
+    return () => {
+      active = false;
+      queue.dispose();
+      if (saveQueueRef.current === queue) saveQueueRef.current = null;
+      setSaving(false);
+    };
+  }, [deviceId]);
 
   return (
     <SettingsPageScope>
@@ -103,16 +136,7 @@ export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; 
                 const profile = loaded.profiles[bot.id];
                 return profile ? [{ id: bot.id, name: profile.name || bot.name, avatar: bot, capabilities: profile.capabilities }] : [];
               })}
-              onSetBuddy={(id, chain) => void run(async () => {
-                const store = stores.current.get(id);
-                const profile = loaded.profiles[id];
-                if (!store || !profile) return;
-                const next = chain ? capabilitiesWithModelChain(profile.capabilities, chain)
-                  : capabilitiesFollowingDefault(profile.capabilities, loaded.defaultChain);
-                if (!next) return;
-                const saved = await store.update({ capabilities: next });
-                setLoaded((current) => current && { ...current, profiles: { ...current.profiles, [id]: saved } });
-              })}
+              onSetBuddy={(id, chain) => saveQueueRef.current?.enqueue(id, chain)}
             />
           )}
         </div>

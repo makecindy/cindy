@@ -31,8 +31,8 @@ vi.mock('@/theme', async () => {
   const { lightColors, darkColors } = await import('@/theme/tokens');
   return { useTheme: () => ({ colors: h.dark ? darkColors : lightColors }) };
 });
-vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, accessibilityLabel, children }: any) =>
-  el('button', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel }, children) }));
+vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, accessibilityLabel, accessibilityValue, children }: any) =>
+  el('button', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-valuetext': accessibilityValue }, children) }));
 import { HomeStackHeader } from '@/platform/chrome/HomeStackHeader';
 import { lightColors, darkColors } from '@/theme/tokens';
 
@@ -70,6 +70,23 @@ it('keeps the Duo custom menu within the native toolbar and preserves its action
   const toolbar = node.querySelector('[data-testid="custom-toolbar-item"]')!;
   expect(toolbar.querySelector('[data-artwork]')?.getAttribute('data-artwork')).toBe('narrow-home-menu');
   await act(async () => toolbar.querySelector('button')!.click());
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it('exposes the signed-in avatar and its live connection value on the native menu action', async () => {
+  const open = vi.fn();
+  const render = (value: string) => act(async () => root.render(el(HomeStackHeader, {
+    title: 'All tasks', menuA11y: 'Open menu', menuTestID: 'home.chromeMenu', onOpenMenu: open,
+    menuAvatar: { artwork: el('span', null, 'V'), value },
+  })));
+  await render('Connecting');
+  const menu = node.querySelector('button')!;
+  expect(menu.textContent).toBe('V');
+  expect(menu.getAttribute('aria-label')).toBe('Open menu');
+  expect(menu.getAttribute('aria-valuetext')).toBe('Connecting');
+  await render('Connected to a computer');
+  expect(menu.getAttribute('aria-valuetext')).toBe('Connected to a computer');
+  await act(async () => menu.click());
   expect(open).toHaveBeenCalledOnce();
 });
 

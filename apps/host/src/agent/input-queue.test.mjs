@@ -36,6 +36,7 @@ import { createTurnExecutor } from './turn-executor.mjs';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
+import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
@@ -1484,7 +1485,8 @@ test('steer shares note memory and preserves question classification and persist
   assert.equal(session.sent.at(-1), 'steer:yes', 'the already delivered phone note is not repeated');
   session.emit({ type: 'compact_boundary', data: {} });
   await remote(() => h.queue.steer('steer-notes', { clientId: 'follow-up', text: 'change direction' }));
-  assert.equal(session.steerOptions[1][SUPERSEDE_ASYNC_QUESTIONS], true);
+  // Ordinary user steer no longer wipes pending async questions.
+  assert.equal(session.steerOptions[1][SUPERSEDE_ASYNC_QUESTIONS], undefined);
   assert.notEqual(session.sent.at(-1), 'steer:change direction', 'compaction requires the environment note again');
   assert.equal(h.persisted.find(row => row.clientId === 'follow-up').content, 'change direction');
 });
@@ -1658,6 +1660,29 @@ test('Host sends managed local images and files and steers through the same norm
   await h.queue.disposeSession('attachments');
   assert.equal(h.refs().length, 1); // Durable transcript retains the staged ref.
   assert.deepEqual(readFileSync(image.path), attachmentPng);
+});
+
+// PR 13686 / db: a text-only remote save must preserve the Host image through dispatch.
+test('remote text edit preserves the attachment and dispatches the edit on unlock', async t => {
+  const h = attachmentHarness(t);
+  const id = 'attachments';
+  const opts = { expectedClearBoundaryMs: null };
+  await h.queue.setEditLock(id, 'queued', true, opts);
+  await h.queue.enqueue(id, h.attached('queued'));
+  const [before] = h.queue.projection(id).pendingQueue;
+  const remote = fn => runDeviceLinkInvokeContext({
+    controllerDeviceId: 'desktop', controllerPlatform: 'darwin', channel: 'maker:input:update-text',
+  }, fn);
+  await assert.rejects(remote(() => h.queue.updateText(id, 'queued', 'stale', { expectedClearBoundaryMs: 400 })),
+    /REMOTE_OPTIMISTIC_INPUT_CLEARED/);
+  const saved = await remote(() => h.queue.updateText(id, 'queued', 'edited text', opts));
+  assert.equal(saved.pendingQueue[0].sourceDevice.deviceId, 'desktop');
+  assert.deepEqual(saved.pendingQueue[0].files, before.files);
+  await h.queue.setEditLock(id, 'queued', false, opts);
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const [blocks] = h.maker.getSession(id).sent;
+  assert.ok(blocks.some(block => block.type === 'text' && block.text.includes('edited text')));
+  assert.ok(blocks.some(block => block.type === 'image'));
 });
 
 test('Host queue edits keep referenced images and release dropped copies only after a durable snapshot', async t => {
@@ -4544,6 +4569,7 @@ const deviceLinkCreate = (r, groups = {}, stored = {}) => {
   const ports = {
     serverDeps: { createSession: async input => { rows.push(input); await createTaskOn('created', input.providerId ?? null); return { id: 'created' }; } },
     readStoredSession: async id => stored[id] ?? null,
+    isPiSelectionInvalid: () => false,
     getAgentGraph: () => ({ maker: { createSession: async opts => { started.push(opts); return r.h.maker.createSession(opts); } } }),
     assertProviderExecutionSupported: createHostProviderExecutionCheck({
       hostProviderBindings: { readProviderGroupBinding: () => null },
@@ -4558,15 +4584,39 @@ const deviceLinkCreate = (r, groups = {}, stored = {}) => {
 test('route admission: a Device Link create is refused before its row, or created on the rerouted copy', { timeout: 30_000 }, async t => {
   const r = await modelChangeRuntime(t);
   const { ports, rows, started, input } = deviceLinkCreate(r);
-  // Real Device Link create entry, unit fixture: with no installed Agent
-  // graph the phone receives the existing precondition envelope, before
-  // model admission or any task row. The other cases have a running graph.
+  const changes = () => r.db.db.prepare('SELECT total_changes() AS count').get().count;
+  const before = changes();
+  // A graph that is still unavailable is distinct from a resolved empty graph.
+  const noEngineGraph = {
+    maker: { ...ports.getAgentGraph().maker, listAvailableAgents: () => [] },
+    hasEngine: () => false,
+  };
   await assert.rejects(createHostRuntimeSession({ ...ports, getAgentGraph: () => null }, input('prov-a')), {
+    code: 'PRECONDITION_FAILED',
+    message: '[PRECONDITION_FAILED] Agent runtime is not ready',
+  });
+  await assert.rejects(createHostRuntimeSession({ ...ports, getAgentGraph: () => noEngineGraph }, input('prov-a')), {
     code: 'PRECONDITION_FAILED',
     message: /^\[PRECONDITION_FAILED\] binary_not_ready: No Agent engine is available/,
   });
   assert.deepEqual(rows, []);
   assert.deepEqual(started, []);
+  // A selected Pi install known to be unusable has a distinct recovery path.
+  // The remote create refusal must still precede the task row and runtime.
+  await assert.rejects(createHostRuntimeSession({
+    ...ports,
+    getAgentGraph: () => noEngineGraph,
+    isPiSelectionInvalid: () => true,
+  }, input('prov-a')), {
+    code: 'PRECONDITION_FAILED',
+    message: /^\[PRECONDITION_FAILED\] pi_selection_invalid:/,
+  });
+  assert.deepEqual(rows, []);
+  assert.deepEqual(started, []);
+  assert.equal(r.row('created'), undefined);
+  assert.equal(changes(), before, 'refusals leave the owner SQLite unchanged');
+  // A known Pi error must not block an available engine.
+  ports.isPiSelectionInvalid = () => true;
   r.views.current = withDisabledCopy(r.views.current, 'claude-code', 'prov-a', 'big');
   await assert.rejects(createHostRuntimeSession(ports, input('prov-a')), /\[INVALID_PARAMS\] provider "prov-a" is disabled for model "big"/);
   assert.equal(rows.length, 0, 'no task row');
@@ -6287,7 +6337,7 @@ test('auto-resume exit 1: the resumed turn answers the input and ends its stream
 
 test('auto-resume exit 2: interruptions until the budget is spent end the stream on the last error, written once', async t => {
   const r = await resumeHarness(t);
-  for (let sent = 2; sent < 20; sent += 1) {
+  for (let sent = 2; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS * 2 + 2; sent += 1) {
     await r.interrupt({ reason: 'codex_reconnect_stalled', message: 'Model reconnect timed out.', isTerminal: true });
     if (r.response.writableEnded) break;
     await r.backoff(sent);
@@ -6312,7 +6362,7 @@ test('auto-resume exit 2: interruptions until the budget is spent end the stream
 test('auto-resume budget: a person\'s message after a spent budget is resumed again', async t => {
   const r = await resumeHarness(t);
   let sent = 2;
-  for (; sent < 20; sent += 1) {
+  for (; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS * 2 + 2; sent += 1) {
     await r.interrupt();
     if (r.response.writableEnded) break;
     await r.backoff(sent);
@@ -7588,6 +7638,7 @@ for (const held of [true, false]) {
 const taskListUpdate = r => {
   const taskRestore = createHostTaskRestore({ getOwner: () => getDbClient(), publish: event => r.h.events.push(event) });
   return lockSessionRoute(createHostSessionUpdate({
+    isBusyForArchive: () => false,
     restoreTaskToActive: taskRestore.restoreTaskToActive,
     persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
     publish: event => r.h.events.push(event),
