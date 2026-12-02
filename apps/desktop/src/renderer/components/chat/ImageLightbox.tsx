@@ -1062,6 +1062,11 @@ function ImageLightboxContent({
     annotationOperationInFlightRef.current = inFlight;
     setAnnotationOperationInFlightState(inFlight);
   }, []);
+  /** One predicate freezes every user-invoked annotation history mutation. */
+  const annotationEditorLocked = useCallback(
+    (): boolean => annotationOperationInFlightRef.current,
+    [],
+  );
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -1117,30 +1122,32 @@ function ImageLightboxContent({
   const syncAnnotationDraft = useCallback((next: AnnotationStroke[]) => {
     // A save/send has frozen its snapshot. Keep the editor unchanged until the
     // operation settles, so no later strokes can be silently dropped by its leave.
-    if (annotationOperationInFlightRef.current) return;
+    if (annotationEditorLocked()) return;
     strokesRef.current = next;
     setStrokes(next);
     if (annotationDisabledRef.current) return;
     annotationEditRef.current?.onDraftChange?.({
       strokes: next.map((stroke) => ({ points: [...stroke.points] })),
     });
-  }, []);
+  }, [annotationEditorLocked]);
   const syncAnnotationDraftRef = useRef(syncAnnotationDraft);
   syncAnnotationDraftRef.current = syncAnnotationDraft;
 
   const undoLastStroke = useCallback(() => {
+    if (annotationEditorLocked()) return;
     const current = strokesRef.current;
     if (current.length === 0) return;
     setRedoStack([...redoStackRef.current, current[current.length - 1]]);
     syncAnnotationDraftRef.current(current.slice(0, -1));
-  }, [setRedoStack]);
+  }, [annotationEditorLocked, setRedoStack]);
 
   const redoStroke = useCallback(() => {
+    if (annotationEditorLocked()) return;
     const redo = redoStackRef.current;
     if (redo.length === 0) return;
     setRedoStack(redo.slice(0, -1));
     syncAnnotationDraftRef.current([...strokesRef.current, redo[redo.length - 1]]);
-  }, [setRedoStack]);
+  }, [annotationEditorLocked, setRedoStack]);
 
   /**
    * 放弃标注:恢复到打开时的笔迹(编辑模式=上次保存的;发送模式=空)并退出
@@ -1151,6 +1158,7 @@ function ImageLightboxContent({
    * 整个 lightbox 回到原界面。
    */
   const performDiscardAnnotation = () => {
+    if (annotationEditorLocked()) return;
     if (autoAnnotate) {
       handleClose();
       return;
@@ -1230,7 +1238,7 @@ function ImageLightboxContent({
   const messageStreamTrimHost = useContext(MessageStreamPreviewScope);
   /** Single leave guard for close, collection switch, source retarget and unmount. */
   const requestClose = async (leave = handleClose): Promise<PreviewLeaveOutcome> => {
-    if (confirmPendingRef.current || annotationOperationInFlightRef.current) return 'busy';
+    if (confirmPendingRef.current || annotationEditorLocked()) return 'busy';
     const unsaved = hasUnsavedStrokeChanges();
     if (!unsaved) {
       leave();
@@ -1702,7 +1710,7 @@ function ImageLightboxContent({
   function handleAnnotatePointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (
       annotationDisabled ||
-      annotationOperationInFlightRef.current ||
+      annotationEditorLocked() ||
       (e.button !== 0 && e.button !== 1)
     )
       return;
@@ -2053,7 +2061,7 @@ function ImageLightboxContent({
    * 交还输入框,与手机版"回会话页聚焦 composer"一致)。成功后关闭 lightbox。
    */
   async function handleSendToChat(afterSave = handleClose): Promise<AnnotationSaveOutcome> {
-    if (!chatSessionId || annotationOperationInFlightRef.current) return 'failed';
+    if (!chatSessionId || annotationEditorLocked()) return 'failed';
     // Finalize an active pointer stroke before freezing the snapshot, then hold
     // the editor still until the async send settles.
     const strokes = freezeStrokeSnapshot();
@@ -2206,7 +2214,7 @@ function ImageLightboxContent({
     if (
       annotationDisabledRef.current ||
       !writer ||
-      annotationOperationInFlightRef.current
+      annotationEditorLocked()
     )
       return 'failed';
     // Finalize an active pointer stroke before freezing the snapshot, then hold

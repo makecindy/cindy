@@ -22,8 +22,8 @@
  * - 保存成功后提交笔迹基线再结算待处理换图；锁定挂载后解锁建立的父级所有权
  *   在再次锁定、writer 消失时仍保留。
  * - 工具栏直接发送在途时共享换源守卫；历史窗口裁剪不会静默卸载带未保存标注的浮窗。
- * - 仅提交实际发送的笔迹快照；异步保存/发送在途时冻结编辑器，避免后续笔迹丢失；
- *   文件预览宿主切换类型前先结算图片离开守卫。
+ * - 仅提交实际发送的笔迹快照；异步保存/发送在途时冻结编辑器与撤销/重做栈，
+ *   避免后续笔迹或历史栈损坏；文件预览宿主切换类型前先结算图片离开守卫。
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -1520,6 +1520,56 @@ describe('ImageLightbox annotate mode', () => {
     });
     await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
     expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：异步 onSave 在途时点击撤销/重做，笔迹与重做栈都不变；
+  //   保存完成后不会出现重复末笔。
+  // - Bug／规则依据：#11952 round 38 review PRRT_kwDOTgdRUs6-aNfD；
+  //   docs/design-rules/attachment-preview.md「保存前确认未保存标注」。
+  // - 现有覆盖缺口：上一轮只冻结 syncAnnotationDraft，撤销/重做仍先改 redoStack。
+  // - 最小失败输入：画一笔 -> 挂起 onSave -> 点撤销再点重做；修复前重做按钮启用并重复追加末笔。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
+  it('freezes undo and redo history while an annotation save is in flight', async () => {
+    let resolveSave!: () => void;
+    const save = new Promise<void>((resolve) => {
+      resolveSave = resolve;
+    });
+    const onSave = vi.fn(() => save);
+    render(
+      <ConfirmDialogProvider>
+        <ImageLightbox
+          src={SRC}
+          onClose={vi.fn()}
+          annotationEdit={{ initialStrokes: [], onSave }}
+        />
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+    expect(committedPaths('stroke')).toHaveLength(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateSave') }));
+    });
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateUndo') }));
+    expect(committedPaths('stroke')).toHaveLength(1);
+    expect(
+      (screen.getByRole('button', {
+        name: label('chat.media.annotateRedo'),
+      }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateRedo') }));
+    expect(committedPaths('stroke')).toHaveLength(1);
+
+    await act(async () => {
+      resolveSave();
+      await save;
+    });
+    expect(committedPaths('stroke')).toHaveLength(1);
     expect(onSave).toHaveBeenCalledTimes(1);
   });
 

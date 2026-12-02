@@ -67,8 +67,6 @@ function groupApprovalOwnerDmNote(): string {
 }
 
 import { eq } from 'drizzle-orm';
-import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
-import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import {
   isProductTurnDoneEvent,
   isTurnContinuationBoundaryEvent,
@@ -157,9 +155,11 @@ import {
   generateAndPersistFbotTitle,
   persistChannelSourceTitle,
 } from './fbotTitle';
-import { localTaskImagePath, rewriteTaskImageReferences, taskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import { materializeLocalMarkdownImageRefs, materializeLocalMarkdownImages } from './localMarkdownImages';
-import { unlinkLocalFileLinks } from './localFileLinks';
+import {
+  EXTERNAL_IM_RENDER_CAPABILITIES,
+  projectOutboundImText,
+} from './outboundRichAnswer';
 import {
   applyStatusTokenRate,
   buildActivityRecord,
@@ -3650,19 +3650,12 @@ export function createTurnRunner(
 
   /** Project only the outbound copy; persistence keeps the original component events. */
   function composeOutboundBody(source: string, final: boolean): string {
-    let body = unlinkLocalFileLinks(stripInternalWebCitations(richAnswerText(source)));
-    // Card channels patch the live body; a machine-local image path must not show before finalize imports it.
-    if (!final && output.kind === 'rich-card' && body.includes('![')) {
-      const local = new Map(
-        taskImageReferences(body)
-          .filter((ref) => localTaskImagePath(ref.url))
-          .map((ref) => [ref.url, ref.url] as const),
-      );
-      if (local.size > 0) body = rewriteTaskImageReferences(body, local, 'alt');
-    }
-    // A partial component can legitimately project to nothing. Never fall back
-    // to its protocol source; wait while streaming and explain an unreadable final.
-    return final && !body.trim() && hasRichAnswer(source) ? t('richAnswer.incomplete') : body;
+    return projectOutboundImText(source, {
+      final,
+      capabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
+      hideLocalImages: !final && output.kind === 'rich-card',
+      ...(final ? { incompleteText: t('richAnswer.incomplete') } : {}),
+    });
   }
 
   /** tool_use → 过程区时间线推进 + 卡片刷新(渠道 handle 自带节流兜底)。 */

@@ -4658,6 +4658,17 @@ export function MessageStream({
     () => focusBlockingAnnotationPreview(firstVisibleItemKeyRef.current !== null),
     [],
   );
+  // One writer for every anchor → null return to the tail window. `sync` keeps
+  // the jump-to-bottom measurement after React commits the new render window.
+  const clearHistoryWindowAnchor = useCallback(
+    (sync = false) => {
+      if (blockAnnotationRenderWindowTrim()) return false;
+      if (sync) flushSync(() => setFirstVisibleItemKey(null));
+      else setFirstVisibleItemKey(null);
+      return true;
+    },
+    [blockAnnotationRenderWindowTrim],
+  );
   const anchoredForwardItemsRef = useRef(anchoredForwardItems);
   anchoredForwardItemsRef.current = anchoredForwardItems;
 
@@ -4675,10 +4686,10 @@ export function MessageStream({
       wasFollowingTail: isNearBottomRef.current,
     });
     if (coverageLossAction === 'handoff-to-tail') {
+      if (!clearHistoryWindowAnchor()) return;
       isNearBottomRef.current = true;
       setIsNearBottom(true);
       setUnreadKeys(NO_UNREAD_KEYS);
-      setFirstVisibleItemKey(null);
       return;
     }
     if (coverageLossAction === 'preserve-anchor') {
@@ -4697,13 +4708,13 @@ export function MessageStream({
       if (!el) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (distanceFromBottom <= REPIN_AT_BOTTOM_PX) {
+        if (!clearHistoryWindowAnchor()) return;
         isNearBottomRef.current = true;
         setIsNearBottom(true);
         setUnreadKeys(NO_UNREAD_KEYS);
-        setFirstVisibleItemKey(null);
       }
     }
-  }, [firstVisibleItemKey, windowCoversEnd]);
+  }, [clearHistoryWindowAnchor, firstVisibleItemKey, windowCoversEnd]);
 
   // Seed Chromium's offscreen estimates before positioning the saved anchor.
   // Remounting otherwise forgets the measured sizes and starts every row at
@@ -5152,15 +5163,15 @@ export function MessageStream({
   // 那里开始跟随(与 resolveEffectiveNearBottom 同口径)。覆盖末尾的锚定窗也要
   // 一并清掉,否则下一条 token 会 uncover 再 unpin。
   const pinAutoFollowForUserDownIntent = useCallback(() => {
-    restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
     if (isNearBottomRef.current) return;
+    if (!clearHistoryWindowAnchor()) return;
+    restoringRef.current = false;
     if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setUnreadKeys(NO_UNREAD_KEYS);
-    setFirstVisibleItemKey(null);
-  }, []);
+  }, [clearHistoryWindowAnchor]);
 
   // 滚动条拖拽:只记按下时的 scrollTop。单纯 mousedown 不解除;上移过死区才 unpin。
   // 按下期间停掉流式 pin,避免 programmatic 窗口把拖拽 scroll 吞掉后再钉回。
@@ -5636,7 +5647,7 @@ export function MessageStream({
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
     // Sending a message also clears the historical window. Keep a viewer-local
     // annotation editor mounted and focused until its leave is settled.
-    if (blockAnnotationRenderWindowTrim()) return;
+    if (!clearHistoryWindowAnchor()) return;
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -5648,7 +5659,6 @@ export function MessageStream({
       : null;
     lastMissingFocusRef.current = null;
     restoreCancelledRef.current = true;
-    setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
     setIsNearBottom(true);
@@ -5656,7 +5666,7 @@ export function MessageStream({
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
   }, [
-    blockAnnotationRenderWindowTrim,
+    clearHistoryWindowAnchor,
     cancelFocusJump,
     finishChipJump,
     focusMessageClientId,
@@ -5673,7 +5683,7 @@ export function MessageStream({
   const scrollToBottomSmooth = useCallback(() => {
     // Only a viewer-local annotation editor inside the historical window is
     // unmounted by clearing its anchor. Parent-owned composer drafts are safe.
-    if (blockAnnotationRenderWindowTrim()) return;
+    if (!clearHistoryWindowAnchor(true)) return;
     const el = scrollRef.current;
     if (!el) return;
     if (contentRef.current) contentRef.current.style.minHeight = '';
@@ -5689,7 +5699,6 @@ export function MessageStream({
     isNearBottomRef.current = true;
     const generation = beginProgrammaticScroll();
     // render-window-bidirectional: 清除锚点回到默认尾部窗口（chip/jump-down 语义）。
-    flushSync(() => setFirstVisibleItemKey(null));
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     syncMessageViewport();
     window.setTimeout(() => {
@@ -5697,7 +5706,7 @@ export function MessageStream({
     }, CHIP_JUMP_SAFETY_MS);
   }, [
     beginProgrammaticScroll,
-    blockAnnotationRenderWindowTrim,
+    clearHistoryWindowAnchor,
     cancelFocusJump,
     finishChipJump,
     finishProgrammaticScroll,
@@ -5871,25 +5880,34 @@ export function MessageStream({
       hasWindowAnchor: firstVisibleItemKey !== null,
       windowCoversEnd,
     });
+    let windowHandoffBlocked = false;
     if (windowHandoff.clearWindowAnchor) {
-      setFirstVisibleItemKey(null);
-      isNearBottomRef.current = true;
-      setIsNearBottom(true);
-      setUnreadKeys(NO_UNREAD_KEYS);
+      if (clearHistoryWindowAnchor()) {
+        isNearBottomRef.current = true;
+        setIsNearBottom(true);
+        setUnreadKeys(NO_UNREAD_KEYS);
+      } else {
+        windowHandoffBlocked = true;
+      }
     }
 
     if (userMessageObservation.isNewUserSend && lastUserMsg) {
       lastUserMsgIdRef.current = lastUserMsg.clientId;
     }
-    if (decision.clearRestoring) {
+    if (decision.clearRestoring && !windowHandoffBlocked) {
       restoringRef.current = false;
       isNearBottomRef.current = true;
     }
-    if (decision.pinToBottom && !windowHandoff.deferPinToNextRender) pinToBottom(true);
+    if (
+      decision.pinToBottom &&
+      !windowHandoff.deferPinToNextRender &&
+      !windowHandoffBlocked
+    ) pinToBottom(true);
 
     const el = scrollRef.current;
     if (el) prevScrollTopRef.current = el.scrollTop;
   }, [
+    clearHistoryWindowAnchor,
     visibleRenderItems,
     bottomPadding,
     pinToBottom,
@@ -6496,17 +6514,18 @@ export function MessageStream({
         bumpSendFollowCancelGeneration(sessionId);
       }
       if (effectiveNearBottom !== isNearBottomRef.current) {
-        isNearBottomRef.current = effectiveNearBottom;
-        setIsNearBottom(effectiveNearBottom);
-        if (effectiveNearBottom) {
-          setUnreadKeys(NO_UNREAD_KEYS);
-          // Only shrink history when the reader resumes following the tail.
-          // Ctrl+F / Ctrl+A mount offscreen text and change scroll geometry at
-          // an already-followed tail; those scroll events must preserve the
-          // existing logical window, otherwise find/selection loses its text.
-          if (firstVisibleItemKey !== null && windowCoversEnd) {
-            setFirstVisibleItemKey(null);
-          }
+        // Only shrink history when the reader resumes following the tail.
+        // Ctrl+F / Ctrl+A mount offscreen text and change scroll geometry at
+        // an already-followed tail; those scroll events must preserve the
+        // existing logical window, otherwise find/selection loses its text.
+        const shouldReturnToTail =
+          effectiveNearBottom && firstVisibleItemKey !== null && windowCoversEnd;
+        const tailReturnAllowed =
+          !shouldReturnToTail || clearHistoryWindowAnchor();
+        if (tailReturnAllowed) {
+          isNearBottomRef.current = effectiveNearBottom;
+          setIsNearBottom(effectiveNearBottom);
+          if (effectiveNearBottom) setUnreadKeys(NO_UNREAD_KEYS);
         }
       }
       updateJumpDown(delta, effectiveNearBottom);
@@ -6593,7 +6612,7 @@ export function MessageStream({
     anchoredForwardItems,
     visibleStartIdx,
     allRenderItems.length,
-    setFirstVisibleItemKey,
+    clearHistoryWindowAnchor,
     setAnchoredForwardItems,
     sessionId,
     unpinAutoFollowForUserUpIntent,

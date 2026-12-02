@@ -15,7 +15,7 @@
  *   媒体桥；旧实现直接 setMedia，卸载图片编辑器时没有未保存标注确认。
  * - 最小失败输入：挂载 image 并注册守卫 -> 发起 video 请求；修复前视频立即出现，
  *   守卫调用次数为 0。
- * - tier：unit；两个用例合并在同一 jsdom 文件，单独运行低于 5s。
+ * - tier：unit；三个用例合并在同一 jsdom 文件，单独运行低于 5s。
  */
 import React, { useEffect } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
@@ -120,6 +120,33 @@ describe('GhostMediaLightboxHost', () => {
     });
     expect(screen.queryByTestId('image-lightbox')).toBeNull();
     expect(screen.getByTestId('video-lightbox').getAttribute('data-src')).toBe('b.mp4');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：图片→视频守卫在途时，后来的图片 B 也排队；守卫结算后
+  //   只应用 B，旧视频请求不会覆盖最新图片。
+  // - Bug／规则依据：#11952 round 38 review PRRT_kwDOTgdRUs6-aNfH。
+  // - 现有覆盖缺口：上一轮只在 image→video 分支内检查 guardInFlightRef，后来的
+  //   image 请求直接 applyMedia 并清空 pendingMediaRef。
+  // - 最小失败输入：image A -> video V（守卫挂起）-> image B -> 守卫完成；
+  //   修复前 B 立即挂载，守卫完成时又被 V 覆盖。
+  // - tier：unit；合并在同一 jsdom 文件，单独运行低于 5s。
+  it('applies only the newest request after an in-flight media guard', async () => {
+    const host = mountHost();
+    await act(async () => host.emit({ src: 'a.png', kind: 'image' }));
+    await act(async () => host.emit({ src: 'b.mp4', kind: 'video' }));
+    expect(guardState.calls).toBe(1);
+    expect(screen.getByTestId('image-lightbox').getAttribute('data-src')).toBe('a.png');
+
+    await act(async () => host.emit({ src: 'c.png', kind: 'image' }));
+    expect(screen.getByTestId('image-lightbox').getAttribute('data-src')).toBe('a.png');
+    expect(screen.queryByTestId('video-lightbox')).toBeNull();
+
+    await act(async () => {
+      guardState.resolve?.();
+    });
+    expect(screen.queryByTestId('video-lightbox')).toBeNull();
+    expect(screen.getByTestId('image-lightbox').getAttribute('data-src')).toBe('c.png');
   });
 
   it('does not need an image leave guard when switching from video to image', async () => {

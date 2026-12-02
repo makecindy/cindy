@@ -58,13 +58,15 @@ export function GhostMediaLightboxHost({
 
   const requestMedia = useCallback(
     (request: MediaRequest) => {
+      // While the image leave guard is settling, every later panel request is
+      // queued; the guard applies only the newest one, regardless of media kind.
+      if (guardInFlightRef.current) {
+        pendingMediaRef.current = request;
+        return;
+      }
       // Switching away from an image unmounts its annotation editor. Settle
       // the same leave guard used by the file-preview host before switching.
       if (mediaRef.current?.kind === 'image' && request.kind !== 'image') {
-        if (guardInFlightRef.current) {
-          pendingMediaRef.current = request;
-          return;
-        }
         const guard = imageLeaveGuardRef.current;
         if (guard) {
           guardInFlightRef.current = true;

@@ -12,8 +12,8 @@ import { focusBlockingAnnotationPreview } from '../components/chat/messageStream
 // Execute the real callbacks against React commits: the old history window and
 // the latest window have different heights. A source-string contract would not
 // detect measuring the old DOM before React finishes switching windows. The
-// force-follow callback is extracted from the same production component so a
-// second jump entry point cannot silently skip the annotation leave guard.
+// force-follow and manual-scroll callbacks are extracted from the same production
+// component so no tail-return entry point can silently skip the leave guard.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -39,6 +39,23 @@ const forceFollowCode = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 
+let manualTailStatement: ts.IfStatement | undefined;
+const visitStatements = (node: ts.Node): void => {
+  if (
+    ts.isIfStatement(node) &&
+    node.expression.getText(source).includes('effectiveNearBottom !== isNearBottomRef.current') &&
+    node.getText(source).includes('clearHistoryWindowAnchor')
+  ) {
+    manualTailStatement = node;
+    return;
+  }
+  ts.forEachChild(node, visitStatements);
+};
+visitStatements(component.body!);
+const manualTailCode = ts.transpileModule(manualTailStatement!.getText(source), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
 function mountJumpFixture(
   preview: HTMLElement | null,
   firstKey: string,
@@ -60,8 +77,12 @@ function mountJumpFixture(
       beginProgrammaticScroll: () => 1, setFirstVisibleItemKey,
       syncMessageViewport: vi.fn(),
       finishProgrammaticScroll: () => false, refreshViewportAnchor: vi.fn(), CHIP_JUMP_SAFETY_MS: 1000,
-      blockAnnotationRenderWindowTrim: () =>
-        focusBlockingAnnotationPreview(windowKey !== null),
+      clearHistoryWindowAnchor: (sync = false) => {
+        if (focusBlockingAnnotationPreview(windowKey !== null)) return false;
+        if (sync) flushSync(() => setFirstVisibleItemKey(null));
+        else setFirstVisibleItemKey(null);
+        return true;
+      },
     };
     jump = new Function(...Object.keys(bindings), code)(...Object.values(bindings));
     return <div ref={scrollRef} data-window={windowKey ?? 'latest'} />;
@@ -105,6 +126,7 @@ it('measures the latest window after its React commit when jumping out of histor
   try {
     const element = await fixture.render();
     Object.defineProperty(element, 'scrollHeight', {
+      configurable: true,
       get: () => element.dataset.window === 'latest' ? 8000 : 3000,
     });
     await act(async () => fixture.jump());
@@ -171,33 +193,29 @@ it('does not let a composer-owned tray draft block jump-to-bottom', async () => 
 
 // 测试价值
 // - 生产入口与可观察结果：真实发送消息的强制跟随 effect 在历史图片预览持有
-//   viewer-local 未保存笔迹时保留历史窗口、不 pinToBottom，并把焦点交还预览。
+//   viewer-local 未保存笔迹时保留历史窗口、不 pinToBottom。
 // - Bug／规则依据：#11952 round 36 review PRRT_kwDOTgdRUs6-Eg6X。
 // - 现有覆盖缺口：上一轮只保护了 scrollToBottomSmooth；发送入口直接清空
 //   firstVisibleItemKey，绕过该守卫。
-// - 最小失败输入：历史窗口 + 消息流预览标记 -> followLatestRequestKey 变化；
-//   修复前 setFirstVisibleItemKey(null) 与 pinToBottom 都会执行并卸载消息行。
+// - 最小失败输入：历史窗口 + clearHistoryWindowAnchor 返回 false；修复前
+//   setFirstVisibleItemKey(null) 与 pinToBottom 都会执行并卸载消息行。
 // - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('keeps the historical window when force-follow would unmount an annotation preview', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
-  const preview = document.body.appendChild(document.createElement('div'));
-  preview.dataset.previewAnnotationUnsaved = 'true';
-  preview.dataset.previewAnnotationTrimHost = '';
-  preview.tabIndex = -1;
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   let forceFollow: () => void = () => {};
   const setFirstVisibleItemKey = vi.fn();
   const pinToBottom = vi.fn();
-  const blockAnnotationRenderWindowTrim = vi.fn(() => true);
+  const clearHistoryWindowAnchor = vi.fn(() => false);
   try {
     function Fixture() {
       const [firstKey, setWindowKey] = useState<string | null>('old-history');
       const bindings = {
         prevFollowLatestRequestKeyRef: { current: null },
         followLatestRequestKey: 1,
-        blockAnnotationRenderWindowTrim,
+        clearHistoryWindowAnchor,
         cancelFocusJump: vi.fn(),
         chipJumpGenerationRef: { current: null }, finishChipJump: vi.fn(),
         setHighlightMessageClientId: vi.fn(),
@@ -222,14 +240,76 @@ it('keeps the historical window when force-follow would unmount an annotation pr
     await act(async () => root.render(<Fixture />));
     await act(async () => forceFollow());
     expect(host.firstElementChild?.getAttribute('data-window')).toBe('old-history');
-    expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledTimes(1);
+    expect(clearHistoryWindowAnchor).toHaveBeenCalledTimes(1);
     expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
     expect(pinToBottom).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     host.remove();
-    preview.remove();
     vi.clearAllTimers();
     vi.useRealTimers();
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 handleScroll 的手动滚回末尾分支在阻断预览存在时
+//   保留历史窗口且不清空未读/跟随状态；无阻断时仍由唯一 clearHistoryWindowAnchor
+//   入口清空锚点并恢复跟随。
+// - Bug／规则依据：#11952 round 38 review PRRT_kwDOTgdRUs6-aNfB。
+// - 现有覆盖缺口：上一轮只覆盖跳底按钮与发送 effect；handleScroll 仍直接
+//   setFirstVisibleItemKey(null)。
+// - 最小失败输入：effectiveNearBottom 从 false 变 true + 历史锚点 + 消息流未保存
+//   预览；修复前直接清空锚点。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('guards the manual scroll-to-tail render-window trim', () => {
+  const preview = document.body.appendChild(document.createElement('div'));
+  preview.dataset.previewAnnotationUnsaved = 'true';
+  preview.dataset.previewAnnotationTrimHost = '';
+  preview.tabIndex = -1;
+  const setFirstVisibleItemKey = vi.fn();
+  const setIsNearBottom = vi.fn();
+  const setUnreadKeys = vi.fn();
+  const clearHistoryWindowAnchor = vi.fn(() => {
+    if (focusBlockingAnnotationPreview(true)) return false;
+    setFirstVisibleItemKey(null);
+    return true;
+  });
+  const bindings = {
+    effectiveNearBottom: true,
+    isNearBottomRef: { current: false },
+    setIsNearBottom,
+    setUnreadKeys,
+    NO_UNREAD_KEYS: new Set(),
+    firstVisibleItemKey: 'old-history',
+    windowCoversEnd: true,
+    clearHistoryWindowAnchor,
+  };
+  try {
+    new Function(
+      ...Object.keys(bindings),
+      `return (() => { ${manualTailCode} })();`,
+    )(...Object.values(bindings));
+    expect(clearHistoryWindowAnchor).toHaveBeenCalledTimes(1);
+    expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
+    expect(setIsNearBottom).not.toHaveBeenCalled();
+    expect(setUnreadKeys).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(preview);
+
+    preview.remove();
+    setFirstVisibleItemKey.mockClear();
+    setIsNearBottom.mockClear();
+    setUnreadKeys.mockClear();
+    clearHistoryWindowAnchor.mockClear();
+    bindings.isNearBottomRef.current = false;
+    new Function(
+      ...Object.keys(bindings),
+      `return (() => { ${manualTailCode} })();`,
+    )(...Object.values(bindings));
+    expect(clearHistoryWindowAnchor).toHaveBeenCalledTimes(1);
+    expect(setFirstVisibleItemKey).toHaveBeenCalledWith(null);
+    expect(setIsNearBottom).toHaveBeenCalledWith(true);
+    expect(setUnreadKeys).toHaveBeenCalled();
+  } finally {
+    preview.remove();
   }
 });
