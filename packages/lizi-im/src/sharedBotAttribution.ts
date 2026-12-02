@@ -13,13 +13,12 @@
  *      冗余系统署名以减少提示词噪音。
  */
 
-import { escapeHtml } from './telegram/markdown.js';
+import { decodeTelegramHtmlEntities, escapeHtml } from './telegram/markdown.js';
 
 const NO_REPLY = 'NO_REPLY';
 const OWNER_NAME_MAX_CHARS = 40;
 const SIGNATURE_LINE_MAX_CHARS = 120;
 
-const CINDY_BOT_AUTHOR_PREFIX = /^cindy\s*\(\s*bot(?:\s*[·•]\s*(.*))?\s*\)$/i;
 const STORED_OWNERSHIP_SUFFIX = /\) · (你的|其他成员)$/;
 const BARE_NUMERIC_ID = /^-?\d+$/;
 const RAW_FEISHU_ID = /^(?:ou|on)_[0-9a-f]{16,}$/i;
@@ -40,7 +39,7 @@ export function sanitizeSharedBotOwnerName(raw: string | null | undefined): stri
     .replace(/_{2,}/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/^_+|_+$/g, '')
+    .replace(/^_|_$/g, '')
     .trim();
   if (!cleaned) return null;
   if (cleaned.length > OWNER_NAME_MAX_CHARS) {
@@ -94,13 +93,7 @@ function unwrapSignatureLine(line: string): string {
     return trimmed.slice(1, -1).trim();
   }
   if (/^<i>[\s\S]*<\/i>$/i.test(trimmed)) {
-    return trimmed
-      .slice(3, -4)
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .trim();
+    return decodeTelegramHtmlEntities(trimmed.slice(3, -4)).trim();
   }
   return trimmed;
 }
@@ -252,10 +245,22 @@ export interface ParsedCindyBotAuthor {
   ownership: 'self' | 'other' | 'unknown';
 }
 
+function readCindyBotOwnerName(label: string): string | null {
+  if (!label.endsWith(')') || label.slice(0, 5).toLowerCase() !== 'cindy') return null;
+  const open = label.slice(5, -1).trimStart();
+  if (!open.startsWith('(')) return null;
+  const contents = open.slice(1).trim();
+  if (contents.slice(0, 3).toLowerCase() !== 'bot') return null;
+  const tail = contents.slice(3).trimStart();
+  if (!tail) return '';
+  if (tail[0] !== '·' && tail[0] !== '•') return null;
+  const ownerName = tail.slice(1).trim();
+  return /[\r\n\u2028\u2029]/.test(ownerName) ? null : ownerName;
+}
+
 /** 判断作者名是否为裸的 `Cindy(bot)`（未携带主人归属）。 */
 export function isBareCindyBotAuthor(authorName: string): boolean {
-  const match = authorName.trim().match(CINDY_BOT_AUTHOR_PREFIX);
-  return match !== null && !(match[1] ?? '').trim();
+  return readCindyBotOwnerName(authorName.trim()) === '';
 }
 
 /**
@@ -265,10 +270,10 @@ export function parseCindyBotAuthor(authorName: string): ParsedCindyBotAuthor | 
   const label = authorName.trim();
   const suffix = label.match(STORED_OWNERSHIP_SUFFIX);
   const name = suffix ? label.slice(0, suffix.index! + 1) : label;
-  const match = name.match(CINDY_BOT_AUTHOR_PREFIX);
-  if (!match) return null;
+  const ownerName = readCindyBotOwnerName(name);
+  if (ownerName === null) return null;
   return {
-    ownerName: sanitizeSharedBotOwnerName(match[1]),
+    ownerName: sanitizeSharedBotOwnerName(ownerName),
     ownership: suffix ? (suffix[1] === '你的' ? 'self' : 'other') : 'unknown',
   };
 }

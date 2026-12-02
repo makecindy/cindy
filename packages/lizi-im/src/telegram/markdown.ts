@@ -43,6 +43,10 @@ const TELEGRAM_ENTITY_TEXT: Record<string, string> = {
   '&amp;': '&',
 };
 
+export function decodeTelegramHtmlEntities(text: string): string {
+  return text.replace(/&(?:lt|gt|quot|amp);/g, (entity) => TELEGRAM_ENTITY_TEXT[entity]);
+}
+
 export function stripTelegramHtmlTags(html: string): string {
   let out = '';
   let inTag = false;
@@ -57,7 +61,7 @@ export function stripTelegramHtmlTags(html: string): string {
   }
   // 先剥标签再解码，避免把原文里的转义 <tag> 当成真标签删掉；
   // 单次映射不会把 &amp;lt; 二次解码成 <。
-  return out.replace(/&(?:lt|gt|quot|amp);/g, (entity) => TELEGRAM_ENTITY_TEXT[entity]);
+  return decodeTelegramHtmlEntities(out);
 }
 
 function splitByCodeFence(text: string): Segment[] {

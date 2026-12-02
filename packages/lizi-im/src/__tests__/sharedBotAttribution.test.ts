@@ -18,8 +18,10 @@ import {
   appendTelegramGroupHtmlSignature,
   appendTelegramGroupMarkdownSignature,
   appendTelegramGroupPlainSignature,
+  extractOwnerFromTrailingSignature,
   formatSharedBotGroupAuthor,
   hasTrailingSharedBotSignature,
+  isBareCindyBotAuthor,
   markdownToTelegramHtml,
   normalizeSharedBotStoredAuthor,
   sanitizeSharedBotOwnerName,
@@ -119,9 +121,23 @@ describe('Telegram 群聊署名拼装与防双署名', () => {
     expect(appendTelegramGroupMarkdownSignature('正文', null)).toBe('正文');
     expect(appendTelegramGroupMarkdownSignature('正文', '435427284')).toBe('正文');
   });
+
+  it('HTML 署名只解码一层，保留显示名中的字面实体', () => {
+    const signed = appendTelegramGroupHtmlSignature('完成。', 'A &lt; B');
+    expect(signed).toBe('完成。\n\n<i>— A &amp;lt; B 的 Cindy</i>');
+    expect(extractOwnerFromTrailingSignature(signed)).toBe('A &lt; B');
+    expect(appendTelegramGroupHtmlSignature(signed, 'A &lt; B')).toBe(signed);
+  });
 });
 
 describe('群上下文身份标注与末尾署名降噪', () => {
+  it('兼容旧作者标签的大小写、空白和分隔符，不接受其他 bot 标签', () => {
+    expect(isBareCindyBotAuthor(' Cindy ( BOT \t ) ')).toBe(true);
+    expect(formatSharedBotGroupAuthor(' cIndy ( bOt \t • Alice·Smith ) ', { isBot: true })).toBe(
+      'Cindy(bot · Alice·Smith)',
+    );
+    expect(formatSharedBotGroupAuthor('Cindy(bot Alice)', { isBot: true })).toBe('Cindy(bot Alice)');
+  });
   it.each(['Alice·Smith', 'Alice • other', 'yours', '你的'])('旧服务端的显示名 %j 不被解释为归属标记', (ownerName) => {
     const author = `Cindy(bot · ${ownerName})`;
     const stored = normalizeSharedBotStoredAuthor({ name: author, isBot: true }, '101');
