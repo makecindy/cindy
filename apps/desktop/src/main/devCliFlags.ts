@@ -267,10 +267,10 @@ export function resolveOfficialUserDataDirs(appDataDir: string): string[] {
   return OFFICIAL_USER_DATA_DIR_NAMES.map((name) => join(appDataDir, name));
 }
 
-function isOfficialUserDataDir(
+export function isOfficialUserDataDir(
   dir: string,
   officialDirs: readonly string[],
-  canonicalize: (value: string) => string,
+  canonicalize: (value: string) => string = defaultCanonicalizePath,
 ): boolean {
   const target = canonicalize(dir);
   return officialDirs.some((official) => canonicalize(official) === target);

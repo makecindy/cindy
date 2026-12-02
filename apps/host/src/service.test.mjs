@@ -36,7 +36,7 @@ test('while held, reads, stops and answers to the running turn still reach their
       const before = calls.length;
       // `confirmed: false`: an install consent is answered only with a refusal while held (test below).
       const result = await invoke(path, { sessionId: 'task', callId: 'call', agentKind: 'claude-code', request: {},
-        requestId: 'request', confirmed: false }, { caller: 'device:test' });
+        requestId: 'request', confirmed: false }, { caller: path.startsWith('/api/companions/') ? 'web:paired' : 'device:test' });
       assert.equal(result.status, 200, `${kind} ${path} is answered`);
       assert.ok(calls.length > before, `${kind} ${path} reaches its handler`);
     }

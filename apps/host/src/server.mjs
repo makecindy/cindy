@@ -13,10 +13,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
+import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
+import { BROWSER_ATTACHMENT_IMAGE_PATH, BROWSER_ATTACHMENT_UPLOAD_PATH } from '../../desktop/src/shared/browserAttachment.ts';
+import { receiveBrowserAttachment } from './browser-attachments.ts';
+import { serveBrowserAttachmentImage } from './browser-attachment-image.ts';
+import { captureBrowserAttachmentPolicy, isBrowserAttachmentInput, runBrowserAttachmentWrite } from './browser-attachment-input.mjs';
+import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
-import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
+import { createWebAuth, isLoopbackPeer, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
+import { attachPublicWeb, createTunnelClassifier } from './public-web.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -54,11 +61,12 @@ const MIME = {
 };
 
 /** Serve the prebuilt renderer and inject the host shim before the app entry. */
-function serveWebApp(request, response, deps, urlPath) {
+function serveWebApp(request, response, deps, urlPath, publicScope) {
   const root = deps.webDir;
   const relative = urlPath === '/' ? '/index.html' : urlPath;
   const file = path.join(root, path.normalize(relative).replace(/^(\.\.[/\\])+/, ''));
-  if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()
+    || (publicScope && !fs.realpathSync(file).startsWith(fs.realpathSync(root) + path.sep))) {
     response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
     response.end(JSON.stringify({ error: 'not_found' }));
     return;
@@ -85,6 +93,7 @@ function serveWebApp(request, response, deps, urlPath) {
 export function createHostServer(input) {
   const deps = { ...input, webAuth: input.webAuth ?? createWebAuth() };
   const service = input.service ?? createHostService(deps);
+  const fromTunnel = createTunnelClassifier();
   // One compilation per Host, shared by concurrent page loads. A failed build
   // may be retried after its source/dependency is repaired.
   let shimBuild;
@@ -93,6 +102,7 @@ export function createHostServer(input) {
   let activeRequests = 0;
   const drainWaiters = new Set();
   const ownerRequests = new Set();
+  const attachmentTransfers = new Set();
   let logoutFlight;
   let authDrain;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
@@ -136,7 +146,14 @@ export function createHostServer(input) {
       response.setHeader('referrer-policy', 'no-referrer');
       response.setHeader('x-content-type-options', 'nosniff');
       response.setHeader('x-frame-options', 'DENY');
-      if (!isLoopbackRequest(request)) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+      let publicScope;
+      if (fromTunnel(request, publicWeb?.host)) {
+        if (!publicWeb || !isLoopbackPeer(request)) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        publicScope = await publicWeb.admit(request, response, url.pathname);
+        if (!publicScope) return;
+      } else if (!isLoopbackRequest(request)) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+      const authorized = () => publicScope ? publicWeb.current(publicScope) && deps.webAuth.accepts(request.headers.cookie, publicScope)
+        : isWebAuthorized(request, deps);
       // An updating Desktop reconnects to the *same* backend. Do not execute a
       // stale client's writes after another Host reuses its address. Existing
       // clients without the optional header retain the original recovery path.
@@ -284,7 +301,7 @@ export function createHostServer(input) {
         return;
       }
       if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/connect' || url.pathname === '/connect.js'
-        || (url.pathname === '/' && !isWebAuthorized(request, deps)))) {
+        || (url.pathname === '/' && !publicScope && !authorized()))) {
         const script = url.pathname === '/connect.js';
         response.writeHead(200, { 'content-type': script ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         response.end(request.method === 'HEAD' ? undefined : script ? CONNECT_SCRIPT : CONNECT_PAGE);
@@ -309,21 +326,63 @@ export function createHostServer(input) {
           response.end(request.method === 'HEAD' ? undefined : shim);
           return;
         }
-        serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
+        serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname, publicScope);
+        return;
+      }
+
+      const upload = request.method === 'POST' && url.pathname === BROWSER_ATTACHMENT_UPLOAD_PATH;
+      const image = request.method === 'GET' && url.pathname === BROWSER_ATTACHMENT_IMAGE_PATH;
+      if (upload || image) {
+        const cookie = request.headers.cookie;
+        const caller = deps.webAuth.caller?.(cookie, publicScope);
+        if (!caller) { send(response, 401, { error: 'unauthorized' }); return; }
+        if ((!publicScope && !isLoopbackRequest(request)) ||
+            (upload && !request.headers.origin) || ['same-site', 'cross-site'].includes(request.headers['sec-fetch-site'])) {
+          send(response, 403, { error: 'origin_not_allowed' }); return;
+        }
+        const check = () => {
+          if (stopping || ownerPaused || logoutFlight || response.destroyed || deps.isOwnerReady?.() === false) {
+            throw createIpcError('OWNER_CHANGED', 'Attachment owner changed');
+          }
+          if (!deps.webAuth.accepts(cookie, publicScope) || (publicScope && !publicWeb.current(publicScope))) throw createIpcError('PERMISSION_DENIED', 'Browser pairing expired');
+          const held = upload && deps.profileHold?.();
+          if (held) throw holdError(held);
+        };
+        check();
+        const cancel = () => { request.destroy(); response.destroy(); };
+        attachmentTransfers.add(cancel);
+        const unsubscribe = deps.webAuth.onSessionRevoke?.(revoked => { if (revoked === caller) cancel(); });
+        try {
+          if (upload) {
+            const receipt = await (deps.receiveBrowserAttachment ?? receiveBrowserAttachment)(request, check);
+            check();
+            send(response, 200, receipt);
+          } else {
+            await (deps.serveBrowserAttachmentImage ?? serveBrowserAttachmentImage)(url.searchParams, response, check);
+          }
+        } catch (error) {
+          if (upload && parseTypedError(error)?.code === 'SOURCE_FILE_TOO_LARGE') {
+            send(response, 413, { error: error.code, message: error.message });
+          } else throw error;
+        } finally {
+          unsubscribe?.();
+          attachmentTransfers.delete(cancel);
+        }
         return;
       }
 
       if (request.method === 'POST' && url.pathname.startsWith('/api/')) {
-        if (!isWebAuthorized(request, deps)) {
+        if (!authorized()) {
           send(response, 401, { error: 'unauthorized' }); return;
         }
         const body = await readJson(request);
+        if (publicScope && !authorized()) { send(response, 401, { error: 'unauthorized' }); return; }
         if (url.pathname === '/api/auth/logout') {
           const result = await logout();
           send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
           return;
         }
-        const caller = deps.webAuth.caller?.(request.headers.cookie)
+        const caller = deps.webAuth.caller?.(request.headers.cookie, publicScope)
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
         if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
@@ -333,16 +392,41 @@ export function createHostServer(input) {
           send(response, routed.status, routed.body);
           return;
         }
-        const trustedNativeClient = isLoopbackRequest(request) && !request.headers.origin
+        const trustedNativeClient = !publicScope && isLoopbackRequest(request) && !request.headers.origin
           && isAuthorized(request.headers.authorization, deps.token)
           && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
-        const result = await service(url.pathname, body, { caller, trustedNativeClient });
+        const browserWrite = isBrowserAttachmentInput(url.pathname, body)
+          && (caller?.startsWith('web:') || !isAuthorized(request.headers.authorization, deps.token));
+        if (browserWrite && !caller) { send(response, 401, { error: 'unauthorized' }); return; }
+        const invoke = payload => service(url.pathname, payload, { caller, trustedNativeClient });
+        let result;
+        if (browserWrite) {
+          const expired = Symbol('unauthorized');
+          try {
+            result = await runBrowserAttachmentWrite(
+              url.pathname, body, deps.input,
+              deps.browserAttachmentPolicy ?? captureBrowserAttachmentPolicy,
+              () => {
+                if (deps.webAuth.caller?.(request.headers.cookie, publicScope) !== caller
+                  || (publicScope && !publicWeb.current(publicScope))) {
+                  throw expired;
+                }
+              },
+              invoke,
+            );
+          } catch (error) {
+            if (error === expired) { send(response, 401, { error: 'unauthorized' }); return; }
+            throw error;
+          }
+        } else {
+          result = await invoke(body);
+        }
         send(response, result.status, result.body);
         return;
       }
 
       if (request.method === 'GET' && url.pathname === '/events') {
-        if (!isWebAuthorized(request, deps)) {
+        if (!authorized()) {
           send(response, 401, { error: 'unauthorized' });
           return;
         }
@@ -381,7 +465,7 @@ export function createHostServer(input) {
 
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
-          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          if (!authorized()) { response.end(); return; }
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(event)}\n\n`);
           response.flush?.();
@@ -389,17 +473,17 @@ export function createHostServer(input) {
         // Confirmations go to one authenticated controller and never enter the
         // replay buffer. Disconnect cancels its pending answers; replay cannot
         // resurrect an old permission dialog.
-        const confirmationCaller = deps.webAuth.caller?.(request.headers.cookie)
+        const confirmationCaller = deps.webAuth.caller?.(request.headers.cookie, publicScope)
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1' ? deps.connectController?.(confirmationCaller, event => {
-          if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES || !isWebAuthorized(request, deps)) return false;
+          if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES || !authorized()) return false;
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
           response.flush?.();
           return written || response.writableLength === 0;
         }) : undefined;
         const keepAlive = setInterval(() => {
           if (response.writableEnded) return;
-          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          if (!authorized()) { response.end(); return; }
           response.write(': ping\n\n');
         }, 15_000);
         const revoke = deps.webAuth.onRevoke(() => response.end());
@@ -413,7 +497,7 @@ export function createHostServer(input) {
       }
 
       if (request.method === 'GET' && url.pathname === '/health') {
-        if (!isWebAuthorized(request, deps)) {
+        if (!authorized()) {
           send(response, 200, { status: 'ok', service: 'cindy-host' });
           return;
         }
@@ -430,11 +514,24 @@ export function createHostServer(input) {
       }
 
       if (request.method === 'POST' && url.pathname === '/chat') {
-        if (!isWebAuthorized(request, deps)) {
+        if (!authorized()) {
           send(response, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
           return;
         }
-        await deps.chat(request, response);
+        let browserScope;
+        if (publicScope || !isAuthorized(request.headers.authorization, deps.token)) {
+          const cookie = request.headers.cookie;
+          const owner = deps.chatOwnerScope?.();
+          browserScope = () => {
+            if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false || deps.chatOwnerScope?.() !== owner) {
+              throw createIpcError('OWNER_CHANGED', 'Chat owner changed');
+            }
+            if (!deps.webAuth.accepts(cookie, publicScope) || (publicScope && !publicWeb.current(publicScope))) {
+              throw createIpcError('PERMISSION_DENIED', 'Browser pairing expired');
+            }
+          };
+        }
+        await deps.chat(request, response, browserScope);
         return;
       }
 
@@ -495,10 +592,12 @@ export function createHostServer(input) {
       }
     }
   });
+  const publicWeb = attachPublicWeb(server, input.publicWeb, deps,
+    () => !stopping && !ownerPaused && !logoutFlight && deps.isOwnerReady?.() === true, log);
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     // Native-client channel: no web cookie, cross-origin caller, or unpinned Host.
-    if (request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight
+    if (fromTunnel(request, publicWeb?.host) || request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight
       || !isLoopbackRequest(request) || request.headers.origin
       || !isAuthorized(request.headers.authorization, deps.token)
       || !deps.instanceId || request.headers['x-cindy-host-instance'] !== deps.instanceId
@@ -515,6 +614,8 @@ export function createHostServer(input) {
   // queue and runtime have drained; they do not keep database requests in flight.
   const stopAccepting = () => {
     stopping = true;
+    publicWeb?.close();
+    for (const cancel of attachmentTransfers) cancel();
     // Reject queued and in-flight platform calls before HTTP drains them.
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();

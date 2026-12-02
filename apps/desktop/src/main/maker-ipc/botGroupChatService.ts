@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { groupTaskName } from './groupTaskNaming.desktop.js';
+import {
+  createLocalBotGroupReads, effectiveOrganizer, parseAttachments, parseFiles, parseMentions, projectLocalGroupSummary,
+  toLocalGroupRow, toMessageView, type GroupRow, type MemberRow, type PlanRow, type StepRow,
+} from './botGroupLocalReads.js';
+export { effectiveOrganizer, parseAttachments } from './botGroupLocalReads.js';
 import type { GroupTaskTopic } from './groupTaskNaming.js';
 import { readPersistedReplyText as readGroupReplyText, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
 import path from 'node:path';
@@ -41,7 +46,6 @@ import {
   isBotGroupNoReplyText,
   isBotGroupPlanOpen,
   type BotGroupAttachment,
-  type BotGroupAttachmentCategory,
   type BotGroupChange,
   type BotGroupChangedPayload,
   type BotGroupCreateResult,
@@ -50,8 +54,6 @@ import {
   type BotGroupFailure,
   type BotGroupGetResult,
   type BotGroupListResult,
-  type BotGroupMemberStatus,
-  type BotGroupMemberView,
   type BotGroupMention,
   type BotGroupMessageKind,
   type BotGroupMessageView,
@@ -59,9 +61,6 @@ import {
   type BotGroupNoticeCode,
   type BotGroupRuntimeFailureCode,
   type BotGroupPlanAction,
-  type BotGroupPlanStatus,
-  type BotGroupPlanStepStatus,
-  type BotGroupPlanView,
   type BotGroupReplyMode,
   type BotGroupSendResult,
   type BotGroupSpeaker,
@@ -78,7 +77,6 @@ const MAX_DELTA_MESSAGES = 30;
 const MAX_TURN_ATTACHMENTS = 40;
 const MAX_DELTA_MESSAGE_CHARS = 4_000;
 const MAX_BOT_REPLY_CHARS = 16_000;
-const PREVIEW_CHARS = 80;
 const MAX_ID_CHARS = 128;
 /** docs/product-rules/bot-group-chat.md §7.4: a step may run long; time waiting on the user is not counted. */
 const STEP_TURN_TIMEOUT_MS = 2 * 60 * 60_000;
@@ -274,31 +272,6 @@ export interface BotGroupStepSettledEvent {
   planDone: boolean;
 }
 
-interface MemberRow {
-  botId: string;
-  position: number;
-  lastSeenSequence: number;
-  name: string;
-  description: string;
-  avatar: string;
-  avatarColor: string;
-  status: string;
-}
-
-interface GroupRow {
-  id: string;
-  name: string;
-  replyMode: BotGroupReplyMode;
-  speakingMode: BotGroupSpeakingMode;
-  organizerBotId: string | null;
-  projectDir: string | null;
-  createdAt: number;
-  updatedAt: number;
-}
-
-type PlanRow = typeof botGroupPlans.$inferSelect;
-type StepRow = typeof botGroupPlanSteps.$inferSelect;
-
 type TurnOutcome =
   | { kind: 'reply'; text: string }
   | { kind: 'silent' }
@@ -391,91 +364,9 @@ function readBotIds(value: unknown): string[] | null {
   return ids;
 }
 
-function memberStatus(status: string | null | undefined): BotGroupMemberStatus {
-  return status === 'active' || status === 'paused' || status === 'error' || status === 'archived' || status === 'deleting'
-    ? status
-    : 'missing';
-}
-
-function parseFiles(json: string | null | undefined): string[] {
-  try {
-    const raw = JSON.parse(json ?? '[]') as unknown;
-    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-const ATTACHMENT_CATEGORIES: ReadonlySet<string> = new Set<BotGroupAttachmentCategory>(['image', 'pdf', 'text', 'office', 'file']);
-
-/** Stored attachments (bot-group-chat.md §3.1); malformed entries are dropped. */
-export function parseAttachments(json: string | null | undefined): BotGroupAttachment[] {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(json ?? '[]');
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(raw)) return [];
-  return raw.flatMap((item): BotGroupAttachment[] => {
-    if (!item || typeof item !== 'object') return [];
-    const entry = item as Record<string, unknown>;
-    if (typeof entry.id !== 'string' || typeof entry.name !== 'string' || typeof entry.mimeType !== 'string'
-      || typeof entry.category !== 'string' || !ATTACHMENT_CATEGORIES.has(entry.category)) return [];
-    return [{
-      id: entry.id,
-      name: entry.name,
-      category: entry.category as BotGroupAttachmentCategory,
-      mimeType: entry.mimeType,
-      size: typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : 0,
-      url: typeof entry.url === 'string' ? entry.url : null,
-      path: typeof entry.path === 'string' ? entry.path : null,
-      ...(entry.annotated === true ? { annotated: true } : {}),
-    }];
-  });
-}
-
 function uniqueAttachments(attachments: readonly BotGroupAttachment[]): BotGroupAttachment[] {
   const seen = new Set<string>();
   return attachments.filter((attachment) => !seen.has(attachment.id) && seen.add(attachment.id));
-}
-
-function planStatus(status: string): BotGroupPlanStatus {
-  return status === 'proposed' || status === 'running' || status === 'waiting' || status === 'done'
-    || status === 'stopped' || status === 'dismissed' || status === 'superseded'
-    ? status
-    : 'stopped';
-}
-
-function stepStatus(status: string): BotGroupPlanStepStatus {
-  return status === 'running' || status === 'done' || status === 'failed' ? status : 'pending';
-}
-
-/** Effective 负责人 (§7.1): the chosen member while usable, else the first usable member. */
-export function effectiveOrganizer<T extends { botId: string; status: string }>(
-  chosen: string | null,
-  members: readonly T[],
-): T | null {
-  const usable = members.filter((member) => member.status === 'active');
-  return usable.find((member) => member.botId === chosen) ?? usable[0] ?? null;
-}
-
-function parseMentions(json: string): BotGroupMention {
-  try {
-    const raw = JSON.parse(json) as { all?: unknown; botIds?: unknown };
-    return {
-      all: raw.all === true,
-      botIds: Array.isArray(raw.botIds) ? raw.botIds.filter((id): id is string => typeof id === 'string') : [],
-    };
-  } catch {
-    return { all: false, botIds: [] };
-  }
-}
-
-function preview(text: string): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  const chars = Array.from(flat);
-  return chars.length <= PREVIEW_CHARS ? flat : `${chars.slice(0, PREVIEW_CHARS - 1).join('')}…`;
 }
 
 function clampChars(text: string, max: number): string {
@@ -631,12 +522,6 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   const interruptedLanes = new Set<string>();
   let disposed = false;
 
-  const toGroupRow = (row: typeof botGroups.$inferSelect): GroupRow => ({
-    ...row,
-    replyMode: row.replyMode === 'mentioned' ? 'mentioned' : 'all',
-    speakingMode: row.speakingMode === 'sequential' ? 'sequential' : 'auto',
-  });
-
   const runtimeFor = (groupId: string): GroupRuntime => {
     let runtime = runtimes.get(groupId);
     if (!runtime) {
@@ -669,55 +554,12 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     deps.onChanged?.({ groupId, change, ...(messages?.length ? { messages, historyRevision: localHistoryRevision } : {}) }, scope);
   };
 
+  const { readMembers, readSteps, readOpenPlanRow, readPlanViews, latestMessages, readMessagePage } =
+    createLocalBotGroupReads(() => getDbClient().drizzle);
   const readGroup = async (groupId: string): Promise<GroupRow | null> => {
     const [row] = await getDbClient().drizzle.select().from(botGroups).where(eq(botGroups.id, groupId)).limit(1);
-    return row ? toGroupRow(row) : null;
+    return row ? toLocalGroupRow(row) : null;
   };
-
-  const readMembers = async (groupId: string): Promise<MemberRow[]> => {
-    const rows = await getDbClient()
-      .drizzle.select({
-        botId: botGroupMembers.botId,
-        position: botGroupMembers.position,
-        lastSeenSequence: botGroupMembers.lastSeenSequence,
-        name: botProfiles.displayName,
-        description: botProfiles.description,
-        avatar: botProfiles.avatar,
-        avatarColor: botProfiles.avatarColor,
-        status: botProfiles.status,
-      })
-      .from(botGroupMembers)
-      .innerJoin(botProfiles, eq(botProfiles.id, botGroupMembers.botId))
-      .where(eq(botGroupMembers.groupId, groupId))
-      .orderBy(asc(botGroupMembers.position));
-    return rows;
-  };
-
-  const toMemberView = (row: MemberRow): BotGroupMemberView => ({
-    actorKind: 'bot',
-    botId: row.botId,
-    name: row.name,
-    avatar: row.avatar,
-    avatarColor: row.avatarColor,
-    status: memberStatus(row.status),
-  });
-
-  const toMessageView = (row: typeof botGroupMessages.$inferSelect): BotGroupMessageView => ({
-    id: row.id,
-    sequence: row.sequence,
-    kind: row.kind as BotGroupMessageKind,
-    authorKind: row.authorKind,
-    authorBotId: row.authorBotId,
-    authorName: row.authorName,
-    content: row.kind === 'notice' && readBotGroupRuntimeFailureDetail(row.content) ? '' : row.content,
-    mentions: parseMentions(row.mentionsJson),
-    noticeCode: (row.noticeCode as BotGroupNoticeCode | null) ?? null,
-    ...(row.kind === 'notice' ? { runtimeFailureCode: readBotGroupRuntimeFailureDetail(row.content) } : {}),
-    planId: row.planId ?? null,
-    files: parseFiles(row.filesJson),
-    attachments: parseAttachments(row.attachmentsJson),
-    createdAt: row.createdAt,
-  });
 
   // ---- plans -------------------------------------------------------------
 
@@ -725,13 +567,6 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     const [row] = await getDbClient().drizzle.select().from(botGroupPlans).where(eq(botGroupPlans.id, planId)).limit(1);
     return row ?? null;
   };
-
-  const readSteps = (planId: string): Promise<StepRow[]> =>
-    getDbClient()
-      .drizzle.select()
-      .from(botGroupPlanSteps)
-      .where(eq(botGroupPlanSteps.planId, planId))
-      .orderBy(asc(botGroupPlanSteps.position));
 
   /**
    * A plan left `running` without a step in this process was interrupted by a restart
@@ -753,52 +588,9 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     return updated[0] ?? (await readPlan(plan.id)) ?? plan;
   };
 
-  /** The group's open plan as stored, without restart recovery (callers that own the step). */
-  const readOpenPlanRow = async (groupId: string): Promise<PlanRow | null> => {
-    const [row] = await getDbClient()
-      .drizzle.select()
-      .from(botGroupPlans)
-      .where(and(eq(botGroupPlans.groupId, groupId), inArray(botGroupPlans.status, ['proposed', 'running', 'waiting'])))
-      .orderBy(desc(botGroupPlans.createdAt))
-      .limit(1);
-    return row ?? null;
-  };
-
   const readOpenPlan = async (groupId: string): Promise<PlanRow | null> => {
     const row = await readOpenPlanRow(groupId);
     return row ? recoverInterrupted(row) : null;
-  };
-
-  const toPlanView = (plan: PlanRow, steps: StepRow[]): BotGroupPlanView => ({
-    id: plan.id,
-    status: planStatus(plan.status),
-    organizerBotId: plan.organizerBotId,
-    organizerName: plan.organizerName,
-    steps: steps.map((step) => ({
-      position: step.position,
-      botId: step.botId,
-      botName: step.botName,
-      task: step.task,
-      status: stepStatus(step.status),
-      resultMessageId: step.resultMessageId ?? null,
-    })),
-    currentStep: plan.currentStep ?? null,
-    workDir: plan.workDir ?? null,
-    branch: plan.branch ?? null,
-    createdAt: plan.createdAt,
-    updatedAt: plan.updatedAt,
-  });
-
-  const readPlanViews = async (planIds: string[]): Promise<BotGroupPlanView[]> => {
-    if (planIds.length === 0) return [];
-    const db = getDbClient().drizzle;
-    const plans = await db.select().from(botGroupPlans).where(inArray(botGroupPlans.id, planIds));
-    const steps = await db
-      .select()
-      .from(botGroupPlanSteps)
-      .where(inArray(botGroupPlanSteps.planId, planIds))
-      .orderBy(asc(botGroupPlanSteps.position));
-    return plans.map((plan) => toPlanView(plan, steps.filter((step) => step.planId === plan.id)));
   };
 
   /** Bots busy in the group now: repliers, the organizer while planning, and the working step. */
@@ -815,82 +607,24 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     return list;
   };
 
-  const latestMessages = async (groupId: string) => {
-    const db = getDbClient().drizzle;
-    const [latest] = await db
-      .select()
-      .from(botGroupMessages)
-      .where(eq(botGroupMessages.groupId, groupId))
-      .orderBy(desc(botGroupMessages.sequence))
-      .limit(1);
-    const [latestSpoken] = await db
-      .select()
-      .from(botGroupMessages)
-      .where(and(eq(botGroupMessages.groupId, groupId), eq(botGroupMessages.kind, 'message')))
-      .orderBy(desc(botGroupMessages.sequence))
-      .limit(1);
-    // A local group's only person is its owner, so incoming messages are the Bots' messages:
-    // replies and plan cards alike. `lastReplyAt` is the newest of them, so a read position
-    // seeded from it never leaves the latest plan card looking unread.
-    const incoming = await db.select({ createdAt: botGroupMessages.createdAt })
-      .from(botGroupMessages)
-      .where(and(eq(botGroupMessages.groupId, groupId), eq(botGroupMessages.authorKind, 'bot'),
-        inArray(botGroupMessages.kind, ['message', 'plan'])))
-      .orderBy(desc(botGroupMessages.sequence)).limit(99);
-    return { latest, latestSpoken, lastReplyAt: incoming[0]?.createdAt ?? 0,
-      incomingMessageTimes: incoming.reverse().map((row) => new Date(row.createdAt).toISOString()) };
-  };
-
   const summarize = async (
     group: GroupRow,
     /** `latestMessages` 已在途时直接复用:getGroup 里它的 `latest` 还要另用,别重跑一遍。 */
     groupRead?: Promise<Awaited<ReturnType<typeof latestMessages>>>,
   ): Promise<BotGroupSummary> => {
-    const [members, { latestSpoken, lastReplyAt, incomingMessageTimes }, openPlan] = await Promise.all([
+    const [members, activity, openPlan] = await Promise.all([
       readMembers(group.id),
       groupRead ?? latestMessages(group.id),
       readOpenPlan(group.id),
     ]);
     const openSteps = openPlan ? await readSteps(openPlan.id) : [];
-    const currentStep = openSteps.find((step) => step.position === openPlan?.currentStep) ?? null;
     const planning = runtimes.get(group.id)?.planning;
     return {
-      id: group.id,
-      name: group.name,
-      replyMode: group.replyMode,
-      speakingMode: group.speakingMode,
-      members: members.map(toMemberView),
-      organizerBotId: effectiveOrganizer(group.organizerBotId, members)?.botId ?? null,
-      projectDir: group.projectDir,
-      openPlan: openPlan
-        ? {
-          id: openPlan.id,
-          status: planStatus(openPlan.status),
-          currentStep: openPlan.currentStep ?? null,
-          stepCount: openSteps.length,
-          currentBotName: currentStep
-            ? members.find((member) => member.botId === currentStep.botId)?.name ?? currentStep.botName
-            : null,
-          currentStepStatus: currentStep ? stepStatus(currentStep.status) : null,
-        }
-        : null,
+      ...projectLocalGroupSummary(group, members, activity, openPlan, openSteps),
       planningBotId: planning && !planning.cancelled ? planning.organizerBotId : null,
-      lastReplyAt,
-      incomingMessageTimes,
-      lastMessage: latestSpoken
-        ? {
-            authorKind: latestSpoken.authorKind,
-            authorName: latestSpoken.authorName,
-            preview: preview(latestSpoken.content
-              || parseAttachments(latestSpoken.attachmentsJson).map((attachment) => attachment.name).join(', ')),
-            createdAt: latestSpoken.createdAt,
-          }
-        : null,
       ...(speakersOf(group.id).some(speaker => speaker.sessionId && deps.hasPendingInteraction?.(speaker.sessionId))
         ? { teammateActivity: { phase: 'needs-interaction' } } : {}),
       speakingBotIds: [...new Set(speakersOf(group.id).map((speaker) => speaker.botId))],
-      createdAt: group.createdAt,
-      updatedAt: group.updatedAt,
     };
   };
 
@@ -1863,7 +1597,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 
   const listGroups = async (): Promise<BotGroupListResult> => {
     const rows = await getDbClient().drizzle.select().from(botGroups).orderBy(desc(botGroups.updatedAt));
-    const groups = await Promise.all(rows.map((row) => summarize(toGroupRow(row))));
+    const groups = await Promise.all(rows.map((row) => summarize(toLocalGroupRow(row))));
     return { ok: true, groups };
   };
 
@@ -1877,18 +1611,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       : BOT_GROUP_PAGE_SIZE;
     const group = await readGroup(groupId);
     if (!group) return failure('NOT_FOUND', '群聊不存在');
-    const db = getDbClient().drizzle;
-    const page = await db
-      .select()
-      .from(botGroupMessages)
-      .where(and(
-        eq(botGroupMessages.groupId, groupId),
-        ...(before !== null ? [lt(botGroupMessages.sequence, before)] : []),
-      ))
-      .orderBy(desc(botGroupMessages.sequence))
-      .limit(limit + 1);
-    const hasMoreBefore = page.length > limit;
-    const messages = page.slice(0, limit).reverse().map(toMessageView);
+    const { messages, hasMoreBefore } = await readMessagePage(groupId, before, limit);
     const groupRead = latestMessages(groupId);
     const summary = await summarize(group, groupRead);
     const runtime = runtimes.get(groupId);
@@ -1919,9 +1642,9 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   // ---- mutations ---------------------------------------------------------
 
   /** New members must be existing, non-archived Bots. */
-  const unavailableBots = async (botIds: string[]): Promise<BotGroupFailure | null> => {
+  const unavailableBots = async (botIds: string[], client?: ReturnType<typeof getDbClient>): Promise<BotGroupFailure | null> => {
     if (botIds.length === 0) return null;
-    const rows = await getDbClient()
+    const rows = await (client ?? getDbClient())
       .drizzle.select({ id: botProfiles.id, status: botProfiles.status })
       .from(botProfiles)
       .where(inArray(botProfiles.id, botIds));
@@ -1947,15 +1670,20 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     const botIds = readBotIds(raw.botIds);
     if (!name) return failure('INVALID_PARAMS', '请填写群名称');
     if (!botIds) return failure('INVALID_PARAMS', '伙伴列表无效');
-    const invalid = memberCountFailure(botIds.length) ?? await unavailableBots(botIds);
-    if (invalid) return invalid;
+    const countFailure = memberCountFailure(botIds.length);
+    if (countFailure) return countFailure;
     const scope = captureScope();
+    const client = getDbClient();
+    const unavailable = await unavailableBots(botIds, client);
+    if (!scopeIsCurrent(scope)) return failure('HOST_NOT_READY', '账号已切换，请刷新后重试');
+    if (unavailable) return unavailable;
     const groupId = createId();
     try {
-      await getDbClient().tx('botGroups.create', { groupId, name, botIds, now: now() });
+      await client.tx('botGroups.create', { groupId, name, botIds, origin: 'local', now: now() });
     } catch (error) {
       return txFailure(error);
     }
+    if (!scopeIsCurrent(scope)) return failure('HOST_NOT_READY', '账号已切换，请刷新后重试');
     emit(groupId, 'created', scope);
     return { ok: true, groupId };
   };

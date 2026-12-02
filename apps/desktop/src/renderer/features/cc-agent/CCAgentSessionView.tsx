@@ -1781,7 +1781,8 @@ function CCAgentSessionContent({
     files: readonly AttachedFile[];
   } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
-  const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
+  const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey,
+    !!session && !isRemoteWorktreeSession && !session.agentDeviceId);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
   const isCurrentQueueComposerEdit = useCallback(

@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../client/current.js';
 import { sessions } from '../schema.js';
 import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
-import { openSession } from '../sessionOpening.js';
+import { ensureOpenedProjectGit, openSession } from '../sessionOpening.js';
 import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../mapper.js';
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
@@ -44,6 +44,7 @@ function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
 export interface UserSessionCreatePorts {
   senderId: number;
   userDataDir: string;
+  assertBeforeCreate?: () => void;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
   localPluginWorktrees?: {
     create(request: CreateWorktreeReq, assertCurrent: () => void): Promise<CreateWorktreeResp>;
@@ -67,8 +68,10 @@ export async function withWorktreeMutation<T>(resources: string[], task: () => P
 
 export async function createUserSession(body: unknown, ports: UserSessionCreatePorts) {
     const owner = getCurrentDbClientSnapshot();
+    let assertBeforeCreate = ports.assertBeforeCreate;
     const assertOwner = () => {
       if (!owner || getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Account changed; create the task again');
+      assertBeforeCreate?.();
     };
     assertOwner();
     const db = owner!.client.drizzle;
@@ -172,11 +175,12 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
     assertOwner();
     const workspaceKind = membership?.workspaceKind ?? requestedKind;
+    const deferWorkspaceSetup = !!assertBeforeCreate && !provisional && !worktreeRequest;
     const workingDir =
-      workspaceKind === 'dialogue' && !explicitWorkingDir
+      workspaceKind === 'dialogue' && !explicitWorkingDir && !deferWorkspaceSetup
         ? ensureDialogueWorkspaceDir(id, now)
         : explicitWorkingDir ?? membership?.projectDir ?? undefined;
-    if (workspaceKind === 'dialogue' && !explicitWorkingDir) {
+    if (workspaceKind === 'dialogue' && !explicitWorkingDir && workingDir) {
       log.info('[localDb] allocated dialogue workspace', { sessionId: id, workingDir });
     }
     const requestedWritableDirs = createBody?.writableDirs ?? [];
@@ -221,8 +225,13 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     try {
       ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
-        ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
+        ...(provisional || worktreeRequest || deferWorkspaceSetup ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
+        const insert = async (values: typeof prepared) => {
+          assertCurrent();
+          await db.insert(sessions).values(values).run();
+          assertBeforeCreate = undefined;
+        };
         if (worktreeRequest && worktrees) {
           // Do not publish a base-repo task while checkout is still in flight, and
           // do not hold the per-session send/route lock across a potentially
@@ -266,7 +275,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
                   if (!(await isUnclaimed())) {
                     throwIpcError('PRECONDITION_FAILED', 'The task already exists');
                   }
-                  await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
+                  await insert({ ...prepared, workingDir: worktreePath, worktreePath });
                 });
               }, undefined, () => 'createUserSession:commit');
             } catch (error) {
@@ -283,9 +292,8 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         }
         const resource = !prepared.remoteHostId && prepared.workingDir
           ? managedWorktreeRoot(prepared.workingDir) : null;
-        const insert = async () => { assertCurrent(); await db.insert(sessions).values(prepared); };
-        if (resource) await withWorktreeMutation([resource], insert);
-        else await insert();
+        if (resource) await withWorktreeMutation([resource], () => insert(prepared));
+        else await insert(prepared);
       }));
       [row] = await db.select().from(sessions).where(eq(sessions.id, id));
       assertOwner();
@@ -294,6 +302,10 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       throw error;
     }
     if (!row) throwIpcError('NOT_FOUND', 'Session 创建后查询失败');
+    if (deferWorkspaceSetup && row.workspaceKind === 'project') {
+      await ensureOpenedProjectGit(row);
+      assertOwner();
+    }
     if (provisional) {
       log.info('provisional session opened', { sessionId: id, workspaceKind: insertRow.workspaceKind });
       return sessionToCamel({ ...row, messageCount: 0 });

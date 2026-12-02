@@ -67,6 +67,41 @@ test('a dispatch that fails after admission releases the stream and keeps the in
   assert.equal(h.events.size(), 0);
 });
 
+test('revocation after the task row commits prevents the subsequent enqueue', async () => {
+  const created = [];
+  let current = true;
+  const h = harness({ readSession: async () => null, createSession: async (row, assertCurrent) => {
+    assertCurrent();
+    created.push(row.id);
+    current = false;
+  } });
+  await h.handler(request({ sessionId: 'just-created', prompt: 'hello' }), h.response, () => {
+    if (!current) throw new Error('pairing expired');
+  });
+  assert.deepEqual(created, ['just-created']);
+  assert.deepEqual(h.enqueued, []);
+  assert.equal(h.events.size(), 0);
+  assert.doesNotMatch(h.writes.join(''), /"type":"session"/);
+});
+
+test('closing the response during lookup still admits valid browser and native input', async () => {
+  for (const scope of [() => {}, undefined]) {
+    const lookup = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const h = harness({ readSession: () => { lookup.resolve(); return resume.promise; } });
+    const handled = h.handler(request({ sessionId: 'disconnected', clientId: 'one', prompt: 'hello' }), h.response, scope);
+    await lookup.promise;
+    h.response.destroyed = true;
+    h.response.emit('close');
+    resume.resolve(null);
+    await handled;
+    assert.deepEqual(h.created.map(row => row.id), ['disconnected']);
+    assert.deepEqual(h.enqueued, [{ id: 'disconnected', clientId: 'one', text: 'hello' }]);
+    assert.deepEqual(h.writes, []);
+    assert.equal(h.events.size(), 0);
+  }
+});
+
 // Native Codex can settle abort without publishing done. The queue's settled
 // receipt must release only this input's stream, without inventing success.
 // Unit transport regression for the isolated native stop timeout.

@@ -54,7 +54,10 @@ export interface AttachedFileInput {
   mimeType: string;
 }
 
+export const browserImageSource = Symbol('browserImageSource');
+
 export interface AttachedFile {
+  [browserImageSource]?: File;
   /** Opaque local card/resource identity, independent of each attachment occurrence. */
   mcpAppResourceKey?: string;
   id: string;

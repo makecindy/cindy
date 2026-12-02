@@ -96,6 +96,7 @@ import { createHostServerApi } from './server-api.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
 import { parseGhostSetupInteractionCommand } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { openSystemBrowser, openHostBrowser } from './browser-open.mjs';
+import { prepareWebCommand } from './web-command.mjs';
 import { formatImCliFailure } from './im-cli-errors.mjs';
 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -250,6 +251,7 @@ import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engin
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { readHostSessionList, readHostSession } from './session-reads.js';
+import { createHostCompanionReads } from './companion-reads.js';
 import { createHostMessageStore, createHostMessageRecovery } from './message-store.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
@@ -286,6 +288,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 }
 
 const command = process.argv[2];
+let webCommand: Awaited<ReturnType<typeof prepareWebCommand>> | null = null;
 const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
 const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|pi [status|check|install --source=official|upstream --version=<semver>]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
 
@@ -322,17 +325,26 @@ function readStatusSkillProjectionBoundary(processStatus: { running: boolean | n
 // edition (profile-path.mjs resolveHostRegion) instead of running as the wrong one.
 try {
   resolveHostRegion();
+  if (command === 'web') {
+    webCommand = await prepareWebCommand(process.argv.slice(3));
+    process.env.CINDY_HOST_DATA_DIR = webCommand.directory;
+    process.env.CINDY_HOST_PORT = String(webCommand.port);
+  }
 } catch (error) {
   console.error(`cindy-host: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 }
 // open, status, stop and remote only contact a local loopback endpoint.
-const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
+const proxyWarmup = command === undefined || command === 'serve' || (webCommand !== null && !webCommand.url) || command === 'login' || command === 'pi'
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
 if (command === '--help' || command === '-h') {
   console.log(`Usage: ${usage}`);
+  console.log('       cindy web [--no-open] [--port PORT]');
+} else if (webCommand?.url) {
+  console.log(webCommand.url + '/');
+  if (webCommand.open) await openHostBrowser(webCommand.directory);
 } else if (command === 'open') {
   try {
     await openHostBrowser(resolveHostDataDir());
@@ -479,7 +491,7 @@ if (command === '--help' || command === '-h') {
   } catch (error) {
     process.exitCode = reportLoginCommandFailure(error);
   }
-} else if (command !== undefined && command !== 'serve') {
+} else if (command !== undefined && command !== 'serve' && command !== 'web') {
   console.error(
     `unknown command: ${command}\nusage: ${usage}`,
   );
@@ -2163,12 +2175,17 @@ const serverDeps = {
   },
   executeTaskTags: taskTags.executeTaskTags,
   searchConversations: executeConversationSearch,
+  companionReads: createHostCompanionReads(
+    () => runtime.state === 'ready' && account.authenticated && !authClosed && accountUser?.id === runtime.owner ? runtime.owner : null,
+    id => inputQueue.isTurnRunning(id),
+  ),
   rightSidebarTabs: createRightSidebarTabsService({
     getDb: () => getDbClient().drizzle,
     changed: sessionId => { eventHub.publish({ type: 'right_sidebar_tabs_changed', sessionId }); },
   }),
   instanceId,
   isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
+  chatOwnerScope: activeOwnerScopeKey,
   // Why the start failed or was refused (start-failure.ts), the same code as the auth state's
   // `hostUnavailable`. A start refused by a desktop on this profile (coexistence plan A) also says what to do.
   ownerUnavailableReason: () => (!runtime.unavailable ? null
@@ -2555,7 +2572,7 @@ const serverDeps = {
   commitProvisionalSession: async (sessionId: string) => ({
     committed: await commitProvisionalSession(sessionId, sessionDraftPorts),
   }),
-  createSession: async (input: Record<string, unknown>) => {
+  createSession: async (input: Record<string, unknown>, assertBeforeCreate?: () => void) => {
     if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
       && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
     if (!agentGraph || !sessionStorage) throw new Error('agent runtime is not ready');
@@ -2575,7 +2592,7 @@ const serverDeps = {
     const row = await createUserSession({ ...input, agentKind: input.agentKind === 'claude-code' ? 'cc' : input.agentKind }, {
       // HTTP has no native folder-picker proof. The shared service rejects new
       // writable roots until a trusted directory-grant flow supplies one.
-      senderId: 0, userDataDir: profileDir,
+      senderId: 0, userDataDir: profileDir, assertBeforeCreate,
       notifyPluginSessionCreated: sessionDraftPorts.notifyPluginSessionCreated,
     });
     // Connected clients refresh their task list from this event. An unsent
@@ -2588,7 +2605,7 @@ const serverDeps = {
   chat: createChatHandler({
     readSession: (id: string) => sessionStorage?.get(id),
     profileHold: inputQueue.profileHoldReason,
-    createSession: (body: Record<string, unknown>) => serverDeps.createSession(body),
+    createSession: (body: Record<string, unknown>, browserScope?: () => void) => serverDeps.createSession(body, browserScope),
     enqueue: enqueueUserInput,
     inputStatus: (id: string, clientId: string) => inputQueue.inputStatus(id, clientId),
     events: eventHub,
@@ -2896,6 +2913,8 @@ let startup: Promise<void> = Promise.resolve();
 
 const service = createHostService(serverDeps);
 const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
+  publicWeb: { env: process.env, profileDir,
+    readOwner: () => getActiveAppSession().dataOwnerId === runtime.owner ? projectAuthState() : null },
   telegramControl: (body: Record<string, unknown>) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
     return telegram.control(body);
@@ -3518,6 +3537,9 @@ server.listen(PORT, '127.0.0.1', () => {
   // Packaged logging captures console.* to disk. Operators and service
   // supervisors still need the non-secret loopback readiness address on stdout.
   process.stdout.write(`cindy-host listening on ${baseUrl}\n`);
+  if (webCommand?.open) {
+    void openHostBrowser(profileDir).catch(() => process.stderr.write('Could not open the system browser. Run cindy web again to pair it.\n'));
+  }
   startup = (async () => {
     // The loopback endpoint already answers /health while a cold PAC loads.
     await proxyWarmup;

@@ -182,7 +182,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     claimDenied: Object.freeze({ claimed: false }),
     emptyOverrides: Object.freeze({}),
     emptyRecord: Object.freeze({}),
-    botGroupsEmpty: Object.freeze({ ok: true, groups: Object.freeze([]) }),
     deviceLinkState: Object.freeze({
       remoteControlEnabled: false, keepAwake: false, linkStatus: 'stopped',
       connectionIssue: null, standby: false,
@@ -482,7 +481,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       error.code = 'HOST_CHANNEL_UNSUPPORTED';
       return Promise.reject(error);
     },
-    'maker.listBotGroups': () => STATIC.botGroupsEmpty,
+    'maker.listBotGroups': () => rpc('/companions/groups/list'),
+    'maker.getBotGroup': (args) => rpc('/companions/groups/get', { groupId: args?.[0], options: args?.[1] }),
     'maker.botGroupOutbox': () => STATIC.emptyList,
     'maker.schedule.listSidebarIndexRuns': () => STATIC.emptyList,
     'deviceLink.getState': () => STATIC.deviceLinkState,
@@ -554,7 +554,12 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }),
     'voiceInput.setGlobalShortcut': () => ({ ok: false }),
     'worktreeListAll': () => STATIC.emptyList,
-    'localDb.bots.list': () => STATIC.emptyList,
+    'localDb.bots.list': (args) => rpc('/companions/list', { lastReadAtByBotId: args?.[0]?.lastReadAtByBotId }),
+    'localDb.bots.get': (args) => rpc('/companions/get', { botId: args?.[0] }),
+    'localDb.bots.dmThread.list': (args) => rpc('/companions/threads', { botId: args?.[0]?.botId, rootSessionId: args?.[0]?.rootSessionId }),
+    'localDb.bots.dmThread.ensure': (args) => rpc('/companions/threads/find', {
+      botId: args?.[0]?.botId, rootSessionId: args?.[0]?.rootSessionId, rootClientId: args?.[0]?.rootClientId,
+    }),
     'localDb.bots.getModelChainSettings': () => ({ chain: [] }),
     'maker.silentEncryptedRetryGet': () => ({ enabled: true }),
     'maker.chatEmbeddingGet': () => ({ enabled: false }),

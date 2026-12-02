@@ -8,10 +8,11 @@ const h = vi.hoisted(() => ({
   sqlite: null as import('better-sqlite3').Database | null,
 }));
 
-vi.mock('../../localDb/client/current.js', async () => {
+vi.mock('../../localDb/client/current.js', async (importOriginal) => {
   const { tx } = await import('../../localDb/worker/opHandlers/tx.js');
   const { drizzle: wrap } = await import('drizzle-orm/better-sqlite3');
   return {
+    ...await importOriginal<typeof import('../../localDb/client/current.js')>(),
     getDbClient: () => ({
       drizzle: wrap(h.sqlite!),
       tx: async (name: string, args: unknown) => tx(h.sqlite!, { name, args }),
@@ -45,11 +46,15 @@ import type {
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import { installDesktopInteractionHandler, installInteractionLifecycleObserver, requestHostInteraction } from '../interactionRouter.js';
 import { GhostSetupInteractionBridge, type GhostSetupInteractionSnapshot } from '../../cindy-brain/ghostSetupInteractionBridge.js';
+import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { commitVolatileAppSession } from '../../appSessionState.js';
+import { ensureBotGroupLaneRoom } from '../../localDb/ipc/botGroupLaneRoom.js';
 
 function createDatabase(): Database.Database {
   const sqlite = new Database(':memory:');
   sqlite.pragma('foreign_keys = ON');
   sqlite.exec(`
+    CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       source TEXT NOT NULL DEFAULT 'bot',
@@ -243,6 +248,68 @@ describe('botGroupChatService', () => {
     expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => [m.name, m.actorKind])])).toEqual([
       [groupId, [['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot']]],
     ]);
+  });
+
+  it('direct Host lists and opens a native default empty group and refuses same-owner room mirrors', async () => {
+    const hostReads = '../../../../../host/src/companion-reads.ts';
+    const hostService = '../../../../../host/src/service.mjs';
+    const { createHostCompanionReads } = await import(hostReads);
+    const { createHostService } = await import(hostService);
+    const client = getDbClient();
+    const owner = 'group-test-owner';
+    commitVolatileAppSession('cloud', owner, true);
+    setCurrentDbClient(client, owner);
+    try {
+      const sqlite = h.sqlite!;
+      sqlite.exec('CREATE TABLE chat_cache_rooms (room_id TEXT NOT NULL)');
+      const harness = createHarness(() => 'NO_REPLY', { now: () => 100 });
+      const botIds = ['mimi', 'xiaoman'];
+      const local = await createGroup(harness, botIds);
+      const cached = await createGroup(harness, botIds);
+      const mirror = 'server-execution-room';
+      await ensureBotGroupLaneRoom(client, { id: mirror, name: '周末出游' }, () => botIds, () => {});
+      sqlite.prepare('INSERT INTO chat_cache_rooms(room_id) VALUES (?)').run(cached);
+      const insertLegacy = sqlite.prepare('INSERT INTO bot_groups(id, name, created_at, updated_at) VALUES (?, ?, 100, 100)');
+      insertLegacy.run('legacy-empty', '周末出游');
+      const copyMembers = sqlite.prepare('INSERT INTO bot_group_members SELECT ?, bot_id, position, last_seen_sequence, joined_at FROM bot_group_members WHERE group_id = ?');
+      copyMembers.run('legacy-empty', local);
+      const invoke = createHostService({ companionReads: createHostCompanionReads(() => owner, () => false) });
+      const read = async (action: string, groupId?: string) => (await invoke('/api/companions/groups/' + action, { groupId }, { caller: 'web:paired' })).body;
+
+      sqlite.pragma('query_only = ON');
+      expect(await read('list')).toMatchObject({ ok: true, groups: [{ id: local, replyMode: 'all', speakingMode: 'auto', lastMessage: null, openPlan: null }] });
+      expect(await read('get', local)).toMatchObject({ ok: true, group: { id: local, messages: [], plans: [], hasMoreBefore: false } });
+      for (const id of [mirror, cached, 'legacy-empty']) expect(await read('get', id)).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+
+      sqlite.pragma('query_only = OFF');
+      expect(await harness.service.deleteGroup(local)).toEqual({ ok: true });
+      insertLegacy.run(local, '周末出游');
+      copyMembers.run(local, 'legacy-empty');
+      sqlite.prepare("UPDATE bot_groups SET speaking_mode = 'sequential' WHERE id = ?").run(mirror);
+      sqlite.pragma('query_only = ON');
+      expect(await read('get', local)).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+      expect(await read('list')).toEqual({ ok: true, groups: [] });
+    } finally {
+      clearCurrentDbClient(client);
+      commitVolatileAppSession('signed-out', null, true);
+    }
+  });
+
+  it('publishes a native group only when the same owner can commit its origin and members together', async () => {
+    let current = true;
+    const harness = createHarness(() => 'NO_REPLY', {
+      captureOwnerScope: () => ({ ownerScopeKey: 'fixture' }), isOwnerScopeCurrent: () => current,
+    });
+    const create = () => harness.service.createGroup({ name: 'Empty group', botIds: ['mimi', 'xiaoman'] });
+    const switching = create();
+    current = false;
+    expect(await switching).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+    current = true;
+    const sqlite = h.sqlite!;
+    sqlite.exec("CREATE TRIGGER fail_receipt BEFORE INSERT ON migration_meta BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+    expect(await create()).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+    expect(sqlite.prepare('SELECT (SELECT COUNT(*) FROM bot_groups) + (SELECT COUNT(*) FROM bot_group_members)').pluck().get()).toBe(0);
+    expect(harness.events).toEqual([]);
   });
 
   // #6671 / bot-group-chat §4.3–4.4 (unit): a held done-only turn can have

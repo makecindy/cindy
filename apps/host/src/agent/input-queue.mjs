@@ -34,6 +34,13 @@ import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
+import {
+  browserAttachmentRequest,
+  browserLiteralContent,
+  browserQueueContent,
+  markBrowserQueueItem,
+  validateBrowserQueueItem,
+} from '../browser-attachment-input.mjs';
 
 const settlementLog = createLogger('host-turn-settlement');
 const attachmentLog = createLogger('host-attachments');
@@ -568,7 +575,7 @@ export function createInputQueue(deps) {
         }
       },
     });
-    async function command(id, fn, { restoreQueue = true } = {}) {
+    async function command(id, fn, { restoreQueue = true, assertBeforeEnqueue } = {}) {
       assertTaskNotBeingRemoved(id);
       const state = stateFor(id);
       const admission = state.admission;
@@ -576,8 +583,10 @@ export function createInputQueue(deps) {
         if (closing && !ownerStopping) refuseWhileHeld();
         if (closing || state.closed) throw new Error('session is closed');
         assertCurrent();
+        assertBeforeEnqueue?.();
         if (restoreQueue) await coordinator.ensureQueueRestored(id);
         assertCurrent();
+        assertBeforeEnqueue?.();
         holdIfHeld(id);
         assertTaskNotBeingRemoved(id);
         if (state.admission !== admission) throw new Error('input cancelled before acceptance');
@@ -1007,7 +1016,8 @@ export function createInputQueue(deps) {
       },
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
-      async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+      async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput, assertBeforeEnqueue) {
+        assertBeforeEnqueue?.();
         assertTaskNotBeingRemoved(id);
         const continuationNotQueued = () => throwIpcError(
           'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
@@ -1017,9 +1027,10 @@ export function createInputQueue(deps) {
           const enqueued = Promise.withResolvers();
           let didEnqueue = false;
           const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
+            assertBeforeEnqueue?.();
             scheduleBridge.trackPrompt(item.clientId, req);
             try {
-              await api.enqueue(id, item, undefined, userInputOptions, req, assertCompanionInput);
+              await api.enqueue(id, item, undefined, userInputOptions, req, assertCompanionInput, assertBeforeEnqueue);
               didEnqueue = true;
               enqueued.resolve();
               return { clientId: item.clientId };
@@ -1037,6 +1048,8 @@ export function createInputQueue(deps) {
             return api.projection(id);
           }
         }
+        const browserScope = browserAttachmentRequest(id, item?.clientId);
+        const checkBrowserScope = () => { browserScope?.policy.current(); browserScope?.afterAdmission?.(); };
         const admission = stateFor(id).admission;
         const caller = getDeviceLinkInvokeContext();
         const assertDeliveryAccess = caller?.assertInputDeliveryAccess;
@@ -1047,6 +1060,8 @@ export function createInputQueue(deps) {
         let wakeAfterRouteLock = false;
         const assertAdmitted = state => {
           assertCurrent();
+          assertBeforeEnqueue?.();
+          checkBrowserScope();
           refuseWhileHeld();
           assertDeliveryAccess?.();
           if (closing || state.closed || admission !== state.admission
@@ -1098,12 +1113,14 @@ export function createInputQueue(deps) {
             handoff?.onQueueAcceptanceStarted?.();
             await flushed(id);
             assertCurrent();
+            assertBeforeEnqueue?.();
             checkCompanionPreflight();
             remoteAssignment?.assertAccess();
             return finishEnqueue();
           }
           const known = await deps.getPersistedClientIds?.(id, [item?.clientId]);
           assertCurrent();
+          assertBeforeEnqueue?.();
           checkCompanionPreflight();
           remoteAssignment?.assertAccess();
           if (known?.has(item?.clientId)) {
@@ -1112,6 +1129,7 @@ export function createInputQueue(deps) {
           }
           check();
           const stored = candidate ?? await deps.readSession(id, readOptions);
+          assertBeforeEnqueue?.();
           if (handoff && !stored) {
             assertCurrent();
             return { ok: false, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
@@ -1126,7 +1144,11 @@ export function createInputQueue(deps) {
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
             deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
-          const queued = composeInput(item, stored, handoff, remoteAssignment);
+          let queued = composeInput(item, stored, handoff, remoteAssignment);
+          if (browserScope || assertBeforeEnqueue) {
+            if (item.persistedContent === undefined) queued.persistedContent = browserLiteralContent(queued.text);
+            queued = markBrowserQueueItem(queued);
+          }
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
             if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
             queued.durableDelivery = true;
@@ -1199,7 +1221,7 @@ export function createInputQueue(deps) {
           }
         };
         if (!handoff) {
-          const result = await command(id, state => enqueue(state), { restoreQueue: !claimsRemoteAssignment });
+          const result = await command(id, state => enqueue(state), { restoreQueue: !claimsRemoteAssignment, assertBeforeEnqueue });
           if (result !== NEEDS_ARCHIVE_RESTORE_LOCK) return result;
         }
         // Handoff, runtime starts, and direct sends take command -> route lock.
@@ -1227,7 +1249,7 @@ export function createInputQueue(deps) {
             if (!acquired && signal.aborted) assertAdmitted(state);
             throw error;
           }
-        }, { restoreQueue: !handoff });
+        }, { restoreQueue: !handoff, assertBeforeEnqueue });
         const state = states.get(id);
         // A drain scheduled inside the route lock inherits its async context.
         // Start it after release so its send takes the lock as an independent operation.
@@ -1267,8 +1289,18 @@ export function createInputQueue(deps) {
       stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
       async resume(id) {
         if (stateFor(id).closed) return api.projection(id);
+        const browserScope = browserAttachmentRequest(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
+          if (browserScope) {
+            browserScope.policy.current();
+            browserScope.afterAdmission?.();
+            for (const pending of coordinator.getProjection(id).pendingQueue) {
+              await validateBrowserQueueItem(browserScope, pending);
+            }
+            browserScope.policy.current();
+            browserScope.afterAdmission?.();
+          }
           await state.aborting?.catch(error => { if (executor.isRunning(id)) throw error; });
           await executor.retryPersistence(id);
           if (state.persistenceError) await persist(id, state.snapshot, state.orcaReportsStopped);
@@ -1280,15 +1312,41 @@ export function createInputQueue(deps) {
           return api.projection(id);
         });
       },
-      retryLastError: id => command(id, () => { refuseWhileHeld(); return coordinator.retryLastError(id); }),
+      retryLastError(id) {
+        const browserScope = browserAttachmentRequest(id);
+        return command(id, async () => {
+          refuseWhileHeld();
+          if (browserScope) {
+            browserScope.policy.current();
+            browserScope.afterAdmission?.();
+            const projection = coordinator.getProjection(id);
+            const target = projection.recovery?.kind === 'active-turn'
+              ? projection.recovery.item
+              : projection.recovery?.kind === 'queue-head'
+                ? projection.pendingQueue.find(row => row.clientId === projection.recovery.clientId)
+                : undefined;
+            if (target) await validateBrowserQueueItem(browserScope, target);
+            browserScope.policy.current();
+            browserScope.afterAdmission?.();
+          }
+          return coordinator.retryLastError(id);
+        });
+      },
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
+        const browserScope = browserAttachmentRequest(id, item?.clientId);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
+          browserScope?.policy.current();
+          browserScope?.afterAdmission?.();
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          const prepared = await prepareAttachments(id, composeInput(item, await deps.readSession(id), control?.handoff), admission);
+          let queued = composeInput(item, await deps.readSession(id), control?.handoff);
+          if (browserScope) queued = markBrowserQueueItem(queued);
+          const prepared = await prepareAttachments(id, queued, admission);
+          browserScope?.policy.current();
+          browserScope?.afterAdmission?.();
           if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
           const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
           const previous = prepared.ownerId
@@ -1322,6 +1380,7 @@ export function createInputQueue(deps) {
         try { mutation = readUnsentInputMutation(clientId, options); }
         catch { throwIpcError('INVALID_PARAMS', 'Invalid unsent input mutation'); }
         const caller = getDeviceLinkInvokeContext();
+        const browserScope = mutation ? browserAttachmentRequest(id) : null;
         if (mutation) {
           if (caller && (!caller.supportsUnsentInputs || !caller.assertInputDeliveryAccess))
             throwIpcError('PERMISSION_DENIED', 'Retained input requires a compatible same-account controller');
@@ -1335,6 +1394,16 @@ export function createInputQueue(deps) {
             assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true);
             if (row.companionReady && deps.mayStartCompanionDispatch?.(id) === false)
               throwIpcError('PRECONDITION_FAILED', 'Companion changed computers');
+            if (browserScope && mutation.action === 'retry') {
+              browserScope.policy.current();
+              browserScope.afterAdmission?.();
+              const entry = coordinator.getProjection(id).unsentInputs?.find(
+                row => row.item.clientId === mutation.clientId && row.generation === mutation.generation,
+              );
+              if (entry) await validateBrowserQueueItem(browserScope, entry.item);
+              browserScope.policy.current();
+              browserScope.afterAdmission?.();
+            }
             const result = await coordinator.mutateUnsentInput(id, mutation);
             caller?.assertInputDeliveryAccess?.();
             return project(result);
@@ -1383,21 +1452,63 @@ export function createInputQueue(deps) {
         const remote = isDeviceLinkInvoke();
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
+        const browserScope = browserAttachmentRequest(id, clientId);
         // Host advertises no reference snapshots. Keep remote links as literal text.
-        return mutate(id, () => coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-          remote ? updated => {
-            const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
-            return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined), parseControlBoundary(id, opts));
+        return mutate(id, () => {
+          browserScope?.policy.current();
+          browserScope?.afterAdmission?.();
+          const old = browserScope ? coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId) : undefined;
+          let oldWasObject = false;
+          if (old && typeof old.persistedContent === 'string') {
+            try {
+              const parsed = JSON.parse(old.persistedContent);
+              oldWasObject = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+            } catch { /* plain text */ }
+          }
+          return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
+            remote || browserScope ? updated => {
+              let next = updated;
+              if (remote) {
+                const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(next, mobile), true, true);
+                next = stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
+              }
+              if (browserScope) {
+                next = markBrowserQueueItem(oldWasObject ? next : { ...next, persistedContent: browserLiteralContent(next.text) });
+              }
+              return next;
+            } : undefined);
+        }, parseControlBoundary(id, opts));
       },
       updateContent(id, clientId, item) {
+        const browserScope = browserAttachmentRequest(id, clientId);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
+          browserScope?.policy.current();
+          browserScope?.afterAdmission?.();
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
           if (!old) return api.projection(id);
-          const composed = composeInput({ ...old, ...item, clientId,
-            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent }, await deps.readSession(id));
+          let nextItem;
+          if (browserScope) {
+            const fallbackText = typeof item.text === 'string' ? item.text : old.text;
+            const persistedContent = item.persistedContent !== undefined
+              ? browserQueueContent(item, fallbackText)
+              : typeof item.text === 'string' ? browserLiteralContent(item.text) : old.persistedContent;
+            nextItem = { ...old, ...item, clientId, persistedContent };
+            await validateBrowserQueueItem(browserScope, nextItem, old);
+            browserScope.policy.current();
+            browserScope.afterAdmission?.();
+          } else {
+            nextItem = { ...old, ...item, clientId, persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
+          }
+          let composed = composeInput(nextItem, await deps.readSession(id));
+          if (browserScope || old.chatMessage?.browserTaskMediaOnly === true) {
+            composed = markBrowserQueueItem(composed);
+          }
+          browserScope?.policy.current();
+          browserScope?.afterAdmission?.();
           const prepared = await prepareAttachments(id, composed, admission);
+          browserScope?.policy.current();
+          browserScope?.afterAdmission?.();
           let accepted = false;
           try {
             coordinator.setExecutionPaused(id, true);

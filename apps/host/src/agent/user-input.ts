@@ -10,12 +10,13 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
  */
 export function createUserInputEnqueue<T>(ports: {
   getOwner(): unknown;
-  enqueue(sessionId: string, input: unknown, options: unknown): Promise<T>;
+  enqueue(sessionId: string, input: unknown, options: unknown, assertBeforeEnqueue?: () => void): Promise<T>;
 }) {
-  return async (sessionId: string, input: unknown, options: unknown = {}): Promise<T> => {
+  return async (sessionId: string, input: unknown, options: unknown = {}, assertBeforeEnqueue?: () => void): Promise<T> => {
     const owner = ports.getOwner();
     await withSessionPermissionChange(sessionId, async () => undefined);
     if (!owner || owner !== ports.getOwner()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
-    return ports.enqueue(sessionId, input, options ?? {});
+    assertBeforeEnqueue?.();
+    return ports.enqueue(sessionId, input, options ?? {}, assertBeforeEnqueue);
   };
 }

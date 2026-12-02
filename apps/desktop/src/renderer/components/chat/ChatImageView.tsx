@@ -47,6 +47,8 @@ import { ChatLoadingImage } from './ChatLoadingImage';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
 import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import { browserAttachmentImageUrl, isBrowserAttachmentRef } from '../../../shared/browserAttachment';
+import { isBrowserAttachmentClient } from '@/lib/browserAttachment';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import type { ToolMediaModelFile } from './AgentActionRow';
 
@@ -130,7 +132,10 @@ export function ChatImageView({
   const { t } = useTranslation();
   // 远程会话改写到 cindy-remote-media://;本地会话原样。下游一律用 displaySrc(渲染 +
   // gallery + lightbox + 动作判定),保留远端归属。
-  const displaySrc = useRemoteMediaUrl(src, sessionId);
+  const mediaSrc = useRemoteMediaUrl(src, sessionId);
+  const browser = isBrowserAttachmentClient();
+  const displaySrc = (browser && sessionId ? browserAttachmentImageUrl(mediaSrc, sessionId) : undefined) ?? mediaSrc;
+  const awaitingHostImage = browser && isBrowserAttachmentRef(mediaSrc);
   // 'image' = 2D 预览图 lightbox; 'model' = `<model-viewer>` 3D lightbox。
   // 同一个 state 槽位避免两种 lightbox 同时出现 (且统一受 scroll-lock 影响)。
   const [lightboxOpen, setLightboxOpen] = useState<'image' | 'model' | null>(null);
@@ -225,7 +230,7 @@ export function ChatImageView({
       >
         <ChatLoadingImage
           ref={previewTriggerRef}
-          src={displaySrc}
+          src={awaitingHostImage ? undefined : displaySrc}
           alt={filename}
           style={longImage ? {
             position: 'absolute', inset: 0,

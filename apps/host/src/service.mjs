@@ -3,6 +3,12 @@ import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
+const companionReads = new Map([
+  ['/api/companions/list', 'listBots'], ['/api/companions/get', 'getBot'], ['/api/companions/threads', 'listThreads'],
+  ['/api/companions/threads/find', 'findThread'],
+  ['/api/companions/groups/list', 'listGroups'], ['/api/companions/groups/get', 'getGroup'],
+]);
+
 /**
  * What still runs while a desktop that opens this profile's database is live (coexistence plan A,
  * agent/profile-coexistence.ts). Everything else is refused, typed, before its handler runs; a path
@@ -15,6 +21,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
   // /api/browser-backend/get-health: a failed embedded-browser probe recovers the backend
   // (health-service.ts getHealth), so it is refused like other writes.
   read: Object.freeze([
+    ...companionReads.keys(),
     '/api/me', '/api/auth/state', '/api/profile', '/api/runtime/sessions', '/api/conversations/search',
     '/api/sessions/list', '/api/sessions/get', '/api/sessions/messages', '/api/sessions/agent-switch-intent',
     '/api/sessions/interrupted-pending', '/api/sessions/error-tail-pending', '/api/sessions/interrupted-candidates',
@@ -52,6 +59,13 @@ export function createHostService(deps) {
     if (held && !ALLOWED_WHILE_HELD.has(pathname)) throw holdError(held);
     if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false)
       throw holdError(held);
+
+    const companionRead = companionReads.get(pathname);
+    if (companionRead) {
+      if (!context.caller?.startsWith('web:') && !context.caller?.startsWith('local-api:'))
+        throwIpcError('PERMISSION_DENIED', 'An authenticated Host client is required');
+      return { status: 200, body: await deps.companionReads[companionRead](body) };
+    }
 
     for (const [action, handler] of Object.entries(HOST_BROWSER_SETTINGS_ACTIONS)) {
       if (pathname === `/api/browser-backend/${action}`)

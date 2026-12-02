@@ -20,6 +20,7 @@ import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import type { ComposerFileMentionPayload } from '@/lib/composerMentionDrag';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety';
+import { isBrowserAttachmentClient, trackBrowserUpload, uploadBrowserAttachment, useBrowserUploadPending } from '@/lib/browserAttachment';
 import { readPluginUiEntries } from '@/cindy-brain/PluginUiContributions';
 import { processPluginUiAttachment } from '@/cindy-brain/pluginUiAttachments';
 import { assertPluginUiDraftWritable } from '@/cindy-brain/pluginUiContext';
@@ -27,6 +28,7 @@ import { insertComposerDocumentForRestore, plainTextToComposerDocument } from '@
 
 const log = createLogger('UseAttachments');
 import {
+  browserImageSource,
   validateFiles,
   categorizeFile,
   categorizeByFilename,
@@ -68,6 +70,7 @@ export type PendingFolder = string | { path: string; source: 'task' } | { path: 
 export interface UseAttachmentsReturn {
   attachments: AttachedFile[];
   hasAttachments: boolean;
+  browserUploadPending?: boolean;
   addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
   addClipboardImage: (blob: Blob) => Promise<void>;
   /**
@@ -192,7 +195,7 @@ export function cleanupRemovedCachedImage(file: Pick<AttachedFile, 'url'> | unde
  *                   transient draft) when there is no real backend session yet
  *                   but you still want sidebar-switch survival.
  */
-export function useAttachments(sessionId?: string, draftKey?: string): UseAttachmentsReturn {
+export function useAttachments(sessionId?: string, draftKey?: string, localBrowserTask = false): UseAttachmentsReturn {
   const { t } = useTranslation();
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
   const attachmentsRef = useRef<AttachedFile[]>(attachments);
@@ -216,6 +219,9 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     discardToken,
   });
   attachmentOperationScopeRef.current = { sessionId, storageKey, dataOwner, discardToken };
+  const browser = localBrowserTask && isBrowserAttachmentClient();
+  const uploadKey = browser ? JSON.stringify([dataOwner.dataOwnerId, dataOwner.generation, sessionId, storageKey, discardToken?.generation]) : null;
+  const browserUploadPending = useBrowserUploadPending(uploadKey);
 
   // Inline rejections (file-too-large etc.). Surfaced in the composer instead
   // of a transient top-center toast, which was easy to miss. Transient UI only
@@ -535,7 +541,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     return payloads;
   }, []);
 
-  const addFiles = useCallback(
+  const prepareFiles = useCallback(
     async (fileList: FileList | readonly File[]) => {
       const operationScope = attachmentOperationScopeRef.current;
       const attachmentCountAtStart = attachmentsRef.current.length;
@@ -547,14 +553,19 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       // webUtils.getPathForFile() exposed via preload bridge instead.
       type RawFile = { name: string; path: string; size: number; file: File };
       const rawFiles: RawFile[] = [];
+      const browserFiles = new Map<string, File>();
       const earlyErrors: { name: string; reason: string }[] = [];
       for (const f of Array.from(fileList)) {
         let filePath = '';
-        try {
-          filePath = window.electronAPI.getFilePath(f);
-        } catch {
-          // Fallback: try legacy File.path (non-sandboxed builds)
-          filePath = (f as File & { path?: string }).path ?? '';
+        if (browser) {
+          filePath = crypto.randomUUID();
+          browserFiles.set(filePath, f);
+        } else {
+          try {
+            filePath = window.electronAPI.getFilePath(f);
+          } catch {
+            filePath = (f as File & { path?: string }).path ?? '';
+          }
         }
         if (!filePath) {
           pushScopedRejections(operationScope, [
@@ -593,6 +604,10 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const enrichmentResults: EnrichResult[] = await Promise.all(
         unknownRaw.map(async (r): Promise<EnrichResult> => {
           try {
+            if (browser) {
+              const bytes = new Uint8Array(await r.file.slice(0, PEEK_BYTES).arrayBuffer());
+              return { ok: true, raw: r, ext: inferFileType(bytes)?.ext ?? '' };
+            }
             const peek = await window.electronAPI.peekFileHeader({
               filePath: r.path,
               bytes: PEEK_BYTES,
@@ -667,6 +682,14 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         const previousCount = pluginSources ? newAttachments.length : 0;
         let stagedAttachmentPath: string | null = null;
         try {
+          const browserFile = browserFiles.get(item.path);
+          if (browserFile) {
+            const ref = await uploadBrowserAttachment(browserFile, item.mimeType, currentSessionId);
+            newAttachments.push({ ...item, id: item.path, path: ref, originalName: item.name,
+              ...(item.category === 'image' ? { url: ref, [browserImageSource]: browserFile } : {}) });
+            pluginSources?.set(ref, browserFile);
+            continue;
+          }
           let attachmentPath = item.path;
           if (isDangerousAttachmentName(item.name) || isDangerousAttachmentName(item.path)) {
             const staged = await window.electronAPI.stageChatAttachment({
@@ -795,8 +818,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
 
       settleUserAddedAttachments(operationScope, newAttachments, pluginSources);
     },
-    [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [browser, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
+
+  const addFiles = useCallback((files: FileList | readonly File[]) => uploadKey === null
+    ? prepareFiles(files) : trackBrowserUpload(uploadKey, () => prepareFiles(files)), [prepareFiles, uploadKey]);
 
   /**
    * Add an image directly from the clipboard (Cmd+V / Ctrl+V screenshot).
@@ -819,6 +845,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const ext = extMap[mimeType] ?? '.png';
       const timestamp = Date.now();
       const name = `clipboard-${timestamp}${ext}`;
+      if (browser) return addFiles([new File([blob], name, { type: mimeType })]);
 
       const currentSessionId = operationScope.sessionId;
 
@@ -885,7 +912,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         ]);
       }
     },
-    [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [addFiles, browser, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const removeFile = useCallback((id: string) => {
@@ -949,6 +976,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   return {
     attachments,
     hasAttachments: attachments.length > 0,
+    browserUploadPending,
     addFiles,
     addClipboardImage,
     rejections,

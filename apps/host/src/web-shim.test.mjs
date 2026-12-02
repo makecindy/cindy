@@ -120,6 +120,31 @@ test('active task queries retain their options object', async () => {
   assert.equal(result.format, 'active-sessions-v2');
 });
 
+test('the browser opens an existing companion and group through same-origin read routes', async () => {
+  const b = browser(path => ({
+    '/api/companions/list': [{ id: 'buddy' }], '/api/companions/get': { canonicalSessionId: 'original' },
+    '/api/companions/groups/list': { ok: true, groups: [{ id: 'room' }] },
+    '/api/companions/groups/get': { ok: true, group: { messages: [{ sequence: 2 }] } },
+  })[path] ?? {});
+  const { bots, sessions, messages } = b.api.localDb;
+  const [row] = await bots.list({ lastReadAtByBotId: { buddy: 3 }, welcomeContext: { ignored: true } });
+  const bot = await bots.get(row.id);
+  await sessions.get(bot.canonicalSessionId);
+  await messages.historyView(bot.canonicalSessionId);
+  await bots.dmThread.list({ botId: row.id, rootSessionId: bot.canonicalSessionId });
+  await bots.dmThread.ensure({ botId: row.id, rootSessionId: bot.canonicalSessionId, rootClientId: 'question', title: 'ignored' });
+  const { groups } = await b.api.maker.listBotGroups();
+  const detail = await b.api.maker.getBotGroup(groups[0].id, { beforeSequence: 3 });
+  assert.equal(detail.group.messages[0].sequence, 2);
+  assert.deepEqual(b.calls.map(call => call.url), ['/api/companions/list', '/api/companions/get', '/api/sessions/get',
+    '/api/messages/history-view', '/api/companions/threads', '/api/companions/threads/find', '/api/companions/groups/list', '/api/companions/groups/get']);
+  assert.ok(b.calls.every(call => call.credentials === 'same-origin'));
+  assert.deepEqual(b.calls[0].body, { lastReadAtByBotId: { buddy: 3 } });
+  assert.deepEqual(b.calls.at(-1).body, { groupId: 'room', options: { beforeSequence: 3 } });
+  await assert.rejects(bots.createCanonicalSession({}), /HOST_CHANNEL_UNSUPPORTED/);
+  await assert.rejects(b.api.maker.createBotGroup({}), /HOST_CHANNEL_UNSUPPORTED/);
+});
+
 // Event delivery is part of the same preload contract as IPC. Retractions,
 // persisted errors and subagent changes must update a connected browser too.
 test('history events reach the browser preload subscribers exactly once', async () => {

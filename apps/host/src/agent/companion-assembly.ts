@@ -231,9 +231,12 @@ export function createHostCompanionUserInput(ports: {
   runtime(): Pick<ReturnType<typeof startHostCompanionRuntime>, 'captureHome'> | null;
   enqueue: InputQueue['enqueue'];
 }) {
-  return async (sessionId: string, input: unknown, options: unknown) => {
+  return async (sessionId: string, input: unknown, options: unknown, assertBeforeEnqueue?: () => void) => {
     const row = await ports.readSession(sessionId, { forUserInput: true });
-    if (!row || (!row.botId && row.source !== 'bot')) return ports.enqueue(sessionId, input, undefined, options);
+    assertBeforeEnqueue?.();
+    const enqueue = (assertCompanionInput?: (stored: NonNullable<typeof row>) => void) =>
+      ports.enqueue(sessionId, input, undefined, options, undefined, assertCompanionInput, assertBeforeEnqueue);
+    if (!row || (!row.botId && row.source !== 'bot')) return enqueue();
     const caller = getDeviceLinkInvokeContext();
     if (caller && (caller.sharedTask || isScopedPeer(caller.controllerDeviceId)))
       throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
@@ -242,7 +245,7 @@ export function createHostCompanionUserInput(ports: {
     // entering the queue; its locked validation can then remain synchronous.
     const authority = row.companionEligible && row.botId ? await ports.runtime()?.captureHome(row.botId) : null;
     if (!authority) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion is unavailable on this computer');
-    return ports.enqueue(sessionId, input, undefined, options, undefined, (stored: typeof row) => {
+    return enqueue(stored => {
       caller?.assertInputDeliveryAccess?.();
       authority.assertCurrent();
       if (stored.botId !== row.botId) throwIpcError('PRECONDITION_FAILED', 'Companion task changed before delivery');

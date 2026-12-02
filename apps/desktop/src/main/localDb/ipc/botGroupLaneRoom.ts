@@ -12,7 +12,7 @@ export async function ensureBotGroupLaneRoom(
   const [localRow] = await client.drizzle.select({ id: botGroups.id }).from(botGroups).where(eq(botGroups.id, room.id)).limit(1);
   const botIds = localBotIds();
   assertCurrent();
-  if (!localRow) await client.tx('botGroups.create', { groupId: room.id, name: room.name, botIds, now: Date.now() });
+  if (!localRow) await client.tx('botGroups.create', { groupId: room.id, name: room.name, botIds, origin: 'chat-server', now: Date.now() });
 }
 
 export function joinBotGroupLaneRoom(client: ReturnType<typeof getDbClient>, groupId: string, botId: string) {

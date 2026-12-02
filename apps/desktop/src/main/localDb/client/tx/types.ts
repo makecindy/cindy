@@ -852,10 +852,13 @@ export interface BotsArchiveChannelLanesArgs {
   now: number;
 }
 
+export const BOT_GROUP_ORIGIN_META_PREFIX = 'bot-group-origin:';
+
 export interface BotGroupsCreateArgs {
   groupId: string;
   name: string;
   botIds: string[];
+  origin: 'local' | 'chat-server';
   now: number;
 }
 

@@ -11,7 +11,7 @@ import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
  * `useAttachments`. Used by ChatInput and the bot group chat composer so both
  * show attached files the same way.
  */
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Pen, TriangleAlert, X } from 'lucide-react';
 
@@ -23,7 +23,8 @@ import { formatBytes } from '@/components/chat/formatBytes';
 import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { AttachmentTypeThumb } from './AttachmentTypeThumb';
 import { cn } from '@/lib/utils';
-import type { AttachedFile, ImageAnnotationStroke } from '@/lib/fileTypes';
+import { browserImageSource, type AttachedFile, type ImageAnnotationStroke } from '@/lib/fileTypes';
+import { isBrowserAttachmentRef } from '../../../shared/browserAttachment';
 import { shouldOpenTextLightbox } from '@/lib/filePreview';
 import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
 
@@ -105,7 +106,18 @@ export function ThumbnailStrip({
   /** 标注编辑保存后就地替换附件(useAttachments.updateFile)。 */
   onUpdate: (id: string, patch: Partial<AttachedFile>) => void;
 }) {
-  const collection: AttachmentCollectionItem[] = attachments.flatMap((file) => {
+  const [previews, setPreviews] = useState<ReadonlyMap<string, string>>();
+  useEffect(() => {
+    const urls = new Map<string, string>();
+    for (const file of attachments) {
+      const source = file[browserImageSource];
+      if (source && isBrowserAttachmentRef(file.url)) urls.set(file.id, URL.createObjectURL(source));
+    }
+    setPreviews(urls.size ? urls : undefined);
+    return () => { for (const url of urls.values()) URL.revokeObjectURL(url); };
+  }, [attachments]);
+  const tray = attachments.map(file => isBrowserAttachmentRef(file.url) ? { ...file, url: previews?.get(file.id) } : file);
+  const collection: AttachmentCollectionItem[] = tray.flatMap((file) => {
     const media = file.category === 'image' && Boolean(file.url || file.base64);
     const source = media ? (file.url ?? `data:${file.mimeType};base64,${file.base64}`) : file.path;
     return source
@@ -132,7 +144,7 @@ export function ThumbnailStrip({
   return (
     <AttachmentCollectionContext.Provider value={collection}>
       <div className="scrollbar-hide flex items-center gap-2 overflow-x-auto pb-2 pl-0 pr-2 pt-2">
-      {attachments.map((file) => (
+      {tray.map((file) => (
         <ThumbnailItem key={file.id} file={file} onRemove={onRemove} onUpdate={onUpdate} />
       ))}
     </div>
@@ -201,7 +213,7 @@ function ThumbnailItem({
     // Historical composer drafts may still contain an executable's original
     // path from before dangerous attachments were staged as `.bin`. Never pass
     // those paths to the OS default-app opener from the attachment tray.
-    if (isDownloadOnly) return;
+    if (isDownloadOnly || isBrowserAttachmentRef(file.path)) return;
     // Non-image text/code/markdown files preview via TextLightbox. Other
     // supported attachment categories (PDF, etc.) open in the system app.
     if (!file.path) return;

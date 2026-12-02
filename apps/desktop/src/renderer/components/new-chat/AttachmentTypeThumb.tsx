@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { FileTypeTile } from '@/components/ui/file-type-tile';
 import type { AttachedFile } from '@/lib/fileTypes';
+import { isBrowserAttachmentRef } from '../../../shared/browserAttachment';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('AttachmentTypeThumb');
@@ -164,7 +165,7 @@ export function AttachmentTypeThumb({
    */
   onByteSize?: (bytes: number) => void;
 }) {
-  const filePath = file.path && !file.path.startsWith('clipboard://') ? file.path : null;
+  const filePath = file.path && !file.path.startsWith('clipboard://') && !isBrowserAttachmentRef(file.path) ? file.path : null;
   const [thumb, setThumb] = useState<Thumb | null>(() =>
     filePath ? (thumbCache.get(filePath) ?? null) : null,
   );

@@ -4,6 +4,7 @@ import { profileReleaseFixture } from '../test-support/profile-release-fixture.m
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
+import { request as httpRequest } from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import os from 'node:os';
@@ -17,6 +18,12 @@ import { createMediaIngest } from '../../../desktop/src/main/cindy-media/ingestC
 import { createMediaRefCompensationJournal } from '../../../desktop/src/main/cindy-media/refCompensationJournal.ts';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.ts';
 import { createHostAttachments } from '../attachments.ts';
+import { createHostServer } from '../server.mjs';
+import { createWebAuth } from '../web-auth.mjs';
+import { createBrowserAttachmentInbox, createBrowserAttachmentReceiver } from '../browser-attachments.ts';
+import { createBrowserAttachmentImageHandler } from '../browser-attachment-image.ts';
+import { createBrowserAttachmentPolicy } from '../browser-attachment-input.mjs';
+import { BROWSER_ATTACHMENT_MAX_BYTES } from '../../../desktop/src/shared/browserAttachment.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
@@ -84,6 +91,7 @@ import { getSessionEffort, getSessionFastMode } from '../../../desktop/src/main/
 import { watchCredentialGrantRevocation } from '../../../desktop/src/main/remote-agent/executor/credentialGrants.ts';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.ts';
 import { createUserInputEnqueue } from './user-input.ts';
+import { createHostCompanionUserInput } from './companion-assembly.ts';
 import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.ts';
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
@@ -1550,6 +1558,7 @@ function attachmentHarness(t, queueOverrides = {}) {
   let owner = newOwner('attachment-owner-a');
   const blobStore = createBlobStore({ getUserDataDir: () => root });
   const imageCacheStore = createImageCacheStore(() => root);
+  const browserInbox = createBrowserAttachmentInbox(() => root);
   const journal = createMediaRefCompensationJournal({ getUserDataDir: () => root,
     activeOwnerScopeKey: () => `${owner.userId}:${owner.clientEpoch}`,
     getActiveAppSession: () => ({ dataOwnerId: owner.userId }), isAppSessionBoundaryPending: () => false });
@@ -1557,7 +1566,7 @@ function attachmentHarness(t, queueOverrides = {}) {
   const services = [];
   const createAttachments = ({ assertCurrent }) => {
     const service = createHostAttachments({ getOwner: () => owner, assertCurrent,
-      blobStore, imageCacheStore, journal, ingest, getTempDir: () => path.join(root, 'temp') });
+      blobStore, imageCacheStore, journal, ingest, browserInbox, getTempDir: () => path.join(root, 'temp') });
     services.push(service); return service;
   };
   const h = createHarness({ getOwner: () => owner, createAttachments, ...queueOverrides });
@@ -1576,7 +1585,7 @@ function attachmentHarness(t, queueOverrides = {}) {
     files: [{ path: source, name: path.basename(source), category: 'image', ext: '.png' }],
     persistedContent: JSON.stringify({ text: 'read attachment', images: [{ url: source }], files: [] }) });
   const refs = (account = owner) => account.sqlite.prepare('SELECT * FROM media_refs').all();
-  return { ...h, root, image, file, blobStore, imageCacheStore, ingest, attached, refs, services, createAttachments,
+  return { ...h, root, image, file, blobStore, imageCacheStore, browserInbox, ingest, attached, refs, services, createAttachments,
     owner: () => owner, switchOwner: () => (owner = newOwner('attachment-owner-b')) };
 }
 
@@ -1640,6 +1649,339 @@ test('Host sends inline bytes with an expired absolute path on direct and queued
   assert.deepEqual(readFileSync(session.sent[0].find(part => part.type === 'image').path), attachmentPng);
   const direct = await h.services[0].prepareUserMessage('inline', { type: 'user', content: [block] });
   assert.deepEqual(readFileSync(direct.content[0].path), attachmentPng);
+});
+
+// Unit over the actual input service, queue, file cache and media ledger. Browser Files have
+// no host path; exercise a draft photo and a task-bound binary bigger than the JSON request budget.
+test('paired browser attachments deliver selected bytes and persist task-owned history', async t => {
+  const h = attachmentHarness(t);
+  const sessionId = 'browser-files';
+  const webAuth = createWebAuth();
+  let held = false;
+  const server = createHostServer({ token: 'fixture-token', webAuth, input: h.queue, profileHold: () => held ? 'held' : null,
+    browserAttachmentPolicy: createBrowserAttachmentPolicy({
+      getOwner: h.owner, blobs: h.blobStore, images: h.imageCacheStore,
+      hasFileGrant: (ownerId, sid, source) => h.browserInbox.hasFileGrant(ownerId, sid, source, url => h.imageCacheStore.resolveSafe(url)),
+    }),
+    receiveBrowserAttachment: createBrowserAttachmentReceiver(h.browserInbox, h.owner, async id => id === sessionId) });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.stopAccepting());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const cookie = 'cindy_host_web=' + webAuth.exchange(webAuth.pair());
+  const upload = (name, mime, bytes, task, headers = {}) => fetch(origin + '/api/attachments/upload', {
+    method: 'POST', body: bytes, headers: { cookie, origin, 'content-type': 'application/octet-stream',
+      'x-cindy-attachment-name': encodeURIComponent(name), 'x-cindy-attachment-type': mime,
+      'x-cindy-attachment-size': String(bytes.length), ...(task ? { 'x-cindy-attachment-session': task } : {}), ...headers },
+  });
+  assert.equal((await upload('file.txt', 'text/plain', attachmentPng, sessionId, { cookie: '' })).status, 401);
+  assert.equal((await upload('file.txt', 'text/plain', attachmentPng, sessionId, { origin: 'https://other.invalid' })).status, 403);
+  held = true;
+  assert.equal((await upload('file.txt', 'text/plain', attachmentPng, sessionId)).status, 409);
+  held = false;
+  assert.equal((await upload('../outside', 'text/plain', Buffer.from('x'))).status, 400);
+  assert.equal((await upload('over-limit.txt', 'text/plain', Buffer.from('x'), sessionId, { 'x-cindy-attachment-size': String(BROWSER_ATTACHMENT_MAX_BYTES + 1) })).status, 413);
+  assert.equal((await upload('empty.txt', 'text/plain', Buffer.alloc(0))).status, 400);
+  assert.equal((await upload('missing.txt', 'text/plain', Buffer.from('x'), 'unknown-task')).status, 404);
+  assert.equal((await upload('fake.png', 'image/png', Buffer.from('plain text'))).status, 400);
+  assert.equal((await upload('archive.tar', 'application/x-cindy-folder-tar', Buffer.from('archive'))).status, 400);
+  assert.equal((await upload('truncated', 'text/plain', Buffer.from('x'), sessionId, { 'x-cindy-attachment-size': '2' })).status, 400);
+  const streamed = data => fetch(origin + '/api/attachments/upload', {
+    method: 'POST', duplex: 'half', body: (async function* () { yield data; })(),
+    headers: { cookie, origin, 'content-type': 'application/octet-stream', 'x-cindy-attachment-name': 'stream.txt',
+      'x-cindy-attachment-type': 'text/plain', 'x-cindy-attachment-size': '2' },
+  });
+  assert.equal((await streamed(Buffer.from('a'))).status, 400);
+  assert.equal((await streamed(Buffer.from('abc'))).status, 400);
+  assert.equal((await streamed(Buffer.from('ok'))).status, 200);
+  const image = await (await upload('草稿.png', 'image/png', attachmentPng)).json();
+  const bytes = Buffer.alloc(1024 * 1024 + 1, 7);
+  const uploaded = await upload('script.sh', 'application/octet-stream', bytes, sessionId);
+  assert.equal(uploaded.status, 200);
+  const binary = await uploaded.json();
+  const item = h.attached('browser-send', image.ref);
+  item.files[0].name = '草稿.png';
+  item.files.push({ name: 'script.sh', path: binary.ref, ext: '.sh', category: 'text', mimeType: 'application/octet-stream' });
+  item.persistedContent = JSON.stringify({ text: item.text, images: [{ url: image.ref }], files: [{ name: 'script.sh', path: binary.ref }] });
+  const send = (id, input) => fetch(origin + '/api/input/enqueue', { method: 'POST',
+    headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: id, item: input }) });
+  assert.equal((await send(sessionId, h.attached('forged-host-path', h.image))).status, 403);
+  assert.equal((await send(sessionId, { ...item, persistedContent: JSON.stringify({ files: [{ path: h.file }] }) })).status, 403);
+  assert.equal((await send('different-task', item)).status, 404);
+  assert.equal((await send(sessionId, item)).status, 200);
+  await waitFor(() => h.maker.getSession(sessionId)?.sent.length === 1);
+  const sent = h.maker.getSession(sessionId).sent[0];
+  const picture = sent.find(part => part.type === 'image');
+  const file = sent.find(part => part.type === 'file');
+  assert.deepEqual(readFileSync(picture.path), attachmentPng);
+  assert.deepEqual(readFileSync(file.path), bytes);
+  assert.equal(path.extname(file.path), '.bin');
+  assert.equal(path.basename(path.dirname(file.path)), sessionId);
+  const content = JSON.parse(h.persisted.find(row => row.clientId === item.clientId).content);
+  assert.equal(content.images[0].url, picture.managedUrl);
+  assert.match(picture.managedUrl, /^cindy-media:/);
+  assert.deepEqual(content.files, [{ name: 'script.sh', path: file.path }]);
+  assert.equal(h.refs()[0].ref_id, sessionId);
+  assert.equal((await send('different-task', h.attached('replay', image.ref))).status, 404);
+  await assert.rejects(h.browserInbox.resolve('other-owner', sessionId, image.ref, () => {}), { code: 'NOT_FOUND' });
+  const queuedId = 'browser-edit';
+  assert.equal((await send(sessionId, { ...item, clientId: queuedId, chatMessage: { ...item.chatMessage, clientId: queuedId } })).status, 200);
+  const queued = h.queue.projection(sessionId).pendingQueue.find(entry => entry.clientId === queuedId);
+  const edit = input => fetch(origin + '/api/input/update-content', { method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId, clientId: queuedId, item: input }) });
+  assert.equal((await edit({ ...queued, text: 'keep both' })).status, 200);
+  assert.equal((await edit({ ...queued, files: [{ path: h.file, category: 'file' }] })).status, 403);
+  const draft = await (await upload('picked.png', 'image/png', attachmentPng)).json();
+  const competing = await Promise.all(['first-task', 'second-task'].map(id => send(id, h.attached('claim-' + id, draft.ref))));
+  assert.deepEqual(competing.map(reply => reply.status).sort(), [200, 404]);
+  const losingTask = competing[0].status === 200 ? 'second-task' : 'first-task';
+  assert.equal(h.refs().some(row => row.ref_id === losingTask), false);
+});
+
+// HTTP integration: a live request may be between body chunks when the pairing is revoked.
+test('revoking a paired browser drains an unfinished upload and removes its partial bytes', async t => {
+  const h = attachmentHarness(t);
+  const webAuth = createWebAuth();
+  const firstChunk = Promise.withResolvers();
+  const server = createHostServer({ token: 'fixture-token', webAuth, receiveBrowserAttachment(request, check) {
+    const upload = { headers: request.headers, async *iterator(options) {
+      for await (const chunk of request.iterator(options)) { firstChunk.resolve(); yield chunk; }
+    } };
+    return h.browserInbox.receive(upload, h.owner().userId, check, async () => {});
+  } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.stopAccepting());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const client = httpRequest(origin + '/api/attachments/upload', { method: 'POST', headers: {
+    origin, cookie: 'cindy_host_web=' + webAuth.exchange(webAuth.pair()), 'content-type': 'application/octet-stream',
+    'content-length': '2', 'x-cindy-attachment-size': '2', 'x-cindy-attachment-name': 'incomplete.txt',
+    'x-cindy-attachment-type': 'text/plain',
+  } });
+  const closed = new Promise(resolve => client.once('error', resolve));
+  client.write('a');
+  await firstChunk.promise;
+  await server.pauseOwnerRequests();
+  assert.equal((await closed).code, 'ECONNRESET');
+  assert.equal(readdirSync(h.root, { recursive: true }).some(name => path.basename(name) === 'bytes'), false);
+});
+
+// HTTP integration: two owner databases can reference identical bytes in the same store.
+test('browser history image reads require the paired owner and a current task grant', async t => {
+  const h = attachmentHarness(t);
+  const session = 'image-task';
+  const auth = createWebAuth();
+  const pair = () => 'cindy_host_web=' + auth.exchange(auth.pair());
+  const firstCookie = pair();
+  let revokedOnOpen = false;
+  let deleted = false;
+  const server = createHostServer({ token: 'test-api-token', webAuth: auth,
+    logout: async () => { h.switchOwner(); return { authenticated: false }; },
+    serveBrowserAttachmentImage: createBrowserAttachmentImageHandler({ getOwner: h.owner,
+      readSession: async () => ({ status: deleted ? 'deleted' : 'active' }),
+      blobs: { ...h.blobStore, async openBlobFile(url) {
+        const opened = await h.blobStore.openBlobFile(url);
+        if (revokedOnOpen) h.owner().sqlite.prepare('DELETE FROM media_refs WHERE hash = ?').run(h.blobStore.parseBlobUrl(url).hash);
+        return opened;
+      } },
+    }) });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.stopAccepting());
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/attachments/image?';
+  const get = (id, hash, cookie = firstCookie) => fetch(base + new URLSearchParams({ sessionId: id, hash }), { headers: { cookie } });
+  const store = (id, buffer, mimeType) => h.ingest.ingestMedia({ buffer, mimeType,
+    refs: [{ refKind: 'session-attachment', refId: id, originSessionId: id, originKind: 'user' }] }, h.owner().client.drizzle);
+  const { hash } = await store(session, attachmentPng, 'image/png');
+  const image = await get(session, hash);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.equal(Number(image.headers.get('content-length')), attachmentPng.length);
+  assert.match(image.headers.get('cache-control'), /no-store/);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), attachmentPng);
+  assert.equal((await get(session, hash, '')).status, 401);
+  assert.equal((await fetch(base + new URLSearchParams({ sessionId: session, hash }), {
+    headers: { cookie: firstCookie, origin: 'https://other.invalid' },
+  })).status, 403);
+  assert.equal((await get('another-task', hash)).status, 404);
+  assert.equal((await get(session, h.file)).status, 400);
+  assert.equal((await get(session, (await store(session, Buffer.from('not an image'), 'image/png')).hash)).status, 404);
+  assert.equal((await get(session, (await store(session, Buffer.from('other media'), 'video/mp4')).hash)).status, 404);
+  deleted = true;
+  assert.equal((await get(session, hash)).status, 404);
+  deleted = false;
+  const logout = await fetch(new URL('/api/auth/logout', base), {
+    method: 'POST', headers: { cookie: firstCookie, 'content-type': 'application/json' }, body: '{}',
+  });
+  assert.equal(logout.status, 200);
+  await store('another-task', attachmentPng, 'image/png');
+  const secondCookie = pair();
+  assert.equal((await get(session, hash)).status, 401);
+  assert.equal((await get(session, hash, secondCookie)).status, 404);
+  revokedOnOpen = true;
+  assert.equal((await get('another-task', hash, secondCookie)).status, 404);
+});
+
+// Integration over real SQLite messages + media_refs + Host HTTP + input queue.
+test('paired browser text/JSON, same-task retries and cross-task media isolation all hold together', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-browser-boundary-'));
+  const profile = path.join(root, 'profile');
+  mkdirSync(profile, { recursive: true });
+  const ownerId = 'browser-boundary-owner';
+  configureHostOwner({ userDataDir: profile, ownerId });
+  configureAppDataDir(path.join(root, 'app-data'));
+  const layout = hostRuntimeLayout();
+  const prevShared = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  let opened;
+  try {
+    opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
+      drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  } finally {
+    if (prevShared !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = prevShared;
+  }
+  const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => opened.db.close() });
+  setCurrentDbClient(db, ownerId);
+  const sessions = new OwnerSessionStorage({ db: () => db });
+  const otherTask = 'other-task';
+  const taskId = 'browser-task';
+  const pausedTask = 'paused-task';
+  for (const id of [otherTask, taskId, pausedTask]) {
+    await sessions.create({ id, title: id, agentKind: 'claude-code', workDir: root, model: 'fixture-model' });
+  }
+  const blobStore = createBlobStore({ getUserDataDir: () => profile });
+  const imageCacheStore = createImageCacheStore(() => profile);
+  const browserInbox = createBrowserAttachmentInbox(() => profile);
+  const journal = createMediaRefCompensationJournal({ getUserDataDir: () => profile,
+    activeOwnerScopeKey: () => {
+      const current = getCurrentDbClientSnapshot();
+      return current ? `${current.userId}:${current.clientEpoch}` : '';
+    },
+    getActiveAppSession: () => ({ dataOwnerId: getCurrentDbClientSnapshot()?.userId ?? null }),
+    isAppSessionBoundaryPending: () => getCurrentDbClientSnapshot() === null });
+  const ingest = createMediaIngest({ blobStore, withMediaRefCompensation: journal.withMediaRefCompensation });
+  const hostSecret = path.join(root, 'host-secret.txt');
+  writeFileSync(hostSecret, 'top-secret-host-file');
+  const otherBlob = await ingest.ingestMedia({
+    buffer: attachmentPng, mimeType: 'image/png',
+    refs: [{ refKind: 'session-attachment', refId: otherTask, originSessionId: otherTask, originKind: 'user' }],
+  }, db.drizzle);
+  const persistMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
+  const h = createHarness({
+    getOwner: getCurrentDbClientSnapshot,
+    persistMessage,
+    readSession: async id => await sessions.get(id),
+    createAttachments: ({ assertCurrent }) => createHostAttachments({
+      getOwner: getCurrentDbClientSnapshot, assertCurrent, blobStore, imageCacheStore, journal, ingest, browserInbox,
+      getTempDir: () => path.join(root, 'temp'),
+    }),
+    hasAssistantProgressAfter: async () => false,
+  });
+  const webAuth = createWebAuth();
+  const cookie = 'cindy_host_web=' + webAuth.exchange(webAuth.pair());
+  const server = createHostServer({
+    token: 'fixture-token', webAuth, input: h.queue, isOwnerReady: () => true,
+    createMessage: (id, message) => persistMessage(id, message),
+    browserAttachmentPolicy: createBrowserAttachmentPolicy({
+      getOwner: getCurrentDbClientSnapshot, blobs: blobStore, images: imageCacheStore,
+      hasFileGrant: (uid, sid, source) => browserInbox.hasFileGrant(uid, sid, source, url => imageCacheStore.resolveSafe(url)),
+    }),
+    receiveBrowserAttachment: createBrowserAttachmentReceiver(browserInbox, getCurrentDbClientSnapshot, async id => Boolean(await sessions.get(id))),
+    serveBrowserAttachmentImage: createBrowserAttachmentImageHandler({
+      getOwner: getCurrentDbClientSnapshot, readSession: id => sessions.get(id), blobs: blobStore,
+    }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await server.stopAccepting();
+    await h.queue.dispose();
+    clearCurrentDbClient();
+    await db.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const post = (pathname, body) => fetch(origin + pathname, {
+    method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const upload = (name, mime, bytes, sid) => fetch(origin + '/api/attachments/upload', {
+    method: 'POST', body: bytes, headers: { cookie, origin, 'content-type': 'application/octet-stream',
+      'x-cindy-attachment-name': encodeURIComponent(name), 'x-cindy-attachment-type': mime,
+      'x-cindy-attachment-size': String(bytes.length), ...(sid ? { 'x-cindy-attachment-session': sid } : {}) },
+  });
+
+  // 1. Plain text containing JSON and another task's cindy-media:// URL works and never mints cross-task refs.
+  const literalJson = JSON.stringify({ files: [{ path: hostSecret }], ref: otherBlob.url });
+  const enq1 = await post('/api/input/enqueue', { sessionId: taskId, item: { clientId: 'json-text', text: literalJson } });
+  assert.equal(enq1.status, 200, await enq1.text());
+  await waitFor(() => h.maker.getSession(taskId)?.sent.length === 1);
+  const storedJsonRow = opened.db.prepare('SELECT content FROM messages WHERE session_id = ? AND client_id = ?').get(taskId, 'json-text');
+  assert.deepEqual(JSON.parse(storedJsonRow.content), { text: literalJson, images: [], files: [] });
+  const directCreate = await post('/api/messages/create', {
+    sessionId: taskId, message: { clientId: 'direct-text', role: 'user', content: 'Look at ' + otherBlob.url },
+  });
+  assert.equal(directCreate.status, 201, await directCreate.text());
+  assert.equal((await post('/api/messages/create', {
+    sessionId: taskId, message: { clientId: 'forged-create', role: 'user', content: JSON.stringify({ images: [{ url: otherBlob.url }] }) },
+  })).status, 403);
+  assert.equal((await fetch(`${origin}/api/attachments/image?${new URLSearchParams({ sessionId: taskId, hash: otherBlob.hash })}`, {
+    headers: { cookie },
+  })).status, 404);
+
+  // 2. update-text on a queued plain-text row wraps JSON text safely and still refuses cross-task media refs.
+  await h.queue.enqueue(taskId, { clientId: 'desktop-plain', text: 'initial', persistedContent: 'initial' });
+  const editedResp = await post('/api/input/update-text', { sessionId: taskId, clientId: 'desktop-plain', newText: literalJson });
+  assert.equal(editedResp.status, 200, await editedResp.text());
+  const editedPending = h.queue.projection(taskId).pendingQueue.find(row => row.clientId === 'desktop-plain');
+  assert.deepEqual(JSON.parse(editedPending.persistedContent), { text: literalJson, images: [], files: [] });
+  h.maker.getSession(taskId).emit({ type: 'done', data: {} });
+  await waitFor(() => h.maker.getSession(taskId)?.sent.length === 2);
+  assert.equal((await fetch(`${origin}/api/attachments/image?${new URLSearchParams({ sessionId: taskId, hash: otherBlob.hash })}`, {
+    headers: { cookie },
+  })).status, 404);
+  h.maker.getSession(taskId).emit({ type: 'done', data: {} });
+  await settle();
+
+  // 3. Same-task retry of a browser-uploaded image + non-image file succeeds via /api/input/retry-last-error.
+  const imgUp = await (await upload('retry.png', 'image/png', attachmentPng, taskId)).json();
+  const txtBytes = Buffer.from('same-task-retry-note');
+  const txtUp = await (await upload('retry.txt', 'text/plain', txtBytes, taskId)).json();
+  const enqRetry = await post('/api/input/enqueue', {
+    sessionId: taskId,
+    item: {
+      clientId: 'will-fail',
+      text: 'retry attachments',
+      files: [
+        { name: 'retry.png', path: imgUp.ref, url: imgUp.ref, category: 'image', ext: '.png', mimeType: 'image/png' },
+        { name: 'retry.txt', path: txtUp.ref, category: 'text', ext: '.txt', mimeType: 'text/plain' },
+      ],
+      persistedContent: JSON.stringify({ text: 'retry attachments', images: [{ url: imgUp.ref }], files: [{ name: 'retry.txt', path: txtUp.ref }] }),
+    },
+  });
+  assert.equal(enqRetry.status, 200, await enqRetry.text());
+  await waitFor(() => h.maker.getSession(taskId)?.sent.length === 3);
+  const activeSess = h.maker.getSession(taskId);
+  activeSess.emit({ type: 'error', data: { message: 'transient boom' }, sessionTurnGeneration: activeSess.generation, sessionInstanceId: activeSess.instanceId });
+  await waitFor(() => h.queue.projection(taskId).recovery?.kind === 'active-turn');
+  const retryResp = await post('/api/input/retry-last-error', { sessionId: taskId });
+  assert.equal(retryResp.status, 200, await retryResp.text());
+  await waitFor(() => h.maker.getSession(taskId)?.sent.length === 4);
+  const retriedBlocks = h.maker.getSession(taskId).sent[3];
+  assert.deepEqual(readFileSync(retriedBlocks.find(b => b.type === 'image').path), attachmentPng);
+  assert.deepEqual(readFileSync(retriedBlocks.find(b => b.type === 'file').path), txtBytes);
+  h.maker.getSession(taskId).emit({ type: 'done', data: {} });
+  await settle();
+
+  // 4. Browser /api/input/resume refuses a Desktop-queued item referencing an ungranted host file path.
+  await h.queue.enqueue(pausedTask, {
+    clientId: 'desktop-host-file', text: 'read host secret',
+    files: [{ name: 'host-secret.txt', path: hostSecret, category: 'text', ext: '.txt', mimeType: 'text/plain' }],
+    persistedContent: JSON.stringify({ text: 'read host secret', files: [{ name: 'host-secret.txt', path: hostSecret }] }),
+  });
+  await h.queue.stop(pausedTask, { keepQueue: true, pauseQueue: true });
+  await h.queue.enqueue(pausedTask, {
+    clientId: 'desktop-host-file-2', text: 'read host secret again',
+    files: [{ name: 'host-secret.txt', path: hostSecret, category: 'text', ext: '.txt', mimeType: 'text/plain' }],
+    persistedContent: JSON.stringify({ text: 'read host secret again', files: [{ name: 'host-secret.txt', path: hostSecret }] }),
+  });
+  assert.equal((await post('/api/input/resume', { sessionId: pausedTask })).status, 403);
 });
 
 test('Host sends managed local images and files and steers through the same normalizer', async t => {
@@ -5012,6 +5354,51 @@ test('new input waits for a permission change in flight, and is refused if the a
   assert.equal((await refused)?.code, 'PRECONDITION_FAILED');
   assert.equal(r.h.maker.sessions.get('input-owner'), undefined);
 });
+
+for (const stage of ['permission', 'queue lookup', 'companion home', 'archive restore', 'after restore']) {
+  test('browser chat revocation during ' + stage + ' refuses queue admission', { timeout: 10000 }, async t => {
+    const id = 'browser-admission';
+    const reached = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const waitAt = name => { if (name === stage) { reached.resolve(); return resume.promise; } };
+    const archived = stage === 'archive restore' || stage === 'after restore';
+    const row = { id, status: archived ? 'archived' : 'active', model: 'fixture', agentKind: 'claude-code',
+      workingDir: unitProfile, ...(stage === 'companion home' && { source: 'bot', botId: 'bot', companionEligible: true, companionReady: true }) };
+    const snapshots = [];
+    let restores = 0, lookups = 0;
+    const h = createHarness({
+      readSession: async () => { await waitAt('queue lookup'); return row; },
+      restoreArchivedSessionForSend: async (_id, { assertAdmitted }) => {
+        await waitAt('archive restore');
+        assertAdmitted();
+        restores++;
+        await waitAt('after restore');
+      },
+      persistQueueSnapshot: async (_id, items) => snapshots.push(...items.map(item => item.clientId)),
+    });
+    t.after(() => h.queue.dispose());
+    const enqueue = createUserInputEnqueue({ getOwner: getCurrentDbClientSnapshot, enqueue: createHostCompanionUserInput({
+      readSession: async () => { lookups++; return row; },
+      runtime: () => ({ captureHome: async () => { await waitAt('companion home'); return { assertCurrent() {} }; } }),
+      enqueue: h.queue.enqueue,
+    }) });
+    let paired = true;
+    const permission = stage === 'permission' && withSessionPermissionChange(id, () => waitAt('permission'));
+    const refused = assert.rejects(enqueue(id, { clientId: 'turn', text: 'hello' }, undefined, () => {
+      if (!paired) throw new Error('pairing expired');
+    }), /pairing expired/);
+    await reached.promise;
+    paired = false;
+    resume.resolve();
+    await Promise.all([permission, refused]);
+    assert.equal(lookups, stage === 'permission' ? 0 : 1);
+    assert.equal(restores, stage === 'after restore' ? 1 : 0);
+    assert.deepEqual(snapshots, []);
+    assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+    assert.deepEqual(h.persisted, []);
+    assert.equal(h.maker.sessions.size, 0);
+  });
+}
 
 // Rule (the desktop: "Only fresh user IPC waits ... Internal continuations and turn cleanup must remain
 // able to finish"): the queue's next input and a context recovery's replay do not wait for the permission

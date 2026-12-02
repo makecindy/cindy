@@ -10,6 +10,7 @@ import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type Sche
 import { settleTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import type { HostAutoResume } from './auto-resume.ts';
 import { explicitPorts } from './explicit-ports.ts';
+import { browserRowPersistence } from '../browser-attachment-input.mjs';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
@@ -22,6 +23,7 @@ type LiveSession = {
 
 /** The input queue's deps (input-queue.mjs createInputQueue) the coordinator's ports read. */
 export interface HostCoordinatorQueueDeps {
+  getOwner?: () => unknown;
   getOrca?: () => HostOrca | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
   getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
@@ -198,9 +200,16 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     restoreQueueAttachments: ctx.restoreQueueAttachments,
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
-    onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
-    onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
+    onUserMessagePersisting: (id, item) => {
+      browserRowPersistence(deps.getOwner?.(), id, item, true);
+      ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId);
+    },
+    onUserMessagePersisted: (id, item) => {
+      browserRowPersistence(deps.getOwner?.(), id, item, false);
+      void ctx.attachmentOwnership.settleDurable(id, item.clientId);
+    },
     onUserMessagePersistenceFailed: (id, item, options) => {
+      browserRowPersistence(deps.getOwner?.(), id, item, false);
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.markPersistenceFailed(id, item.clientId, options));
     },
     // Desktop register.ts (AgentInputCoordinator hooks): after the user row is durable

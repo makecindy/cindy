@@ -814,6 +814,7 @@ interface ChatInputProps {
   attachmentState: {
     attachments: AttachedFile[];
     hasAttachments: boolean;
+    browserUploadPending?: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
     addClipboardImage: (blob: Blob) => Promise<void>;
     rejections: { id: string; message: string }[];
@@ -1690,6 +1691,7 @@ export function ChatInput({
   const {
     attachments,
     hasAttachments,
+    browserUploadPending,
     addFiles,
     addClipboardImage,
     rejections,
@@ -5810,7 +5812,7 @@ export function ChatInput({
   const dispatchSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue') => {
       if (!editor) return;
-      if (disabled || sendBlocked || sessionModelLoading) return;
+      if (disabled || sendBlocked || sessionModelLoading || browserUploadPending) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
           (!(await waitForFolders()) || editor.isDestroyed)) return;
       // React 的 disabled 状态可能尚未完成下一帧渲染；同步读协调器兜住点击、快捷键、
@@ -6680,6 +6682,7 @@ export function ChatInput({
       sendBlocked,
       sessionModelLoading,
       waitForFolders,
+      browserUploadPending,
       folderTransfers.hasPending,
       sessionId,
       onSend,
@@ -6737,6 +6740,7 @@ export function ChatInput({
       !queueEditingClientId ||
       !onQueueEditSubmit ||
       disabled ||
+      browserUploadPending ||
       sendDispatchInFlight ||
       voiceBusyOnCurrentComposer
     ) {
@@ -6767,6 +6771,7 @@ export function ChatInput({
     disabled,
     editor,
     onQueueEditSubmit,
+    browserUploadPending,
     queueEditingClientId,
     sendDispatchInFlight,
     waitForFolders,
@@ -9519,13 +9524,13 @@ export function ChatInput({
   const [voiceReleaseToSendActive, setVoiceReleaseToSendActive] = useState(false);
   const sendButtonDisabled = queueEditActive
     ? Boolean(
-        disabled || sendBlocked || waitingForFolders ||
+        disabled || sendBlocked || waitingForFolders || browserUploadPending ||
           sendDispatchInFlight ||
           voiceBusyOnCurrentComposer ||
           (!hasMessage && !hasPreparedOrPendingAttachments),
       )
     : Boolean(
-    disabled || sendBlocked || sessionModelLoading || waitingForFolders ||
+    disabled || sendBlocked || sessionModelLoading || waitingForFolders || browserUploadPending ||
     // 空態:当前 agent 无已连接来源 → Send 禁用(设计 Q7NYAD「send 置灰」),引导用户先去连接来源。
     (!makeNeedsNoModel && !canAttemptBaselineRecovery && noConnectedSource) ||
     // 会话显式选中的来源已断开 → Send 禁用(trigger 同步显示「已断开」错误态说明原因)。
@@ -9985,6 +9990,11 @@ export function ChatInput({
 
             {/* Thumbnail strip (F-FI-3) — above EditorContent */}
             <ComposerFolderTransfers rows={folderTransfers.rows} onRemove={folderTransfers.remove} />
+            {browserUploadPending && (
+              <div role="status" className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                <Spinner size={14} />{t('settings.ghosts.fileTransfer.uploading')}
+              </div>
+            )}
             {hasAttachments && (
               <ThumbnailStrip
                 attachments={attachments}

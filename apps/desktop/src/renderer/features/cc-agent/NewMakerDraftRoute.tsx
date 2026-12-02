@@ -1153,7 +1153,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // sessionId(还没建会话),sessionId 仍传 undefined(图片本地缓存走 base64
   // fallback——草稿态没真实会话目录可写),但 draftKey 用 NEW_MAKER_DRAFT_KEY
   // 让附件能在"切走再切回"时存活。
-  const attachmentState = useAttachments(undefined, NEW_MAKER_DRAFT_KEY);
+  const attachmentState = useAttachments(undefined, NEW_MAKER_DRAFT_KEY,
+    !draft.remoteHostId && !draft.deviceLinkDeviceId && !draft.agentDeviceId);
   /**
    * 剥掉项目相对的 @file / @dir / @agent chip；换设备时另剥只在原电脑可解析的伙伴引用。
    *

@@ -2,6 +2,7 @@
 // Group rows, memberships and the Bot-owned hidden group lanes change together.
 
 import type Database from 'better-sqlite3';
+import { BOT_GROUP_ORIGIN_META_PREFIX } from '../../client/tx/types.js';
 
 import type {
   BotGroupsAppendMessageArgs,
@@ -91,6 +92,12 @@ export function botGroupsCreate(db: Database.Database, args: BotGroupsCreateArgs
     const insert = db.prepare(`INSERT INTO bot_group_members
       (group_id, bot_id, position, last_seen_sequence, joined_at) VALUES (?, ?, ?, 0, ?)`);
     botIds.forEach((botId, position) => insert.run(groupId, botId, position, now));
+    const key = BOT_GROUP_ORIGIN_META_PREFIX + groupId;
+    if (args.origin === 'local' || args.origin === 'chat-server') {
+      db.prepare('INSERT OR REPLACE INTO migration_meta (key, value) VALUES (?, ?)').run(key, `${args.origin}:${now}`);
+    } else {
+      db.prepare('DELETE FROM migration_meta WHERE key = ?').run(key);
+    }
   })();
 }
 
@@ -136,6 +143,7 @@ export function botGroupsDelete(db: Database.Database, args: BotGroupsDeleteArgs
   return db.transaction(() => {
     const deleted = db.prepare('DELETE FROM bot_groups WHERE id = ?').run(groupId);
     if (deleted.changes !== 1) throw coded('群聊不存在', 'NOT_FOUND');
+    db.prepare('DELETE FROM migration_meta WHERE key = ?').run(BOT_GROUP_ORIGIN_META_PREFIX + groupId);
     const hasMediaRefs = Boolean(db.prepare(
       "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_refs'",
     ).get());

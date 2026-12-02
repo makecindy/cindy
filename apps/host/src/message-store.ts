@@ -1,7 +1,7 @@
 import { createMessageClearRecovery } from '../../desktop/src/main/localDb/messageClearRecovery.js';
 import { supersedeRetriedUserTurnWithPorts } from '../../desktop/src/main/localDb/retriedUserTurnSupersede.js';
 import { readVisiblePiUserEntry, patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
-import { removeRefs as removeMediaRefs, removeSessionAttachmentRefIfUnreferencedByLiveMessage } from '../../desktop/src/main/cindy-media/ledger.js';
+import { removeRefs as removeMediaRefs, removeSessionAttachmentRefIfUnreferencedByLiveMessage, sessionCanRead } from '../../desktop/src/main/cindy-media/ledger.js';
 import { recomputePrRefsForSession } from '../../desktop/src/main/git-context/prRefsStore.js';
 import { trackMessagePrRefs } from '../../desktop/src/main/localDb/messagePrRefs.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
@@ -12,7 +12,8 @@ import {
 } from "../../desktop/src/main/localDb/messageWrite.js";
 import type { CurrentDbClientSnapshot } from "../../desktop/src/main/localDb/client/current.js";
 import type { AgentMeta } from "../../desktop/src/renderer/lib/ccAgent.types.js";
-import { hostChatAttachments } from "./media-store.js";
+import { hostBlobStore, hostChatAttachments } from "./media-store.js";
+import { browserMessageWrite } from "./browser-attachment-input.mjs";
 
 /** HTTP/event presentation around the same durable insert used by Desktop. */
 export function createHostMessageStore(deps: {
@@ -84,11 +85,30 @@ export function createHostMessageStore(deps: {
     if (created) pending.add(row.id);
     if (deps.getOwner() !== owner) throw new Error("message owner changed");
     if (!options?.deferMediaRefs) {
-      await (deps.commitMediaRefs ?? hostChatAttachments.commitMessageMediaRefs)(
-        { sessionId, role: row.role, content: row.content },
-        owner.client.drizzle,
-      );
-      if (deps.getOwner() !== owner) throw new Error("message owner changed");
+      if (browserMessageWrite(owner, sessionId, input.clientId)) {
+        const urls = hostChatAttachments.collectCindyMediaUrls(row.content);
+        const allowed: string[] = [];
+        for (const url of urls) {
+          const parsed = hostBlobStore.parseBlobUrl(url);
+          if (parsed && await sessionCanRead(parsed.hash, sessionId, owner.client.drizzle)) {
+            allowed.push(url);
+          }
+        }
+        if (deps.getOwner() !== owner) throw new Error("message owner changed");
+        if (allowed.length) {
+          await hostChatAttachments.commitChatImageUrls(
+            { sessionId, urls: allowed, originKind: row.role === 'user' || row.role === 'ask_user' ? 'user' : 'tool' },
+            owner.client.drizzle,
+          );
+          if (deps.getOwner() !== owner) throw new Error("message owner changed");
+        }
+      } else {
+        await (deps.commitMediaRefs ?? hostChatAttachments.commitMessageMediaRefs)(
+          { sessionId, role: row.role, content: row.content },
+          owner.client.drizzle,
+        );
+        if (deps.getOwner() !== owner) throw new Error("message owner changed");
+      }
     }
     const message = messageToCamel(row);
     const publishing = pending.has(row.id);

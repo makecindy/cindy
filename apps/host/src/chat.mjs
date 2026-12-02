@@ -62,7 +62,7 @@ async function readBody(request, limitBytes = 1_000_000) {
 
 /** The streaming compatibility entry uses the same durable input service as the UI. */
 export function createChatHandler(deps) {
-  return async function handleChat(request, response) {
+  return async function handleChat(request, response, browserScope) {
     let payload;
     try { payload = parseChatBody(await readBody(request)); }
     catch (error) {
@@ -84,7 +84,9 @@ export function createChatHandler(deps) {
       if (!response.destroyed && !response.writableEnded) response.end('event: end\ndata: {}\n\n');
     };
     try {
+      browserScope?.();
       const stored = await deps.readSession(sessionId);
+      browserScope?.();
       // /chat answers outside the service gate. A task it creates is a row in the database a desktop shares,
       // so a held profile refuses it here, synchronously before the create call, with the answer the queue
       // gives input while held; input to an existing task is refused by the queue as before.
@@ -96,9 +98,10 @@ export function createChatHandler(deps) {
         ...(payload.workDir ? { workingDir: payload.workDir, workspaceKind: 'project' } : { workspaceKind: 'dialogue' }),
         model: payload.model ?? deps.defaultModel,
         agentKind: payload.agentKind ?? 'claude-code', title: payload.title,
-      });
+      }, browserScope);
       else if (stored.status === 'deleted') throw new Error('session not found');
-      response.writeHead(200, {
+      browserScope?.();
+      if (!response.destroyed && !response.writableEnded) response.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store', connection: 'keep-alive',
       });
@@ -154,7 +157,9 @@ export function createChatHandler(deps) {
           end();
         }
       });
-      const projection = await deps.enqueue(sessionId, { clientId, text: payload.prompt });
+      if (response.destroyed || response.writableEnded) cleanup();
+      browserScope?.();
+      const projection = await deps.enqueue(sessionId, { clientId, text: payload.prompt }, undefined, browserScope);
       write({ type: 'input_projection', sessionId, projection });
       // A reconnect with the same clientId is idempotent. Previously recorded
       // input is not evidence of successful completion; history holds its result.
@@ -168,6 +173,8 @@ export function createChatHandler(deps) {
       if (response.destroyed || response.writableEnded) cleanup();
     } catch (error) {
       cleanup();
+      if (response.destroyed || response.writableEnded) return;
+      if (!response.headersSent && browserScope && (error?.code === 'PERMISSION_DENIED' || error?.code === 'OWNER_CHANGED')) throw error;
       if (!response.headersSent) response.writeHead(500, { 'content-type': 'text/event-stream; charset=utf-8' });
       write({ type: 'error', reason: 'chat_failed', message: clientErrorMessage(error) });
       end();
