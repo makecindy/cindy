@@ -11,6 +11,7 @@
  * 违反 TapTap 自己的合规要求。这里把「不许 init」钉成回归测试。
  */
 
+import { createHash, webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthState, AuthStateSource } from '../lib/authService';
 
@@ -242,6 +243,7 @@ afterEach(() => {
     Reflect.deleteProperty(window.navigator, 'locks');
   }
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('TapDB consent gate', () => {
@@ -274,7 +276,7 @@ describe('TapDB consent gate', () => {
     client.initTapdb(authObserver);
     await flush();
     authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
-    client.registerTapdbChargeAliasForCheckout();
+    await client.registerTapdbChargeAliasForCheckout();
 
     expect(tapdb.init).not.toHaveBeenCalled();
     expect(billingSdk.login).not.toHaveBeenCalled();
@@ -294,7 +296,7 @@ describe('TapDB consent gate', () => {
 
     expect(tapdb.init).toHaveBeenCalledTimes(1);
     expect(billingSdk.login).not.toHaveBeenCalled();
-    client.registerTapdbChargeAliasForCheckout();
+    await client.registerTapdbChargeAliasForCheckout();
     expect(billingSdk.login).toHaveBeenCalledWith('pay1_' + '1'.repeat(48));
   });
 
@@ -314,6 +316,7 @@ describe('TapDB consent gate', () => {
   // unit · 2026-12-02 回归:登录/启动即用 pay1_ 登录,TapDB 每日活跃把每个账号多算一人。
   // 评审回归:结算请求失败时提前写入去重记录,之后的结算一直跳过 user_login。
   it('retries unconfirmed payment registration at checkout and remembers success across restarts', async () => {
+    vi.stubGlobal('crypto', webcrypto);
     const time = vi.spyOn(performance, 'now').mockReturnValue(0);
     installElectronApi(ALLOWED);
     let client = await importClient();
@@ -327,30 +330,49 @@ describe('TapDB consent gate', () => {
     expect(tapdb.setUser.mock.calls).toEqual([[usage]]);
     expect(billingSdk.login).not.toHaveBeenCalled();
 
-    client.registerTapdbChargeAliasForCheckout();
-    client.registerTapdbChargeAliasForCheckout();
-    expect(window.localStorage.getItem('cindy_tapdb_billing_registered_v1')).toBeNull();
+    await Promise.all([
+      client.registerTapdbChargeAliasForCheckout(),
+      client.registerTapdbChargeAliasForCheckout(),
+    ]);
+    const digest = createHash('sha256').update(payment).digest('hex');
+    expect(Object.values(window.localStorage)).not.toContain(digest);
     expect(billingSdk.login.mock.calls).toEqual([[payment]]);
     expect(tapdb.initInstance).toHaveBeenCalledWith('billingRegistration', expect.objectContaining({
-      persistenceEnabled: true, persistencePrefix: 'cindy_tapdb_billing_v1_', isInitDeviceLogin: false,
+      persistenceEnabled: false, isInitDeviceLogin: false,
     }));
     expect(billingSdk.track).toHaveBeenCalledExactlyOnceWith('user_login', {}, undefined, expect.any(Function));
     expect(billingSdk.logout.mock.invocationCallOrder[0]).toBeGreaterThan(billingSdk.track.mock.invocationCallOrder[0]!);
 
     time.mockReturnValue(60_000);
-    client.registerTapdbChargeAliasForCheckout();
+    await client.registerTapdbChargeAliasForCheckout();
     expect(billingSdk.login.mock.calls).toEqual([[payment], [payment]]);
     const [, , , confirmRegistration] = billingSdk.track.mock.calls[1]!;
     confirmRegistration();
-    expect(window.localStorage.getItem('cindy_tapdb_billing_registered_v1')).toBe(JSON.stringify([payment]));
+    expect(Object.values(window.localStorage)).toContain(digest);
+    expect(Object.entries(window.localStorage).flat().join('')).not.toContain(payment);
 
     // 重启后再次结算:登录事件已有成功响应,不再产生 user_login。
     authSeed = { isAuthenticated: true, user } as AuthState;
     client = await importClient();
     client.initTapdb(authObserver);
     await flush();
-    client.registerTapdbChargeAliasForCheckout();
+    await client.registerTapdbChargeAliasForCheckout();
     expect(billingSdk.track).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not register a checkout alias if consent is revoked while computing its digest', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    installElectronApi(ALLOWED);
+    const client = await importClient();
+    client.initTapdb(authObserver);
+    await flush();
+    authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
+
+    const registration = client.registerTapdbChargeAliasForCheckout();
+    settingsListener?.({ privacyConsentAccepted: true, analyticsEnabled: false, allowed: false });
+    await registration;
+
+    expect(billingSdk.track).not.toHaveBeenCalled();
   });
 
   it('opts out of tracking when the user turns the toggle off', async () => {

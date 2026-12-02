@@ -133,9 +133,10 @@ let currentChargeAlias: string | null = null;
 let registeredChargeAlias: string | null = null;
 let lastChargeRegistrationAttempt: { alias: string; time: number } | null = null;
 const BILLING_REGISTRATION_RETRY_AFTER_MS = 60_000;
-/** 本机已登记过的充值假名(最近几个账号),跨重启去重,避免重复 user_login。 */
-const BILLING_REGISTERED_ALIASES_KEY = 'cindy_tapdb_billing_registered_v1';
-const BILLING_REGISTERED_ALIASES_MAX = 8;
+// 去重记录只存充值假名的 SHA-256 摘要，固定槽位限制本机留存量。
+const BILLING_REGISTRATION_SLOTS = Array.from({ length: 8 }, (_, index) =>
+  'cindy_tapdb_billing_registered_digest_v1_' + index,
+);
 
 // ── Engagement throttle ─────────────────────────────────────────────────────
 
@@ -602,22 +603,29 @@ function reportUsageLogin(): void {
 type RegistrationSdk = Pick<typeof TapDBAPI, 'login' | 'track' | 'deviceUpdate' | 'logout' | 'setSuperProperties'>;
 const sdkInstances = TapDBAPI as typeof TapDBAPI & { billingRegistration?: RegistrationSdk };
 
-function readRegisteredChargeAliases(): string[] {
+async function chargeAliasDigest(alias: string): Promise<string | null> {
   try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(BILLING_REGISTERED_ALIASES_KEY) ?? '[]');
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+    const data = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(alias));
+    return Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, '0')).join('');
   } catch {
-    return [];
+    return null;
   }
 }
 
-function rememberRegisteredChargeAlias(alias: string): void {
+function hasRegisteredChargeDigest(digest: string): boolean {
   try {
-    const aliases = [alias, ...readRegisteredChargeAliases().filter((item) => item !== alias)];
-    window.localStorage.setItem(
-      BILLING_REGISTERED_ALIASES_KEY,
-      JSON.stringify(aliases.slice(0, BILLING_REGISTERED_ALIASES_MAX)),
-    );
+    return BILLING_REGISTRATION_SLOTS.some(key => window.localStorage.getItem(key) === digest);
+  } catch {
+    return false;
+  }
+}
+
+function rememberRegisteredChargeDigest(digest: string): void {
+  try {
+    // 优先用空槽位。满后由摘要决定替换位置，无需把从存储读出的记录写回。
+    const empty = BILLING_REGISTRATION_SLOTS.find(key => window.localStorage.getItem(key) === null);
+    const index = Number.parseInt(digest.slice(0, 2), 16) % BILLING_REGISTRATION_SLOTS.length;
+    window.localStorage.setItem(empty ?? BILLING_REGISTRATION_SLOTS[index]!, digest);
   } catch {
     // localStorage 不可用:退化为本进程内去重,下次重启发起结算时最多再登记一次。
   }
@@ -628,29 +636,31 @@ function rememberRegisteredChargeAlias(alias: string): void {
  * 随后上报的 charge 能计入 TapDB 收入。本机登记过就不再重复;未同意统计、未登录或
  * 服务端未签发假名时不做任何事(订单仍留在区域账本,由服务端对账)。
  */
-export function registerTapdbChargeAliasForCheckout(): void {
+export async function registerTapdbChargeAliasForCheckout(): Promise<void> {
   try {
     if (!sdkInitialized || !reportingAllowed) return;
     const alias = currentChargeAlias;
     if (alias === null || registeredChargeAlias === alias) return;
-    if (readRegisteredChargeAliases().includes(alias)) {
+    const digest = await chargeAliasDigest(alias);
+    if (!reportingAllowed || currentChargeAlias !== alias || registeredChargeAlias === alias) return;
+    if (digest !== null && hasRegisteredChargeDigest(digest)) {
       registeredChargeAlias = alias;
       return;
     }
     const now = performance.now();
     if (lastChargeRegistrationAttempt?.alias === alias &&
         now - lastChargeRegistrationAttempt.time < BILLING_REGISTRATION_RETRY_AFTER_MS) return;
-    reportChargeLogin(alias, now);
+    reportChargeLogin(alias, digest, now);
   } catch (err) {
     log.error('billing alias registration failed (non-fatal)', err);
   }
 }
 
-function reportChargeLogin(chargeAlias: string, now: number): void {
+function reportChargeLogin(chargeAlias: string, digest: string | null, now: number): void {
   if (!sdkInstances.billingRegistration) {
     TapDBAPI.initInstance('billingRegistration', {
       uuid: crypto.randomUUID(),
-      persistenceEnabled: true,
+      persistenceEnabled: false,
       persistencePrefix: 'cindy_tapdb_billing_v1_',
       isInitDeviceLogin: false,
       autoTrack: { pageShow: false, pageHide: false },
@@ -666,7 +676,7 @@ function reportChargeLogin(chargeAlias: string, now: number): void {
     billing.track('user_login', {}, undefined, () => {
       if (!reportingAllowed || currentChargeAlias !== chargeAlias) return;
       registeredChargeAlias = chargeAlias;
-      rememberRegisteredChargeAlias(chargeAlias);
+      if (digest !== null) rememberRegisteredChargeDigest(digest);
       log.info('billing alias accepted by TapDB transport');
     });
     billing.deviceUpdate({ has_user: true });
@@ -711,7 +721,7 @@ export const __testing = {
     unsubscribeWorkingState = null;
     try {
       window.localStorage.removeItem(ENGAGED_SHARED_LAST_REPORT_KEY);
-      window.localStorage.removeItem(BILLING_REGISTERED_ALIASES_KEY);
+      for (const key of BILLING_REGISTRATION_SLOTS) window.localStorage.removeItem(key);
     } catch {
       // 测试环境无 localStorage 时忽略。
     }

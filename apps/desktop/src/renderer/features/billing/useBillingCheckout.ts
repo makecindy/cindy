@@ -155,7 +155,7 @@ export function useBillingCheckout(accountId: string | null) {
   // 结算发出前统一登记。TapDB 客户端负责对登记请求去重和节流。
   const withCheckoutRequest = useCallback((session: number, request: () => Promise<void>) => {
     return withRequestLock(session, () => {
-      registerTapdbChargeAliasForCheckout();
+      void registerTapdbChargeAliasForCheckout();
       return request();
     });
   }, [withRequestLock]);
