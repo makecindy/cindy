@@ -44,13 +44,15 @@ import { remoteBotKey } from './remoteBotRoster';
 /** Structural view of a sidebar chat row; the real union is wider (pinned/activityAt). */
 export interface BuddySetChatEntry {
   kind: 'bot' | 'group' | 'cindy';
-  bot?: { id: string; name: string; deviceId?: string };
+  bot?: { id: string; name: string; deviceId?: string; deviceName?: string };
   group?: { id: string; name: string };
 }
 
 export interface BuddySetRosterItem<T> extends BuddyRosterRow {
   entry: T;
   name: string;
+  /** Computer name for same-name device-level buddies in the member picker. */
+  device?: string;
 }
 
 /** Stable roster key: local buddy id, or host-scoped key for another computer's buddy. */
@@ -68,6 +70,27 @@ export function toBuddySetRosterItem<T extends BuddySetChatEntry>(entry: T): Bud
     kind: 'buddy',
     name: bot.name,
   };
+}
+
+/** Only same-name device-level buddies need a computer name to stay distinct in the picker. */
+export function labelAmbiguousBuddySetCandidates<T extends BuddySetChatEntry>(
+  items: readonly BuddySetRosterItem<T>[],
+  deviceLabel: (device: { deviceId: string; name: string }) => string,
+): BuddySetRosterItem<T>[] {
+  const nameKey = (name: string) => name.normalize('NFKC').toLocaleLowerCase();
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (item.kind !== 'buddy') continue;
+    const key = nameKey(item.name);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return items.map((item) => {
+    if (item.kind !== 'buddy' || (counts.get(nameKey(item.name)) ?? 0) < 2) return item;
+    const bot = item.entry.bot;
+    if (!bot?.deviceId) return item;
+    const device = deviceLabel({ deviceId: bot.deviceId, name: bot.deviceName ?? '' });
+    return device ? { ...item, device } : item;
+  });
 }
 
 /** Stable i18n keys resolved from all supported Desktop locales. */
@@ -157,16 +180,23 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                         <DropdownMenuItem disabled>{copy.addBuddy}</DropdownMenuItem>
                       ) : buddies.map((buddy) => {
                         const checked = buddySetIdForBuddy(buddySets, buddy.id) === set.buddySetId;
+                        const label = [buddy.name, buddy.device].filter(Boolean).join(' · ');
                         return (
                           <DropdownMenuCheckboxItem
                             key={buddy.id}
-                            textValue={buddy.name}
+                            className={buddy.device ? 'h-auto min-h-8 items-start' : undefined}
+                            textValue={label}
+                            aria-label={label}
                             checked={checked}
                             onCheckedChange={() => onChange((current) => checked
                               ? removeBuddyFromSet(current, buddy.id)
                               : assignBuddyToSet(current, buddy.id, set.buddySetId))}
                           >
-                            {buddy.name}
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate" title={buddy.name}>{buddy.name}</span>
+                              {buddy.device ? <span className="block truncate text-xs text-[var(--cmd-palette-item-meta)]"
+                                title={buddy.device}>{buddy.device}</span> : null}
+                            </span>
                           </DropdownMenuCheckboxItem>
                         );
                       })}

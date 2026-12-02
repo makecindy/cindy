@@ -17,6 +17,7 @@ import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-ro
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
 import { resolveRemoteText } from '@cindy/device-link';
+import { deviceDisplayName } from '@/device-link/deviceName';
 import { BUDDY_SET_LIMIT } from '@cindy/maker-shared/buddy-sets';
 import { useAuth } from '@/auth/AuthContext';
 import { openManualChatInvite } from '@/chat/chatInviteIntent';
@@ -136,12 +137,31 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const [buddySets, updateBuddySets, buddySetsStatus, retryBuddySets, buddySetsSaveFailed, retrySaveBuddySets] = useBuddySets(navigation.owner);
   const buddySetCopy = mobileBuddySetCopy(t);
   const [buddySetEdit, setBuddySetEdit] = useState<{ visible: boolean; buddySetId: string | null }>({ visible: false, buddySetId: null });
-  const buddySetCandidates = useMemo<BuddySetCandidate[]>(() => entries
-    .filter((entry): entry is TeammateListEntry & { kind: 'bot' } => entry.kind === 'bot')
-    .map((entry) => ({
-      id: `bot:${entry.row.key}`,
-      name: resolveRemoteText(entry.row.item.display.title, i18n.language),
-    })), [entries, i18n.language]);
+  const buddySetCandidates = useMemo<BuddySetCandidate[]>(() => {
+    const bots = entries
+      .filter((entry): entry is TeammateListEntry & { kind: 'bot' } => entry.kind === 'bot')
+      .map((entry) => ({
+        key: entry.row.key,
+        name: resolveRemoteText(entry.row.item.display.title, i18n.language),
+        deviceId: entry.row.host.deviceId,
+        deviceName: entry.row.host.deviceName,
+      }));
+    const nameKey = (name: string) => name.normalize('NFKC').toLocaleLowerCase(i18n.language);
+    const duplicateNames = new Map<string, number>();
+    for (const bot of bots) {
+      const key = nameKey(bot.name);
+      duplicateNames.set(key, (duplicateNames.get(key) ?? 0) + 1);
+    }
+    const deviceNameSources = bots.map(({ deviceId, deviceName }) => ({ deviceId, name: deviceName }));
+    return bots.map(({ key, name, deviceId, deviceName }) => {
+      // Same-name device-level buddies need their computer name to stay distinct
+      // in the member picker; unique names keep the compact one-line row.
+      const device = (duplicateNames.get(nameKey(name)) ?? 0) > 1
+        ? deviceDisplayName(deviceId, deviceName, deviceNameSources)
+        : undefined;
+      return { id: `bot:${key}`, name, ...(device ? { device } : {}) };
+    });
+  }, [entries, i18n.language]);
   const openTeammate = (row: HostedRemoteCollectionItem) => {
     const actor = cloudActor(row);
     if (actor) { Keyboard.dismiss(); push(cloudCompanionRoute(row, actor.id, i18n.language)); }

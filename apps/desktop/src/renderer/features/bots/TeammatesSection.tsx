@@ -100,7 +100,7 @@ import {
   writeTeammatesViewMode,
 } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
-import { BuddySetGroups, BuddySetNameDialog, buddySetCopy, createBuddySet, renameBuddySet, toBuddySetRosterItem } from './BuddySetGroups';
+import { BuddySetGroups, BuddySetNameDialog, buddySetCopy, createBuddySet, labelAmbiguousBuddySetCandidates, renameBuddySet, toBuddySetRosterItem } from './BuddySetGroups';
 import { partitionBuddyRoster, BUDDY_SET_LIMIT } from '@cindy/maker-shared/buddy-sets';
 import { useBuddySets, type BuddySetsChange } from './useBuddySets';
 import {
@@ -588,7 +588,11 @@ export function TeammatesSection() {
   const buddySetsActive = !collapsed && buddySets.sets.length > 0;
   const buddyRoster = useMemo(() => displayedChats.map(toBuddySetRosterItem), [displayedChats]);
   // The member picker must see the whole roster, not just the five-row preview.
-  const buddyCandidates = useMemo(() => visibleChats.map(toBuddySetRosterItem), [visibleChats]);
+  // Reuse the roster's computer-name disambiguation for same-name remote buddies.
+  const buddyCandidates = useMemo(() => labelAmbiguousBuddySetCandidates(
+    visibleChats.map(toBuddySetRosterItem),
+    (device) => botDeviceLabel(device, rosterDevices),
+  ), [visibleChats, rosterDevices]);
   const buddyPartition = useMemo(() => partitionBuddyRoster(buddySetsActive ? buddyRoster : [], buddySets), [buddyRoster, buddySets, buddySetsActive]);
   const buddySetMemberIds = useMemo(() => new Set(
     buddySetsActive ? buddyPartition.groups.flatMap((group) => group.rows.map((item) => item.id)) : [],

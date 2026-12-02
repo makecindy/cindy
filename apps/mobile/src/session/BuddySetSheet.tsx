@@ -92,12 +92,17 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
         <View style={styles.group}>
           {candidates.map((candidate, index) => {
             const checked = selected.includes(candidate.id);
-            return <Pressable key={candidate.id} accessibilityRole="checkbox" accessibilityLabel={candidate.name}
+            const label = [candidate.name, candidate.device].filter(Boolean).join(' · ');
+            return <Pressable key={candidate.id} accessibilityRole="checkbox" accessibilityLabel={label}
               accessibilityState={{ checked }} onPress={() => toggle(candidate.id)}
               style={({ pressed }) => [styles.row, index === candidates.length - 1 && styles.lastRow, pressed && mobileInteractionStyles.pressed]}
               testID={`buddySet.member.${candidate.id}`}>
-              <Text numberOfLines={1} style={styles.rowTitle}>{candidate.name}</Text>
-              <View style={[styles.check, checked && styles.checked]}>
+              <View style={styles.rowCopy}>
+                <Text numberOfLines={1} style={styles.rowTitle}>{candidate.name}</Text>
+                {candidate.device ? <Text numberOfLines={1} testID={`buddySet.memberDevice.${candidate.id}`}
+                  style={styles.rowDevice}>{candidate.device}</Text> : null}
+              </View>
+              <View style={[styles.check, checked && styles.checked, candidate.device ? styles.checkTop : undefined]}>
                 {checked ? <Check size={iconSize.xs} color={colors.ctaText} strokeWidth={iconStroke.bold} /> : null}
               </View>
             </Pressable>;
@@ -124,9 +129,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 44, paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm, backgroundColor: colors.surface },
   lastRow: { borderBottomWidth: 0 },
-  rowTitle: { flex: 1, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
+  rowCopy: { flex: 1 },
+  rowTitle: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
+  rowDevice: { color: colors.textSecondary, fontSize: typeScale.caption, lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular },
   check: { width: 20, height: 20, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.borderStrong,
-    alignItems: 'center', justifyContent: 'center' },
+    alignItems: 'center', justifyContent: 'center', alignSelf: 'center' },
+  checkTop: { alignSelf: 'flex-start' },
   checked: { backgroundColor: colors.cta, borderColor: colors.cta },
   deleteRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingVertical: spacing.sm },
   deleteText: { color: colors.destructive, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },

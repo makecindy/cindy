@@ -190,7 +190,7 @@ import type {
   assertRemoteBotInvocationAllowed, projectRemoteSessionResult, projectRemoteBotPush,
   hasRemoteBotSessionLookup, setRemoteBotSessionLookup,
 } from './remoteBotSessionBoundary.js';
-import { getControllerPlatform, isMobilePlatform } from './controllerPlatform';
+import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
 import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
 import {
@@ -222,6 +222,7 @@ import * as subscriptions from './subscriptions';
 import { LEGACY_TOPIC, type ActiveController } from './subscriptions';
 import { MAKER_INVOKE, MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { RECOVERY_CHECKPOINT_MARKER } from '../maker-ipc/recoveryCoordinator.js';
+import { stripGhostGrantPreviewsForRemote } from '../cindy-brain/interactionProjection.js';
 import type {
   sanitizeBotAuthorizationMetaForRemote,
   projectInteractionDismissedForRemote,
@@ -2203,24 +2204,50 @@ function stageMakerEventPush(
  * 顺序规则与在线主路完全一致:`maker:event` 入批,其它 channel 先收口该会话的批再发,
  * 因此积压内的跨 channel 相对顺序不变。drain 完立即收口(恢复要快,不等 120ms 窗口)。
  */
+function stripGhostGrantPreviewsForPeer(
+  dst: string,
+  channel: string,
+  payload: unknown,
+): unknown {
+  if (
+    channel !== MAKER_PUSH.INTERACTION_REQUEST ||
+    !payload ||
+    typeof payload !== 'object' ||
+    !('request' in payload) ||
+    supportsRemoteGhostGrantPlatform(getControllerPlatform(dst))
+  ) {
+    return payload;
+  }
+  const original = (payload as { request: unknown }).request;
+  const withoutPreviews = stripGhostGrantPreviewsForRemote(original);
+  return withoutPreviews === original
+    ? payload
+    : { ...(payload as Record<string, unknown>), request: withoutPreviews };
+}
+
 function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
   const batchCapable = subscriptions.controllerSupports(
     src,
     CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   );
   for (const queued of offlinePushQueue.drain(src, topics)) {
+    const replayPayload = stripGhostGrantPreviewsForPeer(
+      src,
+      queued.channel,
+      queued.payload,
+    );
     const sessionId = batchCapable && queued.channel === MAKER_PUSH.EVENT
-      ? readPushSessionId(queued.payload)
+      ? readPushSessionId(replayPayload)
       : null;
     if (
       sessionId !== null
-      && estimateMakerEventBytes(queued.payload) < MAKER_EVENT_BATCH_MAX_BYTES
+      && estimateMakerEventBytes(replayPayload) < MAKER_EVENT_BATCH_MAX_BYTES
     ) {
-      stageMakerEventPush(src, sessionId, queued.payload, queued.ownerStamp);
+      stageMakerEventPush(src, sessionId, replayPayload, queued.ownerStamp);
       continue;
     }
-    flushMakerEventBatchesForSessionPush(src, queued.channel, queued.payload);
-    sendPushBestEffort(src, queued.channel, queued.payload, queued.ownerStamp);
+    flushMakerEventBatchesForSessionPush(src, queued.channel, replayPayload);
+    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp);
   }
   flushMakerEventBatchesFor(src);
 }
@@ -3110,7 +3137,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     return mobilePayloads.get(base);
   };
   // 共享任务访客只能看见本任务：新消息推送里的来源身份与 invoke 读取同口径脱敏。
-  const payloadFor = (dst: string): unknown => {
+  const payloadFor = (dst: string, forOfflineQueue = false): unknown => {
     let projected = projectedPayloadFor(dst);
     // 「待切到插件引擎」的意图只给认识它的控制端；旧控制端看到的是「没有待切换」，
     // 不会把插件引擎显示成 Claude Code。
@@ -3124,6 +3151,24 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
         projected = { ...push, message: versionMessageBody(push.message) };
       }
       projected = listMessagePayload(dst, readPushSessionId(remotePayload)!, projected);
+    }
+    // Keep inline image previews out of the 2 MiB offline push backlog; reconnecting desktop/web
+    // controllers receive previews from GET_PENDING_INTERACTIONS. Live pushes strip previews for mobile/unknown peers.
+    if (forOfflineQueue) {
+      if (
+        channel === MAKER_PUSH.INTERACTION_REQUEST &&
+        projected &&
+        typeof projected === 'object' &&
+        'request' in projected
+      ) {
+        const original = (projected as { request: unknown }).request;
+        const withoutPreviews = stripGhostGrantPreviewsForRemote(original);
+        if (withoutPreviews !== original) {
+          projected = { ...(projected as Record<string, unknown>), request: withoutPreviews };
+        }
+      }
+    } else {
+      projected = stripGhostGrantPreviewsForPeer(dst, channel, projected);
     }
     if (isSharedTaskPeer(dst)) projected = redactSharedGuestPush(channel, projected);
     return channel === MAKER_PUSH.EVENT ? anchorMakerSpeedSampleAge(projected) : projected;
@@ -3141,11 +3186,14 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     && subscriptions.keepsFoldedAcrossLink(dst, historySessionId);
   for (const dst of offlineTargets) {
     if (deferred && historySessionId && (subscriptions.hasHistoryView(dst, historySessionId) || keptFolded(dst))) continue;
+    // Exclude pushes that a shared-task guest may never receive before consuming its 2 MiB offline backlog;
+    // replay still enforces captureSharedTaskPush at the last mile.
+    if (isSharedTaskPeer(dst) && captureSharedTaskPush(dst, channel, remotePayload)?.() !== true) continue;
     const sharedMetadata = isSharedTaskPeer(dst) && sharedTaskTopic !== null;
     if (OFFLINE_QUEUEABLE_PUSH_CHANNELS.has(channel) || sharedMetadata) {
       offlinePushQueue.enqueue(dst, {
         channel,
-        payload: payloadFor(dst),
+        payload: payloadFor(dst, true),
         topic: sharedMetadata ? sharedTaskTopic : listMessage && receivesListMessages(dst)
           && !subscriptions.controllerHasTopic(dst, `session:${historySessionId}`) ? 'sessions' : topic,
         ...(ownerStamp ? { ownerStamp } : {}),

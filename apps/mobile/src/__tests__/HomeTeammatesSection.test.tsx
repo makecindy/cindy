@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({ cloudRefresh: vi.fn(async () => {}), cloudError: n
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
   stripRenders: [] as string[], avatarRenders: [] as string[], identityReads: 0,
   buddySets: { version: 1 as const, sets: [] as Array<{ buddySetId: string; name: string; buddyIds: string[]; collapsed?: boolean }> },
+  buddySetCandidates: [] as Array<{ id: string; name: string; device?: string }>,
   buddySetsStatus: 'ready' as string, buddySetsSaveFailed: false,
   updateBuddySets: vi.fn(), retryBuddySets: vi.fn(), retrySaveBuddySets: vi.fn() }));
 vi.mock('@/session/useBuddySets', () => ({
@@ -46,6 +47,18 @@ vi.mock('lucide-react-native', () => ({
   Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
 }));
 vi.mock('@/chat/chatInviteIntent', () => ({ openManualChatInvite: vi.fn() }));
+vi.mock('@/device-link/deviceName', () => ({
+  MAX_DEVICE_NAME_LENGTH: 64,
+  deviceDisplayName: (deviceId: string, name: string | null | undefined,
+    devices: Array<{ deviceId: string; name?: string | null }> = []) => {
+    const label = name?.trim() || 'Unknown device';
+    const duplicates = devices.filter((device) => device.name === name);
+    return duplicates.length > 1
+      ? `${label} (${duplicates.findIndex((device) => device.deviceId === deviceId) + 1})`
+      : label;
+  },
+  knownMobileDeviceName: (_deviceId: string, name?: string | null) => name?.trim() || undefined,
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ name, avatar }: any) => {
@@ -122,7 +135,10 @@ vi.mock('@/session/TeammateCreateController', () => ({ useTeammateCreateControll
   };
 } }));
 // 「伙伴集」表单走原生 FormSheet 链;本用例只验证首页段落,与其它子表单一样用替身隔离。
-vi.mock('@/session/BuddySetSheet', () => ({ BuddySetSheet: () => null }));
+vi.mock('@/session/BuddySetSheet', () => ({ BuddySetSheet: (props: any) => {
+  h.buddySetCandidates = props.candidates;
+  return null;
+} }));
 vi.mock('@/session/TeammateList', () => ({
   useTeammateEntries: (items: any[], groups: any[] = [], query = '') => [...items.map(row => ({ kind: 'bot', row })), ...groups.map(row => ({ kind: 'group', row }))].filter(entry => entry.row.item.display.title.includes(query)),
   useTeammateRowRenderer: (options: any) => (entry: any) => el('button', { key: entry.row.key,
@@ -145,7 +161,8 @@ let root: Root; let node: HTMLDivElement;
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
   h.cacheRevision = 0; h.unreadIds.clear(); h.stripRenders = []; h.avatarRenders = []; h.identityReads = 0;
   h.cloudError = null; getHomeViewSession().write('teammatesShowAll', false);
-  h.buddySets = { version: 1, sets: [] }; h.buddySetsStatus = 'ready'; h.buddySetsSaveFailed = false;
+  h.buddySets = { version: 1, sets: [] }; h.buddySetCandidates = [];
+  h.buddySetsStatus = 'ready'; h.buddySetsSaveFailed = false;
   h.updateBuddySets.mockReset(); h.retryBuddySets.mockReset(); h.retrySaveBuddySets.mockReset();
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
@@ -527,6 +544,36 @@ it('keeps buddy-set read and save retries visible when only the header is shown'
   expect(saveRetry).not.toBeNull();
   await act(async () => saveRetry!.click());
   expect(h.retrySaveBuddySets).toHaveBeenCalledOnce();
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果:HomeTeammatesSection 交给 BuddySetSheet 的候选列表为同名设备级伙伴
+ *   保留消歧后的电脑名;唯一名字不带多余来源。
+ * - Bug／规则依据:PR #11701 的 P2 review thread r4764251966;手机设计指南 §4「同名伙伴加 · 电脑名」。
+ * - 现有覆盖缺口:既有伙伴集用例只断言折叠、退出宿主和失败重试,不检查成员候选的身份字段。
+ * - 最小失败输入:两位同名 Mimi 分属两台同名电脑,外加一位唯一名字 Nori;旧映射只留显示名。
+ * - tier:unit(jsdom,真实首页段落 + 表单替身),纯同步、无真实等待。
+ * - 实测耗时:沿用本文件既有定向单测,不另开文件。
+ */
+it('keeps computer identity for same-name buddy-set candidates', async () => {
+  const original = roster.items;
+  const row = (key: string, deviceId: string, deviceName: string, name: string) => ({ ...item,
+    key, host: { ...item.host, deviceId, deviceName },
+    item: { ...item.item, ref: { ...item.item.ref, id: name.toLowerCase() }, display: { title: name } } });
+  roster.items = [
+    row('mac:mimi', 'mac', 'Mac', 'Mimi'),
+    row('studio:mimi', 'studio', 'Mac', 'Mimi'),
+    row('studio:nori', 'studio', 'Studio', 'Nori'),
+  ];
+  try {
+    await render(0);
+    expect(h.buddySetCandidates.map(({ id, name, device }) => ({ id, name, device }))).toEqual([
+      { id: 'bot:mac:mimi', name: 'Mimi', device: 'Mac (1)' },
+      { id: 'bot:studio:mimi', name: 'Mimi', device: 'Mac (2)' },
+      { id: 'bot:studio:nori', name: 'Nori', device: undefined },
+    ]);
+  } finally { roster.items = original; }
 });
 
 // Unit: the list preview summarizes overflow on Show all. A horizontal strip uses

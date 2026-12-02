@@ -4,6 +4,8 @@ import type { TFunction } from 'i18next';
 export interface BuddySetCandidate {
   id: string;
   name: string;
+  /** Computer name, only when needed to tell same-name device-level buddies apart. */
+  device?: string;
 }
 
 /**
