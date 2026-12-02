@@ -15,6 +15,7 @@ import type {
 
 import { projectAutomationConsents, schedules, sessions } from '../localDb/schema';
 import { projectAutomationConsentToRow } from '../localDb/mapper';
+import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
@@ -191,7 +192,14 @@ export class ProjectAutomationLoader {
   }
 
   private async reconcileUnlocked(workingDir: string, approvedHash?: string): Promise<ReconcileResult> {
-    const teammateState = await this.deps.getTeammateProjectState?.(workingDirKey(workingDir));
+    const workingDirSpelling = workingDirKey(workingDir);
+    // A managed copy can carry a snapshot of its project's definitions. Skip discovery
+    // and stale confirmations, while leaving explicit editor operations available.
+    if (getManagedWorktreeBasePath(workingDirSpelling)
+      || getManagedWorktreeBasePath(await physicalWorkingDir(workingDir))) {
+      return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
+    }
+    const teammateState = await this.deps.getTeammateProjectState?.(workingDirSpelling);
     // The profile is removed before its directory. A queued discovery must not
     // recreate schedules from a file that cleanup has not removed yet.
     if (teammateState === 'deleted') {
@@ -578,6 +586,7 @@ export class ProjectAutomationLoader {
     const add = async (workingDir: string | null | undefined) => {
       if (!workingDir) return;
       const key = await physicalWorkingDir(workingDir);
+      if (getManagedWorktreeBasePath(key) || getManagedWorktreeBasePath(workingDirKey(workingDir))) return;
       if (!found.has(key)) found.set(key, workingDir);
     };
 

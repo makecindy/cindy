@@ -12,6 +12,7 @@ import {
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
+import { schedules, sessions } from '../../localDb/schema';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
 
 const workingDir = 'C:\\project';
@@ -168,6 +169,8 @@ async function withConcurrentProject(
     dir: string;
     loader: ProjectAutomationLoader;
     stored: Map<string, Schedule>;
+    scheduler: Scheduler;
+    sessionDirs: string[];
     validate: ReturnType<typeof vi.fn<(schedule: Schedule) => Promise<void>>>;
     setDeleted: () => void;
     files: Map<string, string>;
@@ -180,6 +183,7 @@ async function withConcurrentProject(
   const files = new Map([[fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
     JSON.stringify({ version: 1, schedules: [projectConfig()] })]]);
   const stored = new Map<string, Schedule>();
+  const sessionDirs: string[] = [];
   const validate = vi.fn<(schedule: Schedule) => Promise<void>>().mockResolvedValue();
   const storage = {
     list: async () => [...stored.values()].map((s) => ({ ...s })),
@@ -206,7 +210,15 @@ async function withConcurrentProject(
     scheduler,
     storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
     getDb: () => ({
-      select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === sessions) return sessionDirs.map((workingDir) => ({ workingDir }));
+            if (table === schedules) return [...stored.values()].filter((s) => s.source === 'project');
+            return { limit: async () => [] };
+          },
+        }),
+      }),
       insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
     }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
     logger: { warn: vi.fn() },
@@ -227,12 +239,58 @@ async function withConcurrentProject(
       files.delete(fileKey(String(from)));
     });
     vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
-    await run({ dir, loader, stored, validate, setDeleted: () => { deleted = true; }, files, fileKey });
+    await run({ dir, loader, stored, scheduler, sessionDirs, validate, setDeleted: () => { deleted = true; }, files, fileKey });
   } finally {
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
+
+// #11839 / unit: exercise discovery, stale confirmation and scheduler deletion with
+// the same manual definition in a project and a managed copy. Ordinary import and
+// alias coverage alone cannot catch the extra pending item or its return after deletion.
+it.each(['.cindy-worktrees', '.xdt-worktrees'])('skips project automation imports from %s', async (container) => {
+  await withConcurrentProject(async ({ dir, loader, stored, scheduler, sessionDirs, files, fileKey }) => {
+    const project = path.join(dir, 'ordinary');
+    const worktree = path.join(project, container, 'review');
+    const nested = path.join(worktree, 'packages', 'app');
+    const alias = path.join(dir, 'worktree-alias');
+    const independent = path.join(project, '.worktrees', 'intentional');
+    const config = projectConfig({ manual: true });
+    const content = JSON.stringify({ version: 1, schedules: [config] });
+    const configHash = loader.computeHash(content);
+    for (const cwd of [project, worktree, nested, alias, independent]) {
+      files.set(fileKey(path.join(cwd, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    }
+    const realpath = fs.realpath.bind(fs);
+    vi.spyOn(fs, 'realpath').mockImplementation(async (cwd) => fileKey(String(cwd)) === fileKey(alias)
+      ? worktree : realpath(cwd));
+    sessionDirs.push(project, alias, worktree, nested, independent);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([project, independent]);
+    expect((await loader.reconcile(project, configHash)).inserted).toBe(1);
+    expect((await loader.reconcile(independent, configHash)).inserted).toBe(1);
+    expect((await loader.reconcile(alias, configHash)).inserted).toBe(0);
+
+    // Explicit editor saves remain supported. A previously saved copy stays paused
+    // even if the checked-in definition changes, and deleting its row cannot reoffer it.
+    await loader.upsertSchedule(worktree, config);
+    const saved = [...stored.values()].find((schedule) => schedule.workingDir === worktree)!;
+    await scheduler.pause(saved.id);
+    const changedContent = JSON.stringify({ version: 1, schedules: [{ ...config, name: 'Changed' }] });
+    const worktreeFile = fileKey(path.join(worktree, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+    files.set(worktreeFile, changedContent);
+    await loader.reconcileAll();
+    expect(await loader.reconcile(worktree, loader.computeHash(changedContent))).toMatchObject({
+      inserted: 0, updated: 0, deleted: 0,
+    });
+    expect(stored.get(saved.id)).toMatchObject({ name: config.name, status: 'paused', manual: true, workingDir: worktree });
+    await scheduler.delete(saved.id);
+    expect(await loader.listPendingImports()).toEqual([]);
+    expect(files.get(worktreeFile)).toBe(changedContent);
+    expect([...stored.values()].map((schedule) => schedule.workingDir)).toEqual([project, independent]);
+  });
+});
 
 function deferredValidation() {
   let entered!: () => void;
