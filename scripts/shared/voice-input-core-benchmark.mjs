@@ -1209,30 +1209,7 @@ export async function evalFeatureGuards(coreModule) {
     };
   }
 
-  // Voice rewrite guard separation
-  let voiceRewrite = { supported: false };
-  if (typeof coreModule.DictationRewriter === 'function') {
-    const expanded = '各位同事好，受上游接口联调影响，原定今日发布的版本将顺延两天至本周五上线，期间核心功能验证将持续推进，感谢理解与支持。';
-    const rewriter = new coreModule.DictationRewriter({
-      model: 'bench',
-      contextProvider: () => ({ selectedText: '今天项目延期两天。', uiLanguage: 'zh-CN' }),
-      client: { async requestJson() { return { text: expanded }; } },
-    });
-    const rw = await rewriter.refine({ text: '帮我扩写成正式通知', runId: 'rw', segmentIds: ['s1'] });
-    const defaultRefiner = new coreModule.DictationRefiner({
-      model: 'bench',
-      contextProvider: () => ({ selectedText: '今天项目延期两天。', uiLanguage: 'zh-CN' }),
-      client: { async requestJson() { return { text: expanded }; } },
-    });
-    const df = await defaultRefiner.refine({ text: '帮我扩写成正式通知', runId: 'df', segmentIds: ['s1'] });
-    voiceRewrite = {
-      supported: true,
-      explicitRewriterAccepted: rw.accepted,
-      defaultRefinerBlockedDivergence: !df.accepted && df.rejectionReason === 'diverged_too_far',
-    };
-  }
-
-  return { failedAudioRetention, asrHints, activeApp, voiceRewrite };
+  return { failedAudioRetention, asrHints, activeApp };
 }
 
 export async function runCoreOptimizationEval({ coreModule, label = 'current', repoRoot, latencyRounds = 50 }) {

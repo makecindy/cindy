@@ -1,68 +1,62 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 
+import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { createLogger } from '../../logger.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../../security/trustedAppRenderer.js';
-import {
-  VOICE_LOCAL_ASR_CHANNELS,
-  type VoiceLocalAsrChooseDirResult,
-  type VoiceLocalAsrStatus,
-} from '../../../shared/voiceLocalAsr.js';
+import { VOICE_LOCAL_ASR_CHANNELS, type VoiceLocalAsrStatus } from '../../../shared/voiceLocalAsr.js';
 import { LocalAsrEngineHost, type LocalAsrDecodeEngine } from './localAsrEngineHost.js';
-import { inspectLocalAsrModelDir, LocalAsrModelStore } from './localAsrModelStore.js';
+import { LocalAsrModelStore } from './localAsrModelStore.js';
 
 const log = createLogger('voice-local-asr');
 
 /** Platforms sherpa-onnx-node ships a prebuilt addon for and Cindy packages. */
 const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64']);
+/**
+ * Own subdirectory: the speaker-filter store prunes unknown `.onnx` files in
+ * `voice-models/` itself, which would otherwise delete this model.
+ */
+const MODEL_DIR = path.join('voice-models', 'asr');
 
+/**
+ * Offline voice input: downloads Cindy's chosen on-device model when the user
+ * turns it on, and runs recognition in a worker. Settings decide when it is
+ * used (fallback when the cloud is unreachable, or always); this service only
+ * says whether it can be.
+ */
 class LocalAsrService {
   readonly supported = SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`);
-  private readonly store = new LocalAsrModelStore(() => app.getPath('userData'));
-  private readonly engine = new LocalAsrEngineHost(() => this.store.resolveModel().spec);
-  private onChangedListeners = new Set<() => void>();
+  private readonly store = new LocalAsrModelStore({
+    // Model files carry no personal data and are shared by every account on this device.
+    dir: () => path.join(app.getPath('userData'), MODEL_DIR),
+    cdnBaseUrl: () => {
+      try {
+        return getClientEndpoint('cdnBaseUrl');
+      } catch {
+        return '';
+      }
+    },
+    onChange: () => this.notifyChanged(),
+    logger: log,
+  });
+  private readonly engine = new LocalAsrEngineHost(() => this.store.getModelSpec());
+  private readonly changeListeners = new Set<() => void>();
+  private lastReady: boolean | null = null;
 
-  onModelChanged(listener: () => void): () => void {
-    this.onChangedListeners.add(listener);
-    return () => this.onChangedListeners.delete(listener);
+  onReadyChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
   }
 
   getStatus(): VoiceLocalAsrStatus {
     if (!this.supported) {
-      return {
-        supported: false,
-        ready: false,
-        error: 'unsupported_platform',
-      };
+      return { supported: false, modelState: 'missing', downloadedBytes: 0, totalBytes: 0 };
     }
-    const { configuredDir, spec, invalidConfiguredDir } = this.store.resolveModel();
-    if (spec) {
-      return {
-        supported: true,
-        ready: true,
-        modelDir: spec.modelDir,
-        modelDirName: path.basename(spec.modelDir),
-        modelKind: spec.kind,
-      };
-    }
-    if (invalidConfiguredDir && configuredDir) {
-      return {
-        supported: true,
-        ready: false,
-        modelDir: configuredDir,
-        modelDirName: path.basename(configuredDir),
-        error: 'invalid_model_dir',
-      };
-    }
-    return {
-      supported: true,
-      ready: false,
-      error: 'not_configured',
-    };
+    return { supported: true, ...this.store.getState() };
   }
 
   isReady(): boolean {
-    return this.getStatus().ready;
+    return this.supported && this.store.getModelSpec() !== null;
   }
 
   getEngine(): LocalAsrDecodeEngine {
@@ -70,55 +64,41 @@ class LocalAsrService {
   }
 
   warm(language?: string): Promise<void> {
-    if (!this.supported) return Promise.reject(new Error('Local offline ASR is not supported on this platform.'));
+    if (!this.isReady()) return Promise.reject(new Error('The offline voice model is not downloaded yet.'));
     return this.engine.warm(language);
   }
 
-  async chooseModelDir(parentWindow: BrowserWindow | null): Promise<VoiceLocalAsrChooseDirResult> {
-    if (!this.supported) {
-      return { ok: false, error: 'unsupported_platform', status: this.getStatus() };
-    }
-    const dialogOptions: Electron.OpenDialogOptions = {
-      properties: ['openDirectory'],
-    };
-    const result = parentWindow && !parentWindow.isDestroyed()
-      ? await dialog.showOpenDialog(parentWindow, dialogOptions)
-      : await dialog.showOpenDialog(dialogOptions);
-    if (result.canceled || result.filePaths.length === 0) {
-      return { ok: true, cancelled: true, status: this.getStatus() };
-    }
-    const chosenDir = result.filePaths[0];
-    const detected = inspectLocalAsrModelDir(chosenDir);
-    if (!detected) {
-      log.info('selected local ASR directory does not contain a supported sherpa-onnx model');
-      return { ok: false, error: 'invalid_model_dir', status: this.getStatus() };
-    }
-    this.store.saveConfiguredDir(detected.modelDir);
-    this.engine.shutdown('model_changed');
-    const status = this.getStatus();
-    log.info('configured local offline ASR model', { kind: detected.kind });
-    this.notifyChanged(status);
-    return { ok: true, status };
+  downloadModel(): void {
+    if (!this.supported) return;
+    void this.store.ensureDownloaded().catch(() => {
+      // State and a classified error are already recorded and broadcast.
+    });
   }
 
-  clearModelDir(): VoiceLocalAsrStatus {
-    this.store.clearConfiguredDir();
-    this.engine.shutdown('model_cleared');
-    const status = this.getStatus();
-    this.notifyChanged(status);
-    return status;
+  cancelDownload(): void {
+    this.store.cancelDownload();
+  }
+
+  /** Frees the model's memory, e.g. when the user turns offline input off. */
+  releaseEngine(reason: string): void {
+    this.engine.shutdown(reason);
   }
 
   shutdown(): void {
     this.engine.shutdown('quit');
   }
 
-  private notifyChanged(status: VoiceLocalAsrStatus): void {
-    for (const listener of this.onChangedListeners) {
-      try {
-        listener();
-      } catch {
-        // non-fatal
+  private notifyChanged(): void {
+    const status = this.getStatus();
+    const ready = status.modelState === 'ready';
+    if (this.lastReady !== ready) {
+      this.lastReady = ready;
+      for (const listener of this.changeListeners) {
+        try {
+          listener();
+        } catch {
+          // A listener failure must not stop the status push.
+        }
       }
     }
     BrowserWindow.getAllWindows().forEach((window) => {
@@ -137,9 +117,9 @@ export function getLocalAsrService(): LocalAsrService {
 
 let ipcRegistered = false;
 
-export function registerVoiceLocalAsrIpc(onModelChanged?: () => void): void {
-  if (onModelChanged) {
-    getLocalAsrService().onModelChanged(onModelChanged);
+export function registerVoiceLocalAsrIpc(onReadyChanged?: () => void): void {
+  if (onReadyChanged) {
+    getLocalAsrService().onReadyChanged(onReadyChanged);
   }
   if (ipcRegistered) return;
   ipcRegistered = true;
@@ -150,15 +130,18 @@ export function registerVoiceLocalAsrIpc(onModelChanged?: () => void): void {
     return getLocalAsrService().getStatus();
   });
 
-  ipcMain.handle(channels.chooseModelDir, async (event): Promise<VoiceLocalAsrChooseDirResult> => {
+  ipcMain.handle(channels.downloadModel, (event): VoiceLocalAsrStatus => {
     assertTrustedAppRendererEvent(event);
-    const parentWindow = BrowserWindow.fromWebContents(event.sender);
-    return getLocalAsrService().chooseModelDir(parentWindow);
+    const local = getLocalAsrService();
+    local.downloadModel();
+    return local.getStatus();
   });
 
-  ipcMain.handle(channels.clearModelDir, (event): VoiceLocalAsrStatus => {
+  ipcMain.handle(channels.cancelDownload, (event): VoiceLocalAsrStatus => {
     assertTrustedAppRendererEvent(event);
-    return getLocalAsrService().clearModelDir();
+    const local = getLocalAsrService();
+    local.cancelDownload();
+    return local.getStatus();
   });
 
   app.once('before-quit', () => service?.shutdown());

@@ -47,6 +47,10 @@ export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
   /** Model name for scoped windows ("Fable"), or plugin-provided label for custom windows. */
   label?: string | null;
+  /** Plugin-provided display text kept verbatim after period classification (#14509). */
+  displayLabel?: string | null;
+  /** Plugin model IDs: omitted for a shared window, empty when it applies to no model. */
+  models?: readonly string[];
   /** 0...100 used. */
   usedPercent: number;
   resetsAtMs: number | null;
@@ -66,6 +70,10 @@ export interface MenubarSubscriptionInput {
   logoSvg: string;
   /** Brand shown as the detail title: Claude, Codex, Grok. */
   brand: string;
+  /** Optional custom display name for this subscription source (account label or single-account provider name). */
+  label?: string | null;
+  /** Optional custom display name of the owning provider, used for provider-scoped actions. */
+  providerName?: string | null;
   /** Sharer display name, falling back to the provider label; never an account email or device name. */
   shared?: { label: string; note: string; ownerName?: string; highestWeekly?: boolean };
   /** Account email when the provider exposes one (Codex accounts). */
@@ -184,6 +192,7 @@ export interface MenubarUsageDeviceInput {
 }
 
 export interface MenubarUsageScopeInput {
+  monthAmounts?: { recorded: number; estimated: number };
   currency?: 'USD' | 'CNY';
   daily: MenubarUsageScopeData['daily'];
   models: MenubarUsageScopeData['models'];
@@ -509,6 +518,8 @@ class Builder {
   }
 
   private windowLabel(window: MenubarWindowInput): string {
+    const pluginLabel = window.displayLabel?.trim();
+    if (pluginLabel) return pluginLabel;
     if (window.kind === 'custom') return window.label?.trim() || this.t('window.week');
     if (window.kind === 'period') return this.t(window.label === 'limit_month_code' ? 'window.kimiMonthCode' : 'window.kimiMonthTotal');
     if (window.kind === 'session') return this.t('window.session', { hours: Math.round(window.windowMinutes / 60) });
@@ -539,10 +550,38 @@ class Builder {
     return this.input.settings.privacy ? { label: source.brand } : source.shared;
   }
 
-  /** Short name under a tube and in sentences: the other computer, else the account handle, else the brand. */
+  private maskCustomText(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (!this.input.settings.privacy || !trimmed.includes('@')) return trimmed;
+    const [local, domain] = trimmed.split('@');
+    if (!local) return trimmed;
+    const masked = `${local[0]}•••${local.length > 1 ? local[local.length - 1] : ''}`;
+    return domain ? `${masked}@${domain}` : masked;
+  }
+
+  private customLabel(source: MenubarSubscriptionInput): string | null {
+    return source.label ? this.maskCustomText(source.label) : null;
+  }
+
+  private customProviderName(source: MenubarSubscriptionInput): string | null {
+    return source.providerName ? this.maskCustomText(source.providerName) : null;
+  }
+
+  /**
+   * Short name under a tube and in sentences: a chosen name, else the account handle, else the
+   * brand. A source read from another computer keeps that name and appends the computer once,
+   * so its tubes stay distinguishable without losing the name shown there.
+   */
   private baseName(source: MenubarSourceInput): string {
-    if (source.kind === 'subscription') return this.sharedIdentity(source)?.label ??
-      (source.pooled ? this.handle(source) ?? source.device?.name : source.device?.name ?? this.handle(source)) ?? source.brand;
+    if (source.kind === 'subscription') {
+      const shared = this.sharedIdentity(source)?.label;
+      if (shared) return shared;
+      const name = this.customLabel(source) ?? this.handle(source) ?? source.brand;
+      if (!source.device) return name;
+      const suffix = ` · ${source.device.name}`;
+      return name.endsWith(suffix) ? name : `${name}${suffix}`;
+    }
     if (source.kind === 'balance') return this.t('balance.short');
     return source.name;
   }
@@ -975,7 +1014,13 @@ class Builder {
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
     const ownerName = this.sharedIdentity(source)?.ownerName;
-    const title = ownerName ? `${ownerName} · ${source.brand}` : source.brand;
+    const custom = this.customLabel(source);
+    const providerName = this.customProviderName(source);
+    const title = ownerName
+      ? `${ownerName} · ${source.brand}`
+      : source.device && !source.shared
+        ? this.who(source)
+        : (custom ?? providerName ?? source.brand);
     // The detail page is about what actually limits the account, not the tube's weekly view.
     const limit = state.tightest;
     const handle = this.handle(source);
@@ -983,7 +1028,9 @@ class Builder {
     // An account on another computer runs there; this computer cannot start a task on it directly.
     let actionLabel = source.device || source.shared
       ? this.t('action.openApp')
-      : this.t('action.newTask', { name: source.pooled ? source.brand : handle ?? source.brand });
+      : this.t('action.newTask', {
+          name: source.pooled ? (providerName ?? source.brand) : (custom ?? handle ?? source.brand),
+        });
     let action: MenubarDetailAction = source.device || source.shared
       ? { kind: 'open-app' }
       : { kind: 'new-task', providerId: source.providerId };
@@ -1218,7 +1265,15 @@ class Builder {
     const scopes = {} as Record<MenubarUsageScope, MenubarUsageScopeData>;
     for (const scope of ['local', 'all'] as const) {
       const data = this.input.usage.scopes[scope];
-      scopes[scope] = { daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices) };
+      const amount = (value: number | undefined) => value === undefined ? '—'
+        : this.exactMoney(value, data.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD'));
+      scopes[scope] = {
+        daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices),
+        monthSummary: [
+          this.t('usage.recordedSpend', { amount: amount(data.monthAmounts?.recorded) }),
+          this.t('usage.subscriptionEstimate', { amount: amount(data.monthAmounts?.estimated) }),
+        ],
+      };
     }
     return { days: this.input.usage.days, scopes };
   }
