@@ -380,6 +380,7 @@ import { ContextSheetGoalView, goalStatusLabel } from '@/session/ContextSheetGoa
 import { parseGoalLimitsRouteParam } from '@/session/goalLimitsRouteParam';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
 import { useComposerPendingImagePreview } from '@/session/useComposerPendingImagePreview';
+import { useForegroundNow } from '@/hooks/useForegroundNow';
 import { useSlowSendVisible, type SlowSendPhase } from '@/session/SlowSendNotice';
 import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerActivityPillStyles } from '@/session/ComposerActivityPill';
 import { PlanModeChip } from '@/session/PlanModeChip';
@@ -14993,20 +14994,9 @@ function ComposerActivityStatus({
   const pillStyles = useThemedStyles(makeComposerActivityPillStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const [elapsed, setElapsed] = useState(0);
-
-  useEffect(() => {
-    if (!visible || !startedAt) {
-      setElapsed(0);
-      return undefined;
-    }
-    const updateElapsed = () => {
-      setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    };
-    updateElapsed();
-    const interval = setInterval(updateElapsed, 1000);
-    return () => clearInterval(interval);
-  }, [startedAt, visible]);
+  const now = useForegroundNow(1000, visible && startedAt != null);
+  const elapsed = visible && startedAt != null
+    ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
 
   // Elapsed uses the local fallback. Sampling keeps the raw remote start so a
   // terminal null is not a new turn, and a local send is not the previous rate.

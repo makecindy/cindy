@@ -9,6 +9,8 @@ import { spacing, typeScale, lineHeight, listDisclosureMotion, iconSize } from '
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useFoldableExpandedState } from './expandedBlockMemory';
 import { ProcessDisclosureViewport } from './useProcessDisclosureViewport';
+import { useForegroundNow } from '@/hooks/useForegroundNow';
+import { useMessageHistoryActive } from './messageHistoryActivity';
 
 const InspectProcess = createContext<(() => void) | null>(null);
 const ProcessRailEnd = createContext<((inset: number) => void) | null>(null);
@@ -180,13 +182,8 @@ export function TeammateWorkSegment({ id, title, running, hasTools, children, la
 
 export function useTeammateElapsedTitle(running: boolean, startedAtMs?: number, durationMs?: number): string {
   const { t } = useTranslation();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!running || startedAtMs === undefined) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [running, startedAtMs]);
+  const historyActive = useMessageHistoryActive();
+  const now = useForegroundNow(1000, running && historyActive && startedAtMs !== undefined);
   const elapsed = running && startedAtMs !== undefined ? Math.max(0, now - startedAtMs) : durationMs;
   return elapsed !== undefined && Number.isFinite(elapsed)
     ? t(running ? 'chat.teammateProcess.elapsed' : 'chat.teammateProcess.took', { duration: formatLocalizedDuration(elapsed) })

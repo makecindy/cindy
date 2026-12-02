@@ -50,6 +50,7 @@ import { BotGroupQuote } from './BotGroupQuote';
 import { companionReplyQuoteDisplay, companionReplyQuoteFor } from './companionReplyQuote';
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
+import { useForegroundNow } from '@/hooks/useForegroundNow';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { messageReadingPosition } from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
@@ -4873,13 +4874,8 @@ function copyActionLabel(state: CopyMessageStatus | 'idle' | 'copying'): string 
  * 非 active 或时间戳无效时返回 null(标题回退静态文案)。
  */
 function useLiveElapsedMs(active: boolean, sinceIso: string | undefined): number | null {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [active]);
+  const historyActive = useMessageHistoryActive();
+  const now = useForegroundNow(1000, active && historyActive && !!sinceIso);
   if (!active || !sinceIso) return null;
   const since = Date.parse(sinceIso);
   if (!Number.isFinite(since)) return null;
