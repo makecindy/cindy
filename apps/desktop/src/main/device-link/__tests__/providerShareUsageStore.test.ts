@@ -1118,4 +1118,109 @@ describe('provider share usage store', () => {
     expect(fs.existsSync(freshSamePidTmp)).toBe(true);
     expect(fs.existsSync(file)).toBe(true);
   });
+
+  // Unit, production ledger entry: Greptile PR #14833 P2 regression — pruned expired rows/standby
+  // watermarks must not reappear after a failed delta write + same-day retry, and a standby row
+  // evicted by MAX_ROWS pruning must never be resurrected into the delta file.
+  it('retains pruned deletions across failed delta retries and never resurrects capacity-evicted standby rows', async () => {
+    let now = new Date('2026-11-08T12:00:00Z').getTime();
+    const file = path.join(dir, 'prune-delta.json');
+    const deltaFile = `${file}.delta.json`;
+    const baseRoute = directRoute(now);
+    const expiredDay = '2025-01-01';
+    const expiredStandbyId = 'b'.repeat(64);
+    const seedLocations = Array.from({ length: 70 }, (_, i) => ({
+      ...baseRoute,
+      sessionId: `seed-${i}`,
+      committedAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      snapshotId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+      rows: [{
+        day: expiredDay, shareId: 'share-1', memberId: 'old-member', kind: 'codex',
+        providerId: 'openai', model: 'gpt', turns: 1, inputTokens: 10, outputTokens: 5,
+        cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: Date.parse(expiredDay),
+      }],
+      standbyTotals: [{
+        id: expiredStandbyId, memberId: 'old-member', guestDeviceId: 'guest-pc', sessionId: 'old-task',
+        generation: 'grant', executorDeviceId: 'standby', providerId: 'openai', kind: 'codex',
+        day: expiredDay, model: 'gpt', sequence: 1,
+        totals: { turns: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+      }],
+      directTaskLocations: seedLocations,
+      directCleanupTargets: [{ ...baseRoute, cleanupEpoch: 1 }],
+    }));
+
+    const store = createProviderShareUsageStore(file, { now: () => now });
+    const route = { ...baseRoute, sessionId: 'retry-prune', generation: '44444444-4444-4444-8444-444444444444' };
+    // First write on this day prunes expired row + standby watermark, then fails on rename.
+    vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('delta prune failed'));
+    await expect(store.registerDirectReceiptRoute(route)).rejects.toThrow('delta prune failed');
+    // Same-day retry skips prune() (lastPrunedDay === today) yet must still persist the pruned deletions.
+    await store.registerDirectReceiptRoute(route);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+    const restarted = createProviderShareUsageStore(file, { now: () => now });
+    expect(restarted.query(new Set(['share-1']), 'all')).toEqual([]);
+
+    // Part 2: At MAX_ROWS (20,000), importing an older standby row evicted by prune() must not appear in delta.
+    const capFile = path.join(dir, 'prune-cap-delta.json');
+    const capDeltaFile = `${capFile}.delta.json`;
+    const newerRows = Array.from({ length: 20_000 }, (_, i) => ({
+      day: '2026-11-08', shareId: 'share-cap', memberId: `m-${i}`, kind: 'codex',
+      providerId: 'openai', model: 'gpt', turns: 1, inputTokens: 1, outputTokens: 1,
+      cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: now + 10_000 + i,
+    }));
+    fs.writeFileSync(capFile, JSON.stringify({
+      version: 1,
+      snapshotId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+      rows: newerRows,
+    }));
+    const capStore = createProviderShareUsageStore(capFile, { now: () => now });
+    await capStore.importStandbyTotal('share-cap', {
+      id: 'c'.repeat(64), memberId: 'evicted-member', guestDeviceId: 'guest-pc', sessionId: 'old-standby',
+      generation: 'grant', executorDeviceId: 'standby', providerId: 'openai', kind: 'codex',
+      day: '2026-10-01', model: 'gpt', sequence: 1,
+      totals: { turns: 1, inputTokens: 99, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+    });
+    expect(fs.existsSync(capDeltaFile)).toBe(true);
+    const capRestarted = createProviderShareUsageStore(capFile, { now: () => now });
+    expect(capRestarted.query(new Set(['share-cap']), 'all').find((m) => m.memberId === 'evicted-member')).toBeUndefined();
+    expect(capRestarted.query(new Set(['share-cap']), 'all')).toHaveLength(20_000);
+
+    // Part 3 (Codex P1): Revoked route in delta whose overlay expires after a forward clock jump
+    // must leave a tombstone in routesDel so correcting the clock back before restart never revives
+    // the older unrevoked copy stored in the base snapshot.
+    let skewNow = new Date('2026-11-08T12:00:00Z').getTime();
+    const skewFile = path.join(dir, 'route-tombstone.json');
+    const skewDeltaFile = `${skewFile}.delta.json`;
+    const baseUnrevokedRoute = { ...directRoute(skewNow), sessionId: 'revoked-session', committedAt: skewNow };
+    fs.writeFileSync(skewFile, JSON.stringify({
+      version: 1,
+      snapshotId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+      rows: [],
+      directReceiptRoutes: [baseUnrevokedRoute],
+      directTaskLocations: Array.from({ length: 70 }, (_, i) => ({
+        ...directRoute(skewNow),
+        sessionId: `skew-seed-${i}`,
+        committedAt: skewNow - 60_000,
+      })),
+      directCleanupTargets: [{ ...baseUnrevokedRoute, cleanupEpoch: 1 }],
+    }));
+    const skewStore = createProviderShareUsageStore(skewFile, { now: () => skewNow });
+    await skewStore.markDirectReceiptRouteRevoked(baseUnrevokedRoute);
+    expect(fs.existsSync(skewDeltaFile)).toBe(true);
+    // Wall clock jumps forward past lease + grace; next delta write prunes the expired route.
+    skewNow = baseUnrevokedRoute.expiresAt + 31 * 60_000;
+    await skewStore.registerDirectReceiptRoute({
+      ...directRoute(skewNow),
+      sessionId: 'newer-session',
+      generation: '55555555-5555-4555-8555-555555555555',
+    });
+    // Wall clock is corrected backward before restart: the revoked base route must stay tombstoned.
+    const correctedNow = baseUnrevokedRoute.expiresAt - 10 * 60_000;
+    const afterClockCorrection = createProviderShareUsageStore(skewFile, { now: () => correctedNow });
+    expect(afterClockCorrection.listActiveDirectReceiptRoutes(baseUnrevokedRoute.ownerScope)
+      .some((r) => r.sessionId === 'revoked-session')).toBe(false);
+  });
 });

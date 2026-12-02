@@ -553,6 +553,8 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   // route publication, revocation and cleanup continue to require atomic replacement.
   let dirty = false;
   const dirtyRowKeys = new Set<string>();
+  const dirtyStandbyKeys = new Set<string>();
+  const dirtyRouteDelKeys = new Set<string>();
   const dirtyUsageIds = new Map<string, number>();
   let dirtyIncomplete = false;
   // Base snapshot anchor + incremental atomic delta overlay avoid re-serializing multi-MB
@@ -844,10 +846,10 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     patch: DeltaPatch,
     map: Map<string, ProviderShareUsageRow>,
     flushedRowKeys: ReadonlySet<string>,
+    flushedStandbyKeys: ReadonlySet<string>,
+    flushedRouteDelKeys: ReadonlySet<string>,
     flushedUsageIds: ReadonlyMap<string, number>,
     incompleteChanged: boolean,
-    deletedRows: readonly string[],
-    deletedStandby: readonly string[],
   ): void {
     const setEntry = <T>(setMap: Map<string, T>, delSet: Set<string>, key: string, value: T) => {
       delSet.delete(key);
@@ -857,18 +859,38 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       setMap.delete(key);
       delSet.add(key);
     };
-    for (const key of deletedRows) delEntry(target.rowsSet, target.rowsDel, key);
-    for (const key of deletedStandby) delEntry(target.standbySet, target.standbyDel, key);
     for (const key of flushedRowKeys) {
       const row = map.get(key);
       if (row) setEntry(target.rowsSet, target.rowsDel, key, structuredClone(row));
       else delEntry(target.rowsSet, target.rowsDel, key);
     }
+    for (const key of flushedStandbyKeys) {
+      const total = standbyTotals.get(key);
+      if (total) setEntry(target.standbySet, target.standbyDel, key, total);
+      else delEntry(target.standbySet, target.standbyDel, key);
+    }
+    for (const key of flushedRouteDelKeys) {
+      if (!directReceiptRoutes.has(key)) delEntry(target.routesSet, target.routesDel, key);
+    }
     for (const [id, at] of flushedUsageIds) target.recentUsageIdsSet.set(id, at);
     if (patch.rowsDel) for (const key of patch.rowsDel) delEntry(target.rowsSet, target.rowsDel, key);
-    if (patch.rowsSet) for (const [key, row] of patch.rowsSet) setEntry(target.rowsSet, target.rowsDel, key, structuredClone(row));
+    // Derive post-prune truth from `map` / `standbyTotals` so a row or standby watermark
+    // just evicted by `prune()` is never resurrected into the delta file.
+    if (patch.rowsSet) {
+      for (const [key] of patch.rowsSet) {
+        const current = map.get(key);
+        if (current) setEntry(target.rowsSet, target.rowsDel, key, structuredClone(current));
+        else delEntry(target.rowsSet, target.rowsDel, key);
+      }
+    }
     if (patch.standbyDel) for (const key of patch.standbyDel) delEntry(target.standbySet, target.standbyDel, key);
-    if (patch.standbySet) for (const [key, row] of patch.standbySet) setEntry(target.standbySet, target.standbyDel, key, row);
+    if (patch.standbySet) {
+      for (const [key] of patch.standbySet) {
+        const current = standbyTotals.get(key);
+        if (current) setEntry(target.standbySet, target.standbyDel, key, current);
+        else delEntry(target.standbySet, target.standbyDel, key);
+      }
+    }
     if (patch.recentUsageIdsSet) for (const [id, at] of patch.recentUsageIdsSet) target.recentUsageIdsSet.set(id, at);
     if (patch.routesDel) for (const key of patch.routesDel) delEntry(target.routesSet, target.routesDel, key);
     if (patch.routesSet) for (const [key, route] of patch.routesSet) setEntry(target.routesSet, target.routesDel, key, route);
@@ -887,9 +909,13 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     for (const [id, at] of target.recentUsageIdsSet) {
       if (at < usageCutoff) target.recentUsageIdsSet.delete(id);
     }
+    // Keep a tombstone in `routesDel` when an overlay route expires so an older
+    // unrevoked copy in the base snapshot can never be resurrected if the clock moves back.
     const currentNow = now();
-    for (const [key, route] of target.routesSet) {
-      if (route.expiresAt + DIRECT_RECEIPT_GRACE_MS <= currentNow) target.routesSet.delete(key);
+    for (const [key, route] of [...target.routesSet]) {
+      if (route.expiresAt + DIRECT_RECEIPT_GRACE_MS <= currentNow) {
+        delEntry(target.routesSet, target.routesDel, key);
+      }
     }
   }
 
@@ -913,21 +939,33 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       incompleteCleared = true;
     }
     for (const [id, at] of recentUsageIds) if (at < currentNow - USAGE_RETRY_DEDUP_MS) recentUsageIds.delete(id);
+    let prunedRoutes = false;
     for (const [key, route] of directReceiptRoutes) {
-      if (route.expiresAt + DIRECT_RECEIPT_GRACE_MS <= currentNow) directReceiptRoutes.delete(key);
+      if (route.expiresAt + DIRECT_RECEIPT_GRACE_MS <= currentNow) {
+        directReceiptRoutes.delete(key);
+        dirtyRouteDelKeys.add(key);
+        prunedRoutes = true;
+      }
     }
     const { deletedRows, deletedStandby } = (writeOptions.forceBase || lastPrunedDay !== today || map.size > MAX_ROWS)
       ? prune(map)
       : { deletedRows: [] as string[], deletedStandby: [] as string[] };
+    for (const key of deletedRows) dirtyRowKeys.add(key);
+    for (const key of deletedStandby) dirtyStandbyKeys.add(key);
+    const hadPruned = deletedRows.length > 0 || deletedStandby.length > 0 || prunedRoutes;
 
     // Snapshot and clear pending dirty usage tracking BEFORE awaiting disk I/O so
     // synchronous record() calls arriving mid-write accumulate into the NEXT batch.
     const hadDirty = dirty;
     const flushedRowKeys = new Set(dirtyRowKeys);
+    const flushedStandbyKeys = new Set(dirtyStandbyKeys);
+    const flushedRouteDelKeys = new Set(dirtyRouteDelKeys);
     const flushedUsageIds = new Map(dirtyUsageIds);
     const flushedIncomplete = dirtyIncomplete;
     dirty = false;
     dirtyRowKeys.clear();
+    dirtyStandbyKeys.clear();
+    dirtyRouteDelKeys.clear();
     dirtyUsageIds.clear();
     dirtyIncomplete = false;
 
@@ -946,10 +984,10 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         patch,
         map,
         flushedRowKeys,
+        flushedStandbyKeys,
+        flushedRouteDelKeys,
         flushedUsageIds,
         flushedIncomplete || incompleteCleared,
-        deletedRows,
-        deletedStandby,
       );
       if (deltaEntryCount(nextDelta) <= maxDeltaEntries) {
         const serialized = JSON.stringify(serializeDelta(baseSnapshotId!, nextDelta));
@@ -1003,11 +1041,14 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       }
       void ensureStaleTmpCleaned();
     } catch (error) {
-      // Restore unflushed dirty keys/IDs without clobbering concurrent updates, and retry checkpoint.
+      // Restore unflushed dirty keys/IDs (including pruned tombstones) without clobbering
+      // concurrent updates, and retry checkpoint so pruned records never reappear on restart.
       for (const key of flushedRowKeys) dirtyRowKeys.add(key);
+      for (const key of flushedStandbyKeys) dirtyStandbyKeys.add(key);
+      for (const key of flushedRouteDelKeys) dirtyRouteDelKeys.add(key);
       for (const [id, at] of flushedUsageIds) if (!dirtyUsageIds.has(id)) dirtyUsageIds.set(id, at);
       if (flushedIncomplete || incompleteCleared) dirtyIncomplete = true;
-      if (hadDirty || dirty) scheduleFlush();
+      if (hadDirty || hadPruned || incompleteCleared || dirty) scheduleFlush();
       throw error;
     }
   }
@@ -1305,7 +1346,10 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
           throw new Error('Direct task location ledger is full');
         }
         for (const [key, saved] of directReceiptRoutes) {
-          if (saved.expiresAt + DIRECT_RECEIPT_GRACE_MS <= now()) directReceiptRoutes.delete(key);
+          if (saved.expiresAt + DIRECT_RECEIPT_GRACE_MS <= now()) {
+            directReceiptRoutes.delete(key);
+            dirtyRouteDelKeys.add(key);
+          }
         }
         const key = directReceiptRouteKey(route);
         if (directReceiptRoutes.get(key)?.revokedAt !== undefined) {
