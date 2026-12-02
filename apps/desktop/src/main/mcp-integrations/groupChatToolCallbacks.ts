@@ -124,7 +124,11 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
   async function execute(
     callerSessionId: string | undefined,
     isWrite: boolean,
-    run: (service: GroupChatAgentService, defaultGroupId: string | undefined) => Promise<GroupToolOutcome>,
+    run: (
+      service: GroupChatAgentService,
+      defaultGroupId: string | undefined,
+      beforeWrite: () => Promise<void>,
+    ) => Promise<GroupToolOutcome>,
   ): Promise<GroupToolOutcome> {
     try {
       return await deps.withAccountDataAccess(callerSessionId, async assertAccountCurrent => {
@@ -138,11 +142,18 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           };
         }
         const caller = await resolveCallerAccess(callerSessionId, service);
+        const beforeWrite = async () => {
+          await assertTaskActionCurrent();
+          caller.assertGrantsCurrent();
+          await assertAccountCurrent();
+        };
         caller.assertGrantsCurrent();
         await assertAccountCurrent();
-        const outcome = await run(service, caller.defaultGroupId);
-        caller.assertGrantsCurrent();
-        await assertAccountCurrent();
+        const outcome = await run(service, caller.defaultGroupId, beforeWrite);
+        if (!isWrite) {
+          caller.assertGrantsCurrent();
+          await assertAccountCurrent();
+        }
         return outcome;
       });
     } catch (error) {
@@ -175,18 +186,18 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       ),
 
     sendMessage: ({ callerSessionId, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId) =>
-        service.sendMessage({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}) }),
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite) =>
+        service.sendMessage({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite }),
       ),
 
     replyThread: ({ callerSessionId, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId) =>
-        service.replyThread({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}) }),
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite) =>
+        service.replyThread({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite }),
       ),
 
     setReaction: ({ callerSessionId, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId) =>
-        service.setReaction({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}) }),
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite) =>
+        service.setReaction({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite }),
       ),
   };
 }

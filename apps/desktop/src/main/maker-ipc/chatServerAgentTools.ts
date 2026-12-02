@@ -42,6 +42,21 @@ class AgentGroupToolError extends Error {
   }
 }
 
+class WriteGuardError extends Error {
+  constructor(readonly causeError: unknown) {
+    super('WRITE_GUARD_FAILED');
+  }
+}
+
+async function assertBeforeWrite(beforeWrite?: () => Promise<void> | void): Promise<void> {
+  if (!beforeWrite) return;
+  try {
+    await beforeWrite();
+  } catch (error) {
+    throw new WriteGuardError(error);
+  }
+}
+
 export interface ChatServerAgentToolsPorts {
   ensureReady(): Promise<void>;
   selfId(): string;
@@ -69,7 +84,7 @@ export interface ChatServerAgentToolsPorts {
   projection: {
     memberName(member: Member, members: Member[]): string;
     shownMessages(messages: Message[], members: Member[], assistantDeviceId: string | null): Message[];
-    isAssistant(member: Member): boolean;
+    isAssistant(member: { id: string; kind: string; assistant?: boolean }): boolean;
     attachmentName?(block: Message['content'][number]): string;
   };
   localBot?(actorId: string): { id: string; status: string } | undefined;
@@ -78,6 +93,7 @@ export interface ChatServerAgentToolsPorts {
 }
 
 type StripCaller<T> = Omit<T, 'callerSessionId'> & { defaultGroupId?: string };
+type WriteInput<T> = StripCaller<T> & { beforeWrite?: () => Promise<void> | void };
 
 export interface GroupChatAgentService {
   defaultGroupForSession(sessionId: string): string | undefined;
@@ -86,9 +102,9 @@ export interface GroupChatAgentService {
   searchMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['searchMessages']>[0]>): Promise<GroupToolOutcome>;
   readMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['readMessages']>[0]>): Promise<GroupToolOutcome>;
   listThreads(input: StripCaller<Parameters<GroupChatToolCallbacks['listThreads']>[0]>): Promise<GroupToolOutcome>;
-  sendMessage(input: StripCaller<Parameters<GroupChatToolCallbacks['sendMessage']>[0]>): Promise<GroupToolOutcome>;
-  replyThread(input: StripCaller<Parameters<GroupChatToolCallbacks['replyThread']>[0]>): Promise<GroupToolOutcome>;
-  setReaction(input: StripCaller<Parameters<GroupChatToolCallbacks['setReaction']>[0]>): Promise<GroupToolOutcome>;
+  sendMessage(input: WriteInput<Parameters<GroupChatToolCallbacks['sendMessage']>[0]>): Promise<GroupToolOutcome>;
+  replyThread(input: WriteInput<Parameters<GroupChatToolCallbacks['replyThread']>[0]>): Promise<GroupToolOutcome>;
+  setReaction(input: WriteInput<Parameters<GroupChatToolCallbacks['setReaction']>[0]>): Promise<GroupToolOutcome>;
 }
 
 interface ServerSearchHit {
@@ -206,8 +222,39 @@ async function runSafe(fn: () => Promise<Record<string, unknown>>): Promise<Grou
   try {
     return { ok: true, ...(await fn()) };
   } catch (error) {
+    if (error instanceof WriteGuardError) throw error.causeError;
     return mapToolError(error);
   }
+}
+
+function mapShareFailure(error: unknown, shareOperationId: string): Record<string, unknown> {
+  const raw = error instanceof WriteGuardError ? error.causeError : error;
+  if (raw && typeof raw === 'object' && 'code' in raw && typeof (raw as { code?: unknown }).code === 'string') {
+    const record = raw as { code: string; message?: unknown; reason?: unknown };
+    return {
+      code: record.code,
+      message:
+        typeof record.reason === 'string'
+          ? record.reason
+          : typeof record.message === 'string'
+            ? record.message
+            : '话题回复已发送，但转发到主群的权限校验未通过。',
+      retryable: false,
+      share_operation_id: shareOperationId,
+    };
+  }
+  const mapped = mapToolError(raw);
+  const retryable =
+    !(error instanceof WriteGuardError) &&
+    !(raw instanceof AgentGroupToolError) &&
+    !(raw instanceof ChatResponseError && raw.status >= 400 && raw.status < 500 && raw.status !== 429);
+  return {
+    code: mapped.ok ? 'SHARE_FAILED' : mapped.errorCode,
+    message: mapped.ok ? '话题回复已发送，但转发到主群失败。' : mapped.message,
+    retryable,
+    ...(!mapped.ok && mapped.data?.retry_after_ms !== undefined ? { retry_after_ms: mapped.data.retry_after_ms } : {}),
+    share_operation_id: shareOperationId,
+  };
 }
 
 export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): GroupChatAgentService {
@@ -331,7 +378,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     const member = members.find(candidate => candidate.id === m.authorId);
     const authorName = member ? ports.projection.memberName(member, members) : m.author.name;
     const botProfile = ports.localBot?.(m.authorId);
-    const isAssistant = member ? ports.projection.isAssistant(member) : false;
+    const isAssistant = ports.projection.isAssistant(member ?? { id: m.authorId, kind: m.author.kind });
     const quote = readBotGroupQuote(m.content);
     const shareCard = readBotGroupThreadShareCard(m);
     const attachments = m.deleted
@@ -578,25 +625,16 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             : `/messages/search?${params}`;
           const response = await ports.api<ServerSearchResponse>(route);
           const serverHits = Array.isArray(response.hits) ? response.hits : [];
-          const roomIds = [...new Set(serverHits.map(item => item.conversationId))];
-          const snapshotsByRoom = new Map<string, Snapshot>();
-          await Promise.all(
-            roomIds.map(async id => {
-              const snap = await ports.recentSnapshot(id).catch(() => null);
-              if (snap) snapshotsByRoom.set(id, snap);
-            }),
-          );
-
+          // Cloud search responses already include conversationName and author display metadata;
+          // never fan out room snapshots or open realtime subscriptions for search hits.
+          const emptyMembers: Member[] = [];
           const hits = serverHits.flatMap(item => {
-            const snap = snapshotsByRoom.get(item.conversationId);
-            const members = snap?.members ?? [];
-            const assistantDevice = snap?.room.assistant_device_id ?? null;
-            const visibleHit = ports.projection.shownMessages([item.message], members, assistantDevice);
+            const visibleHit = ports.projection.shownMessages([item.message], emptyMembers, null);
             if (visibleHit.length === 0) return [];
             const hitMessage = visibleHit[0]!;
             const hitSeq = BigInt(hitMessage.seq);
             const visibleContext = ports.projection
-              .shownMessages(item.context ?? [], members, assistantDevice)
+              .shownMessages(item.context ?? [], emptyMembers, null)
               .filter(m => m.id !== hitMessage.id)
               .sort((a, b) => {
                 const diff = BigInt(a.seq) - BigInt(b.seq);
@@ -607,10 +645,10 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             return [
               {
                 group_id: item.conversationId,
-                group_name: snap?.room.name ?? item.conversationName,
-                message: projectMessage(item.conversationId, hitMessage, members, assistantDevice),
-                context_before: before.map(m => projectMessage(item.conversationId, m, members, assistantDevice)),
-                context_after: after.map(m => projectMessage(item.conversationId, m, members, assistantDevice)),
+                group_name: item.conversationName,
+                message: projectMessage(item.conversationId, hitMessage, emptyMembers, null),
+                context_before: before.map(m => projectMessage(item.conversationId, m, emptyMembers, null)),
+                context_after: after.map(m => projectMessage(item.conversationId, m, emptyMembers, null)),
               },
             ];
           });
@@ -630,54 +668,115 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             '当前连接的旧版服务端暂不支持无关键词的结构化筛选，请传入 query 关键词或使用 read_group_messages。',
           );
         }
-        const targetRooms = singleRoomId
-          ? [{ id: singleRoomId, name: (await ports.recentSnapshot(singleRoomId)).room.name }]
-          : (await listJoinedRooms(input.includeArchived === true))
-              .slice(0, MAX_FALLBACK_ROOMS)
-              .map(r => ({ id: r.id, name: r.name }));
+        const fromMs = input.from ? Date.parse(input.from) : undefined;
+        if (fromMs !== undefined && !Number.isFinite(fromMs)) {
+          throw new AgentGroupToolError('INVALID_ARGS', 'from 参数必须是有效的 ISO-8601 时间戳。');
+        }
+        const toMs = input.to ? Date.parse(input.to) : undefined;
+        if (toMs !== undefined && !Number.isFinite(toMs)) {
+          throw new AgentGroupToolError('INVALID_ARGS', 'to 参数必须是有效的 ISO-8601 时间戳。');
+        }
+        const allRooms = singleRoomId
+          ? [{ id: singleRoomId, name: (await listJoinedRooms(true)).find(r => r.id === singleRoomId)?.name ?? '' }]
+          : (await listJoinedRooms(input.includeArchived === true)).map(r => ({ id: r.id, name: r.name }));
+        const targetRooms = singleRoomId ? allRooms : allRooms.slice(0, MAX_FALLBACK_ROOMS);
+        const omittedRooms = singleRoomId ? [] : allRooms.slice(MAX_FALLBACK_ROOMS);
 
-        const collected: Array<{ group_id: string; group_name: string; raw: Message; snap: Snapshot }> = [];
+        const emptyMembers: Member[] = [];
+        const collected: Array<{ group_id: string; group_name: string; raw: Message }> = [];
+        const failedRooms: Array<{ group_id: string; group_name: string; error: unknown }> = [];
+        let singleRoomRawCount = 0;
+        let singleRoomTailSeq: string | null = null;
+
         await Promise.all(
           targetRooms.map(async room => {
-            const [snap, rows] = await Promise.all([
-              ports.recentSnapshot(room.id).catch(() => null),
-              ports.api<Message[]>(
+            try {
+              const rows = await ports.api<Message[]>(
                 `/conversations/${room.id}/search?${new URLSearchParams({
                   q,
                   limit: String(limit),
                   ...(input.cursor && /^\d+$/.test(input.cursor) ? { before: input.cursor } : {}),
                 })}`,
-              ).catch(() => [] as Message[]),
-            ]);
-            if (!snap) return;
-            const visible = ports.projection.shownMessages(rows, snap.members, snap.room.assistant_device_id ?? null);
-            for (const msg of visible) {
-              if (authorId && msg.authorId !== authorId) continue;
-              if (mentionedActorId && !msg.mentions?.includes(mentionedActorId)) continue;
-              if (input.threadRootId && msg.threadRootId !== input.threadRootId && msg.id !== input.threadRootId) continue;
-              if (input.scope === 'main' && msg.threadRootId !== null) continue;
-              if (input.scope === 'threads' && msg.threadRootId === null) continue;
-              collected.push({ group_id: room.id, group_name: snap.room.name, raw: msg, snap });
+              );
+              if (singleRoomId) {
+                singleRoomRawCount = rows.length;
+                singleRoomTailSeq = rows.at(-1)?.seq ?? null;
+              }
+              const visible = ports.projection.shownMessages(rows, emptyMembers, null);
+              for (const msg of visible) {
+                if (authorId && msg.authorId !== authorId) continue;
+                if (mentionedActorId && !msg.mentions?.includes(mentionedActorId)) continue;
+                if (input.threadRootId && msg.threadRootId !== input.threadRootId && msg.id !== input.threadRootId)
+                  continue;
+                if (input.scope === 'main' && msg.threadRootId !== null) continue;
+                if (input.scope === 'threads' && msg.threadRootId === null) continue;
+                const msgHasMedia = !msg.deleted && msg.content.some(block => block.type === 'media');
+                if (input.hasMedia === true && !msgHasMedia) continue;
+                if (input.hasMedia === false && msgHasMedia) continue;
+                const createdMs = Date.parse(msg.createdAt);
+                if (fromMs !== undefined && !(createdMs >= fromMs)) continue;
+                if (toMs !== undefined && !(createdMs <= toMs)) continue;
+                collected.push({ group_id: room.id, group_name: room.name, raw: msg });
+              }
+            } catch (error) {
+              failedRooms.push({ group_id: room.id, group_name: room.name, error });
             }
           }),
         );
-        collected.sort((a, b) => Date.parse(b.raw.createdAt) - Date.parse(a.raw.createdAt));
+
+        if (targetRooms.length > 0 && failedRooms.length === targetRooms.length) {
+          throw failedRooms[0]!.error;
+        }
+
+        if (singleRoomId) {
+          collected.sort((a, b) => {
+            const diff = BigInt(b.raw.seq) - BigInt(a.raw.seq);
+            return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+          });
+        } else {
+          collected.sort((a, b) => Date.parse(b.raw.createdAt) - Date.parse(a.raw.createdAt));
+        }
         const sliced = collected.slice(0, limit);
+        const incomplete = omittedRooms.length > 0 || failedRooms.length > 0;
         return {
           hits: sliced.map(entry => ({
             group_id: entry.group_id,
             group_name: entry.group_name,
-            message: projectMessage(
-              entry.group_id,
-              entry.raw,
-              entry.snap.members,
-              entry.snap.room.assistant_device_id ?? null,
-            ),
+            message: projectMessage(entry.group_id, entry.raw, emptyMembers, null),
             context_before: [],
             context_after: [],
           })),
-          next_cursor: singleRoomId && sliced.length === limit ? sliced.at(-1)!.raw.seq : null,
+          next_cursor: singleRoomId && singleRoomRawCount === limit ? singleRoomTailSeq : null,
           server_search: false,
+          ...(incomplete
+            ? {
+                incomplete: true,
+                searched_group_count: targetRooms.length - failedRooms.length,
+                total_group_count: allRooms.length,
+                ...(omittedRooms.length > 0
+                  ? {
+                      omitted_group_count: omittedRooms.length,
+                      omitted_group_ids: omittedRooms.slice(0, 20).map(r => r.id),
+                    }
+                  : {}),
+                ...(failedRooms.length > 0
+                  ? {
+                      failed_groups: failedRooms.map(entry => {
+                        const mapped = mapToolError(entry.error);
+                        return {
+                          group_id: entry.group_id,
+                          group_name: entry.group_name,
+                          error_code: mapped.ok ? 'CHAT_ERROR' : mapped.errorCode,
+                          message: mapped.ok ? '群消息搜索失败。' : mapped.message,
+                          ...(!mapped.ok && mapped.data?.retry_after_ms !== undefined
+                            ? { retry_after_ms: mapped.data.retry_after_ms }
+                            : {}),
+                        };
+                      }),
+                    }
+                  : {}),
+              }
+            : {}),
         };
       }),
 
@@ -853,10 +952,20 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(input.beforeSeq ? { before: input.beforeSeq } : {}),
         });
         const page = await readChatMessages(ports.api, roomId, params);
-        const roots = ports.projection
+        const allRoots = ports.projection
           .shownMessages(page, s.members, assistantDevice)
           .filter(m => !m.threadRootId && !m.deleted && (m.replyCount ?? 0) > 0)
-          .slice(0, limit);
+          .sort((a, b) => {
+            const diff = BigInt(b.seq) - BigInt(a.seq);
+            return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+          });
+        const hasUnreturnedRoots = allRoots.length > limit;
+        const roots = hasUnreturnedRoots ? allRoots.slice(0, limit) : allRoots;
+        const nextBeforeSeq = hasUnreturnedRoots
+          ? roots.at(-1)?.seq ?? null
+          : page.length === 100
+            ? page.at(-1)?.seq ?? null
+            : null;
         return {
           group_id: roomId,
           group_name: s.room.name,
@@ -868,7 +977,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             root_message: projectMessage(roomId, root, s.members, assistantDevice),
             latest_reply: null,
           })),
-          next_before_seq: page.length === 100 ? page.at(-1)?.seq ?? null : null,
+          next_before_seq: nextBeforeSeq,
         };
       }),
 
@@ -885,6 +994,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           : null;
         const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, input.mentionAll);
         const caps = ports.caps();
+        await assertBeforeWrite(input.beforeWrite);
         const posted = await ports.api<{ id: string; seq?: string }>(`/conversations/${roomId}/messages`, 'POST', {
           operationId,
           content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), { type: 'text', text }],
@@ -930,6 +1040,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const operationId = input.idempotencyKey ?? randomUUID();
         const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, false);
         const caps = ports.caps();
+        await assertBeforeWrite(input.beforeWrite);
         const posted = await ports.api<{ id: string; seq?: string }>(`/conversations/${roomId}/messages`, 'POST', {
           operationId,
           threadRootId: rootId,
@@ -937,36 +1048,53 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           mentions: mentionPayload.recipients,
           ...(caps.independentReplies ? { independentReplies: true } : {}),
         });
+        ports.changed(roomId);
 
+        let sharedToMain = false;
         let sharedMessageId: string | null = null;
+        let shareError: Record<string, unknown> | undefined;
         if (input.alsoShareToMain) {
-          const replySource = await readSingleMessage(roomId, posted.id);
-          if (replySource && isShareableThreadReply(replySource)) {
-            const authorMember = s.members.find(m => m.id === replySource.authorId);
-            const card = buildBotGroupThreadShareCard({
-              messageId: replySource.id,
-              threadRootId: rootId,
-              authorName: authorMember ? ports.projection.memberName(authorMember, s.members) : replySource.author.name,
-              text:
-                threadPreviewText(replySource) ||
-                threadPreviewAttachments(replySource, attachmentLabel)
-                  .map(file => file.name)
-                  .join(', '),
-            });
-            try {
+          const shareOperationId = botGroupThreadShareOperationId(posted.id);
+          try {
+            const replySource = await readSingleMessage(roomId, posted.id);
+            if (!replySource || !isShareableThreadReply(replySource)) {
+              shareError = {
+                code: 'SHARE_UNAVAILABLE',
+                message: '话题回复已发送，但读取回复快照失败或暂不支持转发到主群。',
+                retryable: !replySource,
+                share_operation_id: shareOperationId,
+              };
+            } else {
+              const authorMember = s.members.find(m => m.id === replySource.authorId);
+              const card = buildBotGroupThreadShareCard({
+                messageId: replySource.id,
+                threadRootId: rootId,
+                authorName: authorMember ? ports.projection.memberName(authorMember, s.members) : replySource.author.name,
+                text:
+                  threadPreviewText(replySource) ||
+                  threadPreviewAttachments(replySource, attachmentLabel)
+                    .map(file => file.name)
+                    .join(', '),
+              });
+              await assertBeforeWrite(input.beforeWrite);
               const shared = await ports.api<{ id: string }>(`/conversations/${roomId}/messages`, 'POST', {
-                operationId: botGroupThreadShareOperationId(replySource.id),
+                operationId: shareOperationId,
                 content: [card],
                 mentions: [ports.selfId()],
               });
+              sharedToMain = true;
               sharedMessageId = shared.id;
-            } catch (error) {
-              if (!(error instanceof ChatResponseError && error.message === 'OPERATION_CONFLICT')) throw error;
+              ports.changed(roomId);
+            }
+          } catch (error) {
+            if (error instanceof ChatResponseError && error.message === 'OPERATION_CONFLICT') {
+              sharedToMain = true;
+            } else {
+              shareError = mapShareFailure(error, shareOperationId);
             }
           }
         }
 
-        ports.changed(roomId);
         return {
           group_id: roomId,
           group_name: s.room.name,
@@ -975,7 +1103,13 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(posted.seq ? { seq: posted.seq } : {}),
           created_new_thread: createdNewThread,
           author_actor_id: ports.selfId(),
-          ...(input.alsoShareToMain ? { shared_main_message_id: sharedMessageId } : {}),
+          ...(input.alsoShareToMain
+            ? {
+                shared_to_main: sharedToMain,
+                shared_main_message_id: sharedMessageId,
+                ...(shareError ? { share_error: shareError } : {}),
+              }
+            : {}),
         };
       }),
 
@@ -987,6 +1121,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
         const messageId = chatId.parse(input.messageId);
         const emoji = z.string().trim().min(1).max(128).parse(input.emoji);
+        await assertBeforeWrite(input.beforeWrite);
         await ports.api(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', {
           operationId: randomUUID(),
           emoji,

@@ -2948,7 +2948,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     changed,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     resolveGroup,
-    recentSnapshot: roomId => recentSnapshot(roomId, true),
+    recentSnapshot: roomId => recentSnapshot(roomId, false),
     quoteSnapshot,
     readMessage,
     projection: {
