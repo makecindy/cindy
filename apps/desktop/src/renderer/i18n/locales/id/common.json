@@ -15878,7 +15878,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Membuat worktree · input dinonaktifkan",
       "subtitle": "Branch tujuan {{branch}} · terbuka otomatis setelah selesai",
-      "elapsed": "Sudah menunggu {{duration}}"
+      "elapsed": "Sudah menunggu {{duration}}",
+      "progressCloningFiles": "Mengkloning {{count}} berkas",
+      "progressCloning": "Mengkloning berkas",
+      "progressCheckout": "Melakukan checkout",
+      "progressRefreshingIndex": "Menyegarkan indeks"
     },
     "worktree": {
       "detecting": "Mendeteksi lingkungan…",

@@ -77,6 +77,8 @@ export interface StartMultiboxAutoUpdateOptions {
   checkIntervalMs?: number;
   /** Optional overrides passed to each scheduled check (mainly for deterministic tests). */
   checkOptions?: Omit<RunMultiboxAutoUpdateOptions, 'stateDir' | 'checkIntervalMs'>;
+  /** Optional observer invoked after each scheduled pass settles (mainly for deterministic tests). */
+  onPassComplete?: (info: { outcome?: MultiboxAutoUpdateOutcome; nextDelayMs: number | null }) => void;
 }
 
 export function getMultiboxAutoUpdateStatePath(stateDir: string): string {
@@ -333,7 +335,9 @@ async function runScheduledPass(handle: SchedulerHandle): Promise<void> {
   const intervalMs = handle.options.checkIntervalMs ?? DEFAULT_MULTIBOX_UPDATE_INTERVAL_MS;
   const stateDir = handle.options.getStateDir();
   if (handle.options.isReady && !handle.options.isReady()) {
-    scheduleNext(handle, Math.max(MIN_SCHEDULED_INTERVAL_MS, intervalMs));
+    const nextDelay = Math.max(MIN_SCHEDULED_INTERVAL_MS, intervalMs);
+    scheduleNext(handle, nextDelay);
+    handle.options.onPassComplete?.({ nextDelayMs: nextDelay });
     return;
   }
   let outcome: MultiboxAutoUpdateOutcome | undefined;
@@ -350,9 +354,14 @@ async function runScheduledPass(handle: SchedulerHandle): Promise<void> {
     );
   }
   if (activeScheduler !== handle) return;
-  if (outcome?.status === 'disabled') return;
+  if (outcome?.status === 'disabled') {
+    handle.options.onPassComplete?.({ outcome, nextDelayMs: null });
+    return;
+  }
   const nextDelay = await computeNextDelayMs(handle, stateDir, intervalMs, outcome);
+  if (activeScheduler !== handle) return;
   scheduleNext(handle, nextDelay);
+  handle.options.onPassComplete?.({ outcome, nextDelayMs: nextDelay });
 }
 
 /**

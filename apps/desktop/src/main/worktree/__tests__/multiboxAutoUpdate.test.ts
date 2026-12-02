@@ -255,12 +255,20 @@ describe('multiboxAutoUpdate', () => {
   // Real entry: startMultiboxAutoUpdate; unit tier with fake timers.
   it('runs the first periodic check on time after the startup check and resumes persisted cooldown accurately', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
-    const waitUntilScheduled = async (predicate: () => boolean) => {
-      for (let i = 0; i < 200; i += 1) {
-        if (predicate() && vi.getTimerCount() > 0) return;
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      throw new Error('timed out waiting for scheduled auto-update pass to reschedule');
+    type PassResult = { outcome?: { status: string }; nextDelayMs: number | null };
+    const completedPasses: PassResult[] = [];
+    const waiters: Array<(result: PassResult) => void> = [];
+    const onPassComplete = (info: PassResult) => {
+      const waiter = waiters.shift();
+      if (waiter) waiter(info);
+      else completedPasses.push(info);
+    };
+    const nextPass = (): Promise<PassResult> => {
+      const buffered = completedPasses.shift();
+      if (buffered) return Promise.resolve(buffered);
+      return new Promise<PassResult>((resolve) => {
+        waiters.push(resolve);
+      });
     };
     try {
       const startEpoch = 100_000_000;
@@ -275,6 +283,7 @@ describe('multiboxAutoUpdate', () => {
         getStateDir: () => stateDir,
         startupDelayMs: 45_000,
         checkIntervalMs: 6 * 60 * 60_000,
+        onPassComplete,
         checkOptions: {
           allowInTest: true,
           now: () => Date.now(),
@@ -287,12 +296,18 @@ describe('multiboxAutoUpdate', () => {
 
       // Startup pass at t = 45s.
       vi.advanceTimersByTime(45_000);
-      await waitUntilScheduled(() => execGit.mock.calls.length === 1);
+      expect(await nextPass()).toEqual({
+        outcome: { status: 'up-to-date', version: '0.1.14' },
+        nextDelayMs: 6 * 60 * 60_000,
+      });
       expect(execGit).toHaveBeenCalledTimes(1);
 
       // Next periodic pass at t = 45s + 6h must execute instead of hitting cooldown.
       vi.advanceTimersByTime(6 * 60 * 60_000);
-      await waitUntilScheduled(() => execGit.mock.calls.length === 2);
+      expect(await nextPass()).toEqual({
+        outcome: { status: 'up-to-date', version: '0.1.14' },
+        nextDelayMs: 6 * 60 * 60_000,
+      });
       expect(execGit).toHaveBeenCalledTimes(2);
 
       // Simulate restart 2h later: startup pass sees 4h remaining cooldown and reschedules for 4h.
@@ -302,6 +317,7 @@ describe('multiboxAutoUpdate', () => {
         getStateDir: () => stateDir,
         startupDelayMs: 45_000,
         checkIntervalMs: 6 * 60 * 60_000,
+        onPassComplete,
         checkOptions: {
           allowInTest: true,
           now: () => Date.now(),
@@ -313,12 +329,18 @@ describe('multiboxAutoUpdate', () => {
       });
 
       vi.advanceTimersByTime(45_000);
-      await waitUntilScheduled(() => true);
+      expect(await nextPass()).toEqual({
+        outcome: { status: 'skipped-cooldown' },
+        nextDelayMs: 4 * 60 * 60_000 - 45_000,
+      });
       expect(execGit).toHaveBeenCalledTimes(2);
 
       // Advance remaining 4h (minus the 45s startup delay already elapsed) -> third check fires.
       vi.advanceTimersByTime(4 * 60 * 60_000 - 45_000);
-      await waitUntilScheduled(() => execGit.mock.calls.length === 3);
+      expect(await nextPass()).toEqual({
+        outcome: { status: 'up-to-date', version: '0.1.14' },
+        nextDelayMs: 6 * 60 * 60_000,
+      });
       expect(execGit).toHaveBeenCalledTimes(3);
     } finally {
       stopMultiboxAutoUpdate();
