@@ -69,12 +69,19 @@ const strings = (value: unknown): string[] =>
 /** Any of the teammate's own chats manages it, like a task in its project; no caller-supplied Bot or connection config. */
 async function context(callerSessionId: string, opts?: { allowPaused?: boolean }) {
   const owner = activeOwnerScopeKey();
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
   const assertOwner = () => {
-    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner)
+    const liveClient = getDbClient();
+    if (
+      isAppSessionBoundaryPending() ||
+      activeOwnerScopeKey() !== owner ||
+      (db ? liveClient.drizzle !== db : liveClient !== dbClient)
+    ) {
       throw new Error('账号正在切换，请重试');
+    }
   };
   assertOwner();
-  const db = getDbClient().drizzle;
   const [row] = await db
     .select({
       botId: botProfiles.id,
@@ -330,36 +337,46 @@ async function selectBotCapability(input: Input & { id: string; joined: boolean 
 /** Host callbacks are bound at initialization, without importing the host singleton. */
 export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
   return {
-    async models(input: { callerSessionId: string; agentDeviceId?: string | null }) {
+    async models(input: { callerSessionId: string; agentDeviceId?: string | null; preSend?: () => void }) {
       try {
+        input.preSend?.();
         const ctx = await context(input.callerSessionId);
+        const preSend = () => {
+          input.preSend?.();
+          ctx.assertOwner();
+        };
+        preSend();
         const selection = await inspectTeammateModelChoices({
           agentDeviceId: input.agentDeviceId,
           includeLocations: true,
-          preSend: ctx.assertOwner,
+          preSend,
         });
         await ctx.refresh();
+        preSend();
         return { ok: true as const, ...selection };
       } catch (error) {
         return { ok: false as const, errorCode: 'MODEL_SETTINGS_UNAVAILABLE', message: '无法读取当前用户的默认模型和可用型号' };
       }
     },
-    async setDefaultModel(input: { callerSessionId: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }) {
+    async setDefaultModel(input: { callerSessionId: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast'; preSend?: () => void }) {
       try {
+        input.preSend?.();
         const ctx = await context(input.callerSessionId);
         const actionGuard = captureTaskActionSyncGuard();
         const preSend = () => {
+          input.preSend?.();
           ctx.assertOwner();
           actionGuard?.();
         };
+        preSend();
         const result = await changeAppDefaultModel(
           input.id,
           input.effort,
-          async () => { await ctx.refresh(); ctx.assertOwner(); await assertTaskActionCurrent(); },
+          async () => { await ctx.refresh(); preSend(); await assertTaskActionCurrent(); },
           input.fastMode,
           preSend,
         );
-        ctx.assertOwner();
+        preSend();
         return { ok: true as const, ...result };
       } catch (error) {
         return { ok: false as const, errorCode: 'MODEL_DEFAULT_NOT_CONFIRMED', message: '默认模型未确认保存；型号可能已停用、账号或选择已变化，请重新查询当前设置。' };

@@ -216,12 +216,16 @@ it.each([
   ['models', 'user', 'pending'],
   ['models', 'user', 'owner-changed'],
   ['models', 'user', 'db-changed'],
+  ['models', 'bot', 'unchanged'],
+  ['models', 'bot', 'db-changed'],
   ['models', undefined, 'db-changed'],
   ['models', undefined, 'plugin-revoked'],
   ['setDefaultModel', 'user', 'unchanged'],
   ['setDefaultModel', 'user', 'pending'],
   ['setDefaultModel', 'user', 'owner-changed'],
   ['setDefaultModel', 'user', 'db-changed'],
+  ['setDefaultModel', 'bot', 'unchanged'],
+  ['setDefaultModel', 'bot', 'db-changed'],
   ['setDefaultModel', 'user', 'action-revoked'],
   ['setDefaultModel', undefined, 'plugin-revoked'],
 ] as const)(
@@ -275,7 +279,18 @@ it.each([
         async () => { if (!actionAuthorized) throw new Error('TASK_ACTION_REVOKED'); },
         f.withAccountDataAccess,
         surfaces.resolveHelperSurface,
-        { botCapabilities: {} },
+        {
+          botCapabilities: {
+            models: async (input: { preSend?: () => void }) => {
+              await runRemoteTransport(input.preSend);
+              return { ok: true, current: null, available: [] };
+            },
+            setDefaultModel: async (input: { preSend?: () => void }) => {
+              await runRemoteTransport(input.preSend);
+              return { ok: true, current: null };
+            },
+          },
+        },
         async (opts: { preSend?: () => void }) => {
           await runRemoteTransport(opts.preSend);
           return { current: null, available: [] };

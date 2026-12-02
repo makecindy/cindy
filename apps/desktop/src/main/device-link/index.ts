@@ -2885,15 +2885,21 @@ export function onRemoteLinkClosed(deviceId: string, listener: () => void): () =
  */
 export async function openRemoteLink(
   deviceId: string,
-  opts?: { observed?: boolean },
+  opts?: { observed?: boolean; preSend?: () => void },
 ): Promise<LinkAcceptPayload> {
   assertNotStandby();
   assertRemoteControlTargetEnabled(deviceId);
+  opts?.preSend?.();
   if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
   // 自动 recover/probe 由 recoverLink + isProbeEligible 挡。presence / subscribe
   // 可以在对端重新授权后走这里接回；终态只在成功建链后清除,失败重试不得提前解闩。
   const existing = openLinkInFlight.get(deviceId);
-  if (existing) return existing;
+  if (existing) {
+    if (!opts?.preSend) return existing;
+    const accepted = await existing;
+    opts.preSend();
+    return accepted;
+  }
 
   // 取消代次:closeRemoteLink 无法 abort 已在等待上线的 promise,只能翻代;
   // 等待结束后复验代次,把「用户刚关闭的链路被迟到的建链重新建立」挡在发送前
@@ -2908,18 +2914,25 @@ export async function openRemoteLink(
     await responsivenessTracker.probeDevice(deviceId);
     assertNotStandby();
     assertRemoteControlTargetEnabled(deviceId);
+    opts?.preSend?.();
     if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
     const existingAfterProbe = openLinkInFlight.get(deviceId);
-    if (existingAfterProbe) return existingAfterProbe;
+    if (existingAfterProbe) {
+      if (!opts?.preSend) return existingAfterProbe;
+      const accepted = await existingAfterProbe;
+      opts.preSend();
+      return accepted;
+    }
   }
   const doOpen = async (): Promise<LinkAcceptPayload> => {
     await ensureOnlineForRequest(deviceId);
     // fail-closed 边界不得跨 await 失效:1.5s 等待期间用户可能已在设置里关闭
-    // 对该设备的控制(复验授权),或显式 CLOSE_LINK(复验取消代次)(review P1/P2)。
+    // 对该设备的控制(复验授权),显式 CLOSE_LINK(复验取消代次),或调用方已撤权/切账号。
     assertRemoteControlTargetEnabled(deviceId);
+    opts?.preSend?.();
     if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
@@ -2944,11 +2957,13 @@ export async function openRemoteLink(
     observed && responsivenessTracker
       ? responsivenessTracker.guardInvoke(deviceId, OPEN_LINK_OBSERVATION_CHANNEL, doOpen)
       : doOpen();
-  openLinkInFlight.set(deviceId, request);
-  const cleanup = (): void => {
-    if (openLinkInFlight.get(deviceId) === request) openLinkInFlight.delete(deviceId);
-  };
-  void request.then(cleanup, cleanup);
+  if (!opts?.preSend) {
+    openLinkInFlight.set(deviceId, request);
+    const cleanup = (): void => {
+      if (openLinkInFlight.get(deviceId) === request) openLinkInFlight.delete(deviceId);
+    };
+    void request.then(cleanup, cleanup);
+  }
   return request;
 }
 
@@ -3098,7 +3113,7 @@ async function remoteInvokeLive(
     const invokeClient = client;
     await ensureInvokeLinkReady(
       () => invokeClient.needsLinkRecovery(deviceId),
-      () => openRemoteLink(deviceId, { observed: false }),
+      () => openRemoteLink(deviceId, options?.preSend ? { observed: false, preSend } : { observed: false }),
       preSend,
     );
     return invokeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
@@ -3111,7 +3126,7 @@ async function remoteInvokeLive(
       // invoke 启动后发生的 CLOSE_LINK 无感知,必须由持有旧代次的这里拒绝。
       () => {
         preSend();
-        return openRemoteLink(deviceId, { observed: false });
+        return openRemoteLink(deviceId, options?.preSend ? { observed: false, preSend } : { observed: false });
       },
       () => assertRemoteControlTargetEnabled(deviceId),
       () => closeRemoteLink(deviceId),
@@ -3291,7 +3306,10 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
 async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean }): Promise<InvokeResultPayload> {
   options?.preSend?.();
   if (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId)) {
-    assertBackgroundLinkAccepted(await openRemoteLink(deviceId), {
+    const accepted = options?.preSend
+      ? await openRemoteLink(deviceId, { preSend: options.preSend })
+      : await openRemoteLink(deviceId);
+    assertBackgroundLinkAccepted(accepted, {
       hasOutboundSubscriptions: () => snapshotSubscriptions(deviceId).length > 0,
       closeLink: () => closeRemoteLink(deviceId),
     });

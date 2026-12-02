@@ -6434,4 +6434,78 @@ describe('Bot capability Skill catalog', () => {
     expect(order).toEqual(['prepare', 'list']);
     expect(result.skill.map((entry) => entry.name)).toContain('release-check');
   });
+
+  // 依据：PR #14634 第八轮复审 P2 回归（伙伴 models / setDefaultModel / updateProfile 远程目录读取须绑定原 DB 实例，同账号换 DB 后须在发包前拦截）。
+  // 覆盖缺口：此前 botCapabilityService context().assertOwner 仅检查 activeOwnerScopeKey，不比较 DB 实例。
+  // 最小失败输入（db）：保持 ownerScopeKey 不变、等待远程目录期间替换 h.db 为新实例，断言三类入口返回 ok:false 且模拟传输发送为 0。
+  it.each(['models', 'setDefaultModel', 'updateProfile'] as const)(
+    'blocks %s remote catalog send when the DB instance changes under the same account',
+    async (op) => {
+      const canonical = await invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      const sessionId = canonical.session.id as string;
+      const service = createBotCapabilityService(capabilityDeps);
+      const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+      const remoteChoiceId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'peer-b']);
+
+      const enteredWait = Promise.withResolvers<void>();
+      const releaseWait = Promise.withResolvers<void>();
+      const transportSend = vi.fn();
+      const simulateRemoteSend = async (preSend?: () => void) => {
+        preSend?.();
+        enteredWait.resolve();
+        await releaseWait.promise;
+        preSend?.();
+        transportSend();
+      };
+
+      const inspectSpy = vi.spyOn(control, 'inspectTeammateModelChoices').mockImplementation(async (options) => {
+        await simulateRemoteSend(options?.preSend);
+        return { current: null, location: 'peer-b', available: [] };
+      });
+      const changeSpy = vi.spyOn(control, 'changeAppDefaultModel').mockImplementation(
+        async (_id, _effort, _assertCaller, _fastMode, preSend) => {
+          await simulateRemoteSend(preSend);
+          return {
+            current: {
+              harness: 'claude',
+              providerId: 'anthropic',
+              model: 'claude-sonnet-4-6',
+              effort: '',
+              fastMode: false,
+              agentDeviceId: 'peer-b',
+            },
+          };
+        },
+      );
+
+      const originalDb = h.db;
+      const replacementSqlite = new Database(':memory:');
+      try {
+        const pending = op === 'models'
+          ? service.models({ callerSessionId: sessionId, agentDeviceId: 'peer-b' })
+          : op === 'setDefaultModel'
+            ? service.setDefaultModel({ callerSessionId: sessionId, id: remoteChoiceId })
+            : service.updateProfile({
+              callerSessionId: sessionId,
+              expectedVersion: 1,
+              modelChain: [{ id: remoteChoiceId }],
+            });
+
+        await enteredWait.promise;
+        // Same account (h.ownerScopeKey unchanged), new DB instance.
+        h.db = drizzle(replacementSqlite);
+        releaseWait.resolve();
+
+        expect(await pending).toMatchObject({ ok: false });
+        expect(transportSend).not.toHaveBeenCalled();
+      } finally {
+        h.db = originalDb;
+        replacementSqlite.close();
+        inspectSpy.mockRestore();
+        changeSpy.mockRestore();
+      }
+    },
+  );
 });

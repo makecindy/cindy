@@ -2023,7 +2023,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';
             if (callerSessionId && (surface === 'bot' || surface === 'bot-main')) {
               if (!deps.botCapabilities.models) throw new Error('HOST_NOT_READY');
-              return deps.botCapabilities.models({ callerSessionId, ...(agentDeviceId !== undefined ? { agentDeviceId } : {}) });
+              return deps.botCapabilities.models({ callerSessionId, ...(agentDeviceId !== undefined ? { agentDeviceId } : {}), preSend });
             }
             await assertCurrent();
             return {
@@ -2048,7 +2048,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';
             if (callerSessionId && (surface === 'bot' || surface === 'bot-main')) {
               if (!deps.botCapabilities.setDefaultModel) throw new Error('HOST_NOT_READY');
-              return deps.botCapabilities.setDefaultModel({ callerSessionId, id, effort, fastMode });
+              return deps.botCapabilities.setDefaultModel({ callerSessionId, id, effort, fastMode, preSend });
             }
             await assertCurrent();
             await assertTaskActionCurrent();
