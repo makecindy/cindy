@@ -3193,21 +3193,21 @@ struct DetailGroupPicker: View {
           .padding(.horizontal, 6)
           .background {
             if active {
-              RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Palette.segmentThumb)
-                .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
                 .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
                 .matchedGeometryEffect(id: "detail-group-thumb", in: pillSpace)
             }
           }
-          .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+          .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
       }
     }
     .padding(3)
-    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Palette.ink5))
+    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.ink5))
   }
 }
 

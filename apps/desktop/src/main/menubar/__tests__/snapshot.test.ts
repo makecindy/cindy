@@ -632,9 +632,23 @@ describe('plugin engine menubar and widget projection', () => {
     expect(isLowOnEverything(input([source]))).toBe(true);
   });
 
-  // review:多组周窗口的详情图例保留插件原始标签;仅靠标签分类的 5h 窗口不显示成 0 小时。
+  // review:单池（未触发多池分组）的已分类插件保留原始标签且 5h 窗口不显示成 0 小时；跨多池 3+ 窗口进入模型池分组，同样不显示成 0 小时。
   it('#14509: detail legend keeps original plugin labels for classified windows', () => {
-    const source = pluginEngineSource(
+    const singlePool = pluginEngineSource(
+      { key: 'agy:single', providerId: 'acp-plugin:agy:single', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const singleView = buildMenubarView(input([singlePool]));
+    expect(singleView.details[singlePool.id].groups).toBeUndefined();
+    expect(singleView.details[singlePool.id].legend.map((item) => item.label)).toEqual([
+      'Gemini Models · 5h 40%', 'Gemini Models · weekly 80%',
+    ]);
+
+    const multiPool = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
       { updatedAt: NOW, windows: [
         { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
@@ -643,9 +657,13 @@ describe('plugin engine menubar and widget projection', () => {
       ] },
       NOW,
     );
-    const view = buildMenubarView(input([source]));
-    expect(view.details[source.id].legend.map((item) => item.label)).toEqual([
-      'Gemini Models · 5h 40%', 'Gemini Models · weekly 80%', 'Claude and GPT models · weekly 60%',
+    const multiView = buildMenubarView(input([multiPool]));
+    expect(multiView.details[multiPool.id].groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '40%'],
+      ['Claude & GPT', '60%'],
+    ]);
+    expect(multiView.details[multiPool.id].legend.map((item) => item.label)).toEqual([
+      'Weekly 80%', '5-hour 40%',
     ]);
   });
 
@@ -716,30 +734,30 @@ describe('plugin engine menubar and widget projection', () => {
   });
 
   // Unit: multi-pool plugin engines (e.g. Antigravity Gemini + Claude & GPT × weekly/5h) previously
-  // stacked 4 identical gray rings that collided with the center caption and truncated all legend items.
-  // Minimal failing input: 4 `<pool> · <period>` custom windows across 2 pools with an unstarted 5h window.
+  // stacked 4 identical gray rings that collided with the center caption and truncated all legend items;
+  // pluginEngineSource also classifies weekly/5h labels into week/session while keeping displayLabel.
+  // Minimal failing input: 4 `<pool> · <period>` windows constructed via pluginEngineSource across 2 pools.
   it('groups multi-pool plugin windows into two-ring tabs and preserves widget color compatibility', () => {
     const antigravity: MenubarSubscriptionInput = {
-      kind: 'subscription',
+      ...pluginEngineSource(
+        { key: 'antigravity', providerId: 'acp-plugin:antigravity', name: 'Antigravity' },
+        {
+          updatedAt: NOW - 3 * 60_000,
+          windows: [
+            { label: 'Gemini Models · 5h', remainingPercent: 96, resetsAt: NOW + 4 * HOUR },
+            { label: 'Gemini Models · weekly', remainingPercent: 94, resetsAt: NOW + 6 * DAY },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 92, resetsAt: NOW + 5 * DAY },
+            { label: 'Claude and GPT models · 5h', remainingPercent: 100 },
+          ],
+        },
+        NOW,
+        'grok-bot',
+      ),
       id: 'remote:grok-bot:antigravity',
-      providerId: 'acp-plugin:antigravity',
-      family: 'plugin',
-      logoSvg: familyLogo('plugin'),
-      brand: 'Antigravity',
-      account: null,
-      plan: null,
       device: { id: 'grok-bot', name: 'grok-bot' },
-      windows: [
-        { kind: 'custom', label: 'Gemini Models · 5h', usedPercent: 4, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 0 },
-        { kind: 'custom', label: 'Gemini Models · weekly', usedPercent: 6, resetsAtMs: NOW + 6 * DAY, windowMinutes: 0 },
-        { kind: 'custom', label: 'Claude and GPT models · weekly', usedPercent: 8, resetsAtMs: NOW + 5 * DAY, windowMinutes: 0 },
-        { kind: 'custom', label: 'Claude and GPT models · 5h', usedPercent: 0, resetsAtMs: null, windowMinutes: 0 },
-      ],
-      credits: null,
-      creditsUnlimited: false,
-      prepaidUsd: null,
-      updatedAtMs: NOW - 3 * 60_000,
     };
+    // Verify the test exercises the real classified week/session windows emitted by pluginEngineSource.
+    expect(antigravity.windows.map((window) => window.kind)).toEqual(['session', 'week', 'week', 'session']);
     const view = buildMenubarView(input([antigravity]));
     const detail = view.details[antigravity.id];
     expect(detail.defaultGroupId).toBe('claude and gpt models');

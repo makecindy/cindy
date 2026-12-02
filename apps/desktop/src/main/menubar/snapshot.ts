@@ -377,26 +377,31 @@ function compactPoolLabel(raw: string): string {
   return withoutSuffix.replace(/\s+and\s+/gi, ' & ');
 }
 
-function periodSortRank(periodRaw: string, windowMinutes: number): number {
+function periodSortRank(periodRaw: string, window: MenubarWindowInput): number {
+  if (window.kind === 'week') return 0;
+  if (window.kind === 'session') return 1;
   const lower = periodRaw.trim().toLowerCase();
   if (/^(weekly|week|7d)$/.test(lower)) return 0;
   if (/^\d+\s*h(?:ours?)?$/.test(lower)) return 1;
-  if (windowMinutes >= 7 * 24 * 60) return 0;
-  if (windowMinutes > 0 && windowMinutes < 24 * 60) return 1;
+  if (window.windowMinutes >= 7 * 24 * 60) return 0;
+  if (window.windowMinutes > 0 && window.windowMinutes < 24 * 60) return 1;
   return 2;
 }
 
 /**
- * Splits multi-pool custom windows ("Gemini Models · weekly", "Gemini Models · 5h",
+ * Splits multi-pool plugin windows ("Gemini Models · weekly", "Gemini Models · 5h",
  * "Claude and GPT models · weekly", …) into per-pool ring groups once 3+ windows exist.
+ * Accepts classified plugin windows (`displayLabel` / `family === 'plugin'`) as well as
+ * `custom` windows, while leaving built-in harnesses (Claude, Codex, Kimi, …) untouched.
  * Returns null unless every window carries a `<pool> · <period>` label and at least 2 pools appear.
  */
-function groupPoolWindows(windows: WindowState[]): WindowPoolGroup[] | null {
+function groupPoolWindows(family: MenubarFamily, windows: WindowState[]): WindowPoolGroup[] | null {
   if (windows.length < 3) return null;
   const groups = new Map<string, WindowPoolGroup>();
   for (const state of windows) {
-    if (state.window.kind !== 'custom') return null;
-    const parts = splitCustomWindowLabel(state.window.label);
+    const pluginLabeled = family === 'plugin' || state.window.kind === 'custom' || Boolean(state.window.displayLabel?.trim());
+    if (!pluginLabeled) return null;
+    const parts = splitCustomWindowLabel(state.window.displayLabel ?? state.window.label);
     if (!parts) return null;
     const id = parts.groupName.toLowerCase();
     let group = groups.get(id);
@@ -410,7 +415,7 @@ function groupPoolWindows(windows: WindowState[]): WindowPoolGroup[] | null {
   return [...groups.values()].map((group) => ({
     ...group,
     entries: [...group.entries].sort(
-      (a, b) => periodSortRank(a.periodRaw, a.state.window.windowMinutes) - periodSortRank(b.periodRaw, b.state.window.windowMinutes),
+      (a, b) => periodSortRank(a.periodRaw, a.state.window) - periodSortRank(b.periodRaw, b.state.window),
     ),
   }));
 }
@@ -1149,7 +1154,7 @@ class Builder {
       };
     }
     const colors = FAMILY_COLORS[source.family];
-    const poolGroups = groupPoolWindows(state.windows);
+    const poolGroups = groupPoolWindows(source.family, state.windows);
     if (poolGroups) {
       return this.groupedSubscriptionDetail(source, title, poolGroups, colors, resets, actionLabel, action);
     }
