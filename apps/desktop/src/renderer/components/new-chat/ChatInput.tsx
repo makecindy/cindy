@@ -2581,7 +2581,7 @@ export function ChatInput({
           const text = clipboard.getData('text/plain');
           if (
             text.length <= LONG_PASTE_MAX_CHARS ||
-            clipboard.getData('text/html') ||
+            htmlCarriesOwnChipMarkup(clipboard.getData('text/html')) ||
             Array.from(clipboard.items).some((item) => item.kind === 'file')
           ) return false;
 

@@ -1270,7 +1270,7 @@ it('inserts queued folders into the mounted editor when the real attachment hook
 
 // #14926, unit: the real clipboard event above the chip limit used to insert
 // ordinary paragraphs. Verify the bounded composer and the exact send payload.
-it('folds oversized plain clipboard text and sends the original with its display range', async () => {
+it.each([false, true])('folds oversized clipboard text (HTML advertised: %s) and sends the original with its display range', async (withHtml) => {
   supplyRangeGeometry();
   h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
   const onSend = vi.fn().mockResolvedValue(true);
@@ -1280,7 +1280,11 @@ it('folds oversized plain clipboard text and sends the original with its display
   await waitFor(() => expect(h.editor).not.toBeNull());
   const original = `\r\nstart\r\n${'x'.repeat(2_000_000)}\r\n\r\nend\r\n`;
   fireEvent.paste(h.editor!.view.dom, {
-    clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? original : '' },
+    clipboardData: {
+      items: [],
+      getData: (type: string) =>
+        type === 'text/plain' ? original : type === 'text/html' && withHtml ? `<pre>${original}</pre>` : '',
+    },
   });
   await waitFor(() => expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull());
   const chips = view.container.querySelectorAll('[data-pasted-text-chip]');
