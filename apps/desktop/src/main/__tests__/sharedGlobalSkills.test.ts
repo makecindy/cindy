@@ -811,6 +811,63 @@ describe('prepareSharedProjectSkillLinks', () => {
     expect(result.warnings.some((warning) => warning.includes('deep-link'))).toBe(true);
     expect(await fs.readlink(userLink)).toBe(externalTarget);
   });
+
+  // Unit regression (maker:list-agent-skills project-links perf): warm repeated project
+  // reads must reuse the fingerprint-verified completion without re-resolving every skill
+  // entry, while immediately invalidating on added skills, SKILL.md appearing in an
+  // existing subdirectory, or deleted skills.
+  it('reuses unchanged project link fingerprints and invalidates immediately on skill add/edit-dir/delete', async () => {
+    const workingDir = await makeTmpDir();
+    const paths = sharedProjectSkillsPaths(workingDir);
+    await writeSkill(paths.claudeSkillsDir, 'alpha');
+    const pendingDir = path.join(paths.claudeSkillsDir, 'pending-skill');
+    await fs.mkdir(pendingDir, { recursive: true });
+
+    const first = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(first.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'alpha'), path.join(paths.claudeSkillsDir, 'alpha'))).toBe(true);
+
+    // Settled read populates the fingerprint cache; mutating runs never cache.
+    const settled = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(settled.changed).toBe(false);
+
+    // Warm repeat: unchanged fingerprint avoids per-skill realpath resolution.
+    const realpathSpy = vi.spyOn(fs, 'realpath');
+    try {
+      const warm = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(warm.changed).toBe(false);
+      expect(realpathSpy).not.toHaveBeenCalled();
+    } finally {
+      realpathSpy.mockRestore();
+    }
+
+    // 1) Adding a brand new skill invalidates immediately.
+    await writeSkill(paths.claudeSkillsDir, 'beta');
+    const afterAdd = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(afterAdd.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'beta'), path.join(paths.claudeSkillsDir, 'beta'))).toBe(true);
+
+    // 2) Creating SKILL.md inside a previously empty watched subdir invalidates immediately.
+    await fs.writeFile(path.join(pendingDir, 'SKILL.md'), '---\nname: pending-skill\n---\nbody\n', 'utf8');
+    const afterPending = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(afterPending.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'pending-skill'), pendingDir)).toBe(true);
+
+    // 3) Deleting a skill while a mutation lease is held must not cache the skipped cleanup;
+    //    once the lease is released, the next call immediately removes the broken link.
+    await fs.rm(path.join(paths.claudeSkillsDir, 'beta'), { recursive: true, force: true });
+    const lease = (await acquireSharedSkillMutationLease(['beta']))!;
+    try {
+      const whileLocked = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(whileLocked.changed).toBe(false);
+      expect((await fs.lstat(path.join(paths.sharedSkillsDir, 'beta'))).isSymbolicLink()).toBe(true);
+    } finally {
+      await lease();
+    }
+    const afterDelete = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(afterDelete.changed).toBe(true);
+    await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'beta'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });
 
 describe('projectWorkingDirFromSkillPath', () => {

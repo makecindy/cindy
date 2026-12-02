@@ -1243,8 +1243,11 @@ export class ClaudeCodeAgent extends BaseAgent {
    * Skill 扫描 —— 走 scanClaudeSlashCommands (扫 ~/.claude/{commands,skills}),
    * 包装成新的 AgentSkillCommand 形状(kind='agent-skill')。
    */
-  private async managedSkillCommands(nativeNames: readonly string[] = []) {
-    const managed = await this.deps.getManagedSkills?.() ?? [];
+  private async managedSkillCommands(
+    nativeNames: readonly string[] = [],
+    preloadedManaged?: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>>,
+  ) {
+    const managed = preloadedManaged ?? await this.deps.getManagedSkills?.() ?? [];
     const counts = new Map<string, number>();
     for (const name of [...nativeNames, ...managed.map((skill) => skill.name)]) {
       counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -1263,9 +1266,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (!fileOps) throw new Error('Claude Code remote Skill discovery requires remote file operations');
       return scanRemoteClaudeSkills({ fileOps, workingDir: opts.workingDir });
     }
-    const raw = await scanClaudeSlashCommands(opts.workingDir);
+    const [raw, managed] = await Promise.all([
+      scanClaudeSlashCommands(opts.workingDir),
+      this.deps.getManagedSkills?.(),
+    ]);
     return {
-      skills: [...await this.managedSkillCommands(raw.map((item) => item.name)), ...raw.map((c) => ({
+      skills: [...await this.managedSkillCommands(raw.map((item) => item.name), managed), ...raw.map((c) => ({
         kind: 'agent-skill' as const,
         name: c.name,
         description: c.description,

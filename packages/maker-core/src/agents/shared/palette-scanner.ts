@@ -126,9 +126,72 @@ function extractDescription(raw: string): string | undefined {
   return firstLine?.slice(0, 200);
 }
 
-async function readMarkdownDescription(filePath: string): Promise<string | undefined> {
+const PALETTE_SCAN_CONCURRENCY = 4;
+const DESCRIPTION_CACHE_MAX_ENTRIES = 512;
+
+interface CachedDescriptionEntry {
+  stamp: string;
+  description: string | undefined;
+}
+
+/**
+ * Bounded LRU cache of extracted slash-command/skill descriptions, validated on
+ * every read against the file's `(dev, ino, size, mtimeNs, ctimeNs)` stat stamp.
+ */
+const markdownDescriptionCache = new Map<string, CachedDescriptionEntry>();
+
+type ConcurrencyLimiter = <T>(fn: () => Promise<T>) => Promise<T>;
+
+function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
+  const max = Math.max(1, limit);
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= max) {
+      await new Promise<void>((resolve) => queue.push(resolve));
+    }
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      const next = queue.shift();
+      if (next) next();
+    }
+  };
+}
+
+function mapWithLimiter<T, R>(
+  items: readonly T[],
+  limiter: ConcurrencyLimiter,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  return Promise.all(items.map((item, index) => limiter(() => fn(item, index))));
+}
+
+function statStamp(stat: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+async function readMarkdownDescription(
+  filePath: string,
+  knownStamp?: string,
+): Promise<string | undefined> {
   try {
-    return extractDescription(await fs.readFile(filePath, 'utf8'));
+    const stamp = knownStamp ?? statStamp(await fs.stat(filePath, { bigint: true }));
+    const cached = markdownDescriptionCache.get(filePath);
+    if (cached && cached.stamp === stamp) {
+      markdownDescriptionCache.delete(filePath);
+      markdownDescriptionCache.set(filePath, cached);
+      return cached.description;
+    }
+    const description = extractDescription(await fs.readFile(filePath, 'utf8'));
+    markdownDescriptionCache.delete(filePath);
+    markdownDescriptionCache.set(filePath, { stamp, description });
+    while (markdownDescriptionCache.size > DESCRIPTION_CACHE_MAX_ENTRIES) {
+      markdownDescriptionCache.delete(markdownDescriptionCache.keys().next().value!);
+    }
+    return description;
   } catch {
     return undefined;
   }
@@ -253,23 +316,23 @@ export async function scanClaudeAtResources(
 async function scanClaudeCommandFiles(
   dirPath: string,
   scope: 'global' | 'project',
+  limiter: ConcurrencyLimiter,
 ): Promise<AgentSlashCommand[]> {
-  if (!(await isDirectory(dirPath))) return [];
-  const results: AgentSlashCommand[] = [];
-  const entries = (await fs.readdir(dirPath, { withFileTypes: true }))
+  if (!(await limiter(() => isDirectory(dirPath)))) return [];
+  const entries = (await limiter(() => fs.readdir(dirPath, { withFileTypes: true })))
     .filter((ent) => ent.isFile() && ent.name.endsWith('.md'))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  for (const ent of entries) {
-    results.push({
+  return mapWithLimiter(entries, limiter, async (ent) => {
+    const filePath = path.join(dirPath, ent.name);
+    return {
       name: ent.name.replace(/\.md$/, ''),
-      description: await readMarkdownDescription(path.join(dirPath, ent.name)),
-      source: 'user',
-      path: path.join(dirPath, ent.name),
+      description: await readMarkdownDescription(filePath),
+      source: 'user' as const,
+      path: filePath,
       scope,
-    });
-  }
-  return results;
+    };
+  });
 }
 
 async function isSymlinkDirectory(target: string): Promise<boolean> {
@@ -280,10 +343,13 @@ async function isSymlinkDirectory(target: string): Promise<boolean> {
   }
 }
 
-async function findSkillFile(dir: string): Promise<string | null> {
+async function findSkillFile(dir: string): Promise<{ name: string; stamp: string } | null> {
   for (const name of ['SKILL.md', 'skill.md']) {
-    if (await fs.stat(path.join(dir, name)).then((stat) => stat.isFile()).catch(() => false)) {
-      return name;
+    try {
+      const stat = await fs.stat(path.join(dir, name), { bigint: true });
+      if (stat.isFile()) return { name, stamp: statStamp(stat) };
+    } catch {
+      // continue
     }
   }
   return null;
@@ -292,74 +358,126 @@ async function findSkillFile(dir: string): Promise<string | null> {
 async function scanClaudeSkillDirs(
   dirPath: string,
   scope: 'global' | 'project',
+  limiter: ConcurrencyLimiter,
 ): Promise<AgentSlashCommand[]> {
-  if (!(await isDirectory(dirPath))) return [];
-  const results: AgentSlashCommand[] = [];
-  const addSkill = async (subDir: string, name: string, skillFile: string): Promise<void> => {
-    const skillPath = path.join(subDir, skillFile);
-    results.push({
-      name,
-      description: await readMarkdownDescription(skillPath),
-      source: 'skill',
-      path: skillPath,
-      scope,
-    });
-  };
-  const entries = (await fs.readdir(dirPath, { withFileTypes: true }))
+  if (!(await limiter(() => isDirectory(dirPath)))) return [];
+  const entries = (await limiter(() => fs.readdir(dirPath, { withFileTypes: true })))
     .filter((ent) => (ent.isDirectory() || ent.isSymbolicLink())
       && !ent.name.startsWith('.')
       && !/\.bak\.\d+$/.test(ent.name))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  for (const ent of entries) {
-    const subDir = path.join(dirPath, ent.name);
-    const skillFile = await findSkillFile(subDir);
-    if (skillFile) {
-      await addSkill(subDir, ent.name, skillFile);
-      continue;
-    }
-    // Direct symlinked Skills remain supported; a symlinked namespace is not walked.
-    const isSymlink = ent.isSymbolicLink() || (ent.isDirectory() && await isSymlinkDirectory(subDir));
-    if (isSymlink || shouldPruneSkillScanDirectory(ent.name)) continue;
+  type TopOutcome =
+    | { kind: 'skill'; command: AgentSlashCommand }
+    | { kind: 'namespace'; subDir: string }
+    | { kind: 'ignore' };
 
-    // At most one namespace/author level: <root>/<namespace>/<skill>.
-    let nestedEntries;
-    try {
-      nestedEntries = await fs.readdir(subDir, { withFileTypes: true });
-    } catch {
-      continue;
+  const topOutcomes = await mapWithLimiter(
+    entries,
+    limiter,
+    async (ent): Promise<TopOutcome> => {
+      const subDir = path.join(dirPath, ent.name);
+      const skillFile = await findSkillFile(subDir);
+      if (skillFile) {
+        const skillPath = path.join(subDir, skillFile.name);
+        return {
+          kind: 'skill',
+          command: {
+            name: ent.name,
+            description: await readMarkdownDescription(skillPath, skillFile.stamp),
+            source: 'skill',
+            path: skillPath,
+            scope,
+          },
+        };
+      }
+      // Direct symlinked Skills remain supported; a symlinked namespace is not walked.
+      const isSymlink = ent.isSymbolicLink() || (ent.isDirectory() && await isSymlinkDirectory(subDir));
+      if (isSymlink || shouldPruneSkillScanDirectory(ent.name)) return { kind: 'ignore' };
+      return { kind: 'namespace', subDir };
+    },
+  );
+
+  const results: AgentSlashCommand[] = [];
+  const seenNames = new Set<string>();
+  const namespaces: string[] = [];
+  for (const outcome of topOutcomes) {
+    if (outcome.kind === 'skill') {
+      results.push(outcome.command);
+      seenNames.add(outcome.command.name);
+    } else if (outcome.kind === 'namespace') {
+      namespaces.push(outcome.subDir);
     }
-    for (const nested of nestedEntries
-      .filter((entry) => (entry.isDirectory() || entry.isSymbolicLink())
-        && !entry.name.startsWith('.')
-        && !/\.bak\.\d+$/.test(entry.name))
-      .sort((a, b) => a.name.localeCompare(b.name))) {
-      const nestedDir = path.join(subDir, nested.name);
-      // Direct Skills win over nested Skills with the same leaf name, matching
-      // the Desktop `/` panel; keep the first namespace when names collide.
-      if (results.some((result) => result.name === nested.name)) continue;
-      const nestedFile = await findSkillFile(nestedDir);
-      if (nestedFile) await addSkill(nestedDir, nested.name, nestedFile);
+  }
+
+  // At most one namespace/author level: <root>/<namespace>/<skill>.
+  const namespaceListings = await mapWithLimiter(
+    namespaces,
+    limiter,
+    async (subDir) => {
+      let nestedEntries;
+      try {
+        nestedEntries = await fs.readdir(subDir, { withFileTypes: true });
+      } catch {
+        return [] as Array<{ nestedDir: string; name: string }>;
+      }
+      return nestedEntries
+        .filter((entry) => (entry.isDirectory() || entry.isSymbolicLink())
+          && !entry.name.startsWith('.')
+          && !/\.bak\.\d+$/.test(entry.name))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((entry) => ({ nestedDir: path.join(subDir, entry.name), name: entry.name }));
+    },
+  );
+
+  const nestedCandidates: Array<{ nestedDir: string; name: string }> = [];
+  for (const listing of namespaceListings) {
+    for (const candidate of listing) {
+      if (seenNames.has(candidate.name)) continue;
+      nestedCandidates.push(candidate);
     }
+  }
+
+  const nestedCommands = await mapWithLimiter(
+    nestedCandidates,
+    limiter,
+    async (candidate): Promise<AgentSlashCommand | null> => {
+      const nestedFile = await findSkillFile(candidate.nestedDir);
+      if (!nestedFile) return null;
+      const skillPath = path.join(candidate.nestedDir, nestedFile.name);
+      return {
+        name: candidate.name,
+        description: await readMarkdownDescription(skillPath, nestedFile.stamp),
+        source: 'skill',
+        path: skillPath,
+        scope,
+      };
+    },
+  );
+
+  for (const command of nestedCommands) {
+    // Direct Skills win over nested Skills with the same leaf name, matching
+    // the Desktop `/` panel; keep the first namespace when names collide.
+    if (!command || seenNames.has(command.name)) continue;
+    seenNames.add(command.name);
+    results.push(command);
   }
   return results;
 }
 
 export async function scanClaudeSlashCommands(workingDir?: string): Promise<AgentSlashCommand[]> {
   const home = os.homedir();
-  const merged = new Map<string, AgentSlashCommand>();
-  const discovered = [
-    ...(await scanClaudeCommandFiles(path.join(home, '.claude', 'commands'), 'global')),
-    ...(await scanClaudeSkillDirs(path.join(home, '.claude', 'skills'), 'global')),
-  ];
-  if (workingDir && path.isAbsolute(workingDir) && await isDirectory(workingDir)) {
-    discovered.push(
-      ...(await scanClaudeCommandFiles(path.join(workingDir, '.claude', 'commands'), 'project')),
-      ...(await scanClaudeSkillDirs(path.join(workingDir, '.claude', 'skills'), 'project')),
-    );
-  }
+  const limiter = createConcurrencyLimiter(PALETTE_SCAN_CONCURRENCY);
+  const hasProjectDir = Boolean(workingDir && path.isAbsolute(workingDir) && await isDirectory(workingDir));
+  const [globalCommands, globalSkills, projectCommands, projectSkills] = await Promise.all([
+    scanClaudeCommandFiles(path.join(home, '.claude', 'commands'), 'global', limiter),
+    scanClaudeSkillDirs(path.join(home, '.claude', 'skills'), 'global', limiter),
+    hasProjectDir ? scanClaudeCommandFiles(path.join(workingDir!, '.claude', 'commands'), 'project', limiter) : Promise.resolve([]),
+    hasProjectDir ? scanClaudeSkillDirs(path.join(workingDir!, '.claude', 'skills'), 'project', limiter) : Promise.resolve([]),
+  ]);
 
-  for (const cmd of discovered) {
+  const merged = new Map<string, AgentSlashCommand>();
+  for (const cmd of [...globalCommands, ...globalSkills, ...projectCommands, ...projectSkills]) {
     merged.set(cmd.name, cmd);
   }
   return Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name));

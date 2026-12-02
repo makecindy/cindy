@@ -9700,15 +9700,17 @@ export class PiAgent extends BaseAgent {
       if (!fileOps) throw new Error('Pi remote Skill discovery requires remote file operations');
       return scanRemotePiSkills({ fileOps, workingDir: opts.workingDir });
     }
-    const [{ items, errors }, managedPackages] = await Promise.all([
-      scanPiCustomizations({
-        workingDirs: opts.workingDir ? [opts.workingDir] : [],
-      }),
+    const [{ items, errors }, managedPackages, managedSkills] = await Promise.all([
+      scanPiCustomizations(
+        { workingDirs: opts.workingDir ? [opts.workingDir] : [] },
+        { includeFiles: false },
+      ),
       opts.includeManagedPiPackages ? this.deps.resolvePiManagedPackageResources?.().catch(() => undefined) : undefined,
+      this.deps.getManagedSkills?.(),
     ]);
     const out: ListAgentSkillsResult = {
       skills: [
-        ...(await this.deps.getManagedSkills?.() ?? []).map(({ claudeCommandName: _command, ...skill }) =>
+        ...(managedSkills ?? []).map(({ claudeCommandName: _command, ...skill }) =>
           ({ ...skill, runtimeCommandName: `skill:${skill.name}` })),
         ...items
           .filter((it) => it.kind === 'skill' && it.enabled !== false)

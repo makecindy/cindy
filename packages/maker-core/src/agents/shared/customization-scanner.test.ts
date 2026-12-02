@@ -3,7 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { scanCustomizationSources, type SourceDef } from './customization-scanner.js';
+import {
+  scanCustomizationSources,
+  scanCustomizationSourcesAsync,
+  type SourceDef,
+} from './customization-scanner.js';
 
 const roots: string[] = [];
 
@@ -152,5 +156,38 @@ describe('scanCustomizationSources', () => {
     expect(result.errors).toEqual([]);
     expect(result.items.map((item) => item.absolutePath)).toEqual([direct]);
     expect(result.items.map((item) => item.absolutePath)).not.toContain(linkedSkill);
+  });
+
+  // Unit regression (maker:list-agent-skills scan perf): async scan supports includeFiles:false
+  // for palette reads and immediately reflects SKILL.md edits, additions, and deletions despite
+  // the stat-validated frontmatter cache.
+  it('reflects SKILL.md edits, additions, and deletions immediately in scanCustomizationSourcesAsync', async () => {
+    const root = tempRoot();
+    const sourceDir = path.join(root, 'skills');
+    const alphaDir = writeSkill(sourceDir, 'alpha', 'alpha');
+    fs.writeFileSync(path.join(alphaDir, 'extra.txt'), 'extra');
+    const source: SourceDef = { engine: 'pi', kind: 'skill', scope: 'user', dir: sourceDir };
+
+    const paletteScan = await scanCustomizationSourcesAsync([source], null, { includeFiles: false });
+    expect(paletteScan.items).toHaveLength(1);
+    expect(paletteScan.items[0]?.description).toBe('alpha description');
+    expect(paletteScan.items[0]?.files).toEqual([]);
+
+    const fullScan = await scanCustomizationSourcesAsync([source], null, { includeFiles: true });
+    expect(fullScan.items[0]?.files?.map((f) => f.name)).toEqual(['SKILL.md', 'extra.txt']);
+
+    // Edit description -> stat stamp changes -> immediate refresh.
+    fs.writeFileSync(path.join(alphaDir, 'SKILL.md'), '---\nname: alpha\ndescription: updated alpha\n---\n\nbody\n');
+    writeSkill(sourceDir, 'beta', 'beta');
+    const afterEdit = await scanCustomizationSourcesAsync([source], null, { includeFiles: false });
+    expect(afterEdit.items.map((i) => [i.name, i.description])).toEqual([
+      ['alpha', 'updated alpha'],
+      ['beta', 'beta description'],
+    ]);
+
+    // Delete alpha -> immediately removed.
+    fs.rmSync(alphaDir, { recursive: true, force: true });
+    const afterDelete = await scanCustomizationSourcesAsync([source], null, { includeFiles: false });
+    expect(afterDelete.items.map((i) => i.name)).toEqual(['beta']);
   });
 });
