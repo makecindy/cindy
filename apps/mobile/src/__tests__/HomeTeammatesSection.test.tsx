@@ -393,13 +393,14 @@ it('carries unread and pending attention on the hidden header without opening it
   expect(byId('home.teammatesStrip')).toBeNull();
 });
 
-// PR #13613, unit: the real home section must surface a pending decision outside the
-// three-row preview or the visible part of the avatar strip. The header-only test
-// cannot catch this because its summary was already enabled before the fix.
+// Unit: the list preview summarizes overflow on Show all. A horizontal strip uses
+// the header and includes every avatar because scrolling can move any of them offscreen.
 it.each([
-  { collapsed: false, disclosure: 'home.teammatesShowAll', dot: 'home.teammatesMoreAttention' },
-  { collapsed: true, disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
-])('surfaces the fourth teammate’s pending decision on $disclosure', async ({ collapsed, disclosure, dot }) => {
+  { collapsed: false, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesShowAll', dot: 'home.teammatesMoreAttention' },
+  { collapsed: true, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
+  { collapsed: false, viewMode: 'icons', pending: 'four', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
+  { collapsed: false, viewMode: 'icons', pending: 'one', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
+] as const)('surfaces $pending’s pending decision in $viewMode mode (collapsed=$collapsed)', async ({ collapsed, viewMode, pending, disclosure, dot }) => {
   h.collapsed = collapsed;
   const items = ['one', 'two', 'three', 'four'].map((id) => ({
     ...item,
@@ -407,15 +408,19 @@ it.each([
     item: {
       ...item.item,
       ref: { ...item.item.ref, id },
-      display: { title: id, ...(id === 'four' ? { teammateActivity: { phase: 'needs-interaction' } } : {}) },
+      display: { title: id, ...(id === pending ? { teammateActivity: { phase: 'needs-interaction' } } : {}) },
     },
   }));
-  await render(0, { context: { navigation: null, route: null, shared: {
+  await render(0, { viewMode, context: { navigation: null, route: null, shared: {
     roster: { ...roster, items }, groups,
   } } } as any);
   expect(byId(dot)).not.toBeNull();
   expect(byId(disclosure)?.getAttribute('aria-label')).toContain('devices.companions.awaiting');
-  if (collapsed) return;
+  if (collapsed || viewMode === 'icons') {
+    expect(byId('home.teammatesStrip')).not.toBeNull();
+    expect(byId('home.teammatesShowAll')).toBeNull();
+    return;
+  }
   expect(node.textContent).not.toContain('four');
   await act(async () => byId(disclosure)!.click());
   expect(node.textContent).toContain('four');

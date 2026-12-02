@@ -152,12 +152,10 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const [showAll, setShowAll] = useRetainedHomeState(getHomeViewSession(), 'teammatesShowAll', false);
   const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
-  // Summarize off-screen attention on the collapsed header or behind “Show all” in list rows.
-  // The strip can extend beyond the viewport. Keep attention from off-screen
-  // companions discoverable through the section header, just like the list's
-  // "Show all" row does for entries beyond the preview.
-  const hiddenEntries = collapsed ? entries : showStrip ? extra : showAll ? null : extra;
-  const { unread, waiting, errorLabel } = useHiddenAttention(visible ? hiddenEntries : null, activities, roster.isOnline, groups.isOnline);
+  // Any avatar can scroll out of view, so the header summarizes the entire strip.
+  const summaryOnHeader = collapsed || showStrip;
+  const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
+  const { unread, waiting, errorLabel } = useAttentionSummary(visible ? summaryEntries : null, activities, roster.isOnline, groups.isOnline);
   const attentionLabel = [unread ? t('devices.companions.unread') : '', waiting ? t('devices.companions.awaiting') : errorLabel]
     .filter(Boolean).join(', ');
   const attentionStyle = [styles.unreadDot, waiting ? styles.attentionDot : errorLabel ? styles.errorDot : null];
@@ -355,7 +353,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             if (event.nativeEvent.actionName === 'options') openOptions();
           } : undefined}
           accessibilityLabel={[t(collapsed ? 'devices.list.a11y.expand' : 'devices.list.a11y.collapse', { title }),
-            collapsed ? attentionLabel : ''].filter(Boolean).join(', ')}
+            summaryOnHeader ? attentionLabel : ''].filter(Boolean).join(', ')}
           delayLongPress={SESSION_ROW_LONG_PRESS_MS}
           onLongPress={hasOptions ? openOptions : undefined}
           onPress={toggleCollapsed} onPressIn={prepareDisclosure}
@@ -365,7 +363,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             : <ChevronDown color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />}
           <Text style={list.projectTitle} numberOfLines={1}>{title}</Text>
           {(collapsed && !headerOnly) || !entries.length ? null : <Text style={list.projectCount} numberOfLines={1}>{entries.length}</Text>}
-          {collapsed && attentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
+          {summaryOnHeader && attentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
         </Pressable>
       </View>
     </SwipeableSectionHeader>
@@ -428,7 +426,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
 }
 
 /** Summarize unfinished attention and unread without changing read receipts. */
-function useHiddenAttention(
+function useAttentionSummary(
   entries: readonly TeammateListEntry[] | null,
   activities: ReadonlyMap<string, string>,
   isOnline: (host: RemoteResourceHostTarget) => boolean,
