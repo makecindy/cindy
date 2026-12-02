@@ -47,7 +47,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   }
   // Explicit product/control failures must never be reinterpreted from their text.
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
-  if (NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return false;
+  if ([400, 413, 422].includes(signals.errorStatus ?? 0) || NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return false;
   // Exhaustion forbids retrying this account, not trying the user's configured
   // backups. The caller requires a successful route change before resuming.
   if (signals.codexErrorInfo === 'sessionBudgetExceeded') return false;

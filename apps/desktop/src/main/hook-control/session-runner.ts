@@ -214,6 +214,14 @@ async function sendHookTurn(
       context: `hook:${connectionId}`,
     });
     dispatched = outcome.dispatched;
+    if (!outcome.dispatched) {
+      const rejected = !result.accepted ? result : null;
+      return {
+        ...outcome,
+        ...(typeof rejected?.diagnostic === 'string' ? { diagnostic: rejected.diagnostic } : {}),
+        ...(rejected?.upstreamStatus !== undefined ? { upstreamStatus: rejected.upstreamStatus } : {}),
+      };
+    }
     return outcome;
   } finally {
     // A throw means maker-core did not accept dispatch. The reservation
@@ -2006,7 +2014,14 @@ export function createMakerHookSessionRunner(
       try {
         const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
         let userMessagePersisted = false;
-        let initialStartupFailure: { errorData: unknown; errorReason?: string | null; errorMessage: string } | null = null;
+        let pendingStartupFailure: { errorData: unknown; errorReason?: string | null; errorMessage: string } | null = null;
+        const buildHookStartupRejectionData = (
+          rejectedOutcome: { reason: string; diagnostic?: string; upstreamStatus?: number },
+        ) => ({
+          reason: rejectedOutcome.reason,
+          message: rejectedOutcome.diagnostic ?? rejectedOutcome.reason,
+          ...(rejectedOutcome.upstreamStatus !== undefined ? { errorStatus: rejectedOutcome.upstreamStatus } : {}),
+        });
         const persistHookUserMessage = async (): Promise<void> => {
           if (userMessagePersisted) return;
           readImRuntimePorts().sessionControl.noteSilentStopUserSend(session.id);
@@ -2131,12 +2146,12 @@ export function createMakerHookSessionRunner(
           if (!outcome.dispatched) {
             if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
             observer.stop();
-            const startupErrData = { reason: outcome.reason, message: outcome.reason };
+            const startupErrData = buildHookStartupRejectionData(outcome);
             if (
               readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
               isChannelFallbackCandidateError(startupErrData, outcome.reason)
             ) {
-              initialStartupFailure = {
+              pendingStartupFailure = {
                 errorData: startupErrData,
                 errorReason: outcome.reason,
                 errorMessage: `send not dispatched: ${outcome.reason}`,
@@ -2145,7 +2160,7 @@ export function createMakerHookSessionRunner(
               return fail(`send not dispatched: ${outcome.reason}`);
             }
           }
-          if (!initialStartupFailure) {
+          if (!pendingStartupFailure) {
             // 与个人 IM turnRunner 的 route-resolved 时机一致：只有 provider 已
             // 实际接受本次 send 后才执行 durable 群游标提交。回调失败不能反转
             // 已受理 turn；旧游标会让下次最多重复携带，而不会永久跳过消息。
@@ -2167,7 +2182,7 @@ export function createMakerHookSessionRunner(
             readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
             isChannelFallbackCandidateError(err)
           ) {
-            initialStartupFailure = { errorData: err, errorMessage: errMsg };
+            pendingStartupFailure = { errorData: err, errorMessage: errMsg };
           } else {
             return fail(errMsg);
           }
@@ -2187,12 +2202,12 @@ export function createMakerHookSessionRunner(
           let errData: unknown;
           let errReason: string | null | undefined;
           let fromStartupFailure = false;
-          if (initialStartupFailure) {
+          if (pendingStartupFailure) {
             fromStartupFailure = true;
-            errData = initialStartupFailure.errorData;
-            errReason = initialStartupFailure.errorReason;
-            err = new Error(initialStartupFailure.errorMessage);
-            initialStartupFailure = null;
+            errData = pendingStartupFailure.errorData;
+            errReason = pendingStartupFailure.errorReason;
+            err = new Error(pendingStartupFailure.errorMessage);
+            pendingStartupFailure = null;
           } else {
             try {
               await observer.finished;
@@ -2206,7 +2221,7 @@ export function createMakerHookSessionRunner(
             }
           }
           const failTerminally = async (): Promise<HookRunOutcome> => {
-            if (!fromStartupFailure) notifyTurnTerminalOnce();
+            if (!fromStartupFailure || userMessagePersisted) notifyTurnTerminalOnce();
             const collected = !fromStartupFailure && errReason === 'output-limit'
               ? await collectOutboundForFinalText(
                 ports,
@@ -2522,6 +2537,18 @@ export function createMakerHookSessionRunner(
               if (!retryOutcome.dispatched) {
                 if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
                 observer.stop();
+                const retryStartupErrData = buildHookStartupRejectionData(retryOutcome);
+                if (
+                  readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
+                  isChannelFallbackCandidateError(retryStartupErrData, retryOutcome.reason)
+                ) {
+                  pendingStartupFailure = {
+                    errorData: retryStartupErrData,
+                    errorReason: retryOutcome.reason,
+                    errorMessage: `send not dispatched: ${retryOutcome.reason}`,
+                  };
+                  continue;
+                }
                 notifyTurnTerminalOnce();
                 return fail(`send not dispatched: ${retryOutcome.reason}`);
               }
@@ -2539,8 +2566,16 @@ export function createMakerHookSessionRunner(
             } catch (retryErr) {
               if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
               observer.stop();
+              const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+              if (
+                readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
+                isChannelFallbackCandidateError(retryErr)
+              ) {
+                pendingStartupFailure = { errorData: retryErr, errorMessage: retryErrMsg };
+                continue;
+              }
               notifyTurnTerminalOnce();
-              return fail(retryErr instanceof Error ? retryErr.message : String(retryErr));
+              return fail(retryErrMsg);
             } finally {
               releaseRetryLock();
             }

@@ -2469,6 +2469,7 @@ export function createTurnRunner(
         }
         const idx = state.queue.indexOf(item.turn);
         if (idx >= 0) state.queue.splice(idx, 1);
+        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
         return true;
       };
       if (!outcome.dispatched) {
@@ -2576,7 +2577,7 @@ export function createTurnRunner(
         deps.tryModelGroupOverloadFallback &&
         !item.turn.stopRequested &&
         !state.disposalIntent &&
-        isChannelFallbackCandidateError(err, normalized.reason)
+        isChannelFallbackCandidateError(err)
       ) {
         const [modelGroupAutoSwitch, botFallback] = await Promise.all([
           deps.canUseModelGroupOverloadFallback
@@ -2588,7 +2589,6 @@ export function createTurnRunner(
         ]);
         const decision = decideChannelFallbackRecovery({
           errorData: err,
-          errorReason: normalized.reason,
           sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
           totalAttempt: item.turn.overloadRetryCount,
           hasOutput: false,
@@ -2642,6 +2642,7 @@ export function createTurnRunner(
             }
             const idx = state.queue.indexOf(item.turn);
             if (idx >= 0) state.queue.splice(idx, 1);
+            await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
             return await dispatchQueuedSend(state, userId, item);
           }
         }
@@ -4692,13 +4693,16 @@ export function createTurnRunner(
     userId: string,
     turn: TurnState,
     errData: unknown,
+    fromStartupFailure = false,
   ): Promise<void> {
     const rowId = state.makerSession.id;
     turn.overloadRetryPending = true;
     turn.overloadRetryGeneration += 1;
     const generation = turn.overloadRetryGeneration;
     const [canSwitchAccount, modelGroupAutoSwitch, botFallback] = await Promise.all([
-      deps.canSwitchAccount ? deps.canSwitchAccount(rowId).catch(() => false) : Promise.resolve(false),
+      fromStartupFailure
+        ? Promise.resolve(false)
+        : deps.canSwitchAccount ? deps.canSwitchAccount(rowId).catch(() => false) : Promise.resolve(false),
       deps.canUseModelGroupOverloadFallback
         ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
         : Promise.resolve(false),
@@ -4724,6 +4728,7 @@ export function createTurnRunner(
       canSwitchAccount,
       modelGroupAutoSwitch,
       botFallback,
+      fromStartupFailure,
     });
     if (decision.action === 'stop') {
       turn.overloadRetryPending = false;
@@ -5057,8 +5062,20 @@ export function createTurnRunner(
       });
       if (!outcome.dispatched) {
         if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(rowId);
+        const rejected = !sendResult.accepted ? sendResult : null;
+        const retryStartupErrorData = {
+          reason: outcome.reason,
+          message: typeof rejected?.diagnostic === 'string' ? rejected.diagnostic : outcome.reason,
+          ...(rejected?.upstreamStatus !== undefined ? { errorStatus: rejected.upstreamStatus } : {}),
+        };
         if (sessionStates.get(rowId) === state && state.queue[0] === turn && !turn.done && !turn.stopRequested) {
-          await handleTurnErrorAsync(state, userId, errData);
+          if (isChannelFallbackCandidateError(retryStartupErrorData, outcome.reason)) {
+            releaseAgentSwitchLock();
+            releaseAgentSwitchLock = (): void => {};
+            void tryScheduleOverloadRetry(state, userId, turn, retryStartupErrorData, true);
+          } else {
+            await handleTurnErrorAsync(state, userId, errData);
+          }
         }
       }
     } catch (err) {
@@ -5067,8 +5084,14 @@ export function createTurnRunner(
         `[${channel}/turn] overload retry dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
       );
       if (sessionStates.get(rowId) === state && state.queue[0] === turn && !turn.done && !turn.stopRequested) {
-        turn.overloadRetryPending = false;
-        await handleTurnErrorAsync(state, userId, errData);
+        if (isChannelFallbackCandidateError(err)) {
+          releaseAgentSwitchLock();
+          releaseAgentSwitchLock = (): void => {};
+          void tryScheduleOverloadRetry(state, userId, turn, err, true);
+        } else {
+          turn.overloadRetryPending = false;
+          await handleTurnErrorAsync(state, userId, errData);
+        }
       }
     } finally {
       releaseAgentSwitchLock();

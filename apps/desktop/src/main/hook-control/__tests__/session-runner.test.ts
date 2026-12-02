@@ -220,7 +220,10 @@ vi.mock('../../turn-change-set/store.js', () => ({
   clearPendingTurnChangeSets: h.clearPendingTurnChangeSets,
 }));
 vi.mock('../../maker-host/send-outcome.js', () => ({
-  toDesktopSessionDispatchOutcome: () => ({ dispatched: true as const }),
+  toDesktopSessionDispatchOutcome: (result: { accepted?: boolean; reason?: string } | undefined) =>
+    result?.accepted === false
+      ? { dispatched: false as const, reason: result.reason ?? 'rejected' }
+      : { dispatched: true as const },
 }));
 vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: vi.fn(async (_label: string, fn: () => unknown) => fn()),
@@ -3964,6 +3967,81 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(outcome.status).toBe('error');
     expect(onTurnTerminal).toHaveBeenCalledTimes(1);
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  // Basis: botCandidateRecovery.ts & model-groups.md (oversized-image pre-dispatch rejection diagnostic must not trigger futile Smart Routing switch; multi-hop startup rejections A->B->C must continue through the bounded loop).
+  // Coverage gap: previously sendHookTurn dropped diagnostic/upstreamStatus and retry sendHookTurn failed immediately instead of re-entering the recovery loop.
+  // Minimal failing input: (1) rejected diagnostic='acp-image-prompt-too-large'; (2) source A & B both reject pre-dispatch while C accepts. Tier: unit.
+  it('官方 Hook 首派超限图片诊断不误触发换源，且多跳首派被拒 A→B→C 继续切源直至成功', async () => {
+    setMainLocale('zh-CN');
+    const oversizedSession = makeManualSession('sess-new');
+    oversizedSession.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      diagnostic: 'acp-image-prompt-too-large: exceeds 5MB',
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(oversizedSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    const runner = createMakerHookSessionRunner({ log });
+    const oversizedOutcome = await runner.run(baseReq({ prompt: '超大图测试' }));
+    expect(oversizedOutcome.status).toBe('error');
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+
+    // Multi-hop startup rejection: A rejects -> switch B (also rejects) -> switch C (accepts & finishes).
+    const sessionA = makeManualSession('sess-new');
+    const sessionB = makeManualSession('sess-new');
+    const sessionC = makeManualSession('sess-new');
+    sessionA.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      diagnostic: 'You have reached your usage limit',
+      upstreamStatus: 429,
+    });
+    sessionB.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      upstreamStatus: 401,
+    });
+    sessionC.send.mockImplementationOnce(async (_msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(sessionA)
+      .mockResolvedValueOnce(sessionB)
+      .mockResolvedValueOnce(sessionC);
+    h.tryChannelModelGroupOverloadFallback
+      .mockResolvedValueOnce({ outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' } })
+      .mockResolvedValueOnce({ outcome: 'switched', sourceSwitch: { from: 'B', to: 'C' } });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict)
+      .mockResolvedValueOnce({
+        status: 'active', agentKind: 'codex', model: 'model-b', providerId: 'src-b',
+        agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+      } as never)
+      .mockResolvedValueOnce({
+        status: 'active', agentKind: 'pi', model: 'model-c', providerId: 'src-c',
+        agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+      } as never);
+
+    const runPromise = runner.run(baseReq({ prompt: '多跳首派被拒测试' }));
+    await vi.waitFor(() => expect(sessionC.send).toHaveBeenCalledTimes(1));
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(4);
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(2);
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[0][1]).toMatchObject({
+      accountUnavailable: true,
+      fallbackReason: 'usage-limit',
+    });
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[1][1]).toMatchObject({
+      accountUnavailable: true,
+      fallbackReason: 'auth',
+    });
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '来源 C 接管成功', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const multiHopOutcome = await runPromise;
+    expect(multiHopOutcome.status).toBe('ok');
+    expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
   });
 
   it.each([

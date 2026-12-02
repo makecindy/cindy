@@ -123,6 +123,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
     isCurrent: () => boolean = () => true,
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
+    retryClientId?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>> => {
     const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();
     let runtimeSession: RuntimeSession | null = null;
@@ -376,6 +377,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
                   !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) return null;
               const localAccount = step?.localAccount;
+              const effectiveRetryClientId = retryClientId ?? groupRecovery?.retryClientId;
               const switched = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId,
                 targetAgentKind: selected.agentKind,
@@ -388,7 +390,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 configStaged: true,
                 preserveModelGroupBinding: true,
                 routeChangeAttribution,
-                ...(groupRecovery?.retryClientId ? { retryClientId: groupRecovery.retryClientId } : {}),
+                ...(effectiveRetryClientId ? { retryClientId: effectiveRetryClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {
                     changes: localAccount.changes,

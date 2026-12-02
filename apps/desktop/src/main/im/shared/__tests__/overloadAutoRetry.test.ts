@@ -257,6 +257,7 @@ describe('createChannelModelGroupOverloadFallback', () => {
         retryClientId: 'user-msg-1',
       },
       'overload',
+      'user-msg-1',
     );
     expect(rebuilds.has(fakeSession)).toBe(false);
   });
@@ -350,6 +351,23 @@ describe('createChannelModelGroupOverloadFallback', () => {
       modelGroupAutoSwitch: true,
     })).toMatchObject({ action: 'switch-model-group', accountUnavailable: false });
 
+    // 接受状态未知的 TurnDispatchUnconfirmedError 严禁盲目重放（避免重复副作用）
+    const unconfirmedErr = Object.assign(new Error('Pi prompt acceptance timed out'), {
+      name: 'TurnDispatchUnconfirmedError',
+      code: 'TURN_DISPATCH_UNCONFIRMED',
+    });
+    expect(isChannelFallbackCandidateError(unconfirmedErr)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData: unconfirmedErr,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toEqual({ action: 'stop' });
+
     // 未绑智能路由但为伙伴任务：允许通过 allowBotFallback 回落静态备用链
     expect(decideChannelFallbackRecovery({
       errorData: { errorStatus: 401, message: 'invalid api key' },
@@ -378,6 +396,7 @@ describe('createChannelModelGroupOverloadFallback', () => {
       hasImages: false,
       allowBotFallback: true,
       fallbackReason: 'auth',
+      retryClientId: 'bot-msg-anchor-1',
     })).toEqual({ outcome: 'switched' });
     expect(maybeApply).toHaveBeenCalledWith(
       'bot-sess',
@@ -387,6 +406,7 @@ describe('createChannelModelGroupOverloadFallback', () => {
       expect.any(Function),
       undefined,
       'auth',
+      'bot-msg-anchor-1',
     );
   });
 });

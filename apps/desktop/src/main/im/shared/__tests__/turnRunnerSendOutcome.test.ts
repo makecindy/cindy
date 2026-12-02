@@ -6824,5 +6824,71 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(String(handle.finalize.mock.calls[0][0])).toContain('首派切源成功。');
       await localRunner.disposeAllSessions();
     });
+
+    // Basis: model-groups.md §4 & im-turn-flow.md (plain Error thrown by session.send with 401/network signal must trigger fallback rather than being rejected by log-display normalized.reason='Error').
+    // Coverage gap: previously dispatchQueuedSend passed normalized.reason ('Error') as errorReason to isChannelFallbackCandidateError.
+    // Minimal failing input: first session.send throws new Error('401: invalid api key'). Tier: unit.
+    it('triggers Smart Routing fallback when session.send throws a plain Error with 401 auth signal', async () => {
+      const handle = {
+        messageId: 'stream-send-throw-401',
+        append: vi.fn(),
+        replace: vi.fn(),
+        finalize: vi.fn(),
+        close: vi.fn(),
+      };
+      mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+      const firstHarness = createSessionHarness(async () => {
+        throw new Error('401: invalid api key');
+      }, SESSION_ID);
+      const secondHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      let activeSession = firstHarness.session;
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => activeSession),
+        createSession: vi.fn(async () => activeSession),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+      const tryModelGroupOverloadFallback = vi.fn(async () => {
+        activeSession = secondHarness.session;
+        return {
+          outcome: 'switched' as const,
+          sourceSwitch: { from: 'Broken Key', to: 'Backup Model' },
+        };
+      });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        canSwitchAccount: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback,
+      });
+      const onTurnComplete = vi.fn();
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: 'send 抛 401 异常测试',
+        attachments: [],
+        userMessageId: 'msg-im-send-throw-401',
+        onTurnComplete,
+      });
+
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(
+        SESSION_ID,
+        expect.objectContaining({
+          accountUnavailable: true,
+          fallbackReason: 'auth',
+        }),
+      );
+      expect(secondHarness.send).toHaveBeenCalledTimes(1);
+
+      secondHarness.emit({ type: 'text', data: { text: '401 抛错切源成功。', isFinal: true } });
+      secondHarness.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+      expect(String(handle.finalize.mock.calls[0][0])).toContain('401 抛错切源成功。');
+      await localRunner.disposeAllSessions();
+    });
   });
 });

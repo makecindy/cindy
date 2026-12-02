@@ -40,6 +40,7 @@ export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
     isCurrent?: () => boolean,
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
+    retryClientId?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
   log: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -125,6 +126,7 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
         isCurrent,
         groupRecovery,
         options.fallbackReason ?? (modelGroupEligible ? 'overload' : 'fallback'),
+        options.retryClientId,
       );
       fallbackSession = fallback.session;
       return {

@@ -291,15 +291,26 @@ export function extractChannelTurnErrorSignals(
   errorReason?: string | null,
 ): InterruptedTurnErrorSignals {
   if (errorData instanceof Error) {
+    const record = errorData as unknown as Record<string, unknown>;
     const message = errorData.message || String(errorData);
     const extracted = extractNonSecretErrorSignals(message);
-    const errorStatus = extracted.errorStatus ?? extractHttpStatusFromMessage(message);
-    const reason = errorReason?.trim() || undefined;
-    const providerGroupUsageLimit = readProviderGroupUsageLimit(undefined, message);
+    const reason = errorReason?.trim() || readStringField(record, 'reason');
+    const sdkError = readStringField(record, 'sdkError')
+      ?? readStringField(record, 'errorTag');
+    const errorStatus = readNumberField(record, 'errorStatus')
+      ?? readNumberField(record, 'status')
+      ?? readNumberField(record, 'upstreamStatus')
+      ?? extracted.errorStatus
+      ?? extractHttpStatusFromMessage(message);
+    const codexErrorInfo = readStringField(record, 'codexErrorInfo');
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
     return {
       ...(reason ? { reason } : {}),
+      ...(sdkError ? { sdkError } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
-      ...(extracted.usageLimit ? { usageLimit: true } : {}),
+      ...(usageLimit ? { usageLimit: true } : {}),
+      ...(codexErrorInfo ? { codexErrorInfo } : {}),
       ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
       message,
     };
@@ -356,14 +367,22 @@ export function extractChannelTurnErrorSignals(
   return reason ? { reason } : {};
 }
 
+function isTurnDispatchUnconfirmedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; name?: unknown };
+  return rec.code === 'TURN_DISPATCH_UNCONFIRMED' || rec.name === 'TurnDispatchUnconfirmedError';
+}
+
 /**
  * 同步快速预判：终态错误是否可能被渠道过载重试、智能路由换源或伙伴静态备用链接管。
+ * 接受状态未知的 TurnDispatchUnconfirmedError 严禁盲目重放，直接排除。
  * 用于决定是否暂缓终态通知/错误收口；真正的路由绑定与策略判定由异步决策函数完成。
  */
 export function isChannelFallbackCandidateError(
   errorData: unknown,
   errorReason?: string | null,
 ): boolean {
+  if (isTurnDispatchUnconfirmedError(errorData)) return false;
   const signals = extractChannelTurnErrorSignals(errorData, errorReason);
   if (signals.reason === 'UPSTREAM_OVERLOADED') return false;
   if (isChannelOverloadError(errorData, errorReason)) return true;
@@ -410,6 +429,7 @@ export function decideChannelFallbackRecovery(input: {
   fromStartupFailure?: boolean;
   random?: () => number;
 }): ChannelFallbackRecoveryDecision {
+  if (isTurnDispatchUnconfirmedError(input.errorData)) return { action: 'stop' };
   const signals = extractChannelTurnErrorSignals(input.errorData, input.errorReason);
   if (signals.reason === 'UPSTREAM_OVERLOADED') return { action: 'stop' };
 
