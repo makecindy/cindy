@@ -30,7 +30,7 @@ import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import type { CreateScheduleInput } from '@cindy/maker-scheduler';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
 import { attachMultiPrSessionWarning, attachRemoteMultiPrSessionWarning } from './_prSessionGuard.js';
-import { stabilizePreRunHookForCreate } from '@cindy/maker-scheduler';
+import { MAX_SCHEDULE_CONCURRENCY, stabilizePreRunHookForCreate } from '@cindy/maker-scheduler';
 
 export function registerScheduleCreateTool(
   registry: SchedulerToolRegistry,
@@ -194,6 +194,13 @@ export function registerScheduleCreateTool(
         .boolean()
         .optional()
         .describe('true → 第一次 fire 后自动把新建 session 的 id 回写到 targetSessionId,后续 fire 持续在同一 session 中运行（拥有完整上下文）。默认 false。'),
+      maxConcurrency: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_SCHEDULE_CONCURRENCY)
+        .optional()
+        .describe(`单条定时任务允许同时运行的最大并发数（1–${MAX_SCHEDULE_CONCURRENCY}，默认 1 表示串行）。仅适用于每次新建独立会话的循环或事件触发任务，绑定已有会话或持续会话模式不可用；实际并发同时受设备全局并发上限约束。`),
       silentWhenIdle: z
         .boolean()
         .optional()
@@ -334,6 +341,9 @@ export function registerScheduleCreateTool(
           }
           if (input.persistentSession) {
             throw new Error('invalid request: dedicatedSession 不能与 persistentSession 同时使用');
+          }
+          if (typeof input.maxConcurrency === 'number' && input.maxConcurrency > 1) {
+            throw new Error('invalid request: dedicatedSession 绑定单一任务，不支持 maxConcurrency > 1');
           }
           if ((input.executionMode ?? 'agent') === 'script') {
             throw new Error('invalid request: script 模式不支持 dedicatedSession');

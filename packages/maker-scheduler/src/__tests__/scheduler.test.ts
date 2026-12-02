@@ -156,12 +156,23 @@ class InMemoryStorage implements ScheduleStorage {
     }
   }
   // 与 DrizzleScheduleStorage.claimDueFire 相同的 CAS 语义:active 且 nextFireAt
-  // 精确匹配才认领成功(置空 nextFireAt),否则返回 null 不动行。
-  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+  // 精确匹配才认领成功(置空 nextFireAt，或并发调度原子推进到 options.nextFireAt),否则返回 null 不动行。
+  async claimDueFire(
+    id: string,
+    expectedNextFireAt: number,
+    expectedUpdatedAt?: number,
+    options?: { nextFireAt?: number | null; lastFiredAt?: number },
+  ): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
     if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
       || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
-    ex.nextFireAt = undefined;
+    ex.nextFireAt = options && Object.hasOwn(options, 'nextFireAt')
+      ? (options.nextFireAt ?? undefined)
+      : undefined;
+    if (options?.lastFiredAt !== undefined) {
+      ex.lastFiredAt = Math.max(ex.lastFiredAt ?? options.lastFiredAt, options.lastFiredAt);
+    }
+    ex.scheduleRevision = (ex.scheduleRevision ?? 0) + 1;
     return { ...ex };
   }
 }
@@ -9993,5 +10004,164 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
 
     await h.scheduler.stop();
+  });
+});
+
+// Per-schedule maxConcurrency (issue #14548): a recurring fresh-session schedule may run up to
+// maxConcurrency (1..8) independent runs concurrently by advancing nextFireAt atomically at claim
+// time, while respecting both per-schedule and global concurrency caps and rejecting bound/one-shot
+// schedules. Minimal input: 1-minute cron with maxConcurrency=3, deferred runners (unit).
+describe('Scheduler per-schedule maxConcurrency', () => {
+  it('validates bounds and rejects bound, persistent, and one-shot schedules', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    try {
+      await expect(h.scheduler.create({ ...baseInput, maxConcurrency: 0 })).rejects.toThrow('invalid maxConcurrency');
+      await expect(h.scheduler.create({ ...baseInput, maxConcurrency: 9 })).rejects.toThrow('invalid maxConcurrency');
+      await expect(h.scheduler.create({ ...baseInput, maxConcurrency: 2.5 })).rejects.toThrow('invalid maxConcurrency');
+      await expect(
+        h.scheduler.create({ ...baseInput, persistentSession: true, maxConcurrency: 2 }),
+      ).rejects.toThrow('invalid maxConcurrency');
+      await expect(
+        h.scheduler.create({ ...baseInput, targetSessionId: 'sess-1', maxConcurrency: 2 }),
+      ).rejects.toThrow('invalid maxConcurrency');
+      await expect(
+        h.scheduler.create({ ...baseInput, recurring: false, maxConcurrency: 2 }),
+      ).rejects.toThrow('invalid maxConcurrency');
+
+      const serial = await h.scheduler.create({ ...baseInput, maxConcurrency: 1 });
+      expect(serial.maxConcurrency).toBeUndefined();
+
+      const concurrent = await h.scheduler.create({ ...baseInput, maxConcurrency: 5 });
+      expect(concurrent.maxConcurrency).toBe(5);
+      const reset = await h.scheduler.update(concurrent.id, { maxConcurrency: 1 });
+      expect(reset.maxConcurrency).toBeUndefined();
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('launches concurrent runs up to maxConcurrency, holds at the cap, and backfills when one finishes without rewinding nextFireAt', async () => {
+    const resolvers: Array<() => void> = [];
+    const t0 = Date.UTC(2026, 0, 1, 10, 0, 0);
+    const h = makeHarness({
+      maxConcurrentRuns: 8,
+      runnerImpl: async (_s, ctx) => {
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+          ctx.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { sessionId: `sess-${ctx.runId}`, resultText: 'ok' };
+      },
+    });
+    h.clock.setTo(t0);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '* * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        maxConcurrency: 3,
+      });
+      expect(sch.nextFireAt).toBe(t0 + 60_000);
+
+      // Minute 1 -> run #1 starts and immediately advances nextFireAt to minute 2
+      h.clock.setTo(t0 + 60_000);
+      const tick1 = h.scheduler.tick();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBe(t0 + 120_000);
+
+      // Minute 2 -> run #2 starts while run #1 is still running
+      h.clock.setTo(t0 + 120_000);
+      const tick2 = h.scheduler.tick();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBe(t0 + 180_000);
+
+      // Minute 3 -> run #3 starts (3/3 full)
+      h.clock.setTo(t0 + 180_000);
+      const tick3 = h.scheduler.tick();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBe(t0 + 240_000);
+      expect(h.scheduler.getInflightCount(sch.id)).toBe(3);
+
+      // Minute 4 -> held at per-schedule cap 3/3 (does not spawn #4, does not mark global waiting)
+      h.clock.setTo(t0 + 240_000);
+      await h.scheduler.tick();
+      expect(resolvers).toHaveLength(3);
+      expect(h.scheduler.getRuntimeSnapshot().waitingSchedules).toEqual([]);
+
+      // Complete run #1 -> slot opens (2/3), nextFireAt (minute 4) stays due so next tick backfills immediately
+      resolvers[0]!();
+      await tick1;
+      expect(h.scheduler.getInflightCount(sch.id)).toBe(2);
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBe(t0 + 240_000);
+
+      h.clock.setTo(t0 + 241_000);
+      const tick4 = h.scheduler.tick();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(4));
+      // Claim at 10:04:01 advances nextFireAt to 10:05:00
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBe(t0 + 300_000);
+
+      // Completing run #2 must NOT rewind or clobber nextFireAt (10:05:00)
+      resolvers[1]!();
+      await tick2;
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBe(t0 + 300_000);
+
+      // Pause aborts all remaining concurrent runs (run #3 and #4)
+      await h.scheduler.pause(sch.id);
+      await Promise.all([tick3, tick4]);
+      expect(h.scheduler.getInflightCount(sch.id)).toBe(0);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('expands concurrency mid-flight when updated from 1 to 3 while run #1 is running', async () => {
+    const resolvers: Array<() => void> = [];
+    const t0 = Date.UTC(2026, 0, 1, 10, 0, 0);
+    const h = makeHarness({
+      maxConcurrentRuns: 8,
+      runnerImpl: async (_s, ctx) => {
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+          ctx.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { sessionId: `sess-${ctx.runId}`, resultText: 'ok' };
+      },
+    });
+    h.clock.setTo(t0);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '* * * * *',
+        timezone: 'UTC',
+        recurring: true,
+      });
+
+      h.clock.setTo(t0 + 60_000);
+      const tick1 = h.scheduler.tick();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+      // Serial claim cleared nextFireAt
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
+
+      // Increase maxConcurrency from 1 to 3 while run #1 is still active -> nextFireAt immediately computed
+      const updated = await h.scheduler.update(sch.id, { maxConcurrency: 3 });
+      expect(updated.maxConcurrency).toBe(3);
+      expect(updated.nextFireAt).toBe(t0 + 120_000);
+
+      // Minute 2 -> run #2 launches concurrently without waiting for run #1
+      h.clock.setTo(t0 + 120_000);
+      const tick2 = h.scheduler.tick();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+      expect(h.scheduler.getInflightCount(sch.id)).toBe(2);
+
+      resolvers[0]!();
+      resolvers[1]!();
+      await Promise.all([tick1, tick2]);
+    } finally {
+      await h.scheduler.stop();
+    }
   });
 });

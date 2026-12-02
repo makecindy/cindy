@@ -80,6 +80,8 @@ interface Props {
    * 的"没抢到槽"是两回事：不区分的话，用户会看到任务挂"运行中"几小时而无从判断。
    */
   queuedForSession?: boolean;
+  /** Number of currently running runs for this schedule. */
+  runningCount?: number;
   /** 本任务连续顺延重试时的瞬时诊断状态。 */
   deferredForSession?: { count: number; firstAt: number; lastReason?: string };
 }
@@ -100,6 +102,7 @@ export function TaskListCell({
   runBusy = false,
   waitingForResources,
   queuedForSession = false,
+  runningCount = 0,
   deferredForSession,
 }: Props) {
   const { t } = useTranslation();
@@ -382,6 +385,17 @@ export function TaskListCell({
             title={t('scheduler.projectAutomation.cell.tooltip')}
           >
             {t('scheduler.projectAutomation.cell.tag')}
+          </Badge>
+        )}
+        {!isEditing && (s.maxConcurrency ?? 1) > 1 && (
+          <Badge
+            tone="outline"
+            title={t('scheduler.cell.concurrencyTooltip', {
+              running: runningCount,
+              max: s.maxConcurrency,
+            })}
+          >
+            {runningCount > 0 ? `${runningCount}/${s.maxConcurrency}` : `×${s.maxConcurrency}`}
           </Badge>
         )}
         {!isEditing && (prRule || s.webhookTrigger || s.manual || !s.recurring) && (

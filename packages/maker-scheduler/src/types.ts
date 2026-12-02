@@ -1,5 +1,33 @@
 import type { ScheduleWebhookSource } from './webhook-formats.js';
 
+export const DEFAULT_SCHEDULE_CONCURRENCY = 1;
+export const MAX_SCHEDULE_CONCURRENCY = 8;
+
+/**
+ * Normalize per-schedule maxConcurrency.
+ * Default (1) returns undefined so default schedules omit the field for wire compatibility.
+ */
+export function normalizeScheduleMaxConcurrency(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < DEFAULT_SCHEDULE_CONCURRENCY ||
+    value > MAX_SCHEDULE_CONCURRENCY
+  ) {
+    throw new Error(
+      `invalid maxConcurrency: must be an integer between ${DEFAULT_SCHEDULE_CONCURRENCY} and ${MAX_SCHEDULE_CONCURRENCY}`,
+    );
+  }
+  return value > DEFAULT_SCHEDULE_CONCURRENCY ? value : undefined;
+}
+
+export function effectiveScheduleMaxConcurrency(
+  schedule?: Pick<Schedule, 'maxConcurrency'> | null,
+): number {
+  return schedule?.maxConcurrency ?? DEFAULT_SCHEDULE_CONCURRENCY;
+}
+
 export type ScheduleKind = 'cron';
 export type AgentKind = 'claude-code' | 'codex' | 'pi';
 /**
@@ -399,6 +427,11 @@ export interface Schedule {
    */
   persistentSession?: boolean;
   /**
+   * Maximum concurrent runs allowed for this schedule (1–8; omitted = 1, serial).
+   * Only valid for recurring or event-triggered schedules that start a fresh session each run.
+   */
+  maxConcurrency?: number;
+  /**
    * 静默运行:true → 成功 run 默认不发通知、不产生未读小红点;任务 prompt 可自行说明
    * 哪些业务条件值得提醒,agent 在满足时调用 schedule_notify_current_run 主动上报。
    * 失败/异常仍然通知。未明确分类的新任务默认 false；检查入口显式设 true。
@@ -574,6 +607,8 @@ export interface CreateScheduleInput {
   targetSessionId?: string;
   /** 默认 false。详见 Schedule.persistentSession。 */
   persistentSession?: boolean;
+  /** Maximum concurrent runs for this schedule (1–8; omitted/null/1 = serial). */
+  maxConcurrency?: number | null;
   /** 仅明确判定为检查型的创建入口显式设 true；未分类 agent 与 script 缺省 false。存量与显式选择保持不变。 */
   silentWhenIdle?: boolean;
   /** Execution mode; defaults to agent for legacy schedules. */
@@ -718,6 +753,7 @@ export interface ScheduleTemplate {
   fastMode?: boolean | 'ultrafast';
   useWorktree?: boolean;
   persistentSession?: boolean;
+  maxConcurrency?: number;
   silentWhenIdle?: boolean;
   notify?: ScheduleNotifyConfig;
 

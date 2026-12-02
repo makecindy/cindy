@@ -908,6 +908,7 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
     useWorktree: !!row.useWorktree,
     targetSessionId: row.targetSessionId ?? undefined,
     persistentSession: !!row.persistentSession,
+    ...(row.maxConcurrency > 1 ? { maxConcurrency: row.maxConcurrency } : {}),
     silentWhenIdle: !!row.silentWhenIdle,
     // preRunHook 与 notify 同模式:DB 拆列,内存合成嵌套对象。command 为空即未启用。
     preRunHook: row.preRunHookCommand
@@ -974,6 +975,7 @@ export function scheduleCreateToRow(s: Schedule): ScheduleInsert {
     useWorktree: s.useWorktree,
     targetSessionId: s.targetSessionId ?? null,
     persistentSession: !!s.persistentSession,
+    maxConcurrency: s.maxConcurrency ?? 1,
     silentWhenIdle: !!s.silentWhenIdle,
     preRunHookCommand: s.preRunHook?.command ?? null,
     preRunHookTimeoutMs: s.preRunHook?.timeoutMs ?? null,
@@ -1038,6 +1040,7 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
   if (hasKey(patch, 'useWorktree')) out.useWorktree = patch.useWorktree as boolean;
   if (hasKey(patch, 'targetSessionId')) out.targetSessionId = patch.targetSessionId ?? null;
   if (hasKey(patch, 'persistentSession')) out.persistentSession = !!patch.persistentSession;
+  if (hasKey(patch, 'maxConcurrency')) out.maxConcurrency = patch.maxConcurrency ?? 1;
   if (hasKey(patch, 'silentWhenIdle')) out.silentWhenIdle = !!patch.silentWhenIdle;
   if (hasKey(patch, 'preRunHook')) {
     // 嵌套对象整体替换(同 notify):出现即两列同写;undefined = 关闭 hook,双列清 NULL

@@ -696,6 +696,270 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.fire.mock.calls[1]![1].events.map((e) => e.deliveryId)).toEqual(['plugin:xd/xd-feishu:m2']);
     h.queue.stop();
   });
+
+  // Concurrent event-triggered dispatch (PR #14678 review): a schedule with maxConcurrency > 1
+  // releases the pump lock after durable handoff so subsequent batches (past minGapMs) run concurrently
+  // up to maxConcurrency, holds at the cap, and still enforces maxRuns.
+  it('dispatches concurrent batches up to maxConcurrency without waiting for earlier fire() calls to settle', async () => {
+    const h = setup();
+    const finishRuns: Array<() => void> = [];
+    let inflight = 0;
+    h.isBusy.mockImplementation((_id, maxConcurrency = 1) => inflight >= maxConcurrency);
+    h.fire.mockImplementation(async (_id, _batch, onRunCreated) => {
+      inflight += 1;
+      await onRunCreated();
+      try {
+        await new Promise<void>((resolve) => {
+          finishRuns.push(resolve);
+        });
+      } finally {
+        inflight -= 1;
+      }
+      return {};
+    });
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      maxConcurrency: 2,
+      webhookTrigger: {
+        endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu' }] },
+        maxRuns: 3,
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+    expect(inflight).toBe(1);
+
+    // Event #2 arrives while run #1 is still in flight; after plugin cooldown it starts concurrently (2/2).
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    expect(inflight).toBe(2);
+
+    // Event #3 arrives while 2/2 are active; held at maxConcurrency cap until one finishes.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm3', type: 'message.received', occurredAt: 3, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+
+    // Finish run #1 -> slot opens and run #3 launches immediately; reaching maxRuns=3 pauses on completion.
+    finishRuns[0]!();
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+
+    finishRuns[1]!();
+    finishRuns[2]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 3, dispatched: 3 });
+    h.queue.stop();
+  });
+
+  // PR #14678 Greptile P1 #1: when maxConcurrency=2 and maxRuns=2, finishing run #1 while run #2
+  // is still in flight must NOT trigger onMaxRunsReached/pause until run #2 finishes as well.
+  it('waits for all concurrently budgeted runs to finish before firing onMaxRunsReached', async () => {
+    const h = setup();
+    const finishRuns: Array<() => void> = [];
+    let inflight = 0;
+    h.isBusy.mockImplementation((_id, maxConcurrency = 1) => inflight >= maxConcurrency);
+    h.fire.mockImplementation(async (_id, _batch, onRunCreated) => {
+      inflight += 1;
+      await onRunCreated();
+      try {
+        await new Promise<void>((resolve) => {
+          finishRuns.push(resolve);
+        });
+      } finally {
+        inflight -= 1;
+      }
+      return {};
+    });
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      maxConcurrency: 2,
+      webhookTrigger: {
+        endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu' }] },
+        maxRuns: 2,
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+
+    // Budget is exhausted; a 3rd event is ignored instead of starting another run.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm3', type: 'message.received', occurredAt: 3, data: {} }, 'e1')).toBe('ignored');
+
+    // Run #1 completes while run #2 is still running -> must NOT pause yet.
+    finishRuns[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+    expect(h.queue.snapshot('s1').limitReachedAt).toBeUndefined();
+
+    // Run #2 completes -> all budgeted runs settled, now onMaxRunsReached fires.
+    finishRuns[1]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.onMaxRunsReached).toHaveBeenCalledTimes(1);
+    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 2, dispatched: 2 });
+    expect(h.queue.snapshot('s1').limitReachedAt).toBeDefined();
+    h.queue.stop();
+  });
+
+  // PR #14678 Greptile P1 #2: when a concurrent run returns deferred after handoff and the restore
+  // save fails, keep the batch in memory without clobbering sibling runs and replay once saving recovers.
+  it('retains a post-handoff deferred concurrent batch across a failed save and replays it on recovery', async () => {
+    const h = setup();
+    let finishFirst!: () => void;
+    let failNextSave = false;
+    const realSave = h.save.getMockImplementation()!;
+    h.save.mockImplementation(async (state) => {
+      if (failNextSave) {
+        failNextSave = false;
+        throw new Error('disk full');
+      }
+      return realSave(state);
+    });
+    let inflight = 0;
+    let callCount = 0;
+    h.isBusy.mockImplementation((_id, maxConcurrency = 1) => inflight >= maxConcurrency);
+    h.fire.mockImplementation(async (_id, _batch, onRunCreated) => {
+      callCount += 1;
+      const current = callCount;
+      inflight += 1;
+      await onRunCreated();
+      try {
+        if (current === 1) {
+          await new Promise<void>((resolve) => {
+            finishFirst = resolve;
+          });
+          return {};
+        }
+        if (current === 2) {
+          failNextSave = true;
+          return { deferred: true };
+        }
+        return {};
+      } finally {
+        inflight -= 1;
+      }
+    });
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      maxConcurrency: 2,
+      webhookTrigger: {
+        endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu' }] },
+        maxRuns: 3,
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+
+    // Run #2 hands off concurrently, returns deferred, and its restore save throws.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+
+    // Once saving recovers, the scheduled retry restores m2, refunds its budget slot, and replays it.
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+    expect(h.fire.mock.calls[2]![1].events.map((e) => e.deliveryId)).toEqual(['plugin:xd/xd-feishu:m2']);
+
+    finishFirst();
+    await vi.advanceTimersByTimeAsync(0);
+    // Two runs actually executed (m1 and replayed m2); sibling m1's count was preserved and m2's deferred slot refunded.
+    expect(h.queue.snapshot('s1').dispatched).toBe(2);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+    h.queue.stop();
+  });
+
+  // PR #14678 Codex P2: pre-handoff failure on concurrent batch B must not overwrite live
+  // dispatched=0 refunded by sibling batch A's deferral with B's stale previousDispatched=1.
+  it('preserves live dispatched count when a concurrent batch fails before handoff after a sibling deferred', async () => {
+    const h = setup();
+    let deferA!: () => void;
+    let failB!: () => void;
+    let inflight = 0;
+    let callCount = 0;
+    h.isBusy.mockImplementation((_id, maxConcurrency = 1) => inflight >= maxConcurrency);
+    h.fire.mockImplementation(async (_id, _batch, onRunCreated) => {
+      callCount += 1;
+      const current = callCount;
+      inflight += 1;
+      try {
+        if (current === 1) {
+          await onRunCreated();
+          await new Promise<void>((resolve) => {
+            deferA = resolve;
+          });
+          return { deferred: true };
+        }
+        if (current === 2) {
+          // Wait before calling onRunCreated, then fail pre-handoff.
+          await new Promise<void>((resolve) => {
+            failB = resolve;
+          });
+          throw new Error('pre-handoff error');
+        }
+        await onRunCreated();
+        return {};
+      } finally {
+        inflight -= 1;
+      }
+    });
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      maxConcurrency: 2,
+      webhookTrigger: {
+        endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu' }] },
+        maxRuns: 2,
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    // Batch A hands off -> dispatched = 1.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+
+    // Batch B enters fire() before onRunCreated (captures previousDispatched = 1).
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+
+    // Batch A returns deferred -> refunds dispatched from 1 back to 0.
+    deferA();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.queue.snapshot('s1').dispatched).toBe(0);
+
+    // Batch B fails pre-handoff -> must NOT restore stale previousDispatched=1.
+    failB();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.queue.snapshot('s1').dispatched).toBe(0);
+
+    // Next retry executes the restored events as the first real run (dispatched = 1 < maxRuns = 2), no premature pause.
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+    h.queue.stop();
+  });
 });
 
 describe('scheduleWebhookEventMatches', () => {

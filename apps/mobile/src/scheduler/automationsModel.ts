@@ -392,13 +392,21 @@ export function buildValidatedAutomationWriteInput(input: {
   }
   const payload = buildMobileScheduleInput(nextDraft);
   if (cadence.preserveOneShot && !cadenceTouched && cadence.preset !== 'manual') {
+    const oneShotPayload: RemoteScheduleWriteInput = {
+      ...payload,
+      recurring: false,
+      manual: false,
+    };
+    if (!nextDraft.sourceHasEventTrigger) {
+      if (nextDraft.sourceMaxConcurrency !== undefined && nextDraft.sourceMaxConcurrency > 1) {
+        oneShotPayload.maxConcurrency = 1;
+      } else {
+        delete oneShotPayload.maxConcurrency;
+      }
+    }
     return {
       ok: true,
-      payload: {
-        ...payload,
-        recurring: false,
-        manual: false,
-      },
+      payload: oneShotPayload,
     };
   }
   return { ok: true, payload };

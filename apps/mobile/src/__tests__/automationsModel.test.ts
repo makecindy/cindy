@@ -250,7 +250,7 @@ describe('automationsModel', () => {
 
     // Renaming only (cadenceTouched = false) must keep recurring: false, manual: false.
     const untouched = buildValidatedAutomationWriteInput({
-      draft: { ...initial.draft, name: 'Renamed Reminder' },
+      draft: { ...initial.draft, name: 'Renamed Reminder', maxConcurrency: 4 },
       cadence: initial.cadence,
       cadenceTouched: false,
       invalidClockMessage: 'Bad HH:MM',
@@ -259,6 +259,7 @@ describe('automationsModel', () => {
     if (untouched.ok) {
       expect(untouched.payload.recurring).toBe(false);
       expect(untouched.payload.manual).toBe(false);
+      expect(untouched.payload.maxConcurrency).toBeUndefined();
       expect(untouched.payload.cronExpr).toBe('0 9 * * *');
       expect(untouched.payload.name).toBe('Renamed Reminder');
     }

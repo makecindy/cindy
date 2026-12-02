@@ -59,6 +59,8 @@ interface Props {
   runNowBusy?: boolean;
   /** The editor owns connection setup while its modal covers this pane. */
   connectionSetupVisible?: boolean;
+  /** Number of currently running runs for this schedule. */
+  runningCount?: number;
   /** 本调度当前连续顺延时的运行期状态。 */
   deferral?: SchedulerDeferredSchedule;
 }
@@ -71,6 +73,7 @@ export function RunHistoryPane({
   onDelete,
   runNowBusy = false,
   connectionSetupVisible = true,
+  runningCount = 0,
   deferral,
 }: Props) {
   const { t } = useTranslation();
@@ -245,8 +248,13 @@ export function RunHistoryPane({
     ? pluginEngineName ?? t('newChat.pluginEngines.genericName')
     : humanizeAgentKind(s.agentKind);
   const dest = describeDestination(s, t);
+  const concurrencyText = (s.maxConcurrency ?? 1) > 1
+    ? runningCount > 0
+      ? t('scheduler.detail.concurrencyRunning', { running: runningCount, max: s.maxConcurrency })
+      : t('scheduler.detail.concurrency', { max: s.maxConcurrency })
+    : null;
   // title 兜底显示完整路径，悬浮即可看到 — basename 视觉简洁，hover/title 看全量
-  const titleText = `${cronText} · ${agentText} · ${dest.prefix}${dest.workingDir ?? ''}`;
+  const titleText = `${cronText}${concurrencyText ? ` · ${concurrencyText}` : ''} · ${agentText} · ${dest.prefix}${dest.workingDir ?? ''}`;
 
   // 点击 workingDir → 系统文件管理器打开（参考 CCAgentSessionView 的 handleOpenWorkingDir）
   const handleOpenWorkingDir = useCallback(async () => {
@@ -274,7 +282,8 @@ export function RunHistoryPane({
             </p>
           )}
           <p className="truncate text-xs text-[var(--cmd-palette-item-meta)]" title={titleText}>
-            {cronText} · {agentText} ·{' '}
+            {cronText}
+            {concurrencyText ? ` · ${concurrencyText}` : ''} · {agentText} ·{' '}
             {dest.workingDir ? (
               <button
                 type="button"

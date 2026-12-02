@@ -1,4 +1,4 @@
-import type { Schedule, ScheduleWebhookEvent } from './types.js';
+import { effectiveScheduleMaxConcurrency, type Schedule, type ScheduleWebhookEvent } from './types.js';
 import {
   pluginEventMatches,
   pluginEventSourceId,
@@ -51,12 +51,20 @@ type RetryBatch = NonNullable<ScheduleWebhookEndpointState['preparing']> & {
   previousDispatched?: number;
 };
 
+type DeferredConcurrentRetry = NonNullable<ScheduleWebhookEndpointState['preparing']> & {
+  endpointId?: string;
+  /** True when the batch already incremented dispatched during onRunCreated and must refund 1 slot. */
+  refundBudget: boolean;
+  /** True when the batch failed/deferred before onRunCreated cleared endpoint.preparing. */
+  clearPreparing: boolean;
+};
+
 export interface ScheduleWebhookQueueDeps {
   load(): Promise<ScheduleWebhookQueueState>;
   /** Must be durable before it resolves: delivery is acknowledged after this. */
   save(state: ScheduleWebhookQueueState): Promise<void>;
   getSchedule(id: string): Promise<Schedule | null>;
-  isBusy(id: string): boolean;
+  isBusy(id: string, maxConcurrency?: number): boolean;
   /** Await onRunCreated after persisting the run and before dispatch. A rejected
    * handoff must prevent dispatch. `deferred` means no effects and permits retry. */
   fire(id: string, batch: { events: ScheduleWebhookEvent[]; omitted: number }, onRunCreated: () => Promise<void>): Promise<{ deferred?: boolean }>;
@@ -93,8 +101,12 @@ function matchesTrigger(trigger: Schedule['webhookTrigger'], event: ScheduleWebh
   return true;
 }
 
-function isPluginBatch(endpoint: ScheduleWebhookEndpointState, retry?: RetryBatch): boolean {
-  const events = retry?.events ?? endpoint.preparing?.events ?? endpoint.pending;
+function isPluginBatch(
+  endpoint: ScheduleWebhookEndpointState,
+  retry?: RetryBatch,
+  deferredConcurrent?: DeferredConcurrentRetry,
+): boolean {
+  const events = retry?.events ?? deferredConcurrent?.events ?? endpoint.preparing?.events ?? endpoint.pending;
   return events.some((event) => typeof event.source === 'string' && event.source.startsWith('plugin:'));
 }
 
@@ -121,11 +133,17 @@ function canReceive(
 export class ScheduleWebhookQueue {
   private state: ScheduleWebhookQueueState = { endpoints: {} };
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Schedules currently holding the pump lock (prepare→handoff for concurrent schedules, full fire for serial). */
   private readonly running = new Set<string>();
-  private readonly cancelled = new Set<string>();
+  /** Number of in-flight fire() promises per schedule (allows concurrent event runs when maxConcurrency > 1). */
+  private readonly activeFires = new Map<string, number>();
+  /** Per-schedule cancellation generation bumped by forget()/discardQueued() so earlier preparations abort cleanly. */
+  private readonly cancelGenerations = new Map<string, number>();
   // A known no-effects deferral may outlive a failed restore write. Retain it
   // until the next successful transaction, without replaying started runs on restart.
   private readonly retries = new Map<string, RetryBatch>();
+  /** Post-handoff deferred batches for concurrent schedules; retained in memory until persisted back to pending without clobbering sibling runs. */
+  private readonly deferredConcurrentRetries = new Map<string, DeferredConcurrentRetry[]>();
   private writes: Promise<unknown> = Promise.resolve();
   private stopped = true;
 
@@ -263,22 +281,26 @@ export class ScheduleWebhookQueue {
 
   /** Called when a schedule was deleted or its trigger removed. */
   async forget(id: string): Promise<void> {
-    if (this.running.has(id)) this.cancelled.add(id);
+    this.bumpCancelGeneration(id);
+    this.retries.delete(id);
+    this.deferredConcurrentRetries.delete(id);
     if (!this.state.endpoints[id]) return;
     const timer = this.timers.get(id);
     if (timer) clearTimeout(timer);
     this.timers.delete(id);
     await this.mutate(state => { delete state.endpoints[id]; });
     this.retries.delete(id);
+    this.deferredConcurrentRetries.delete(id);
   }
 
   /** Discard queued/in-flight events when a schedule pauses, keeping counters (e.g. dispatched / limitReachedAt) visible. */
   async discardQueued(id: string): Promise<void> {
-    if (this.running.has(id)) this.cancelled.add(id);
+    this.bumpCancelGeneration(id);
     const timer = this.timers.get(id);
     if (timer) clearTimeout(timer);
     this.timers.delete(id);
     this.retries.delete(id);
+    this.deferredConcurrentRetries.delete(id);
     if (!this.state.endpoints[id]) return;
     await this.mutate(state => {
       const endpoint = state.endpoints[id];
@@ -290,14 +312,23 @@ export class ScheduleWebhookQueue {
   /** Reset the maxRuns counter when a paused schedule resumes or its maxRuns budget is updated. */
   async resetDispatched(id: string): Promise<void> {
     const endpoint = this.state.endpoints[id];
-    if (!endpoint && !this.running.has(id)) return;
-    if (!this.running.has(id) && (endpoint?.dispatched ?? 0) === 0 && endpoint?.limitReachedAt === undefined) return;
+    const hasActivity = this.running.has(id) || (this.activeFires.get(id) ?? 0) > 0;
+    if (!endpoint && !hasActivity) return;
+    if (!hasActivity && (endpoint?.dispatched ?? 0) === 0 && endpoint?.limitReachedAt === undefined) return;
     await this.mutate(state => {
       const current = state.endpoints[id];
       if (!current) return;
       current.dispatched = 0;
       current.limitReachedAt = undefined;
     });
+  }
+
+  private bumpCancelGeneration(id: string): void {
+    this.cancelGenerations.set(id, (this.cancelGenerations.get(id) ?? 0) + 1);
+  }
+
+  private isCancelledSince(id: string, generation: number): boolean {
+    return (this.cancelGenerations.get(id) ?? 0) !== generation;
   }
 
   private capPending(endpoint: ScheduleWebhookEndpointState): void {
@@ -330,11 +361,38 @@ export class ScheduleWebhookQueue {
         endpoint.lastStartedAt = batch.previousStartedAt;
         endpoint.dispatched = batch.previousDispatched;
       }
+      const concurrentRetries = [...this.deferredConcurrentRetries.entries()].map(
+        ([id, list]) => [id, [...list]] as const,
+      );
+      for (const [id, list] of concurrentRetries) {
+        const endpoint = snapshot.endpoints[id];
+        if (!endpoint) continue;
+        for (const item of list) {
+          if (endpoint.endpointId !== item.endpointId) continue;
+          if (item.clearPreparing) endpoint.preparing = undefined;
+          endpoint.pending = [...item.events, ...endpoint.pending];
+          endpoint.omitted += item.omitted;
+          endpoint.firstPendingAt = item.firstPendingAt !== undefined
+            ? Math.min(item.firstPendingAt, endpoint.firstPendingAt ?? item.firstPendingAt)
+            : endpoint.firstPendingAt;
+          this.capPending(endpoint);
+          if (item.refundBudget && (endpoint.dispatched ?? 0) > 0) {
+            endpoint.dispatched = (endpoint.dispatched ?? 1) - 1;
+          }
+        }
+      }
       const result = await change(snapshot);
       await this.deps.save(snapshot);
       this.state = snapshot;
       for (const [id, batch] of retries) {
         if (this.retries.get(id) === batch) this.retries.delete(id);
+      }
+      for (const [id, committed] of concurrentRetries) {
+        const live = this.deferredConcurrentRetries.get(id);
+        if (!live) continue;
+        const remaining = live.filter(item => !committed.includes(item));
+        if (remaining.length) this.deferredConcurrentRetries.set(id, remaining);
+        else this.deferredConcurrentRetries.delete(id);
       }
       return result;
     });
@@ -344,14 +402,20 @@ export class ScheduleWebhookQueue {
 
   private arm(id: string, atLeastMs = 0): void {
     const endpoint = this.state.endpoints[id];
-    if (this.stopped || !endpoint || (!endpoint.pending.length && !endpoint.preparing && !this.retries.has(id)) || this.running.has(id)) return;
+    const deferredConcurrent = this.deferredConcurrentRetries.get(id)?.[0];
+    if (
+      this.stopped
+      || !endpoint
+      || (!endpoint.pending.length && !endpoint.preparing && !this.retries.has(id) && !deferredConcurrent)
+      || this.running.has(id)
+    ) return;
     const now = this.deps.now();
     const retry = this.retries.get(id);
-    const minGapMs = isPluginBatch(endpoint, retry)
+    const minGapMs = isPluginBatch(endpoint, retry, deferredConcurrent)
       ? SCHEDULE_WEBHOOK_LIMITS.pluginMinGapMs
       : SCHEDULE_WEBHOOK_LIMITS.minGapMs;
     const dueAt = Math.max(
-      (retry?.firstPendingAt ?? endpoint.preparing?.firstPendingAt ?? endpoint.firstPendingAt ?? now) + SCHEDULE_WEBHOOK_LIMITS.debounceMs,
+      (retry?.firstPendingAt ?? deferredConcurrent?.firstPendingAt ?? endpoint.preparing?.firstPendingAt ?? endpoint.firstPendingAt ?? now) + SCHEDULE_WEBHOOK_LIMITS.debounceMs,
       ((retry ? retry.previousStartedAt : endpoint.lastStartedAt) ?? 0) + minGapMs,
       now + atLeastMs,
     );
@@ -371,10 +435,20 @@ export class ScheduleWebhookQueue {
   private async pump(id: string): Promise<void> {
     if (this.stopped || this.running.has(id)) return;
     this.running.add(id);
+    const cancelGen = this.cancelGenerations.get(id) ?? 0;
+    let pumpLockReleased = false;
     let retry = true;
+    const releasePumpLock = (delayMs: number): void => {
+      if (pumpLockReleased) return;
+      pumpLockReleased = true;
+      this.running.delete(id);
+      this.arm(id, delayMs);
+    };
     try {
       const schedule = await this.deps.getSchedule(id);
-      if (this.stopped || this.deps.isBusy(id)) return;
+      const maxConcurrency = effectiveScheduleMaxConcurrency(schedule);
+      const concurrent = maxConcurrency > 1;
+      if (this.stopped || this.deps.isBusy(id, maxConcurrency) || (this.activeFires.get(id) ?? 0) >= maxConcurrency) return;
       const batch = await this.mutate(state => {
         const endpoint = state.endpoints[id];
         if (!endpoint) return;
@@ -413,9 +487,10 @@ export class ScheduleWebhookQueue {
           previousDispatched: endpoint.dispatched,
         };
       });
-      if (!batch || this.stopped || this.cancelled.has(id)) return;
+      if (!batch || this.stopped || this.isCancelledSince(id, cancelGen)) return;
       let handedOff = false;
       let discarded = false;
+      this.activeFires.set(id, (this.activeFires.get(id) ?? 0) + 1);
       try {
         const result = await this.deps.fire(id, { events: batch.events, omitted: batch.omitted }, async () => {
           // Remote refresh and run persistence may outlive the earlier check.
@@ -424,7 +499,7 @@ export class ScheduleWebhookQueue {
           const accepted = await this.mutate(state => {
             const current = state.endpoints[id];
             if (this.stopped) throw new Error('webhook batch cancelled before dispatch');
-            if (this.cancelled.has(id) || !current?.preparing || current.endpointId !== batch.endpointId) return false;
+            if (this.isCancelledSince(id, cancelGen) || !current?.preparing || current.endpointId !== batch.endpointId) return false;
             if (!canReceive(latest, this.deps.now(), current) || latest.webhookTrigger?.endpointId !== batch.endpointId) {
               current.ignored += current.preparing.events.length + current.preparing.omitted;
               current.preparing = undefined;
@@ -436,60 +511,99 @@ export class ScheduleWebhookQueue {
             current.dispatched = (current.dispatched ?? 0) + 1;
             return true;
           });
-          discarded = !accepted || this.cancelled.has(id);
+          discarded = !accepted || this.isCancelledSince(id, cancelGen);
           if (discarded) throw new Error('schedule webhook no longer active before dispatch');
           handedOff = true;
+          // Concurrent schedules only hold the pump lock across prepare -> handoff so
+          // subsequent batches (after minGapMs) can launch in parallel up to maxConcurrency.
+          if (concurrent) releasePumpLock(0);
         });
-        retry = !discarded && !this.cancelled.has(id) && (Boolean(result.deferred) || !handedOff);
+        retry = !discarded && !this.isCancelledSince(id, cancelGen) && (Boolean(result.deferred) || !handedOff);
       } catch (error) {
-        retry = !discarded && !this.cancelled.has(id) && !handedOff;
+        retry = !discarded && !this.isCancelledSince(id, cancelGen) && !handedOff;
         if (!discarded) this.deps.onError?.('schedule webhook run failed', { scheduleId: id, error: String(error) });
+      } finally {
+        const remaining = (this.activeFires.get(id) ?? 1) - 1;
+        if (remaining > 0) this.activeFires.set(id, remaining);
+        else this.activeFires.delete(id);
       }
       if (retry && !this.stopped) {
-        this.retries.set(id, batch);
-        await this.mutate(() => undefined);
-      } else if (!this.stopped && handedOff && !discarded && !this.cancelled.has(id)) {
-        const reached = await this.finalizeMaxRuns(id, batch.endpointId);
-        if (reached && !this.stopped && !this.cancelled.has(id)) {
+        if (concurrent) {
+          // Concurrent runs (both pre-handoff failures and post-handoff deferrals) must not
+          // clobber sibling runs' live dispatched/lastStartedAt counters, and must survive a
+          // failed save until a later write commits.
+          const list = this.deferredConcurrentRetries.get(id) ?? [];
+          list.push({
+            events: batch.events,
+            omitted: batch.omitted,
+            firstPendingAt: batch.firstPendingAt,
+            endpointId: batch.endpointId,
+            refundBudget: handedOff,
+            clearPreparing: !handedOff,
+          });
+          this.deferredConcurrentRetries.set(id, list);
+          try {
+            await this.mutate(() => undefined);
+          } catch (error) {
+            this.deps.onError?.('schedule webhook deferred restore failed', { scheduleId: id, error: String(error) });
+          }
+          if (handedOff) this.arm(id, SCHEDULE_WEBHOOK_LIMITS.retryMs);
+        } else {
+          this.retries.set(id, batch);
+          await this.mutate(() => undefined);
+        }
+      } else if (!this.stopped && handedOff && !discarded && !this.isCancelledSince(id, cancelGen)) {
+        const reached = await this.finalizeMaxRuns(id, batch.endpointId, cancelGen);
+        if (reached && !this.stopped && !this.isCancelledSince(id, cancelGen)) {
           try {
             await this.deps.onMaxRunsReached?.(id, reached);
           } catch (error) {
             this.deps.onError?.('schedule webhook maxRuns pause failed', { scheduleId: id, error: String(error) });
           }
         }
+        // Capacity just opened up on a concurrent schedule; re-arm immediately if pending events exist.
+        if (concurrent) this.arm(id, 0);
       }
     } finally {
-      this.running.delete(id);
-      this.cancelled.delete(id);
-      this.arm(id, retry ? SCHEDULE_WEBHOOK_LIMITS.retryMs : 0);
+      releasePumpLock(retry ? SCHEDULE_WEBHOOK_LIMITS.retryMs : 0);
     }
   }
 
   /**
-   * Commit limitReachedAt and drop pending events only after fire() confirms non-deferred execution
-   * and live schedule/counter state still satisfies maxRuns (protecting against concurrent
-   * maxRuns edits, resume/resetDispatched, or deferred retries).
+   * Commit limitReachedAt and drop pending events only after fire() confirms non-deferred execution,
+   * all concurrently budgeted runs have settled, and live schedule/counter state still satisfies maxRuns
+   * (protecting against concurrent maxRuns edits, resume/resetDispatched, or deferred retries).
    */
   private async finalizeMaxRuns(
     id: string,
     endpointId: string | undefined,
+    cancelGen: number,
   ): Promise<{ maxRuns: number; dispatched: number } | null> {
+    if ((this.activeFires.get(id) ?? 0) > 0) return null;
     const latest = await this.deps.getSchedule(id);
     const initialMaxRuns = latest?.webhookTrigger?.maxRuns;
+    const pendingRefunds = (this.deferredConcurrentRetries.get(id) ?? []).filter(item => item.refundBudget).length;
     if (
       this.stopped
-      || this.cancelled.has(id)
+      || this.isCancelledSince(id, cancelGen)
+      || (this.activeFires.get(id) ?? 0) > 0
       || !latest
       || latest.status !== 'active'
       || latest.webhookTrigger?.endpointId !== endpointId
       || initialMaxRuns === undefined
-      || (this.state.endpoints[id]?.dispatched ?? 0) < initialMaxRuns
+      || (this.state.endpoints[id]?.dispatched ?? 0) - pendingRefunds < initialMaxRuns
     ) {
       return null;
     }
     return this.mutate(async state => {
       const current = state.endpoints[id];
-      if (this.stopped || this.cancelled.has(id) || !current || current.endpointId !== endpointId) return null;
+      if (
+        this.stopped
+        || this.isCancelledSince(id, cancelGen)
+        || (this.activeFires.get(id) ?? 0) > 0
+        || !current
+        || current.endpointId !== endpointId
+      ) return null;
       const refreshed = await this.deps.getSchedule(id);
       const maxRuns = refreshed?.webhookTrigger?.maxRuns;
       if (

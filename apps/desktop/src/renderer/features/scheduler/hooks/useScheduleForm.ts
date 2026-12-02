@@ -81,6 +81,7 @@ const DEFAULT_FORM: ScheduleFormState = {
   useWorktree: false,
   targetSessionId: '',
   persistentSession: false,
+  maxConcurrency: 1,
   silentWhenIdle: false,
   preRunHookEnabled: false,
   preRunHookCommand: '',
@@ -322,6 +323,8 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     useWorktree: workspaceKind === 'project' && s.useWorktree,
     targetSessionId: s.targetSessionId ?? '',
     persistentSession: !!s.persistentSession,
+    maxConcurrency: s.maxConcurrency ?? 1,
+    sourceMaxConcurrency: s.maxConcurrency,
     silentWhenIdle: !!s.silentWhenIdle,
     preRunHookEnabled: !!s.preRunHook?.command || !!s.preRunPlugin,
     // 两者都有时(Agent 设的)界面显示插件;脚本保持原样直到用户改成脚本来源。

@@ -26,8 +26,15 @@ export interface ScheduleStorage {
    * 认领后的 nextFireAt 由引擎在 run 结束时按 recurring 语义重排;进程中途崩溃
    * 留下的空 nextFireAt 由任一实例下次 start() 的归一逻辑重新排期。
    */
-  /** Match the definition timestamp too when the launcher validated its execution capabilities. */
-  claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null>;
+  /** Match the definition timestamp too when the launcher validated its execution capabilities.
+   * For concurrent schedules (`maxConcurrency > 1`), `options.nextFireAt` atomically advances
+   * `next_fire_at` to the next cadence slot in the same CAS write instead of clearing it to NULL. */
+  claimDueFire(
+    id: string,
+    expectedNextFireAt: number,
+    expectedUpdatedAt?: number,
+    options?: { nextFireAt?: number | null; lastFiredAt?: number },
+  ): Promise<Schedule | null>;
 
   insertRun(run: ScheduleRun): Promise<ScheduleRun>;
   updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null>;

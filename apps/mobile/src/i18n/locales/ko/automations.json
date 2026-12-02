@@ -96,7 +96,9 @@
     "selectInterval": "반복 간격",
     "hourLabel": "{{value}}시",
     "minuteLabel": "{{value}}분",
-    "intervalHourChip": "{{count}}시간"
+    "intervalHourChip": "{{count}}시간",
+    "maxConcurrency": "최대 동시 실행",
+    "maxConcurrencySerial": "1(순차)"
   },
   "presentation": {
     "delete": {

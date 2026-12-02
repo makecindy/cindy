@@ -34,6 +34,7 @@ export interface ProjectScheduleConfig {
   fastMode?: boolean | 'ultrafast';
   useWorktree?: boolean;
   persistentSession?: boolean;
+  maxConcurrency?: number;
   silentWhenIdle?: boolean;
   /**
    * 前置检查脚本(Pre-run Hook)。省略 = 未启用;reconcile 时恒带 key,
@@ -80,6 +81,7 @@ export function scheduleToProjectConfig(
     fastMode: schedule.fastMode,
     useWorktree: schedule.useWorktree,
     persistentSession: schedule.persistentSession,
+    ...(schedule.maxConcurrency && schedule.maxConcurrency > 1 ? { maxConcurrency: schedule.maxConcurrency } : {}),
     silentWhenIdle: schedule.silentWhenIdle,
     preRunHook: schedule.preRunHook?.command
       ? { command: schedule.preRunHook.command, timeoutMs: schedule.preRunHook.timeoutMs }
@@ -120,6 +122,9 @@ export function formToProjectConfig(
     fastMode: !followsBuddy && !pluginEngine && (form.agentKind === 'codex' || form.agentKind === 'pi') && form.fastMode ? form.fastMode : undefined,
     useWorktree: form.useWorktree,
     persistentSession: form.persistentSession,
+    ...(!form.persistentSession && !form.targetSessionId.trim() && form.recurring && (form.maxConcurrency ?? 1) > 1
+      ? { maxConcurrency: form.maxConcurrency }
+      : {}),
     silentWhenIdle: form.silentWhenIdle,
     // 与 buildScheduleInput 同源:未启用为 undefined(JSON 序列化时省略该字段;
     // 类型上抹掉 null——那是 update patch 的清空语义,config 文件里用"字段缺席"表达)
