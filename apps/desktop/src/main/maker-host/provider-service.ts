@@ -27,6 +27,7 @@ import {
   type ProviderView,
   type Provider,
   isCustomRoutedProvider,
+  isOpenAiSubscriptionProvider,
   isProviderDisabled,
   isCindyDistributedProvider,
   isCindyAutoModelId,
@@ -339,7 +340,7 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
     for (const provider of catalog.providers) {
       const unavailable = deps.subscriptionReadUnavailable?.(provider.id);
       if (unavailable) unavailableSubscriptions.add(provider.id);
-      if (unavailable || (includeDisplay && (provider.id === 'openai' || provider.subscriptionPool === 'openai'))) {
+      if (unavailable || (includeDisplay && isOpenAiSubscriptionProvider(provider))) {
         const confirmedAt = deps.subscriptionModelsConfirmedAt?.(provider.id);
         if (confirmedAt !== undefined) confirmedTimes.set(provider.id, confirmedAt);
       }
