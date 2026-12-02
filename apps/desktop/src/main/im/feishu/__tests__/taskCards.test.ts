@@ -2,10 +2,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import type { FeishuIM } from '@cindy/im';
+import { FeishuApiError, type FeishuIM } from '@cindy/im';
 import { beginInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { beginChannelToolScope } from '../../shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../personalCards';
+import { createOfficialCardRequests } from '../../../hook-control/taskCards';
 import { applyCardKit } from '../cardKit';
 import { bindFeishuCardInput, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, type CardCaller, type CardInput } from '../taskCards';
 
@@ -206,3 +207,26 @@ it.each(['wecom', 'adopted-telegram', 'desktop', 'feishu'] as const)(
     } finally { endScope?.(); lease?.release(); detach(); }
   },
 );
+
+// Unit: a matched negative official receipt previously discarded the actionable permission code.
+it('preserves only official permission failures from a matching card result', async () => {
+  const requests = createOfficialCardRequests();
+  const req = { requestId: 'turn', operationId: 'operation', cardId: 'card', revision: 1, op: 'update' as const, card: {} };
+  for (const error of ['CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_STORE_APP', 'FEISHU_99991672', 'OTHER']) {
+    const pending = requests.send(req, () => true);
+    requests.result({ ...req, ok: false, error });
+    await expect(pending).rejects.toThrow(error === 'OTHER' ? 'CARD_OPERATION_REJECTED' : error);
+  }
+});
+
+// Unit: a missing CardKit scope is actionable on entity writes, but never on the subsequent IM send.
+it('reports a personal app permission hint only on a confirmed CardKit refusal', async () => {
+  const req = { op: 'create' as const, operationId: 'op', requestId: 'turn', cardId: 'card', revision: 1, card: {}, expiresAt: 1 };
+  for (const [state, missing, mapped] of [[{}, true, true], [{}, false, false], [{ entityId: 'entity' }, true, false]] as const) {
+    const error = new FeishuApiError({ code: 99991672, msg: 'denied', missingCardWritePermission: missing });
+    const operation = applyCardKit({ callApi: vi.fn().mockRejectedValue(error) }, { chatId: 'room' },
+      state, req, async () => {}, () => {}, [], 1);
+    if (mapped) await expect(operation).rejects.toThrow('CARD_PERMISSION_MISSING_PERSONAL_APP');
+    else await expect(operation).rejects.toBe(error);
+  }
+});

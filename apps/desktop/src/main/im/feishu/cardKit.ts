@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CardText, FeishuCard, FeishuCardAction, FeishuCardField, FeishuCardFields, FeishuCardRequest } from '@cindy/slack-hook-protocol';
-import type { FeishuIM } from '@cindy/im';
+import { FeishuApiError, type FeishuIM } from '@cindy/im';
 
 type Element = Record<string, unknown>;
 const streamElement = 'cindy_stream';
@@ -69,8 +69,18 @@ export async function applyCardKit(
   im: Pick<FeishuIM, 'callApi'>, target: Target, state: CardEntity, req: FeishuCardRequest,
   save: () => Promise<void>, assertCurrent: () => void, consumed: string[], sequence: number,
 ) {
-  const api: typeof im.callApi = args => { assertCurrent(); return im.callApi(args); };
   const root = '/open-apis/cardkit/v1/cards';
+  const api: typeof im.callApi = async args => {
+    assertCurrent();
+    try {
+      return await im.callApi(args);
+    } catch (err) {
+      if (args.path.startsWith(root) && err instanceof FeishuApiError && err.missingCardWritePermission) {
+        throw new Error('CARD_PERMISSION_MISSING_PERSONAL_APP');
+      }
+      throw err;
+    }
+  };
   const native = (key: string, response: Record<string, unknown>) => {
     const v = (response.data as Record<string, unknown> | undefined)?.[key];
     if (typeof v !== 'string' || !v) throw new Error('CARD_PROVIDER_RECEIPT_MISSING');
