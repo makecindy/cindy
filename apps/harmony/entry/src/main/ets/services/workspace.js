@@ -1,4 +1,5 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
+import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
 import { HomeManagement } from './homeManagement';
 import { GuestTasks } from './guestTasks';
 import { isMobilePlatform, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
@@ -524,6 +525,7 @@ export class Workspace {
     client.onStatusChange(status => {
       if (this.client !== client) return;
       this.version++;
+      this.callController?.handleHostDisconnected();
       this.directoryReady = false;
       this.home?.clear(false);
       this.ready = false;
@@ -538,6 +540,7 @@ export class Workspace {
       if (client !== this.client || !env.src) return;
       if (env.kind === 'link-close') {
         if(this.guestTasks.active?.peer===env.src) {this.guestTasks.lost();}
+        if(env.src===this.state.device)this.callController?.handleHostDisconnected();
         this.home?.drop(env.src);
         if (this.home) this.show({});
         if (['revoked', 'toggle-off'].includes(env.payload?.reason)) {
@@ -556,6 +559,7 @@ export class Workspace {
       if (env.kind !== 'push') return;
       const { channel, payload } = env.payload || {};
       this.guestTasks.changed(env.src,channel,payload);
+      if(channel===DL_VOICE_CALL_EVENT_CHANNEL)this.callPush?.(env.src,payload);
       this.home?.push(env.src, channel, payload);
       if (env.src !== this.state.device) return;
       if (this.state.task && this.state.linked && payload?.sessionId === this.state.task) this.push(channel, payload);
@@ -745,7 +749,40 @@ export class Workspace {
     if (this.state.relay === 'online') await this.recover();
     else throw feedbackError('network_offline');
   }
+  async beginCompanionCall() {
+    const buddy=this.state.taskCompanion, client=this.client, owner=this.session?.id, version=this.version;
+    const deviceId=this.state.device, sessionId=this.state.task;
+    if(!buddy?.id || !deviceId || !sessionId || !this.ready || !this.state.linked || isSharedTaskPeer(deviceId) || this.recording || this.callController)
+      throw feedbackError('action_unavailable');
+    const controller=new MobileVoiceCallController({
+      deviceId, botId:buddy.id, sessionId, locale:this.locale, createCallId:()=>util.generateRandomUUID(true),
+      isAudioSupported:()=>!!this.native?.callAudio, requestMicPermission:()=>this.native.callPermission(this.context),
+      startAudio:options=>this.native.callAudio(options), shouldPlayCue:()=>false, shouldEmitLevel:()=>false,
+      invoke:async(peer,channel,args,opts)=>{
+        const guard=()=>{
+          if(this.client!==client || this.session?.id!==owner || peer!==deviceId ||
+            (args[0]?.op!=='end' && (this.callController!==controller || this.version!==version || this.state.task!==sessionId)))throw feedbackError('host_disconnected');
+          opts?.preSend?.();
+        };
+        guard();const result=await client.invoke(peer,{channel,args},undefined,{beforeDispatch:guard,noResultCache:opts?.noResultCache===true});
+        if(!result.ok)throw new Error(result.error?.code || 'CONNECTION');return result.result;
+      },subscribePush:fn=>{this.callPush=fn;return ()=>{if(this.callPush===fn)this.callPush=undefined;};}
+    });
+    this.callController=controller;
+    const publish=()=>{if(controller===this.callController){const {phase,muted,error,transcript}=controller.getSnapshot();this.show({callPhase:phase,callMuted:muted,callError:error,callText:transcript});}};
+    this.callSubscription=controller.subscribe(publish);
+    try {await controller.start();} catch(e){await this.endCompanionCall();throw e;}
+  }
+  async endCompanionCall() {
+    const active=this.callController;
+    if(!active)return;
+    this.callSubscription?.();this.callSubscription=undefined;this.callController=undefined;
+    this.show({callPhase:'',callMuted:false,callText:'',callError:''});
+    await active.end();
+  }
+  muteCompanionCall() {return this.callController?.toggleMute();}
   resetTask() {
+    this.endCompanionCall().catch(()=>{});
     this.queuedItems = []; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
     this.cardMemory = undefined;
     this.taskRow = undefined;
@@ -1013,6 +1050,13 @@ export class Workspace {
   }
   roomMentionInput(tracked) {
     const members = (this.state.cloudProfile?.members || []).map(member => ({ botId: member.id, name: member.title }));
+    // Broadcasts are explicit picked tokens, just like members. Keeping their ranges lets edits remove them.
+    const group = this.state.cloudProfile;
+    for (const token of tracked) {
+      if ((token.botId === '@all' && group?.allowAll) || (token.botId === '@bots' && group?.allowBots)) {
+        members.push({ botId: token.botId, name: token.label });
+      }
+    }
     return { members, tracked, allLabels: [] };
   }
   roomMentionIds(text, tracked) { return resolveBotGroupMentions(text, this.roomMentionInput(tracked)).botIds; }
@@ -1027,10 +1071,20 @@ export class Workspace {
     // replacing the immutable payload of a send whose receipt is still pending.
     if (this.state.cloudPending && !this.state.cloudPending.signature) this.state.cloudPending = draft;
   }
+  groupChoices(member) { const c=this.companions; return c?.open ? c.actions.groupChoices(c.open,member) : []; }
+  groupInvitation() { const c=this.companions; return c.actions.invitation(c.open); }
+  groupInvitees() { const c=this.companions; return c.actions.inviteCandidates(c.open); }
+  manageGroup(action, member, value) { const c=this.companions; return c.actions.manage(c.open,action,member,value); }
+  roomTopics() {
+    const room=this.companions?.open;
+    return room?.group && !room.host && !room.thread ? [...room.messages.values()].filter(m=>m.interactive && m.replyCount > 0)
+      .sort((a,b)=>(b.seq || 0)-(a.seq || 0) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).map(m=>({id:m.id,title:m.title || m.author, count:m.replyCount})) : [];
+  }
   openRoomThread(id) { return this.companions.thread(id); }
   closeRoomThread() { return this.companions?.leaveThread(); }
   sendRoom(text, mentions, files, quote) { const c = this.companions; return c.actions.send(c.open, text, mentions, files, quote); }
-  pickRoomFile(images) { const c = this.companions; return c.actions.pick(c.open, images); }
+  pickRoomFiles(kind, files, added) { const c = this.companions; return c.actions.pick(c.open, kind, files, added); }
+  reactToRoomMessage(id, emoji, present) { const c = this.companions; return c.actions.react(c.open, id, emoji, present); }
   roomFile(id, file) { const c = this.companions; return c.actions.media(c.open, id, file); }
   roomThumbnail(id, file, visible, refresh = false) { const c = this.companions; return c.actions.thumbnail(c.open, id, file, visible, refresh); }
   roomTargets() { const c = this.companions; return c.actions.targets(c.open); }
@@ -2475,6 +2529,10 @@ export class Workspace {
   async clearAccount(waitForPush = true, keepLocal = false) {
     const owner = this.session?.id;
     const access = this.access;
+    if (this.callController) {
+      await this.endCompanionCall();
+      if (this.session?.id !== owner) return;
+    }
     this.native?.invalidateExternal?.();
     this.share = null;
     this.notification = null;

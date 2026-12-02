@@ -18,6 +18,7 @@ export function serverMessage(message, room, self, names) {
   if (!title && !media.length && !taskCard && !quote) return null;
   return { id: message.id, seq: message.seq, createdAt: messageTimestamp(message.createdAt), role, title, media, quote, taskCard,
     author: names?.get(message.authorId) || message.author?.name || '', authorId: message.authorId,
+    reactions: Array.isArray(message.reactions) ? message.reactions.filter(r => typeof r?.emoji === 'string' && r.count > 0) : [],
     bot: message.author?.kind === 'bot', interactive: message.origin !== 'system' && !readBotGroupThreadShareCard({ ...message, content: blocks }), replyCount: message.replyCount || 0 };
 }
 

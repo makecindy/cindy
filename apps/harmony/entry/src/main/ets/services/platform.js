@@ -11,10 +11,11 @@ export const relayUrl = deviceLinkApiBaseUrl.replace(/^https:/, 'wss:') + '/api/
 export const accountUrl = authApiBaseUrl;
 export const directoryUrl = deviceLinkApiBaseUrl + '/api/device-link/devices';
 
-export async function request(url, body, token, method) {
+export async function request(url, body, token, method, chatActor) {
   const client = http.createHttp();
   try {
     const headers = { 'Content-Type': 'application/json' };
+    if (chatActor) headers['X-Chat-Actor'] = chatActor;
     if (token) headers.Authorization = 'Bearer ' + token;
     const response = await client.request(url, {
       method: method || (body ? http.RequestMethod.POST : http.RequestMethod.GET),

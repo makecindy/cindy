@@ -24,6 +24,8 @@ const bundle = await build({
       export { createPluginManagementClient } from './apps/mobile/src/plugins/pluginManagementClient.ts';
       export { marketItemMatchesPlugin } from './apps/mobile/src/plugins/pluginManagementTypes.ts';
       export { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { MobileVoiceCallController } from './apps/mobile/src/voice-call/MobileVoiceCallController.ts';
+      export { DL_VOICE_CALL_EVENT_CHANNEL } from './packages/device-link/src/voiceCall.ts';
       export { SHARED_TASK_CAPABILITY } from './packages/device-link/src/sharedTask.ts';
       export { createSharedTaskApi } from './packages/device-link/src/sharedTaskApi.ts';
       export { startSharedTaskAccessWatch } from './packages/device-link/src/sharedTaskAccessWatch.ts';
@@ -129,7 +131,8 @@ const bundle = await build({
       export { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot } from './apps/mobile/src/session/mobileVoiceDictionarySnapshot.ts';
       export { DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './packages/device-link/src/remoteResources.ts';
-      export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl } from './config/endpoint.json';
+      export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';
+      export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl } from './config/endpoint.json';
     `,
   },
   // ArkTS supplies URL through a native module. The portable invitation parser also
@@ -156,6 +159,12 @@ const bundle = await build({
         {path:'plugin-channels',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^plugin-channels$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export {isSharedTaskPeer} from './packages/device-link/src/sharedTaskPeer'; export {isProviderSharePeer} from './packages/device-link/src/providerSharePeer'; export {REMOTE_RESOURCE_INVOKE_CHANNEL,REMOTE_RESOURCE_MANIFEST_CHANNEL} from './packages/device-link/src/remoteResources';"}));
+      b.onResolve({filter:/^@cindy\/(device-link|voice-input-core)$/}, ({path,importer}) =>
+        importer.endsWith('/MobileVoiceCallController.ts') ? {path:resolve(root, path==='@cindy/device-link' ?
+          'packages/device-link/src/voiceCall.ts':'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
+      b.onResolve({filter:/^@\/debug\/mobileDebugLog$/}, ({importer})=>
+        importer.endsWith('/mobileVoiceDiagnostics.ts') ? {path:'voice-diagnostic',namespace:'harmony'}:undefined);
+      b.onLoad({filter:/^voice-diagnostic$/,namespace:'harmony'},()=>({contents:'export function mobileDebugLog() {}'}));
       b.onResolve({filter: /^@cindy\//}, ({path}) => {
         const [, name, ...subpath] = path.split('/');
         const dir = resolve(root, 'packages', name);

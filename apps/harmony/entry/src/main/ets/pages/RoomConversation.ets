@@ -7,7 +7,7 @@ import { MessageAttachments } from './MessageAttachments';
 import { AttachmentSizes } from '../services/messageAttachments';
 import { MessageBody } from './TaskContent';
 import { shareMessageImage } from './ShareMessage';
-import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachment, MediaInfo, RoomPending, TrackedMention } from '../services/workspace';
+import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachment, MediaInfo, RoomPending, RoomReaction, TrackedMention } from '../services/workspace';
 
 @Component
 export struct RoomConversation {
@@ -101,9 +101,15 @@ export struct RoomConversation {
     }
     else this.getUIContext().getPromptAction().showToast({ message: $r('app.string.room_quote_outside') });
   }
-  private async pick(images: boolean): Promise<void> {
-    const file = await this.workspace!.pickRoomFile(images);
-    if (this.active && file && !this.files.some((f: Attachment) => f.id === file.id)) { this.files = [...this.files, file]; this.remember(); }
+  private async pick(kind: string): Promise<void> {
+    await this.workspace!.pickRoomFiles(kind, this.files, (file: Attachment) => {
+      if (this.active) { this.files = [...this.files, file]; this.remember(); }
+    });
+  }
+  private mention(id: string, label: string): void {
+    const prefix = this.text.endsWith('@') ? this.text.slice(0,-1) : this.text && !/\s$/.test(this.text) ? this.text+' ' : this.text;
+    this.tracked = [...this.tracked,{start:prefix.length,botId:id,label}];
+    this.text = prefix+'@'+label+' '; this.remember(); this.choosing=false; this.focusInput();
   }
   private async send(): Promise<void> {
     const mentions = this.pending?.signature ? this.pending.mentionIds : this.workspace!.roomMentionIds(this.text, this.tracked);
@@ -135,6 +141,11 @@ export struct RoomConversation {
   @Builder
   rowMenu(row: Item) {
     Menu() {
+      if (this.profile?.writable && !this.buddy.host) {
+        ForEach(['👍','❤️','🎉','👀'], (emoji: string) => {
+          MenuItem({ content: emoji }).onClick(() => this.run(() => this.workspace!.reactToRoomMessage(row.id,emoji,!row.reactions?.some((r:RoomReaction) => r.emoji === emoji && r.me))))
+        })
+      }
       if (row.createdAt && Number.isFinite(Date.parse(row.createdAt))) {
         MenuItem({ content: new Date(row.createdAt).toLocaleString(this.interfaceLocale) }).id('room-message-time').enabled(false)
       }
@@ -200,6 +211,16 @@ export struct RoomConversation {
         Column() {
           this.body(row)
           if (this.buddy.group && row.interactive) {
+            if (row.reactions?.length) {
+              Flex({wrap:FlexWrap.Wrap}) {
+                ForEach(row.reactions, (reaction: RoomReaction) => {
+                  Button(reaction.emoji+' '+reaction.count).enabled(!!this.profile?.writable && !this.buddy.host)
+                    .backgroundColor(reaction.me ? $r('app.color.action') : $r('app.color.chip'))
+                    .fontColor(reaction.me ? $r('app.color.on_action') : $r('app.color.ink'))
+                    .onClick(() => this.run(() => this.workspace!.reactToRoomMessage(row.id,reaction.emoji,!reaction.me)))
+                }, (reaction: RoomReaction) => reaction.emoji)
+              }
+            }
             if (row.replyCount && !this.root && !this.buddy.host) {
               Button($r('app.string.room_replies', row.replyCount)).fontSize(16 * this.uiScale).height(44).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
                 .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
@@ -217,8 +238,9 @@ export struct RoomConversation {
   @Builder
   attachments() {
     Menu() {
-      MenuItem({ content: $r('app.string.album') }).onClick(() => this.run(() => this.pick(true)))
-      MenuItem({ content: $r('app.string.file') }).onClick(() => this.run(() => this.pick(false)))
+      MenuItem({ content: $r('app.string.session_camera') }).onClick(() => this.run(() => this.pick('camera')))
+      MenuItem({ content: $r('app.string.album') }).onClick(() => this.run(() => this.pick('image')))
+      MenuItem({ content: $r('app.string.file') }).onClick(() => this.run(() => this.pick('file')))
     }
   }
   @Builder
@@ -227,12 +249,15 @@ export struct RoomConversation {
       if (this.pending?.signature) { Text($r('app.string.room_send_uncertain')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')) }
       if (this.choosing) {
         List() {
+          if (this.profile?.allowAll) {
+            ListItem() { Button($r('app.string.room_all')).onClick(() => this.mention('@all', this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.room_all').id))) }
+          }
+          if (this.profile?.allowBots) {
+            ListItem() { Button($r('app.string.room_all_bots')).onClick(() => this.mention('@bots', this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.room_all_bots').id))) }
+          }
           ForEach(this.profile?.members || [], (m: GroupMember) => {
             ListItem() { Button(m.title).fontSize(16 * this.uiScale).width('100%').height(44).backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
-              .onClick(() => { const prefix = this.text.endsWith('@') ? this.text.slice(0, -1) :
-                  this.text && !/\s$/.test(this.text) ? this.text + ' ' : this.text;
-                this.tracked = [...this.tracked, { start: prefix.length, botId: m.id, label: m.title }];
-                this.text = prefix + '@' + m.title + ' '; this.remember(); this.choosing = false; this.focusInput(); }) }
+              .onClick(() => this.mention(m.id, m.title)) }
           }, (m: GroupMember) => m.id)
         }.height(130)
       }
@@ -244,7 +269,7 @@ export struct RoomConversation {
         Button(f.name + '  ×').fontSize(16 * this.uiScale).enabled(!this.pending?.signature).height(36).onClick(() => { this.files = this.files.filter((v: Attachment) => v.id !== f.id); this.remember(); })
       }, (f: Attachment) => f.id)
       Row({ space: 3 }) {
-        if (this.profile?.attachments) {
+        if (this.profile?.attachments && this.files.length < 20) {
           Button('+').enabled(!this.pending?.signature).id('room-picker').width(44).height(44).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
             .accessibilityText($r('app.string.add_file')).bindMenu(this.attachments)
         }

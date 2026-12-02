@@ -14,6 +14,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
     './nativeMedia': 'export let cleanStaging,pickFile,uploadFile,stageFilePreview,downloadFilePreview;',
     './dictation': 'export let dictation;',
+    './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
     './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
   };

@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { Workspace } from './workspace'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
+  stdin: { contents: "export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -1814,6 +1814,12 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
     if (path === base + '/messages?limit=100') return [...main].reverse();
     if (path === base + '/messages?limit=100&threadRootId=' + main[0].id) return [...thread].reverse();
     if (path === base + '/messages/' + main[2].id) { quotedReads++; return main[2]; }
+    if (path?.endsWith('/reactions')) {
+      const msg=main.find(m=>path.includes(m.id));
+      assert.ok(msg && body.operationId);
+      msg.reactions=body.present ? [{emoji:body.emoji,count:1,me:true}] : [];
+      return {ok:true};
+    }
     if (path === base + '/members') return [member];
     if (path === base + '/executions') return [{ status: 'queued' }];
     if (path === base + '/media/' + media) { mediaReads++; return { name: 'a.png', type: 'image/png', size: 8, url: 'https://unit.invalid/' + (mediaReads < 3 ? 'a' : 'renewed') }; }
@@ -1830,6 +1836,11 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
     attachments: true, members: [{ ...member, title: 'Editor' }] }, memberNames: new Map([[bot, 'Editor']]) });
   await app.openCompanion(key);
   const rows = app.state.cloudMessages;
+  assert.deepEqual(app.roomTopics().map(t=>t.id),[main[0].id]);
+  await c.actions.react(c.open,main[0].id,'👍',true);
+  assert.equal(app.state.cloudMessages[0].reactions[0].emoji,'👍');
+  await c.actions.react(c.open,main[0].id,'👍',false);
+  assert.equal(app.state.cloudMessages[0].reactions?.length || 0,0);
   assert.deepEqual(rows.map(r => [!!r.stamp, r.continued]), [[true,false],[false,true],[true,false]]);
   assert.equal(app.state.cloudProfile.running, true);
   assert.equal(rows[2].taskCard?.title, 'Review');
@@ -1853,6 +1864,19 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
   assert.deepEqual(app.roomMentionIds('@Edith', []), []);
   assert.deepEqual(app.roomEditedMentions('@Editor ', 'after @Editor ', picked).map(m => m.start), [6]);
   assert.deepEqual(app.roomEditedMentions('@Editor ', 'plain', picked), []);
+  // These inputs used to return one URI, and silently discard earlier uploads on error.
+  let pickerArgs;
+  app.native={pickFile:async(...args)=>{pickerArgs=args;return ['one','one','two'];},uploadFile:async(_ctx,uri)=>{
+    if(uri==='two')throw Error('second upload failed');
+    return {id:media,name:'first.png'};
+  }};
+  const accepted=[];
+  await assert.rejects(app.pickRoomFiles('image',[],item=>accepted.push(item)),/second upload failed/);
+  assert.deepEqual(accepted.map(f=>f.name),['first.png']);assert.equal(pickerArgs[2],20);
+  app.native.pickFile=async(...args)=>{pickerArgs=args;return [];};
+  await app.pickRoomFiles('camera',accepted,()=>assert.fail('camera cancelled'));
+  assert.deepEqual(pickerArgs.slice(1),[false,19,true]);
+  await assert.rejects(app.sendRoom('@All',['@all'],[],''));assert.equal(sent.length,0);
   const attachment = { id: media, name: 'a.png' };
   const post = () => app.sendRoom('reply', [], [attachment], rows[2].id);
   await Promise.all([assert.rejects(post(), /Lost response/), assert.rejects(post(), /Lost response/)]);
@@ -1870,6 +1894,10 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
   assert.deepEqual(sent[1].mentions, [bot]);
   assert.equal(sent[1].content.at(-1).mediaId, media);
   assert.equal(app.state.cloudPending, undefined);
+  const profile=c.groups.rows.get(id).profile;
+  Object.assign(profile,{allowAll:true,allowBots:true,audiences:true,personalMentions:true});
+  await app.sendRoom('@All @Bots',['@all','@bots',bot],[],'');
+  assert.equal(sent.at(-1).mentionAudience,'everyone');assert.deepEqual(sent.at(-1).namedMentions,[bot]);
   main[2].deleted = true;
   await assert.rejects(post(), /不可引用/);
   const draft = { text: 'unfinished main', files: [], mentionIds: [], quoteId: '' };
@@ -1890,7 +1918,7 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
   await app.cloudHistory(false);
   assert.equal(app.state.cloudCompanion, undefined);
   await assert.rejects(app.sendRoom('not allowed', [], [], ''));
-  assert.equal(sent.length, 3);
+  assert.equal(sent.length, 4);
 });
 
 test('offline companion retains older history, previews cloud media and hands off only to the confirmed online computer', async t => {
@@ -2593,6 +2621,65 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   await assert.rejects(guest.send('after removal'));
 });
 
+// Tier 2. Exercise the actual group management controller with separate human
+// and actor IDs. A list of visible buttons cannot detect a wrong acting identity.
+test('group invitations, roles and reactions stay bound to the current group identity', async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const id=roomUuid(911), self=roomUuid(912), moderator=roomUuid(913), target=roomUuid(914);
+  const token='a'.repeat(43),share='b'.repeat(32),calls=[];
+  const app=await roomFixture('group-admin-parity',async(url,body,_auth,method,actor)=>{
+    calls.push({url,body,method,actor});
+    if(url.endsWith('/api/shares'))return {schemaVersion:1,kind:'chat-invite',includeAttribution:true,shareId:share,url:new URL(url).origin+'/chat-invite/'+share};
+    if(url.endsWith('/invite-links'))return {token,expiresAt:null,reusable:true};
+    if(url.endsWith('/members')||url.endsWith('/transfer'))return {ok:true};
+    assert.fail(url);
+  });
+  const c=app.companions, room=c.open={group:true,id,key:'group-fixture',host:'',messages:new Map()};
+  const profile={title:'QA',self,managerId:moderator,managerRole:'owner',revision:3,writable:true,
+    members:[{id:target,kind:'human',role:'member'}]};
+  c.groups.rows.set(id,{profile});c.refresh=async()=>{};
+  assert.ok(app.groupChoices(target).includes('transfer'));
+  await app.manageGroup('promote',target);
+  assert.equal(calls.at(-1).actor,moderator);assert.equal(calls.at(-1).body.role,'admin');
+  await app.manageGroup('transfer',target);
+  assert.ok(calls.at(-1).url.endsWith('/transfer'));
+  assert.ok((await app.groupInvitation()).endsWith('/chat-invite/'+share));
+  assert.equal(calls.at(-1).body.actorId,moderator);
+  profile.managerId=undefined;profile.allowInvites=false;
+  const count=calls.length;
+  await assert.rejects(app.manageGroup('remove',target));await assert.rejects(app.groupInvitation());
+  assert.equal(calls.length,count);
+  profile.allowInvites=true;await app.groupInvitation();
+  assert.equal(calls.at(-1).body.actorId,self);
+  c.open=undefined;
+  assert.throws(()=>c.actions.groupChoices(room));
+});
+
+// Tier 2. Online call setup must wire native audio to precisely the selected bot,
+// and a permission denial or an ended call must not capture another buffer.
+test('an online companion call honors microphone permission, mute, owner scope and hangup',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const app=await roomFixture('companion-call-parity',async()=>assert.fail());
+  app.show({device:'computer',task:'session',taskCompanion:{id:'bot'},linked:true});
+  app.ready=true;
+  let perm='denied', opened=0, stopped=0;const muted=[],operations=[];
+  app.native={callPermission:async()=>perm,callAudio:async options=>{
+    opened++;assert.equal(options.sampleRate,16000);assert.ok(options.canStart());
+    return {stop:async()=>{stopped++;},setCaptureMuted:async value=>{muted.push(value);},stopPlayback:async()=>({itemId:null,playedMs:0}),playCue:async()=>{}};
+  }};
+  app.client={async invoke(peer,{args:[op]},_timeout,opts){
+    opts.beforeDispatch();assert.equal(opts.noResultCache,true);assert.equal(peer,'computer');operations.push(op);
+    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture'}:{}};
+  }};
+  await app.beginCompanionCall();assert.equal(app.state.callError,'permission');assert.equal(operations.length,0);
+  await app.endCompanionCall();perm='granted';await app.beginCompanionCall();
+  assert.equal(app.state.callPhase,'listening');assert.equal(opened,1);
+  assert.equal(operations[0].botId,'bot');assert.equal(operations[0].sessionId,'session');
+  await app.muteCompanionCall();assert.ok(muted.includes(true));
+  await app.endCompanionCall();assert.equal(stopped,1);assert.equal(operations.at(-1).op,'end');
+  app.ready=false;await assert.rejects(app.beginCompanionCall());
+});
+
 // Tier 2. The active credential shares the native store with parked accounts.
 // Selecting an expired account must not destroy the active identity or either draft.
 test('park accounts and restore across restarts without exposing tokens or deleting another account’s drafts',async t=>{
@@ -2686,4 +2773,26 @@ test('manage devices, usage, automations and advertised resources using the conf
   await resources.act('2','label',{choice:'a'});assert.equal(ops.at(-1)[1][0].resourceRef.id,'2');
   const feedback=await resources.act('','label',{choice:'a'});assert.equal(ops.at(-1)[1][0].resourceRef,undefined);assert.equal(feedback[0].value,'Saved');
   const count=ops.length;app.authEpoch++;await assert.rejects(resources.act('','label',{choice:'a'}));assert.equal(ops.length,count);
+});
+
+// Tier 2. Verify the actual service error and the locale catalogs. Previously,
+// a malformed group response always exposed a hardcoded Chinese message in English.
+test('group history failures use the selected language, including after a language change',async t=>{
+  globalThis.harmonyPorts={request:async()=>({})};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,Companions,setFeedbackResources}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#localized-group');
+  const {readFile}=await import('node:fs/promises');
+  const catalogs={};let active='en_US';
+  for(const lang of ['base','en_US','ja','de','fr','es','ko','zh_TW','lzh','pt_BR','pt_PT']){
+    const url=new URL('../entry/src/main/resources/'+lang+'/element/',import.meta.url);
+    const files=await Promise.all(['feedback.json','string.json'].map(async f=>{try{return JSON.parse(await readFile(new URL(f,url),'utf8')).string;}catch(e){if(e.code==='ENOENT')return [];throw e;}}));
+    const rows=files.flat();const names=new Set(rows.map(r=>r.name));assert.equal(names.size,rows.length,lang+' has duplicate keys');
+    catalogs[lang]=Object.fromEntries(rows.map(r=>[r.name,r.value]));
+    assert.ok(catalogs[lang].feedback_room_actor_invalid && catalogs[lang].feedback_room_history_invalid);
+  }
+  setFeedbackResources({getStringByNameSync:name=>catalogs[active][name]});const app=new Workspace(()=>{});const c=new Companions(app);
+  for(const lang of ['en_US','ja','de','base']) {
+    active=lang;
+    await assert.rejects(c.groups.read(async()=>[],{}),e=>e.message===catalogs[lang].feedback_room_actor_invalid);
+  }
+  assert.notEqual(catalogs.en_US.feedback_room_actor_invalid,catalogs.base.feedback_room_actor_invalid);
 });

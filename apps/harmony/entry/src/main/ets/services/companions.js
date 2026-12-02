@@ -4,7 +4,7 @@ import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import { CompanionAvatars, portraitFields, publicAvatar } from './companionAvatar';
 import { BOT_GROUP_CLIENT_PRIMITIVES, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
-import { feedbackText } from './interfaceFeedback';
+import { feedbackText, feedbackError } from './interfaceFeedback';
 import { request } from './platform';
 
 import { serverMessage, compareRoomRows, conversationRows } from './companionTimeline';
@@ -25,7 +25,7 @@ const text = (value, locale) => typeof value === 'string' || typeof value?.fallb
 
 export async function hostCompanions(call, host, locale) {
   const result = await call('maker:remote-resources:list', [{ collectionId: collection, limit: 200, client: descriptor(locale) }]);
-  if (!Array.isArray(result?.items)) throw new Error('伙伴名单暂不可用');
+  if (!Array.isArray(result?.items)) throw feedbackError('room_catalog_invalid');
   return result.items.flatMap(({ ref, display, links, revision }) => {
     if (ref?.collectionId !== collection || ref.kind !== 'bot' || !ref.id || !display) return [];
     const title = text(display.title, locale);
@@ -43,11 +43,11 @@ export async function hostCompanions(call, host, locale) {
 export async function resolveCompanion(call, id, locale) {
   const ref = { collectionId: collection, kind: 'bot', id };
   const resource = await call('maker:remote-resources:get', [{ ref, client: descriptor(locale) }]);
-  if (resource?.ref?.id !== id || resource.ref.kind !== 'bot' || resource.ref.collectionId !== collection) throw Object.assign(new Error('伙伴已不可访问'), { code: 'COMPANION_CHANGED' });
+  if (resource?.ref?.id !== id || resource.ref.kind !== 'bot' || resource.ref.collectionId !== collection) throw Object.assign(feedbackError('room_unavailable'), { code: 'COMPANION_CHANGED' });
   const stage = resource.blocks?.find(block => block.id === 'invitation' && block.primitive === 'status')?.data?.stage;
-  if (stage && stage !== 'ready') throw Object.assign(new Error('伙伴尚未就绪'), { code: 'COMPANION_CHANGED' });
+  if (stage && stage !== 'ready') throw Object.assign(feedbackError('room_unavailable'), { code: 'COMPANION_CHANGED' });
   const target = resource.links?.find(link => link.rel === 'conversation')?.target;
-  if (target?.kind !== 'session' || !target.sessionId) throw Object.assign(new Error('伙伴会话暂不可用'), { code: 'COMPANION_CHANGED' });
+  if (target?.kind !== 'session' || !target.sessionId) throw Object.assign(feedbackError('room_unavailable'), { code: 'COMPANION_CHANGED' });
   return target.sessionId;
 }
 
@@ -127,15 +127,15 @@ export class Companions {
     });
     return entry.flight;
   }
-  async api(path, body, method) {
+  async api(path, body, method, chatActor) {
     const app = this.app;
-    const current = () => { if (app.companions !== this || !app.session) throw new Error('登录身份已变更'); };
+    const current = () => { if (app.companions !== this || !app.session) throw feedbackError('login_signed_out'); };
     current();
     const url = chatApiBaseUrl + '/v1' + path;
     const token = await app.token();
     current();
     try {
-      const result = await request(url, body, token, method);
+      const result = await request(url, body, token, method, chatActor);
       current();
       return result;
     } catch (error) {
@@ -144,7 +144,7 @@ export class Companions {
       if (app.access === token) app.expires = 0;
       const fresh = await app.token();
       current();
-      const result = await request(url, body, fresh, method);
+      const result = await request(url, body, fresh, method, chatActor);
       current();
       return result;
     }
@@ -199,7 +199,7 @@ export class Companions {
           do {
             const limit = before ? 50 : 1;
             const page = await this.api('/conversations/' + id + '/messages?limit=' + limit + (before ? '&before=' + before : ''));
-            if (!Array.isArray(page)) throw new Error('无效的会话摘要');
+            if (!Array.isArray(page)) throw feedbackError('room_history_invalid');
             const message = page.find(m => m && !m.deleted && !m.threadRootId && m.origin !== 'system' && cloudMessageBody(m));
             if (message) { preview = singleLinePreview(cloudMessageBody(message)); updated = Date.parse(message.createdAt) || 0; break; }
             const last = page.length === limit ? page[limit - 1]?.seq : '';
@@ -382,7 +382,7 @@ export class Companions {
     try {
       if (room.group && room.host) {
         const peer = this.app.home.peers.get(room.host);
-        if (!peer?.groupHistory) throw Object.assign(new Error('群聊已不可访问'), { code: 'NOT_FOUND' });
+        if (!peer?.groupHistory) throw Object.assign(feedbackError('room_unavailable'), { code: 'NOT_FOUND' });
         const { messages, profile } = await peer.groupHistory(room.id);
         if (current()) {
           room.hostProfile = profile;
@@ -406,16 +406,16 @@ export class Companions {
           result = await this.api('/conversations', { ...body, operationId: operationId + ':' + suffix });
         }
         if (!current()) return;
-        if (!chatId(result?.id)) throw new Error('伙伴会话无效');
+        if (!chatId(result?.id)) throw feedbackError('room_unavailable');
         room.id = result.id;
         this.openedDirectRooms.set(room.actor, result.id);
       }
       const activity = room.group && !room.thread && !older ? this.api('/conversations/' + room.id + '/executions').catch(() => undefined) : undefined;
       const page = await this.api('/conversations/' + room.id + '/messages?limit=100' + (room.thread ? '&threadRootId=' + room.thread : '') + (older ? '&before=' + room.before : ''));
       if (!current()) return;
-      if (!Array.isArray(page)) throw new Error('伙伴记录暂不可用');
+      if (!Array.isArray(page)) throw feedbackError('room_history_invalid');
       const before = page.length === 100 ? page[99]?.seq : null;
-      if (before !== null && (!chatCursor(before) || (older && BigInt(before) >= BigInt(room.before)))) throw new Error('无效的历史页');
+      if (before !== null && (!chatCursor(before) || (older && BigInt(before) >= BigInt(room.before)))) throw feedbackError('room_history_invalid');
       // Preserve rows below the refreshed sequence window. If a full new window arrived
       // while away, the older button fills the gap before continuing from the previous cursor.
       const retain = !older && room.loadedOlder && before;

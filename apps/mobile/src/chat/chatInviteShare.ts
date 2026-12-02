@@ -1,3 +1,4 @@
+import { publishGroupInvite } from './publishGroupInvite';
 import { getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
 import type { ApiFetchOptions } from '@/api/client';
 
@@ -43,14 +44,7 @@ export function createChatInviteShares(deps: {
       return `${shareBase(deps.baseUrl)}/g/${address}`;
     },
     async create(groupId, token, actorId) {
-      const { base, value } = await request('/api/shares', {
-        kind: 'chat-invite', reference: groupId, token, actorId, region: deps.region,
-        lang: deps.region === 'cn' ? 'zh-CN' : 'en', includeAttribution: true,
-      });
-      if (!value || value.schemaVersion !== 1 || value.kind !== 'chat-invite' || value.includeAttribution !== true ||
-        typeof value.shareId !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(value.shareId) ||
-        value.url !== `${base}/chat-invite/${value.shareId}`) throw new Error('CHAT_RESPONSE_INVALID');
-      return value.url as string;
+      return publishGroupInvite(groupId, token, actorId, deps.region, request);
     },
     async resolve(id) {
       check();

@@ -1,4 +1,4 @@
-import { Companion, GroupMember, GroupProfile } from '../services/workspace';
+import { Companion, GroupMember, GroupProfile, Row as GroupRow, Workspace } from '../services/workspace';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { PillAction } from './Controls';
 
@@ -30,6 +30,65 @@ export struct GroupProfilePage {
   private source = new MemberListSource();
   @State private matchCount: number = 0;
 
+  workspace?:Workspace;
+  openTopic:(id:string)=>void = ()=>{};
+  @State private editing:boolean = false;
+  @State private draftName:string = '';
+  @State private choosing:boolean = false;
+  @State private topics:boolean = false;
+  @Prop older: boolean = false;
+  @State private topicList: GroupRow[] = [];
+  @State private inviteLink: string = '';
+  private async loadTopics(older: boolean): Promise<void> {
+    if (!this.workspace || this.busy) return;
+    this.busy = true; this.problem = '';
+    try {
+      if (older) await this.workspace.cloudHistory(true);
+      this.topicList = this.workspace.roomTopics();
+    } catch(e) { this.problem = (e as Error).message; }
+    finally { this.busy = false; }
+  }
+  private async invitation(): Promise<void> {
+    if (!this.workspace || this.busy) return;
+    this.busy=true; this.problem='';
+    try { this.inviteLink = await this.workspace.groupInvitation(); }
+    catch(e) { this.problem=(e as Error).message; }
+    finally {this.busy=false;}
+  }
+  @State private busy:boolean = false;
+  @State private problem:string = '';
+
+  private label(action:string):Resource {
+    switch(action) {
+      case 'rename': return $r('app.string.group_edit_name');
+      case 'invite': return $r('app.string.group_invite_bots');
+      case 'promote': return $r('app.string.group_promote');
+      case 'demote': return $r('app.string.group_demote');
+      case 'remove': return $r('app.string.group_remove');
+      default:return $r('app.string.group_transfer');
+    }
+  }
+  private async change(action:string, member:string = '', value:string = ''):Promise<void> {
+    if(this.busy || !this.workspace) return;
+    this.busy=true; this.problem='';
+    try { await this.workspace.manageGroup(action,member,value); this.choosing=false;this.editing=false; }
+    catch(e) { this.problem=(e as Error).message; }
+    finally {this.busy=false;}
+  }
+  private confirm(action:string,m:GroupMember):void {
+    const key=this.group.key, id=m.id;
+    AlertDialog.show({ title:this.label(action),message:m.title,
+      primaryButton:{value:$r('app.string.cancel'),action:()=>{}},
+      secondaryButton:{value:this.label(action),action:()=>{if(this.group.key===key)this.change(action,id);}} });
+  }
+  @Builder
+  actions(m:GroupMember) {
+    Menu() {
+      ForEach(this.workspace?.groupChoices(m.id) || [],(action:string)=>{
+        MenuItem({content:this.label(action)}).onClick(()=>this.confirm(action,m))
+      })
+    }
+  }
   aboutToAppear(): void { this.filterMembers(); }
 
   private filterMembers(): void {
@@ -57,6 +116,9 @@ export struct GroupProfilePage {
         Text(m.role === 'owner' ? $r('app.string.group_role_owner') : m.role === 'admin' ? $r('app.string.group_role_admin') : $r('app.string.group_role_guest'))
           .fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
       }
+      if (this.workspace?.groupChoices(m.id).length) {
+        Button('···').enabled(!this.busy).accessibilityText($r('app.string.group_manage')).bindMenu(this.actions(m))
+      }
     }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 6, bottom: 6 }).accessibilityGroup(true)
   }
 
@@ -70,6 +132,43 @@ export struct GroupProfilePage {
           Text(this.profile?.title || this.group.title).id('group-profile-name').layoutWeight(1).fontSize(22 * this.uiScale)
             .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
         }.width('100%').padding(16)
+      }
+      if (this.profile && this.workspace) {
+        if(this.workspace.groupChoices().includes('rename')) {
+          ListItem() {
+            if (this.editing) {
+              Row() {
+                TextInput({text:this.draftName}).layoutWeight(1).onChange((v:string)=>{this.draftName=v})
+                Button($r('app.string.save')).enabled(!this.busy && !!this.draftName.trim()).onClick(()=>this.change('rename','',this.draftName))
+                Button($r('app.string.cancel')).onClick(()=>{this.editing=false})
+              }.padding(12)
+            } else { PillAction({label:this.label('rename'), onTap:()=>{this.draftName=this.profile!.title;this.editing=true;}}) }
+          }
+        }
+        if(this.workspace.groupChoices().includes('invite')) {
+          ListItem() {
+            if (this.inviteLink) { Text(this.inviteLink).copyOption(CopyOptions.LocalDevice).padding(12) }
+            else { PillAction({label:$r('app.string.group_invite_link'),available:!this.busy,onTap:()=>this.invitation()}) }
+          }
+          ListItem() { PillAction({label:this.label('invite'),onTap:()=>{this.choosing=!this.choosing;}}) }
+          if (this.choosing) {
+            if (!this.workspace.groupInvitees().length) { ListItem() { Text($r('app.string.group_invite_none')).padding(12) } }
+            ForEach(this.workspace.groupInvitees(),(m:GroupRow)=>{
+              ListItem() { Button(m.title).enabled(!this.busy).onClick(()=>this.change('invite',m.id)) }
+            },(m:GroupRow)=>m.id)
+          }
+        }
+        if (!this.group.host) {
+          ListItem() { PillAction({label:$r('app.string.group_topics'),onTap:()=>{this.topics=!this.topics;if(this.topics)this.loadTopics(false);}}) }
+          if (this.topics) {
+            ForEach(this.topicList,(t:GroupRow)=>{
+              ListItem() { Button(t.title).onClick(()=>this.openTopic(t.id)) }
+            },(t:GroupRow)=>t.id)
+            if (this.older) { ListItem() { PillAction({label:$r('app.string.older'),available:!this.busy,onTap:()=>this.loadTopics(true)}) } }
+            if (!this.topicList.length) { ListItem() { Text($r('app.string.group_no_matches')).padding(12) } }
+          }
+        }
+        if (this.problem) { ListItem() { Text(this.problem).padding(12).fontColor($r('app.color.ink')) } }
       }
       if (this.profile?.topic) { ListItem() { this.field($r('app.string.group_topic'), this.profile!.topic!) } }
       if (this.profile?.description) { ListItem() { this.field($r('app.string.group_description'), this.profile!.description!) } }

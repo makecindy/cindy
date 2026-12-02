@@ -457,7 +457,8 @@ struct Index {
     this.pageVisible = false;
     this.workspace.setForeground(false);
     this.resumeTyping = false; this.caretRevision++;
-    if (this.panel === 'task-desktop') this.panel = '';
+    if (this.panel === 'task-desktop' || this.panel === 'buddy-call') this.panel = '';
+    this.workspace.endCompanionCall().catch(()=>{});
     this.workspace.cancelVoice();
     this.workspace.flushDraft().catch((e: Error) => { this.notice = e.message; });
   }
@@ -1525,6 +1526,7 @@ struct Index {
   }
 
   private closePanel(): void {
+    if(this.panel==='buddy-call')this.workspace.endCompanionCall().catch(()=>{});
     if (this.panel === 'rename') { this.renameGeneration++; this.suggesting = false; }
     if (this.panel === this.childPanel && this.childPanel) {
       const previous = this.parentPanel;
@@ -1816,6 +1818,10 @@ struct Index {
   @Builder
   taskMenu() {
     Row() {
+      if(this.view.taskCompanion && this.view.linked) {
+        IconAction({icon:$r('sys.symbol.phone'),label:$r('app.string.buddy_call_start'),controlId:'buddy-call',
+          onTap:()=>{this.panel='buddy-call';this.run(()=>this.workspace.beginCompanionCall());}})
+      }
       if (this.view.taskTools && !this.view.taskCompanion) {
         IconAction({ image: $r('app.media.task_monitor'), label: $r('app.string.task_desktop'), controlId: 'task-desktop',
           available: this.view.linked, onTap: () => { this.panel = 'task-desktop'; } })
@@ -1946,6 +1952,18 @@ struct Index {
       this.optionLink('filters')
       OptionRow({ label: $r('app.string.companions'), value: '', action: () => { this.panel = 'companion-display'; }, control: 'display-companions' })
       OptionRow({ label: $r('app.string.refresh'), value: '', action: () => { this.panel = ''; this.run(() => this.workspace.reconnect()); }, control: 'refresh-home' })
+    } else if (this.panel === 'buddy-call') {
+      Text(this.view.taskCompanion?.title || '').fontSize(20*this.uiScale).fontColor($r('app.color.ink'))
+      if(this.view.callPhase && this.view.callPhase!=='idle') {
+        Text(this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('buddy_call_'+(this.view.callError ||
+          (this.view.callMuted?'muted':this.view.callPhase)))).fontColor($r('app.color.muted'))
+      }
+      if(this.view.callText){Text(this.view.callText).fontColor($r('app.color.ink'))}
+      if(this.view.callPhase && !['error','idle','connecting','microphone'].includes(this.view.callPhase)){
+        PillAction({label:this.view.callMuted?$r('app.string.buddy_call_unmute'):$r('app.string.buddy_call_mute'),
+          onTap:()=>this.run(()=>this.workspace.muteCompanionCall())})
+      }
+      PillAction({label:$r('app.string.buddy_call_end'),onTap:()=>this.closePanel()})
     } else if (this.panel === 'home-add-buddy') {
       BuddyCreate({workspace:this.workspace,hosts:(this.view.creationHosts || []).filter((h:CreationHost)=>!this.scope || this.scope===h.id),
         devices:this.view.devices,buddies:this.view.companions || [],close:(key:string)=>{
@@ -2810,7 +2828,7 @@ struct Index {
     } else if (page === 'group-profile') {
       NavDestination() {
         if (this.view.cloudCompanion?.group) {
-          GroupProfilePage({ group: this.titleCompanion(true)!, profile: this.view.cloudProfile, loading: this.busy || !!this.view.cloudLoading,
+          GroupProfilePage({ workspace:this.workspace, older:!!this.view.cloudOlder, openTopic:(id:string) => { this.groupProfileKey=''; this.run(()=>this.workspace.openRoomThread(id)); }, group: this.titleCompanion(true)!, profile: this.view.cloudProfile, loading: this.busy || !!this.view.cloudLoading,
             load: (member: Companion, visible: () => boolean) => this.workspace.companionAvatar(member, visible),
             retry: () => this.run(() => this.workspace.retryGroupProfile()) })
         }

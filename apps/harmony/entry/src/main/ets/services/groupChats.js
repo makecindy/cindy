@@ -1,3 +1,4 @@
+import { feedbackError } from './interfaceFeedback';
 // Read-only group directory and history. Server rooms belong to the signed-in
 // account. A compatibility row belongs to the authenticated computer that listed it.
 import { REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES, botGroupResourceRef, resolveRemoteText,
@@ -26,7 +27,7 @@ export async function hostGroups(call, peer, locale) {
   }
   if (!peer.hasGroups) return [];
   const result = await call('maker:remote-resources:list', [{ collectionId: 'bot-groups', limit: 200, client: client(locale) }]);
-  if ((result?.collectionId && result.collectionId !== 'bot-groups') || !Array.isArray(result?.items)) throw new Error('群聊名单无效');
+  if ((result?.collectionId && result.collectionId !== 'bot-groups') || !Array.isArray(result?.items)) throw feedbackError('room_catalog_invalid');
   return result.items.flatMap(({ ref, display, links }) => {
     if (!ref?.id || ref.collectionId !== 'bot-groups' || ref.kind !== 'bot-group' || !display?.title) return [];
     return [{ key: groupKey(peer.id, ref.id), host: peer.id, id: ref.id, group: true, avatar: '',
@@ -44,8 +45,8 @@ export async function hostGroupHistory(call, id, locale) {
   const resource = await call('maker:remote-resources:get', [{ ref, client: client(locale) }]);
   const group = resource?.ref?.collectionId === ref.collectionId && resource.ref.kind === ref.kind &&
     resource.ref.id === id && botGroupChatDataFromResource(resource);
-  if (group?.serverBacked) throw Object.assign(new Error('群聊由 Chat 服务管理'), { code: 'SERVER_OWNED_GROUP' });
-  if (!group || group.id !== id || group.archived) throw Object.assign(new Error('群聊已不可访问'), { code: 'NOT_FOUND' });
+  if (group?.serverBacked) throw Object.assign(feedbackError('room_server_owned'), { code: 'SERVER_OWNED_GROUP' });
+  if (!group || group.id !== id || group.archived) throw Object.assign(feedbackError('room_unavailable'), { code: 'NOT_FOUND' });
   const messages = group.messages.flatMap(message => {
     if (message.deleted || message.threadRootId) return [];
     const media = message.attachments?.length ? message.attachments : (message.files || []).map(name => ({ name }));
@@ -56,6 +57,7 @@ export async function hostGroupHistory(call, id, locale) {
       interactive: message.kind === 'message', quote: message.quote, taskCard: message.task, role: mine ? 'user' : 'assistant' }] : [];
   });
   return { messages, profile: { title: group.name, topic: group.topic, description: group.description, members: group.members,
+    allowAll: true, allowBots: group.supportsMentionAudiences === true && group.allowMentionAllBots === true,
     running: group.round?.status === 'running', writable: !group.archived && !group.dissolvedAt, attachments: group.supportsAttachments === true } };
 }
 
@@ -109,7 +111,7 @@ export class ServerGroups {
   // Keep IDs after leaving or hiding a group. A connected computer can still
   // be advertising an old copy. No transcripts are retained by the directory.
   async read(api, me) {
-    if (!chatId(me?.actor?.id) || me.actor.kind !== 'human') throw new Error('群聊身份不可用');
+    if (!chatId(me?.actor?.id) || me.actor.kind !== 'human') throw feedbackError('room_actor_invalid');
     this.self = me.actor.id;
     if (me.capabilities?.conversationListStateVersion === 1) await this.personal.sync(path => api(path));
     for (const id of this.personal.ids()) this.known.add(id);
@@ -117,7 +119,7 @@ export class ServerGroups {
     let after = '';
     do {
       const page = await api('/conversations?limit=100' + (after ? '&after=' + after : ''));
-      if (!Array.isArray(page)) throw new Error('群聊名单无效');
+      if (!Array.isArray(page)) throw feedbackError('room_catalog_invalid');
       for (const room of page) {
         if (!chatId(room?.id)) continue;
         if (room.kind === 'direct' && room.state === 'joined' && !room.archived && !this.personal.hidden(room.id)) directRooms.set(room.id, room.head);
@@ -126,7 +128,7 @@ export class ServerGroups {
         if (room.state === 'joined' && !room.archived && !this.personal.hidden(room.id) && typeof room.name === 'string') rooms.set(room.id, room);
       }
       after = page.length === 100 ? page[99]?.id : '';
-      if (page.length === 100 && (!chatId(after) || cursors.has(after))) throw new Error('群聊名单分页无效');
+      if (page.length === 100 && (!chatId(after) || cursors.has(after))) throw feedbackError('room_catalog_invalid');
       cursors.add(after);
     } while (after);
     this.directRooms = directRooms;
@@ -141,7 +143,7 @@ export class ServerGroups {
           try {
             const snapshot = await api('/conversations/' + room.id + '/snapshot');
             if (snapshot?.room?.id !== room.id || snapshot.room.kind !== 'group' || !Array.isArray(snapshot.members) ||
-              !Array.isArray(snapshot.messages)) throw new Error('群聊摘要无效');
+              !Array.isArray(snapshot.messages)) throw feedbackError('room_history_invalid');
             if (snapshot.room.archived || (snapshot.room.state && snapshot.room.state !== 'joined')) continue;
             const members = snapshot.members.filter(m => m?.state === 'joined' && typeof m.name === 'string');
             const snapshotPost = lastGroupPost(snapshot.messages);
@@ -164,7 +166,7 @@ export class ServerGroups {
             }
             row.previewFromMainPage = needsMainPage && previewReady;
             const roster = members.filter(m => chatId(m.id)).map(m => ({
-              key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members), role: m.role,
+              key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members), kind: m.kind, role: m.role, assistant: m.assistant === true, owned: m.ownerActorId === this.self,
               ...portraitFields(m.name, m.groupAvatar ?? m.avatar ?? m.defaultAvatarUrl),
             }));
             row.unreadByThread = unreadSequences(snapshot, this.self);
@@ -172,7 +174,14 @@ export class ServerGroups {
             row.mentionedSeqs = new Set(snapshot.messages.filter(m => m?.mentions?.includes(this.self)).map(m => m.seq));
             row.mentioned = hasUnreadMention(row);
             row.external = snapshot.room.external === true || room.external === true;
-            row.profile = { title: snapshot.room.name ?? room.name, topic: snapshot.room.topic,
+            const managers = roster.filter(m => (m.id === this.self || m.owned) && ['owner','admin'].includes(m.role));
+            const manager = managers.find(m => m.role === 'owner') || managers.find(m => m.id === this.self) || managers[0];
+            row.profile = { managerId: manager?.id, managerRole: manager?.role, title: snapshot.room.name ?? room.name, topic: snapshot.room.topic,
+              self: this.self, revision: snapshot.room.revision, allowInvites: snapshot.room.allow_member_invites === true && me.capabilities?.groupMemberInvites === 1,
+              audiences: me.capabilities?.groupMentionAudiences === 1, personalMentions: me.capabilities?.personalMentionHistory === 1,
+              allowAll: me.capabilities?.groupMemberMentionAll !== 1 || snapshot.room.allow_member_mention_all === true ||
+                members.some(m => m.id === this.self && ['owner','admin'].includes(m.role)),
+              allowBots: me.capabilities?.groupMentionAudiences === 1 && snapshot.room.allow_mention_all_bots === true,
               description: snapshot.room.description, writable: !snapshot.room.archived && !snapshot.room.dissolved_at, attachments: true, members: roster };
             row.memberNames = new Map(roster.map(member => [member.id, member.title]));
             row.searchText = roster.map(member => member.title).join('\n');
