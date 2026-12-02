@@ -68,7 +68,7 @@ import {
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
-import { getActiveOwnerPluginSkillProjectionRoot, getGhostManager } from '../cindy-brain/index.js';
+import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -391,7 +391,7 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
         input.workingDir,
         undefined,
         undefined,
-        getActiveOwnerPluginSkillProjectionRoot(),
+        getActiveOwnerPluginSkillProjection(),
       );
     },
   };
@@ -540,7 +540,7 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     const workingDir = await resolveHookWorkingDir(body);
     const effectiveCommand = remapMissingPluginSkillProjection(
       command,
-      getActiveOwnerPluginSkillProjectionRoot(),
+      getActiveOwnerPluginSkillProjection(),
     );
     return executePreRunHook({
       command: effectiveCommand,

@@ -2,7 +2,13 @@
 import { existsSync, realpathSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
-import { parsePluginStoragePart, type PluginLogicalIdentity } from '../../shared/pluginIdentity.js';
+import {
+  isValidPluginStoragePart,
+  parsePluginStoragePart,
+  PLUGIN_NS_INSTALL_ROOT,
+  PLUGIN_ROOT_INSTALL_DIR,
+  type PluginLogicalIdentity,
+} from '../../shared/pluginIdentity.js';
 
 interface ParsedSingleFileHookCommand {
   prefix: string;
@@ -191,6 +197,35 @@ function extractSkillsRootOwnerKey(skillsRoot: string): string | null {
   return tail[1];
 }
 
+export interface PluginSkillProjectionRemapTarget {
+  /** Active owner's plugin skill projection directory (`<approvalStateRoot>/agent-skills/skills`). */
+  skillsRoot: string;
+  /**
+   * Look up the physical projection `storagePart` (`instanceKey`) for the unique active,
+   * approved, enabled, namespace-confirmed plugin in the active owner's registry matching
+   * `identity`. Return `null` when unavailable, ambiguous, unconfirmed/pending, or absent.
+   */
+  resolveStoragePart: (identity: PluginLogicalIdentity) => string | null;
+}
+
+/**
+ * Parse a projection storage key ONLY when it explicitly encodes its logical namespace
+ * (`_root__<ghostId>` or `_ns__<namespace>__<ghostId>`).
+ *
+ * A bare `<ghostId>` is rejected because legacy in-place namespace-confirmed organization
+ * plugins (and migrated simulators) keep bare physical keys, so a missing bare path from
+ * another instance cannot prove its logical identity.
+ */
+function parseExplicitPluginStoragePart(storagePart: string): PluginLogicalIdentity | null {
+  if (
+    !storagePart.startsWith(`${PLUGIN_ROOT_INSTALL_DIR}__`) &&
+    !storagePart.startsWith(`${PLUGIN_NS_INSTALL_ROOT}__`)
+  ) {
+    return null;
+  }
+  return parsePluginStoragePart(storagePart);
+}
+
 function extractPluginSkillProjectionRef(filePath: string): PluginSkillProjectionRef | null {
   if (!isAbsoluteHookPath(filePath)) return null;
   const rawSegments = filePath.split(/[\\/]/);
@@ -214,56 +249,51 @@ function extractPluginSkillProjectionRef(filePath: string): PluginSkillProjectio
   if (sep <= 0 || sep + 2 >= linkName.length) return null;
   const storagePart = linkName.slice(0, sep);
   const skillName = linkName.slice(sep + 2);
-  const identity = parsePluginStoragePart(storagePart);
+  if (skillName === '.' || skillName === '..') return null;
+  const identity = parseExplicitPluginStoragePart(storagePart);
   if (!identity) return null;
   return { ownerKey: rawSegments[at - 2], skillName, identity, rest };
 }
 
 /**
- * Remap a missing plugin-skill projection path (for example saved under another local
- * Cindy instance such as `CindyGlobal-dev2-personal` or using `_root__<id>--<skill>` vs
- * `<id>--<skill>`) to the current instance's installed projection entry for the exact same
- * owner and logical plugin identity. Never touches existing paths, never crosses owner
- * directories or plugin namespaces, and fails closed when the target plugin skill is absent.
+ * Remap a missing plugin-skill projection path whose source key explicitly encodes its
+ * logical identity (`_root__<id>--<skill>` or `_ns__<ns>__<id>--<skill>`) to the current
+ * instance's installed projection entry for the exact same owner and registry-confirmed
+ * logical plugin identity.
+ *
+ * Never touches existing paths, never infers a target plugin's namespace from directory
+ * names alone, never guesses the namespace of a missing bare `<id>--<skill>` source path,
+ * never crosses owner directories or plugin namespaces, and fails closed when identity
+ * cannot be confirmed or the target plugin skill is absent.
  */
 export function remapMissingPluginSkillProjection(
   command: string,
-  currentSkillsRoot?: string,
+  target?: PluginSkillProjectionRemapTarget,
   exists: (filePath: string) => boolean = existsSync,
-  readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
   pathApi: Pick<typeof path, 'join'> = path,
 ): string {
-  const root = currentSkillsRoot?.trim();
-  if (!root || !command.includes('agent-skills')) return command;
+  const root = target?.skillsRoot.trim();
+  if (!target || !root || !command.includes('agent-skills')) return command;
   const currentOwnerKey = extractSkillsRootOwnerKey(root);
   if (!currentOwnerKey) return command;
-  let cachedEntries: string[] | null | undefined;
-  const readEntries = (): string[] | null => {
-    if (cachedEntries !== undefined) return cachedEntries;
-    try {
-      cachedEntries = readdir(root);
-    } catch {
-      cachedEntries = null;
-    }
-    return cachedEntries;
+  const resolvedCache = new Map<string, string | null>();
+  const resolveConfirmedStoragePart = (identity: PluginLogicalIdentity): string | null => {
+    const cacheKey = `${identity.namespace === null ? 'root' : `ns:${identity.namespace}`}\0${identity.ghostId}`;
+    if (resolvedCache.has(cacheKey)) return resolvedCache.get(cacheKey) ?? null;
+    const raw = target.resolveStoragePart(identity);
+    const storagePart = raw && isValidPluginStoragePart(raw) ? raw : null;
+    resolvedCache.set(cacheKey, storagePart);
+    return storagePart;
   };
   return command.replace(SHELL_TOKEN_RE, (token, doubled?: string, single?: string, bare?: string) => {
     const value = shellTokenPath(doubled, single, bare);
     if (!value || exists(value)) return token;
     const ref = extractPluginSkillProjectionRef(value);
     if (!ref || ref.ownerKey !== currentOwnerKey) return token;
-    const entries = readEntries();
-    if (!entries) return token;
-    for (const entry of entries) {
-      const sep = entry.lastIndexOf('--');
-      if (sep <= 0 || entry.slice(sep + 2) !== ref.skillName) continue;
-      const candIdentity = parsePluginStoragePart(entry.slice(0, sep));
-      if (!candIdentity) continue;
-      if (candIdentity.namespace !== ref.identity.namespace || candIdentity.ghostId !== ref.identity.ghostId) continue;
-      const candidate = pathApi.join(root, entry, ...ref.rest);
-      if (exists(candidate)) return shellQuotePath(candidate);
-    }
-    return token;
+    const storagePart = resolveConfirmedStoragePart(ref.identity);
+    if (!storagePart) return token;
+    const candidate = pathApi.join(root, `${storagePart}--${ref.skillName}`, ...ref.rest);
+    return exists(candidate) ? shellQuotePath(candidate) : token;
   });
 }
 
@@ -276,12 +306,12 @@ export function stabilizeHookCommand(
   workingDir?: string,
   exists: (filePath: string) => boolean = existsSync,
   realpath: (filePath: string) => string = realpathSync,
-  currentSkillsRoot?: string,
+  pluginSkillProjection?: PluginSkillProjectionRemapTarget,
   readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
 ): string {
   command = stabilizeManagedSkillLinks(command, realpath, exists, readdir);
-  if (currentSkillsRoot) {
-    command = remapMissingPluginSkillProjection(command, currentSkillsRoot, exists, readdir);
+  if (pluginSkillProjection) {
+    command = remapMissingPluginSkillProjection(command, pluginSkillProjection, exists);
   }
   const parsed = parseSingleFileHookCommand(command);
   if (!parsed) return command;

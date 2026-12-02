@@ -23,7 +23,7 @@ import { createDiscordMcpServer } from './discordMcpServer';
 import { DiscordOperationError } from '@cindy/im';
 import { createTerminalToolExecutor } from '../terminal/terminalToolAccess.js';
 import { createFileToolExecutor } from '../cindy-brain/fileToolAccess.js';
-import { getActiveOwnerPluginSkillProjectionRoot, getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js';
+import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js';
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
@@ -789,7 +789,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             workingDir,
             undefined,
             undefined,
-            getActiveOwnerPluginSkillProjectionRoot(),
+            getActiveOwnerPluginSkillProjection(),
           );
         },
         install: async (input) => {

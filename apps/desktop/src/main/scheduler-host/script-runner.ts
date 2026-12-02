@@ -17,7 +17,7 @@ import type {
 
 import { sessions } from '../localDb/schema';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
-import { remapMissingPluginSkillProjection } from './hookCommandCore';
+import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, killProcessTree } from './proc-util';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
@@ -110,8 +110,8 @@ export interface ScriptScheduleRunnerDeps {
   getDb?: () => SchedulerDrizzleDb;
   /** 检查脚本失败时识别「所属插件未安装或未启用」。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
-  /** 当前 owner 的插件技能投影目录；执行前按同 owner 重映射跨实例缺失的插件技能路径。 */
-  resolvePluginSkillProjectionRoot?: () => string | undefined;
+  /** 当前 owner 的插件技能投影目标；执行前按同 owner 与注册表已确认逻辑身份重映射跨实例缺失的插件技能路径。 */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   /** Node Host injects a per-fire environment without its service credentials. */
   hookEnv?: () => NodeJS.ProcessEnv;
 }
@@ -256,8 +256,8 @@ export class ScriptScheduleRunner {
       return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
     }
     if (schedule.preRunHook?.command?.trim()) {
-      const effectiveHookCommand = this.deps.resolvePluginSkillProjectionRoot
-        ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjectionRoot())
+      const effectiveHookCommand = this.deps.resolvePluginSkillProjection
+        ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
         : schedule.preRunHook.command;
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: effectiveHookCommand,

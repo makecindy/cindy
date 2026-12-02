@@ -731,7 +731,11 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
           getDb: () => ({}) as never,
           notifier,
           logger,
-          resolvePluginSkillProjectionRoot: () => skillsRoot,
+          resolvePluginSkillProjection: () => ({
+            skillsRoot,
+            resolveStoragePart: ({ namespace, ghostId }) =>
+              ghostId === 'cindy-github' && namespace === null ? 'cindy-github' : null,
+          }),
         });
 
         await expect(

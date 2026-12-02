@@ -25,6 +25,7 @@ export {
   remapMissingPluginSkillProjection,
   stabilizeManagedSkillLinks,
   stabilizeHookCommand,
+  type PluginSkillProjectionRemapTarget,
 } from './hookCommandCore.js';
 
 import type { AgentKind, Maker } from '@cindy/maker-core';

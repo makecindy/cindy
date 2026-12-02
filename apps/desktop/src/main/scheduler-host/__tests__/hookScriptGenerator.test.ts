@@ -26,6 +26,7 @@ import {
   remapMissingPluginSkillProjection,
   stabilizeHookCommand,
   stabilizeManagedSkillLinks,
+  type PluginSkillProjectionRemapTarget,
 } from '../hook-script-generator';
 
 const fakeMaker = {} as Maker;
@@ -165,15 +166,17 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
   });
 
   // 测试价值
-  // - 生产入口与可观察结果：remapMissingPluginSkillProjection / stabilizeHookCommand 将跨实例缺失的内置插件技能路径重映射到当前实例同 owner、同逻辑身份的已安装脚本。
-  // - Bug／规则依据：docs/dev-rules/development-workflow.md（严禁跨 owner 映射账号目录）与线上真实事故（CindyGlobal-dev2-personal/.../_root__cindy-github--pr 在 CindyGlobal 上持续 MODULE_NOT_FOUND）。
-  // - 现有覆盖缺口：既有测试仅覆盖同实例内 skill-snapshots -> agent-skills 稳定化，未覆盖跨 userData 实例、_root__ 前缀归一化以及跨 owner / 跨 namespace / 缺失插件的 fail-closed 边界。
-  // - 最小失败输入：指向另一本地实例且带 _root__ 前缀的缺失脚本路径、跨 owner 路径、跨 namespace 路径与未安装插件路径。
+  // - 生产入口与可观察结果：remapMissingPluginSkillProjection / stabilizeHookCommand 仅在源路径显式携带逻辑身份且当前实例注册表确认同一 owner + 逻辑身份时，将跨实例缺失的插件技能路径重映射到当前已安装脚本。
+  // - Bug／规则依据：docs/dev-rules/development-workflow.md（严禁跨 owner 映射）、docs/dev-rules/plugin-security-and-authoring.md §1.1（旧企业插件原位确认 namespace 保留裸物理键，逻辑身份仍须隔离）与线上真实事故（CindyGlobal-dev2-personal/.../_root__cindy-github--pr 在 CindyGlobal 上持续 MODULE_NOT_FOUND）。
+  // - 现有覆盖缺口：既有测试仅覆盖同实例内 skill-snapshots -> agent-skills 稳定化，未覆盖跨 userData 实例重映射、注册表核验真实 namespace、裸源路径归属不明不重映射以及跨 owner / 跨 namespace / 缺失插件的 fail-closed 边界。
+  // - 最小失败输入：指向另一实例缺失的 _root__ / _ns__ / 裸 id 路径，以及当前实例仅装有原位确认企业插件（裸物理键）或注册表无法确认的场景。
   // - tier：unit（纯函数依赖注入，含 path.win32 跨平台路径校验）。
-  it('remapMissingPluginSkillProjection 按同 owner 与同逻辑插件身份重映射跨实例缺失路径，并拒绝跨 owner 或跨 namespace', () => {
+  it('remapMissingPluginSkillProjection 仅在源与目标的 owner 和注册表逻辑身份均确认一致时重映射，并拒绝跨 owner、跨 namespace 与归属不明的裸源路径', () => {
     const owner = 'abae59844621cadf5062';
     const currentRoot = path.join(tmpdir(), 'CindyGlobal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
     const targetScript = path.join(currentRoot, 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const orgBareScript = path.join(currentRoot, 'helper--check', 'scripts', 'check.mjs');
+    const rootCoexistScript = path.join(currentRoot, '_root__helper--check', 'scripts', 'check.mjs');
     const foreignInstance = path.join(
       tmpdir(),
       'CindyGlobal-dev2-personal',
@@ -186,20 +189,26 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
       'scripts',
       'pr-node.cjs',
     );
-    const readdir = (dir: string) => {
-      if (dir === currentRoot) return ['cindy-github--pr', '_ns__local__cindy-github--pr'];
-      throw new Error('ENOENT');
+    const target: PluginSkillProjectionRemapTarget = {
+      skillsRoot: currentRoot,
+      resolveStoragePart: ({ namespace, ghostId }) => {
+        if (ghostId === 'cindy-github' && namespace === null) return 'cindy-github';
+        if (ghostId === 'helper' && namespace === 'acme') return 'helper';
+        return null;
+      },
     };
-    const exists = (p: string) => p === targetScript;
+    const exists = (p: string) => p === targetScript || p === orgBareScript || p === rootCoexistScript;
 
-    // 1) Cross-instance + _root__ prefix remaps cleanly to the same owner & logical root plugin.
+    // 1) Explicit _root__ source remaps to registry-confirmed root instance (even when bare on disk).
     expect(
-      stabilizeHookCommand(`node "${foreignInstance}" pr-heartbeat-gate.mjs https://github.com/o/r/pull/84`, undefined, exists, undefined, currentRoot, readdir),
+      stabilizeHookCommand(`node "${foreignInstance}" pr-heartbeat-gate.mjs https://github.com/o/r/pull/84`, undefined, exists, undefined, target),
     ).toBe(`node ${shellQuote(targetScript)} pr-heartbeat-gate.mjs https://github.com/o/r/pull/84`);
 
-    // 2) Existing path is never modified.
+    // 2) Existing path is never modified (including bare legacy paths that still exist).
     const existingCmd = `node "${foreignInstance}" arg`;
-    expect(remapMissingPluginSkillProjection(existingCmd, currentRoot, (p) => p === foreignInstance, readdir)).toBe(existingCmd);
+    expect(remapMissingPluginSkillProjection(existingCmd, target, (p) => p === foreignInstance)).toBe(existingCmd);
+    const existingBare = path.join(tmpdir(), 'CindyGlobal-dev2-personal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    expect(remapMissingPluginSkillProjection(`node "${existingBare}" arg`, target, (p) => p === existingBare)).toBe(`node "${existingBare}" arg`);
 
     // 3) Different owner is NEVER remapped (owner boundary invariant).
     const otherOwnerScript = path.join(
@@ -214,7 +223,7 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
       'scripts',
       'pr-node.cjs',
     );
-    expect(remapMissingPluginSkillProjection(`node "${otherOwnerScript}" x`, currentRoot, exists, readdir)).toBe(`node "${otherOwnerScript}" x`);
+    expect(remapMissingPluginSkillProjection(`node "${otherOwnerScript}" x`, target, exists)).toBe(`node "${otherOwnerScript}" x`);
 
     // 4) Different plugin namespace is NEVER remapped to root plugin.
     const orgNsScript = path.join(
@@ -229,17 +238,59 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
       'scripts',
       'pr-node.cjs',
     );
-    expect(remapMissingPluginSkillProjection(`node "${orgNsScript}" x`, currentRoot, exists, readdir)).toBe(`node "${orgNsScript}" x`);
+    expect(remapMissingPluginSkillProjection(`node "${orgNsScript}" x`, target, exists)).toBe(`node "${orgNsScript}" x`);
 
-    // 5) Missing/disabled plugin on current instance stays untouched (fails closed).
-    expect(remapMissingPluginSkillProjection(`node "${foreignInstance}" x`, currentRoot, () => false, readdir)).toBe(`node "${foreignInstance}" x`);
+    // 5) In-place confirmed enterprise plugin keeping bare key `helper` NEVER receives a root `_root__helper` hook,
+    //    while an explicit `_ns__acme__helper` hook DOES remap to it.
+    const foreignRootHelper = path.join(tmpdir(), 'CindyGlobal-dev2-personal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', '_root__helper--check', 'scripts', 'check.mjs');
+    const foreignAcmeHelper = path.join(tmpdir(), 'CindyGlobal-dev2-personal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', '_ns__acme__helper--check', 'scripts', 'check.mjs');
+    expect(remapMissingPluginSkillProjection(`node "${foreignRootHelper}" x`, target, exists)).toBe(`node "${foreignRootHelper}" x`);
+    expect(remapMissingPluginSkillProjection(`node "${foreignAcmeHelper}" x`, target, exists)).toBe(`node ${shellQuote(orgBareScript)} x`);
 
-    // 6) Windows-style path segments resolve via injected path.win32.
+    // 6) When in-place enterprise `helper` (acme) and newly installed root `_root__helper` (null) coexist,
+    //    each explicit source remaps only to its matching logical instance.
+    const coexistTarget: PluginSkillProjectionRemapTarget = {
+      skillsRoot: currentRoot,
+      resolveStoragePart: ({ namespace, ghostId }) => {
+        if (ghostId === 'helper' && namespace === null) return '_root__helper';
+        if (ghostId === 'helper' && namespace === 'acme') return 'helper';
+        return null;
+      },
+    };
+    expect(remapMissingPluginSkillProjection(`node "${foreignRootHelper}" x`, coexistTarget, exists)).toBe(`node ${shellQuote(rootCoexistScript)} x`);
+    expect(remapMissingPluginSkillProjection(`node "${foreignAcmeHelper}" x`, coexistTarget, exists)).toBe(`node ${shellQuote(orgBareScript)} x`);
+
+    // 7) Missing bare `<id>--<skill>` source path cannot prove whether the source instance was root or
+    //    an in-place enterprise plugin, so it fails closed without even querying the target registry.
+    let bareLookups = 0;
+    const strictTarget: PluginSkillProjectionRemapTarget = {
+      skillsRoot: currentRoot,
+      resolveStoragePart: () => { bareLookups += 1; return 'cindy-github'; },
+    };
+    expect(remapMissingPluginSkillProjection(`node "${existingBare}" x`, strictTarget, exists)).toBe(`node "${existingBare}" x`);
+    expect(bareLookups).toBe(0);
+
+    // 8) Missing/disabled plugin on current instance or invalid storagePart fails closed.
+    expect(remapMissingPluginSkillProjection(`node "${foreignInstance}" x`, target, () => false)).toBe(`node "${foreignInstance}" x`);
+    expect(
+      remapMissingPluginSkillProjection(
+        `node "${foreignInstance}" x`,
+        { skillsRoot: currentRoot, resolveStoragePart: () => '../escape' },
+        exists,
+      ),
+    ).toBe(`node "${foreignInstance}" x`);
+
+    // 9) Windows-style path segments resolve via injected path.win32.
     const winRoot = path.win32.join('C:\\Users\\alice\\AppData\\Roaming\\CindyGlobal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
     const winTarget = path.win32.join(winRoot, 'cindy-github--pr', 'scripts', 'pr-node.cjs');
     const winForeign = path.win32.join('C:\\Users\\alice\\AppData\\Roaming\\CindyGlobal-dev2', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', '_root__cindy-github--pr', 'scripts', 'pr-node.cjs');
     expect(
-      remapMissingPluginSkillProjection(`node "${winForeign}" gate.mjs`, winRoot, (p) => p === winTarget, (d) => (d === winRoot ? ['cindy-github--pr'] : []), path.win32),
+      remapMissingPluginSkillProjection(
+        `node "${winForeign}" gate.mjs`,
+        { skillsRoot: winRoot, resolveStoragePart: ({ namespace, ghostId }) => (ghostId === 'cindy-github' && namespace === null ? 'cindy-github' : null) },
+        (p) => p === winTarget,
+        path.win32,
+      ),
     ).toBe(`node ${shellQuote(winTarget)} gate.mjs`);
   });
 
@@ -249,11 +300,14 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
     const before = path.join(tmpdir(), "Cindy's previous instance", ...projection, '_root__cindy-github--pr', "reviewer's check.mjs");
     const after = path.join(root, 'cindy-github--pr', "reviewer's check.mjs");
     const command = `node ${shellQuotePath(before)}&&echo done`;
-    const entries = () => ['cindy-github--pr'];
+    const target: PluginSkillProjectionRemapTarget = {
+      skillsRoot: root,
+      resolveStoragePart: ({ namespace, ghostId }) => (ghostId === 'cindy-github' && namespace === null ? 'cindy-github' : null),
+    };
 
-    expect(stabilizeHookCommand(command, undefined, (filePath) => filePath === after, undefined, root, entries))
+    expect(stabilizeHookCommand(command, undefined, (filePath) => filePath === after, undefined, target))
       .toBe(`node ${shellQuotePath(after)}&&echo done`);
-    expect(remapMissingPluginSkillProjection(command, root, (filePath) => filePath === before || filePath === after, entries))
+    expect(remapMissingPluginSkillProjection(command, target, (filePath) => filePath === before || filePath === after))
       .toBe(command);
   });
 
