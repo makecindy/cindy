@@ -1955,14 +1955,45 @@ describe('LibraryVault', () => {
       expect(assertCurrent).toHaveBeenCalledTimes(5);
       expect(await fs.promises.readFile(target1, 'utf8')).toBe('abc');
 
-      // 2) publish 全部耗尽且 finally rm(publishing) 也抛 EPERM：仍保留 catch 返回的 retryable: true
+      // 2) publish 全部耗尽但可将待发布临时文件归位回 stream.tmpAbs：保留流状态并返 retryable: true，解锁后同 streamId 重试成功
       const begin2 = await vault.writeBegin({ path: 'native/b.bin', totalBytes: 3 });
       if (!begin2.ok) throw new Error(begin2.message);
       await vault.writeChunk({ streamId: begin2.streamId, seq: 1, content: 'xyz' });
 
       const target2 = path.join(libraryRoot, 'native', 'b.bin');
+      let blockTarget2 = true;
       renameSpy.mockImplementation(async (src, dst) => {
-        if (String(dst) === target2) throw errno('EBUSY', 'publishing locked');
+        if (blockTarget2 && String(dst) === target2) throw errno('EBUSY', 'publishing locked');
+        await realRename(src, dst);
+      });
+      const exhausted = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin2.streamId }));
+      expect(exhausted).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
+      // 已进入提交阶段的流拒绝追加空块，避免触发 Hash digest finalized 异常
+      expect(await vault.writeChunk({ streamId: begin2.streamId, seq: 2, content: '' })).toMatchObject({
+        ok: false,
+        errorCode: 'STREAM_INVALID',
+      });
+      blockTarget2 = false;
+      const retried = await vault.writeCommit({ streamId: begin2.streamId });
+      expect(retried).toMatchObject({
+        ok: true,
+        path: 'native/b.bin',
+        bytes: 3,
+        sha256: sha256Of('xyz'),
+      });
+      expect(await fs.promises.readFile(target2, 'utf8')).toBe('xyz');
+
+      // 3) publish 耗尽且待发布文件无法归位（连同 finally rm 受锁）：中止流、不吞错误、且不得再标 retryable: true
+      const begin3 = await vault.writeBegin({ path: 'native/c.bin', totalBytes: 3 });
+      if (!begin3.ok) throw new Error(begin3.message);
+      await vault.writeChunk({ streamId: begin3.streamId, seq: 1, content: 'uvw' });
+
+      const target3 = path.join(libraryRoot, 'native', 'c.bin');
+      renameSpy.mockImplementation(async (src, dst) => {
+        if (String(dst) === target3) throw errno('EBUSY', 'publishing locked');
+        if (String(src).includes('.cindy-library-publish-') && String(dst).endsWith('.stream')) {
+          throw errno('EPERM', 'restore locked');
+        }
         await realRename(src, dst);
       });
       const realRm = fs.promises.rm.bind(fs.promises);
@@ -1970,10 +2001,127 @@ describe('LibraryVault', () => {
         if (String(p).includes('.cindy-library-publish-')) throw errno('EPERM', 'cleanup locked');
         await realRm(p, opts);
       });
-      const exhausted = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin2.streamId }));
-      expect(exhausted).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
+      const unrecoverable = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin3.streamId }));
+      expect(unrecoverable).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(unrecoverable.ok === false && unrecoverable.retryable).toBeUndefined();
+      expect(await vault.writeCommit({ streamId: begin3.streamId })).toMatchObject({
+        ok: false,
+        errorCode: 'STREAM_INVALID',
+      });
       rmSpy.mockRestore();
       renameSpy.mockRestore();
+    });
+
+    it('win32 rename 退避期间源文件被原子替换时中止重试并保留新文件；link 已就位后 unlink 耗尽不标 retryable', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+
+      // 1) overwrite=false：link 成功、首次 unlink 命中 EPERM 后退避期间源文件被原子替换 → 中止 unlink 重试、保留新文件
+      expect(await vault.write({ path: 'swap/src.txt', content: 'old-content' })).toMatchObject({ ok: true });
+      const srcPath = path.join(libraryRoot, 'swap', 'src.txt');
+      const dstPath = path.join(libraryRoot, 'swap', 'dst.txt');
+      const realUnlink = fs.promises.unlink.bind(fs.promises);
+      let unlinkAttempts = 0;
+      let hitFirstUnlink!: () => void;
+      const firstUnlinkHit = new Promise<void>((resolve) => { hitFirstUnlink = resolve; });
+      const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+        if (String(p) === srcPath) {
+          unlinkAttempts += 1;
+          if (unlinkAttempts === 1) {
+            hitFirstUnlink();
+            throw errno('EPERM', 'source locked');
+          }
+        }
+        await realUnlink(p);
+      });
+      const timerWatch = watchNextFakeTimer();
+      const pendingRename = vault.rename({ from: 'swap/src.txt', to: 'swap/dst.txt' });
+      try {
+        await firstUnlinkHit;
+        await Promise.race([
+          timerWatch.timerScheduled,
+          pendingRename.then(() => { throw new Error('rename settled before scheduling unlink retry timer'); }),
+        ]);
+        // 模拟编辑器原子保存替换源文件（新 inode）
+        const replacementTmp = path.join(libraryRoot, 'swap', '.editor-atomic-save.tmp');
+        await fs.promises.writeFile(replacementTmp, 'new-user-save');
+        await fs.promises.rename(replacementTmp, srcPath);
+
+        await vi.advanceTimersToNextTimerAsync();
+        const res = await pendingRename;
+        expect(unlinkAttempts).toBe(1);
+        expect(res).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+        expect(res.ok === false && res.retryable).toBeUndefined();
+        expect(await fs.promises.readFile(srcPath, 'utf8')).toBe('new-user-save');
+        expect(await fs.promises.readFile(dstPath, 'utf8')).toBe('old-content');
+      } finally {
+        timerWatch.dispose();
+        unlinkSpy.mockRestore();
+        await pendingRename.catch(() => {});
+      }
+
+      // 2) overwrite=false：link 已就位且源文件未变，unlink 耗尽重试后不得标 retryable: true（重试非覆盖 rename 只会 ALREADY_EXISTS）
+      expect(await vault.write({ path: 'exhaust/src.txt', content: 'stay' })).toMatchObject({ ok: true });
+      const exhaustSrc = path.join(libraryRoot, 'exhaust', 'src.txt');
+      const exhaustSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+        if (String(p) === exhaustSrc) throw errno('EPERM', 'still locked');
+        await realUnlink(p);
+      });
+      try {
+        const exhausted = await driveFakeRetryTimers(() =>
+          vault.rename({ from: 'exhaust/src.txt', to: 'exhaust/dst.txt' }),
+        );
+        expect(exhausted).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+        expect(exhausted.ok === false && exhausted.retryable).toBeUndefined();
+      } finally {
+        exhaustSpy.mockRestore();
+      }
+
+      // 3) overwrite=true：首次 rename 命中 EPERM 后退避期间源文件被原子替换 → 中止重试，不把新文件误覆到目标
+      expect(await vault.write({ path: 'ow/src.txt', content: 'v1' })).toMatchObject({ ok: true });
+      expect(await vault.write({ path: 'ow/dst.txt', content: 'old-dst' })).toMatchObject({ ok: true });
+      const owSrc = path.join(libraryRoot, 'ow', 'src.txt');
+      const owDst = path.join(libraryRoot, 'ow', 'dst.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let owAttempts = 0;
+      let hitOwRename!: () => void;
+      const owRenameHit = new Promise<void>((resolve) => { hitOwRename = resolve; });
+      const owSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (s, d) => {
+        if (String(s) === owSrc && String(d) === owDst) {
+          owAttempts += 1;
+          if (owAttempts === 1) {
+            hitOwRename();
+            throw errno('EPERM', 'dst locked');
+          }
+        }
+        await realRename(s, d);
+      });
+      const owTimer = watchNextFakeTimer();
+      const pendingOw = vault.rename({ from: 'ow/src.txt', to: 'ow/dst.txt', overwrite: true });
+      try {
+        await owRenameHit;
+        await Promise.race([
+          owTimer.timerScheduled,
+          pendingOw.then(() => { throw new Error('overwrite rename settled before scheduling retry timer'); }),
+        ]);
+        const owTmp = path.join(libraryRoot, 'ow', '.editor-atomic-save.tmp');
+        await fs.promises.writeFile(owTmp, 'v2-user-save');
+        await realRename(owTmp, owSrc);
+
+        await vi.advanceTimersToNextTimerAsync();
+        const owRes = await pendingOw;
+        expect(owAttempts).toBe(1);
+        expect(owRes).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+        expect(owRes.ok === false && owRes.retryable).toBeUndefined();
+        expect(await fs.promises.readFile(owSrc, 'utf8')).toBe('v2-user-save');
+        expect(await fs.promises.readFile(owDst, 'utf8')).toBe('old-dst');
+      } finally {
+        owTimer.dispose();
+        owSpy.mockRestore();
+        await pendingOw.catch(() => {});
+      }
     });
 
     it('win32 atomicWrite(ifNotExists link) 与非递归 delete(rmdir) 遇瞬时锁后退避恢复', async () => {

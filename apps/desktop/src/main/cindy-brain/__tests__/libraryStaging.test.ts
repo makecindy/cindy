@@ -1204,4 +1204,88 @@ describe('LibraryStagingStore 故障恢复', () => {
       ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: 'staging manifest 字段非法',
     });
   });
+
+  it('win32 staging.commit 遇 writeCommit 可重试失败时保留 stagingId，解除锁后重试成功且不重传分块', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const driveTimers = async <T>(start: () => Promise<T>): Promise<T> => {
+      let settled = false;
+      let wake: (() => void) | null = null;
+      const notify = () => {
+        const fn = wake;
+        wake = null;
+        fn?.();
+      };
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        notify();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+      try {
+        const pending = start().finally(() => {
+          settled = true;
+          notify();
+        });
+        pending.catch(() => {});
+        while (!settled) {
+          if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+          else {
+            await new Promise<void>((resolve) => {
+              if (settled || vi.getTimerCount() > 0) {
+                resolve();
+                return;
+              }
+              wake = resolve;
+            });
+          }
+        }
+        return await pending;
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    };
+    const root = path.join(tmp, 'win32-retry-commit', ghostId);
+    const store = makeStore(root, { maxTotalBytes: 1024 });
+    const started = await beginChunk(store, 'retry-staging', 'payload-bytes');
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let blockBlob = true;
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+      if (blockBlob && String(src).endsWith('.stream') && String(dst).includes('.cindy-library-publish-')) {
+        throw Object.assign(new Error('blob publish locked'), { code: 'EBUSY' });
+      }
+      await realRename(src, dst);
+    });
+    try {
+      const failed = await driveTimers(() => store.commit({ ghostId, stagingId: started.stagingId }));
+      expect(failed).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
+
+      blockBlob = false;
+      const beginSpy = vi.spyOn(LibraryVault.prototype, 'writeBegin');
+      const chunkSpy = vi.spyOn(LibraryVault.prototype, 'writeChunk');
+      try {
+        const retried = await store.commit({ ghostId, stagingId: started.stagingId });
+        expect(retried).toMatchObject({
+          ok: true,
+          stagingId: started.stagingId,
+          durable: true,
+          bytes: Buffer.byteLength('payload-bytes'),
+          sha256: started.digest,
+        });
+        expect(beginSpy).not.toHaveBeenCalled();
+        expect(chunkSpy).not.toHaveBeenCalled();
+      } finally {
+        beginSpy.mockRestore();
+        chunkSpy.mockRestore();
+      }
+    } finally {
+      renameSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

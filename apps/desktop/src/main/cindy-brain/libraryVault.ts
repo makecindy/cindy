@@ -440,6 +440,8 @@ interface ActiveStream {
   totalBytes: number;
   sha256Declared: string | null;
   hash: crypto.Hash;
+  /** 首次进入提交阶段后缓存的 sha256，供可重试 writeCommit 复用，避免重复调用 Hash.digest()。 */
+  digestHex?: string;
   written: number;
   nextSeq: number;
   ifNotExists: boolean;
@@ -1444,6 +1446,9 @@ export class LibraryVault {
       if (gate) return gate;
       const stream = typeof req.streamId === 'string' ? this.streams.get(req.streamId) : undefined;
       if (!stream) return fail('STREAM_INVALID', 'streamId 无效或已结束');
+      if (stream.digestHex !== undefined) {
+        return fail('STREAM_INVALID', '流已进入提交阶段，不能继续追加分块');
+      }
       if (typeof req.seq !== 'number' || !Number.isInteger(req.seq) || req.seq !== stream.nextSeq) {
         return fail('STREAM_INVALID', `seq 必须从 1 起连续(期望 ${stream.nextSeq})`);
       }
@@ -1525,8 +1530,16 @@ export class LibraryVault {
         return fail('STREAM_INVALID', `字节数不完整(已收 ${stream.written} / 声明 ${stream.totalBytes})`);
       }
       const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
-      if (checkpoint) return checkpoint;
-      const sha256 = stream.hash.digest('hex');
+      if (checkpoint) {
+        if (checkpoint.retryable === true) {
+          stream.lastAt = this.now();
+          return checkpoint;
+        }
+        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        return checkpoint;
+      }
+      const sha256 = stream.digestHex ?? stream.hash.digest('hex');
+      stream.digestHex = sha256;
       if (stream.sha256Declared !== null && sha256 !== stream.sha256Declared) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return fail('STREAM_INVALID', 'sha256 校验失败(声明值与实际字节不一致)');
@@ -1552,6 +1565,7 @@ export class LibraryVault {
       const publishing = path.join(path.dirname(resolved.target), `.cindy-library-publish-${randomUUID()}.tmp`);
       const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent });
       let published = false;
+      let movedToPublishing = false;
       try {
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await fs.promises.mkdir(path.dirname(resolved.target), { recursive: true });
@@ -1561,24 +1575,61 @@ export class LibraryVault {
         await renameWithTransientRetry(stream.tmpAbs, publishing, {
           assertCurrent: guard.assertCurrent,
         });
+        movedToPublishing = true;
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await withWin32TransientRetry(() => replaceFile(publishing, resolved.target), {
           assertCurrent: guard.assertCurrent,
         });
         published = true;
       } catch (err) {
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         if (guard.wasAborted()) {
+          await this.abortStreamUnlocked(stream.streamId).catch(() => {});
           return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
         }
-        return this.tmpFailure(err, '分块提交失败(主机 IO 错误)');
+        if (isRetryableFsError(err)) {
+          let bytesPreserved = !movedToPublishing;
+          if (movedToPublishing) {
+            let current = false;
+            try {
+              current = await guard.assertCurrent();
+            } catch {
+              current = false;
+            }
+            if (!current) {
+              await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+              return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
+            }
+            try {
+              // 把待发布临时文件归位回 stream.tmpAbs，保留字节、流状态与缓存摘要供同 streamId 重试。
+              await fs.promises.rename(publishing, stream.tmpAbs);
+              movedToPublishing = false;
+              bytesPreserved = true;
+            } catch (restoreErr) {
+              this.deps.log?.warn('library writeCommit restore staged stream failed', {
+                error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+              });
+            }
+          }
+          if (bytesPreserved) {
+            const staged = await this.lstatTarget(stream.tmpAbs);
+            if (staged?.isFile() && staged.size === stream.totalBytes) {
+              stream.lastAt = this.now();
+              return this.tmpFailure(err, '分块提交失败(主机 IO 错误)');
+            }
+          }
+        }
+        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        const failure = this.tmpFailure(err, '分块提交失败(主机 IO 错误)');
+        return fail(failure.errorCode, failure.message, failure.reason ? { reason: failure.reason } : undefined);
       } finally {
-        await fs.promises.rm(publishing, { force: true }).catch((err) => {
-          if (published) this.usageNeedsRescan = true;
-          this.deps.log?.warn('library writeCommit publish temp cleanup failed', {
-            error: err instanceof Error ? err.message : String(err),
+        if (movedToPublishing) {
+          await fs.promises.rm(publishing, { force: true }).catch((err) => {
+            if (published) this.usageNeedsRescan = true;
+            this.deps.log?.warn('library writeCommit publish temp cleanup failed', {
+              error: err instanceof Error ? err.message : String(err),
+            });
           });
-        });
+        }
       }
       const after = await this.lstatTarget(resolved.target);
       if (!after || !after.isFile()) {
@@ -1996,24 +2047,43 @@ export class LibraryVault {
       const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
       if (checkpoint) return checkpoint;
       const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent });
+      const expectedSrc = toLibraryFileIdentity(st);
       const identity = { dev: st.dev, ino: st.ino };
       let linked = false;
+      let sourceChanged = false;
+      const assertSourceIdentityCurrent = async (): Promise<boolean> => {
+        if (!(await guard.assertCurrent())) return false;
+        const currentSrc = await this.lstatTargetBigInt(src.target);
+        if (!currentSrc || !currentSrc.isFile() || !isSameLibraryFileObject(expectedSrc, toLibraryFileIdentity(currentSrc))) {
+          sourceChanged = true;
+          return false;
+        }
+        return true;
+      };
       try {
         await fs.promises.mkdir(path.dirname(dst.target), { recursive: true });
         if (req.overwrite === true) {
           await renameWithTransientRetry(src.target, dst.target, {
-            assertCurrent: guard.assertCurrent,
+            assertCurrent: async () => {
+              if (!(await assertSourceIdentityCurrent())) return false;
+              const currentDst = await this.lstatTarget(dst.target);
+              if (currentDst && (currentDst.isSymbolicLink() || currentDst.isDirectory())) {
+                sourceChanged = true;
+                return false;
+              }
+              return true;
+            },
           });
         } else {
           // 原子排他:link 失败 EEXIST = 目标刚被并发创建;成功后 unlink 源。
           // link+unlink 两步之间崩溃会留下两份同容文件(内容不变,无损坏),
           // 下次覆盖写/rename 自愈——比「先查再 rename」的 TOCTOU 窗口安全。
           await withWin32TransientRetry(() => fs.promises.link(src.target, dst.target), {
-            assertCurrent: guard.assertCurrent,
+            assertCurrent: assertSourceIdentityCurrent,
           });
           linked = true;
           await withWin32TransientRetry(() => fs.promises.unlink(src.target), {
-            assertCurrent: guard.assertCurrent,
+            assertCurrent: assertSourceIdentityCurrent,
           });
         }
       } catch (err) {
@@ -2021,7 +2091,14 @@ export class LibraryVault {
         if (guard.wasAborted()) {
           return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，重命名已中止');
         }
-        return this.tmpFailure(err, '重命名失败(主机 IO 错误)');
+        if (sourceChanged) {
+          return fail('INTERNAL', '源文件或目标在重试期间已变更，重命名已中止');
+        }
+        const failure = this.tmpFailure(err, '重命名失败(主机 IO 错误)');
+        if (linked) {
+          return fail(failure.errorCode, failure.message, failure.reason ? { reason: failure.reason } : undefined);
+        }
+        return failure;
       }
       const after = await this.lstatTargetBigInt(dst.target);
       if (!after || !after.isFile() || after.dev !== identity.dev || after.ino !== identity.ino) {

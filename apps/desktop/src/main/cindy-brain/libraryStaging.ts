@@ -1027,6 +1027,12 @@ export class LibraryStagingStore {
         const committed = await this.vault.writeCommit({ streamId: upload.streamId });
         if (this.requireOwner()) return fail('OWNER_CHANGED', '账号已切换,staging 操作已取消');
         if (!committed.ok) {
+          if (committed.retryable === true) {
+            upload.commitPending = false;
+            upload.lastAt = this.now();
+            return vaultFail(committed);
+          }
+          await this.vault.writeAbort({ streamId: upload.streamId }).catch(() => {});
           this.uploads.delete(stagingId);
           this.byTask.delete(taskKey(upload.taskId, upload.sourceRevision));
           const residue = await this.refreshClosedTmp();

@@ -2708,14 +2708,19 @@ describe('GhostLibrarySlot', () => {
 
       const usageFile = path.join(defaultRootBase, GHOST_ID, '.cindy-library', 'usage.json');
       const blockedTarget = path.join(defaultRootBase, GHOST_ID, 'always-locked.txt');
+      const streamPublishTarget = path.join(defaultRootBase, GHOST_ID, 'stream-publish-retry.txt');
       const realRename = fs.promises.rename.bind(fs.promises);
       let blockUsage = true;
+      let blockStreamPublish = false;
       const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
         if (blockUsage && String(dst) === usageFile) {
           throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
         }
         if (String(dst) === blockedTarget) {
           throw Object.assign(new Error('target locked'), { code: 'EPERM' });
+        }
+        if (blockStreamPublish && String(src).endsWith('.stream') && String(dst).includes('.cindy-library-publish-')) {
+          throw Object.assign(new Error('publish stage locked'), { code: 'EBUSY' });
         }
         await realRename(src, dst);
       });
@@ -2764,6 +2769,35 @@ describe('GhostLibrarySlot', () => {
           errorCode: 'INTERNAL',
           retryable: true,
         });
+
+        // 4) writeCommit 发布阶段耗尽重试返回 retryable: true 且保留 stream 与 epoch，解锁后同 streamId 重试成功
+        blockStreamPublish = true;
+        const beganPublish = await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeBegin', path: 'stream-publish-retry.txt', totalBytes: 5,
+        });
+        if (!beganPublish.ok || beganPublish.op !== 'writeBegin') throw new Error(JSON.stringify(beganPublish));
+        expect(await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeChunk', streamId: beganPublish.streamId, seq: 1, content: 'hello',
+        })).toMatchObject({ ok: true, accepted: 5 });
+        const publishFail = await driveTimers(() =>
+          slot.handleLibraryRequest(GHOST_ID, { op: 'writeCommit', streamId: beganPublish.streamId }),
+        );
+        expect(publishFail).toMatchObject({
+          ok: false,
+          errorCode: 'INTERNAL',
+          retryable: true,
+        });
+        blockStreamPublish = false;
+        const publishRetry = await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeCommit', streamId: beganPublish.streamId,
+        });
+        expect(publishRetry).toMatchObject({
+          ok: true,
+          op: 'writeCommit',
+          path: 'stream-publish-retry.txt',
+          bytes: 5,
+        });
+        expect(await fs.promises.readFile(streamPublishTarget, 'utf8')).toBe('hello');
       } finally {
         renameSpy.mockRestore();
       }
