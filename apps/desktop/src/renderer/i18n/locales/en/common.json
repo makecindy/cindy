@@ -15878,7 +15878,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Creating worktree · input disabled",
       "subtitle": "Target branch {{branch}} · will unlock automatically",
-      "elapsed": "Waiting for {{duration}}"
+      "elapsed": "Waiting for {{duration}}",
+      "progressCloningFiles": "Cloning {{count}} files",
+      "progressCloning": "Cloning files",
+      "progressCheckout": "Checking out",
+      "progressRefreshingIndex": "Refreshing index"
     },
     "worktree": {
       "detecting": "Detecting environment…",

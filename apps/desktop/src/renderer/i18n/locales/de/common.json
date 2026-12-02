@@ -15880,7 +15880,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Worktree wird erstellt · Eingabe deaktiviert",
       "subtitle": "Zielbranch {{branch}} · wird automatisch freigegeben",
-      "elapsed": "Wartet seit {{duration}}"
+      "elapsed": "Wartet seit {{duration}}",
+      "progressCloningFiles": "{{count}} Dateien werden geklont",
+      "progressCloning": "Dateien werden geklont",
+      "progressCheckout": "Checkout wird ausgeführt",
+      "progressRefreshingIndex": "Index wird aktualisiert"
     },
     "worktree": {
       "detecting": "Umgebung wird erkannt…",

@@ -7358,7 +7358,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         locked ? { preserveOnStop: true } : undefined,
       );
     },
-    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onNameSelected }) =>
+    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onProgress, onNameSelected }) =>
       prepareHandoffWorktree(
         {
           getForSession: worktreeManager.getForSession,
@@ -7377,6 +7377,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(sourceRef ? { sourceRef } : {}),
           signal,
           onStageChange,
+          onProgress,
           onNameSelected,
         },
       ),
@@ -7384,7 +7385,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await worktreeManager.removeWorktreeForSession(sessionId);
     },
     isQueueBusy: async (baseRepo) =>
-      isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo)),
+      isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
     onWorktreeBound: (sessionId, meta) => {
       broadcastSessionPatched(sessionId, { workingDir: meta.path, worktreePath: meta.path });
     },

@@ -15821,7 +15821,11 @@
     "worktreeCreatingOverlay": {
       "heading": "正在建立 worktree · 輸入已停用",
       "subtitle": "目標分支 {{branch}} · 完成後自動解鎖",
-      "elapsed": "已等待 {{duration}}"
+      "elapsed": "已等待 {{duration}}",
+      "progressCloningFiles": "正在複製 {{count}} 個檔案",
+      "progressCloning": "正在複製檔案",
+      "progressCheckout": "正在簽出檔案",
+      "progressRefreshingIndex": "正在重新整理索引"
     },
     "worktree": {
       "detecting": "偵測環境中…",
