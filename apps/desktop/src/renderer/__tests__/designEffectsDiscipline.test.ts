@@ -34,6 +34,7 @@ const HAIRLINE_LAYER = /^(?:inset_)?-?[\d.]+(?:px)?_-?[\d.]+(?:px)?_0(?:px)?(?:_
 const SHADOW_REGISTRY: Registry = {
   'components/branding/ThemeBrandLockup.tsx': { count: 1, reason: '品牌图标的投影' },
   'components/settings/WorkLouderCodexKeyboardLayout.tsx': { count: 1, reason: '硬件示意图的摇杆帽' },
+  'features/cc-agent/lib/runningIndicatorPalette.ts': { count: 3, reason: '光球状态动画的外圈柔光（§2 Orb status palette、§6，2026-12-01 负责人要求；浅色一层、深色两层）' },
   'features/cc-agent/workdir-browse/PdfPreview.tsx': { count: 1, reason: '白色 PDF 页面与浅色底几乎同色，靠阴影分出纸张边界' },
 };
 
@@ -44,15 +45,17 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'components/chat/NewMessageIndicator.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
   'components/chat/PlanReviewBubble.tsx': { count: 1, reason: '折叠正文的边缘渐隐遮罩' },
   'components/login/LoginControls.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
+  'components/new-chat/PickerSubTabs.tsx': { count: 1, reason: '模型选择器二级标签单行横滑的左右边缘渐隐遮罩（§2；2026-12-01 用户裁决方案 B）' },
   'components/settings/WorkLouderCodexKeyboardLayout.tsx': { count: 1, reason: '硬件示意图的旋钮高光' },
   'features/cc-agent/CCAgentSessionView.tsx': { count: 1, reason: '输入框上方的边缘渐隐' },
   'features/cc-agent/CCAgentSidebarUpper.tsx': { count: 2, reason: '侧栏列表的边缘渐隐遮罩' },
   'features/cc-agent/RolePillDropdown.tsx': { count: 2, reason: '横向滚动两端的边缘渐隐' },
   'features/plugin/plugin-detail-layout.css': { count: 1, reason: '插件图文介绍预览的边缘渐隐遮罩（§2）' },
+  'features/cc-agent/lib/runningIndicatorPalette.ts': { count: 1, reason: '设置里光球颜色色块的流光预览（§2 Orb / Pixel Cat status palette，2026-12-01 负责人要求可自定义）' },
   'features/right-sidebar/TabBar.tsx': { count: 1, reason: '标签栏横向滚动的边缘渐隐遮罩' },
   'features/right-sidebar/plugins/review/DiffViewer/ImageDiffPreview.tsx': { count: 4, reason: '透明底棋盘格，不是视觉渐变' },
   'styles/quota-tray.css': { count: 4, reason: 'Windows 托盘额度卡片：与 macOS 菜单栏面板相同的液柱玻璃槽，以及代替系统模糊材质的卡片背景（§2；2026-11-18 负责人裁决保留，PR #11277）' },
-  'styles/globals.css': { count: 38, reason: '字标扫光、折扣模型名的预算渐变（§2、exceptions/color.md §15.4）、列表与输入框的边缘渐隐遮罩（含桌面背景下消息列表底部的渐隐）、单色叠层、输入框停止按钮的 AI 工作发光（composer.md、exceptions/motion.md；2026-11-18 负责人确认）' },
+  'styles/globals.css': { count: 40, reason: '字标扫光、折扣模型名的预算渐变（§2、exceptions/color.md §15.4）、列表与输入框的边缘渐隐遮罩（含桌面背景下消息列表底部的渐隐）、单色叠层、输入框停止按钮的 AI 工作发光（composer.md、exceptions/motion.md；2026-11-18 负责人确认）、选光球时状态文字的扫光（§2 Orb / Pixel Cat status palette）、状态动画取色浮层的色相滑条轨道' },
 };
 
 /** 这些是没有 Button 变体的裸按钮框，`enabled:hover:` 不会输给变体。 */

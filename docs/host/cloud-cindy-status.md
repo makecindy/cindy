@@ -208,8 +208,13 @@ Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在�
    的旧租约窗口。伙伴运行时和项目调度器均已就绪后，云端声明接收版本 4。项目调度器未就绪
    时仍按版本 3 显示旧版提示。完整的 V2 伙伴交接与项目计时器见上文联合云端验收。保留副本由云端
    主力运行时，合并暂不可用，界面提示更新。
-   G1 提供群查看和管理。G2 候选实现接通云端主力在群里发言、执行、分工、继续和停止，
-   已补本地装配回归，等待 US Host 云上验收。见[群入口兼容记录](../dev-rules/protocol-compatibility/cloud-group-host-entry.md)。
+   G1 提供群查看和管理。2026-12-01 在 US Host 上使用 [#14332](https://github.com/makecindy/cindy/pull/14332)
+   的合并版本 `553de2c863` 实测了 G2。桌面连到云端后，群内可以发言、执行工具、停止和继续；
+   主力交回桌面后，混合群里的两个伙伴分别在自己的主力电脑上回复了一次。G1 控制端保留只读入口。
+   当时服务端启用独立回复，旧版分工流程由本地装配回归覆盖。
+   这轮发现新迁入的伙伴可能要等下一次成员变动才认领群任务，伙伴运行时刷新也可能挂起。
+   [#14529](https://github.com/makecindy/cindy/pull/14529) 已修复两项；含修复的云端包和 iPhone 控制端仍待复验。
+   见[群入口兼容记录](../dev-rules/protocol-compatibility/cloud-group-host-entry.md)。
    见[伙伴执行与互通记录](../dev-rules/protocol-compatibility/cloud-companion-host-entry.md#主任务执行b2)。
 3. **模型可用性（复验未再现）。** 2026-11-25 10:54 UTC，使用 Claude Code 和
    `anthropic/claude-haiku-5-5` 建任务成功，执行时 Cindy AI 网关返回 HTTP 400，

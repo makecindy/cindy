@@ -1,3 +1,5 @@
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
+
 /** Bounded last-known metadata, never an execution grant or an authorization result. */
 export const PROVIDER_METADATA_TRUST_MS = 30 * 60_000;
 /**
@@ -9,6 +11,17 @@ export const PROVIDER_METADATA_TRUST_MS = 30 * 60_000;
 export const REMOTE_CATALOG_FRESH_MS = 15_000;
 /** With a snapshot on hand, a slow refresh is answered from it after this wait. */
 export const REMOTE_CATALOG_REFRESH_WAIT_MS = 2_000;
+/**
+ * Push channels that invalidate a peer's remote provider/model/agent catalog.
+ * Shared between controller listing-read coalescing and Desktop metadata continuity
+ * so every catalog invalidation starts a fresh flight instead of joining a pre-push one.
+ */
+export const CATALOG_SOURCE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:changed',
+  'maker:agents:changed',
+  'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
+]);
 
 export interface ProviderMetadataContinuity { stale: boolean; remainingMs: number }
 /** Known permission failures retire displayed metadata as well as host snapshots. */

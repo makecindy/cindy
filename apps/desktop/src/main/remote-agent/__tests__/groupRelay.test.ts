@@ -34,6 +34,7 @@ import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalcula
 import {
   createRemoteAgentHost,
   hostSessionIdFor,
+  MAX_DIRECT_GUEST_OPERATIONS,
   type GroupRelayMember,
   type GroupRelayPlan,
   type HostedStartInput,
@@ -1428,7 +1429,8 @@ describe('provider group relay for shared users', () => {
       else if (controller === other) await gate;
       return null;
     });
-    const host = fakeAgentHost('full-relay-boundary', [], { trust: () => 'guest', directGuestExecution: {
+    const warn = vi.fn();
+    const host = fakeAgentHost('full-relay-boundary', [], { trust: () => 'guest', log: { info: vi.fn(), warn }, directGuestExecution: {
       ownerScope: () => 'owner', allocate, status() {}, release: async () => {}, switch: async () => ({}), usage() {},
       delegate: async () => false, forget: () => false,
       sessionAllowed: () => true, sessionDelegated: () => false,
@@ -1440,7 +1442,7 @@ describe('provider group relay for shared users', () => {
     try {
       await entered;
       // The distinct operations are real admitted work, not duplicate waiters.
-      fillers = Promise.all(Array.from({ length: 255 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
+      fillers = Promise.all(Array.from({ length: MAX_DIRECT_GUEST_OPERATIONS - 1 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
       const uploadId = '33333333-3333-4333-8333-333333333333';
       const bytes = Buffer.from('invalid gzip');
       await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
@@ -1449,13 +1451,28 @@ describe('provider group relay for shared users', () => {
         payload: { uploadId, chunks: 1, bytes: bytes.length } })).rejects.toThrow();
       await host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
         payload: { json: openPayload('relay-task', { relay: relayKeyFor(GUEST_A) }) } });
-      later = Promise.allSettled([host.handle(peer, request)]);
+      later = Promise.allSettled([host.handle(peer, request), host.handle(peer, { ...request, sessionId: 'task-2' })]);
       release(); await head; await fillers;
-      expect(await later).toEqual([expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
-        message: expect.stringContaining('too many pending shared task operations'),
-      }) })]);
+      expect(await later).toEqual([
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+      ]);
+      const queueWarns = warn.mock.calls.filter(([msg]) => msg === 'remote agent direct guest operation queue is full');
+      expect(queueWarns).toHaveLength(1);
+      expect(queueWarns[0][1]).toEqual({
+        stage: 'queue',
+        reason: 'capacity',
+        activeCount: MAX_DIRECT_GUEST_OPERATIONS,
+        queueCount: 2,
+        limit: MAX_DIRECT_GUEST_OPERATIONS,
+        suppressed: 0,
+      });
       await expect(host.handle(peer, request)).resolves.toBeNull();
-      expect(allocate).toHaveBeenCalledTimes(257);
+      expect(allocate).toHaveBeenCalledTimes(MAX_DIRECT_GUEST_OPERATIONS + 1);
     } finally { release(); await head; await fillers; await later; await host.abortAll(); await host.dispose(); }
   });
 

@@ -11,8 +11,10 @@ export function text(view: MenubarView, key: string, values: Record<string, stri
 }
 
 export function money(view: MenubarView, value: number, symbol = view.moneySymbol): string {
-  return symbol + (value >= 10_000 ? (value / 1000).toFixed(1) + 'k' :
-    new Intl.NumberFormat(view.locale, { maximumFractionDigits: value < 100 ? 2 : 0 }).format(value));
+  return new Intl.NumberFormat(view.locale, {
+    style: 'currency',
+    currency: symbol === '¥' ? 'CNY' : 'USD',
+  }).format(value);
 }
 
 export function relative(view: MenubarView, time: number | null, now: number, updated = false): string {

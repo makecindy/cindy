@@ -60,6 +60,10 @@ import {
   recordMediaToolResult,
 } from '../mcp-integrations/mediaToolResultFallback.js';
 import {
+  __resetHostMcpPresentationReceiptsForTesting,
+  recordHostMcpPresentationReceipt,
+} from '../mcp-integrations/hostMcpPresentationStore.js';
+import {
   TOOL_RESULT_PERSIST_CONTENT_LIMIT,
   TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX,
 } from '../../shared/toolResultPersistCap.js';
@@ -297,5 +301,120 @@ describe('tool_result persistence cap', () => {
     await broadcaster.retryFailedWrites();
     expect(broadcaster.hasFailedWrites()).toBe(false);
     expect(succeededCount).toBe(512);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：onToolUseEvent + onToolResultFullEvent + persistableToolResultContent；
+  //   验证 Claude Code `<persisted-output>` 落盘改写（按精确 toolUseId）和 Codex 截断改写（按 MCP 工具名+入参）
+  //   均从 hostMcpPresentationStore 无损恢复带 xdt_card_id / xdt_card_turn_end / xdt_media_produced 的权威回执，
+  //   实时返回给渲染层并按 8KB 合法 JSON 落库；完整输出和错误输出不误覆盖且正常退役回执。
+  // - Bug／规则依据：外部引擎改写大 MCP 输出后，渲染层与 8KB 落库压缩因 JSON 解析失败同时丢失卡片和媒体令牌。
+  // - 现有覆盖缺口：此前仅测试完整 JSON 落库截断与 mediaToolResultFallback 缺 echo 兜底，未覆盖引擎截断恢复。
+  // - 最小失败输入与 tier：unit；带 xdt_card_id 的 20KB Host 回执 + Claude `<persisted-output>` / Codex 截断串。
+  it('recovers Host presentation tokens in onToolResultFullEvent when Claude Code or Codex truncates MCP output', async () => {
+    __resetHostMcpPresentationReceiptsForTesting();
+    try {
+      const blob = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+      const authoritativeMail = JSON.stringify({
+        ok: true,
+        xdt_card_id: 'card-cc-persisted',
+        xdt_card_turn_end: true,
+        xdt_media_produced: [blob],
+        result: { draftId: 'r-cc', bodyHtml: '<p>long mail</p>'.repeat(1200) },
+      });
+
+      // 1. Claude Code `<persisted-output>` spillover (matched by exact toolUseId).
+      recordHostMcpPresentationReceipt({
+        sessionId: SESSION,
+        toolUseId: 'toolu_cc_persisted',
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        fullText: authoritativeMail,
+      });
+      onToolUseEvent(
+        SESSION,
+        {
+          toolUseId: 'toolu_cc_persisted',
+          toolName: 'mcp__cindy__ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        },
+        null,
+      );
+      const ccPersisted = '<persisted-output>\nOutput too large (62KB). Full output saved to: /tmp/toolu_cc_persisted.txt\n</persisted-output>';
+      const ccFull = onToolResultFullEvent(
+        SESSION,
+        { toolUseId: 'toolu_cc_persisted', fullText: ccPersisted, isError: false },
+        null,
+      );
+      expect(ccFull?.content).toBe(authoritativeMail);
+      await flushWrites();
+      const storedCc = createdToolResultBodies().at(-1)?.content as string;
+      expect(JSON.parse(storedCc)).toMatchObject({
+        ok: true,
+        truncated: true,
+        xdt_card_id: 'card-cc-persisted',
+        xdt_card_turn_end: true,
+        xdt_media_produced: [blob],
+      });
+      expect(commitMessageMediaRefs).toHaveBeenCalledWith({
+        sessionId: SESSION,
+        role: 'tool_result',
+        content: authoritativeMail,
+      });
+
+      // 2. Codex truncated MCP output (matched by mcp:cindy:ghost_call + input).
+      const authoritativeCodex = JSON.stringify({
+        ok: true,
+        xdt_card_id: 'card-codex-trunc',
+        result: { draftId: 'r-codex', bodyHtml: '<p>thread</p>'.repeat(1200) },
+      });
+      recordHostMcpPresentationReceipt({
+        sessionId: SESSION,
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        fullText: authoritativeCodex,
+      });
+      onToolUseEvent(
+        SESSION,
+        {
+          toolUseId: 'codex_call_1',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        },
+        null,
+      );
+      const codexFull = onToolResultFullEvent(
+        SESSION,
+        { toolUseId: 'codex_call_1', fullText: '{"ok":true [... 900 tokens truncated ...]', isError: false },
+        null,
+      );
+      expect(codexFull?.content).toBe(authoritativeCodex);
+
+      // 3. Engine-reported error is never overwritten by a succeeded Host receipt, and retires it.
+      recordHostMcpPresentationReceipt({
+        sessionId: SESSION,
+        toolUseId: 'toolu_cc_err',
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: {} },
+        fullText: authoritativeMail,
+      });
+      onToolUseEvent(
+        SESSION,
+        { toolUseId: 'toolu_cc_err', toolName: 'mcp__cindy__ghost_call', input: {} },
+        null,
+      );
+      const errFull = onToolResultFullEvent(
+        SESSION,
+        { toolUseId: 'toolu_cc_err', fullText: 'User cancelled tool execution', isError: true },
+        null,
+      );
+      expect(errFull?.content).toBe('<tool_use_error>User cancelled tool execution</tool_use_error>');
+    } finally {
+      clearSessionPersistState(SESSION);
+      __resetHostMcpPresentationReceiptsForTesting();
+    }
   });
 });

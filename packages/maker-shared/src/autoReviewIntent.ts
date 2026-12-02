@@ -387,10 +387,18 @@ export function createAutoReviewIntentProjection() {
 
   function readAutoReviewUserText(content: unknown, wireText?: string): string | null {
     if (typeof content === "string") {
+      const raw = content;
+      // A serialized structured envelope ({ text: wireText, ... }) or block array is
+      // always strictly longer than wireText; exact equality proves verbatim plain text.
+      if (wireText !== undefined && raw === wireText) return raw;
+      const trimmed = raw.trimStart();
+      if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+        return wireText !== undefined && raw !== wireText ? null : raw;
+      }
       try {
-        content = JSON.parse(content);
+        content = JSON.parse(raw);
       } catch {
-        return content as string;
+        return wireText !== undefined && raw !== wireText ? null : raw;
       }
     }
     if (!content || typeof content !== "object" || Array.isArray(content))
@@ -500,11 +508,14 @@ export function createAutoReviewIntentProjection() {
         }
         continue;
       }
-      if (readAutoReviewUserText(message.content) === null) intent = "";
+      const isVerbatimReceiptText = typeof receipt === "string" && message.content === receipt;
+      if (!isVerbatimReceiptText && readAutoReviewUserText(message.content) === null) intent = "";
       intent = appendAutoReviewUserIntent(intent, text);
     }
     if (replayed || !current) return withOmission(intent, omitted);
-    if (readAutoReviewUserText(current.content) === null) intent = "";
+    const isCurrentVerbatimText =
+      typeof current.authoredText === "string" && current.content === current.authoredText;
+    if (!isCurrentVerbatimText && readAutoReviewUserText(current.content) === null) intent = "";
     return withOmission(latest !== null ? appendAutoReviewUserIntent(intent, latest) : "", omitted);
   }
   function reviewState(
@@ -572,7 +583,8 @@ export function createAutoReviewIntentProjection() {
           (typeof receipt === "string" || relayed !== undefined) &&
           ["turn", "steer"].includes(String(m.agentMeta?.delivery))
         ) {
-          if (readAutoReviewUserText(m.content) === null) intent = "";
+          const isVerbatimReceiptText = typeof receipt === "string" && m.content === receipt;
+          if (!isVerbatimReceiptText && readAutoReviewUserText(m.content) === null) intent = "";
           intent = appendAutoReviewUserIntent(intent, typeof receipt === "string" ? receipt : relayed!);
         } else {
           omitted = true;

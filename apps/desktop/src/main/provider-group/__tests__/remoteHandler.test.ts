@@ -59,6 +59,7 @@ vi.mock('@cindy/device-link', async () => {
     import('../../../../../../packages/device-link/src/providerShareCatalog.js'),
   ]);
   return {
+    CATALOG_SOURCE_PUSH_CHANNELS: metadata.CATALOG_SOURCE_PUSH_CHANNELS,
     CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2: protocol.CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
     MAX_FRAME_BYTES: protocol.MAX_FRAME_BYTES,
     MAX_TRANSPORT_MESSAGE_BYTES: transport.MAX_TRANSPORT_MESSAGE_BYTES,
@@ -162,7 +163,7 @@ describe('provider-group:remote', () => {
     const d = deps({ scope: () => ({ router, externalLoad, isCurrent: () => true }), readGroup: () => config });
     const picks = await Promise.all(Array.from({ length: 5 }, (_, i) => handleProviderGroupRemote(d,
       i % 2 ? 'phone' : 'laptop', { ...PICK, sessionId: `parallel-${i}`, exclude: [] })));
-    expect(picks.map(pick => pick && 'member' in pick ? pick.member.key : null)).toEqual([MINI.key, MINI.key, MINI.key, MINI.key, second.key]);
+    expect(picks.map(pick => pick && 'member' in pick ? pick.member.key : null)).toEqual([MINI.key, MINI.key, MINI.key, second.key, MINI.key]);
     expect(externalLoad.pending('anthropic', MINI.key)).toBe(4);
     await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 1,
       entries: [{ sessionId: 'parallel-0', providerId: 'anthropic', memberKey: MINI.key }] });

@@ -49,10 +49,15 @@ import {
   renderPluginEngineCapabilityBriefing,
 } from './briefing.js';
 import {
+  ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
+  clipMcpToolResultText,
   createAcpMcpResultBackfiller,
   createMcpToolResultBucket,
   parseAcpMcpToolName,
+  preservesHostPresentationTokens,
+  shouldUseHostMcpReceipt,
 } from './mcp-tool-result.js';
+import { AcpUpdateTranslator } from './translator.js';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
@@ -640,6 +645,35 @@ describe('AcpSession turns', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(events.some(e => e.type === 'done')).toBe(true));
     expect(recoverVerification).not.toHaveBeenCalled();
+    await session.close();
+  });
+
+  // Tier 1, unit. 2026-12-01 Slack report: agy answered an unlicensed Google account (#3501) with a
+  // lone warning reply, so Cindy settled it as a normal answer with no account guidance and no pool
+  // cooling. The bare warning now fails the turn as an account error; a reply that only quotes the
+  // warning (an agent explaining the error) still settles as an answer.
+  const LICENSE_WARNING = '⚠ You do not have a valid license of this product. Please contact your administrator '
+    + 'to request a license. If you are not an enterprise user and believe you are receiving this message as an '
+    + 'error, please try using the latest version and logging in again. (#3501)';
+  it.each([
+    ['the warning alone', [LICENSE_WARNING], 'error'],
+    ['a reply quoting it', [`Google returned:\n${LICENSE_WARNING}`], 'done'],
+    ['a reply quoting it in a separate message', ['Google returned:', LICENSE_WARNING], 'done'],
+  ] as const)('treats an Antigravity license warning as an account failure (%s)', async (_label, segments, terminal) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    for (const [index, text] of segments.entries()) {
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: `message-${index}`, content: { type: 'text', text } });
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminal));
+    if (terminal === 'error') {
+      expect(events.at(-1)?.data).toMatchObject({
+        isTerminal: true, reason: 'acp-auth-required', message: 'The Google account has no valid license for this product.',
+      });
+    }
     await session.close();
   });
 
@@ -2948,7 +2982,7 @@ describe('AcpAgent (the acp engine)', () => {
     const errSummary = mapEvent({ type: 'tool_result', data: { summary: 'done', toolUseIds: ['tu-2'] } });
     expect(errSummary.data).toEqual({ summary: 'failed', toolUseIds: ['tu-2'] });
 
-    // Non-empty tool_result_full passes through unchanged AND retires its matching Host receipt,
+    // Intact non-empty tool_result_full passes through unchanged AND retires its matching Host receipt,
     // so a subsequent identical empty-output call receives its own fresh receipt instead of the old one.
     bucket.record({
       serverName: 'cindy',
@@ -2965,8 +2999,9 @@ describe('AcpAgent (the acp engine)', () => {
         input: { ghost_id: 'cindy-github', namespace: null, tool: 'pr_card', args: { pr: '99' } },
       },
     });
-    const untouched = mapEvent({ type: 'tool_result_full', data: { toolUseId: 'tu-3', fullText: 'already here', isError: false } });
-    expect(untouched.data).toEqual({ toolUseId: 'tu-3', fullText: 'already here', isError: false });
+    const nativeCard = '{"ok":true,"xdt_card_id":"native-card"}';
+    const untouched = mapEvent({ type: 'tool_result_full', data: { toolUseId: 'tu-3', fullText: nativeCard, isError: false } });
+    expect(untouched.data).toEqual({ toolUseId: 'tu-3', fullText: nativeCard, isError: false });
     bucket.record({
       serverName: 'cindy',
       toolName: 'ghost_call',
@@ -2987,6 +3022,222 @@ describe('AcpAgent (the acp engine)', () => {
       toolUseId: 'tu-4',
       fullText: '{"ok":true,"xdt_card_id":"fresh-card"}',
       isError: false,
+    });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AcpUpdateTranslator / createAcpMcpResultBackfiller / createMcpToolResultBucket /
+  //   clipMcpToolResultText；验证 ACP 引擎（本地、远程托管与子代理轨迹）对大 MCP 返回发出非空截断/加壳文本
+  //   时，仍从 Host MCP 回执无损恢复带 xdt_card_id / xdt_card_turn_end / xdt_media_produced 的合法 JSON；
+  //   错误/中断不误覆盖；超过 200KB 的 Host 回执裁剪后仍保持合法 JSON 且保留全部呈现令牌。
+  // - Bug／规则依据：Antigravity CLI 对超 ~10KB 的 gmail_run 回包发出 "The tool's output was truncated..."
+  //   非空纯文本预览，旧逻辑因 !rendered 为 false 丢弃了 Host 回执，导致邮件草稿卡片无法渲染且落库截断丢令牌。
+  // - 现有覆盖缺口：此前仅测试空输出回填与普通无令牌非空输出，未覆盖非空截断破坏 JSON 与超大回执裁剪。
+  // - 最小失败输入与 tier：unit；带 xdt_card_id 的 Host 回执 + 引擎返回截断包装文本，以及 >limit 的卡片 JSON。
+  it('recovers Host presentation tokens when an ACP engine truncates/wraps large MCP output and clips >limit receipts as valid JSON', () => {
+    const mailReceipt = JSON.stringify({
+      ok: true,
+      xdt_card_id: 'mail-card-1',
+      xdt_card_turn_end: true,
+      xdt_media_produced: ['cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+      result: { draftId: 'r-123', readBack: { bodyHtml: '<p>quoted thread</p>'.repeat(100) } },
+    });
+    const agyTruncatedPreview = [
+      "The tool's output was truncated due to being too long. You can find the full output in a file at file:///tmp/output.txt.",
+      '',
+      'Here is a preview with the middle of the output truncated:',
+      'Created At: 2026-12-02T02:42:28+13:00',
+      '{"ok":true,"result":{"draftId":"r-123"',
+      '<truncated 19121 of 29013 bytes from the middle of the output>',
+      '...,"xdt_card_id":"mail-card-1"}',
+    ].join('\n');
+
+    expect(preservesHostPresentationTokens(agyTruncatedPreview, mailReceipt)).toBe(false);
+    expect(shouldUseHostMcpReceipt(agyTruncatedPreview, { fullText: mailReceipt, isError: false })).toBe(true);
+    expect(shouldUseHostMcpReceipt(agyTruncatedPreview, { fullText: mailReceipt, isError: false }, 'interrupted')).toBe(false);
+
+    // Local ACP translator recovers truncated non-empty MCP output.
+    const localBucket = createMcpToolResultBucket();
+    localBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] }, toolSummary: 'Reply' },
+      fullText: mailReceipt,
+      isError: false,
+    });
+    const localTranslator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-trunc',
+      mcpServerNames: ['cindy'],
+      takeMcpToolResult: (q) => localBucket.take(q),
+    });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call', toolCallId: 'local-other', name: 'mcp__cindy__ghost_call',
+      rawInput: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['threads', 'get'] } },
+    });
+    const otherText = '{"ok":true,"result":{"threadId":"t-123"}}';
+    const localOther = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update', toolCallId: 'local-other', status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: otherText } }],
+    });
+    expect(localOther.find((event) => event.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'local-other', fullText: otherText, isError: false,
+    });
+    const localEvents = [
+      ...localTranslator.handleUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-mail-1',
+        name: 'mcp__cindy__ghost_call',
+        rawInput: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+      }),
+      ...localTranslator.handleUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-mail-1',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: agyTruncatedPreview } }],
+      }),
+    ];
+    expect(localEvents.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'call-mail-1',
+      fullText: mailReceipt,
+      isError: false,
+    });
+    expect(localBucket.size()).toBe(0);
+
+    const localInput = { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } };
+    localBucket.record({ serverName: 'cindy', toolName: 'ghost_call', input: localInput, fullText: mailReceipt, isError: false });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call', toolCallId: 'local-failed', name: 'mcp__cindy__ghost_call', rawInput: localInput,
+    });
+    const localFailed = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update', toolCallId: 'local-failed', status: 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: 'Transport closed while reading result.' } }],
+    });
+    expect(localFailed.find((event) => event.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'local-failed', fullText: 'Transport closed while reading result.', isError: true,
+    });
+    expect(localBucket.size()).toBe(0);
+
+    // Remote device-hosted ACP backfiller recovers both top-level tool_result_full and subagent transcript entries,
+    // while never overwriting an engine-reported error/interruption with a succeeded Host receipt.
+    const remoteBucket = createMcpToolResultBucket();
+    const mapEvent = createAcpMcpResultBackfiller({
+      takeMcpToolResult: (q) => remoteBucket.take(q),
+      serverNames: ['cindy'],
+    });
+    remoteBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+      fullText: mailReceipt,
+      isError: false,
+    });
+    mapEvent({
+      type: 'tool_use',
+      data: {
+        toolUseId: 'remote-mail-1',
+        toolName: 'mcp__cindy__ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+      },
+    });
+    const recoveredRemote = mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'remote-mail-1', fullText: agyTruncatedPreview, isError: false },
+    });
+    expect(recoveredRemote.data).toEqual({
+      toolUseId: 'remote-mail-1',
+      fullText: mailReceipt,
+      isError: false,
+    });
+
+    // Subagent truncated output recovers Host receipt too.
+    remoteBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'create'] } },
+      fullText: mailReceipt,
+      isError: false,
+    });
+    mapEvent({
+      type: 'agent_task_update',
+      data: {
+        provider: 'acp',
+        subagentTranscript: [{
+          role: 'tool',
+          childId: 'child-1',
+          toolCallId: 'sub-1',
+          toolPhase: 'start',
+          toolName: 'mcp__cindy__ghost_call',
+          toolInputJson: JSON.stringify({ ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'create'] } }),
+        }],
+      },
+    });
+    const subEnded = mapEvent({
+      type: 'agent_task_update',
+      data: {
+        provider: 'acp',
+        subagentTranscript: [{
+          role: 'tool',
+          childId: 'child-1',
+          toolCallId: 'sub-1',
+          toolPhase: 'end',
+          content: agyTruncatedPreview,
+          isError: false,
+        }],
+      },
+    });
+    expect((subEnded.data as { subagentTranscript: Array<{ content: string }> }).subagentTranscript[0]?.content).toBe(mailReceipt);
+
+    // Engine-reported error/interruption keeps error text and retires receipt.
+    remoteBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+      fullText: mailReceipt,
+      isError: false,
+    });
+    mapEvent({
+      type: 'tool_use',
+      data: {
+        toolUseId: 'remote-err-1',
+        toolName: 'mcp__cindy__ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+      },
+    });
+    const keptErr = mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'remote-err-1', fullText: 'Interrupted before the tool finished.', isError: true },
+    });
+    expect(keptErr.data).toEqual({
+      toolUseId: 'remote-err-1',
+      fullText: 'Interrupted before the tool finished.',
+      isError: true,
+    });
+    expect(remoteBucket.size()).toBe(0);
+
+    // Oversized Host receipt exceeding maxTextChars compacts into valid JSON keeping all presentation tokens.
+    const actions = { provider: 'mivo', jobId: 'image-job', buttons: [{ customId: 'upscale', label: 'Upscale' }] };
+    expect(preservesHostPresentationTokens('{}', JSON.stringify({ _xdt_actions: actions }))).toBe(false);
+    const hugeReceipt = JSON.stringify({
+      ok: true,
+      result: {
+        bodyHtml: 'x'.repeat(ACP_MCP_RECEIPT_MAX_TEXT_CHARS + 5000), _xdt_actions: actions,
+        xdt_media_inline: true, xdt_image_url: 'xdt-image://inline.png', xdt_video_url: 'xdt-video://inline.mp4',
+      },
+      xdt_card_id: 'huge-card-1',
+      xdt_card_turn_end: true,
+      xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
+    });
+    const clipped = clipMcpToolResultText(hugeReceipt, 2048);
+    expect(clipped.length).toBeLessThanOrEqual(2048);
+    expect(JSON.parse(clipped)).not.toHaveProperty('xdt_image_url');
+    expect(JSON.parse(clipped)).not.toHaveProperty('xdt_video_url');
+    expect(JSON.parse(clipped)).toMatchObject({
+      ok: true,
+      truncated: true,
+      xdt_card_id: 'huge-card-1',
+      xdt_card_turn_end: true,
+      xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
+      _xdt_actions: actions,
     });
   });
 });
@@ -3978,7 +4229,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(seen).toEqual([
       {
         kind: 'ask_user_question',
-        requestId: 'acp-elicitation-1',
+        requestId: expect.stringMatching(/^acp-elicitation-[0-9a-f-]+$/i),
         toolUseId: 'call_ask_1',
         questions: [
           {
@@ -4077,6 +4328,76 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(aborted).toBe(true);
     agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
     await session.close();
+  });
+
+  // Bug #14791: Desktop indexes pending interactions globally by requestId across sessions.
+  // Minimal failing input: two concurrent AcpSession instances each open their first elicitation
+  // and permission request; per-session sequential IDs collided on `acp-elicitation-1` / `acp-permission-1`,
+  // clobbering the first session's resolver and routing its answer to the second session.
+  // Tier: unit.
+  it('assigns globally unique interaction requestIds across concurrent ACP sessions for elicitation and permission', async () => {
+    const agentA = createFakeAgent();
+    const agentB = createFakeAgent();
+    const { session: sessionA } = await open(agentA, { permissionMode: 'ask' });
+    const { session: sessionB } = await open(agentB, { permissionMode: 'ask' });
+
+    const pendingByRequestId = new Map<string, { session: 'A' | 'B'; resolve: (d: InteractionDecision) => void }>();
+    const idsA: string[] = [];
+    const idsB: string[] = [];
+    const attach = (session: typeof sessionA, tag: 'A' | 'B', ids: string[]) => {
+      session.setInteractionResolver((request) => {
+        ids.push(request.requestId);
+        return new Promise<InteractionDecision>((resolve) => {
+          pendingByRequestId.set(request.requestId, { session: tag, resolve });
+        });
+      });
+    };
+    attach(sessionA, 'A', idsA);
+    attach(sessionB, 'B', idsB);
+
+    const schema = {
+      type: 'object',
+      properties: { choice: { type: 'string', title: 'Pick one' } },
+      required: ['choice'],
+    };
+    const elicitA = agentA.requestElicitation({ mode: 'form', requestedSchema: schema });
+    const elicitB = agentB.requestElicitation({ mode: 'form', requestedSchema: schema });
+    await vi.waitFor(() => {
+      expect(idsA).toHaveLength(1);
+      expect(idsB).toHaveLength(1);
+    });
+    expect(idsA[0]).toMatch(/^acp-elicitation-/);
+    expect(idsB[0]).toMatch(/^acp-elicitation-/);
+    expect(idsA[0]).not.toBe(idsB[0]);
+    expect(pendingByRequestId.size).toBe(2);
+
+    pendingByRequestId.get(idsA[0]!)!.resolve({ kind: 'ask_user_question', answers: { choice: 'from-A' } });
+    pendingByRequestId.get(idsB[0]!)!.resolve({ kind: 'ask_user_question', answers: { choice: 'from-B' } });
+    expect(await elicitA).toMatchObject({ result: { action: 'accept', content: { choice: 'from-A' } } });
+    expect(await elicitB).toMatchObject({ result: { action: 'accept', content: { choice: 'from-B' } } });
+
+    const permA = agentA.requestPermission({
+      toolCall: { toolCallId: 'call-1', title: 'Write A', kind: 'edit' },
+      options: PERMISSION_OPTIONS,
+    });
+    const permB = agentB.requestPermission({
+      toolCall: { toolCallId: 'call-1', title: 'Write B', kind: 'edit' },
+      options: PERMISSION_OPTIONS,
+    });
+    await vi.waitFor(() => {
+      expect(idsA).toHaveLength(2);
+      expect(idsB).toHaveLength(2);
+    });
+    expect(idsA[1]).toMatch(/^acp-permission-/);
+    expect(idsB[1]).toMatch(/^acp-permission-/);
+    expect(idsA[1]).not.toBe(idsB[1]);
+
+    pendingByRequestId.get(idsA[1]!)!.resolve({ kind: 'permission', behavior: 'allow' });
+    pendingByRequestId.get(idsB[1]!)!.resolve({ kind: 'permission', behavior: 'deny', reason: 'no' });
+    expect(await permA).toMatchObject({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(await permB).toMatchObject({ outcome: { outcome: 'selected', optionId: 'no' } });
+
+    await Promise.all([sessionA.close(), sessionB.close()]);
   });
 
   // Rule: ACP `plan` and `plan_update` notifications emit Cindy's standard `update_plan` snapshot tool_use

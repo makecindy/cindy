@@ -9,6 +9,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
 import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
@@ -23,7 +24,6 @@ import type {
   BotGroupSendResult,
 } from '../../../shared/botGroupChat';
 import { toBotGroupAttachmentInputs } from './botGroupAttachments';
-import { recordBotGroupMentionedTargets } from './botGroupMentionRecency';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupErrorKey } from './botGroupPresentation';
 import { botGroupApi, getBotGroupListSnapshot, subscribeBotGroups } from './botGroupStore';
@@ -238,12 +238,48 @@ export function startBotGroupOutbox(): () => void {
   const owner = getDataOwnerGeneration();
   let stopped = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let pollingActive = false;
+  let accessDenied = false;
   const current = () => !stopped && isDataOwnerGenerationCurrent(owner);
+  const detachBackgroundPolling = () => {
+    clearInterval(timer);
+    timer = undefined;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    if (pollingActive) {
+      pollingActive = false;
+      window.removeEventListener('online', tick);
+      window.removeEventListener('focus', tick);
+    }
+  };
+  const attachBackgroundPolling = () => {
+    if (stopped || pollingActive) return;
+    pollingActive = true;
+    timer = setInterval(tick, 5_000);
+    window.addEventListener('online', tick);
+    window.addEventListener('focus', tick);
+  };
   const run = async () => {
     if (!current() || !owner.dataOwnerId || !coordinator()) return;
     // A missing/mismatched bridge must not reintroduce a second whole-row writer.
-    await refreshCoordinator();
+    try {
+      await refreshCoordinator();
+    } catch (error) {
+      // Non-complete or unassigned windows are rejected by Main with PERMISSION_DENIED.
+      // Stop background polling immediately instead of hammering Main every 5s; if Main
+      // later admits this window and pushes an invalidation, polling resumes cleanly.
+      if (current() && extractIpcError(error)?.code === 'PERMISSION_DENIED') {
+        accessDenied = true;
+        detachBackgroundPolling();
+      }
+      throw error;
+    }
     if (!current()) return;
+    if (accessDenied) {
+      accessDenied = false;
+      attachBackgroundPolling();
+    }
     let nextRetryAt = Infinity;
     for (const [groupId, group] of groups) {
       const first = group.entries.find(entry => entry.status !== 'sent' && !entry.editHold);
@@ -298,17 +334,16 @@ export function startBotGroupOutbox(): () => void {
   let reconciling = false;
   let running = false;
   const tick = () => { if (!running) { running = true; void run().catch(() => undefined).finally(() => { running = false; }); } };
-  const timer = setInterval(tick, 5_000);
   const off = botGroupApi()?.onBotGroupOutboxChanged?.(event => {
     if (event.owner.dataOwnerId === owner.dataOwnerId && event.owner.generation === owner.generation) tick();
   });
   wakeCoordinator = tick;
-  window.addEventListener('online', tick); window.addEventListener('focus', tick); tick();
+  attachBackgroundPolling();
+  tick();
   return () => {
-    stopped = true; clearInterval(timer); clearTimeout(retryTimer); off?.();
-    if (isDataOwnerGenerationCurrent(owner)) void coordinator()?.({ action: 'release', owner }).catch(() => undefined);
+    stopped = true; detachBackgroundPolling(); off?.();
+    if (!accessDenied && isDataOwnerGenerationCurrent(owner)) void coordinator()?.({ action: 'release', owner }).catch(() => undefined);
     if (wakeCoordinator === tick) wakeCoordinator = undefined;
-    window.removeEventListener('online', tick); window.removeEventListener('focus', tick);
   };
 }
 
@@ -555,10 +590,9 @@ async function submit(
 }
 
 function confirmSent(group: GroupOutbox, entry: BotGroupOutboxEntry, messageId: string): void {
-  const { groupId, clientId, mentions } = entry.input;
+  const { groupId, clientId } = entry.input;
   group.claimed = [...group.claimed, messageId].slice(-CLAIMED_LIMIT);
   update(groupId, clientId, { status: 'sent', messageId, receiptTick: ++tick, baseline: undefined });
-  recordBotGroupMentionedTargets(groupId, mentions.botIds);
 }
 
 async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry, owned: () => boolean): Promise<void> {

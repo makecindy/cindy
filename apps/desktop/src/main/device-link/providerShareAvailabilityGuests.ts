@@ -22,11 +22,32 @@ const store = createOverrideSettingsFile<{ members: Record<string, Member> | nul
   log: createLogger('provider-share-standby-members'), label: 'provider-share-standby-members',
   maxBytes: 4 * 1024 * 1024, preserveUnreadableFile: true, logLoadedValue: false,
 });
+export type StandbyGuestFenceState = 'none' | 'clean' | 'pending_cleanup' | 'unreadable';
+export function standbyGuestFenceState(controller: string): StandbyGuestFenceState {
+  try {
+    store.invalidateIfChanged();
+    const members = store.read().members;
+    if (members === null) return 'unreadable';
+    const entry = members[controller];
+    if (!entry) return 'none';
+    return entry.pendingCleanup === true ? 'pending_cleanup' : 'clean';
+  } catch {
+    return 'unreadable';
+  }
+}
 export function knownStandbyGuests(): string[] {
   store.invalidateIfChanged();
   const members = store.read().members;
   if (members === null) throw new Error('Standby membership history could not be read');
   return Object.keys(members);
+}
+export function pendingCleanupStandbyGuests(): string[] {
+  store.invalidateIfChanged();
+  const members = store.read().members;
+  if (members === null) throw new Error('Standby membership history could not be read');
+  return Object.entries(members)
+    .filter(([, member]) => member.pendingCleanup === true)
+    .map(([controller]) => controller);
 }
 /** Persist the cleanup fence before deleting; a restart cannot adopt the new approval early. */
 export async function reconcileStandbyGuest(controller: string, joinedAt: number | null): Promise<void> {

@@ -811,12 +811,23 @@ sessionRunningRetry 就停。每次因 replacement 关闭而重新入队都计�
 - **边界**：命令结束到自动续跑那一轮开始之间保留 5 秒，列表不会先闪成已结束；续跑没来到点熄灭，
   关闭任务进程立即熄灭。主进程在任务表变化、回合收尾和回退提交（`maker-orchestration/rewind.ts`，
   关闭旧 Query 时 agent 同步清表）后读 `Session.listBackgroundTasks()`，不靠事件配对（Query 换代
-  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。只覆盖 Agent 进程在本机的 Claude Code 任务：SSH 远程
-  工作区、在其他电脑上运行 Agent 的任务、device-link 控制端的任务列表和手机任务列表尚未接入。
+  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。这份快照只覆盖
+  Agent 进程在本机的 Claude Code 任务；SSH 远程工作区、device-link 控制端的任务列表和手机任务列表尚未接入。
+- **Agent 在其他电脑上运行的任务（2026-12-02）**：插件引擎（如 Antigravity）、远程 Claude Code 等经
+  `cindy_exec` 在本机执行器里起的后台命令，工具调用立即返回、Agent 的任务表里没有它，命令退出后由执行器
+  唤醒会话续跑（`remote-agent/controller/backgroundJobWakeup.ts`）。此前从回合结束到唤醒之间任务显示空闲。
+  现在执行器（`remote-agent/executor/shell.ts`）在命令启动、退出、被 `KillShell`、用户停止回合、执行器关闭时
+  上报「仍会唤醒会话的命令有没有」，经 `remote-agent/controller/startRemote.ts` 到
+  `noteExecutorBackgroundCommandWork`，与上面的快照分开记、任一为真即点亮（同一任务先后的执行器各自记账）；
+  任务内状态栏写「正在后台继续工作」，「全部停止」关闭任务进程，执行器随之结束这些命令。命令在本机运行，
+  终态来自本机进程事件，与对方电脑断线、让出名额、连回无关；长驻服务不算；用户停止回合后，停止前启动的命令
+  不再唤醒会话，也不再算作在工作。
 - 实现与回归：`maker-host/claude-session-background-activity.ts`、
   `maker-ipc/sessionEventDelivery.ts`（均在 `apps/desktop/src/main/`）；测试见 `rewind.test.ts`、
   `background-command-kind.test.ts`、`abort-stops-background-tasks.test.ts`、
-  `claudeSessionBackgroundActivity.test.ts`、`sessionEventPipeline.test.ts`。
+  `claudeSessionBackgroundActivity.test.ts`、`sessionEventPipeline.test.ts`；执行器上报见
+  `backgroundJobWakeup.test.ts`、`connectionPool.test.ts`（远程 Claude Code 与插件引擎各一格），任务内状态栏
+  的判定见 renderer 的 `queuedInputStatus.test.ts`。
 
 ### Desktop Auto 审核的模型回退
 

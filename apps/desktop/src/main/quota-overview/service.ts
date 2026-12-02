@@ -49,6 +49,9 @@ import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i1
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
+import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
+import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
+import { onProviderPresentationChanged } from '../maker-host/provider-presentation-store.js';
 import { onPluginEngineAccountsChanged, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
@@ -370,6 +373,9 @@ export class QuotaOverviewService {
     };
     this.disposers.push(
       observeUsageChanges(() => this.scheduleRebuild()),
+      onProviderPresentationChanged(() => this.scheduleRebuild(0)),
+      onActiveCatalogChanged(() => this.scheduleRebuild()),
+      onProviderDisableChange(() => this.scheduleRebuild()),
       onSubscriptionAccountsChanged(accountsChanged),
       onPluginEngineAccountsChanged(accountsChanged),
       onPluginEnginesChanged(() => {

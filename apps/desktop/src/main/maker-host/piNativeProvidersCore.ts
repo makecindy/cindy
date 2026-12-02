@@ -1031,6 +1031,8 @@ export interface PiNativeProviderPorts {
   ensureSharedGlobalSkills(): Promise<void>;
   /** Start the managed local model runtime a session selected (desktop: local-model-runtime/preflight.ts). */
   ensureManagedOllamaReadyForSession(input: { providerId: string; remoteHostId: string | null; userDataDir: string }): Promise<unknown>;
+  /** Offline Pi binary catalog probe bound by each launcher (pi-host.ts / apps/host). */
+  readPiBundledModels: typeof readPiBundledModels;
   getUserDataDir(): string;
 }
 
@@ -1039,7 +1041,7 @@ const {
   getCatalog,
   getClaudeEndpoint, isAnthropicCompatProxyHandleReady, resolvePiBinaryPath, isOpenAiSubscriptionProviderId,
   hasGrokOAuthLogin, listCustomProvidersWithSecureHeaders, readCustomProviderKey, ensureSharedGlobalSkills,
-  ensureManagedOllamaReadyForSession, getUserDataDir,
+  ensureManagedOllamaReadyForSession, readPiBundledModels: readBundledModels, getUserDataDir,
 } = ports;
 
 
@@ -1157,7 +1159,7 @@ async function resolvePiNativeProviders(ctx: {
   const piBinaryPath = ctx.runtimeBinaryPath ?? resolvePiBinaryPath();
   // Never treat the Desktop executable as the catalog of a different remote Pi binary.
   const bundledModels = !ctx.remoteHostId && piBinaryPath
-    ? await readPiBundledModels(piBinaryPath, { cachedOnly: ctx.purpose === 'preview' })
+    ? await readBundledModels(piBinaryPath, { cachedOnly: ctx.purpose === 'preview' })
     : null;
   let subscriptions: PiNativeProvidersResult = { providers: [], env: {} };
   let configs: CustomProviderConfig[] = [];

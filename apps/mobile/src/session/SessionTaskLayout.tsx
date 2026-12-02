@@ -35,7 +35,7 @@ export interface SessionTaskChrome {
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
-  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; focusClientId?: string; taskListEntry?: string }>();
+  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; focusClientId?: string; taskListEntry?: string }>();
   const sessionId = readRouteParam(params.sessionId) ?? '';
   const linkedDeviceId = readRouteParam(params.deviceId);
   const listedSession = useRemoteSessionLinkTarget(sessionId);
@@ -44,6 +44,7 @@ export function SessionTaskLayout({ children }: {
   const deviceId = ((pageLink ? linkedDeviceId : undefined) ?? resolveSessionLinkDeviceId({
     listedDeviceId: listedSession?.canonicalDeviceId ?? listedSession?.deviceLinkDeviceId,
     linkedDeviceId,
+    deviceIdSource: readRouteParam(params.deviceIdSource),
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
   })) ?? '';
   const session = useRemoteSessionDetail(deviceId, sessionId);

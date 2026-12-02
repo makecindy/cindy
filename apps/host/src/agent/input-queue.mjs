@@ -6,8 +6,9 @@ import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
+import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
-import { assertHostTaskExecutionSupported } from './send-preflight.ts';
+import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { createHostAutoResume } from './auto-resume.ts';
 import { createHostProductTurn } from './product-turn.ts';
@@ -44,7 +45,8 @@ export function storedSessionOptions(stored) {
     workingDir: stored.workingDir || '', effort: stored.effort || undefined,
     permissionMode: stored.permissionMode || undefined, providerId: stored.providerId ?? undefined,
     fastMode: stored.fastMode ?? undefined, planMode: stored.planModeEnabled ?? undefined,
-    resumeSessionId: stored.sdkSessionId || undefined };
+    resumeSessionId: stored.sdkSessionId || undefined,
+    ...(isScheduledDeviceAgentTask(stored) ? { agentDeviceId: stored.agentDeviceId } : {}) };
 }
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
@@ -376,9 +378,12 @@ export function createInputQueue(deps) {
       getOrcaTeam: () => deps.getOrca?.()?.team,
       touchActivity: deps.touchSessionActivity, log });
     const modelGroupInputs = new WeakMap();
+    const workerInputs = new WeakSet();
     // The desktop's auto-resume (auto-resume.ts), one per owner runtime with its coordinator.
     const autoResume = createHostAutoResume({
       productTurn: () => productTurn,
+      getOrcaTeam: () => deps.getOrca?.()?.team,
+      workerInputs,
       userDataDir: deps.userDataDir ?? getUserDataDir,
       coordinator: () => coordinator,
       history: id => executor.autoResumeHistory(id),
@@ -440,8 +445,11 @@ export function createInputQueue(deps) {
       },
       // The terminal error an automatic resume holds (sessionEventTerminal.ts): kept in its attempt,
       // with the coordinator's attempt and deferred owner, and written once if the resume gives up.
-      holdSuppressedError: (id, data) => autoResume.autoResumeBookkeeping.stashSuppressedError(id, data,
-        coordinator.getAutoResumeAttemptToken(id), coordinator.getAutoResumeDeferredOwner(id)),
+      holdSuppressedError: (id, data, orcaTerminal = null) => {
+        autoResume.autoResumeBookkeeping.stashSuppressedError(id, data,
+          coordinator.getAutoResumeAttemptToken(id), coordinator.getAutoResumeDeferredOwner(id));
+        return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
+      },
       assertCurrent, isCurrent,
       prepareUnhealthySession: deps.createContextRecoveryRollover ? async id => {
         assertCurrent();
@@ -505,6 +513,7 @@ export function createInputQueue(deps) {
         if (mode) modelGroupInputs.set(createOpts, mode);
         else modelGroupInputs.delete(createOpts);
       },
+      workerInputs,
     }));
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -578,6 +587,20 @@ export function createInputQueue(deps) {
       state.commands = result;
       return result;
     }
+    function parseControlBoundary(id, opts) {
+      return {
+        expectedInputGeneration: coordinator.getGeneration(id),
+        expectedClearBoundary: readExpectedClearBoundary(opts),
+      };
+    }
+    function assertControlBoundary(id, check) {
+      if (!coordinator.isGenerationCurrent(id, check.expectedInputGeneration)) {
+        throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
+      }
+      const currentBoundary = coordinator.getClearBoundaryMs(id);
+      assertExpectedClearBoundary(id, check.expectedClearBoundary);
+      return currentBoundary;
+    }
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
     }
@@ -586,15 +609,19 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
-    async function mutate(id, fn) {
+    async function mutate(id, fn, boundary) {
       return command(id, async state => {
         // Editing, removing or moving a queued input writes the queue the desktop may be using.
         refuseWhileHeld();
+        if (boundary) assertControlBoundary(id, boundary);
         coordinator.setExecutionPaused(id, true);
-        const result = fn();
-        await flushed(id);
-        if (!state.persistenceError) unpause(id);
-        return project(result);
+        try {
+          const result = fn();
+          await flushed(id);
+          return project(result);
+        } finally {
+          if (!state.persistenceError) unpause(id);
+        }
       });
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
@@ -769,6 +796,16 @@ export function createInputQueue(deps) {
         refuseWhileHeld();
         assertCurrent();
         if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      },
+      async tagDirectWorkerCreateOpts(id, createOpts) {
+        if (!deps.readModelGroupAutoSwitchMode || !createOpts || typeof createOpts !== 'object') return;
+        const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts).catch(() => null);
+        if (mode) modelGroupInputs.set(createOpts, mode);
+        else modelGroupInputs.delete(createOpts);
+      },
+      rememberDirectWorkerInput(runtime, generation, item, signal) {
+        if (item?.createOpts?.orcaRole === 'worker') workerInputs.add(item.createOpts);
+        return coordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
       },
       enqueueOrca(id, item, onQueueOwned, assertAdmission) {
         return command(id, async () => {
@@ -1086,9 +1123,10 @@ export function createInputQueue(deps) {
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
-            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()));
+            const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
+            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), false, scheduledDeviceAgent);
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
-            deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
+            if (!scheduledDeviceAgent) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
           const queued = composeInput(item, stored, handoff, remoteAssignment);
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
@@ -1110,6 +1148,7 @@ export function createInputQueue(deps) {
           }
           let accepted = false;
           let writeStarted = false;
+          let releaseFirstGroupInput;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
             if (assertCompanionInput) checkCompanion(await deps.readSession(id, readOptions));
@@ -1138,6 +1177,9 @@ export function createInputQueue(deps) {
             // The coordinator may mutate the queue before reporting a failure.
             handoff?.onQueueAcceptanceStarted?.();
             writeStarted = true;
+            if (handoff?.onFirstGroupInputAccepted) {
+              releaseFirstGroupInput = acceptedCallbacks.registerOwned(item.clientId, handoff.onFirstGroupInputAccepted);
+            }
             coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
@@ -1158,6 +1200,7 @@ export function createInputQueue(deps) {
               throw new Error('[DELIVERY_UNKNOWN] Worker assignment was not confirmed. Check this input before retrying.');
             throw error;
           } finally {
+            if (!accepted) releaseFirstGroupInput?.();
             if (!accepted && schedulerContinuation) acceptedCallbacks.discard(item.clientId);
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }
@@ -1206,18 +1249,13 @@ export function createInputQueue(deps) {
        * attached by the Device Link adapter and checked again by the turn executor.
        */
       assertRemoteInputControlBoundary(id, opts) {
-        const expectedInputGeneration = coordinator.getGeneration(id);
-        const expectedClearBoundary = readExpectedClearBoundary(opts);
+        const check = parseControlBoundary(id, opts);
         return command(id, () => {
-          if (!coordinator.isGenerationCurrent(id, expectedInputGeneration)) {
-            throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
-          }
-          const currentBoundary = coordinator.getClearBoundaryMs(id);
-          assertExpectedClearBoundary(id, expectedClearBoundary);
+          const currentBoundary = assertControlBoundary(id, check);
           return {
             expectedClearBoundaryMs: currentBoundary,
-            expectedInputGeneration,
-            inputAbortSignal: coordinator.getInputAbortSignal(id, expectedInputGeneration),
+            expectedInputGeneration: check.expectedInputGeneration,
+            inputAbortSignal: coordinator.getInputAbortSignal(id, check.expectedInputGeneration),
           };
         });
       },
@@ -1301,7 +1339,8 @@ export function createInputQueue(deps) {
             refuseWhileHeld();
             caller?.assertInputDeliveryAccess?.();
             assertExpectedClearBoundary(id, expected);
-            assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true);
+            assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true,
+              deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(row));
             if (row.companionReady && deps.mayStartCompanionDispatch?.(id) === false)
               throwIpcError('PRECONDITION_FAILED', 'Companion changed computers');
             const result = await coordinator.mutateUnsentInput(id, mutation);
@@ -1347,7 +1386,18 @@ export function createInputQueue(deps) {
           return { ...api.projection(id), inputDeliveryCancelled: cancelled };
         }, { restoreQueue: false });
       },
-      updateText: (id, clientId, text) => mutate(id, () => coordinator.updateText(id, clientId, text)),
+      async updateText(id, clientId, text, opts) {
+        if (typeof text !== 'string') throwIpcError('INVALID_PARAMS', 'newText required');
+        const remote = isDeviceLinkInvoke();
+        const source = readDeviceLinkInvokeSourceDevice();
+        const mobile = isMobileControllerInvoke();
+        // Host advertises no reference snapshots. Keep remote links as literal text.
+        return mutate(id, () => coordinator.updateText(id, clientId, text, undefined, undefined, remote,
+          remote ? updated => {
+            const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
+            return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
+          } : undefined), parseControlBoundary(id, opts));
+      },
       updateContent(id, clientId, item) {
         return command(id, async (state, admission) => {
           refuseWhileHeld();
@@ -1394,7 +1444,14 @@ export function createInputQueue(deps) {
         );
       },
       updateQueuedWorkingDir: (id, workingDir) => coordinator.updateQueuedWorkingDir(id, workingDir),
-      setEditLock: (id, clientId, locked) => command(id, () => coordinator.setEditLock(id, clientId, locked)),
+      setEditLock(id, clientId, locked, opts) {
+        const boundary = parseControlBoundary(id, opts);
+        return command(id, () => {
+          refuseWhileHeld();
+          assertControlBoundary(id, boundary);
+          return coordinator.setEditLock(id, clientId, locked);
+        });
+      },
       // This endpoint clears pending inputs, not persisted history. Only the
       // history service may advance the durable conversation clear boundary.
       clearSession: id => stop(id, { keepQueue: false }),

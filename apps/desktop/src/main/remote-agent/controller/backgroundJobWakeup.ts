@@ -13,6 +13,8 @@
  *  - 续跑正文只携带 `bash_id` 与退出码（不含未信任的 stdout/stderr 或本机路径），由模型再调 `BashOutput` 读取。
  */
 
+import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+
 export interface BackgroundJobExitEvent {
   id: string;
   exitCode: number | null;
@@ -210,7 +212,7 @@ export class RemoteExecBackgroundNotifier {
     }
 
     const jobs = [...mergedJobs.values()];
-    const clientId = `remote-exec-bg:${this.opts.newId()}`;
+    const clientId = `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}${this.opts.newId()}`;
     const batch: TrackedBatch = {
       clientId,
       generation,

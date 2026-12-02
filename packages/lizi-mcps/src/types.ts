@@ -301,17 +301,67 @@ export interface SlackHookMcpDeps {
  * coupling stays one-way (@cindy/mcps → @cindy/maker-scheduler types only;
  * @cindy/maker-scheduler still has zero runtime deps per Phase 1).
  */
+/**
+ * Dedicated-session provisioning request for `schedule_create({ dedicatedSession })`.
+ * Creates a new Cindy session (DB row + optional isolated git worktree, zero LLM turn)
+ * inheriting workspace, permissionMode, and default route from `sourceSessionId`, then binds
+ * the newly created schedule to that session atomically.
+ */
+export interface DedicatedScheduleSessionRequest {
+  sourceSessionId: string;
+  title?: string;
+  /**
+   * - `'auto'` (default): create an isolated git worktree when the resolved workingDir is a git repo;
+   *   when the resolved workingDir is not a git repo (e.g. a multi-repo workspace folder) or the source
+   *   session is a dialogue task, open a dedicated session directly without failing. Still fails closed
+   *   when git worktree creation fails on a git repo or an unregistered worktree.
+   * - `true`: strictly require an isolated git worktree (fail closed with WORKTREE_UNAVAILABLE otherwise).
+   * - `false`: open a dedicated session without creating a worktree.
+   */
+  useWorktree?: boolean | 'auto';
+  workingDir?: string;
+  baseRef?: string;
+}
+
+export interface ProvisionedDedicatedScheduleSession {
+  sessionId: string;
+  title: string | null;
+  worktreeStatus?: 'ready' | 'skipped-non-git';
+  worktreePath?: string | null;
+  /** Invoked after `scheduler.create()` succeeds (e.g. to broadcast the newly created session). */
+  commit?: () => Promise<void> | void;
+  /** Invoked when pre-create stabilization or `scheduler.create()` fails, cleaning up session & worktree. */
+  rollback: () => Promise<void>;
+}
+
 export interface SchedulerMcpDeps {
   getSessionProject?: (sessionId: string) => Promise<{ projectDir: string | null; remoteHostId: string | null }>;
+  /**
+   * Optional host callback for `schedule_create({ dedicatedSession })`: provisions an empty
+   * dedicated session (inheriting config & permissionMode from `sourceSessionId`, plus optional
+   * isolated worktree) without running an LLM turn. Omitted = returns UNSUPPORTED_CAPABILITY.
+   */
+  provisionDedicatedSession?: (
+    request: DedicatedScheduleSessionRequest,
+  ) => Promise<ProvisionedDedicatedScheduleSession>;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  /** Live physical device ID, for matching qualified local task references without device discovery. */
+  getLocalDeviceId?: () => string | null;
   /** A Host without a desktop notifier opts out of the local create default. */
   supportsScheduleDesktopNotification?: boolean;
   describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;
   /** Host approval snapshot for the current schedule mutation, if one exists. */
   getApprovedScheduleGuard?: () => import('@cindy/maker-scheduler').ScheduleMutationGuard | undefined;
+  /**
+   * Host-attested session IDs currently awaiting an in-flight tool call into the
+   * calling plugin. Used only by `schedule_delete` / `schedule_pause` so a plugin
+   * finishing or pausing its own schedule inside a scheduled run does not abort
+   * the run blocked waiting for that plugin tool call to return.
+   */
+  getPluginPendingCallSessionIds?: (pluginId: string) => readonly string[];
   /**
    * 同账号其它电脑上的定时任务(host 注入,desktop 经既有 `maker:schedule:*` 远程控制通道)。
    * 缺省 = host 未接 → 工具的 `device` 只接受 local,其它值返 REMOTE_UNSUPPORTED。

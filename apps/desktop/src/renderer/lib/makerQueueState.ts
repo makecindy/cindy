@@ -1,3 +1,4 @@
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import type { ChatMessage, QueuedMessage, SessionChatState } from './makerChatStore';
 
 export type QueueStopOptions = { keepQueue?: boolean; pauseQueue?: boolean };
@@ -149,7 +150,7 @@ export function isSendBusyForQueue(state: SessionChatState): boolean {
  * and is surfaced as "running/busy", not as "unsent".
  */
 export function isQueuePausedWithPending(state: SessionChatState): boolean {
-  return state.queuePaused && state.pendingQueue.length > 0;
+  return state.queuePaused && state.pendingQueue.some((item) => !isHiddenPendingQueueClientId(item.clientId));
 }
 
 export function getDrainableQueueHead(state: SessionChatState): QueuedMessage | null {

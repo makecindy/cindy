@@ -27,8 +27,10 @@ import { isChatInviteLinkPath, receiveChatInviteLink } from '@/chat/chatInviteIn
 import { isGiftCardLinkPath, receiveGiftCardLink } from '@/gift-card/giftCardIntent';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
+import { cancelColdStartRestore } from '@/session/mobileSessionResume';
 
 export function redirectSystemPath({ path, initial }: { path: string; initial: boolean }): string | null {
+  if (!initial || !/^(?:[a-z][\w+.-]*:\/{2,3})?\/?$/i.test(path)) cancelColdStartRestore();
   try {
     // OpenSDK 的授权及 Universal Link 校验回调也会被 Expo Linking 广播给 Router。
     // 它们由原生 delegate 消费，不能当页面显示（更不能在 404 中展示 code）。

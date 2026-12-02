@@ -107,7 +107,8 @@ test('Host serves plugin management to certified controllers and binds package c
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
   setCurrentDbClient(db, ownerId);
   cleanup.after(() => { clearCurrentDbClient(db); sqlite.close(); });
-  configureGhostSnapshotProcess(createSnapshotProcess);
+  let snapshotWorkers = 0;
+  configureGhostSnapshotProcess(parent => { snapshotWorkers++; return createSnapshotProcess(parent); });
   const emit = new Set();
   const seenCleanup = [];
   let blockedCredentialCleanup;
@@ -238,9 +239,12 @@ test('Host serves plugin management to certified controllers and binds package c
   assert.equal(wrong.ok, false);
   assert.equal((await manager.listAsync())[1].enabled, false);
   const disableId = randomUUID();
+  const workersBeforeDisable = snapshotWorkers;
   await read(phone, 'begin', { kind: 'disable', operationId: disableId, expectedInstalledApproval: approval }, first.instanceKey);
   assert.equal((await until(() => read(phone, 'operation', { operationId: disableId }), result => result.phase !== 'running')).phase, 'succeeded');
   assert.equal((await manager.listAsync())[0].enabled, false);
+  assert.equal(snapshotWorkers, workersBeforeDisable, 'disabling must not launch a Skill snapshot worker');
+  assert.ok(await manager.verifyApprovedSkillSnapshot((await manager.listAsync())[0]), 'disabling retains the approved Skill bytes');
 
   // These tasks came from Desktop before the upgrade. Only the removed
   // instance loses ownership and has its previously hidden task revealed.

@@ -46,6 +46,7 @@ import { McpAppsHost, appServerRevision, validateComposerAttachment, type McpApp
 import { readAppServer, setMcpAppsHost } from './runtime.js';
 import { MCP_APPS_INVOKE, MCP_APP_COMPOSER_ATTACHMENT_EVENT, parseMcpAppRecord, type McpAppComposerAttachment } from '../../shared/mcpApps.js';
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from './operations.js';
+import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
@@ -191,6 +192,7 @@ export function registerMcpAppsIpc(
       throw new Error(result.error.message);
     },
     openLink: (url) => shell.openExternal(url),
+    cindyLinks: { parse: parseMcpAppCindyLink, open: openMcpAppCindyLink },
   });
   setMcpAppCallerCleanup(async (caller) => {
     slots.cancelCaller(caller);
@@ -418,6 +420,10 @@ export function registerMcpAppsIpc(
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         await shell.openExternal(url);
                       },
+                      { parse: parseMcpAppCindyLink, open: (target) => {
+                        assertMcpAppDocumentCaller(document.viewId, boundCaller);
+                        openMcpAppCindyLink(target);
+                      } },
                     ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
               },
           async id => {
@@ -429,6 +435,7 @@ export function registerMcpAppsIpc(
                   throw new Error('MCP_APP_VIEW_UNAVAILABLE');
               } } : {}) });
           },
+          shared ? undefined : parseMcpAppCindyLink,
         );
       };
       // Slot waits belong to the viewer's process, including detached windows.

@@ -3,9 +3,24 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
+import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { createLatestWriteGuard, pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { createDisclosureController, commitRegisteredLevel, detachDisclosureScope, runDisclosure } from '@/session/listDisclosureController';
+import { cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import type { RemoteSession } from '@/session/types';
+
+vi.mock('@react-native-async-storage/async-storage', () => {
+  const data = new Map<string, string>();
+  return { default: {
+    getItem: async (key: string) => data.get(key) ?? null,
+    setItem: async (key: string, value: string) => { data.set(key, value); },
+    removeItem: async (key: string) => { data.delete(key); },
+    getAllKeys: async () => [...data.keys()],
+    multiRemove: async (keys: string[]) => { for (const key of keys) data.delete(key); },
+  } };
+});
 
 // Execute the production callbacks without mounting the entire native screen.
 function callback(file: string, name: string, bindings: Record<string, unknown>) {
@@ -27,7 +42,7 @@ function callback(file: string, name: string, bindings: Record<string, unknown>)
   return new Function(...Object.keys(bindings), `${compiled}; return fn;`)(...Object.values(bindings));
 }
 
-const session = { id: 's1', status: 'active', deviceLinkDeviceId: 'shard', deviceLinkDeviceName: 'PC' };
+const session = { id: 's1', status: 'active', canonicalDeviceId: 'rpc', deviceLinkDeviceId: 'shard', deviceLinkDeviceName: 'PC' };
 function fixture() {
   let reject!: (error: Error) => void;
   let resolve!: (value: unknown) => void;
@@ -43,7 +58,9 @@ function fixture() {
     currentSession: session, deviceId: 'rpc', sessionId: session.id, preferredRpcDeviceId: 'rpc',
     resolveSessionWriteDevices: () => ({ rpcDeviceId: 'rpc', shardId: 'shard' }),
     sessionMetaWriteGuard: { begin: () => ({ isLatest }) },
-    sessionMetaWriteQueue: { enqueue: vi.fn(() => pending) },
+    sessionMetaWriteQueue: { enqueue: vi.fn((_id, _fields, send) => send()) },
+    invoke: () => pending, retryPatchWhileLatest, patchSessionWithDeleteTarget,
+    getMobileAuthOwner: () => ({ accountId: 'owner' }), removeMissingHomeSession: vi.fn(),
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
     remoteSessionStore: store, isExplicitRemoteNotFoundError, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
@@ -217,11 +234,12 @@ describe('orphan task status actions', () => {
     const f = fixture();
     const patch = callback('src/session/useSessionListActions.ts', 'patchSession', f.bindings);
     const request = patch(session, { status });
-    f.reject(gone());
+    f.reject(new Error('[NOT_FOUND] Session 不存在'));
     await request;
     expect(f.store.applySessionPatch).toHaveBeenLastCalledWith('shard', 's1', { status: 'deleted' });
     expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
-    expect(f.store.requestReseed).toHaveBeenCalledWith('shard');
+    if (status === 'archived') expect(f.bindings.removeMissingHomeSession).toHaveBeenCalledWith('owner', 'shard', 's1', expect.any(Function));
+    else expect(f.store.requestReseed).toHaveBeenCalledWith('shard');
     expect(f.release).toHaveBeenCalled();
   });
 
@@ -238,6 +256,7 @@ describe('orphan task status actions', () => {
     const f = fixture();
     const patch = callback('src/session/useSessionListActions.ts', 'patchSession', f.bindings);
     const request = patch(session, { status: 'archived' });
+    await tick();
     f.isLatest.mockReturnValue(false);
     f.reject(gone());
     await expect(request).rejects.toThrow('NOT_FOUND');
@@ -254,14 +273,9 @@ describe('orphan task status actions', () => {
     f.reject(gone());
     await tick();
     expect(f.bindings.goBackToHome).toHaveBeenCalledTimes(1);
-    if (status === 'deleted') {
-      // An ordinary lookup miss cannot confirm a committed deletion.
-      expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('shard', 'PC', session);
-      expect(f.bindings.Alert.alert).toHaveBeenCalledWith('session.screen.operationFailed', expect.any(String));
-    } else {
-      expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
-      expect(f.bindings.Alert.alert).not.toHaveBeenCalled();
-    }
+    // This generic miss is also used for hidden resources.
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('shard', 'PC', session);
+    expect(f.bindings.Alert.alert).toHaveBeenCalledWith('session.screen.operationFailed', expect.any(String));
     expect(f.release).toHaveBeenCalled();
   });
 
@@ -280,5 +294,41 @@ describe('orphan task status actions', () => {
     expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
     expect(selected).toHaveBeenCalledExactlyOnceWith([]);
     expect(notice).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  // Unit, #14359: a passing list-hook test missed both page-specific delete handlers.
+  it.each(['detail', 'bulk'] as const)('%s delete preserves only the appropriate cold rows', async entry => {
+    for (const missing of [true, false]) {
+      const f = fixture();
+      const row = { ...session, createdAt: '2026-11-01T00:00:00Z' } as RemoteSession;
+      const sibling = { ...row, id: 'keep' };
+      remoteSessionStore.clear();
+      remoteSessionStore.setDeviceSessions('shard', 'PC', [row, sibling]);
+      await cacheHomeListSnapshot('owner', [row, sibling]);
+      await cacheHomeListSnapshot('another', [row]);
+      const bindings = { ...f.bindings, remoteSessionStore, removeMissingHomeSession, currentSession: row };
+      const shared = callback('src/session/useSessionListActions.ts', 'patchSession', bindings);
+      const page = { ...bindings, patchSessionFromList: shared };
+      const selected = vi.fn();
+      const run = entry === 'detail'
+        ? callback('app/sessions/[sessionId].tsx', 'patchSessionMeta', page)({ status: 'deleted' })
+        : callback('app/devices/[deviceId].tsx', 'executeBulkAction', {
+          ...page, bulkActionPending: null, setBulkActionPending: vi.fn(), setBulkNotice: vi.fn(),
+          setBulkConfirmAction: vi.fn(), setSelectedSessionIds: selected, setSelectionRequested: vi.fn(),
+          mobileSessionBulkPatch: () => ({ status: 'deleted' }),
+        })('delete', [row]);
+      f.reject(missing ? new Error('[NOT_FOUND] Session 不存在') : gone());
+      await run;
+      const expected = missing ? [sibling.id] : [sibling.id, row.id].sort();
+      expect(remoteSessionStore.getSessions().map(s => s.id).sort()).toEqual(expected);
+      if (entry === 'bulk') expect(selected).toHaveBeenLastCalledWith(missing ? [] : [row.id]);
+      else expect(f.bindings.Alert.alert).toHaveBeenCalledTimes(missing ? 0 : 1);
+      remoteSessionStore.clear();
+      for (const device of await getCachedHomeListSnapshot('owner')) {
+        remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, device.deviceName, device.sessions);
+      }
+      expect(remoteSessionStore.getSessions().map(s => s.id).sort()).toEqual(expected);
+      expect((await getCachedHomeListSnapshot('another'))[0].sessions.map(s => s.id)).toEqual([row.id]);
+    }
   });
 });

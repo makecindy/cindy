@@ -16,6 +16,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
@@ -1007,6 +1008,53 @@ it('defers Escape on top-level surfaces and cancels voice once from the editor',
   });
   expect(allowed).toBe(false);
   expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+});
+
+// 测试价值
+// - 生产入口与可观察结果:真实 ChatInput + 真实 ImageLightbox 同屏挂载；录音期间打开图片后，
+//   首次 Escape 关闭图片且保持语音输入运行，图片卸载后再次 Escape 才取消语音输入；即使焦点停在
+//   编辑器上也不会误取消语音或中断运行中的任务。
+// - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 误取消了语音输入而不是关闭图片。
+// - 现有覆盖缺口:上方用例只覆盖 alertdialog 与 data-morph-side，未覆盖真实 ImageLightbox 的 Esc 归属。
+// - 最小失败输入:listening 态 ChatInput + 打开 ImageLightbox → 按两次 Escape。
+// - tier:unit (jsdom)。
+it('closes an open ImageLightbox on Escape without cancelling active composer voice input', async () => {
+  h.listening = true;
+  const onStop = vi.fn();
+  renderComposer({ isStreaming: true, onStop });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn();
+    const lightbox = render(<ImageLightbox src="data:image/png;base64,AA==" onClose={onClose} />);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    // 即使焦点或派发目标落在编辑器上，首次 Escape 也只关闭图片、不取消语音、不中止运行中任务。
+    let firstAllowed = true;
+    await act(async () => {
+      firstAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+      vi.advanceTimersByTime(250);
+    });
+    expect(firstAllowed).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect(onStop).not.toHaveBeenCalled();
+
+    lightbox.unmount();
+
+    // 图片关闭后再次按 Escape，此时归还给语音输入取消。
+    let secondAllowed = true;
+    await act(async () => {
+      secondAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+    });
+    expect(secondAllowed).toBe(false);
+    expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // A prompt preview hides the old draft. Its first key must only dismiss the

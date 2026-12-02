@@ -120,6 +120,22 @@
         "wordmark": "Cindy ロゴタイプ",
         "mark": "Cindy シンボル"
       }
+    },
+    "readingScale": {
+      "title": "メッセージの文字サイズ",
+      "options": {
+        "xs": "極小",
+        "sm": "小",
+        "md": "標準",
+        "lg": "大",
+        "xl": "特大"
+      },
+      "preview": "あとで読み返せるように、話し合った内容をまとめました。",
+      "saveFailed": "外観設定を保存できません。"
+    },
+    "colorBlindFriendly": {
+      "title": "色覚に配慮した状態色",
+      "saveFailed": "外観設定を保存できません。"
     }
   },
   "language": {
@@ -137,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

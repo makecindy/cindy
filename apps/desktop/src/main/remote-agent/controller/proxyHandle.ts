@@ -36,7 +36,7 @@ import type { ExecutorWorkspace } from '../executor/workspace';
 import { resolveExecutorShell } from '../executor/shell';
 import { describePermissionAction } from '@cindy/maker-shared';
 import { isProviderShareCredentialSessionApproval } from '../../../shared/providerShareCredentialConsent';
-import { encodeSendOptions, encodeUserMessage } from '../wire';
+import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
@@ -253,6 +253,7 @@ export interface SharedReconnectSendEvidence {
 }
 
 export interface RemoteHandleDeps {
+  runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
   getExecutorCwd?(): string;
   /** 缺省时用 `client` 作为固定连接。 */
@@ -370,6 +371,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let abortRequested = false;
   let activeTurn = state.turnRunning === true;
   let interruption = 0;
+  let lastCloseDiagnostic: { reason: string; runId?: string } | null = null;
 
   const hasActiveProductTurn = () => !abortRequested
     && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
@@ -577,18 +579,33 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     requestGracefulStop: async () => {
       await callIfLive('requestGracefulStop');
     },
-    setModel: async (model: string, opts?: { providerId?: string | null; effort?: Effort }) => {
-      if (!await callIfLive('setModel', model, opts)) {
+    setModel: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1]) => {
+      if (opts?.remoteRuntimeAxes) {
+        const end = link.begin();
+        try {
+          const live = await link.live();
+          const { remoteRuntimeWireModelId, ...settings } = opts;
+          const receipt = await live?.call('setModel', [model, settings]);
+          assertRemoteRuntimeSelectionReceipt(receipt, {
+            deviceId: deps.runtimeSelectionDeviceId, providerId: opts.providerId, requestedModel: model,
+            wireModelId: remoteRuntimeWireModelId, ...opts.remoteRuntimeAxes,
+          });
+        } finally {
+          end();
+        }
+        if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
+        deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
+      } else if (!await callIfLive('setModel', model, opts)) {
         state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
       }
       deps.onModel?.(model, opts);
     },
     // 已让出名额时下一次连回本来就是带新模型的冷启动接回，不用另外重建。
-    requiresModelSwitchRebuild: async (model: string, opts?: { providerId?: string | null }) => {
+    requiresModelSwitchRebuild: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1]) => {
       const end = link.begin();
       try {
         const live = await link.live();
-        return live ? (await live.call('requiresModelSwitchRebuild', [model, opts])) === true : false;
+        return live ? (await live.call('requiresModelSwitchRebuild', [model, opts])) === true : Boolean(opts?.remoteRuntimeAxes);
       } finally {
         end();
       }
@@ -751,6 +768,15 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     close: (opts?: AgentSessionTeardownOptions) => teardown('close', opts),
     detach: (opts?: AgentSessionTeardownOptions) => teardown('detach', opts),
     events: () => queue,
+    getCloseDiagnostics: () => ({
+      remote: true,
+      disposed,
+      teardownRequested,
+      abortRequested,
+      terminalEventDelivered,
+      remoteCloseReason: lastCloseDiagnostic?.reason ?? null,
+      remoteRunId: lastCloseDiagnostic?.runId ?? null,
+    }),
     getUsageSnapshot: () => (state.usage && typeof state.usage === 'object'
       ? state.usage as UsageSnapshot
       : { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
@@ -999,6 +1025,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     onClosed(reason, message, runId = deps.client?.runId) {
       if (disposed) return;
+      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}) };
       for (const projected of projection.flush()) queue.push(projected);
       // Preserve upstream close-vs-RPC ordering: the queued terminal owns this send.
       if (!teardownRequested && hasActiveProductTurn()) interruption += 1;

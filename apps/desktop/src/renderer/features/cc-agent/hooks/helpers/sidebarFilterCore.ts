@@ -1202,6 +1202,147 @@ export function mergeVisibleReorder(
   return result;
 }
 
+export interface VisibleProjectReorderMove {
+  movedId: string;
+  oldIndex: number;
+  newIndex: number;
+}
+
+function resolveCollapsedSingleMove(
+  visibleBefore: readonly string[],
+  visibleNewOrder: readonly string[],
+  comparisonKey: (id: string) => string,
+  move?: VisibleProjectReorderMove,
+): { movedIdentity: string; targetIdentity: string; position: ManualProjectDropPosition } | null {
+  if (
+    move &&
+    move.oldIndex !== move.newIndex &&
+    move.oldIndex >= 0 &&
+    move.newIndex >= 0 &&
+    move.oldIndex < visibleBefore.length &&
+    move.newIndex < visibleNewOrder.length
+  ) {
+    const movedIdentity = comparisonKey(move.movedId);
+    if (
+      comparisonKey(visibleBefore[move.oldIndex] as string) === movedIdentity &&
+      comparisonKey(visibleNewOrder[move.newIndex] as string) === movedIdentity
+    ) {
+      if (move.newIndex < move.oldIndex) {
+        const nextNeighbor = visibleNewOrder[move.newIndex + 1];
+        if (nextNeighbor != null) {
+          return {
+            movedIdentity,
+            targetIdentity: comparisonKey(nextNeighbor),
+            position: 'before',
+          };
+        }
+      } else {
+        const prevNeighbor = visibleNewOrder[move.newIndex - 1];
+        if (prevNeighbor != null) {
+          return {
+            movedIdentity,
+            targetIdentity: comparisonKey(prevNeighbor),
+            position: 'after',
+          };
+        }
+      }
+    }
+  }
+
+  if (visibleBefore.length !== visibleNewOrder.length || visibleBefore.length < 2) return null;
+  const beforeIds = visibleBefore.map(comparisonKey);
+  const afterIds = visibleNewOrder.map(comparisonKey);
+  let firstDiff = -1;
+  let lastDiff = -1;
+  for (let i = 0; i < beforeIds.length; i += 1) {
+    if (beforeIds[i] !== afterIds[i]) {
+      if (firstDiff < 0) firstDiff = i;
+      lastDiff = i;
+    }
+  }
+  if (firstDiff < 0 || lastDiff <= firstDiff) return null;
+
+  if (afterIds[firstDiff] === beforeIds[lastDiff]) {
+    let matchesUpward = true;
+    for (let i = firstDiff + 1; i <= lastDiff; i += 1) {
+      if (afterIds[i] !== beforeIds[i - 1]) {
+        matchesUpward = false;
+        break;
+      }
+    }
+    if (matchesUpward) {
+      return {
+        movedIdentity: afterIds[firstDiff] as string,
+        targetIdentity: afterIds[firstDiff + 1] as string,
+        position: 'before',
+      };
+    }
+  }
+
+  if (afterIds[lastDiff] === beforeIds[firstDiff]) {
+    let matchesDownward = true;
+    for (let i = firstDiff; i < lastDiff; i += 1) {
+      if (afterIds[i] !== beforeIds[i + 1]) {
+        matchesDownward = false;
+        break;
+      }
+    }
+    if (matchesDownward) {
+      return {
+        movedIdentity: afterIds[lastDiff] as string,
+        targetIdentity: afterIds[lastDiff - 1] as string,
+        position: 'after',
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 合并可见项目列表的拖拽重排到全量手动序。
+ * - 未折叠溢出时沿用 mergeVisibleReorder（保持跨机器/筛选隐藏项原槽位）。
+ * - 折叠溢出时，在当前设备段和筛选范围的完整项目序（含折叠项）内相邻插入，
+ *   再填回该范围原有的槽位；其它设备和被过滤项目不移动。
+ */
+export function applyVisibleProjectReorder(
+  currentFullOrder: readonly string[],
+  visibleBefore: readonly string[],
+  visibleNewOrder: readonly string[],
+  options: {
+    collapsedScope?: readonly string[];
+    move?: VisibleProjectReorderMove;
+    comparisonKey?: (id: string) => string;
+  },
+): string[] {
+  const keyOf = options.comparisonKey ?? ((id: string) => id);
+  if (!options.collapsedScope) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const scopeIdentities = new Set(options.collapsedScope.map(keyOf));
+  const scopedOrder = currentFullOrder.filter((id) => scopeIdentities.has(keyOf(id)));
+  const scopedIdentities = new Set(scopedOrder.map(keyOf));
+  if (visibleNewOrder.some((id) => !scopedIdentities.has(keyOf(id)))) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const resolved = resolveCollapsedSingleMove(visibleBefore, visibleNewOrder, keyOf, options.move);
+  if (!resolved || resolved.movedIdentity === resolved.targetIdentity) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const sourceIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.movedIdentity);
+  if (sourceIndex < 0) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const [sourceRepresentative] = scopedOrder.splice(sourceIndex, 1);
+  const targetIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.targetIdentity);
+  if (targetIndex < 0) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const insertIndex = resolved.position === 'after' ? targetIndex + 1 : targetIndex;
+  scopedOrder.splice(insertIndex, 0, sourceRepresentative as string);
+  return mergeVisibleReorder(currentFullOrder, scopedOrder, keyOf);
+}
+
 /** Build the same pinned drag request for the expanded sidebar and collapsed rail. */
 export function buildManualPinnedReorder(
   rankedOrder: readonly string[],

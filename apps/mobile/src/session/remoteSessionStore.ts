@@ -1,4 +1,5 @@
 import { isTeammateTask } from './teammateTaskSource';
+import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { historyTurnEnded, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
@@ -6511,6 +6512,29 @@ export function useRemoteSessionDetail(deviceId: string, sessionId: string): Rem
     session.id === sessionId && session.deviceLinkDeviceId === deviceId)
     ?? remoteSessionStore.getPluginSessionOnDevice(deviceId, sessionId) ?? null, [deviceId, sessionId]);
   return usePausableRemoteSessionStoreSnapshot(read, read);
+}
+
+function linkedTaskStatus(sessionId: string, deviceId: string | undefined, session: RemoteSession | undefined): MobileLinkedTaskStatus | null {
+  if (session?.status === 'archived' || session?.status === 'deleted') return null;
+  const phase = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase;
+  const sameDevice = sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources);
+  if (phase === 'needs-interaction' || (sameDevice && remoteSessionStore.getVisiblePendingInteractions(sessionId).length)) return 'needs-action';
+  if (phase === 'running' || remoteSessionStore.isSessionRunning(sessionId, deviceId)) return 'running';
+  if (phase === 'error' || (session && sameDevice && remoteSessionStore.getSessionRunStatus(sessionId).hasTerminalError)) return 'error';
+  return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
+}
+
+export function useLinkedSession(sessionId: string | undefined, deviceId: string | undefined, showStatus: boolean) {
+  const snapshot = useRef<{ title: string | null; status: MobileLinkedTaskStatus | null }>({ title: null, status: null });
+  const read = useCallback(() => {
+    const row = sessionId ? sessionById(sessionId) : undefined;
+    const session = !deviceId || row?.deviceLinkDeviceId === deviceId || row?.canonicalDeviceId === deviceId ? row : undefined;
+    const title = session?.title?.trim() || null;
+    const status = showStatus && sessionId ? linkedTaskStatus(sessionId, deviceId, session) : null;
+    if (title !== snapshot.current.title || status !== snapshot.current.status) snapshot.current = { title, status };
+    return snapshot.current;
+  }, [deviceId, sessionId, showStatus]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
 }
 
 /** Home rows/actions do not consume usage; session details must use useRemoteSessions. */
