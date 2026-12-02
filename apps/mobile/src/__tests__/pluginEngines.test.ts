@@ -35,6 +35,7 @@ import {
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   getCachedControlledPluginEngines,
   hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
   getCachedPluginEngines,
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
@@ -1211,7 +1212,20 @@ it('settles a source catalogue only after a successful read', async () => {
     }) as unknown as RemoteInvoke;
     await loadControlledPluginEngines('settled-host', 'settled-other', failingInvoke, { force: true });
     expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-other')).toBe(false);
+
+    // A push invalidation whose re-read has not landed (or timed out) leaves the last
+    // successful entry behind; that stale answer must not read as "the engine is gone".
+    invalidateControlledPluginEnginesCache('settled-host', 'settled-studio');
+    expect(getCachedControlledPluginEngines('settled-host', 'settled-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(false);
   } finally {
     setMobileAuthOwner(null);
   }
+});
+
+it('does not treat an invalidated local catalogue as a settled answer', () => {
+  setCachedPluginEngines('settled-local', [], true);
+  expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(true);
+  invalidatePluginEnginesCache('settled-local');
+  expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(false);
 });

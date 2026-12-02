@@ -1455,14 +1455,17 @@ export function getCachedControlledPluginEngines(
 /**
  * Same distinction for a controlled computer's sources: read through this computer,
  * the answer arrives as an engine list, so a successful empty read means the engine is
- * gone while a rejected or timed-out read says nothing about it.
+ * gone while a rejected or timed-out read says nothing about it. An entry left behind by
+ * an invalidation whose re-read has not landed yet is not an answer either.
  */
 export function hasSettledControlledPluginEngineCatalogue(
   controlledDeviceId: string | null | undefined,
   agentDeviceId: string | null | undefined,
 ): boolean {
   if (!controlledDeviceId || !agentDeviceId) return false;
-  return controlledCache.get(controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId))?.supported === true;
+  const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
+  return controlledCache.get(key)?.supported === true
+    && !isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
 }
 
 const EVICT_CONTROLLED_CATALOG_ERROR_CODES = new Set([
@@ -1767,12 +1770,14 @@ export function hasCachedPluginEngineCatalogue(deviceId: string | null | undefin
 }
 
 /**
- * Whether this computer's engine catalogue was actually read. A failed or unsupported
- * read also leaves an empty cache entry, so only `supported` separates "no engines" from
- * "we never heard back" — a recovered draft must not call an engine gone on a timeout.
+ * Whether this computer's engine catalogue was read and has not been invalidated since.
+ * A failed or unsupported read also leaves an empty cache entry, so only `supported`
+ * separates "no engines" from "we never heard back"; a stale entry means a later
+ * invalidation asked for a re-read that has not landed yet (possibly timed out), which is
+ * not evidence that an engine is gone.
  */
 export function hasSettledPluginEngineCatalogue(deviceId: string | null | undefined): boolean {
-  return !!deviceId && cache.get(deviceId)?.supported === true;
+  return !!deviceId && cache.get(deviceId)?.supported === true && !isPluginEngineCacheStale(deviceId);
 }
 
 /** Whether a local or same-account remote plugin engine declares `reportsUsage: true`. */

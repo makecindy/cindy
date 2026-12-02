@@ -1818,8 +1818,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const recoveredPluginEngineUnavailable = recoveredPluginEngineState === 'unavailable';
   const creationPending = runtimePending || recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
   // 恢复中的原引擎已不可用：等下去也不会有结果，改为让用户改选(不静默换成内置模型)。
+  // 药丸只有一行 12px，放不下成句原因与补救：药丸显示短状态，完整指引走无障碍提示与
+  // 目标模式面板里的可见说明(那里是普通 Text，能换行)。
   const pendingModelLabel = recoveredPluginEngineUnavailable
     ? t('session.new.pluginEngineUnavailable')
+    : t('session.new.modelLoading');
+  const pendingModelHint = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailableHint')
+    : pendingModelLabel;
+  const goalPendingHint = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailableGoal')
     : t('session.new.modelLoading');
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
@@ -2214,9 +2222,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     };
   }, [draft, pluginEnginePick, effectiveModelGroupId, effectiveModelGroupName, modelGroupDraftEffort]);
   const createValidation = useMemo(() => {
-    if (creationPending) return pendingModelLabel;
+    if (creationPending) return pendingModelHint;
     return validateNewSessionDraft(selectedDraft, draftContent);
-  }, [selectedDraft, draftContent, creationPending, pendingModelLabel, t]);
+  }, [selectedDraft, draftContent, creationPending, pendingModelHint, t]);
   const composerHasMessage = draft.firstMessage.trim().length > 0;
   // 「按下即录」的乐观反馈(与会话页/桌面同款,详见 [sessionId].tsx 同名状态注释)。
   const voiceStartPendingSeqRef = useRef(0);
@@ -7974,7 +7982,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             busy={goalBusy}
             disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}
             disabledHint={creationPending
-              ? pendingModelLabel
+              ? goalPendingHint
               : worktreeCreateBlocked && worktreeControlCaptionKey
                 ? t(worktreeControlCaptionKey)
                 : undefined}
