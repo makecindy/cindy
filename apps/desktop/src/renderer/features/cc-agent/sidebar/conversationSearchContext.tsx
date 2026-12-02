@@ -49,6 +49,7 @@ import {
 import { useConversationSearchRequest } from '@/state/conversationSearchRequest';
 import { useProjectAliases } from '../hooks/useProjectAliases';
 import { useHiddenProjects } from '../hooks/useHiddenProjects';
+import { useSidebarPluginSources } from '../hooks/useSidebarFilter';
 import { useProjectGroups } from '../hooks/useProjectGroups';
 import {
   isProjectHidden,
@@ -76,8 +77,15 @@ interface ConversationSearchContextValue {
 }
 
 const ConversationSearchContext = createContext<ConversationSearchContextValue | null>(null);
+const SidebarSearchSourcesContext = createContext<ReturnType<typeof useSidebarPluginSources> | undefined>(undefined);
 
-export function ConversationSearchProvider({ children }: { children: ReactNode }) {
+export function useSidebarSearchSources() {
+  return useContext(SidebarSearchSourcesContext);
+}
+
+export function ConversationSearchProvider({
+  children, isRail = false, isHidden = false,
+}: { children: ReactNode; isRail?: boolean; isHidden?: boolean }) {
   const navigate = useNavigate();
   const projectFilterRequest = useConversationSearchRequest();
   const [openSignal, setOpenSignal] = useState(0);
@@ -100,7 +108,8 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
     }
   }, [searchDevices]);
   const { aliases } = useProjectAliases();
-  const { hiddenProjectKeys } = useHiddenProjects();
+  const { hiddenProjectKeys, initialSnapshot } = useHiddenProjects();
+  const sourceControls = useSidebarPluginSources(initialSnapshot.dataOwnerId);
   const { entries: recentWorkdirs } = useRecentWorkdirs();
   const searchSessions = useMemo(
     () =>
@@ -120,7 +129,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
         : [],
     [persistentLocalProjects, selectedMachineId],
   );
-  const { projects } = useProjectGroups(
+  const { projects, pinned } = useProjectGroups(
     searchSessions,
     aliases,
     false,
@@ -145,11 +154,13 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   // useCallback 稳定引用,避免 hook 内 lock effect 因回调每帧变化而反复触发。
   const handleProgrammaticOpen = useCallback(() => setOpenSignal((n) => n + 1), []);
   const search = useConversationSearch({
-    enabled: true,
+    enabled: !isRail && !isHidden,
     navigate,
     allKnownProjects: visibleProjects,
+    pinnedSessions: pinned,
     allowedSessionIds,
-    projectFilterRequest,
+    pluginSources: sourceControls.pluginSources,
+    projectFilterRequest: isRail ? null : projectFilterRequest,
     machineSelection: selectedMachineId,
     searchDevices,
     onProgrammaticOpen: handleProgrammaticOpen,
@@ -159,6 +170,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   // already-open search too. Clear a locked hidden project, and prune hidden
   // keys from a normal multi-project filter instead of retaining stale IDs.
   useEffect(() => {
+    if (isRail) return;
     if (
       search.lockedProjectKey &&
       (isProjectHidden(search.lockedProjectKey, hiddenProjectKeys, window.electronAPI.platform) ||
@@ -174,7 +186,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
       return;
     }
     if (search.lockedProjectKey) return;
-    if (search.projectSelection === 'all') return;
+    if (!Array.isArray(search.projectSelection)) return;
     const next = reconcileProjectSelectionWithVisibleProjects(
       search.projectSelection,
       visibleProjects,
@@ -187,6 +199,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
       return;
     search.setProjectSelection(next.length > 0 ? next : 'all');
   }, [
+    isRail,
     hiddenProjectKeys,
     selectedMachineId,
     visibleProjects,
@@ -222,9 +235,11 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   );
 
   return (
-    <ConversationSearchContext.Provider value={value}>
-      {children}
-    </ConversationSearchContext.Provider>
+    <SidebarSearchSourcesContext.Provider value={sourceControls}>
+      <ConversationSearchContext.Provider value={value}>
+        {children}
+      </ConversationSearchContext.Provider>
+    </SidebarSearchSourcesContext.Provider>
   );
 }
 

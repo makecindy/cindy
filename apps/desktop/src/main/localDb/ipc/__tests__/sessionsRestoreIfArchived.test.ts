@@ -103,6 +103,7 @@ function createDb(): void {
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
     CREATE TABLE task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE session_task_tags(session_id TEXT,tag_id TEXT);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
@@ -110,6 +111,7 @@ function createDb(): void {
       project_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
@@ -467,6 +469,12 @@ describe('bounded reconciliation read', () => {
       () => batch({}, ['target'])) as Array<Record<string, unknown>>;
     expect(afterClear[0]).toHaveProperty('runtimeLastRouteChange', null);
   });
+  it('returns no running elapsed time for a deleted task with an unmatched start', async () => {
+    const get = h.handlers.get('local-db:sessions:get')!;
+    h.sqlite!.prepare("UPDATE sessions SET status = 'deleted', active_turn_started_at = 301, last_turn_ended_at = 300 WHERE id = 'target'").run();
+    expect(await get({}, 'target')).toMatchObject({ status: 'deleted', turnElapsedMs: null });
+  });
+
   it('rejects untrusted local callers and oversized remote batches before querying', async () => {
     const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
     const batch = h.handlers.get('local-db:sessions:get-many')!;

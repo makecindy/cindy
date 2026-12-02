@@ -4,19 +4,28 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ImagePickerAsset } from 'expo-image-picker';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WallpaperProvider } from '@/theme/WallpaperProvider';
-import { useWallpaper, type CustomWallpaperFile } from '@/theme/wallpaper';
+import {
+  companionWallpaperKey,
+  useAppWallpaper,
+  useBindCompanionWallpaper,
+  useClearCompanionWallpaper,
+  useCompanionWallpaper,
+  useWallpaper,
+  type CustomWallpaperFile,
+} from '@/theme/wallpaper';
 
 const storage = vi.hoisted(() => new Map<string, string>());
 const discard = vi.hoisted(() => vi.fn(async (_id: string) => {}));
+const cleaned = vi.hoisted(() => vi.fn(async (_keep?: string | Iterable<string>) => {}));
 vi.mock('@/theme/customWallpaper', () => {
   const resolve = (file: CustomWallpaperFile) => ({
     ...file, imageUri: 'file:///docs/' + file.id + '/poster.jpg',
     videoUri: file.video ? 'file:///docs/' + file.id + '/loop.mp4' : null,
   });
   return {
-    cleanUnusedCustomWallpapers: async () => {},
+    cleanUnusedCustomWallpapers: cleaned,
     prepareCustomWallpaper: async (asset: ImagePickerAsset) => resolve({
-      id: asset.type || 'image', width: 1200, height: 800, video: asset.type === 'video' ? 'mp4' : null,
+      id: (asset.fileName?.replace(/\.[^.]+$/, '') || asset.type || 'image'), width: 1200, height: 800, video: asset.type === 'video' ? 'mp4' : null,
     }),
     restoreCustomWallpaper: async (file: CustomWallpaperFile) => resolve(file),
     discardCustomWallpaper: discard,
@@ -114,4 +123,73 @@ it('preserves the original until a replacement commits and keeps photos static',
   await act(() => result.current.removeCustom());
   expect(result.current.selected).toBe('none');
   expect(storage.size).toBe(0);
+});
+
+it('resolves cloud vs host-scoped buddy wallpaper keys and rejects unsafe keys', () => {
+  expect(companionWallpaperKey('bot-1', 'mac-1', false)).toBe('remote:mac-1:bot-1');
+  expect(companionWallpaperKey('bot-1', 'mac-1', true)).toBe('bot-1');
+  expect(companionWallpaperKey('bot-1', null, false)).toBe('bot-1');
+  expect(companionWallpaperKey('', 'mac-1', false)).toBeNull();
+  expect(companionWallpaperKey('__proto__', null, true)).toBeNull();
+  expect(companionWallpaperKey('../evil', null, true)).toBeNull();
+});
+
+it('switches effective wallpaper per active buddy, restores app wallpaper on leave, and isolates custom media cleanup', async () => {
+  const { result, rerender } = renderHook(
+    ({ activeKey }: { activeKey: string | null }) => {
+      useBindCompanionWallpaper(activeKey);
+      return {
+        effective: useWallpaper(),
+        app: useAppWallpaper(),
+        buddyA: useCompanionWallpaper('bot-a'),
+        buddyB: useCompanionWallpaper('bot-b'),
+        clearBuddy: useClearCompanionWallpaper(),
+      };
+    },
+    { wrapper: WallpaperProvider, initialProps: { activeKey: null as string | null } },
+  );
+
+  // Set global App wallpaper + Buddy A / Buddy B independent wallpapers.
+  await act(() => result.current.app.select('cindy-whisper'));
+  await act(() => result.current.buddyA.select('cindy-neon', true));
+  await act(() => result.current.buddyB.select('none'));
+  expect(result.current.effective.selected).toBe('cindy-whisper');
+
+  // Entering Buddy A switches effective wallpaper to Buddy A while App stays cindy-whisper.
+  rerender({ activeKey: 'bot-a' });
+  expect(result.current.effective.selected).toBe('cindy-neon');
+  expect(result.current.effective.dynamic).toBe(true);
+  expect(result.current.app.selected).toBe('cindy-whisper');
+
+  // Entering Buddy B (explicit 'none') hides the App wallpaper while inside Buddy B.
+  rerender({ activeKey: 'bot-b' });
+  expect(result.current.effective.selected).toBe('none');
+
+  // Leaving to an uncustomized buddy or ordinary screen restores the App wallpaper.
+  rerender({ activeKey: 'bot-c' });
+  expect(result.current.effective.selected).toBe('cindy-whisper');
+  rerender({ activeKey: null });
+  expect(result.current.effective.selected).toBe('cindy-whisper');
+
+  // Custom media isolation: importing for App and Buddy A retains both IDs during cleanup.
+  await act(() => result.current.app.importCustom({ ...photo, fileName: 'app-photo.jpg' }));
+  await act(() => result.current.buddyA.importCustom({ ...photo, fileName: 'buddy-a-photo.jpg' }));
+  const keepArg = cleaned.mock.calls[cleaned.mock.calls.length - 1]?.[0];
+  expect(keepArg ? new Set(keepArg) : new Set()).toEqual(new Set(['app-photo']));
+
+  // Follow app keeps custom file available; removing custom returns Buddy A to follow-app and discards only Buddy A's file.
+  await act(() => result.current.buddyA.followApp());
+  expect(result.current.buddyA.isFollowingApp).toBe(true);
+  expect(result.current.buddyA.custom?.id).toBe('buddy-a-photo');
+  await act(() => result.current.buddyA.select('custom'));
+  expect(result.current.buddyA.isFollowingApp).toBe(false);
+  await act(() => result.current.buddyA.removeCustom());
+  expect(discard).toHaveBeenCalledWith('buddy-a-photo');
+  expect(result.current.buddyA.isFollowingApp).toBe(true);
+  expect(result.current.buddyA.custom).toBeNull();
+  expect(result.current.app.custom?.id).toBe('app-photo');
+
+  // Deleting Buddy B clears its stored entry.
+  await act(() => result.current.clearBuddy('bot-b'));
+  expect(result.current.buddyB.isFollowingApp).toBe(true);
 });

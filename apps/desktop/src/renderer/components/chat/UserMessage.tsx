@@ -39,6 +39,7 @@ import {
   Target,
 } from 'lucide-react';
 import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
+import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import {
   projectSlashCommandsInText,
   slashCommandDisplayLabel,
@@ -1238,16 +1239,10 @@ export function UserMessage({
     : canRewind && Boolean(isLastUserMessage));
 
   // 中断运行中的 turn——Stop 语义与输入框的 Stop 按钮完全一致
-  // (useCCAgentChat.stopSession):有排队消息时 keepQueue+pauseQueue(停当前 +
-  // 暂停整个队列,防止 stop 落地后队列头在 rewind 之前抢跑新 turn),否则普通 stop。
+  // (useCCAgentChat.stopSession):始终 keepQueue+pauseQueue，保留并暂停任何排队或未发出的消息。
   const stopForEdit = useCallback(() => {
     if (!sessionId) return;
-    const snap = makerChatStore.getSnapshot(sessionId);
-    if (snap.pendingQueue.length > 0) {
-      makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
-    } else {
-      makerChatStore.stopSession(sessionId);
-    }
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
   // 点编辑不中断运行中的 turn(2026-11 产品决策):interrupt 终止性、无恢复
@@ -1262,7 +1257,12 @@ export function UserMessage({
   // 错乱时间线,不如让用户先发送/清空队列再编辑。点击时读快照即可(非响应式):
   // mid-edit 队列突增的竞态由 commitEditAndResend 的同名硬守卫兜底。
   const handleEdit = useCallback(() => {
-    if (sessionId && makerChatStore.getSnapshot(sessionId).pendingQueue.length > 0) {
+    if (
+      sessionId &&
+      makerChatStore.getSnapshot(sessionId).pendingQueue.some(
+        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+      )
+    ) {
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }

@@ -107,7 +107,7 @@ export async function assertSessionMovable(
 
 async function moveSessionProject(
   isSessionRunning: (sessionId: string) => boolean,
-  contextSessionId: string,
+  contextSessionId: string | undefined,
   sessionId: string,
   workingDir: string | null,
   assertAuthority: () => void = () => {},
@@ -139,6 +139,7 @@ async function moveSessionProject(
       assertCurrent,
       beforeUpdate: assertMoveAllowed,
       beforeWrite: assertMoveAllowed,
+      ...(context.preSend && { preSend: assertCurrent }),
     });
     return {
       ok: true,

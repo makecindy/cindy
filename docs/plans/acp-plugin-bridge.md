@@ -439,7 +439,8 @@ Node Host（`apps/host`）。插件引擎任务的消息按 `agent_kind = 'acp'`
   与内置引擎一样关掉溢出的会话、用 Cindy 记录写交接并重放这条消息，任务在同一插件引擎、同一来源的全新会话里继续。
   `getLiveSession` 看不到插件引擎的运行时，忙碌检查与关闭改用 `getRuntimeSession`；宿主没有这个读取口时什么都不
   重建（此前会在旧会话仍开着时提交重建、挂上交接，重放又被拒绝）。发送前的换会话（含插件引擎账号切换）同一规则。
-  重建记录写 `sourceAgentKind = acp`。插件引擎不会自己压缩上下文，Cindy 也不能截断它的历史，主动换窗不适用。
+  重建记录写 `sourceAgentKind = acp`。插件引擎的自动压缩由对端自己负责（Cindy 不注入），Cindy 也不能截断它的历史，
+  主动换窗不适用；手动压缩见下文「插件引擎原生压缩（2026-11-30）」。
   IM 消息的重试由原渠道负责，以便保留每轮权限和审批入口；Desktop 可以准备交接，但不会通用重放 IM 消息。
   实现见 `maker-ipc/contextOverflowRollover.ts`、`contextRecoveryAssembly.ts`，回归见 `contextOverflowRollover.test.ts`。
 - **/learn**：蒸馏任务开在同一个插件引擎上，与在它上面新建任务同一准入（停用、卸载、不可用或模型关闭时本次 /learn
@@ -585,5 +586,50 @@ Cindy 不能复制或截断，所以这三项都只用 Cindy 自己的记录。
   - `SubagentModelSection`（Claude Code CLI 的 `CLAUDE_CODE_SUBAGENT_MODEL` Anthropic 模型 ID 透传，不是独立 ACP 进程）；
   - `AuxiliaryModelSection` / `OneshotModelPinPicker`（主进程直连 HTTP 一次性轻量请求，不拉起完整 ACP CLI 进程）；
   两者消费模型组时自动过滤 `'acp'` 候选，不会错把插件引擎送入直连 HTTP 或 Claude 环境变量。
+
+## 插件引擎原生压缩（2026-11-30）
+
+群友反馈：Antigravity（agy）任务点一键压缩，会把原 agy 会话关掉、换成 Cindy 机械拼接的交接摘要，引擎自己的
+上下文和提示缓存都丢了。维护者决定：引擎自己支持压缩时走引擎的原生压缩，不拆会话；不支持时保持原有交接重建；
+Claude Code、Codex、Pi 的压缩逻辑一点不变。
+
+- **判定**：`manualCompact` 只在对端最近一次 `available_commands_update` 含 `compact` 时为支持，随上报变化
+  （`capabilities.ts` 的 `ACP_COMPACT_COMMAND`）。同名的 Cindy Skill 不算：Skill 名单与对端命令分开记。
+  agy 1.5.20 在 `session/new`、`session/resume` 回复后约 10 ms 内上报 16 个命令，其中
+  `{"name":"compact","description":"Compact the conversation now (summarize history to free up the context window)."}`。
+  刚打开会话 3 秒内（`ACP_COMMAND_LIST_GRACE_MS`）发起的压缩先等这份名单，免得恢复后立刻判定为不支持。
+- **执行**：`AcpSession.compactSession` 在同一原生会话里发裸 `/compact` 作为宿主回合（不带首轮说明、目录说明与
+  每轮权限闸），不 `session/close`、不写交接。这一轮的回复、思考与工具输出不展示也不保存；期间的权限请求与提问
+  直接答取消，插话按「下一轮再发」处理，期间发来的消息排在压缩之后。事件与 Pi 空闲手动压缩同形，全部带
+  `turnScope: 'background'`：「Compacting context…」状态 → `trigger: 'manual'` 的 `compact_boundary` → `Done` 状态，
+  不发 `done`，所以不算一轮回复、不触发完成提醒。超过 10 分钟（`ACP_COMPACT_TIMEOUT_MS`）只取消这次压缩，
+  排队的消息保留；失败、取消与超时都不出压缩边界，也不回退到交接重建。
+- **聚焦指令**：一律拒绝（`UNSUPPORTED_CAPABILITY`），不拼到命令后面。agy 更新日志写明 `/compact <message>`
+  是「压缩后再回答这条消息」，不是聚焦指令；ACP 也没有规定命令后文字的含义。
+- **前后 token**：压缩前取引擎最近一次 `usage_update.used`；刚恢复、引擎还没报过时由宿主补上任务里保存的上一轮
+  用量。ACP 规定 `used` 是当前上下文用量，但 agy 在压缩这一轮报的是压缩请求本身的大小（实测：压缩前 10,289，
+  这一轮报 11,816），所以只有比压缩前小的读数才当作压缩后用量；否则压缩后未知，上下文环保持原值，等下一轮的
+  上报更新（同一实测下一轮为 10,916，此时对话太短，摘要比原文还长）。压缩状态与收尾状态只在会话已知用量时带上
+  用量：刚恢复的会话在下一轮上报前没有用量，压缩这一轮报来的窗口也不算，任务里保存的用量不会被清零。
+- **没有可压缩的内容**：新会话还没跑过一轮时直接返回「暂无可压缩内容」，不发命令。实测 agy 在空会话里收到
+  `/compact` 会当普通消息让模型回答（约 10,000 token）。
+- **宿主分流**（`maker-ipc/acpNativeCompaction.ts`，在 `register.ts` 的 `compactAcpSessionFromHost` 原有交接重建之前）：
+  上下文环、任务里输入的 `/compact` 与 Agent 的 `control_session(compact)` 都经 `compactSessionFromHost`，在任务的
+  发送锁内走这一条路径。任务不在内存时先按现有方式（`getOrResumeSessionForHistory(id, 'compact')`，现在也恢复
+  插件引擎）接回原生会话再判断，用完即关，下次发送照常恢复。以下情形原样交回交接重建：引擎未上报 `/compact`、
+  原生会话恢复失败、有待发送的交接（刚换引擎、分叉或重建过，原生会话还没有这段历史）、任务还没有原生会话；
+  任务不存在、已归档、在另一台电脑或 SSH 上、正在运行一轮时，错误仍由原路径给出。
+- **不变**：Claude Code 仍走输入协调器的 `/compact`；Codex、Pi 仍要求自己声明的 `manualCompact`
+  （`Session.compactSession` 只对 `acp` 交给句柄自行判断，见 `acp-session.test.ts` 的内置引擎用例）。不改插件清单、
+  跨端协议与权限边界；界面入口不变（本机插件引擎任务一直显示压缩入口）。
+- **Node Host**：代码未改。它的 `control_session(compact)`（`apps/host/src/agent/input-queue.mjs` 的 `compactControl`）
+  按会话的 `manualCompact` 放行，所以在线且已上报 `/compact` 的插件引擎会话在 Host 上同样原生压缩；其余情形仍报
+  不支持（Host 没有交接重建），刚恢复、命令名单还没到的会话也可能报不支持。
+- **未覆盖**：压缩这一轮自己消耗的 token 不进 Cindy 的用量统计（只有一轮结束的 `done` 才记账，压缩不发 `done`）。
+  引擎在另一台电脑上、分享与 SSH 的插件引擎任务仍不支持手动压缩。
+- **验证**：`acp-session.test.ts` 的「native compaction」用例与 `acpNativeCompaction.test.ts`。2026-11-30 用本机
+  agy 1.5.20 实测：直连 `agy acp` 两轮短对话后发 `/compact`，同一会话 `end_turn`，下一轮仍记得前两轮的内容；
+  再用 maker-core 的 `AcpSession` 连本机 agy，先发约 7,000 token 的填充文字，`compactSession()` 后会话 ID 不变，
+  只出三条后台压缩事件，下一轮上下文由 21,016 降到 14,141 并仍记得内容。完整桌面界面未实测。
 
 

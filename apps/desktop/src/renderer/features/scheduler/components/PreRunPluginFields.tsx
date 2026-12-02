@@ -10,11 +10,8 @@ import { useTranslation } from 'react-i18next';
 
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import {
-  GHOST_CONTROL_POINTS,
-  type GhostControlPointCandidate,
-  type GhostControlPointFailureAction,
-} from '../../../../shared/ghost';
+import { GHOST_CONTROL_POINTS, type GhostControlPointCandidate } from '../../../../shared/ghost';
+import type { PreRunPluginFailureAction } from '@cindy/maker-scheduler';
 
 type PreRunPoint = 'will-schedule-run' | 'will-routine-run' | 'will-start-task';
 
@@ -50,9 +47,9 @@ export function PreRunPluginFields({
 }: {
   point: PreRunPoint;
   pluginId: string;
-  onFailure: GhostControlPointFailureAction;
+  onFailure: PreRunPluginFailureAction;
   onPluginChange(pluginId: string): void;
-  onFailureChange(action: GhostControlPointFailureAction): void;
+  onFailureChange(action: PreRunPluginFailureAction): void;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -103,7 +100,7 @@ export function PreRunPluginFields({
             label={t('scheduler.editor.preRunPlugin.onFailureLabel')}
             value={onFailure}
             options={failureOptions}
-            onValueChange={(value) => onFailureChange(value as GhostControlPointFailureAction)}
+            onValueChange={(value) => onFailureChange(value as PreRunPluginFailureAction)}
           />
         </div>
       </div>

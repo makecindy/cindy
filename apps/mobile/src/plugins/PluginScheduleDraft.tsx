@@ -14,6 +14,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import type { PluginNativeIntent } from "@cindy/device-link";
 import {
+  parseScheduleUnsupportedReason,
+  type ScheduleUnsupportedReason,
+} from "@cindy/maker-shared/schedule-errors";
+import {
   createMobileScheduleDraft,
   buildMobileScheduleInput,
   validateMobileScheduleDraft,
@@ -57,15 +61,23 @@ import {
   type ThemeColors,
 } from "@/theme";
 
+const SCHEDULE_REFUSAL_KEYS = {
+  'agent-location': 'plugins.automationRemoteAgentLocationUnsupported',
+  'desktop-notifications': 'plugins.automationDesktopNotificationUnsupported',
+  'bound-model-selection': 'plugins.automationBoundModelSelectionUnsupported',
+} as const satisfies Record<ScheduleUnsupportedReason, string>;
+
 /** Opening this draft never writes a schedule. Only the native Save gesture may create one. */
 export function PluginScheduleDraft({
   intent,
   deviceId,
   onClose,
+  pushRefreshActive = true,
 }: {
   intent: Extract<PluginNativeIntent, { kind: "schedule" }>;
   deviceId: string;
   onClose(): void;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
     { colors } = useTheme(),
@@ -141,10 +153,12 @@ export function PluginScheduleDraft({
     maker,
     deviceId,
     picker || draft.agentKind === "acp",
+    pushRefreshActive,
   );
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: (picker || !!draft.modelAgentDeviceId) && remoteSupported,
+    pushRefreshActive,
     discoverAll: picker && remoteSupported,
     invoke: link.invoke,
     remoteCatalogs,
@@ -223,8 +237,10 @@ export function PluginScheduleDraft({
           : '';
         const reason = suffix.trimStart();
         const refusal = reason && reason.length < suffix.length ? reason : undefined;
+        const unsupported = refusal && parseScheduleUnsupportedReason(refusal);
+        const localizedRefusal = unsupported ? t(SCHEDULE_REFUSAL_KEYS[unsupported]) : refusal;
         if (refusal) sent.current = false;
-        setSaveError(refusal ?? t("plugins.automationUnconfirmed"));
+        setSaveError(localizedRefusal ?? t("plugins.automationUnconfirmed"));
       }
     } finally {
       if (alive.current) setBusy(false);
