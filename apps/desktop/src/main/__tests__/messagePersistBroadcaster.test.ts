@@ -1,6 +1,6 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
 import { createHash } from 'node:crypto';
-const dbQuery = vi.hoisted(() => vi.fn(async () => [] as { clientId: string }[]));
+const dbQuery = vi.hoisted(() => vi.fn(async (_sql: string, _params?: unknown[]) => [] as { clientId: string }[]));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
@@ -25,7 +25,8 @@ vi.mock('../botTaskReplyResults.js', async (importOriginal) => {
     readTaskResultsForReply: vi.fn(async () => []),
     // 保留真实实现（走测试里的 db 桩）：回退查找的口径由 botTaskReplyResults 的用例钉住。
     findLatestCompletionWakeInCurrentRound: vi.fn(
-      (sessionId: string, db: { query: typeof dbQuery }) => actual.findLatestCompletionWakeInCurrentRound(sessionId, db),
+      (sessionId: string, db: Parameters<typeof actual.findLatestCompletionWakeInCurrentRound>[1]) =>
+        actual.findLatestCompletionWakeInCurrentRound(sessionId, db),
     ),
   };
 });
