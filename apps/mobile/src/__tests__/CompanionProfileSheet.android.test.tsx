@@ -297,6 +297,7 @@ it('keeps Android model Save in the header and submits the same draft action', a
   await renderModels();
   expect(h.sheet.onBack).toBeTypeOf('function');
   expect(h.sheet.trailingAction).toMatchObject({ label: 'devices.common.save', disabled: true });
+  expect(h.sheet.balanceTitleForTrailingAction).toBe(false);
   expect(container.querySelectorAll('[data-testid="companionProfile.models.save"]')).toHaveLength(1);
   expect([...container.querySelectorAll('button')].filter(button => button.textContent === 'devices.companionProfile.save')).toHaveLength(0);
   await act(async () => h.model.onChange({ ...h.model.values, followsDefault: true }));
@@ -327,6 +328,7 @@ it.each(['profile', 'memory', 'permissions', 'avatar'])('moves Android %s Save t
   if (id === 'avatar') await press(byTest('companionProfile.avatar'));
   const saveId = `companionProfile.${id}.save`;
   expect(byTest(saveId)?.closest('header')).toBe(container.querySelector('header'));
+  expect(h.sheet.balanceTitleForTrailingAction).toBe(true);
   expect(byTest(saveId)?.textContent).toBe('devices.common.save');
   expect(byTest(saveId)?.disabled).toBe(true);
   expect(byText('devices.companionProfile.save')).toBeUndefined();
@@ -350,6 +352,7 @@ it.each(['profile', 'memory', 'permissions', 'avatar'])('moves Android %s Save t
   if (id === 'permissions') {
     expect(h.invoke).not.toHaveBeenCalled();
     expect(byTest(saveId)).toBeNull();
+    expect(h.sheet.balanceTitleForTrailingAction).toBe(false);
     await press(byText('Save Changes'));
   }
   expect(h.invoke).toHaveBeenCalledOnce();

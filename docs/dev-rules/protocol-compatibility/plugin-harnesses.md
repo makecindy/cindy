@@ -208,6 +208,11 @@ Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[�
    `AcpAccountError`（消息用 Cindy 稳定码 `[SUBSCRIPTION_ACCOUNT_LIMITED]` / `[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]`，并立即结束这个入口进程，让账号池能换下一个账号），
    运行中的分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`。既有 `-32000` 仍按需要重新登录处理；
    不认识的 `kind` 按普通错误处理；旧 Cindy 忽略 `data`。插件给的 `resetsAt` 是普通任务等重置后自动继续的唯一时间来源，不解析插件错误原文。
+   例外（2026-12-02，Slack 用户反馈）：agy 对没有产品许可的 Google 账号不报 JSON-RPC 错误，而是以 `end_turn` 回一句
+   「⚠ You do not have a valid license of this product. … (#3501)」（Google 的 `SUBSCRIPTION_REQUIRED`，2026-09 起上游反复出现）。
+   回合只含这句锚定警告（以 ⚠ 开头、`(#3501)` 结尾）时，maker-core 改按账号失败结束：reason `acp-auth-required`，消息
+   `The Google account has no valid license for this product.`；账号池照常冷却并改派，电脑和手机按这条消息说明管理员分配许可或个人账号更新后重新登录，
+   仍保留「重新登录」入口。引用这句警告的普通回答不受影响；旧客户端按 `acp-auth-required` 显示通用的重新登录文案。
 5. **拿出的单独供应商**：`providerId` 为 `acp-plugin:<插件实例>:<引擎 id>~<8 位小写字母数字>`。引擎 id 不含 `~`，maker-core
    `acpHarnessKeyFromProviderId` 与新版注册表据此拆出引擎；旧端按引擎键查不到而判为不可用，不会落到其他引擎或账号。
    `maker:list-plugin-engines` 把它列为一项：`key` 为 `<引擎键>~<后缀>`，追加可选 `accountProviderOf`（所属引擎键），沿用引擎的模型与模式，

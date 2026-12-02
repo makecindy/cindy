@@ -302,6 +302,13 @@ function uuidFromBytes(bytes: Uint8Array): string {
  * Electron-agnostic:WebSocket 实现、token、设备信息全部由 host 注入。
  */
 
+/**
+ * 同进程 Agent-Net socket 给本端 DeviceLinkClient 的本地通知（relay-error 帧，`id` 为原 link-open，无 `src`）：
+ * 这条 link-open 写在对端重拨换掉的连接上，可能随它丢了。不是错误、不上 wire，客户端据此决定是否以原请求号重发，
+ * 从不因它 reject 请求；对端发来的同码帧一律忽略。
+ */
+export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
+
 // ─── host 注入契约 ────────────────────────────────────────────────────────────
 
 /** ws 库风格的最小 socket 接口(host 注入 ctor;测试注入 fake) */
@@ -770,6 +777,8 @@ interface PendingRequest {
   retryAfterPeerReset?: () => void;
   /** 仅自建中转建链可在对端启动挑战更新后重送；沿用原 id、签名身份与请求期限。 */
   relayLinkRetry?: { envelope: Envelope; session: object };
+  /** link-open 可在其连接被对端重拨换掉后（LINK_OPEN_LOST）以原 id 重发一次；`resent` 记已重发。 */
+  lostLinkOpen?: { envelope: Envelope; resent: boolean };
   /** 幂等只读请求首次写出后的最大剩余等待毫秒数（仅在协商 read-deadline-v1 后附带在可靠层元数据上）。 */
   readDeadlineAfterWriteMs?: number;
   firstWrittenMonotonicAt?: () => number | undefined;
@@ -913,6 +922,11 @@ interface PeerTransportState {
   lastReplayRemoteStreamId: string | null;
   /** Latest duplicate accept whose confirmation may prove a receive gap. */
   duplicateOpenRepair: { requestId: string; headSeq: number; throughSeq: number } | null;
+  /**
+   * 当前入站链路应答过的 link-open 与原样的 accept 帧；同 id 再到时原样重发（sendLinkAccept）。链路断开即清掉；不看
+   * linkGeneration：互控时出站方向的 accept 也会推进它。
+   */
+  acceptedInboundLinkOpen: { requestId: string; envelope: Envelope } | null;
   /** ACK-paced repair, bounded to the backlog captured by the accepted open. */
   confirmedGapRepair: { awaitingSeq: number; throughSeq: number } | null;
   /** One extra repair per sequence, retained across link resets of this stream. */
@@ -2564,8 +2578,19 @@ export class DeviceLinkClient {
     if (allowClosedLegacyResponse) peer?.unlinkedLegacyResponseIds.delete(requestId);
   }
 
-  /** 被控端:回 link-accept */
-  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): void {
+  /** 被控端:回 link-accept。返回 true 表示这是当前入站链路已应答过的同一 link-open，只原样重发了那个 accept。 */
+  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
+    // 同一 link-open 又到一份（控制端在对端重拨换掉连接后以原 id 重发，原件也送到了）：当前入站链路已为它应答过，
+    // 原样重发那个 accept，不新开链路代次、不丢可丢弃前缀、不再等新的确认。否则 accept 的 transportBaseSeq 被推高，
+    // 控制端只认第一份应答，本端会一直等不到对新基准的确认。
+    const accepted = this.peerTransport.get(dst);
+    const previousAccept = accepted?.acceptedInboundLinkOpen;
+    if (accepted && previousAccept?.requestId === requestId && accepted.linkAcceptedInbound) {
+      if (this.pendingInboundLinkOffers.get(dst)?.requestId === requestId) this.pendingInboundLinkOffers.delete(dst);
+      this.sendBestEffortRoutedEnvelope(previousAccept.envelope);
+      this.log.info(`device-link re-sent link-accept for a repeated link-open src=${shortDeviceRef(dst)} request=${requestId.slice(0, 8)}`);
+      return true;
+    }
     // 只有控制端在 link-open 明确声明过能力时才回显；否则新被控端若
     // 单方面包 transport，旧控制端会把 wrapper 当成普通 InvokeResult/Push。
     const offer = this.pendingInboundLinkOffers.get(dst);
@@ -2591,7 +2616,7 @@ export class DeviceLinkClient {
     }
     this.beginRecoveryTrace(dst, requestId);
     const linkGeneration = peer.linkGeneration + 1;
-    const linkAcceptId = this.sendRoutedEnvelope({
+    const accept: Envelope = {
       v: PROTOCOL_VERSION,
       kind: 'link-accept',
       id: requestId,
@@ -2620,7 +2645,8 @@ export class DeviceLinkClient {
             }
           : {}),
       },
-    }, linkGeneration);
+    };
+    const linkAcceptId = this.sendRoutedEnvelope(accept, linkGeneration);
     this.markPeerRouteOnline(dst, linkGeneration);
     this.logRecoveryStage(dst, 'link-accept-sent');
     if (!peerSupportsLinkConfirm && linkAcceptId) {
@@ -2643,6 +2669,7 @@ export class DeviceLinkClient {
     }
     peer.linkAcceptedInbound = true;
     peer.duplicateOpenRepair = null;
+    peer.acceptedInboundLinkOpen = { requestId, envelope: accept };
     if (peerSupportsReliable) {
       const resume = this.planReliableSendResume(peer);
       this.commitReliableReceiveReady(dst, peer);
@@ -2653,6 +2680,7 @@ export class DeviceLinkClient {
         this.commitReliableSendResume(dst, peer, resume);
       }
     }
+    return false;
   }
 
   /** 被控端:广播转发 push 帧(fire-and-forget;失败由上层缓冲策略兜底) */
@@ -2895,6 +2923,7 @@ export class DeviceLinkClient {
       if (env.kind === 'link-open' && relaySigningSession) {
         pendingRequest.relayLinkRetry = { envelope: { ...env, id }, session: relaySigningSession };
       }
+      if (env.kind === 'link-open') pendingRequest.lostLinkOpen = { envelope: { ...env, id }, resent: false };
       const roundedReadTimeoutMs = Number.isFinite(timeout) ? Math.ceil(timeout) : Number.POSITIVE_INFINITY;
       if (
         env.kind === 'invoke'
@@ -3975,6 +4004,11 @@ export class DeviceLinkClient {
       }
       case 'relay-error': {
         const payload = env.payload as RelayErrorPayload;
+        // 本机 Agent-Net socket 的本地通知，不是错误：决定是否重发，从不 reject；对端（带 src）发来的同码帧忽略。
+        if ((payload?.code as string) === LINK_OPEN_LOST) {
+          if (env.id && !env.src && payload.dst) this.resendLostLinkOpen(env.id, payload.dst);
+          return true;
+        }
         // During a rolling deploy, a newer ingress can advertise signaling while an
         // older provider-share relay hop still rejects the scoped push. It is only
         // this best-effort signal that failed, not the already-open reliable link.
@@ -5583,6 +5617,23 @@ export class DeviceLinkClient {
     this.rejectedSignatureCount = 0;
   }
 
+  /**
+   * 这条 link-open 写在对端重拨换掉的连接上，可能随它丢了；Device Link 只重放可靠帧，没人会再发它（2026-12-01 Nara：
+   * iPhone 挂起恢复后的 link-open 写在电脑已丢弃的连接上，电脑丢弃全部可靠帧直到 30 秒 SYNC_TIMEOUT）。调用方仍在等时
+   * 以原 id 重发一次：已取消（closeLink 不论 link-close 是否发出都先移除 pending）、已回绝、已应答、按任一时钟已过期或
+   * 已重发过的都不发；首次写出时间不变，不延长预算。
+   */
+  private resendLostLinkOpen(id: string, dst: string): void {
+    const pending = this.pending.get(id);
+    const lost = pending?.lostLinkOpen;
+    if (!pending || !lost || lost.resent || pending.dst !== dst || !pending.hasWritten() || pending.expireIfOverdue()) return;
+    lost.resent = true;
+    this.log.info(`device-link re-sending link-open lost with a replaced connection dst=${shortDeviceRef(dst)} request=${id.slice(0, 8)}`);
+    try {
+      this.sendRoutedEnvelope(lost.envelope, pending.linkGeneration);
+    } catch { /* 保留原请求期限，照常等应答或超时。 */ }
+  }
+
   private recoverRelayLinkOpen(dst: string, auth: DeviceLinkFrameAuth): void {
     const challenge = auth.peerChallenge;
     if (!challenge || challenge.state(dst) === 'ready') return;
@@ -6040,6 +6091,7 @@ export class DeviceLinkClient {
       break;
     }
     peer.duplicateOpenRepair = null;
+    peer.acceptedInboundLinkOpen = null;
     peer.confirmedGapRepair = null;
     if (peer.pendingLinkConfirmation?.timer) {
       clearTimeout(peer.pendingLinkConfirmation.timer);
@@ -6081,6 +6133,7 @@ export class DeviceLinkClient {
         lastReplayEpoch: this.connEpoch,
         lastReplayRemoteStreamId: null,
         duplicateOpenRepair: null,
+        acceptedInboundLinkOpen: null,
         confirmedGapRepair: null,
         lastDuplicateOpenRepairSeq: 0,
         lastDuplicateOpenRepairAt: Number.NEGATIVE_INFINITY,

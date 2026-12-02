@@ -757,6 +757,26 @@ describe('MCP App upstream result authorization', () => {
     return { op: 'open-link', url: link!.url, linkId: link!.id };
   }
 
+  // MCP Apps compatibility, unit: a legacy viewer or custom MCP can still
+  // receive RPC failures, but cannot receive an internal navigation event.
+  it.each([
+    { plugin: true, supported: false },
+    { plugin: false, supported: true },
+  ])('rejects an ungranted internal link ($plugin / $supported) without stalling HTTP', async ({ plugin, supported }) => {
+    const f = await fixture('device:phone', plugin);
+    const url = 'cindy://session/target';
+    if (supported) f.host.allowCindyLinks('device:phone', 'task', f.viewId, () => url);
+    await f.dispatch({ jsonrpc: '2.0', id: 5, method: 'ui/open-link', params: { url } });
+    await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+      id: 5, error: expect.objectContaining({ message: 'MCP_APP_INVALID_LINK' }),
+    })), { interval: 1 });
+    expect((await f.poll(0)).some(event => event.openLink)).toBe(false);
+    const web = await returnedLink(f);
+    expect(web.url).toBe('https://example.invalid/');
+    await f.host.authorizeLink('device:phone', 'task', f.viewId, web.linkId);
+    f.host.linkResult('device:phone', 'task', f.viewId, web.linkId, true);
+  });
+
   it.each(['card', 'owner', 'server', 'config'] as const)(
     'rejects remote link authorization after %s revocation following a returned poll',
     async (revocation) => {

@@ -19,6 +19,10 @@ export interface TaskMixedBalanceSource {
   routeId: string | null;
   /** 任务(或下一条消息)用的本机供应商；没绑路由时按它查是不是有几个账号。 */
   providerId: string | null;
+  /** 任务(或下一条消息)当前选中的具体模型：按这个模型筛成员与配额窗口，不拿整个账号或无关来源的综合数代表它。 */
+  modelId?: string | null;
+  /** 当前模型的显示名(用于标题和插件引擎窗口匹配)。 */
+  modelName?: string | null;
   /** 任务是不是正在跑：一轮结束后重读一遍(那一轮刚用掉额度)。 */
   running: boolean;
 }
@@ -32,7 +36,11 @@ function Reader({ source, onChange }: { source: TaskMixedBalanceSource; onChange
     if (wasRunning.current && !source.running) setTurns((value) => value + 1);
     wasRunning.current = source.running;
   }, [source.running]);
-  const balance = useSelectionBalance(source.config, { routeId: source.routeId, providerId: source.providerId }, { enabled: foreground, refreshKey: turns });
+  const balance = useSelectionBalance(
+    source.config,
+    { routeId: source.routeId, providerId: source.providerId, modelId: source.modelId, modelName: source.modelName },
+    { enabled: foreground, refreshKey: turns },
+  );
   // 读得到数、有成员可列的才算；不然指示器照旧写单个账号的。
   const shown = balance && balance.left != null && balance.usageCard ? balance : null;
   // 内容变了才交出去：结果每次算出来都是新的对象，按对象比较会让指示器跟着一直重画。

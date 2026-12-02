@@ -515,6 +515,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
 
   return <>{modelPicker}{voiceSettingsSheet}<CompanionSheet visible={visible && modelStage === 'profile'} onClosed={afterClosed} onClose={dismiss}
       preventDismiss={dirty || busy || !!confirmation || memory.dirty || memory.busy}
+      balanceTitleForTrailingAction={!!headerSavePanel && !isModelPage}
       trailingAction={headerSavePanel ? {
         label: t('devices.common.save'), busy, testID: `companionProfile.${headerSavePanel.id}.save`,
         disabled: !online || !dirty || conflict?.page === page || (!isModelPage && !!headerSavePanel.action?.disabled),
