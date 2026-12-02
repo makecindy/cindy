@@ -20,6 +20,12 @@ import {
   CINDY_REALTIME_PRO_MODEL_ID,
   type RealtimeVoiceModel,
 } from '@/../shared/realtimeVoice';
+import { BILLING_CURRENCY } from '@/../shared/billingCurrency';
+import {
+  getCindyRealtimeTier,
+  resolveCindyRealtimePerMinuteRange,
+  type CindyRealtimeCurrency,
+} from '@cindy/maker-shared';
 import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { SpeechVoicePicker } from './SpeechVoicePicker';
@@ -222,6 +228,19 @@ export function CompanionVoiceOverrideSettings({
     return `${modeLabel} · ${friendlyName} · ${activeGlobal.selection.voice}`;
   }, [globalEffective, t]);
 
+  const billingCurrency: CindyRealtimeCurrency = BILLING_CURRENCY === 'cny' ? 'CNY' : 'USD';
+  const realtimeCostHint = useMemo(() => {
+    if (effectiveMode !== 'realtime') return null;
+    const tier = getCindyRealtimeTier(realtimeSelection?.providerId, realtimeSelection?.modelId);
+    if (!tier) return null;
+    return t(
+      tier === 'pro'
+        ? 'bots.voiceMode.realtime.proOptionHint'
+        : 'bots.voiceMode.realtime.standardOptionHint',
+      { price: resolveCindyRealtimePerMinuteRange(realtimeModel, tier, billingCurrency) },
+    );
+  }, [billingCurrency, effectiveMode, realtimeModel, realtimeSelection?.modelId, realtimeSelection?.providerId, t]);
+
   return (
     <div className="space-y-4 pt-3" aria-busy={loading || saving}>
       {/* Global voice summary banner */}
@@ -233,6 +252,11 @@ export function CompanionVoiceOverrideSettings({
           <p className="truncate text-12 text-[var(--text-secondary)]">
             {loading ? t('bots.voiceMode.status.loading') : globalModelSummary}
           </p>
+          {!loading && realtimeCostHint ? (
+            <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
+              {realtimeCostHint}
+            </p>
+          ) : null}
         </div>
         {onOpenGlobalVoiceSettings ? (
           <Button

@@ -1,4 +1,5 @@
 import type { AgentKind } from '@cindy/model-providers';
+import type { CindyRealtimePerMinuteEstimate } from '@cindy/maker-shared';
 import { GLM_REALTIME_FLASH } from './glmRealtimeDiscovery.js';
 import { alibabaSystemVoices } from './alibabaSpeechVoices.js';
 import { normalizeSpeechVoiceId, type SpeechVoice } from './voiceConversation.js';
@@ -45,6 +46,8 @@ export type RealtimeVoiceModel = {
   pickerVisible?: boolean;
   systemVoices?: SpeechVoice[];
   hasCustomVoiceCatalog?: boolean;
+  /** Live per-minute cost estimate derived from Gateway pricing when available. */
+  estimatedPerMinute?: CindyRealtimePerMinuteEstimate;
 };
 export type RealtimePlaybackPosition = { itemId: string; playedMs: number };
 export type RealtimeVoiceEvent =

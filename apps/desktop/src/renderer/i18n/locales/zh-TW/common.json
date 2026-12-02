@@ -14049,7 +14049,10 @@
         "add": "新增即時語音模型",
         "off": "使用語音合成",
         "proTitle": "即時語音 Pro",
-        "proCostHint": "進階方案（Pro）提供更強的口語理解與指令遵循能力，單價高於標準方案，費用依實際用量由個人或企業額度承擔。",
+        "standardCostHint": "標準方案回應快、費用較低，通常約 {{price}} / 分鐘（依實際 token 用量計費，隨對話密度與時長浮動）。",
+        "proCostHint": "進階方案（Pro）口語理解與指令遵循更強，通常約 {{price}} / 分鐘（依實際 token 用量計費，單價高於標準方案，隨對話密度與時長浮動）。",
+        "standardOptionHint": "通常約 {{price}} / 分鐘 · 標準方案，回應快、依實際用量計費",
+        "proOptionHint": "通常約 {{price}} / 分鐘 · 進階方案，理解與指令遵循更強、依實際用量計費",
         "byokHint": "亦支援自備 OpenAI、阿里雲百煉、智譜 GLM 或相容的 API 中轉服務的 API Key。",
         "manageByok": "自備 API Key"
       },

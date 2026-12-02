@@ -14100,7 +14100,10 @@
         "add": "Echtzeit-Audiomodelle hinzufügen",
         "off": "Sprachsynthese verwenden",
         "proTitle": "Echtzeit-Sprache Pro",
-        "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung zu einem höheren Nutzungstarif auf eigene Kosten.",
+        "standardCostHint": "Die Standard-Stufe reagiert schnell und ist günstiger, typischerweise ca. {{price}}/Min. (Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
+        "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung, typischerweise ca. {{price}}/Min. (höherer Tarif als Standard, Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
+        "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
+        "proOptionHint": "Ca. {{price}}/Min. · Pro-Stufe, besseres Verständnis, nutzungsbasiert",
         "byokHint": "Du kannst auch deinen eigenen API-Schlüssel nutzen (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM oder kompatible Proxys).",
         "manageByok": "Eigener API-Schlüssel"
       },

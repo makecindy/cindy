@@ -14211,7 +14211,10 @@
         "add": "Ajouter des modèles audio en temps réel",
         "off": "Utiliser la synthèse vocale",
         "proTitle": "Voix en temps réel Pro",
-        "proCostHint": "Le niveau Pro offre une meilleure compréhension vocale et un suivi plus précis à un tarif plus élevé facturé selon votre consommation.",
+        "standardCostHint": "Le niveau standard offre une réponse rapide à moindre coût, généralement autour de {{price}}/min (facturé selon la consommation réelle de tokens ; varie selon la densité et la durée de l’échange).",
+        "proCostHint": "Le niveau Pro offre une meilleure compréhension vocale et un suivi plus précis, généralement autour de {{price}}/min (facturé selon la consommation réelle de tokens à un tarif plus élevé que le standard ; varie selon la densité et la durée de l’échange).",
+        "standardOptionHint": "Env. {{price}}/min · Niveau standard, réponse rapide, facturé à l’usage",
+        "proOptionHint": "Env. {{price}}/min · Niveau Pro, meilleure compréhension, facturé à l’usage",
         "byokHint": "Vous pouvez aussi utiliser votre propre clé API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxys compatibles).",
         "manageByok": "Clé API personnelle"
       },

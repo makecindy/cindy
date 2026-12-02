@@ -156,6 +156,17 @@ function toRemoteModelOption(model: RealtimeVoiceModel): RemoteVoiceCallModelOpt
     protocolLocked: model.protocolLocked,
     ...(model.pickerVisible !== undefined ? { pickerVisible: model.pickerVisible } : {}),
     systemVoices,
+    ...(model.estimatedPerMinute
+      ? {
+          estimatedPerMinute: {
+            currency: model.estimatedPerMinute.currency,
+            min: model.estimatedPerMinute.min,
+            max: model.estimatedPerMinute.max,
+            rangeLabel: model.estimatedPerMinute.rangeLabel,
+            source: model.estimatedPerMinute.source,
+          },
+        }
+      : {}),
   };
 }
 

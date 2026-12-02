@@ -14049,7 +14049,10 @@
         "add": "增实时声模型",
         "off": "用语音合成",
         "proTitle": "实时语音·上阶",
-        "proCostHint": "上阶之选，听辨解意尤精，资费高于常阶，悉按实耗自计。",
+        "standardCostHint": "常阶应答迅捷而费省，通常约每分钟 {{price}}（按实际 token 用量计费，随对话疏密与时长浮动）。",
+        "proCostHint": "上阶（Pro）听辨解意尤精，通常约每分钟 {{price}}（按实际 token 用量计费，单价高于常阶，随对话疏密与时长浮动）。",
+        "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
+        "proOptionHint": "通常约每分钟 {{price}} · 上阶，听辨解意尤精、按实耗计费",
         "byokHint": "亦许自备 OpenAI、阿里云百炼、智谱 GLM 及诸兼容驿站之密钥。",
         "manageByok": "自备密钥"
       },

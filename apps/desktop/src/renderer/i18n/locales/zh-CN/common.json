@@ -14049,7 +14049,10 @@
         "add": "添加实时语音模型",
         "off": "使用语音合成",
         "proTitle": "实时语音 Pro",
-        "proCostHint": "进阶档（Pro）提供更强的口语理解和指令遵循能力，单价高于标准档，费用按实际用量由个人或企业额度承担。",
+        "standardCostHint": "标准档响应快、费用更低，通常约 {{price}} / 分钟（按实际 token 用量计费，随对话密度和时长浮动）。",
+        "proCostHint": "进阶档（Pro）口语理解和指令遵循更强，通常约 {{price}} / 分钟（按实际 token 用量计费，单价高于标准档，随对话密度和时长浮动）。",
+        "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
+        "proOptionHint": "通常约 {{price}} / 分钟 · 进阶档，理解与指令遵循更强、按实际用量计费",
         "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
         "manageByok": "自带 API Key"
       },

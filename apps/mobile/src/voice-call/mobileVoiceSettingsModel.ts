@@ -3,6 +3,7 @@ import {
   REMOTE_CINDY_REALTIME_PRO_MODEL_ID,
   voiceModelKey,
   type RemoteVoiceCallModelOption,
+  type RemoteVoiceCallPerMinuteEstimate,
   type RemoteVoiceCallProtocol,
   type RemoteVoiceCallSelection,
   type RemoteVoiceCallSettingsResult,
@@ -248,6 +249,50 @@ export function isRemoteVoiceSettingsV2(result: RemoteVoiceCallSettingsResult): 
   return result.globalMode !== undefined;
 }
 
+function parseRemotePerMinuteEstimate(
+  raw: unknown,
+): RemoteVoiceCallPerMinuteEstimate | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const candidate = raw as Partial<RemoteVoiceCallPerMinuteEstimate>;
+  if (candidate.currency !== 'CNY' && candidate.currency !== 'USD') return undefined;
+  if (
+    typeof candidate.min !== 'number' ||
+    !Number.isFinite(candidate.min) ||
+    candidate.min < 0 ||
+    typeof candidate.max !== 'number' ||
+    !Number.isFinite(candidate.max) ||
+    candidate.max < candidate.min
+  ) {
+    return undefined;
+  }
+  if (
+    typeof candidate.rangeLabel !== 'string' ||
+    !candidate.rangeLabel.trim() ||
+    candidate.rangeLabel.length > 64
+  ) {
+    return undefined;
+  }
+  const source =
+    candidate.source === 'live' || candidate.source === 'fallback' ? candidate.source : undefined;
+  return {
+    currency: candidate.currency,
+    min: candidate.min,
+    max: candidate.max,
+    rangeLabel: candidate.rangeLabel.trim(),
+    ...(source ? { source } : {}),
+  };
+}
+
+function sanitizeRemoteVoiceModelOption(
+  model: RemoteVoiceCallModelOption,
+): RemoteVoiceCallModelOption {
+  if (!model || typeof model !== 'object' || !('estimatedPerMinute' in model)) return model;
+  const estimatedPerMinute = parseRemotePerMinuteEstimate(model.estimatedPerMinute);
+  if (estimatedPerMinute) return { ...model, estimatedPerMinute };
+  const { estimatedPerMinute: _dropped, ...rest } = model;
+  return rest;
+}
+
 export function parseRemoteVoiceSettingsResult(
   raw: unknown,
 ): RemoteVoiceCallSettingsResult | null {
@@ -255,7 +300,7 @@ export function parseRemoteVoiceSettingsResult(
   const record = raw as Partial<RemoteVoiceCallSettingsResult>;
   if (!Array.isArray(record.models)) return null;
   const parsed: RemoteVoiceCallSettingsResult = {
-    models: record.models,
+    models: record.models.map(sanitizeRemoteVoiceModelOption),
     selection: record.selection ?? null,
     previousSelection: record.previousSelection ?? null,
     resolvedDefault: record.resolvedDefault ?? null,

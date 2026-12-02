@@ -14099,7 +14099,10 @@
         "add": "Tambah model audio real-time",
         "off": "Pakai sintesis suara",
         "proTitle": "Suara real-time Pro",
-        "proCostHint": "Tingkat Pro menawarkan pemahaman ucapan dan kepatuhan instruksi yang lebih kuat dengan tarif penggunaan lebih tinggi yang ditagihkan ke akunmu.",
+        "standardCostHint": "Tingkat Standar menawarkan respons cepat dengan biaya lebih rendah, biasanya sekitar {{price}}/menit (ditagih berdasarkan pemakaian token aktual; bervariasi sesuai kepadatan percakapan dan durasi).",
+        "proCostHint": "Tingkat Pro menawarkan pemahaman ucapan dan kepatuhan instruksi yang lebih kuat, biasanya sekitar {{price}}/menit (ditagih berdasarkan pemakaian token aktual dengan tarif lebih tinggi dari Standar; bervariasi sesuai kepadatan percakapan dan durasi).",
+        "standardOptionHint": "Sekitar {{price}}/menit · Tingkat Standar, respons cepat, sesuai pemakaian",
+        "proOptionHint": "Sekitar {{price}}/menit · Tingkat Pro, pemahaman lebih kuat, sesuai pemakaian",
         "byokHint": "Kamu juga bisa memakai API key sendiri (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, atau Proxy yang kompatibel).",
         "manageByok": "Bawa API key sendiri"
       },

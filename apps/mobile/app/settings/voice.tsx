@@ -22,6 +22,12 @@ import {
   type RemoteVoiceCallSpeechSelection,
   type RemoteVoiceCallVoiceOption,
 } from '@cindy/device-link';
+import {
+  resolveCindyRealtimePerMinuteRange,
+  type CindyRealtimeCurrency,
+} from '@cindy/maker-shared';
+import { useAuth } from '@/auth/AuthContext';
+import { getActiveMobileSessionRealm } from '@/config/env';
 import { Text, TextInput } from '@/components/AppText';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
@@ -113,10 +119,13 @@ export default function VoiceSettingsScreen() {
   const params = useLocalSearchParams<{ deviceId?: string | string[] }>();
   const requestedDeviceId = readParamString(params.deviceId);
   const { t } = useTranslation();
+  const { accountGeneration } = useAuth();
   const { colors, mode } = useTheme();
   const { selected: wallpaper } = useAppWallpaper();
   const styles = useThemedStyles(makeStyles);
   const { invoke, openLink } = useDeviceLink();
+  const billingCurrency: CindyRealtimeCurrency =
+    accountGeneration >= 0 && getActiveMobileSessionRealm() === 'cn' ? 'CNY' : 'USD';
   const { desktopDevices } = useSettingsDeviceDirectory();
   const floatingTopInset = useMobileVoiceFloatingTopInset();
   const speakerFilter = useSyncExternalStore(
@@ -407,6 +416,25 @@ export default function VoiceSettingsScreen() {
     [t],
   );
 
+  const formatRealtimeModelSubtitle = useCallback(
+    (model: RemoteVoiceCallModelOption): string | null => {
+      const alias = isCindyGatewayAlias(model.providerId, model.id);
+      if (alias === 'standard') {
+        return t('message.voiceCall.settings.cindyStandardHint', {
+          price: resolveCindyRealtimePerMinuteRange(model, 'standard', billingCurrency),
+        });
+      }
+      if (alias === 'pro') {
+        return t('message.voiceCall.settings.cindyProHint', {
+          price: resolveCindyRealtimePerMinuteRange(model, 'pro', billingCurrency),
+        });
+      }
+      if (model.providerId !== 'xd') return t('message.voiceCall.settings.byokBadge');
+      return null;
+    },
+    [billingCurrency, t],
+  );
+
   const formatSpeechModelTitle = useCallback(
     (model: Pick<RemoteVoiceCallSpeechModelOption, 'providerId' | 'providerName' | 'name'>) => {
       const provider =
@@ -534,6 +562,7 @@ export default function VoiceSettingsScreen() {
           {visibleRealtimeModels.map((model) => {
             const key = remoteVoiceModelKey(model);
             const selected = selectedKey === key;
+            const subtitle = formatRealtimeModelSubtitle(model);
             return (
               <Pressable
                 key={`rt-${key}`}
@@ -555,6 +584,9 @@ export default function VoiceSettingsScreen() {
                   <Text style={styles.rowTitle} numberOfLines={1}>
                     {formatRealtimeModelTitle(model)}
                   </Text>
+                  {subtitle ? (
+                    <Text style={styles.rowSubtitle}>{subtitle}</Text>
+                  ) : null}
                 </View>
                 {selected ? (
                   <Check

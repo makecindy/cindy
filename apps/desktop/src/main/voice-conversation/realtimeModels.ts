@@ -1,6 +1,11 @@
 import { GLM_API_BASE, GLM_REALTIME_FLASH, hasGlmFlashDiscovery, isGlmPresetRoute } from '../../shared/glmRealtimeDiscovery.js';
 import { realtimeSocketUrl, realtimeHeaders } from './realtimeProtocol.js';
 import {
+  estimateRealtimePerMinuteFromModelPricing,
+  getCindyRealtimeTier,
+  type RealtimeVoicePricingInput,
+} from '@cindy/maker-shared';
+import {
   BUNDLED_CATALOG,
   isLoopbackProviderUrl,
   isModelVisible,
@@ -71,8 +76,22 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
       // Version only Gateway Realtime; BYOK keeps its explicitly configured API prefix.
       const trimmedPath = base.pathname.replace(/\/+$/, '');
       base.pathname = trimmedPath.endsWith('/v1') ? trimmedPath : `${trimmedPath}/v1`;
-      const addGatewayBinding = (id: string, name: string, pickerVisible: boolean) => {
+      const gatewayModelById = new Map(
+        (deps.gatewayModels ?? []).map((entry) => [entry.id, entry] as const),
+      );
+      const addGatewayBinding = (
+        id: string,
+        name: string,
+        pickerVisible: boolean,
+        mediaPricing?: RealtimeVoicePricingInput,
+      ) => {
         if (selection && (selection.agent !== undefined || selection.modelId !== id)) return;
+        const pricingSource = gatewayModelById.get(id) ?? mediaPricing;
+        const estimatedPerMinute =
+          estimateRealtimePerMinuteFromModelPricing(
+            pricingSource,
+            getCindyRealtimeTier('xd', id) ?? undefined,
+          ) ?? undefined;
         result.push({
           model: {
             id,
@@ -82,6 +101,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
             protocol: 'openai-realtime',
             protocolLocked: true,
             pickerVisible,
+            ...(estimatedPerMinute ? { estimatedPerMinute } : {}),
           },
           connection: {
             url: realtimeSocketUrl(base, id, 'openai-realtime'),
@@ -122,7 +142,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
         // or known OpenAI conversational realtime IDs.
         if (declared !== 'openai-realtime' && !isOpenAiConversationalRealtimeModel(media.id, true))
           continue;
-        addGatewayBinding(media.id, media.name, isModelVisible(undefined, media.defaultEnabled));
+        addGatewayBinding(media.id, media.name, isModelVisible(undefined, media.defaultEnabled), media);
       }
       continue;
     }

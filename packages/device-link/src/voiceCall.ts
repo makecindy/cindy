@@ -86,6 +86,14 @@ export type RemoteVoiceCallVoiceOption = {
   name: string;
 };
 
+export type RemoteVoiceCallPerMinuteEstimate = {
+  currency: 'CNY' | 'USD';
+  min: number;
+  max: number;
+  rangeLabel: string;
+  source?: 'live' | 'fallback';
+};
+
 export type RemoteVoiceCallModelOption = {
   id: string;
   name: string;
@@ -96,6 +104,8 @@ export type RemoteVoiceCallModelOption = {
   protocolLocked: boolean;
   pickerVisible?: boolean;
   systemVoices: RemoteVoiceCallVoiceOption[];
+  /** Append-only optional live per-minute estimate computed by the Desktop host. */
+  estimatedPerMinute?: RemoteVoiceCallPerMinuteEstimate;
 };
 
 export type RemoteVoiceCallSpeechModelOption = {

@@ -490,3 +490,49 @@ it('normalizes and persists Cindy AI Gateway realtime preferences without an age
   expect(companionVoicePreference(settings, 'buddy').previousRealtimeSelection).toEqual(gatewaySelection);
   expect(companionVoicePreference(settings, 'buddy').realtimeSelection).toBeUndefined();
 });
+
+it('attaches live per-minute cost estimates from Gateway pricing snapshots onto realtime aliases', () => {
+  const { deps } = gatewayRealtimeFixture([]);
+  const withLivePricing = realtimeModels({
+    ...deps,
+    gatewayModels: [
+      {
+        id: CINDY_REALTIME_MODEL_ID,
+        mode: 'realtime',
+        currency: 'CNY',
+        inputCostPerAudioToken: 0.00007,
+        outputCostPerAudioToken: 0.00014,
+        inputCostPerToken: 0.0000042,
+        outputCostPerToken: 0.0000168,
+        cacheReadInputTokenCost: 0.00000042,
+      },
+      {
+        id: CINDY_REALTIME_PRO_MODEL_ID,
+        mode: 'realtime',
+        currency: 'CNY',
+        costDiscount: 0.5,
+        inputCostPerAudioToken: 0.000224,
+        outputCostPerAudioToken: 0.000448,
+        inputCostPerToken: 0.000028,
+        outputCostPerToken: 0.000168,
+        cacheReadInputTokenCost: 0.0000028,
+      },
+    ],
+  });
+  expect(withLivePricing.find((m) => m.id === CINDY_REALTIME_MODEL_ID)?.estimatedPerMinute).toEqual({
+    tier: 'standard',
+    currency: 'CNY',
+    min: 0.13,
+    max: 0.31,
+    rangeLabel: '¥0.13–¥0.31',
+    source: 'live',
+  });
+  expect(withLivePricing.find((m) => m.id === CINDY_REALTIME_PRO_MODEL_ID)?.estimatedPerMinute).toEqual({
+    tier: 'pro',
+    currency: 'CNY',
+    min: 0.23,
+    max: 0.54,
+    rangeLabel: '¥0.23–¥0.54',
+    source: 'live',
+  });
+});

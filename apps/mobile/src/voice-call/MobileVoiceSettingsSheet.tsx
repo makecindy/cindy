@@ -22,7 +22,13 @@ import {
   type RemoteVoiceCallSpeechModelOption,
   type RemoteVoiceCallVoiceOption,
 } from '@cindy/device-link';
+import {
+  getCindyRealtimeTier,
+  resolveCindyRealtimePerMinuteRange,
+  type CindyRealtimeCurrency,
+} from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
+import { getActiveMobileSessionRealm } from '@/config/env';
 import { Text, TextInput } from '@/components/AppText';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
@@ -85,11 +91,14 @@ function MobileVoiceSettingsSheetContent({
   onOpenGlobalVoiceSettings,
 }: MobileVoiceSettingsSheetProps) {
   const { t } = useTranslation();
+  const { accountGeneration } = useAuth();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const { invoke, openLink } = useDeviceLink();
   const callState = useMobileVoiceCallState();
+  const billingCurrency: CindyRealtimeCurrency =
+    accountGeneration >= 0 && getActiveMobileSessionRealm() === 'cn' ? 'CNY' : 'USD';
 
   const [data, setData] = useState<RemoteVoiceCallSettingsResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -318,12 +327,20 @@ function MobileVoiceSettingsSheetContent({
   const formatModelSubtitle = useCallback(
     (model: RemoteVoiceCallModelOption): string | null => {
       const alias = isCindyGatewayAlias(model.providerId, model.id);
-      if (alias === 'standard') return t('message.voiceCall.settings.cindyStandardHint');
-      if (alias === 'pro') return t('message.voiceCall.settings.cindyProHint');
+      if (alias === 'standard') {
+        return t('message.voiceCall.settings.cindyStandardHint', {
+          price: resolveCindyRealtimePerMinuteRange(model, 'standard', billingCurrency),
+        });
+      }
+      if (alias === 'pro') {
+        return t('message.voiceCall.settings.cindyProHint', {
+          price: resolveCindyRealtimePerMinuteRange(model, 'pro', billingCurrency),
+        });
+      }
       if (model.providerId !== 'xd') return t('message.voiceCall.settings.byokBadge');
       return null;
     },
-    [t],
+    [billingCurrency, t],
   );
 
   const voiceOptions = useMemo(() => {
@@ -623,6 +640,30 @@ function MobileVoiceSettingsSheetContent({
                       <Text style={styles.rowSubtitle} numberOfLines={2}>
                         {[globalModelSummary, (globalMode === 'speech' ? globalSpeechSelection : globalRealtimeSelection)?.voice].filter(Boolean).join(' · ')}
                       </Text>
+                      {effectiveV2Mode === 'realtime' &&
+                      (() => {
+                        const tier = getCindyRealtimeTier(
+                          globalRealtimeSelection?.providerId,
+                          globalRealtimeSelection?.modelId,
+                        );
+                        if (!tier) return null;
+                        return (
+                          <Text style={styles.rowSubtitle}>
+                            {t(
+                              tier === 'pro'
+                                ? 'message.voiceCall.settings.cindyProHint'
+                                : 'message.voiceCall.settings.cindyStandardHint',
+                              {
+                                price: resolveCindyRealtimePerMinuteRange(
+                                  globalRealtimeModel,
+                                  tier,
+                                  billingCurrency,
+                                ),
+                              },
+                            )}
+                          </Text>
+                        );
+                      })()}
                     </View>
                   </View>
                   {onOpenGlobalVoiceSettings ? (

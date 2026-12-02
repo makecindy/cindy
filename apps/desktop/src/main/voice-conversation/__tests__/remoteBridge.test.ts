@@ -351,12 +351,30 @@ describe('RemoteVoiceCallBridge', () => {
           ...(previous ? { previousRealtimeSelection: previous } : {}),
         };
       },
-      realtimeModels: () => [gatewayModel(), proModel, byokModel],
+      realtimeModels: () => [
+        gatewayModel(),
+        {
+          ...proModel,
+          estimatedPerMinute: {
+            tier: 'pro',
+            currency: 'USD',
+            min: 0.06,
+            max: 0.15,
+            rangeLabel: '$0.06–$0.15',
+            source: 'live',
+          },
+        },
+        byokModel,
+      ],
     });
     bridges.push(bridge);
 
     const initial = await bridge.handleInvoke('mobile-1', { op: 'get-settings', botId: 'bot-1' }, () => undefined) as {
-      models: Array<{ id: string; systemVoices: Array<{ id: string }> }>;
+      models: Array<{
+        id: string;
+        systemVoices: Array<{ id: string }>;
+        estimatedPerMinute?: { currency: string; min: number; max: number; rangeLabel: string; source?: string };
+      }>;
       selection: RealtimeVoiceSelection | null;
       resolvedDefault: RealtimeVoiceSelection | null;
     };
@@ -366,6 +384,14 @@ describe('RemoteVoiceCallBridge', () => {
       'gpt-realtime-2',
     ]);
     expect(initial.models[0]!.systemVoices.map((v) => v.id)).toContain('marin');
+    expect(initial.models[1]!.estimatedPerMinute).toEqual({
+      currency: 'USD',
+      min: 0.06,
+      max: 0.15,
+      rangeLabel: '$0.06–$0.15',
+      source: 'live',
+    });
+    expect(initial.models[2]!.estimatedPerMinute).toBeUndefined();
     expect(initial.selection).toBeNull();
     expect(initial.resolvedDefault?.modelId).toBe(CINDY_REALTIME_MODEL_ID);
 

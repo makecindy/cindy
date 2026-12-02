@@ -14049,7 +14049,10 @@
         "add": "실시간 음성 모델 추가",
         "off": "음성 합성 사용",
         "proTitle": "실시간 음성 Pro",
-        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 표준 등급보다 단가가 높고 실제 사용량에 따라 요금이 부과됩니다.",
+        "standardCostHint": "표준 등급은 응답이 빠르고 비용이 낮으며, 보통 분당 약 {{price}} 수준입니다(실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
+        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 보통 분당 약 {{price}} 수준입니다(표준 등급보다 높은 단가로 실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
+        "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
+        "proOptionHint": "약 {{price}}/분 · Pro 등급, 더 높은 이해력·사용량 과금",
         "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
         "manageByok": "자체 API 키"
       },

@@ -21,6 +21,12 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
+  getCindyRealtimeTier,
+  resolveCindyRealtimePerMinuteRange,
+  type CindyRealtimeCurrency,
+} from '@cindy/maker-shared';
+import { BILLING_CURRENCY } from '../../../shared/billingCurrency';
+import {
   CINDY_REALTIME_MODEL_ID,
   CINDY_REALTIME_PRO_MODEL_ID,
   COMPATIBLE_REALTIME_PROTOCOLS,
@@ -266,9 +272,42 @@ export function VoiceConversationGlobalSettingsCard() {
     : null;
   const effectiveRealtimeSpeed =
     rtSpeedDraft ?? activeRealtimeSelection?.speed ?? DEFAULT_OPENAI_REALTIME_SPEED;
-  const isProTier =
-    activeRealtimeSelection?.providerId === 'xd' &&
-    activeRealtimeSelection.modelId === CINDY_REALTIME_PRO_MODEL_ID;
+  const billingCurrency: CindyRealtimeCurrency = BILLING_CURRENCY === 'cny' ? 'CNY' : 'USD';
+  const activeRealtimeTier = getCindyRealtimeTier(
+    activeRealtimeSelection?.providerId,
+    activeRealtimeSelection?.modelId,
+  );
+  const realtimeOptionDescription = useCallback(
+    (model: RealtimeVoiceModel): string | undefined => {
+      const tier = getCindyRealtimeTier(model.providerId, model.id);
+      if (tier === 'standard') {
+        return t('bots.voiceMode.realtime.standardOptionHint', {
+          price: resolveCindyRealtimePerMinuteRange(model, 'standard', billingCurrency),
+        });
+      }
+      if (tier === 'pro') {
+        return t('bots.voiceMode.realtime.proOptionHint', {
+          price: resolveCindyRealtimePerMinuteRange(model, 'pro', billingCurrency),
+        });
+      }
+      return undefined;
+    },
+    [billingCurrency, t],
+  );
+  const realtimeModelHint =
+    activeRealtimeTier === 'pro'
+      ? t('bots.voiceMode.realtime.proCostHint', {
+          price: resolveCindyRealtimePerMinuteRange(selectedRealtimeModel, 'pro', billingCurrency),
+        })
+      : activeRealtimeTier === 'standard'
+        ? t('bots.voiceMode.realtime.standardCostHint', {
+            price: resolveCindyRealtimePerMinuteRange(
+              selectedRealtimeModel,
+              'standard',
+              billingCurrency,
+            ),
+          })
+        : t(voiceInputSettings.conversationRealtimeModel.descriptionKey);
 
   // ── Effective Speech (TTS) state ──────────────────────────────────────
   const speechPreference = speechModelDraft ?? pref.speechSelection;
@@ -392,11 +431,7 @@ export function VoiceConversationGlobalSettingsCard() {
         id={voiceInputSettings.conversationRealtimeModel.targetId}
         wrap
         title={t(voiceInputSettings.conversationRealtimeModel.titleKey)}
-        hint={
-          isProTier
-            ? t('bots.voiceMode.realtime.proCostHint')
-            : t(voiceInputSettings.conversationRealtimeModel.descriptionKey)
-        }
+        hint={realtimeModelHint}
         trailing={
           <div className="flex w-[320px] max-w-full items-center gap-2">
             <Select
@@ -412,6 +447,7 @@ export function VoiceConversationGlobalSettingsCard() {
                       : [m.name, providerDisplayName({ id: m.providerId, name: m.providerName }, t)]
                           .filter(Boolean)
                           .join(' · '),
+                  description: realtimeOptionDescription(m),
                 })),
                 ...(activeRealtimeSelection && !selectedRealtimeModel
                   ? [

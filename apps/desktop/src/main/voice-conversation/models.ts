@@ -26,9 +26,12 @@ import { gatewayReferenceSpeechVoices, referenceSpeechVoices } from '../../share
 import type { SpeechConnection } from './speech.js';
 import { openRouterSpeechBaseUrl } from './openrouter.js';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
+import type { XdGatewayModelInfo } from '../maker-host/active-catalog.js';
 
 export type SpeechCatalogDeps = {
   catalog: Catalog;
+  /** Optional raw Gateway `/models` snapshot for live per-minute realtime pricing. */
+  gatewayModels?: readonly XdGatewayModelInfo[];
   gatewayAllowed: boolean;
   disabled(providerId: string, modelId: string): boolean;
   visibilityOverride?(agent: AgentKind, providerId: string, modelId: string): boolean | undefined;

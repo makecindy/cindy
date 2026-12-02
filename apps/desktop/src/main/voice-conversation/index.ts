@@ -13,7 +13,7 @@ import {
   normalizeSpeechModelSelection,
   type VoiceConversationPreference,
 } from '../../shared/voiceConversation.js';
-import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { getActiveCatalog, getXdGatewayModels } from '../maker-host/active-catalog.js';
 import { readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken } from '../maker-host/generic-oauth.desktop.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import { getProviderSecretStore, readCustomProviderKey } from '../secrets/providerSecretStore.js';
@@ -162,6 +162,7 @@ export function registerVoiceConversationIpc(deps: {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
     return {
       catalog: getActiveCatalog(),
+      gatewayModels: getXdGatewayModels(),
       gatewayAllowed: getAppCapabilities().canUseCindyGateway,
       disabled: isProviderModelRouteDisabled,
       visibilityOverride: getModelVisibilityOverride,

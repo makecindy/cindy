@@ -227,3 +227,24 @@ it('uses the host model identity for custom speech voice overrides', () => {
   expect(speechModelCompatibilityKey(selection)).toBe('["elevenlabs","codex","multilingual_v2"]');
   expect(speechModelCompatibilityKey({ ...selection, agent: 'claude-code' })).not.toBe(speechModelCompatibilityKey(selection));
 });
+
+it('preserves valid live per-minute estimates and drops malformed ones in settings payloads', () => {
+  const validEstimate = {
+    currency: 'CNY' as const,
+    min: 0.13,
+    max: 0.31,
+    rangeLabel: '¥0.13–¥0.31',
+    source: 'live' as const,
+  };
+  const parsed = parseRemoteVoiceSettingsResult({
+    models: [
+      { ...cindyStandard, estimatedPerMinute: validEstimate },
+      { ...cindyPro, estimatedPerMinute: { currency: 'EUR', min: -1, max: 0, rangeLabel: '' } },
+    ],
+    selection: null,
+    previousSelection: null,
+    resolvedDefault: null,
+  });
+  expect(parsed?.models[0]?.estimatedPerMinute).toEqual(validEstimate);
+  expect(parsed?.models[1]?.estimatedPerMinute).toBeUndefined();
+});

@@ -79,3 +79,15 @@ export * from './userBubbleAppearance.js';
 export type { BotDmThreadSummary } from './botDmThread.js';
 
 export { parseOutputLimitDetails, isReasoningDominatedOutputLimit, type OutputLimitDetails } from './outputLimitError.js';
+export {
+  estimateRealtimePerMinuteFromModelPricing,
+  getCindyRealtimeTier,
+  formatCindyRealtimePerMinuteRange,
+  resolveCindyRealtimePerMinuteRange,
+  getCindyRealtimePerMinuteEstimate,
+  type CindyRealtimeTier,
+  type CindyRealtimeCurrency,
+  type CindyRealtimePerMinuteEstimate,
+  type RealtimeDisplayPricingItem,
+  type RealtimeVoicePricingInput,
+} from './realtimeVoicePricing.js';
