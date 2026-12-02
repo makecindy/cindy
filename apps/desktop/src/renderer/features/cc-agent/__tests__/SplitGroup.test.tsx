@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { ApiError } from '@/lib/httpClient';
 import { SplitGroup } from '../SplitGroup';
 import { getSplitPanes, splitGroupStore } from '../splitGroupStore';
+import { useSplitPaneRouteActivation } from '../splitPaneFocus';
 
 const {
   deferredRouteActionMock,
@@ -59,6 +60,28 @@ vi.mock('@/lib/sessionBatchRead', () => ({
     catch (error) { return { sessionId, errorCode: (error as { code?: string }).code }; }
   })),
 }));
+
+// The real split group supplies activation to a companion chat; the child stands
+// in for its model-settings action without loading the entire chat runtime.
+vi.mock('../../bots/CompanionSplitPane', () => ({
+  default: ({ target, children }: {
+    target: string;
+    children: (title: string, route: string, chat: ReactNode) => ReactNode;
+  }) => children('Buddy', target, <CompanionSettingsAction target={target} />),
+}));
+
+function CompanionSettingsAction({ target }: { target: string }) {
+  const activate = useSplitPaneRouteActivation();
+  return (
+    <button
+      type="button"
+      data-split-pane-route-action=""
+      onClick={() => activate?.(`${target}/session/bot-chat?settings=1&settingsPage=model`)}
+    >
+      Model settings
+    </button>
+  );
+}
 
 vi.mock('../CCAgentSessionView', () => ({
   CCAgentSessionView: ({
@@ -584,6 +607,28 @@ describe('SplitGroup', () => {
     expect(routeActionMock).toHaveBeenCalledTimes(1);
     expect(resolveSessionRouteMock).not.toHaveBeenCalled();
     expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  // #12375, unit: clicking a background companion's settings action must
+  // activate that same pane with the model-page route, retaining both panes.
+  it('opens model settings from an inactive companion pane', async () => {
+    act(() => {
+      splitGroupStore.addSession('/bots/bot-1', 'session-a', 'right');
+    });
+    renderSplitGroup('session-a');
+    const action = await screen.findByRole('button', { name: 'Model settings' });
+
+    await act(async () => {
+      fireEvent.focus(action);
+      fireEvent.pointerDown(action, { button: 0 });
+      fireEvent.click(action);
+      await Promise.resolve();
+    });
+
+    expect(navigateMock).toHaveBeenCalledOnce();
+    expect(navigateMock).toHaveBeenCalledWith('/bots/bot-1/session/bot-chat?settings=1&settingsPage=model');
+    expect(getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId))
+      .toEqual(['session-a', '/bots/bot-1']);
   });
 
   it('新的 pane 路由主权会取消仍在解析的旧焦点请求', async () => {
