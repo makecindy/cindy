@@ -911,4 +911,211 @@ describe('provider share usage store', () => {
     expect(providerShareUsageRangeStart('month', now)).toBe('2026-10-01');
     expect(providerShareUsageRangeStart('7d', now)).toBe('2026-10-01');
   });
+
+  // Unit, production ledger entry: large ledgers must persist hot route/location/usage mutations
+  // through a tiny atomic delta overlay instead of re-serializing the full multi-MB base snapshot,
+  // while preserving restart recovery, compaction on threshold/flush, and legacy v1 format.
+  // Minimal input: 120 seeded base locations + 40 rows, then hot route/cleanup/usage mutations.
+  it('persists large-ledger hot mutations via atomic delta overlay and compacts on threshold and flush', async () => {
+    const now = new Date(2026, 9, 27, 12).getTime();
+    const file = path.join(dir, 'large-ledger.json');
+    const deltaFile = `${file}.delta.json`;
+    const baseRoute = directRoute(now);
+    const seedLocations = Array.from({ length: 120 }, (_, i) => ({
+      ...baseRoute,
+      sessionId: `seed-task-${i}`,
+      committedAt: now - 60_000,
+    }));
+    const seedRows = Array.from({ length: 40 }, (_, i) => ({
+      day: '2026-10-27',
+      shareId: 'share-1',
+      memberId: `seed-member-${i}`,
+      kind: 'codex',
+      providerId: 'openai',
+      model: 'gpt',
+      turns: 2,
+      inputTokens: 20,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+      sdkCostUsd: 0.01,
+      lastAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      rows: seedRows,
+      directTaskLocations: seedLocations,
+      directCleanupTargets: [{ ...baseRoute, cleanupEpoch: 1 }],
+    }));
+    const baseBytes = fs.statSync(file).size;
+    expect(baseBytes).toBeGreaterThan(20_000);
+
+    const store = createProviderShareUsageStore(file, { now: () => now, maxDeltaEntries: 6 });
+    const writeFileSpy = vi.spyOn(fsp, 'writeFile');
+
+    // First write on a legacy base without snapshotId stamps snapshotId once onto base.
+    const route1 = { ...baseRoute, sessionId: 'hot-1', generation: '11111111-1111-4111-8111-111111111112' };
+    await store.registerDirectReceiptRoute(route1);
+    const firstWriteBytes = Buffer.byteLength(String(writeFileSpy.mock.calls[0]?.[1] ?? ''), 'utf8');
+    expect(firstWriteBytes).toBeGreaterThan(Math.floor(baseBytes * 0.8));
+    writeFileSpy.mockClear();
+
+    // Subsequent hot writes must hit the tiny atomic delta overlay, never rewriting the full base.
+    await store.commitDirectReceiptRoute(route1);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+    expect(writeFileSpy).toHaveBeenCalledTimes(1);
+    const deltaWritePath = String(writeFileSpy.mock.calls[0]?.[0] ?? '');
+    const deltaWriteBytes = Buffer.byteLength(String(writeFileSpy.mock.calls[0]?.[1] ?? ''), 'utf8');
+    expect(deltaWritePath).toContain(`${path.basename(deltaFile)}.`);
+    expect(deltaWriteBytes).toBeLessThan(Math.floor(firstWriteBytes / 8));
+
+    // Record usage + revoke route in delta mode and verify full state survives restart WITHOUT flush.
+    expect(await store.recordDirectReceipt(route1.ownerScope, route1.ownerDeviceId, route1.executorDeviceId, {
+      ...route1,
+      usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      samples: [sample('gpt', 17, 9)],
+    })).toBe(true);
+    await store.markDirectReceiptRouteRevoked(route1);
+
+    const restarted = createProviderShareUsageStore(file, { now: () => now, maxDeltaEntries: 6 });
+    expect(restarted.findDirectTaskLocation(route1)).toMatchObject({ sessionId: 'hot-1', executorDeviceId: 'member-pc-1' });
+    expect(restarted.findDirectTaskLocation({ ...baseRoute, sessionId: 'seed-task-119' })).not.toBeNull();
+    expect(restarted.listActiveDirectReceiptRoutes(route1.ownerScope)).toEqual([]);
+    expect(restarted.query(new Set(['share-1']), 'all').find((m) => m.memberId === route1.memberId)?.models[0])
+      .toMatchObject({ inputTokens: 17, outputTokens: 9 });
+    // Deduplication ID persisted in delta must reject replays after restart.
+    expect(await restarted.recordDirectReceipt(route1.ownerScope, route1.ownerDeviceId, route1.executorDeviceId, {
+      ...route1,
+      usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      samples: [sample('gpt', 17, 9)],
+    })).toBe(false);
+
+    // Exceeding maxDeltaEntries compacts back into the base file and removes the delta file.
+    const baseSnapshotBefore = JSON.parse(fs.readFileSync(file, 'utf8')).snapshotId;
+    for (let i = 2; i <= 5; i++) {
+      const next = {
+        ...baseRoute,
+        sessionId: `hot-${i}`,
+        generation: `11111111-1111-4111-8111-11111111111${i}`,
+      };
+      await restarted.registerDirectReceiptRoute(next);
+      await restarted.commitDirectReceiptRoute(next);
+    }
+    const baseSnapshotAfter = JSON.parse(fs.readFileSync(file, 'utf8')).snapshotId;
+    expect(baseSnapshotAfter).not.toBe(baseSnapshotBefore);
+
+    // Explicit flush compacts any remaining delta and leaves a single clean v1 base file.
+    await restarted.flush();
+    expect(fs.existsSync(deltaFile)).toBe(false);
+    const finalDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(finalDisk.version).toBe(1);
+    expect(finalDisk.directTaskLocations).toHaveLength(125);
+  });
+
+  // Unit, production ledger entry: delta mode must preserve rollback atomicity, fail closed on
+  // corrupt/orphan delta, recover cleanupPersistenceFailed, and ignore superseded/downgraded deltas.
+  it('preserves rollback, fail-closed safety, and crash/downgrade compatibility in delta mode', async () => {
+    const now = new Date(2026, 9, 27, 12).getTime();
+    const file = path.join(dir, 'delta-safety.json');
+    const deltaFile = `${file}.delta.json`;
+    const baseRoute = directRoute(now);
+    const seedLocations = Array.from({ length: 80 }, (_, i) => ({
+      ...baseRoute,
+      sessionId: `seed-${i}`,
+      committedAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      rows: [],
+      directTaskLocations: seedLocations,
+      directCleanupTargets: [{ ...baseRoute, cleanupEpoch: 1 }],
+    }));
+
+    const store = createProviderShareUsageStore(file, { now: () => now });
+    const route = { ...baseRoute, sessionId: 'delta-tx', generation: '22222222-2222-4222-8222-222222222221' };
+    await store.registerDirectReceiptRoute(route); // stamps snapshotId on base
+
+    // 1. Failed delta rename during commit must neither publish in memory nor corrupt delta or lose dirty usage.
+    store.record('share-1', 'guest-1', { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [sample('gpt', 5, 2)] });
+    const renameSpy = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('delta rename denied'));
+    await expect(store.commitDirectReceiptRoute(route)).rejects.toThrow('delta rename denied');
+    expect(store.findDirectTaskLocation(route)).toBeNull();
+    expect(fs.existsSync(deltaFile)).toBe(false);
+    await store.commitDirectReceiptRoute(route);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+    expect(createProviderShareUsageStore(file, { now: () => now }).query(new Set(['share-1']), 'all')[0]?.models[0])
+      .toMatchObject({ inputTokens: 5, outputTokens: 2 });
+
+    // 2. Failed delta cleanup write sets cleanupPersistenceFailed; retry forces full base persistence.
+    renameSpy.mockRejectedValueOnce(new Error('delta cleanup denied'));
+    await expect(store.enqueueDirectCleanup(route.ownerScope, (t) => t.memberId === route.memberId)).rejects.toThrow('delta cleanup denied');
+    expect(store.findDirectTaskLocation(route)).toBeNull();
+    await store.enqueueDirectCleanup(route.ownerScope, (t) => t.memberId === route.memberId);
+    expect(fs.existsSync(deltaFile)).toBe(false);
+    const afterCleanup = createProviderShareUsageStore(file, { now: () => now });
+    expect(afterCleanup.findDirectTaskLocation(route)).toBeNull();
+    expect(afterCleanup.listPendingDirectCleanup(route.ownerScope)).toHaveLength(1);
+
+    // 3. Corrupt delta fails closed without overwriting disk and recovers on the same store once repaired.
+    const baseSnapshot = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(deltaFile, '{corrupt-delta');
+    const guarded = createProviderShareUsageStore(file, { now: () => now });
+    expect(() => guarded.listPendingDirectCleanup(route.ownerScope)).toThrow('ledger');
+    await expect(guarded.flush()).rejects.toThrow('ledger');
+    expect(fs.readFileSync(deltaFile, 'utf8')).toBe('{corrupt-delta');
+
+    // 4. Superseded delta (crash between base rename and delta unlink) is ignored safely.
+    fs.writeFileSync(deltaFile, JSON.stringify({
+      version: 1,
+      baseSnapshotId: '99999999-9999-4999-8999-999999999999',
+      directTaskLocations: { set: [{ ...route, committedAt: now }] },
+    }));
+    expect(guarded.findDirectTaskLocation(route)).toBeNull();
+    await guarded.flush();
+    expect(fs.existsSync(deltaFile)).toBe(false);
+
+    // 5. Downgrade rewrite (older client drops snapshotId while leaving old delta) ignores stale delta.
+    fs.writeFileSync(deltaFile, JSON.stringify({
+      version: 1,
+      baseSnapshotId: baseSnapshot.snapshotId,
+      directTaskLocations: { set: [{ ...route, committedAt: now }] },
+    }));
+    const downgradedBase = { ...baseSnapshot };
+    delete downgradedBase.snapshotId;
+    fs.writeFileSync(file, JSON.stringify(downgradedBase));
+    expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(route)).toBeNull();
+
+    // 6. Orphan delta without base file fails closed rather than silently starting empty.
+    fs.rmSync(file, { force: true });
+    expect(() => createProviderShareUsageStore(file, { now: () => now }).query(new Set(['share-1']), 'all')).toThrow('ledger');
+  });
+
+  // Unit, production ledger entry: crash leftovers (<file>.<pid>.<ts>.tmp / delta tmp) must be
+  // swept asynchronously on write/flush without touching disk on read-only paths or active tmps.
+  it('cleans stale tmp leftovers on write/flush without deleting fresh in-flight tmps', async () => {
+    const file = path.join(dir, 'tmp-sweep.json');
+    const store = createProviderShareUsageStore(file);
+    const deadLegacyTmp = `${file}.999999.1700000000000.tmp`;
+    const deadDeltaTmp = `${file}.delta.json.999999.11111111-1111-4111-8111-111111111111.tmp`;
+    const agedSamePidTmp = `${file}.${process.pid}.22222222-2222-4222-8222-222222222222.tmp`;
+    const freshSamePidTmp = `${file}.${process.pid}.33333333-3333-4333-8333-333333333333.tmp`;
+    for (const p of [deadLegacyTmp, deadDeltaTmp, agedSamePidTmp, freshSamePidTmp]) {
+      fs.writeFileSync(p, 'partial');
+    }
+    const oldTime = new Date(Date.now() - 15 * 60_000);
+    fs.utimesSync(agedSamePidTmp, oldTime, oldTime);
+
+    // Read-only query must not touch disk.
+    expect(store.query(new Set(['s']), 'all')).toEqual([]);
+    expect(fs.existsSync(deadLegacyTmp)).toBe(true);
+
+    store.record('s', 'm', { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [sample('gpt', 1, 1)] });
+    await store.flush();
+
+    expect(fs.existsSync(deadLegacyTmp)).toBe(false);
+    expect(fs.existsSync(deadDeltaTmp)).toBe(false);
+    expect(fs.existsSync(agedSamePidTmp)).toBe(false);
+    expect(fs.existsSync(freshSamePidTmp)).toBe(true);
+    expect(fs.existsSync(file)).toBe(true);
+  });
 });
