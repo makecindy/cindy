@@ -1157,6 +1157,28 @@ export function isNewSessionRuntimePending(input: {
 }
 
 /**
+ * 创建失败后恢复的插件引擎选择现在走到哪一步(#14511)。
+ * - `pending`:原引擎所在来源的引擎目录还没读到,继续等待,保持提交保护;
+ * - `unavailable`:该来源的目录已成功读到,但原引擎不在或不可选——提示用户改选,
+ *   仍不静默改用草稿里的内置模型;
+ * - `ready`:原引擎重新可选,恢复正常提交;
+ * - `idle`:没有恢复中的选择,或用户已经换了被控电脑(这份选择不再适用)。
+ * 读取失败不算「引擎不可用」,只有成功读到的目录才能证明它没了。
+ */
+export function resolveRecoveredPluginEngineState(input: {
+  recoveryPending: boolean | undefined;
+  controlledDeviceId: string | null | undefined;
+  selectedDeviceId: string | null | undefined;
+  engineAvailable: boolean;
+  catalogueSettled: boolean;
+}): 'idle' | 'ready' | 'pending' | 'unavailable' {
+  if (input.recoveryPending !== true) return 'idle';
+  if (!input.controlledDeviceId || input.controlledDeviceId !== input.selectedDeviceId) return 'idle';
+  if (input.engineAvailable) return 'ready';
+  return input.catalogueSettled ? 'unavailable' : 'pending';
+}
+
+/**
  * 「恢复上次选过的 agent」是否仍待落定:有记忆的 agent、模型尚未落定,且当前设备就是恢复
  * 目标(没有偏好设备 = 不限设备)。
  */

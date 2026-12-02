@@ -494,6 +494,7 @@
     "enterProjectPath": "Introduza o caminho do projeto no computador.",
     "enterModel": "Introduza um modelo.",
     "modelLoading": "A carregar o modelo…",
+    "pluginEngineUnavailable": "Esse motor já não está disponível. Toque para escolher outro.",
     "enterFirstMessageOrAttachment": "Introduza uma primeira mensagem ou adicione um anexo.",
     "noSessionIdReturned": "Não foi possível confirmar que a nova sessão foi criada no computador remoto. Sincronize novamente para verificar.",
     "sessionIdNotAdopted": "A versão do Cindy no computador remoto é incompatível. Atualize-a e tente novamente.",
