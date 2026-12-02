@@ -250,3 +250,36 @@ describe('upgradeForcesCodexModelRefresh', () => {
     expect(upgradeForcesCodexModelRefresh('0.1.153', '0.1.153')).toBe(false);
   });
 });
+
+describe('#14730 review: forceLive 一次性消费与版本标记助手', () => {
+  it('升级强刷成功后消费机会:后续 auth 收口恢复「已有模型」短路', async () => {
+    const refreshLive = vi.fn(async () => true);
+    const coordinator = createCodexModelBackfillCoordinator(makeDeps({
+      hasCodexModels: () => true, forceLive: true, refreshLive,
+    }));
+    await expect(coordinator.request()).resolves.toBe('applied');
+    await expect(coordinator.request()).resolves.toBe('skipped-has-models');
+    expect(refreshLive).toHaveBeenCalledOnce();
+  });
+
+  it('强刷失败不消费机会:重试仍绕过短路(受封顶约束)', async () => {
+    const refreshLive = vi.fn(async () => false);
+    const coordinator = createCodexModelBackfillCoordinator(makeDeps({
+      hasCodexModels: () => true, forceLive: true, refreshLive,
+    }));
+    await expect(coordinator.request()).resolves.toBe('not-applied');
+    await expect(coordinator.request()).resolves.toBe('not-applied');
+    expect(refreshLive).toHaveBeenCalledTimes(2);
+  });
+
+  it('createUpgradeForceLiveFlag: 首次/升级强制并写标记,同版本不强制', async () => {
+    let stored: string | null = null;
+    const write = vi.fn((v: string) => { stored = v; });
+    const store = { read: () => stored, write };
+    const { createUpgradeForceLiveFlag } = await import('../codex-model-backfill.js');
+    expect(createUpgradeForceLiveFlag(store, '0.1.153')).toBe(true);
+    expect(write).toHaveBeenCalledWith('0.1.153');
+    expect(createUpgradeForceLiveFlag(store, '0.1.153')).toBe(false);
+    expect(createUpgradeForceLiveFlag(store, '0.1.154')).toBe(true);
+  });
+});

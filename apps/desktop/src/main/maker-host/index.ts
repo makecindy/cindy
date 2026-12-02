@@ -90,7 +90,7 @@ import {
 } from './active-catalog.js';
 import {
   createCodexModelBackfillCoordinator,
-  upgradeForcesCodexModelRefresh,
+  createUpgradeForceLiveFlag,
   type CodexModelBackfillCoordinator,
 } from './codex-model-backfill.js';
 import { createOrcaWorkerBridgeMcpProvider, type OrcaBridgeMcpDeps } from '@cindy/orca-workflow';
@@ -3043,20 +3043,25 @@ export function getMaker(): Maker {
     // 「已有模型就跳过」,升级带来的新模型长期进不了列表。标记先写后拉:每次版本
     // 变化只强制一次,失败重试仍由协调器封顶;同版本内的后续协调器不再强制。
     const backfillVersionMarker = path.join(app.getPath('userData'), 'codex-model-backfill-version');
-    let lastBackfillVersion: string | null = null;
-    try {
-      lastBackfillVersion = fsSync.readFileSync(backfillVersionMarker, 'utf8').trim() || null;
-    } catch {
-      // 首次运行或标记不可读 → 按无标记处理。
-    }
-    const forceLiveOnUpgrade = upgradeForcesCodexModelRefresh(lastBackfillVersion, app.getVersion());
-    try {
-      fsSync.writeFileSync(backfillVersionMarker, app.getVersion());
-    } catch (err) {
-      desktopMakerLogger.warn('codex model backfill version marker write failed', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+    const forceLiveOnUpgrade = createUpgradeForceLiveFlag({
+      read: () => {
+        try {
+          return fsSync.readFileSync(backfillVersionMarker, 'utf8').trim() || null;
+        } catch {
+          // 首次运行或标记不可读 → 按无标记处理。
+          return null;
+        }
+      },
+      write: (version) => {
+        try {
+          fsSync.writeFileSync(backfillVersionMarker, version);
+        } catch (err) {
+          desktopMakerLogger.warn('codex model backfill version marker write failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
+    }, app.getVersion());
     _codexModelBackfill = createCodexModelBackfillCoordinator({
       hasCodexLogin: () => desktopCodexAuthAdapter.hasCodexOAuthLogin(),
       hasCodexModels: () =>

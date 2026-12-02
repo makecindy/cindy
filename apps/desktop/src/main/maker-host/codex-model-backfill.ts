@@ -87,6 +87,19 @@ export function upgradeForcesCodexModelRefresh(
   return lastSeenVersion !== currentVersion;
 }
 
+/**
+ * 升级强刷的一次性判定 + 标记落盘(#14730)。read/write 注入以便单测覆盖
+ * 首次运行、同版本重启与升级三种行为;fs 胶水留在接线层。
+ */
+export function createUpgradeForceLiveFlag(
+  store: { read(): string | null; write(version: string): void },
+  currentVersion: string,
+): boolean {
+  const force = upgradeForcesCodexModelRefresh(store.read(), currentVersion);
+  store.write(currentVersion);
+  return force;
+}
+
 export interface CodexModelBackfillCoordinator {
   /**
    * 评估并(必要时)执行一次补拉。并发调用复用同一次在途拉取——补拉会 spawn
@@ -132,6 +145,10 @@ export function createCodexModelBackfillCoordinator(
   let liveAttempts = 0;
   let inflight: Promise<CodexBackfillOutcome> | null = null;
   let generation = 0;
+  // 升级强刷是一次性机会:成功(applied)后消费,后续 auth 收口恢复「已有模型」
+  // 短路,避免登录已 live 刷新后又重复拉全量清单(review #14737)。失败不消费,
+  // 重试仍受封顶约束;reset() 只作废在途结果,不恢复已消费的强刷。
+  let forcePending = deps.forceLive === true;
 
   return {
     request(): Promise<CodexBackfillOutcome> {
@@ -142,6 +159,7 @@ export function createCodexModelBackfillCoordinator(
       // 否则会出现「目录没更新但 renderer 收到了 PROVIDER_CHANGED」这种半落地状态。
       const flight = maybeBackfillCodexModels({
         ...deps,
+        forceLive: forcePending,
         onApplied: () => {
           if (generation !== startedAt) {
             deps.log.warn('codex model backfill result dropped: auth boundary changed mid-flight');
@@ -153,6 +171,7 @@ export function createCodexModelBackfillCoordinator(
         .then((outcome) => {
           // 换代后的结果不再计入这一代的失败额度:新边界要有完整的重试机会。
           if (generation !== startedAt) return outcome;
+          if (outcome === 'applied') forcePending = false;
           // not-applied / error 都真起过(或试图起过)app-server,计入封顶;
           // applied / has-models 是成功路径;skipped-unauthed 根本没试。
           if (outcome === 'not-applied' || outcome === 'error') liveAttempts += 1;
