@@ -5930,10 +5930,12 @@ function CCAgentSessionContent({
     rebuildClaudeSubscriptionSessionBeforeRetry, sessionId]);
 
   // 点击 Cancel 关闭报错 banner 同样是处置(用户选择不管它了)。
+  // 同步标读失败的定时 run 并等待 error 行 dismissed 落库后再重算告警，与尾部横幅一致。
   const handleDismissError = useCallback(() => {
     if (sessionId) ackErrorAlertHandled(sessionId);
-    clearError();
-  }, [clearError, sessionId]);
+    void markCurrentUnreadFailedScheduleRun();
+    void clearError().then(() => refreshPendingAlerts());
+  }, [clearError, markCurrentUnreadFailedScheduleRun, sessionId]);
 
   const handleForkStripEncrypted = useCallback(async () => {
     if (!sessionId || session?.agentKind !== 'codex' ||

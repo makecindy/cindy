@@ -182,7 +182,7 @@ interface UseCCAgentChatReturn {
   /** F-CLEAR-1: Clear conversation — hides old messages, resets SDK context, stays on same session */
   clearSession: () => void;
   /** Dismiss the error banner without retrying. */
-  clearError: () => void;
+  clearError: () => Promise<boolean>;
   /** 取消账号限额重置后的自动继续(错误与重试保留)。 */
   cancelUsageLimitWait: () => void;
   /** Retry the main-owned typed recovery target. */
@@ -559,9 +559,9 @@ export function useCCAgentChat(
     makerChatStore.clearSession(sessionId);
   }, [sessionId]);
 
-  const clearError = useCallback(() => {
-    if (!sessionId) return;
-    makerChatStore.clearError(sessionId);
+  const clearError = useCallback((): Promise<boolean> => {
+    if (!sessionId) return Promise.resolve(false);
+    return makerChatStore.clearError(sessionId);
   }, [sessionId]);
 
   const cancelUsageLimitWait = useCallback(() => {
