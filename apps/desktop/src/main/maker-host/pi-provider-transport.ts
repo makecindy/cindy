@@ -84,7 +84,7 @@ const adapters: Record<string, ProviderStreams> = {
 const zeroUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
-const HISTORY_PREFIX = 'cindy-pi-history-v1:';
+export const PI_PROVIDER_HISTORY_PREFIX = 'cindy-pi-history-v1:';
 function visibleHistoryKey(content: AssistantMessage['content']): string {
   return JSON.stringify({ text: content.filter(block => block.type === 'text').map(block => block.text).join(''),
     calls: content.filter(block => block.type === 'toolCall').map(block => [block.id, block.name, block.arguments]) });
@@ -106,9 +106,9 @@ function nativeHistory(request: ResponsesRequest, identity: string): Map<string,
   const saved = new Map<string, AssistantMessage['content'][]>();
   for (const item of Array.isArray(request.input) ? request.input : []) {
     const encrypted = (item as Record<string, unknown>).encrypted_content;
-    if (typeof encrypted !== 'string' || !encrypted.startsWith(HISTORY_PREFIX) || encrypted.length > 4 * 1024 * 1024) continue;
+    if (typeof encrypted !== 'string' || !encrypted.startsWith(PI_PROVIDER_HISTORY_PREFIX) || encrypted.length > 4 * 1024 * 1024) continue;
     try {
-      const value = JSON.parse(Buffer.from(encrypted.slice(HISTORY_PREFIX.length), 'base64').toString());
+      const value = JSON.parse(Buffer.from(encrypted.slice(PI_PROVIDER_HISTORY_PREFIX.length), 'base64').toString());
       if (value.identity !== identity || !validHistoryContent(value.content)) continue;
       const content = sanitizePiAssistantContent(value.content);
       if (content.length === 0) continue;
@@ -435,7 +435,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
               emit(closingEvents);
               if (event.message.content.some(block => ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
                 historyItem = { type: 'reasoning', id: `rs_${randomUUID().replaceAll('-', '')}`, summary: [],
-                  encrypted_content: HISTORY_PREFIX + Buffer.from(JSON.stringify({ identity, content: event.message.content })).toString('base64') };
+                  encrypted_content: PI_PROVIDER_HISTORY_PREFIX + Buffer.from(JSON.stringify({ identity, content: event.message.content })).toString('base64') };
                 const output_index = lastOutputIndex + 1;
                 emit([{ type: 'response.output_item.added', output_index, item: { ...historyItem, encrypted_content: undefined } },
                   { type: 'response.output_item.done', output_index, item: historyItem }]);
