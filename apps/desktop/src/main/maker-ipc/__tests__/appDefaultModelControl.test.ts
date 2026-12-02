@@ -12,7 +12,7 @@ vi.mock('../../model-groups/store.js', () => ({
   readModelGroupsConfigForSelected: () => host.modelGroups(),
 }));
 vi.mock('../pluginEnginesIpc.js', () => ({ listPluginEngineViews: host.pluginEngines }));
-vi.mock('../../remote-agent/controller/deviceCatalog.js', () => ({
+vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
   readRemoteProviderRoute: host.remote,
   readRemotePluginEngines: host.remotePlugin,
 }));

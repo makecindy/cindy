@@ -44,11 +44,8 @@ describe('agent-device model selection wiring', () => {
 
   it('keeps picker clicks as intents and applies them through the live session at send time', () => {
     const body = handlerBody();
-    const start = source.indexOf('const applyAgentDeviceRuntimeSelection = async');
-    const end = source.indexOf('const handleSetModel = createHandleSetModel(', start);
-    expect(start).toBeGreaterThan(0);
-    expect(end).toBeGreaterThan(start);
-    const branch = source.slice(start, end);
+    const branch = fs.readFileSync(path.join(__dirname, '../maker-ipc/agentDeviceRuntimeSelection.ts'), 'utf8');
+    expect(source).toContain('const applyAgentDeviceRuntimeSelection = createAgentDeviceRuntimeSelection(');
     expect(body).toContain('return applyAgentDeviceRuntimeSelection({');
     expect(branch).toMatch(/internalOptions\.source === 'user' && !internalOptions\.applyingUserSelectionOnSend/);
     expect(branch).toContain('await agentSwitchPending.set(sessionId, remoteChoice);');
