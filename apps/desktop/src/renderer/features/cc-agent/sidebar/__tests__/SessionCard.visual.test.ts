@@ -24,6 +24,10 @@ import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
+import {
+  queueOfflineInboxComplete,
+  resetOfflineInboxIntents,
+} from '@/features/device-link/offlineInboxIntentsStore';
 
 import { TASK_INFO_KEY } from '../../hooks/helpers/sidebarFilterCore';
 import { SessionCard } from '../SessionCard';
@@ -1643,5 +1647,106 @@ describe('SessionCard visual cases', () => {
         expect(within(container).queryByRole('button', { name: 'ccAgent.sidebar.sessionMenu.moreActions' })).toBeNull();
       },
     );
+
+    // 测试价值
+    // - 生产入口与可观察结果：真实渲染 SessionItem / SessionCard（text / list / card 三形态），
+    //   验证收件箱里已断线的同账号远端任务右键菜单保留「稍后处理」、卡片悬停保留「完成」、
+    //   离线完成后右键与悬停均允许「取消归档」，且置顶区与普通任务列表仍保持原写保护。
+    // - Bug／规则依据：docs/product-rules/task-inbox.md「离线电脑任务的待同步处理」。
+    // - 现有覆盖缺口：此前用例只验证了置顶区与在线任务，未覆盖断线远端任务在收件箱三形态下的右键菜单与卡片操作。
+    // - 最小失败输入：带 deviceLinkDeviceId + deviceLinkConnectionStatus='disconnected' 的任务在 inboxMode=true 下右键。
+    // - tier：unit（jsdom 组件渲染，复用本文件现有测试环境，无网络或磁盘 I/O）。
+    describe('收件箱模式下的断线远端任务操作入口', () => {
+      afterEach(() => {
+        resetOfflineInboxIntents();
+      });
+
+      const disconnectedRemoteTask: Session = {
+        ...baseSession,
+        id: 'offline-inbox-task',
+        title: '断线远端任务',
+        pinnedAt: null,
+        deviceLinkDeviceId: 'device-offline',
+        deviceLinkConnectionStatus: 'disconnected',
+      };
+
+      it.each(['text', 'list', 'card'] as const)(
+        '%s: 收件箱断线任务右键显示稍后处理、悬停保留完成，其余写操作仍禁用',
+        (variant) => {
+          const onAction = vi.fn();
+          const { container } = renderVariant(variant, {
+            session: disconnectedRemoteTask,
+            inboxMode: true,
+            onAction,
+          });
+
+          const completeBtn = within(container).getByRole('button', {
+            name: 'ccAgent.sidebar.inbox.complete',
+          });
+          fireEvent.click(completeBtn);
+          expect(onAction).toHaveBeenCalledWith(disconnectedRemoteTask.id, 'complete');
+
+          const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+          fireEvent.contextMenu(row);
+          const menu = screen.getByRole('menu');
+          expect(within(menu).getByText('ccAgent.sidebar.inbox.snooze')).toBeTruthy();
+          for (const label of ['置顶', '重命名', '归档', '删除']) {
+            expect(within(menu).getByRole('menuitem', { name: label }).getAttribute('aria-disabled')).toBe('true');
+          }
+        },
+      );
+
+      it.each(['text', 'list', 'card'] as const)(
+        '%s: 置顶区与普通任务列表中的断线任务不开放右键稍后处理',
+        (variant) => {
+          const { container, unmount } = renderVariant(variant, {
+            session: disconnectedRemoteTask,
+            inboxMode: true,
+            hideInboxActions: true,
+          });
+          fireEvent.contextMenu(container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!);
+          expect(within(screen.getByRole('menu')).queryByText('ccAgent.sidebar.inbox.snooze')).toBeNull();
+          unmount();
+
+          const normal = renderVariant(variant, {
+            session: disconnectedRemoteTask,
+            inboxMode: false,
+          });
+          fireEvent.contextMenu(normal.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!);
+          expect(within(screen.getByRole('menu')).queryByText('ccAgent.sidebar.inbox.snooze')).toBeNull();
+        },
+      );
+
+      it.each(['text', 'list', 'card'] as const)(
+        '%s: 离线完成进入已处理的断线任务，悬停与右键均允许取消归档',
+        async (variant) => {
+          await act(async () => {
+            await queueOfflineInboxComplete('device-offline', disconnectedRemoteTask.id, disconnectedRemoteTask);
+          });
+          const onAction = vi.fn();
+          const offlineArchived: Session = {
+            ...disconnectedRemoteTask,
+            status: 'archived',
+            archivedAt: '2026-12-02T08:00:00.000Z',
+          };
+          const { container } = renderVariant(variant, {
+            session: offlineArchived,
+            inboxMode: true,
+            onAction,
+          });
+
+          expect(within(container).getByRole('button', { name: '取消归档' })).toBeTruthy();
+
+          const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+          fireEvent.contextMenu(row);
+          const menu = screen.getByRole('menu');
+          const unarchiveItem = within(menu).getByRole('menuitem', { name: '取消归档' });
+          expect(unarchiveItem.getAttribute('aria-disabled')).not.toBe('true');
+          expect(within(menu).getByRole('menuitem', { name: '删除' }).getAttribute('aria-disabled')).toBe('true');
+          fireEvent.click(unarchiveItem);
+          expect(onAction).toHaveBeenCalledWith(offlineArchived.id, 'unarchive');
+        },
+      );
+    });
   });
 });

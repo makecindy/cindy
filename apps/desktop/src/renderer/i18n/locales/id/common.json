@@ -10279,7 +10279,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "Paket tidak cocok dengan target pengajuan. Periksa ID dan versi Plugin.",
           "PUBLISH_STORAGE_UNAVAILABLE": "Layanan penyimpanan berkas sementara tidak tersedia. Coba lagi nanti.",
           "PUBLISH_INTERNAL_ERROR": "Server gagal memproses. Coba lagi nanti.",
-          "RELEASE_NOTES_REQUIRED": "Belum dikirim untuk ditinjau: lengkapi catatan rilis di ghost.json.releaseNotes pada sumber Plugin, pasang pembaruannya, lalu kirim lagi untuk ditinjau.",
+          "RELEASE_NOTES_REQUIRED": "Belum dikirim untuk ditinjau: tulis catatan rilis dalam satu bahasa di ghost.json.releaseNotes pada sumber Plugin, pasang pembaruannya, lalu kirim lagi untuk ditinjau. Masukkan terjemahan secara terpisah di platform marketplace.",
           "VERSION_ALREADY_SUBMITTED": "Versi ini sudah dikirim untuk ditinjau. Ubah nomor versi, pasang pembaruannya, lalu kirim lagi untuk ditinjau.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Ada versi lain yang sedang ditinjau. Lihat atau batalkan pengajuan itu dulu.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Plugin lokal berubah setelah ringkasan ditampilkan. Muat ulang ringkasan lalu periksa lagi.",

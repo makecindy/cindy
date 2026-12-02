@@ -10236,7 +10236,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "パッケージが提出先と一致しません。プラグインの ID とバージョンを確認してください。",
           "PUBLISH_STORAGE_UNAVAILABLE": "ファイルストレージを一時的に利用できません。しばらくしてからお試しください。",
           "PUBLISH_INTERNAL_ERROR": "サーバーでの処理に失敗しました。しばらくしてからお試しください。",
-          "RELEASE_NOTES_REQUIRED": "審査未提出：プラグインのソースにある ghost.json.releaseNotes に更新内容を記載し、更新したプラグインをインストールしてから審査に提出してください。",
+          "RELEASE_NOTES_REQUIRED": "審査未提出：プラグインのソースにある ghost.json.releaseNotes に1つの言語で更新内容を記載し、更新したプラグインをインストールしてから審査に提出してください。翻訳はマーケットプラットフォームで言語ごとに入力してください。",
           "VERSION_ALREADY_SUBMITTED": "このバージョンは提出済みです。バージョン番号を変更して更新をインストールしてから、審査に再提出してください。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "別のバージョンが審査中です。その審査を確認するか取り消してください。",
           "CONTRIBUTION_PACKAGE_CHANGED": "概要の表示後にインストール済みプラグインが変わりました。再読み込みして確認してください。",

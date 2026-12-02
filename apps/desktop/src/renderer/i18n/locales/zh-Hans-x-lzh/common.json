@@ -10222,7 +10222,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "法器套件与提交目标不符，请检查法器 ID 与版本。",
           "PUBLISH_STORAGE_UNAVAILABLE": "卷之保存服务暂不可用，请稍后再试。",
           "PUBLISH_INTERNAL_ERROR": "服务器处理未成，请稍后再试。",
-          "RELEASE_NOTES_REQUIRED": "尚未送审：请于法器源代码之 ghost.json.releaseNotes 中补齐更新说明，安装更新后，重新呈审。",
+          "RELEASE_NOTES_REQUIRED": "尚未送审：请于法器源代码之 ghost.json.releaseNotes 中以一语撰更新说明，安装更新后，重新呈审。译文于市集平台按语分别录入。",
           "VERSION_ALREADY_SUBMITTED": "此版已送审，请改版本号并安装更新后，重新呈审。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在审核，请先观之或罢其审。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此机法器于摘要显示后已变，请重整摘要后核对。",
