@@ -9399,7 +9399,9 @@
         "originLocalFolder": "Carpeta local",
         "originSourceChanged": "Esta actualización procede de un origen distinto al de la versión instalada. Las cuentas y los datos existentes se archivan por separado; vuelve a conectar tus cuentas después de actualizar. Continúa solo si confías en el repositorio que se muestra arriba.",
         "sourceChangedIsolated": "Esta actualización procede de un origen distinto al de la versión instalada. Las cuentas y los datos existentes se archivan por separado; vuelve a conectar tus cuentas después de actualizar.",
-        "marketSourceChanged": "Esta actualización cambia a la versión del mercado de complementos. Las cuentas y los datos existentes se archivan por separado. Vuelve a conectar tus cuentas después de actualizar."
+        "marketSourceChanged": "Esta actualización cambia a la versión del mercado de complementos. Las cuentas y los datos existentes se archivan por separado. Vuelve a conectar tus cuentas después de actualizar.",
+        "runningEngineTasksWarning": "Tareas activas usando el motor de este complemento: {{count}}. Al actualizar se reiniciará el motor y se interrumpirán esas tareas.",
+        "confirmUpdateRunningEngine": "Interrumpir y actualizar"
       },
       "trust": {
         "official": "Complemento oficial de Cindy",
@@ -13018,6 +13020,7 @@
         "allHint": "Solo personas",
         "label": "Menciona a un amigo",
         "allBots": "Todos los amigos",
+        "groupBuddyTag": "Amigo del grupo",
         "allBotsHint": "Solo amigos"
       },
       "composer": {

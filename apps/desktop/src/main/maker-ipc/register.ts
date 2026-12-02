@@ -1606,6 +1606,7 @@ import {
   readActiveModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
+  persistAppliedModelGroupBinding,
   unbindModelGroupSession,
 } from '../model-groups/sessionBindings.js';
 import { readSessionRuntimeFallbackSettings } from '../maker-host/session-runtime-fallback-store.js';
@@ -12148,20 +12149,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
   });
-  const settleAppliedModelChoice = async (
-    sessionId: string,
-    options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
-  ) => {
+  const settleAppliedModelChoice = async (sessionId: string) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
     await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
-      if (binding) {
-        if (!bindModelGroupSession(sessionId, binding.selection, binding.pickedKey, Date.now(), options)) {
-          throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
-        }
-      } else {
-        unbindModelGroupSession(sessionId);
-      }
+      persistAppliedModelGroupBinding(sessionId, binding);
     });
   };
   readPendingModelGroupTarget = (sessionId) => projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
@@ -20550,6 +20542,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               const binding = {
                 selection: { type: 'route' as const, id: requestedModelGroup },
                 pickedKey: modelGroupCandidateKey(resolved.route),
+                ...(patch.effort !== undefined ? { options: {
+                  taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}),
+                } } : {}),
               };
               const modelChoiceCommit = pendingChoice && pendingChoice.choice.kind !== 'applied'
                 ? { expected: pendingChoice.raw, binding }
@@ -20587,13 +20582,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 } as const;
               }
               await keepSessionTaskChoice(found.sessionId, { changesRoute: true, preserveModelGroupBinding: true });
-              const bindingOptions = patch.effort !== undefined
-                ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
-                : {};
               if (modelChoiceCommit) {
-                await settleAppliedModelChoice(found.sessionId, bindingOptions);
+                await settleAppliedModelChoice(found.sessionId);
               } else {
-                bindModelGroupSession(found.sessionId, binding.selection, binding.pickedKey, Date.now(), bindingOptions);
+                bindModelGroupSession(found.sessionId, binding.selection, binding.pickedKey, Date.now(), binding.options);
               }
               return {
                 ok: true,

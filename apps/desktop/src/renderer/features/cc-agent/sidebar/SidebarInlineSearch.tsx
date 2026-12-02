@@ -18,6 +18,7 @@ import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 import {
   PinnedSearchChip,
@@ -56,6 +57,7 @@ export function SidebarInlineSearch({
   onFocusLeave,
 }: SidebarInlineSearchProps) {
   const { t } = useTranslation();
+  const searchShortcut = useAppShortcutDisplay('search-tasks');
   const inputRef = useRef<HTMLInputElement>(null);
   const [hovered, setHovered] = useState(false);
   // 焦点是否在本行内(输入框 / 排序 / 筛选触发钮)。用「行级 focus-within」而非只看输入框:
@@ -202,6 +204,14 @@ export function SidebarInlineSearch({
               </button>
             </Tip>
           )}
+          {!search.query && searchShortcut ? (
+            <span
+              aria-hidden="true"
+              className="shrink-0 text-11 font-normal tracking-wider text-[var(--cmd-palette-item-meta)]"
+            >
+              {searchShortcut}
+            </span>
+          ) : null}
           {/* 选项钮:只一颗——排序与各项筛选都收在这个菜单里(排序是它的首行子菜单)。
                紧凑纯图标形态,与搜索框合为一体(无分隔线、无文字提示)。
                菜单开合上报 → 打开期间保持展开,不因鼠标移到菜单而收起。 */}

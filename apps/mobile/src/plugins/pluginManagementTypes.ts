@@ -163,6 +163,7 @@ export interface PluginManagementReceipt {
     communityMarket?: true;
     purpose?: 'task-capability' | 'ui-capability';
     trust?: 'unverified' | 'cindy-official' | 'reviewed' | 'verified-publisher';
+    runningEngineTurnCount?: number;
     facts: PluginConsentFacts;
   };
 }
@@ -284,7 +285,9 @@ export function parsePluginManagementReceipt(value: unknown, operationId: string
       || !optionalString(c.originLabel) || (c.communityMarket !== undefined && c.communityMarket !== true)
       || (c.originSource !== undefined && !isPluginMarketSourceIdentity(c.originSource))
       || (c.originSourceChanged !== undefined && c.originSourceChanged !== true) || (c.purpose !== undefined && !oneOf(c.purpose, ['task-capability', 'ui-capability']))
-      || (c.trust !== undefined && !oneOf(c.trust, ['unverified', 'cindy-official', 'reviewed', 'verified-publisher'])) || !record(c.facts)) return invalid();
+      || (c.trust !== undefined && !oneOf(c.trust, ['unverified', 'cindy-official', 'reviewed', 'verified-publisher']))
+      || (c.runningEngineTurnCount !== undefined && (typeof c.runningEngineTurnCount !== 'number' || !Number.isSafeInteger(c.runningEngineTurnCount) || c.runningEngineTurnCount <= 0))
+      || !record(c.facts)) return invalid();
     const f = c.facts;
     const permissions = (v: unknown) => Array.isArray(v) && v.every(permission);
     if (!str(f.ghostId) || !str(f.name) || !str(f.version) || (f.kind === 'install' ? !permissions(f.permissions)
