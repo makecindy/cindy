@@ -102,6 +102,7 @@ const {
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
+  onLocalPluginAccountQuotaModelsChanged,
 } = await import('../runtime.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
@@ -292,12 +293,21 @@ describe('plugin engine account pool', () => {
     };
 
     expect(models(A)).toEqual([]);
-    await handle.send({ type: 'user', content: 'hello' });
-    expect(models(A)).toEqual(['claude-sonnet']);
-    expect(models(B)).toEqual([]);
-    queue.push({ type: 'status', data: { isRunning: true } } as AgentEvent);
-    for await (const _ of handle.events()) { /* refresh from the engine */ }
-    expect(models(A)).toEqual(['claude-sonnet']);
+    // Subscribe after preflight/lease acquisition, like an overview that already painted.
+    const changed = vi.fn();
+    const stop = onLocalPluginAccountQuotaModelsChanged(changed);
+    try {
+      await handle.send({ type: 'user', content: 'hello' });
+      expect(models(A)).toEqual(['claude-sonnet']);
+      expect(models(B)).toEqual([]);
+      expect(changed).toHaveBeenCalledTimes(1);
+      queue.push({ type: 'status', data: { isRunning: true } } as AgentEvent);
+      for await (const _ of handle.events()) { /* refresh from the engine */ }
+      expect(models(A)).toEqual(['claude-sonnet']);
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
     await publish('claude-sonnet');
     await handle.setModel?.('gemini-neon');
     await handle.send({ type: 'user', content: 'use Gemini' });
@@ -305,6 +315,22 @@ describe('plugin engine account pool', () => {
     await publish('gemini-neon');
     expect(models(A)).toEqual(['gemini-neon']);
     expect(models(A, Date.now() + 7 * 86_400_000)).toEqual([]);
+
+    // A compaction can report paid usage without changing the foreground lease load.
+    const compactChanged = vi.fn();
+    const stopCompact = onLocalPluginAccountQuotaModelsChanged(compactChanged);
+    try {
+      for (let i = 0; i < 2; i++) {
+        queue.push({ type: 'account_usage', data: {
+          type: 'acp/compact_usage', usageModel: 'claude-sonnet', usage: { outputTokens: 12 },
+        } });
+        for await (const _ of handle.events()) { /* deliver the receipt */ }
+      }
+      expect(models(A)).toEqual(['claude-sonnet']);
+      expect(compactChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      stopCompact();
+    }
 
     await handle.setModel?.('default');
     await handle.send({ type: 'user', content: 'auto' });

@@ -138,6 +138,20 @@ interface RuntimeState {
 
 let runtime: RuntimeState | null = null;
 const listeners = new Set<(providerId: string, change?: 'usage' | 'load') => void>();
+const quotaModelListeners = new Set<() => void>();
+
+/** View-only evidence changes do not invalidate routing catalogs or notify renderer subscribers. */
+export function onLocalPluginAccountQuotaModelsChanged(listener: () => void): () => void {
+  quotaModelListeners.add(listener);
+  return () => { quotaModelListeners.delete(listener); };
+}
+
+function quotaModelsChanged(): void {
+  for (const listener of quotaModelListeners) {
+    try { listener(); } catch { /* A view cannot interrupt a lease or usage receipt. */ }
+  }
+}
+
 
 function currentRuntime(): RuntimeState {
   const owner = activeOwnerScopeKey();
@@ -356,7 +370,8 @@ async function readStatus(
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
     state.status.set(key, snapshot);
-    if (!snapshot.failed && quotaAccountIdentity(previous) !== quotaAccountIdentity(snapshot)) {
+    const identityChanged = !snapshot.failed && quotaAccountIdentity(previous) !== quotaAccountIdentity(snapshot);
+    if (identityChanged) {
       state.lastQuotaUse.delete(key);
       // Preserve pool load, but an old lease must not label a different login's quota.
       const active = state.running.get(key);
@@ -365,6 +380,7 @@ async function readStatus(
     if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
       || needsVerification(previous) !== needsVerification(snapshot)))
       changed(ref.engineKey);
+    else if (previous && identityChanged) quotaModelsChanged();
     // Verified in the browser: the quota the plugin could not read before is readable now.
     if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')
       void (async () => {
@@ -500,8 +516,10 @@ function quotaAccountIdentity(snapshot: StatusSnapshot | undefined): string | nu
 
 /** Display-only model evidence for the exact local account whose quota was read. No I/O. */
 export function readLocalPluginAccountQuotaModels(engineKey: string, accountId: string, nowMs: number): readonly string[] {
-  const state = currentRuntime();
-  const key = accountKey(engineKey, accountId);
+  return localQuotaModels(currentRuntime(), accountKey(engineKey, accountId), nowMs);
+}
+
+function localQuotaModels(state: RuntimeState, key: string, nowMs: number): readonly string[] {
   const recent = state.lastQuotaUse.get(key);
   const identity = quotaAccountIdentity(state.status.get(key));
   if (!identity) return [];
@@ -877,14 +895,21 @@ export async function acquirePluginEngineAccount(
         else active.delete(token);
       }
       if (was !== active.has(token)) changed(engineKey, 'load');
+      else if (before !== active.get(token) && runtime === state && !isAppSessionBoundaryPending())
+        quotaModelsChanged();
     },
     observeQuotaUse(models) {
       if (released || !models.length || !quotaIdentity || runtime !== state || isAppSessionBoundaryPending()
         || quotaIdentity !== quotaAccountIdentity(state.status.get(key))) return;
+      const at = Date.now();
+      const before = localQuotaModels(state, key, at);
       state.lastQuotaUse.delete(key);
-      state.lastQuotaUse.set(key, { identity: quotaIdentity, models, at: Date.now() });
-      if (state.lastQuotaUse.size > QUOTA_FOCUS_ACCOUNT_CAP)
-        state.lastQuotaUse.delete(state.lastQuotaUse.keys().next().value!);
+      state.lastQuotaUse.set(key, { identity: quotaIdentity, models, at });
+      const evicted = state.lastQuotaUse.size > QUOTA_FOCUS_ACCOUNT_CAP;
+      if (evicted) state.lastQuotaUse.delete(state.lastQuotaUse.keys().next().value!);
+      const after = localQuotaModels(state, key, at);
+      if (evicted || before.length !== after.length || before.some(model => !after.includes(model)))
+        quotaModelsChanged();
     },
     release() {
       released = true;

@@ -53,7 +53,7 @@ import { getMakerIfReady } from '../maker-host/index.js';
 import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
 import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
 import { onProviderPresentationChanged } from '../maker-host/provider-presentation-store.js';
-import { onPluginEngineAccountsChanged, readLocalPluginAccountQuotaModels, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
+import { onLocalPluginAccountQuotaModelsChanged, onPluginEngineAccountsChanged, readLocalPluginAccountQuotaModels, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
 import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
@@ -380,6 +380,7 @@ export class QuotaOverviewService {
       onProviderDisableChange(() => this.scheduleRebuild()),
       onSubscriptionAccountsChanged(accountsChanged),
       onPluginEngineAccountsChanged(accountsChanged),
+      onLocalPluginAccountQuotaModelsChanged(accountsChanged),
       onPluginEnginesChanged(() => {
         this.accountsRevision += 1;
         this.pluginUsage.clear();

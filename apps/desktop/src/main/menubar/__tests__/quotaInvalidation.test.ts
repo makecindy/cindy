@@ -23,7 +23,8 @@ const mocks = vi.hoisted(() => ({
   pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(),
   poolListeners: new Set<() => void>(),
   pluginEngines: [] as import('../../../shared/pluginEngines').PluginEngineView[],
-  pluginAccountListeners: new Set<() => void>(), pluginPoolRead: vi.fn(),
+  pluginAccountListeners: new Set<() => void>(), pluginQuotaModelListeners: new Set<() => void>(), pluginPoolRead: vi.fn(),
+  pluginQuotaModels: [] as string[],
   pluginUsageRead: vi.fn(),
   pluginEngineListeners: new Set<() => void>(),
   presentationListeners: new Set<() => void>(),
@@ -87,7 +88,11 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
 }));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   readPluginEnginePoolView: (...args: unknown[]) => mocks.pluginPoolRead(...args),
-  readLocalPluginAccountQuotaModels: () => [],
+  readLocalPluginAccountQuotaModels: () => mocks.pluginQuotaModels,
+  onLocalPluginAccountQuotaModelsChanged: (listener: () => void) => {
+    mocks.pluginQuotaModelListeners.add(listener);
+    return () => mocks.pluginQuotaModelListeners.delete(listener);
+  },
   onPluginEngineAccountsChanged: (listener: () => void) => {
     mocks.pluginAccountListeners.add(listener);
     return () => mocks.pluginAccountListeners.delete(listener);
@@ -144,7 +149,7 @@ beforeEach(() => {
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
   mocks.openRemoteSettings.mockReset(); mocks.onHelperMessage = null;
   mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolListeners.clear();
-  mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear();
+  mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear(); mocks.pluginQuotaModelListeners.clear(); mocks.pluginQuotaModels = [];
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
   mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
   mocks.applyDraftRoute.mockReset();
@@ -485,6 +490,39 @@ it('removes a paused plugin account from the live overview on its pool notificat
   expect(overview.latest()?.view.sources).toEqual([]);
   stop();
   expect(mocks.pluginAccountListeners.size).toBe(0);
+});
+
+// Unit #14837: the real overview collector must repaint on evidence alone, even though
+// the reserved lease already exists and neither the task list nor usage accounting emits.
+it('coalesces plugin model evidence notifications into one overview and widget update', async () => {
+  const providerId = 'acp-plugin:agy:agy';
+  mocks.pluginEngines = [{ key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, reportsUsage: true, models: [], permissionModes: [], defaultPermissionMode: 'ask',
+    accounts: { methods: [{ id: 'login', label: 'Login', kind: 'browser' }] } }];
+  const account = { id: 'default', paused: false, limit: 1, weight: 1, directory: '', running: 1,
+    status: 'ready' as const, usage: { plugin: { updatedAt: Date.now(), windows: [
+      { label: 'Gemini Models · weekly', models: ['gemini-neon'], remainingPercent: 91, windowMinutes: 10080 },
+      { label: 'Claude and GPT models · weekly', models: ['claude-sonnet'], remainingPercent: 21, windowMinutes: 10080 },
+    ] } } };
+  mocks.pluginPoolRead.mockResolvedValue({ providerId, configured: true, strategy: 'rotate', accounts: [account] });
+  mocks.pluginQuotaModels = ['gemini-neon'];
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const stop = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(overview.latest()?.view.sources[0]).toMatchObject({ id: providerId, value: '91' });
+    const readsBefore = mocks.pluginPoolRead.mock.calls.length;
+    mocks.pluginQuotaModels = ['claude-sonnet'];
+    for (let i = 0; i < 3; i++) for (const notify of mocks.pluginQuotaModelListeners) notify();
+    await vi.advanceTimersByTimeAsync(400);
+    const view = overview.latest()?.view;
+    expect(view?.sources[0]).toMatchObject({ id: providerId, value: '21' });
+    expect(view && buildUsageWidgetSnapshot(view, Date.now(), () => null)?.sources[0]).toMatchObject({ id: providerId, value: '21' });
+    expect(mocks.pluginPoolRead).toHaveBeenCalledTimes(readsBefore + 1);
+  } finally { stop(); }
+  expect(mocks.pluginQuotaModelListeners.size).toBe(0);
 });
 
 // #10110 review, unit: real native refresh message -> overview -> collector ->
