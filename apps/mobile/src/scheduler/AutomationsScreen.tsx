@@ -122,8 +122,19 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   } | null>(null);
 
   const pendingEditRef = useRef<HostedAutomationItem | null>(null);
+  const selectedKeyRef = useRef<string | null>(selectedKey);
+  selectedKeyRef.current = selectedKey;
+  const openEditRequestIdRef = useRef(0);
   const lastRunsEventVersionRef = useRef<number | null>(null);
   const runsEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Invalidate any in-flight edit open request whenever detail selection changes, closes, or unmounts.
+  useEffect(() => {
+    openEditRequestIdRef.current += 1;
+    return () => {
+      openEditRequestIdRef.current += 1;
+    };
+  }, [selectedKey]);
 
   // Reset progressive list window whenever filters or search query change.
   useEffect(() => {
@@ -386,11 +397,17 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
 
   const handleOpenEdit = useCallback(
     async (target: HostedAutomationItem, closeDetailFirst: boolean) => {
+      const requestId = ++openEditRequestIdRef.current;
+      const expectedKey = target.key;
+      const isStale = () =>
+        openEditRequestIdRef.current !== requestId || selectedKeyRef.current !== expectedKey;
       let resolved = target;
       if (target.schedule.summaryOnly) {
         let hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
+        if (isStale()) return;
         if (hydrated && !isHydratedScheduleFresh(target.schedule, hydrated)) {
           hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id, { force: true });
+          if (isStale()) return;
         }
         if (!hydrated || !isHydratedScheduleFresh(target.schedule, hydrated)) {
           Alert.alert(t('automations.title'), t('automations.detail.loadConfigError'));
@@ -404,6 +421,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         resolved.schedule.notify?.desktop === false
       ) {
         await loadDesktopNotifySupport(resolved.deviceId);
+        if (isStale()) return;
       }
       if (closeDetailFirst && defersFollowupModalUntilDetailClosed) {
         pendingEditRef.current = resolved;
@@ -522,6 +540,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   );
 
   const handleOpenCreate = useCallback(() => {
+    openEditRequestIdRef.current += 1;
     setFormState({ mode: 'create' });
   }, []);
 
