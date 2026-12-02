@@ -52,6 +52,7 @@ export interface OrcaWorkerFormValue {
   /** null = 跟随被控端默认(该 Agent 上次新建任务的选择,回落 Lead 模型)。 */
   model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast' } | null;
   permissionMode: OrcaWorkerPermissionMode;
+  followPermissionDefault?: boolean;
   initialTask: string;
   /** 缺省为 Lead 所在电脑；指定后模型与目录都属于该运行设备。 */
   executionDeviceId?: string;
@@ -216,7 +217,7 @@ function formWireFields(form: OrcaWorkerFormValue) {
     // 「默认」模型(null)才省略,交给被控端一并解析。模型不支持 Fast 时被控端按 false 落。
     ...(model ? { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
-    workerPermissionMode: form.permissionMode,
+    ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
     ...(form.executionDeviceId ? {
       executionDeviceId: form.executionDeviceId,
       ...(form.remoteDirMode === 'path' ? { workingDir: form.remoteDir?.trim() } : {}),

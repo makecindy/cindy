@@ -60,6 +60,27 @@ export const REMOTE_DESKTOP_NETWORK = {
 export function isDesktopAttemptId(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 }
+/**
+ * Link-local host candidates (IPv4 169.254.0.0/16, IPv6 fe80::/10, and
+ * IPv4-mapped ::ffff:169.254.0.0/16) come from non-routable virtual/APIPA
+ * interfaces (e.g. macOS USB/CoreDevice) and waste ICE check slots and
+ * candidate budget without helping cross-host connectivity.
+ */
+export function isLinkLocalHostIceCandidate(candidate: string): boolean {
+  const parts = candidate.trim().split(/\s+/);
+  if (
+    parts.length < 8 ||
+    !parts[0].startsWith("candidate:") ||
+    parts[6] !== "typ" ||
+    parts[7] !== "host"
+  )
+    return false;
+  const address = parts[4].split("%")[0].toLowerCase();
+  const ipv4 = address.startsWith("::ffff:") ? address.slice(7) : address;
+  const octets = /^169\.254\.(\d{1,3})\.(\d{1,3})$/.exec(ipv4);
+  if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
+  return /^fe[89ab][0-9a-f]:/.test(address);
+}
 export function parseDesktopIceCandidates(
   value: unknown,
 ): RemoteDesktopIceCandidate[] {

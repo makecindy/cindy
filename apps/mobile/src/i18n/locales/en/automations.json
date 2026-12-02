@@ -1,0 +1,194 @@
+{
+  "title": "Automations",
+  "create": "New",
+  "computer": "Computer",
+  "allComputers": "All computers",
+  "offline": "Offline",
+  "searchPlaceholder": "Search automations",
+  "partialLoadError": "Could not load automations from {{devices}}.",
+  "projectManagedHint": "Managed by this repository’s project configuration. Edit it in the project file on your computer.",
+  "a11y": {
+    "chooseComputer": "Filter by computer",
+    "toggleSchedule": "Toggle automation {{name}}",
+    "clearSearch": "Clear search"
+  },
+  "filters": {
+    "all": "All",
+    "active": "Active",
+    "paused": "Paused"
+  },
+  "actions": {
+    "runNow": "Run now",
+    "pause": "Pause",
+    "resume": "Resume",
+    "edit": "Edit",
+    "delete": "Delete",
+    "cancel": "Cancel",
+    "retry": "Retry",
+    "markAllRead": "Mark all read"
+  },
+  "delete": {
+    "title": "Delete {{name}}?"
+  },
+  "empty": {
+    "noComputerTitle": "No computers connected",
+    "noComputerCopy": "Connect a computer with remote control enabled to manage its automations.",
+    "connectComputer": "Manage computers",
+    "offlineTitle": "Computers are offline",
+    "offlineCopy": "Bring a computer online to view and manage its automations.",
+    "noneTitle": "No automations yet",
+    "noneCopy": "Create a scheduled or on-demand automation to run tasks automatically on your computer.",
+    "filteredTitle": "No matching automations",
+    "filteredCopy": "Try adjusting your search or filter.",
+    "clearFilters": "Clear filters"
+  },
+  "detail": {
+    "selectPrompt": "Select an automation to view details and run history.",
+    "linkedTask": "Linked task",
+    "configuration": "Configuration",
+    "runs": "Recent runs",
+    "noRuns": "No runs yet.",
+    "unread": "New",
+    "expandPrompt": "Show full prompt",
+    "collapsePrompt": "Show less",
+    "loadMoreRuns": "Load more runs",
+    "loadConfigError": "Could not load full automation settings. Try again."
+  },
+  "form": {
+    "createTitle": "New automation",
+    "editTitle": "Edit automation",
+    "computer": "Computer",
+    "basics": "Details",
+    "name": "Name",
+    "namePlaceholder": "e.g. Morning PR check",
+    "prompt": "Instructions",
+    "promptPlaceholder": "Describe what the automation should do",
+    "scriptModeHint": "This automation runs a script configured on your computer. Instructions are optional.",
+    "schedule": "Schedule",
+    "presets": {
+      "daily": "Daily",
+      "weekdays": "Weekdays",
+      "interval": "Interval",
+      "manual": "Manual",
+      "custom": "Custom"
+    },
+    "time": "Time (24h)",
+    "intervalChip": "{{count}}m",
+    "intervalMinutes": "Every N minutes",
+    "cron": "Cron expression",
+    "timezone": "Time zone",
+    "manualHint": "Runs only when triggered manually.",
+    "workspace": "Workspace",
+    "workspaceDialogue": "Dialogue",
+    "workspaceProject": "Project folder",
+    "workingDir": "Folder path on computer",
+    "workingDirPlaceholder": "/path/to/project",
+    "options": "Behavior",
+    "persistentSession": "Reuse the same task",
+    "silentWhenIdle": "Stay quiet when nothing changed",
+    "optionsHint": "Reusing a task keeps history across runs. Quiet mode avoids notifying when no action is needed.",
+    "save": "Save changes",
+    "create": "Create automation",
+    "saving": "Saving…",
+    "selectComputerRequired": "Choose an online computer first.",
+    "invalidTime": "Enter a valid time in HH:MM format.",
+    "selectTime": "Run at",
+    "selectInterval": "Repeat every",
+    "hourLabel": "{{value}} h",
+    "minuteLabel": "{{value}} min",
+    "intervalHourChip": "{{count}} hr"
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "No tasks were created by this automation.",
+      "sessions": "This automation created {{count}} task(s). Existing tasks will be kept.",
+      "withInflight": "{{sessions}} {{count}} run(s) are still in progress."
+    },
+    "duration": {
+      "days": "{{count}}d",
+      "hours": "{{count}}h",
+      "minutes": "{{count}}m",
+      "minutesSeconds": "{{minutes}}m {{seconds}}s",
+      "seconds": "{{count}}s"
+    },
+    "pause": {
+      "title": "Pause {{name}}?",
+      "detail": "{{count}} run(s) are currently active. Pausing stops them and prevents future triggers.",
+      "preview": "Active runs: {{count}}"
+    },
+    "relative": {
+      "justNow": "just now",
+      "minutesAgo": "{{count}}m ago",
+      "hoursAgo": "{{count}}h ago",
+      "daysAgo": "{{count}}d ago"
+    },
+    "run": {
+      "canRestart": "Can rerun",
+      "delete": "Delete",
+      "duration": "Ran for {{duration}}",
+      "durationUnknown": "Unknown duration",
+      "markRead": "Mark read",
+      "noSession": "No task created",
+      "open": "Open",
+      "restart": "Rerun",
+      "runningFor": "Running for {{duration}}",
+      "session": "Task {{id}}",
+      "unknownTime": "Unknown time",
+      "status": {
+        "running": "Running",
+        "success": "Succeeded",
+        "failed": "Failed",
+        "aborted": "Aborted",
+        "interrupted": "Interrupted",
+        "skipped": "Skipped"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "Dialogue",
+      "every": "Every {{duration}}",
+      "imminent": "Due now",
+      "lastRun": "Last {{relative}}",
+      "manual": "Manual",
+      "nextRun": "In {{duration}}",
+      "noDirectory": "No folder",
+      "once": "One-time",
+      "paused": "Paused",
+      "recurring": "Scheduled",
+      "waitingFirstRun": "Waiting for first run",
+      "webhook": "Webhook",
+      "status": {
+        "active": "Active",
+        "paused": "Paused",
+        "expired": "Completed"
+      },
+      "session": {
+        "bound": "Linked task",
+        "boundWithId": "Linked to {{id}}",
+        "fresh": "New task",
+        "persistent": "Persistent task",
+        "persistentDetail": "Reuses one task after the first run",
+        "persistentWithId": "Persistent {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "Select a linked task.",
+      "cron": "Enter a cron expression.",
+      "effort": "Effort must be one of: {{values}}.",
+      "intervalPositiveInteger": "Enter a whole number of minutes.",
+      "intervalUnsupported": "Choose a supported minute interval.",
+      "name": "Enter a name.",
+      "preRunHookTimeout": "Check timeout must be a positive integer in milliseconds.",
+      "prompt": "Enter instructions.",
+      "templateParameter": "Enter template value: {{label}}",
+      "timezone": "Enter a time zone.",
+      "workingDir": "Enter a project folder path."
+    }
+  },
+  "syncingDevices": "Syncing {{devices}}…",
+  "loadMoreItems": "Showing {{shown}} of {{total}} · Load more",
+  "computerStatus": {
+    "syncing": "Syncing…",
+    "failed": "Failed to load",
+    "count": "{{count}} automations"
+  }
+}

@@ -51,6 +51,8 @@ import {
   isWorktreeDirty,
   listNonReproducibleIgnoredFiles,
 } from './dirty';
+import { hasActiveGitOperation } from './conflictSnapshot';
+import { listRecycleRecords } from './recycleJournal';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
 import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
@@ -117,6 +119,9 @@ async function pathExists(p: string): Promise<boolean> {
     return false;
   }
 }
+
+// Checkout and quarantine markers do not own the session's canonical path.
+const metadataOnlyWrite = { syncDb: false };
 
 function clearQuarantinePath(meta: WorktreeMeta): WorktreeMeta {
   const next = { ...meta };
@@ -511,6 +516,20 @@ async function getTakenNames(baseRepo: string): Promise<string[]> {
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
       taken.add(meta.name);
     }
+  }
+  // Reserve names of in-progress/paused recycles and restorable removed snapshots so a new
+  // worktree does not collide with an archived worktree whose zero-commit branch was cleaned up.
+  try {
+    const resolvedBaseRepo = path.resolve(baseRepo);
+    for (const record of await listRecycleRecords()) {
+      if (record.phase === 'restored' || record.meta.ephemeral) continue;
+      if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
+      if (record.phase !== 'removed' || Boolean(record.snapshot && (record.archive || record.snapshot.untracked))) {
+        taken.add(record.meta.name);
+      }
+    }
+  } catch {
+    // ignore — journal unavailable must not block worktree creation
   }
   // 本地与 origin tracking 分支都纳入占用判定：否则本地无 xdt/foo、
   // 远端尚有 origin/xdt/foo 时又新建 cindy/foo，回收后会出现双候选歧义。
@@ -1042,6 +1061,8 @@ export interface CreateWorktreeOptions {
   awaitFullCheckout?: boolean;
   /** Host profile/owner fence, checked again immediately before metadata publication. */
   assertWriteAllowed?: () => void;
+  /** Defer the denormalized session row update until the caller commits the session. */
+  deferDbSync?: boolean;
   /** Local task creation can become stale while queued or while Git is running. */
   assertCurrent?: () => void;
   /** External abort signal (e.g. task deleted/archived during async provisioning). */
@@ -1236,7 +1257,7 @@ async function createWorktreeInner(
           if (!current || current.generation !== generation || !current.backgroundCheckoutPending) return;
           const next = { ...current };
           delete next.backgroundCheckoutPending;
-          await store.set(req.sessionId, next);
+          await store.set(req.sessionId, next, undefined, metadataOnlyWrite);
         });
       } catch (err) {
         log.warn(
@@ -1270,6 +1291,7 @@ async function createWorktreeInner(
             withMultiboxHeavyOpQueue(
               () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, createGitOpts),
               {
+                baseRepo,
                 signal,
                 onQueueWaitStart: () => options?.onStageChange?.('queued'),
                 onQueueAcquired: () => options?.onStageChange?.('creating'),
@@ -1480,7 +1502,7 @@ async function createWorktreeInner(
         options?.assertWriteAllowed?.();
         worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
         options?.assertCurrent?.();
-      }));
+      }, { syncDb: !options?.deferDbSync }));
 
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
@@ -1520,7 +1542,7 @@ async function createWorktreeInner(
  */
 export async function getRemovalPreview(
   sessionId: string,
-): Promise<{ hasWorktree: boolean; dirty: boolean; canDiscardChanges?: true }> {
+): Promise<{ hasWorktree: boolean; dirty: boolean; unmerged?: true; canDiscardChanges?: true }> {
   const meta = store.get(sessionId);
   if (!meta || meta.ephemeral) return { hasWorktree: false, dirty: false };
   const worktreePath = activeWorktreePath(meta);
@@ -1529,9 +1551,11 @@ export async function getRemovalPreview(
   } catch {
     return { hasWorktree: false, dirty: false };
   }
+  const dirty = await isWorktreeDirty(worktreePath)
+    || await hasActiveGitOperation(worktreePath).catch(() => true);
   return {
     hasWorktree: true,
-    dirty: await isWorktreeDirty(worktreePath),
+    dirty,
     ...(meta.quarantinePath ? {} : { canDiscardChanges: true as const }),
   };
 }
@@ -1661,7 +1685,7 @@ async function removeWorktreeForSessionInner(
     if (!quarantineExists && originalExists) {
       const repaired = clearQuarantinePath(meta);
       try {
-        await store.set(sessionId, repaired);
+        await store.set(sessionId, repaired, undefined, metadataOnlyWrite);
       } catch (err) {
         log.warn(
           `[worktree] failed to clear stale quarantine marker for ${meta.path}:`,
@@ -1811,7 +1835,7 @@ async function removeWorktreeForSessionInner(
         await gitExec(['worktree', 'move', currentQuarantinePath, meta.path], meta.baseRepo);
         quarantinePath = null;
         try {
-          await store.set(sessionId, clearQuarantinePath(meta));
+          await store.set(sessionId, clearQuarantinePath(meta), undefined, metadataOnlyWrite);
         } catch (err) {
           log.warn(
             `[worktree] failed to clear persisted quarantine state for ${meta.path}:`,
@@ -1827,7 +1851,7 @@ async function removeWorktreeForSessionInner(
         // Preserve the actual path if the move-back itself fails; losing the
         // store entry would make the quarantined user data unreachable.
         try {
-          await store.set(sessionId, { ...meta, quarantinePath: currentQuarantinePath });
+          await store.set(sessionId, { ...meta, quarantinePath: currentQuarantinePath }, undefined, metadataOnlyWrite);
         } catch (storeErr) {
           log.error(
             `[worktree] failed to persist quarantined worktree ${currentQuarantinePath}:`,
@@ -1861,7 +1885,7 @@ async function removeWorktreeForSessionInner(
         // crash windows: after the marker is written but before the move, startup
         // can clear the stale marker because the original path still exists; after
         // the move, startup can continue from the persisted quarantine path.
-        await store.set(sessionId, { ...meta, quarantinePath: candidate });
+        await store.set(sessionId, { ...meta, quarantinePath: candidate }, undefined, metadataOnlyWrite);
         quarantinePath = candidate;
         removalPath = candidate;
         // Atomically move the registered worktree out of its user-visible path

@@ -59,6 +59,23 @@ it('offers no entry for a teammate that is not on this computer', () => {
   expect(screen.queryByRole('button', { name: /triggerFor/ })).toBeNull();
 });
 
+// PR #14061: the production selected-paint selector consumes Radix data-state.
+// Earlier click tests saw the menu but missed Tooltip overwriting this signal.
+// Minimum input: one active teammate, open then Escape. Tier: unit/jsdom;
+// actual face colours are checked separately by the real-component UI fixture.
+it('keeps the menu selection signal on its tooltip trigger until closed', async () => {
+  render(<BotAddToGroupMenu botId="bot-1" />);
+  const button = screen.getByRole('button', { name: trigger });
+  expect(button.getAttribute('data-state')).toBe('closed');
+  openMenu();
+  const menu = await screen.findByRole('menu');
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(button.getAttribute('data-state')).toBe('open');
+  fireEvent.keyDown(menu, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  expect(button.getAttribute('data-state')).toBe('closed');
+});
+
 it('starts a new group with this teammate fixed and opens it', () => {
   render(<BotAddToGroupMenu botId="bot-1" />);
   openMenu();

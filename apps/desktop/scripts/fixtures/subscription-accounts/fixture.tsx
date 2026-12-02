@@ -231,6 +231,8 @@ void mountPage({
         existingLogins: async () => ({ computer: 'Mac mini', candidates: ctx.case.startsWith('existing-login')
           ? [{ identity: 'studio@example.com', plan: 'Pro', directory: '~/.claude-person', receipt: 'fixture' }] : [] }),
         command: async (command: SubscriptionAccountCommand) => {
+          if (ctx.case === 'plugin-engine-invalid-key' && command.action === 'add')
+            throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] login_invalid_secret');
           if (ctx.case === 'plugin-engine-retry' && command.action === 'read' && command.retryStatus === 'default') {
             if (++retryCount === 2) view = { ...view, accounts: [{ ...view.accounts[0], status: 'ready' }] };
           }
@@ -269,6 +271,8 @@ void mountPage({
           else if (command.action === 'login') {
             view = { ...view, accounts: view.accounts.map(account => account.id === command.accountId
               ? { ...account, loginExpiresAt: new Date(now + 30 * 86_400_000).toISOString() } : account) };
+          } else if (command.action === 'reorder') {
+            view = { ...view, accounts: command.accountIds.map(id => view.accounts.find(account => account.id === id)!) };
           } else if (command.action !== 'read')
             throw new Error('Fixture does not authenticate real accounts');
           return view;

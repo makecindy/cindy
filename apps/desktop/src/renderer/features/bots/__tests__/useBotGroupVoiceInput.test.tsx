@@ -54,6 +54,7 @@ vi.mock('@/voice-input/captureSession', () => ({
   },
 }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => ({ ...mocks.owner }),
   isDataOwnerGenerationCurrent: (owner: typeof mocks.owner) => owner.generation === mocks.owner.generation,
 }));
@@ -214,6 +215,7 @@ describe('group textarea dictation ownership (#6650)', () => {
   });
 
   it.each([
+    { 'data-lightbox-layer': '' },
     { 'data-text-lightbox-card': '' }, { 'data-mermaid-lightbox-overlay': '' },
     { role: 'alertdialog' }, { 'data-morph-side': 'top' },
   ])('leaves Escape to the foreground popup (%j)', async surface => {

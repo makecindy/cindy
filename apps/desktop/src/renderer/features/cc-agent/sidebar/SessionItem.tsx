@@ -1,3 +1,4 @@
+import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
 import { sessionProjectDirectory, sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionSnoozeAction, useSessionSnooze } from './SessionSnoozeAction';
@@ -6,6 +7,7 @@ import {
   getSessionArchivedActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
+import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { TaskTagMenuSection, TaskTagEditor, TaskTagDots } from '@/features/task-tags/TaskTags';
 import { Button } from '@/components/ui/button';
 /**
@@ -268,6 +270,7 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
 
 export interface SessionItemProps {
   inboxMode?: boolean;
+  inboxRemoteRank?: number;
   /** 收件箱模式下的置顶区沿用收件箱行显示规则，但不显示稍后处理和完成按钮。 */
   hideInboxActions?: boolean;
   /** Shared guests retain navigation and the leave-sharing menu, without owner actions or selection. */
@@ -346,6 +349,7 @@ export function hasSessionSelectionModifier(modifiers?: SessionClickModifiers): 
 export const SessionItem = withSidebarNavigation<SessionItemProps>(function SessionItem({
   navigate,
   inboxMode = false,
+  inboxRemoteRank,
   hideInboxActions = false,
   session,
   isActive,
@@ -444,7 +448,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   // 被控端灵动岛 relay 的活动镜像驱动(remoteSessionActivityStore,按行精准订阅;本地
   // 会话恒 undefined 零开销)。镜像只保留活跃态与未读终态,映射与本地五档同一张色表。
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
-  const remoteSchedule = useRemoteSessionScheduleInfo(session.id);
+  const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
   const worktreeCreation = useWorktreeCreation(session.deviceLinkDeviceId ? undefined : session.id);
   const pendingIssueConfirm = useSidebarIssueConfirm(
     session.deviceLinkDeviceId || session.remoteHostId || navigationOnly ? undefined : session.id,
@@ -455,19 +459,18 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,
-    liveActivity: session.deviceLinkDeviceId ? remoteActivity : islandActivity,
-    attentionKind,
+    liveActivity: resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity),
+    attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
     isUrgentFromContext:
-      isUrgentFromContext ||
+      (inboxRemoteRank === undefined && isUrgentFromContext) ||
       remoteSchedule?.hasUnreadFailedRun === true ||
       worktreeCreation?.status === 'failed',
     isRunning: session.deviceLinkDeviceId
-      ? remoteActivity?.phase === 'running'
+      ? remoteActivity?.phase === 'running' || inboxRemoteRank === LIVE_TASK_PRIORITY.running
       : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
-    hasAttentionNotification:
-      hasAttentionNotification ||
-      orcaWorkerAttentionKind !== undefined ||
-      remoteSchedule?.hasUnreadRun === true,
+    hasAttentionNotification: inboxRemoteRank === undefined
+      ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true
+      : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting || inboxRemoteRank === LIVE_TASK_PRIORITY.unread,
   });
   const leftIconRunning = sessionActivity.currentTurnActive === true;
   // 队列里还有没派发的消息 → 会话不是空闲：气泡已经标「排队中」，
@@ -1444,6 +1447,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       sessionId={session.id}
       prRefs={prRefs}
       isAutomationSession={showAutomationTooltip}
+      hoverText={session.source === 'plugin-page' ? session.pluginPageHoverText : undefined}
       controlledOpen={rowTooltipOpen}
       onOpenChange={setRowTooltipOpen}
     >

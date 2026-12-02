@@ -16,6 +16,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
@@ -31,6 +32,8 @@ import { useAttachments } from '@/hooks/useAttachments';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { useRemoteStartFeedback } from '@/features/cc-agent/lib/useRemoteStartFeedback';
+import { clearSessionStarting, getStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import {
   __testing as promptRecommendations,
@@ -245,6 +248,97 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
   return { ...view, props };
 }
+
+// #11720 / unit: the real editor sends through makerChatStore while the session
+// view's production feedback hook observes the same starting store. Existing hook
+// tests seed that store directly; they cannot catch a broken send-to-status link or
+// a failed SSH send leaking into the next session. Minimum input: an SSH send whose
+// enqueue stays pending, followed by rejection, with or without a session switch.
+// The existing 68-case editor file took 17.22s locally, including module collection.
+it.each(['same session', 'switch session'] as const)(
+  'shows SSH preparation after clicking send and isolates a failed send: %s',
+  async (scenario) => {
+    const sshId = `ssh-wait-${scenario}`;
+    const localId = `local-after-${scenario}`;
+    const model = 'gpt-6.2-sol';
+    h.remoteProviders = [sshNativeCodexProvider([sshModel(model)])];
+    h.localProviders = [sshProvider('openai', [sshModel(model)], 'codex')];
+    let rejectSsh!: (reason: Error) => void;
+    localEnqueue.mockReset()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSsh = reject; }))
+      .mockImplementation(async (id: string, item: AgentInputQueuedMessage): Promise<AgentInputProjection> => ({
+        sessionId: id, pendingQueue: [item], steeringQueueClientIds: [], queuePaused: false,
+        queueExpanded: false, queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false,
+        error: null, recovery: null, errorRetryText: null, credentialSwitchWait: null,
+      }));
+    makerChatStore.setSessionRuntime(sshId, {
+      agentKind: 'codex', remoteHostId: 'ssh-host', sessionProviderId: 'openai', autoTitleDisabled: true,
+    });
+    makerChatStore.setSessionRuntime(localId, {
+      agentKind: 'codex', sessionProviderId: 'openai', autoTitleDisabled: true,
+    });
+    const feedback = renderHook(({ sessionId, remoteHostId }) => useRemoteStartFeedback({
+      sessionId, remoteHostId, agentDeviceId: null, status: '', isRunning: false,
+      messages: [], pendingQueue: [], queuePaused: false, credentialSwitchWait: null,
+      pendingPermission: null, pendingAskUser: null, pendingPluginSetup: null, pendingPlanReview: null,
+    }), { initialProps: { sessionId: sshId, remoteHostId: 'ssh-host' as string | null } });
+    const sendFor = (sessionId: string): ComponentProps<typeof ChatInput>['onSend'] =>
+      (text, selectedModel, effort, permission, files, mentions) => makerChatStore.sendMessage(
+        sessionId, text, selectedModel, effort, permission, '/synthetic-workspace', files, mentions,
+      );
+    const view = renderComposer({
+      sessionId: sshId, draftKey: sshId, remoteHostId: 'ssh-host', runtimeAgentKind: 'codex',
+      vendorKey: 'codex', initialWorkingDir: '/synthetic-workspace', initialModel: model,
+      initialProviderId: 'openai', onSend: sendFor(sshId),
+    });
+    const switchToLocal = async () => {
+      feedback.rerender({ sessionId: localId, remoteHostId: null });
+      view.rerender(<ChatInput key={localId} {...view.props} sessionId={localId} draftKey={localId}
+        remoteHostId={null} onSend={sendFor(localId)} />);
+      await waitFor(() => expect(h.editor).not.toBeNull());
+    };
+    try {
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      await act(async () => { h.editor!.commands.setContent('<p>SSH message</p>'); });
+      fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+      await waitFor(() => expect(localEnqueue).toHaveBeenCalledTimes(1));
+      expect(feedback.result.current).toEqual({
+        waitingRemoteStart: true, status: 'Waiting for remote response',
+      });
+
+      if (scenario === 'switch session') {
+        await switchToLocal();
+        await act(async () => { h.editor!.commands.setContent('<p>Local draft</p>'); });
+        expect(feedback.result.current.waitingRemoteStart).toBe(false);
+      }
+      await act(async () => { rejectSsh(new Error('SSH preflight failed')); });
+      await waitFor(() => expect(getStartingSessionIds().has(sshId)).toBe(false));
+      if (scenario === 'same session') {
+        await waitFor(() => expect(h.editor!.getText().trim()).toBe('SSH message'));
+        expect(feedback.result.current.waitingRemoteStart).toBe(false);
+        await switchToLocal();
+        await act(async () => { h.editor!.commands.setContent('<p>Local draft</p>'); });
+      } else {
+        expect(h.editor!.getText()).toBe('Local draft');
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+      await waitFor(() => expect(localEnqueue).toHaveBeenCalledTimes(2));
+      expect(localEnqueue.mock.calls[1][0]).toBe(localId);
+      expect(localEnqueue.mock.calls[1][1]).toEqual(expect.objectContaining({ text: 'Local draft' }));
+      expect(feedback.result.current.waitingRemoteStart).toBe(false);
+    } finally {
+      view.unmount();
+      feedback.unmount();
+      clearSessionStarting(sshId);
+      clearSessionStarting(localId);
+      makerChatStore.purgeSession(sshId);
+      makerChatStore.purgeSession(localId);
+      clearDraft(sshId);
+      clearDraft(localId);
+      localEnqueue.mockReset();
+    }
+  },
+);
 
 // #13622 / unit: exercise the real editor, send dispatch and queue serialization.
 // With nine distinct links the old composer reached the enqueue port and briefly
@@ -980,10 +1074,11 @@ it('returns focus to the editor after choosing a model from the real selector', 
   await act(async () => {
     fireEvent.pointerDown(nextModel);
     nextModel.focus();
-    fireEvent.click(nextModel);
+    fireEvent.click(nextModel, { detail: 1 });
   });
-  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
+  // 单击选中并收起:只写一次,焦点回到编辑器。
   await waitFor(() => expect(onModelDidChange).toHaveBeenCalledExactlyOnceWith('remote-new'));
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(h.editor!.view.dom));
 });
 
@@ -1006,6 +1101,53 @@ it('defers Escape on top-level surfaces and cancels voice once from the editor',
   });
   expect(allowed).toBe(false);
   expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+});
+
+// 测试价值
+// - 生产入口与可观察结果:真实 ChatInput + 真实 ImageLightbox 同屏挂载；录音期间打开图片后，
+//   首次 Escape 关闭图片且保持语音输入运行，图片卸载后再次 Escape 才取消语音输入；即使焦点停在
+//   编辑器上也不会误取消语音或中断运行中的任务。
+// - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 误取消了语音输入而不是关闭图片。
+// - 现有覆盖缺口:上方用例只覆盖 alertdialog 与 data-morph-side，未覆盖真实 ImageLightbox 的 Esc 归属。
+// - 最小失败输入:listening 态 ChatInput + 打开 ImageLightbox → 按两次 Escape。
+// - tier:unit (jsdom)。
+it('closes an open ImageLightbox on Escape without cancelling active composer voice input', async () => {
+  h.listening = true;
+  const onStop = vi.fn();
+  renderComposer({ isStreaming: true, onStop });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn();
+    const lightbox = render(<ImageLightbox src="data:image/png;base64,AA==" onClose={onClose} />);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    // 即使焦点或派发目标落在编辑器上，首次 Escape 也只关闭图片、不取消语音、不中止运行中任务。
+    let firstAllowed = true;
+    await act(async () => {
+      firstAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+      vi.advanceTimersByTime(250);
+    });
+    expect(firstAllowed).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect(onStop).not.toHaveBeenCalled();
+
+    lightbox.unmount();
+
+    // 图片关闭后再次按 Escape，此时归还给语音输入取消。
+    let secondAllowed = true;
+    await act(async () => {
+      secondAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+    });
+    expect(secondAllowed).toBe(false);
+    expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // A prompt preview hides the old draft. Its first key must only dismiss the

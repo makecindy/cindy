@@ -34,6 +34,8 @@ export type RemoteMessageRole =
   | 'agent_switch';
 
 export interface RemoteSession {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageActivityPhase?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['pluginPageActivityPhase'];
   /** Explicit host project membership; older hosts fall back to workingDir. */
   projectDir?: string | null;
   tags?: import('@cindy/maker-shared').TaskTag[];
@@ -165,6 +167,12 @@ export interface RemoteSessionModelGroupBinding {
   isSourceRoute?: true;
   autoSwitch: boolean;
   pendingSwitch?: true;
+  /** 用户在本任务内手动调过思考强度；发前/换源时沿用目标档位（不支持时就近钳位）。 */
+  taskEffort?: true;
+  /** 用户手动选定的目标思考强度（多跳换源时按原目标就近钳位）。 */
+  taskEffortLevel?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的思考强度。 */
+  deferredEffort?: string;
 }
 
 export interface RemoteSessionRuntimeProfile {
@@ -337,6 +345,8 @@ export type ContinuationInFlightProjectionCapability = 'unknown' | 'legacy' | 's
 export interface InputProjection {
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
+  unsentInputs?: UnsentInput<QueuedRemoteMessage>[];
+  withdrawnQueueClientIds?: string[];
   /** 当前会话的实时引擎不支持同轮插话（老被控端缺省 = 按支持处理）。 */
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
@@ -385,3 +395,4 @@ export interface PendingInteraction {
   };
   persistId?: string;
 }
+import type { UnsentInput } from '@cindy/device-link';

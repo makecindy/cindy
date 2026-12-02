@@ -109,6 +109,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 import { CompanionMessageCard } from '@/session/CompanionMessageCard';
 import { SessionQuickSendProvider, useSessionQuickSend } from '@/session/SessionQuickSendContext';
+import { SessionPluginCallProvider, useSessionPluginCall } from '@/session/SessionPluginCallContext';
 import { _clearRemotePathVerdictCache } from '@/session/remotePathVerdict';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -363,7 +364,8 @@ it.each(['activity', 'interaction'])('filters another host\'s off-list %s even a
   await render();
   expect(node.textContent).toContain('devices.companions.status.unknown');
   await act(async () => push('home'));
-  expect(node.textContent).toContain(`devices.companions.status.${kind === 'activity' ? 'running' : 'waiting'}`);
+  // A running step reaches subscribers within the store's 200ms coalescing window.
+  await vi.waitFor(() => expect(node.textContent).toContain(`devices.companions.status.${kind === 'activity' ? 'running' : 'waiting'}`));
 });
 
 it('does not borrow another computer\'s task identity or activity for the same id', async () => {
@@ -858,11 +860,13 @@ it('renders the frozen result with the conversation Markdown, resolving links in
   const { CompanionTaskResultCard } = await import('@/session/CompanionTaskResultCard');
   const { ChatFilePathContext } = await import('@/session/chatFilePathContext');
   const seen: any[] = [];
+  const seenCallers: unknown[] = [];
   function MarkdownProbe({ text }: { text: string }) {
     const { useContext } = require('react') as typeof import('react');
     const ctx = useContext(ChatFilePathContext);
     seen.push(ctx);
     const sender = useSessionQuickSend();
+    seenCallers.push(useSessionPluginCall());
     return createElement('article', { 'data-testid': 'result-markdown' }, text,
       createElement('button', { 'data-testid': 'preview-send', disabled: !sender, onClick: () => sender?.('child reply') }));
   }
@@ -874,12 +878,15 @@ it('renders the frozen result with the conversation Markdown, resolving links in
   const parent = { deviceId: 'home', sessionId: 'chat', workdir: '/chat', statPath: vi.fn(), onOpenPath: vi.fn(), onLongPressPath };
   // PR #6871 regression: a writable parent must not lend sending to child previews.
   // Tier 1; the existing production result-card test covered file context only.
+  // Answer-component plugin buttons likewise must not run with the parent task's identity.
   const send = vi.fn().mockResolvedValue(true);
-  await act(async () => root.render(createElement(SessionQuickSendProvider, { value: send },
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true });
+  await act(async () => root.render(createElement(SessionPluginCallProvider, { value: callPlugin },
+    createElement(SessionQuickSendProvider, { value: send },
     createElement(ChatFilePathContext.Provider, { value: parent },
       createElement(CompanionTaskResultCard, {
         meta, deviceId: 'home', renderMarkdown: (text: string) => createElement(MarkdownProbe, { text }),
-      })))));
+      }))))));
   // Collapsed: status + view result only; the body is not rendered until opened.
   expect(node.querySelector('[data-testid="result-markdown"]')).toBeNull();
   await act(async () => node.querySelector('button')!.click());
@@ -889,6 +896,7 @@ it('renders the frozen result with the conversation Markdown, resolving links in
   expect(previewSend.disabled).toBe(true);
   await act(async () => previewSend.click());
   expect(send).not.toHaveBeenCalled();
+  expect(seenCallers.at(-1)).toBeNull();
   // No second, duplicated link list below the Markdown (Desktop MarkdownRenderer parity).
   expect([...node.querySelectorAll('button')].some(button => ['chart', 'Report'].includes(button.textContent ?? ''))).toBe(false);
   const ctx = seen.at(-1);

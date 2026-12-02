@@ -14,7 +14,7 @@ export default {
   name: 'im-bot-pages',
   entry: './fixture.tsx',
   viewport: { width: 800, height: 900 },
-  real: 'ImBotSection list and app pages, personal bot pages (Telegram, WeChat), ImReplyTargetField, ImDefaultSettingsSection, Telegram persona page, settings rows, translations and themes',
+  real: 'ImBotSection list, per-app bot lists and bot pages (Telegram, WeChat), ImPersonalBotLayout, ImReplyTargetField, ImBotDefaultsCard, ImDefaultSettingsSection fields, ImChatSettingsCard (groups and DMs), Telegram persona page, settings rows, translations and themes',
   notCovered: 'Project permission confirmation dialog, Official Cindy bots (local mode here; covered in the real Desktop), main-process routing of the reply target, live transports',
   stubs: {
     // Local mode: no official group, so the official hook view is not needed here.
@@ -27,14 +27,17 @@ export default {
   },
   cases: {
     default: { about: 'List: connected apps first with who replies, the rest under 还可以连接', data: { telegramCompanion: 'bot-mei' } },
-    'telegram-cindy': { about: 'Telegram page, Cindy replies: model and more rows shown', data: { telegramCompanion: null, open: 'telegram' } },
+    'telegram-list': { about: 'Telegram app page: its bots, one row each, then 添加机器人', data: { telegramCompanion: null, open: 'telegram', listOnly: true } },
+    'telegram-cindy': { about: 'Telegram bot page, new tasks: 新任务默认 (project / model / permissions side by side), 群聊和私聊, 更多设置, 连接', data: { telegramCompanion: null, open: 'telegram' }, viewport: { width: 800, height: 1500 } },
     'telegram-companion': { about: 'Telegram page handed to a teammate: Cindy-only rows fold away', data: { telegramCompanion: 'bot-mei', open: 'telegram' } },
+    'telegram-fixed-model': { about: 'Telegram bot page whose default model is fixed: the first row of the model picker returns to automatic selection', data: { telegramCompanion: null, open: 'telegram', fixedModel: true } },
     'telegram-project': { about: 'Telegram page with a project: project picker + direct jump row to Projects and models', data: { telegramCompanion: null, telegramProject: '/Users/me/Projects/demo-shop', open: 'telegram' } },
     'feishu-companion-bot': {
-      about: 'Feishu page showing an existing buddy-specific bot preserved after upgrade',
+      about: 'Feishu app page listing an existing buddy-specific bot preserved after upgrade',
       data: {
         telegramCompanion: null,
         open: 'feishu',
+        listOnly: true,
         companionConnections: [{
           id: 'a1b2c3d4e5f6',
           botId: 'bot-dash',
@@ -46,13 +49,13 @@ export default {
         }],
       },
     },
-    'telegram-chats-collapsed': { about: 'Group chats card on the Telegram page, collapsed: counts and avatars', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats', collapsed: true } },
-    'telegram-chats': { about: 'Group chats card expanded: one row per group with its status on the right; a paused group is marked', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats' }, viewport: { width: 800, height: 1100 } },
-    'telegram-chats-narrow': { about: 'Group chats card at 320px with a group opened', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats', expand: '周末徒步群' }, viewport: { width: 320, height: 1500 } },
-    'telegram-chats-open': { about: 'A paused group opened: project, model and permission side by side, then Members can ask too with Resume', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats', expand: '周末徒步群' }, viewport: { width: 800, height: 1300 } },
+    'telegram-chats': { about: 'Groups and DMs list: DM pinned first, one row per group with its status on the right; a paused group is marked', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats' }, viewport: { width: 800, height: 1500 } },
+    'telegram-dm-open': { about: 'The DM row opened: project, model and permission side by side, no member option', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats', expand: 'dm' }, viewport: { width: 800, height: 1600 } },
+    'telegram-chats-narrow': { about: 'Groups and DMs at 320px with a group opened', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats', expand: '周末徒步群' }, viewport: { width: 320, height: 2400 } },
+    'telegram-chats-open': { about: 'A paused group opened: project, model and permission side by side, then Members can ask too with Resume', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats', expand: '周末徒步群' }, viewport: { width: 800, height: 1700 } },
     'telegram-persona': { about: 'One level deeper: name and personality page', data: { telegramCompanion: null, open: 'telegram', deeper: 'persona' } },
     'wechat-cindy': { about: 'WeChat page, connected', data: { telegramCompanion: null, open: 'wechat' } },
-    'telegram-narrow': { about: 'Telegram page at 320px', data: { telegramCompanion: null, open: 'telegram' }, viewport: { width: 320, height: 900 } },
+    'telegram-narrow': { about: 'Telegram bot page at 320px: the three defaults stack', data: { telegramCompanion: null, open: 'telegram' }, viewport: { width: 320, height: 2000 } },
     'picker-few': { about: '「收到消息后」下拉: 开新任务 / 交给伙伴(头像 + 自我介绍) / 新建伙伴…; 两位伙伴时没有搜索框', data: { telegramCompanion: null, open: 'telegram', picker: 'open', buddies: BUDDIES.few } },
     'picker-many': { about: '14 位伙伴: 列表顶上出搜索框, 可以滚动', data: { telegramCompanion: 'bot-many-0', open: 'telegram', picker: 'open', buddies: BUDDIES.many }, viewport: { width: 800, height: 1000 } },
     'picker-search': { about: '14 位伙伴里搜「小」: 只剩名字或介绍里有「小」的伙伴', data: { telegramCompanion: null, open: 'telegram', picker: 'search', buddies: BUDDIES.many }, viewport: { width: 800, height: 1000 } },
@@ -71,18 +74,27 @@ export default {
     await page.locator(`[data-im-bot-app="${ui.data.open}"]`).click();
     const rootTitle = await ui.t('settings.sections.imBot');
     await page.getByRole('button', { name: await ui.t('settings.imBot.nav.backTo', { page: rootTitle }) }).first().waitFor();
+    // 平台页是机器人列表, 末尾「添加机器人」; 点自己的机器人进它的设置页。
+    await page.locator('[data-im-bot-row="add"]').waitFor();
+    if (ui.data.listOnly) return;
+    await page.locator('[data-im-bot-row="personal"]').click();
+    await page.getByText(await ui.t('settings.imBot.sections.connection'), { exact: true }).waitFor();
     if (ui.data.deeper === 'chats') {
       const card = page.locator('[data-im-chat-card="telegram"]');
-      // 收起时: 群数与单独设置数写在标题旁。
-      await card.getByText(await ui.t('settings.imBot.chats.groupCount', { count: 3 }), { exact: false }).waitFor();
-      if (ui.data.collapsed) return;
-      await card.getByRole('button', { name: await ui.t('settings.imBot.chats.expand') }).click();
-      await page.getByText('产品讨论组').waitFor();
+      await card.getByText('产品讨论组').waitFor();
+      await card.getByText(await ui.t('settings.imBot.chats.dm.name'), { exact: true }).waitFor();
       assert.ok(await page.getByText(await ui.t('settings.imBot.chats.members.pausedChip')).isVisible());
       if (ui.data.expand) {
-        await page.getByRole('button', { name: await ui.t('settings.imBot.chats.expandAria', { name: ui.data.expand }) }).click();
-        await page.getByRole('button', { name: await ui.t('settings.imBot.chats.members.resume') }).waitFor();
-        await page.getByRole('checkbox').waitFor();
+        const name = ui.data.expand === 'dm' ? await ui.t('settings.imBot.chats.dm.name') : ui.data.expand;
+        await page.getByRole('button', { name: await ui.t('settings.imBot.chats.expandAria', { name }) }).click();
+        await page.locator('[data-im-chat-editor]').waitFor();
+        if (ui.data.expand === 'dm') {
+          // 私聊没有「群成员也能提问」。
+          assert.equal(await page.getByRole('checkbox').count(), 0);
+        } else {
+          await page.getByRole('button', { name: await ui.t('settings.imBot.chats.members.resume') }).waitFor();
+          await page.getByRole('checkbox').waitFor();
+        }
       }
       return;
     }
@@ -110,18 +122,23 @@ export default {
       return;
     }
     if (ui.data.open === 'telegram') {
-      const model = page.getByRole('button', { name: new RegExp('^' + await ui.t('settings.imBot.rows.model')) });
       const project = page.getByRole('combobox', { name: await ui.t('settings.imBot.rows.project') });
-      if (ui.data.telegramCompanion) assert.equal(await project.count(), 0);
-      else await project.waitFor();
-      // 选了项目: 子页保留直达「项目与模型」的「模型与权限」行; 交给伙伴时收起。
+      const defaults = page.getByText(await ui.t('settings.imBot.sections.defaults'), { exact: true });
+      // 交给伙伴: 「新任务默认」「群聊和私聊」收起, 说什么、用什么模型都来自伙伴。
       if (ui.data.telegramCompanion) {
-        assert.equal(await model.count(), 0);
-      } else if (ui.data.telegramProject) {
-        await page.getByText(await ui.t('settings.imBot.rows.projectHint'), { exact: true }).waitFor();
-        await page.getByRole('button', { name: new RegExp('^' + await ui.t('settings.imBot.rows.projectModel')) }).first().waitFor();
+        assert.equal(await project.count(), 0);
+        assert.equal(await defaults.count(), 0);
+        return;
+      }
+      await project.waitFor();
+      if (ui.data.telegramProject) {
+        // 选了项目: 模型、权限两格写明跟随项目, 点开去「项目与模型」。
+        const follow = await ui.t('settings.imBot.rows.followProjectField', { field: await ui.t('settings.imBot.rows.model') });
+        await page.getByText(follow, { exact: true }).waitFor();
+        // 模型显示名字(与模型选择器一致), 不是模型 ID。
+        await page.getByText('GPT-6.1-Sol', { exact: true }).waitFor();
       } else {
-        await model.first().waitFor();
+        await page.getByText(await ui.t('settings.imBot.rows.defaultsDialogueHint'), { exact: true }).waitFor();
       }
     }
   },

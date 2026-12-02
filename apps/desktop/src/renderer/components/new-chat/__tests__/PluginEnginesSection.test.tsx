@@ -13,6 +13,8 @@
  *   没有已知模型时不是 'default'；'acp' 任务的 trigger 写成内置 Harness 名。
  * - 2026-11-19 补：插件引擎的思考深度(行尾档位、配置浮层滑杆、建任务带档、任务内换档)；最小失败输入：
  *   行尾不显示档位、滑杆改档不回调、建任务丢档或带上模型不提供的档。
+ * - PR #13993 评论：行尾拉杆保存被拒时仍显示目标档；现有用例只覆盖成功回调。
+ *   最小失败输入：已存 max、调至 high、onSelectEffort 返回 false；unit 实际渲染入口。
  * - PR #11549：同名引擎装在不同电脑，各自使用各自的模型目录；退出账号后旧回包不更新当前选择器。
  * - 2026-11-20 补(第三期：自己其他电脑上开了「允许被远程调用」的引擎)：同一个插件装在两台电脑时引擎标识相同，
  *   靠所在电脑区分。最小失败输入：选了另一台的引擎却点亮／解析成本机同名引擎；建任务时丢了那台电脑；
@@ -122,6 +124,8 @@ vi.mock('@/hooks/useDevicesProviders', () => {
 });
 
 import { ModelSelector, ModelSelectorContent } from '../ModelSelector';
+import { MixedBalanceLookupProvider } from '../MixedBalance';
+import { PluginEnginesSection } from '../PluginEnginesSection';
 import { PermissionSelector } from '../PermissionSelector';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -131,6 +135,7 @@ import {
   remotePluginEngineChoices,
   resolveActivePluginEngine,
   resolvePluginEngineSessionSwitchEffort,
+  visiblePluginEngineChoices,
 } from '@/lib/pluginEngineSelection';
 import {
   pluginEngineFavoriteConfig,
@@ -203,9 +208,15 @@ const agy = engine('agy-plugin:agy', 'Antigravity', {
 });
 const levelOf = (row: HTMLElement) => row.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort') ?? null;
 
+const showAllModels = () => fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+const showFavorites = () => {
+  showAllModels();
+  fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":favorites"]')!);
+};
+
 function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines']) {
   return render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'claude-opus-5',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -455,7 +466,8 @@ describe('plugin engines in the new-task picker', () => {
     ['engines installed', [dsh, gemini, known], ['DeepSeek Harness', 'OpenCode']],
   ] as const)('shows the 「插件引擎」 group and rail tabs only for usable engines (%s)', (_label, engines, expectedNames) => {
     renderDraftPicker(engines ? { engines, active: null, onSelect: vi.fn() } : undefined);
-    expect(screen.getByText('Opus 5')).toBeTruthy();
+    showAllModels();
+    expect(screen.getAllByRole('option', { name: /Opus 5/ }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('group', { name: 'Plugin engines' }) !== null).toBe(expectedNames.length > 0);
     for (const name of ['DeepSeek Harness', 'Gemini CLI', 'OpenCode']) {
       expect(screen.queryByRole('button', { name }) !== null).toBe((expectedNames as readonly string[]).includes(name));
@@ -489,6 +501,7 @@ describe('plugin engines in the new-task picker', () => {
   it('hides unavailable engines from the picker unless one is already the active task choice, and selects the engine default', () => {
     const onSelect = vi.fn();
     const view = renderDraftPicker({ engines: [dsh, gemini, known], active: null, onSelect });
+    showAllModels();
     const group = screen.getByRole('group', { name: 'Plugin engines' });
 
     // Unavailable and not active: completely omitted from both the rail and the model list.
@@ -515,7 +528,7 @@ describe('plugin engines in the new-task picker', () => {
       active: { providerId: gemini.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL },
       onSelect,
     });
-    const activeGeminiGroup = within(screen.getByRole('group', { name: 'Plugin engines' })).getByRole('group', { name: 'Gemini CLI' });
+    const activeGeminiGroup = screen.getByRole('group', { name: 'Gemini CLI' });
     expect(within(activeGeminiGroup).getByText('Install with npm i -g gemini-cli')).toBeTruthy();
     const geminiRow = within(activeGeminiGroup).getByRole('option');
     expect(geminiRow.getAttribute('aria-disabled')).toBe('true');
@@ -563,10 +576,11 @@ describe('plugin engines in the new-task picker', () => {
       onSelect,
     });
     const list = screen.getByRole('listbox', { name: 'Models' });
-    const here = within(list).getByRole('group', { name: 'DeepSeek Harness' });
     const there = within(list).getByRole('group', { name: 'DeepSeek Harness · Studio Mac' });
-    // Only the engine on the other computer is the current choice.
+    // Opening lands on the engine on the other computer. Browsing the local engine does not change the selection.
     expect(within(there).getByRole('option').getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+    const here = within(list).getByRole('group', { name: 'DeepSeek Harness' });
     expect(within(here).getByRole('option').getAttribute('aria-selected')).not.toBe('true');
     // Each has its own rail tab; the other computer's one is marked as remote.
     expect(screen.getByRole('button', { name: 'DeepSeek Harness' }).querySelector('[data-remote-source-mark]')).toBeNull();
@@ -574,7 +588,8 @@ describe('plugin engines in the new-task picker', () => {
 
     fireEvent.click(within(here).getByRole('option'));
     expect(onSelect).toHaveBeenLastCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL });
-    fireEvent.click(within(there).getByRole('option'));
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness · Studio Mac' }));
+    fireEvent.click(within(within(list).getByRole('group', { name: 'DeepSeek Harness · Studio Mac' })).getByRole('option'));
     expect(onSelect).toHaveBeenLastCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL, deviceId: 'computer-b' });
   });
 
@@ -585,7 +600,7 @@ describe('plugin engines in the new-task picker', () => {
   it('refreshes the plugin engine catalogue when opening ModelSelector, not while closed', async () => {
     const readCatalogue = vi.fn();
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -595,7 +610,7 @@ describe('plugin engines in the new-task picker', () => {
         onUnifiedSelect: vi.fn(),
         vendorKey: 'cc',
         remoteAgent: undefined,
-        triggerVariant: 'settings',
+        triggerVariant: 'field',
         unifiedPanel: true,
         pluginEngines: { engines: [dsh], active: null, onSelect: vi.fn(), readCatalogue },
       }),
@@ -617,7 +632,7 @@ describe('plugin engines in the new-task picker', () => {
       .mockResolvedValueOnce(true);
     const remote = { ...dsh, deviceId: 'studio', deviceName: 'Studio' };
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -627,12 +642,13 @@ describe('plugin engines in the new-task picker', () => {
         onUnifiedSelect: vi.fn(),
         vendorKey: 'cc',
         remoteAgent: undefined,
-        triggerVariant: 'settings',
+        triggerVariant: 'field',
         unifiedPanel: true,
         pluginEngines: { engines: [remote], active: null, onSelect, readCatalogue: vi.fn() },
       }),
     );
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness · Studio' }));
     const group = () => screen.getByRole('group', { name: 'DeepSeek Harness · Studio' });
     const row = () => within(group()).getByRole('option', { name: /Default model/ });
     fireEvent.click(row());
@@ -704,7 +720,7 @@ describe('plugin engines in the new-task picker', () => {
     const onRelocate = vi.fn(async () => true);
     const remote = { ...dsh, deviceId: 'studio', deviceName: 'Studio' };
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'default',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -723,7 +739,10 @@ describe('plugin engines in the new-task picker', () => {
       }),
     );
     await act(async () => {
-      fireEvent.click(screen.getByRole('option', { name: /Opus 5/ }));
+      showAllModels();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 5.*Anthropic/ }));
     });
     expect(onRelocate).toHaveBeenCalledWith(expect.objectContaining({
       providerId: 'anthropic', modelId: 'claude-opus-5', agentDevice: null,
@@ -799,6 +818,21 @@ describe('plugin engines in the new-task picker', () => {
     // This computer's engine carries no computer.
     expect(pluginEngineSessionCreateFields(resolveActivePluginEngine([dsh, ...choices], { providerId: dsh.providerId, modelId: 'default' })!))
       .not.toHaveProperty('agentDeviceId');
+
+    // Local remote-disable / hide preferences hide or disable same-account remote plugin engines in pickers,
+    // without touching received shares or the currently active choice.
+    const gated = remotePluginEngineChoices(devices, remoteCatalogues, (id, name) => name ?? id, [], {
+      isDisabled: (deviceId, providerId) => deviceId === 'computer-b' && providerId === 'acp-plugin:cursor-plugin:cursor',
+      isHidden: (deviceId, providerId) => deviceId === 'computer-b' && providerId === 'acp-plugin:_root__dsh-plugin:dsh',
+    });
+    expect(visiblePluginEngineChoices(gated).map((choice) => [choice.providerId, choice.deviceId])).toEqual([
+      ['acp-plugin:dsh-acp:dsh', 'share:s1'],
+    ]);
+    expect(visiblePluginEngineChoices(gated, { providerId: 'acp-plugin:_root__dsh-plugin:dsh', deviceId: 'computer-b' })
+      .map((choice) => [choice.providerId, choice.deviceId])).toEqual([
+      ['acp-plugin:_root__dsh-plugin:dsh', 'computer-b'],
+      ['acp-plugin:dsh-acp:dsh', 'share:s1'],
+    ]);
   });
 
   // 2026-11-19 用户要求插件引擎可选思考深度，展示与内置模型一致，且插件基座通用。
@@ -856,6 +890,23 @@ describe('plugin engines in the new-task picker', () => {
     expect(onSelectEffort).toHaveBeenCalledExactlyOnceWith({ providerId: leveled.providerId, modelId: 'pro', effort: 'high' });
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole('listbox', { name: 'Models' })).toBeTruthy();
+  });
+
+  it('restores the saved level when the row quick menu change is rejected', async () => {
+    const onSelectEffort = vi.fn(() => false);
+    renderDraftPicker({
+      engines: [leveled],
+      active: { providerId: leveled.providerId, modelId: 'pro', effort: 'max' },
+      onSelect: vi.fn(),
+      onSelectEffort,
+    });
+    const list = screen.getByRole('listbox', { name: 'Models' });
+    const row = within(within(list).getByRole('group', { name: 'DeepSeek Harness' })).getAllByRole('option')[0]!;
+    await act(async () => fireEvent.click(row.querySelector<HTMLElement>('[data-row-quick-config]')!));
+    const slider = await screen.findByRole('slider', { hidden: true });
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowLeft' }));
+    expect(onSelectEffort).toHaveBeenCalledWith({ providerId: leveled.providerId, modelId: 'pro', effort: 'high' });
+    expect(slider.getAttribute('aria-valuetext')).toBe('max');
   });
 
   it.each([
@@ -931,7 +982,7 @@ describe('agent working modes of a plugin engine', () => {
 describe('a task running on a plugin engine', () => {
   const renderTaskTrigger = (view: PluginEngineView | null, onSelectModel = vi.fn(async () => true)) =>
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'oc-large',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -971,7 +1022,7 @@ describe('a task running on a plugin engine', () => {
 
   it('shows the task’s level on the trigger and applies level changes and model switches to the task', async () => {
     const onSelectModel = vi.fn(async () => true);
-    render(React.createElement(ModelSelector, {
+    render(React.createElement(ModelSelector, { purpose: 'chat',
       modelId: 'pro',
       effort: 'max',
       onModelChange: vi.fn(),
@@ -1033,7 +1084,7 @@ describe('a task running on a plugin engine', () => {
     });
     expect(pluginEngineSessionCreateFields(active).effort).toBe('low');
 
-    render(React.createElement(ModelSelector, {
+    render(React.createElement(ModelSelector, { purpose: 'chat',
       modelId: 'pro',
       effort: '',
       onModelChange: vi.fn(),
@@ -1056,9 +1107,15 @@ describe('a task running on a plugin engine', () => {
     const trigger = screen.getByRole('button', { name: 'Select model. Current: DeepSeek Harness · Pro · high' });
     await act(async () => { fireEvent.click(trigger); });
     const list = await screen.findByRole('listbox', { name: 'Models' });
+    if (pendingSwitch) {
+      const pending = within(list).getByRole('group', { name: 'Antigravity' });
+      expect(within(pending).getByRole('option', { name: /Next model/ }).getAttribute('aria-selected')).toBe('true');
+      fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+    }
     const group = unifiedMenu ? within(list).getByRole('group', { name: 'DeepSeek Harness' }) : list;
     expect(within(group).getAllByRole('option').map(levelOf)).toEqual(['high', null, null]);
     if (pendingSwitch) {
+      fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
       const next = within(list).getByRole('group', { name: 'Antigravity' });
       const nextRow = within(next).getByRole('option', { name: /Next model/ });
       expect(levelOf(nextRow)).toBe('high');
@@ -1105,6 +1162,7 @@ describe('a task running on a plugin engine', () => {
     try {
       const reporting = engine('quota-demo:dsh', 'Quota Demo', { reportsUsage: true });
       renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      showAllModels();
       const quotaEl = await screen.findByLabelText(/Weekly · 64%/);
       expect(quotaEl.getAttribute('data-plugin-engine-quota')).toBe(reporting.providerId);
       expect(quotaEl.textContent).toContain('64%');
@@ -1116,6 +1174,20 @@ describe('a task running on a plugin engine', () => {
     } finally {
       window.electronAPI = prevApi;
     }
+  });
+
+  it('uses the mixed balance in a local multi-account engine header', () => {
+    const reporting = engine('quota-demo:dsh', 'Quota Demo', { reportsUsage: true });
+    render(
+      <MixedBalanceLookupProvider lookup={(id) => id === reporting.providerId
+        ? { name: 'Quota Demo', left: 65, usageCard: { title: 'Quota Demo', windows: [] }, resetSoon: [] }
+        : null}>
+        <PluginEnginesSection picker={{ engines: [reporting], active: null, onSelect: vi.fn() }} query="" onPicked={vi.fn()} />
+      </MixedBalanceLookupProvider>,
+    );
+    const group = screen.getByRole('group', { name: 'Quota Demo' });
+    expect(group.querySelector('[data-mixed-balance-summary]')?.textContent).toContain('65%');
+    expect(group.querySelector('[data-plugin-engine-quota]')).toBeNull();
   });
 
   // 生产入口与可观察结果：真实的 ModelSelectorContent (UnifiedModelRail + PluginEnginesSection) 与 PluginEngineSessionPanel；
@@ -1147,6 +1219,7 @@ describe('a task running on a plugin engine', () => {
       });
       renderDraftPicker({ engines: [agy], active: null, onSelect: vi.fn() });
 
+      showAllModels();
       // Each pool keeps its own weekly-first value; Gemini's 5h at 8% shows as that pool's warning.
       const quotaHeader = await screen.findByLabelText(/Gemini · 89%.*Claude & GPT · 84%/);
       expect(quotaHeader.getAttribute('data-plugin-engine-quota')).toBe(agy.providerId);
@@ -1211,7 +1284,7 @@ describe('a task running on a plugin engine', () => {
         models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
       });
       render(
-        React.createElement(ModelSelector, {
+        React.createElement(ModelSelector, { purpose: 'chat',
           modelId: 'gemini-4-neon',
           effort: 'medium',
           onModelChange: vi.fn(),
@@ -1261,6 +1334,7 @@ describe('a task running on a plugin engine', () => {
     try {
       const reporting = engine('quota-clock:dsh', 'Quota Clock', { reportsUsage: true });
       renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      showAllModels();
       await act(async () => { await Promise.resolve(); });
       const quotaButton = screen.getByLabelText(/Weekly · 82%/);
       expect(quotaButton.querySelector('[data-quota-warning]')).toBeTruthy();
@@ -1328,6 +1402,7 @@ describe('a task running on a plugin engine', () => {
       addModelFavorite({ providerId: agyEngine.providerId, modelId: 'orchestrator-neon', agent: 'cc', effort: 'high' });
 
       renderDraftPicker({ engines: [agyEngine, sharedEngine], active: null, onSelect: vi.fn() });
+      showAllModels();
       // Rail button renders weekly remaining bar (tightest weekly = 60%) + short-low warning dot.
       const railButton = screen.getByRole('button', { name: 'Antigravity' });
       await act(async () => { await Promise.resolve(); });
@@ -1357,9 +1432,11 @@ describe('a task running on a plugin engine', () => {
       expect(unmatchedRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
       // Favorite rows mirror strict matching: Gemini keeps 80%, unmatched Orchestrator shows only Antigravity.
+      showFavorites();
       const favGroup = within(list).getByRole('group', { name: 'Favorites' });
       const favRow = within(favGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const unmatchedFavRow = within(favGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
+      await act(async () => { await Promise.resolve(); });
       expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
       expect(unmatchedFavRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
@@ -1381,7 +1458,7 @@ describe('a task running on a plugin engine', () => {
         models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
       });
       render(
-        React.createElement(ModelSelectorContent, {
+        React.createElement(ModelSelectorContent, { purpose: 'chat',
           modelId: 'claude-opus-5',
           effort: 'high',
           onModelChange: vi.fn(),
@@ -1413,6 +1490,64 @@ describe('a task running on a plugin engine', () => {
 // 覆盖缺口：此前插件引擎没有收藏按钮、不参与统一收藏区、也没有跨设备/分享收藏编码与解析测试。
 // 最小失败输入与 tier：unit(jsdom)，点击 ☆ 选中了模型、收藏不出现在「收藏」格或丢弃了档位/写成了不兼容的 agent:'acp'。
 describe('plugin engine favorites', () => {
+  // Regression: #14526 Windows shard finished successfully, then an async favorite
+  // completion scheduled a state update after cleanup. Existing tests only checked
+  // saved copies. Minimal input: star a real picker row, unmount before its save
+  // microtask returns; unit/jsdom + fake clock also covers an already-started flash.
+  it.each(['before save completes', 'during feedback'] as const)(
+    'stops favorite feedback on unmount %s', async (when) => {
+      vi.useFakeTimers();
+      const schedule = vi.spyOn(globalThis, 'setTimeout');
+      const cancel = vi.spyOn(globalThis, 'clearTimeout');
+      try {
+        const view = renderDraftPicker({ engines: [leveled], active: null, onSelect: vi.fn() });
+        fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+        const group = screen.getByRole('group', { name: 'DeepSeek Harness' });
+        const row = within(group).getByRole('option', { name: /Pro/ });
+        fireEvent.click(within(row).getByRole('button', { name: 'Add favorite' }));
+        if (when === 'during feedback') await act(async () => {});
+        view.unmount();
+        await act(async () => {});
+        // Scope this assertion to the feedback timer: other picker hooks can
+        // have their own queued work, unrelated to this state update.
+        const feedback = schedule.mock.calls.flatMap((call, index) =>
+          call[1] === 700 ? [schedule.mock.results[index]!.value] : []);
+        if (when === 'before save completes') expect(feedback).toHaveLength(0);
+        else {
+          expect(feedback).toHaveLength(1);
+          expect(cancel).toHaveBeenCalledWith(feedback[0]);
+        }
+        await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      } finally {
+        cleanup();
+        schedule.mockRestore();
+        cancel.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('keeps the source star lit for 700ms after saving a favorite', async () => {
+    vi.useFakeTimers();
+    try {
+      renderDraftPicker({ engines: [leveled], active: null, onSelect: vi.fn() });
+      fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+      const group = screen.getByRole('group', { name: 'DeepSeek Harness' });
+      const row = within(group).getByRole('option', { name: /Pro/ });
+      const starFill = () => within(row).getByRole('button', { name: 'Add favorite' }).querySelector('svg')?.getAttribute('fill');
+      fireEvent.click(within(row).getByRole('button', { name: 'Add favorite' }));
+      await act(async () => {});
+      expect(starFill()).toBe('currentColor');
+      await act(async () => { await vi.advanceTimersByTimeAsync(699); });
+      expect(starFill()).toBe('currentColor');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(starFill()).toBe('none');
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it('stars plugin engine models without selecting, shows them in All/Favorites/engine tabs, and preserves per-effort copies', () => {
     const onSelect = vi.fn();
     renderDraftPicker({
@@ -1439,28 +1574,25 @@ describe('plugin engine favorites', () => {
 
     // Also add a second favorite copy for the same model at effort 'low'.
     addModelFavorite({ providerId: leveled.providerId, modelId: 'pro', agent: 'cc', effort: 'low' });
-    // Re-render to observe both copies in All, Favorites, and engine rail tabs.
+    // Re-render and open the Favorites tab to observe both copies.
     cleanup();
     renderDraftPicker({
       engines: [leveled, known],
       active: null,
       onSelect,
     });
-    const favGroupInAll = within(list()).getByRole('group', { name: 'Favorites' });
-    const favRowsInAll = within(favGroupInAll).getAllByRole('option');
-    expect(favRowsInAll.map(levelOf)).toEqual(['max', 'low']);
+    showFavorites();
+    const favGroup = within(list()).getByRole('group', { name: 'Favorites' });
+    const favoriteRows = within(favGroup).getAllByRole('option');
+    expect(favoriteRows.map(levelOf)).toEqual(['max', 'low']);
 
     // Clicking a favorite selects that exact (providerId, modelId, effort).
-    fireEvent.click(favRowsInAll[1]!);
+    fireEvent.click(favoriteRows[1]!);
     expect(onSelect).toHaveBeenLastCalledWith({
       providerId: leveled.providerId,
       modelId: 'pro',
       effort: 'low',
     });
-
-    // Favorites rail tab shows both plugin engine favorites.
-    fireEvent.click(screen.getByRole('button', { name: 'Favorites' }));
-    expect(within(within(list()).getByRole('group', { name: 'Favorites' })).getAllByRole('option')).toHaveLength(2);
 
     // Engine's own rail tab shows its favorites above its model list.
     fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
@@ -1524,6 +1656,7 @@ describe('plugin engine favorites', () => {
       onSelect: vi.fn(),
     });
     const list = () => screen.getByRole('listbox', { name: 'Models' });
+    showFavorites();
     const favRows = within(within(list()).getByRole('group', { name: 'Favorites' })).getAllByRole('option');
     // Only the hidden-but-selectable engine's listed model resolves; unavailable & removed stay hidden but stored.
     expect(favRows).toHaveLength(1);
@@ -1533,7 +1666,7 @@ describe('plugin engine favorites', () => {
 
     // Official policy hides both star buttons and favorites.
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),
