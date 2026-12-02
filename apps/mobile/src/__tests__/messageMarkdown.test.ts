@@ -2396,6 +2396,25 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
 // Engineering conventions ?3.2; tier=unit; no network or native device dependency.
 describe('root reference links and images', () => {
   const definitions = '\n\n[s]: https://example.com/\n[p]: https://example.com/a.png';
+  it.each([
+    '- <!-- note --> [hidden][s]\n  [after][s]',
+    '- <!-- note\n  --> [hidden][s]\n  [after][s]',
+    '- > <!--\n  > [hidden][s]\n  [after][s]',
+    '- > <!--\n> [after][s]',
+    '- > <!--\n  > --> [hidden][s]\n  > [after][s]',
+  ])('keeps list-owned block comments literal and resumes references outside them (%j)', body => {
+    const source = '[s]: https://example.com/\n\n' + body;
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link') : []);
+    expect(links).toEqual([{ type: 'link', text: 'after', url: 'https://example.com/' }]);
+    let streamed: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      streamed = parseMobileMarkdownIncremental(source.slice(0, end), streamed);
+      const parsed = parseMobileMarkdownDocument(source.slice(0, end));
+      expect(streamed.blocks).toEqual(parsed.blocks);
+      expect(streamed.ranges).toEqual(parsed.ranges);
+    }
+  });
   it('uses the same nodes as inline links/images, including empty alt, and hides definitions', () => {
     const reference = '[site][s]\n\n![pic][p]\n\n![][p]' + definitions;
     const inline = '[site](https://example.com/)\n\n![pic](https://example.com/a.png)\n\n![](https://example.com/a.png)';

@@ -352,7 +352,7 @@ export function parseMobileMarkdownDocument(
   let referenceBlockComment = false;
   let containerParagraphEnd = -1;
   let listHtmlIndent: number | undefined;
-  let listQuoteSeed: { content: string; column: number } | undefined;
+  let listQuoteSeed: { content: string; column: number; ownsBlockComment: boolean } | undefined;
   let listReferenceFence: { column: number; fence: ParsedOpeningCodeFence | '$$' } | undefined;
 
   const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean, contentIndent?: number) => {
@@ -695,7 +695,9 @@ export function parseMobileMarkdownDocument(
       if (rawHtmlEnd || referenceHtmlBlock || referenceBlockComment) listHtmlIndent = owner;
     }
     const wasBlockComment = referenceBlockComment;
-    if (!isRootIndentedCodeLine) inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
+    if (!isRootIndentedCodeLine && !listQuoteSeed?.ownsBlockComment) {
+      inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
+    }
     const closesLiteralHtml = (wasBlockComment && !inHtmlComment) || rawHtmlEnd?.test(line) === true;
     const htmlLimit = referenceHtmlBlock ? 0 : Infinity;
     // Keep the existing rendering of separators; only end reference collection
@@ -735,14 +737,15 @@ export function parseMobileMarkdownDocument(
       let quoteLength = 0;
       let literalPrefixEnd = 0;
       while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        if (seed && seedEndsAt === undefined && leadingIndentColumns(lines[index]) < seed.column) seedEndsAt = quoteLines.length;
+        const ownsSeededComment = seed?.ownsBlockComment && seedEndsAt === undefined;
         let closesHtml = closesLiteralHtml;
-        if (index > quoteStart) {
+        if (index > quoteStart && !ownsSeededComment) {
           const startsInBlockComment = referenceBlockComment;
           const closesRaw = referenceHtmlEnd?.test(lines[index]) === true;
           inHtmlComment = advanceDocumentCommentState(lines[index], inHtmlComment);
           closesHtml = (startsInBlockComment && !inHtmlComment) || closesRaw;
         }
-        if (seed && seedEndsAt === undefined && leadingIndentColumns(lines[index]) < seed.column) seedEndsAt = quoteLines.length;
         const quoteLine = lines[index].replace(/^\s*>\s?/, '');
         quoteLines.push(quoteLine);
         quoteLength += quoteLine.length + 1;
@@ -841,7 +844,7 @@ export function parseMobileMarkdownDocument(
       const itemText = task ? task[2] : list[3];
       // Markup starting in the marker's content owns the indented body.
       // Keep the existing item renderer and only exclude reference syntax.
-      const canOpenListLiteral = hasReferenceContext && !endsAtReferenceBlock && !inHtmlComment && !referenceHtmlEnd
+      const canOpenListLiteral = hasReferenceContext && !endsAtReferenceBlock && !lineStartsInComment && !referenceHtmlEnd
         && !insideReferenceHtml && !referenceHtmlBlock && paddedColumn - markerColumn <= 4;
       let literalContent = list[3];
       let literalColumn = contentColumn;
@@ -851,7 +854,7 @@ export function parseMobileMarkdownDocument(
           if (quote) {
             const seed = literalContent.slice(quote[0].length);
             if (/<|\$\$|`{2}|~{2}/.test(seed) && collectQuoteReferenceLiteralSpans([seed], 0, 0, false).length) {
-              listQuoteSeed = { content: seed, column: literalColumn };
+              listQuoteSeed = { content: seed, column: literalColumn, ownsBlockComment: /^ {0,3}<!--/.test(seed) };
             }
             break;
           }
@@ -861,7 +864,12 @@ export function parseMobileMarkdownDocument(
           literalColumn += nested.columns;
         }
       }
-      const listRawEnd = canOpenListLiteral ? referenceRawHtmlEnd(literalContent) : undefined;
+      const opensListComment = canOpenListLiteral && /^ {0,3}<!--/.test(literalContent);
+      const listRawEnd = opensListComment ? /-->/ : canOpenListLiteral ? referenceRawHtmlEnd(literalContent) : undefined;
+      // Container-owned comments must not also live in the document's inline
+      // state. The direct marker uses a list terminator and the seed uses the
+      // existing quote-local literal scanner.
+      if (opensListComment || listQuoteSeed?.ownsBlockComment) inHtmlComment = false;
       const opensListHtml = canOpenListLiteral && !listRawEnd && startsReferenceHtmlBlock(literalContent, true);
       const itemFence = canOpenListLiteral && !listRawEnd && !opensListHtml ? parseOpeningCodeFence(literalContent) : null;
       const itemMath = canOpenListLiteral && !listRawEnd && !opensListHtml && parseReferenceMathFence(literalContent);
