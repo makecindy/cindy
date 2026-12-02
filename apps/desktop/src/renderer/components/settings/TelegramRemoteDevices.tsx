@@ -23,6 +23,7 @@ import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import type { OfficialTelegramStatus } from '../../../shared/hookControlIpc';
 
 const log = createLogger('TelegramRemoteDevices');
 
@@ -37,6 +38,7 @@ interface RemoteStatus {
   reason: string | null;
   /** 稳定错误分类, 展示走 i18n。 */
   code: 'invalid-token' | 'provider-api' | 'network' | 'secret-unavailable' | null;
+  official?: OfficialTelegramStatus;
 }
 
 /** 每台设备的探测结果:未知(拉取中)/ 拿到状态 / 版本太老 / 拉取失败。 */
@@ -198,6 +200,11 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
             ? (probes[d.deviceId] ?? { state: 'loading' })
             : { state: 'failed' };
           const status = probe.state === 'ok' ? probe.status : null;
+          const official = status?.official;
+          const officialState = official?.status === 'connecting' ? 'connecting'
+            : official?.status === 'error' ? 'error'
+            : official?.bindingState !== 'confirmed' ? 'notConfigured'
+            : official.status === 'connected' && official.available ? 'connected' : 'offline';
           // 只有"正在占着同一个 bot"才值得给下线按钮: 不同 bot 根本不冲突,
           // 已下线/未绑定的更没有可下线的东西。
           const sameBot = !!status?.appId && (!selfAppId || status.appId === selfAppId);
@@ -230,6 +237,11 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
                   {d.name}
                 </span>
                 <span className="truncate text-11 text-[var(--settings-source-meta)]">{detail}</span>
+                {official ? (
+                  <span className="text-11 text-[var(--settings-source-meta)]">
+                    {t('bots.capabilities.officialInherited')} · {t(`settings.telegramBot.remoteDevices.state.${officialState}`)}
+                  </span>
+                ) : null}
               </div>
               {canTakeOffline ? (
                 <Button

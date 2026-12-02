@@ -703,6 +703,392 @@ describe('skillhub/installService', () => {
     expect(shell.trashItem).toHaveBeenCalledOnce();
   });
 
+  // Production retry entry, real on-disk receipts and junctions, one module restart.
+  // Gap: old Number receipts can lose precision; treating that as "different"
+  // silently releases recovery barriers. Unit tier, no real trash or user data.
+  // A rounded ID can still be disproved by a changed legacy projection, creation
+  // time or entry type (#14596 review); exercise those through the same disk retry.
+  // A saved readlink target also disproves a rounded identity: recreate actual
+  // links with identical legacy projections, then recover both entry roles.
+  it('recovers provable legacy and precise receipts but retains ambiguous identities after restart', async () => {
+    const journal = await import('../uninstallJournal');
+    const prefs = await import('../autoSyncPreferences');
+    const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
+    const statSync = fs.statSync;
+    const lstatSync = fs.lstatSync;
+    const physicalRoot = path.join(TEST_ROOT, 'recovery-physical');
+    const recoveryRoot = path.join(TEST_ROOT, 'recovery-alias');
+    fs.mkdirSync(physicalRoot);
+    makeDirectoryLink(recoveryRoot, physicalRoot);
+    const canonicalRoot = fs.realpathSync.native(physicalRoot);
+    const ids = new Map<string, bigint>();
+    const devices = new Map<string, bigint>();
+    const times = new Map<string, { ns: bigint; ms: number }>();
+    let beforeFollow: ((file: string) => void) | undefined;
+    // Expand parent aliases without following the final entry: a link has its
+    // own injected inode, while stat follows it to the source's injected inode.
+    const entryKey = (file: string) =>
+      path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file));
+    const wrap = (read: typeof fs.statSync, follow: boolean) =>
+      ((file, options) => {
+        const value = read(file, options as { bigint: true });
+        const input = String(file);
+        if (follow) beforeFollow?.(input);
+        if (
+          !input.startsWith(recoveryRoot + path.sep) &&
+          !input.startsWith(canonicalRoot + path.sep)
+        ) return value;
+        const key = follow ? fs.realpathSync.native(file) : entryKey(String(file));
+        const id = ids.get(key);
+        if (id === undefined) return value;
+        const dev = devices.get(key) ?? 17n;
+        const time = times.get(key);
+        return Object.assign(Object.create(Object.getPrototypeOf(value)), value, {
+          dev: typeof value.ino === 'bigint' ? dev : Number(dev),
+          ino: typeof value.ino === 'bigint' ? id : Number(id),
+          ...(time && (typeof value.ino === 'bigint'
+            ? { birthtimeNs: time.ns, birthtimeMs: time.ns / 1_000_000n }
+            : { birthtimeMs: time.ms })),
+        });
+      }) as typeof fs.statSync;
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(wrap(statSync, true));
+    const lstat = vi.spyOn(fs, 'lstatSync').mockImplementation(wrap(lstatSync, false));
+    const cases: Array<{
+      token: string;
+      name: string;
+      source: string;
+      operation: string;
+      link: string;
+      phase: string;
+      pending: boolean;
+      replacement?: string;
+    }> = [];
+    try {
+      // One representative per recovery outcome and identity role; signed IDs
+      // exercise the same production paths without a full Cartesian I/O matrix.
+      for (const [precision, phase] of [
+        ['legacy-safe', 'prepared-live'],
+        ['legacy-negative', 'prepared-removed'],
+        ['legacy-safe', 'removed'],
+        ['legacy-safe', 'completed'],
+        ['legacy-safe', 'removed-replaced-link'],
+        ['legacy-safe', 'removed-replaced-source'],
+        ['source', 'prepared-live'],
+        ['source-negative', 'removed'],
+        ['operation', 'prepared-live'],
+        ['operation-negative', 'prepared-removed'],
+        ['link', 'removed'],
+        ['link-negative', 'prepared-removed'],
+        ['link', 'completed'],
+        ['source-birthtime', 'removed-replaced-source'],
+        ['source-inode', 'removed-replaced-source'],
+        ['operation-dev', 'prepared-replaced-operation'],
+        ['link-type', 'removed-replaced-link'],
+        ['link-target', 'removed-retargeted-link'],
+        ['link-target-negative', 'removed-retargeted-link'],
+        ['operation-target', 'prepared-retargeted-operation'],
+        ['operation-target-negative', 'prepared-retargeted-operation'],
+        ['precise', 'prepared-live'],
+        ['precise-negative', 'prepared-removed'],
+        ['precise', 'removed'],
+        ['precise-negative', 'completed'],
+        ['precise', 'removed-replaced-link'],
+        ['precise-negative', 'removed-replaced-link'],
+        ['precise', 'removed-replaced-source'],
+        ['precise-negative', 'removed-replaced-source'],
+        ['deferred', 'prepared-live'],
+        ['deferred', 'prepared-removed'],
+        ['deferred', 'prepared-replaced-operation'],
+        ['deferred', 'removed'],
+        ['deferred', 'removed-replaced-source'],
+        ['deferred', 'completed'],
+      ] as const) {
+        const name = `${precision}-${phase}`;
+        const source = path.join(recoveryRoot, 'external', name);
+        const operation = path.join(recoveryRoot, '.agents', 'skills', name);
+        const link = path.join(recoveryRoot, '.claude', 'skills', name);
+        fs.mkdirSync(source, { recursive: true });
+        fs.writeFileSync(path.join(source, 'SKILL.md'), name);
+        makeDirectoryLink(operation, source);
+        makeDirectoryLink(link, source);
+        const deferred = precision === 'deferred';
+        const precise = precision.startsWith('precise') || deferred;
+        const sign = precision.endsWith('negative') ? -1n : 1n;
+        const evidence = precision.split('-')[1];
+        const disproved = ['birthtime', 'inode', 'dev', 'type', 'target'].includes(evidence);
+        for (const [role, file] of [
+          ['source', source],
+          ['operation', operation],
+          ['link', link],
+        ]) {
+          ids.set(
+            entryKey(file),
+            sign * (precise || precision.split('-')[0] === role ? 2n ** 63n + 1n : 123n),
+          );
+        }
+        const identity = (file: string, follow = false) => {
+          if (precise) return journal.fileIdentity(file, follow)!;
+          const s = follow ? fs.statSync(file) : fs.lstatSync(file);
+          return JSON.stringify([s.dev, s.ino, s.birthtimeMs, s.isSymbolicLink()]);
+        };
+        const token = crypto.randomUUID();
+        const originalTimes = new Map([source, operation, link].map((file) => [
+          entryKey(file),
+          { ns: fs.lstatSync(file, { bigint: true }).birthtimeNs, ms: fs.lstatSync(file).birthtimeMs },
+        ]));
+        journal.writeUninstallCleanup({
+          version: precise ? 2 : 1,
+          token,
+          ownerId: 'user-1',
+          phase: phase.startsWith('prepared')
+            ? 'prepared'
+            : phase.startsWith('removed')
+              ? 'removed'
+              : 'completed',
+          lockNames: [name],
+          skillName: name,
+          resolved: source,
+          sourceIdentity: identity(source, true),
+          operationPath: operation,
+          operationIdentity: identity(operation),
+          linkOnly: true,
+          registryMatch: null,
+          links: [
+            ...(precision.startsWith('operation-target')
+              ? [{ path: operation, value: fs.readlinkSync(operation), identity: identity(operation) }]
+              : []),
+            { path: link, value: fs.readlinkSync(link), identity: identity(link) },
+          ],
+          activation: null,
+          undoIgnore: true,
+          ...(deferred ? { deferIgnore: true as const } : {}),
+          cloudUserId: 'user-1',
+        });
+        if (!deferred || phase === 'completed') await prefs.ignoreAutoSyncSkill(name, 'user-1');
+        const lease = (await acquireSharedSkillMutationLease([name]))!;
+        lease.retainUntilComplete(token);
+        await lease();
+        if (phase !== 'prepared-live') fs.renameSync(operation, operation + '-trash');
+        if (phase === 'prepared-replaced-operation') {
+          makeDirectoryLink(operation, source);
+          devices.set(entryKey(operation), 18n);
+          times.set(entryKey(operation), originalTimes.get(entryKey(operation))!);
+        }
+        if (phase === 'removed-replaced-link') {
+          fs.unlinkSync(link);
+          if (evidence === 'type') {
+            fs.mkdirSync(link);
+            fs.writeFileSync(path.join(link, 'replacement.txt'), name);
+          } else makeDirectoryLink(link, source);
+          ids.set(entryKey(link), ids.get(entryKey(link))! + sign);
+          if (evidence === 'type') times.set(entryKey(link), originalTimes.get(entryKey(link))!);
+        }
+        if (phase === 'removed-replaced-source') {
+          fs.renameSync(source, source + '-old');
+          fs.mkdirSync(source);
+          fs.writeFileSync(path.join(source, 'SKILL.md'), name);
+          ids.set(entryKey(source), ids.get(entryKey(source))! + sign * (evidence === 'inode' ? 8192n : 1n));
+          if (disproved) {
+            const time = originalTimes.get(entryKey(source))!;
+            const offset = evidence === 'birthtime' ? 1 : 0;
+            times.set(entryKey(source), { ns: time.ns + BigInt(offset) * 1_000_000n, ms: time.ms + offset });
+          }
+        }
+        let replacement: string | undefined;
+        if (evidence === 'target') {
+          replacement = source + '-replacement';
+          fs.mkdirSync(replacement);
+          fs.writeFileSync(path.join(replacement, 'SKILL.md'), name);
+          const entry = phase === 'removed-retargeted-link' ? link : operation;
+          if (entry === link) fs.renameSync(link, link + '-old');
+          makeDirectoryLink(entry, replacement);
+          ids.set(entryKey(entry), ids.get(entryKey(entry))! + sign);
+          times.set(entryKey(entry), originalTimes.get(entryKey(entry))!);
+        }
+        const ambiguous = ['source', 'operation', 'link'].includes(precision.split('-')[0]);
+        // A missing operation is proven absent even if its old ID was rounded.
+        const pending =
+          phase !== 'completed' &&
+          ambiguous &&
+          !disproved &&
+          (precision.split('-')[0] !== 'operation' || phase === 'prepared-live');
+        cases.push({ token, name, source, operation, link, phase, pending, replacement });
+      }
+      // reset-modules: verify receipt/lease recovery from disk, not warm module state.
+      vi.resetModules();
+      await configureTestPaths();
+      const restarted = await import('../installService');
+      const disk = await import('../uninstallJournal');
+      const locks = await import('../sharedMutationLease');
+      const ignored = await import('../autoSyncPreferences');
+      const { shell } = await import('electron');
+      for (const row of cases) {
+        expect(disk.readUninstallCleanup(row.token), row.name).not.toBeNull();
+        if (row.replacement) {
+          const entry = row.phase === 'removed-retargeted-link' ? row.link : row.operation;
+          const readlink = fs.readlinkSync;
+          const denied = vi.spyOn(fs, 'readlinkSync').mockImplementation((...args) => {
+            if (String(args[0]) === entry)
+              throw Object.assign(new Error('link target unavailable'), { code: 'EACCES' });
+            return readlink(...args);
+          });
+          try {
+            expect(await restarted.retryUninstallCleanup(row.token, () => true)).toBe(false);
+            expect(disk.readUninstallCleanup(row.token)).not.toBeNull();
+            expect(await locks.acquireSharedSkillMutationLease([row.name])).toBeNull();
+          } finally {
+            denied.mockRestore();
+          }
+        }
+        if (row.name === 'operation-target-prepared-retargeted-operation') {
+          // An external writer retargets the operation back while its sibling's
+          // source is inspected, after preflight but before the final unlink.
+          beforeFollow = (file) => {
+            if (file !== row.link) return;
+            beforeFollow = undefined;
+            fs.unlinkSync(row.operation);
+            makeDirectoryLink(row.operation, row.source);
+          };
+          try {
+            expect(await restarted.retryUninstallCleanup(row.token, () => true)).toBe(false);
+            expect(disk.readUninstallCleanup(row.token)).not.toBeNull();
+            expect(fs.existsSync(row.link)).toBe(true);
+            expect(await locks.acquireSharedSkillMutationLease([row.name])).toBeNull();
+          } finally {
+            beforeFollow = undefined;
+            fs.unlinkSync(row.operation);
+            makeDirectoryLink(row.operation, row.replacement!);
+          }
+        }
+        if (row.name === 'deferred-removed') {
+          const failIgnore = vi.spyOn(ignored, 'ignoreAutoSyncSkill').mockRejectedValueOnce(new Error('preference write unavailable'));
+          expect(await restarted.retryUninstallCleanup(row.token, () => true)).toBe(false);
+          expect(disk.readUninstallCleanup(row.token)?.phase).toBe('removed');
+          expect(await locks.acquireSharedSkillMutationLease([row.name])).toBeNull();
+          expect(await ignored.listIgnoredAutoSyncSkills('user-1')).not.toContain(row.name);
+          failIgnore.mockRestore();
+        }
+        expect(await restarted.retryUninstallCleanup(row.token, () => true), row.name).toBe(
+          !row.pending,
+        );
+        expect(disk.readUninstallCleanup(row.token) !== null, row.name).toBe(row.pending);
+        expect(fs.readFileSync(path.join(row.source, 'SKILL.md'), 'utf8')).toBe(row.name);
+        if (row.replacement) {
+          const entry = row.phase === 'removed-retargeted-link' ? row.link : row.operation;
+          expect(fs.realpathSync.native(entry)).toBe(fs.realpathSync.native(row.replacement));
+          expect(fs.readFileSync(path.join(row.replacement, 'SKILL.md'), 'utf8')).toBe(row.name);
+        }
+        if (row.name.startsWith('link-type'))
+          expect(fs.readFileSync(path.join(row.link, 'replacement.txt'), 'utf8')).toBe(row.name);
+        if (row.phase === 'prepared-replaced-operation')
+          expect(fs.readlinkSync(row.operation)).toBe(fs.readlinkSync(row.operation + '-trash'));
+        expect(fs.existsSync(row.link), row.name).toBe(
+          row.pending ||
+            row.phase === 'prepared-live' ||
+            row.phase === 'completed' ||
+            row.name === 'deferred-prepared-replaced-operation' ||
+            row.phase === 'removed-retargeted-link' ||
+            row.phase.startsWith('removed-replaced'),
+        );
+        expect((await ignored.listIgnoredAutoSyncSkills('user-1')).has(row.name), row.name).toBe(
+          row.name.startsWith('deferred-')
+            ? row.phase !== 'prepared-live' && row.phase !== 'prepared-replaced-operation'
+            : row.pending || row.phase !== 'prepared-live',
+        );
+        const next = await locks.acquireSharedSkillMutationLease([row.name]);
+        expect(next === null, row.name).toBe(row.pending);
+        await next?.();
+      }
+      expect(shell.trashItem).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+      lstat.mockRestore();
+    }
+  });
+
+  // Production uninstall -> disk receipt -> retry after restart. A rejected
+  // identity must not commit an opt-out even if journal and preference writes
+  // both fail (#14596 review). Unit tier; real rename, no real trash or extra wait.
+  it.each([
+    { userId: 'user-1', rollbackFails: false, wasIgnored: false, journalWritesFail: false },
+    { userId: null, rollbackFails: true, wasIgnored: false, journalWritesFail: false },
+    { userId: 'user-1', rollbackFails: false, wasIgnored: true, journalWritesFail: false },
+    { userId: 'user-1', rollbackFails: false, wasIgnored: false, journalWritesFail: true },
+    { userId: null, rollbackFails: true, wasIgnored: false, journalWritesFail: true },
+  ])('rejects a changed durable identity without leaking an opt-out ($userId/$rollbackFails/$wasIgnored/$journalWritesFail)', async ({ userId, rollbackFails, wasIgnored, journalWritesFail }) => {
+    const { source } = await localFixture('prepared-replacement');
+    const { registryService } = await import('../registry');
+    const { getCurrentUserId } = await import('../../authManager');
+    vi.mocked(getCurrentUserId).mockReturnValue(userId);
+    vi.mocked(registryService.getInstall).mockResolvedValue({
+      origin: 'installed',
+      autoSynced: true,
+    } as import('../registry').StoredInstall);
+    const journal = await import('../uninstallJournal');
+    const prefs = await import('../autoSyncPreferences');
+    if (wasIgnored) await prefs.ignoreAutoSyncSkill('prepared-replacement', userId ?? undefined);
+    const rollback = vi.spyOn(prefs, 'clearIgnoredAutoSyncSkill');
+    if (rollbackFails) rollback.mockRejectedValueOnce(new Error('preference write unavailable'));
+    const write = journal.writeUninstallCleanup;
+    let preparedWritten = false;
+    const change = vi.spyOn(journal, 'writeUninstallCleanup').mockImplementation((receipt) => {
+      if (journalWritesFail && preparedWritten) throw new Error('journal storage unavailable');
+      write(receipt);
+      if (!preparedWritten && receipt.phase === 'prepared') {
+        preparedWritten = true;
+        const stored = journal.readUninstallCleanup(receipt.token)!;
+        const exact = fs.lstatSync(source, { bigint: true });
+        // Durable v2 format must preserve every digit across serialization.
+        expect(stored.version).toBe(2);
+        expect(JSON.parse(stored.operationIdentity)).toEqual([
+          'bigint-v1',
+          String(exact.dev),
+          String(exact.ino),
+          String(exact.birthtimeNs),
+          false,
+        ]);
+        fs.renameSync(source, source + '-old');
+        fs.mkdirSync(source);
+        fs.writeFileSync(path.join(source, 'SKILL.md'), 'replacement');
+      }
+    });
+    const { uninstall } = await import('../installService');
+    const { shell } = await import('electron');
+    try {
+      const result = await uninstall(source);
+      expect(result.success).toBe(false);
+      expect(shell.trashItem).not.toHaveBeenCalled();
+      expect(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).toBe('replacement');
+      expect(registryService.removeInstall).not.toHaveBeenCalled();
+      if (result.cleanupToken) {
+        expect(journal.readUninstallCleanup(result.cleanupToken)).not.toBeNull();
+        rollback.mockRestore();
+        change.mockRestore();
+        // reset-modules: recover the disk receipt/lease after both storage failures, without an in-memory cancel flag.
+        vi.resetModules();
+        await configureTestPaths();
+        const restarted = await import('../installService');
+        const disk = await import('../uninstallJournal');
+        const locks = await import('../sharedMutationLease');
+        const ignored = await import('../autoSyncPreferences');
+        expect(await locks.acquireSharedSkillMutationLease(['prepared-replacement'])).toBeNull();
+        expect(await restarted.retryUninstallCleanup(result.cleanupToken!, () => true)).toBe(true);
+        expect(disk.readUninstallCleanup(result.cleanupToken!)).toBeNull();
+        expect(await ignored.listIgnoredAutoSyncSkills('user-1')).not.toContain('prepared-replacement');
+        const next = await locks.acquireSharedSkillMutationLease(['prepared-replacement']);
+        expect(next).not.toBeNull();
+        await next?.();
+        expect(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).toBe('replacement');
+      } else {
+        expect((await prefs.listIgnoredAutoSyncSkills('user-1')).has('prepared-replacement')).toBe(wasIgnored);
+        if (wasIgnored) expect(rollback).not.toHaveBeenCalled();
+      }
+    } finally {
+      change.mockRestore();
+      rollback.mockRestore();
+    }
+  });
+
   it.each([
     { scope: undefined, origin: 'published', expectedOrigin: 'published' },
     { scope: 'market', origin: 'published', expectedOrigin: 'installed' },

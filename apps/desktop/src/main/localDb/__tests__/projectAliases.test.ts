@@ -140,6 +140,40 @@ describe('projectAliases localDb helpers', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  // #14452 P1, unit: a plugin disabled while the alias transaction is queued
+  // must keep the old alias and emit no notification. Owner-switch coverage
+  // only checks notifications. One queued rename exercises the gap.
+  it('keeps the alias and sends no change when the queued plugin is disabled', async () => {
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await upsertProjectAlias('local:/repo/app', 'Old');
+    send.mockClear();
+    const pushed = vi.fn();
+    setBroadcastTapListener(pushed);
+    const queued = Promise.withResolvers<void>();
+    const dispatch = Promise.withResolvers<void>();
+    const tx = client.tx;
+    client.tx = (async (...[name, args, transfer, preSend]: Parameters<DbClient['tx']>) => {
+      queued.resolve();
+      await dispatch.promise;
+      preSend?.();
+      return tx(name, args, transfer);
+    }) as DbClient['tx'];
+    let enabled = true;
+    const assertCurrent = () => { if (!enabled) throw new Error('Plugin disabled'); };
+    const pending = upsertProjectAlias('local:/repo/app', 'New', process.platform, {
+      client, assertCurrent, preSend: assertCurrent,
+    }).catch((error: Error) => error);
+    await queued.promise;
+    enabled = false;
+    dispatch.resolve();
+
+    expect(await pending).toMatchObject({ message: 'Plugin disabled' });
+    expect(await listProjectAliases()).toEqual([expect.objectContaining({ alias: 'Old' })]);
+    expect(send).not.toHaveBeenCalled();
+    expect(pushed).not.toHaveBeenCalled();
+  });
+
   // #6916, unit: remote reads and broadcasts must not cross an account switch while awaiting DB work.
   it('rejects stale reads and suppresses stale rename notifications after an owner switch', async () => {
     const client = createTestDbClient();

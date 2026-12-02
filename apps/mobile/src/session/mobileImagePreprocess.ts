@@ -30,9 +30,11 @@ export interface MobileImagePreprocessOutput {
   size: number;
 }
 
+export type MobileImageResizeTarget = { width: number } | { height: number };
+
 export interface MobileImagePreprocessPlan {
   /** 传给 manipulator 的等比缩放目标(只给长边一维);null = 只重编码不缩尺寸。 */
-  resize: { width: number } | { height: number } | null;
+  resize: MobileImageResizeTarget | null;
   format: 'jpeg' | 'png';
   compress: number;
 }
@@ -49,6 +51,22 @@ export const MOBILE_IMAGE_UPLOAD_SKIP_BYTES = 400 * 1024;
 export const MOBILE_IMAGE_PREPROCESS_MAX_BYTES = 30 * 1024 * 1024;
 
 /**
+ * 仅在已知尺寸且长边超过上传上限时返回等比缩放目标;
+ * 尺寸未知或未超限时返回 null(避免 manipulator.resize 放大小图)。
+ */
+export function planMobileImageLongEdgeResize(
+  width?: number | null,
+  height?: number | null,
+): MobileImageResizeTarget | null {
+  const normalizedWidth = normalizeDim(width);
+  const normalizedHeight = normalizeDim(height);
+  if (Math.max(normalizedWidth, normalizedHeight) <= MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE) {
+    return null;
+  }
+  return resizeForLongEdge(normalizedWidth, normalizedHeight);
+}
+
+/**
  * 决定一张图要不要 / 怎么在上传前处理。返回 null = 原样上传。
  */
 export function planMobileImageUploadPreprocess(
@@ -58,10 +76,8 @@ export function planMobileImageUploadPreprocess(
   if (mime === 'image/gif') return null;
   if (input.size > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) return null;
 
-  const width = normalizeDim(input.width);
-  const height = normalizeDim(input.height);
-  const longEdge = Math.max(width, height);
-  const needsResize = longEdge > MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE;
+  const resize = planMobileImageLongEdgeResize(input.width, input.height);
+  const needsResize = resize !== null;
   const isBig = input.size > MOBILE_IMAGE_UPLOAD_SKIP_BYTES;
 
   if (mime === 'image/png' || mime === 'image/webp') {
@@ -71,7 +87,7 @@ export function planMobileImageUploadPreprocess(
     // 产物若反而更大,preprocess 入口的体积守卫会回退原图。
     if (!needsResize) return null;
     return {
-      resize: resizeForLongEdge(width, height),
+      resize,
       format: 'png',
       compress: 1,
     };
@@ -80,7 +96,7 @@ export function planMobileImageUploadPreprocess(
   if (!needsResize && !isBig) return null;
   return {
     // 尺寸未知时不缩(manipulator 的 resize 会放大小图),只做 JPEG 重编码。
-    resize: needsResize ? resizeForLongEdge(width, height) : null,
+    resize,
     format: 'jpeg',
     compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
   };
@@ -121,24 +137,33 @@ export async function preprocessMobileImageForUpload(
   };
   const plan = planMobileImageUploadPreprocess(input);
   if (!plan) return original;
+  let generatedUri: string | undefined;
   try {
     const run = deps.run ?? runManipulateNative;
     const result = await run(input.uri, plan);
+    generatedUri = result.uri;
     const statSize = deps.statSize ?? statSizeNative;
     const size = await statSize(result.uri);
-    if (!Number.isFinite(size) || size <= 0) return original;
-    // 原 size 已知且产物没变小(小图重编码可能反增)→ 白做,回退原图。
-    if (input.size > 0 && size >= input.size) return original;
-    return {
-      uri: result.uri,
-      name: renameForMobileImagePreprocess(input.name, plan.format),
-      mimeType: plan.format === 'png' ? 'image/png' : 'image/jpeg',
-      size,
-    };
+    if (Number.isFinite(size) && size > 0 && (input.size <= 0 || size < input.size)) {
+      return {
+        uri: result.uri,
+        name: renameForMobileImagePreprocess(input.name, plan.format),
+        mimeType: plan.format === 'png' ? 'image/png' : 'image/jpeg',
+        size,
+      };
+    }
   } catch {
-    // 压缩失败不能挡发图,静默回退原图(上传路径自身仍有大小校验兜底)。
-    return original;
+    // 压缩或读取产物失败时继续发送原图。
   }
+  if (generatedUri?.startsWith('file://') && generatedUri !== input.uri) {
+    try {
+      const { deleteAsync } = await import('expo-file-system/legacy');
+      await deleteAsync(generatedUri, { idempotent: true });
+    } catch {
+      // 清理缓存失败不影响原图上传。
+    }
+  }
+  return original;
 }
 
 function normalizeDim(value: number | null | undefined): number {

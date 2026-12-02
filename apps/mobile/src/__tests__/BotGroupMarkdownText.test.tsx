@@ -35,6 +35,7 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
   };
 });
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, MAX_FONT_SIZE_MULTIPLIER: 1.5, TextInput: ({ value, onChangeText, accessibilityLabel }: any) => createElement('input', { value, 'aria-label': accessibilityLabel, onChange: (event: any) => onChangeText(event.target.value) }) }));
 vi.mock('react-native-uitextview', async () => {
   const React = await import('react');
@@ -83,6 +84,7 @@ vi.mock('react-native-webview', async () => {
 });
 
 import { BotGroupMarkdownText, BotGroupUserText } from '@/session/BotGroupMessageText';
+import { botGroupMentionMember, splitMobileBotGroupMentionSegments } from '@/session/botGroupMentions';
 
 let root: Root;
 let node: HTMLDivElement;
@@ -96,6 +98,13 @@ beforeEach(() => {
   node = document.createElement('div');
   document.body.append(node);
   root = createRoot(node);
+});
+
+// #14110: exercise the peer's selectable Markdown body, including a longer blank-line gap.
+it('preserves the authored line spacing in a human group message', async () => {
+  const content = '一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { content, authorKind: 'user' })));
+  expect(node.textContent).toBe(content.replaceAll('**', ''));
 });
 
 // Unit / A04：补齐完整群正文的链接覆盖；HTTP(S) 可打开，本机及任务链接保持不可操作。
@@ -435,6 +444,19 @@ it.each([['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'd
 // PR #8818 / component: per-inline matching mistook **@Ann**a for Ann.
 // Existing carrier/identity tests do not cross formatting boundaries. Check the
 // rendered word through the production body, including a valid split mention.
+// bot-group-chat.md「群里显示什么」/ unit: alone with the group Cindy, my own Cindy reads 「Cindy」
+// while a message (old, or a teammate naming it apart) says 「@Cindy (Me)」. That spelling must stay
+// one mention of my companion, not 「@Cindy」 plus loose text that opens no member.
+it('reads 「@伙伴名 (主人)」 in a sent message as my own companion', () => {
+  const mine = { botId: 'mine', actorKind: 'bot' as const, isOwned: true, ownerName: 'Me', name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
+  const groupCindy = { botId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
+  const context = { members: [mine, groupCindy], mentions: { all: false, botIds: ['mine'] }, serverBacked: true,
+    allLabels: ['所有人'], allBotsLabels: ['所有伙伴'], labels: ['Cindy', 'Cindy (Me)'], onPress: vi.fn() };
+  expect(splitMobileBotGroupMentionSegments('@Cindy (Me) 先看', context.labels, context).filter(part => part.mention)
+    .map(part => part.text)).toEqual(['@Cindy (Me)']);
+  expect(botGroupMentionMember('@Cindy (Me)', { ...context, mentions: { all: false, botIds: ['mine', 'cindy'] } })?.botId).toBe('mine');
+});
+
 it.each(['ios', 'android'])('matches complete rendered words across formatting on %s', async platform => {
   const { Platform } = await import('react-native');
   Platform.OS = platform as typeof Platform.OS;

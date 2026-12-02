@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Ajustar",
+    "chooseToAdjust": "Escolha um modelo para ajustar",
+    "useModel": "Usar modelo",
+    "otherModels": "Outros modelos ({{count}})",
     "title": "Modelo",
     "permissionTitle": "Permissões",
     "searchAccessibility": "Buscar modelos",
@@ -112,24 +116,46 @@
     "quotaResetSoon": "Redefinição em breve",
     "quotaResetIn": "Renova em {{duration}}",
     "quotaAverageHint": "Cota semanal · Peso igual por conta",
-    "quotaResetHint": "No ritmo atual, pode restar cota na redefinição: amarelo em até 24 horas, vermelho em até 6 horas."
+    "quotaResetHint": "No ritmo atual, pode restar cota na redefinição: amarelo em até 24 horas, vermelho em até 6 horas.",
+    "mixed": {
+      "current": "Em uso",
+      "sources": "Todas as fontes",
+      "expiringShort": "Expirando",
+      "expiringTitle_one": "{{count}} cota prestes a reiniciar sem ser usada",
+      "expiringTitle_many": "{{count}} cotas prestes a reiniciar sem serem usadas",
+      "expiringTitle_other": "{{count}} cotas prestes a reiniciar sem serem usadas",
+      "expiringMore_one": "mais {{count}}",
+      "expiringMore_many": "mais {{count}}",
+      "expiringMore_other": "mais {{count}}",
+      "expiringHint": "O que não for usado se perde ao reiniciar. Use agora.",
+      "memberNote": "{{name}}: {{note}}",
+      "off": "Fora de uso",
+      "unreadable": "Não é possível ler a cota"
+    },
+    "brandTabs": "Filtrar por fabricante"
   },
   "modelGroups": {
     "title": "Grupos de modelos",
+    "routing": "Roteamento inteligente",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",
     "strategy": {
-      "expiring": "Primeiro o que expira",
-      "order": "Por ordem",
+      "expiring": "Automático",
+      "order": "Em ordem",
       "rotate": "Em rodízio",
       "cheapest": "O mais barato",
-      "drain": "Esgotar e passar",
+      "drain": "Usar uma até esgotar",
       "headroom": "Mais cota restante",
-      "weighted": "Por peso"
+      "weighted": "Dividir por proporção"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Desativada nesta rota",
+      "unavailable": "Sem conexão, ou este modelo não pode ser escolhido agora",
+      "limited": "Sem cota",
+      "tight": "A cota de 5 horas está quase cheia, por isso é ignorada por agora",
+      "noVision": "A mensagem tem imagens e esta fonte não consegue vê-las",
       "expiringQuota": "Restam {{left}}% da cota, redefinida a {{reset}}, por isso vai primeiro",
       "expiring": "Primeira pela cota",
       "order": "A primeira fonte disponível",
@@ -143,7 +169,7 @@
       "drainNext": "A fonte anterior se esgotou ou ficou indisponível, então passou para esta",
       "headroom": "Tem mais cota restante",
       "headroomQuota": "Restam {{left}}% da cota, mais do que em qualquer outra fonte",
-      "weighted": "É a vez dela pelo peso",
+      "weighted": "É a vez dela pela proporção",
       "exceptionImage": "A mensagem tem imagens, então só foram consideradas as fontes que conseguem vê-las",
       "exceptionImageFallback": "A mensagem tem imagens, mas nenhuma fonte consegue vê-las, então escolheu como de costume",
       "exceptionHours": "Neste horário usa “{{name}}”",
@@ -158,10 +184,15 @@
     "picker": {
       "switched": "“{{name}}” trocou esta tarefa para {{model}}",
       "switchUnavailable": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "selectedRouteUnavailable": "A rota selecionada não tem fontes disponíveis no momento. A mensagem não foi enviada.",
       "chooseUnavailable": "“{{name}}” não tem agora nenhuma fonte utilizável, então não foi selecionado.",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
-      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual."
+      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
+      "autoTab": "Auto",
+      "routeDefault": "Padrão da rota",
+      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
+      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
     },
     "anotherDevice": "Outro computador",
     "sourceRouteTitle_one": "{{name}} · Rota inteligente ({{count}} fonte)",

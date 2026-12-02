@@ -180,8 +180,8 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     physicalIdentity: string;
   }>>();
   const physicalIdentity = (source: string): string => {
-    const st = fs.statSync(source);
-    return JSON.stringify([fs.realpathSync.native(source), st.dev, st.ino]);
+    const st = fs.statSync(source, { bigint: true });
+    return JSON.stringify([fs.realpathSync.native(source), st.dev.toString(), st.ino.toString()]);
   };
   const broadcastLocalChange = () => {
     // Activation, import and uninstall all land here; the palette snapshot has to
