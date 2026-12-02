@@ -8851,7 +8851,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const reused = paletteSkillListReuse.read(reuseKey);
           if (reused) return reused;
         }
-        const scanGeneration = paletteSkillListReuse.generation();
+        const scanStamp = paletteSkillListReuse.generation();
         const projectLinks: ProjectSkillLinkPreparation = skillParams.remoteHostId
           ? { changed: false, clean: true }
           : await measureTraceOperation('maker:list-agent-skills:project-links',
@@ -8904,7 +8904,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ), skillParams.remoteHostId),
         };
         // `write` also drops a scan that started before a `forceReload` cleared the
-        // snapshot, so a stale scan cannot repopulate it.
+        // snapshot, and — inside one generation — a scan that started before the
+        // scan whose roster is already stored: a slow earlier scan finishing last
+        // must not overwrite the newer listing or restart the window from its
+        // completion.
         if (
           shouldCachePaletteSkillListing({
             preparationClean,
@@ -8926,7 +8929,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             paletteSkillListReuse.write(
               reuseKey,
               listing,
-              scanGeneration,
+              scanStamp,
               reuseTtlMs !== undefined ? { ttlMs: reuseTtlMs } : undefined,
             );
           }

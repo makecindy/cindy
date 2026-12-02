@@ -49,6 +49,41 @@ describe('palette discovery reuse', () => {
     expect(reuse.read('k')).toBe('fresh-again');
   });
 
+  it('lets a later-started scan win over an earlier-started one inside one generation', () => {
+    let now = 1_000;
+    const reuse = createPaletteDiscoveryReuse<string>({ ttlMs: 30_000, now: () => now });
+    // Two plain reads race: the earlier scan starts first but reads the file
+    // before a change lands; the later one starts after and reads the change.
+    const earlierScan = reuse.generation();
+    now += 5;
+    const laterScan = reuse.generation();
+    now += 5;
+    // The later-started scan finishes first and publishes the newer listing.
+    reuse.write('k', 'new', laterScan);
+    expect(reuse.read('k')).toBe('new');
+    // The earlier scan finishes last: its pre-change listing must not overwrite,
+    // and must not restart the window from its own completion either.
+    now += 10_000;
+    reuse.write('k', 'stale', earlierScan);
+    now += 14_000;
+    expect(reuse.read('k')).toBe('new');
+    // The window still ends 30 s after the later scan started (at 1005).
+    now += 6_000;
+    expect(reuse.read('k')).toBeUndefined();
+  });
+
+  it('counts the reuse window from when the scan started, not when it finished', () => {
+    let now = 1_000;
+    const reuse = createPaletteDiscoveryReuse<string>({ ttlMs: 30_000, now: () => now });
+    const stamp = reuse.generation();
+    now += 8_000; // A slow scan: the listing lands long after the data was read.
+    reuse.write('k', 'slow', stamp);
+    now += 22_000;
+    // 30 s after the scan started the entry is spent, even though the write
+    // itself happened 22 s ago.
+    expect(reuse.read('k')).toBeUndefined();
+  });
+
   it('honors a shorter per-entry window without touching the default', () => {
     let now = 1_000;
     const reuse = createPaletteDiscoveryReuse<string>({ ttlMs: 30_000, now: () => now });

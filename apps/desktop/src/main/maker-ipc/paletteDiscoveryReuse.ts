@@ -9,19 +9,40 @@
  * context. Only an edit made outside Cindy can be up to one window stale.
  */
 
+/**
+ * Identity of one scan, taken before it starts. Treat it as opaque and hand it
+ * back to `write` when the scan finishes.
+ */
+export interface PaletteScanStamp {
+  /** Generation the scan started under; a `clear()` moves it on, so a scan that
+   * began before the clear can no longer publish its pre-change result. */
+  generation: number;
+  /** Monotonic start order across every scan this store has stamped; never
+   * resets, so inside one generation an earlier-started scan can be told from a
+   * later one even though no `clear()` separates them. */
+  seq: number;
+  /** When the scan began. The entry's TTL counts from here — the data was read
+   * during the scan, so counting from completion would overstate its freshness. */
+  startedAt: number;
+}
+
 export interface PaletteDiscoveryReuse<T> {
   read(key: string): T | undefined;
-  /**
-   * Stamp taken before a scan starts. `clear()` moves it on, so a scan that began
-   * before the clear can no longer publish its pre-change result afterwards.
-   */
-  generation(): number;
+  /** Stamp a scan is about to start with. One stamp per scan; concurrent scans
+   * each take their own. */
+  generation(): PaletteScanStamp;
   /**
    * `limits.ttlMs` sets this entry's own window; it never extends past the store
    * default — a write whose data carries its own expiry (a warm cache it merged
    * from) may only be kept shorter.
    */
-  write(key: string, value: T, generation: number, limits?: { ttlMs?: number }): void;
+  /**
+   * Publish a finished scan's listing. Rejected when the scan started before a
+   * `clear()`, or — inside the same generation — before the scan whose result is
+   * already stored for this key: the later-started scan read newer data, and the
+   * earlier one finishing last must not overwrite it and restart the window.
+   */
+  write(key: string, value: T, stamp: PaletteScanStamp, limits?: { ttlMs?: number }): void;
   clear(): void;
 }
 
@@ -36,9 +57,10 @@ export function createPaletteDiscoveryReuse<T>(
 ): PaletteDiscoveryReuse<T> {
   const maxEntries = options.maxEntries ?? 16;
   const now = options.now ?? Date.now;
-  const entries = new Map<string, { at: number; value: T; ttlMs?: number }>();
+  const entries = new Map<string, { at: number; seq: number; value: T; ttlMs?: number }>();
   const scopedKey = (key: string) => (options.scope ? `${options.scope()}\u0000${key}` : key);
   let generation = 0;
+  let seq = 0;
   return {
     read(key) {
       const scoped = scopedKey(key);
@@ -53,14 +75,20 @@ export function createPaletteDiscoveryReuse<T>(
       entries.set(scoped, entry);
       return entry.value;
     },
-    generation: () => generation,
-    write(key, value, stamped, limits) {
-      if (stamped !== generation) return;
+    generation: () => ({ generation, seq: ++seq, startedAt: now() }),
+    write(key, value, stamp, limits) {
+      if (stamp.generation !== generation) return;
       const scoped = scopedKey(key);
+      const current = entries.get(scoped);
+      // A scan that started earlier than the stored one read older data — its
+      // finishing later (a slow scan, a runner that stalled) must not overwrite
+      // the newer roster or restart the reuse window from its completion.
+      if (current && stamp.seq < current.seq) return;
       // Re-insert so the eviction order follows the most recent use.
       entries.delete(scoped);
       entries.set(scoped, {
-        at: now(),
+        at: stamp.startedAt,
+        seq: stamp.seq,
         value,
         ttlMs: limits?.ttlMs === undefined ? undefined : Math.min(limits.ttlMs, options.ttlMs),
       });
