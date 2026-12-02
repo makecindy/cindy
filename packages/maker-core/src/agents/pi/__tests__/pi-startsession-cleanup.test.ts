@@ -36,6 +36,78 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: vi.fn(actual.execFile) };
 });
 
+const runTmpScanTracker = vi.hoisted(() => ({
+  isWindows: process.platform === 'win32',
+  pending: new Map<string, Set<Promise<void>>>(),
+}));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const { default: nodePath } = await import('node:path');
+  const originalOpendir = actual.promises.opendir.bind(actual.promises);
+  const trackedOpendir: typeof actual.promises.opendir = (target, options) => {
+    const targetPath = typeof target === 'string'
+      ? target
+      : Buffer.isBuffer(target)
+        ? target.toString('utf8')
+        : null;
+    if (!targetPath) return originalOpendir(target, options);
+    const resolved = nodePath.resolve(targetPath);
+    if (nodePath.basename(resolved) !== 'run-tmp') {
+      return originalOpendir(target, options);
+    }
+    const key = runTmpScanTracker.isWindows ? resolved.toLowerCase() : resolved;
+    let settled = false;
+    let finish!: () => void;
+    const scanDone = new Promise<void>((resolve) => { finish = resolve; });
+    const release = () => {
+      if (settled) return;
+      settled = true;
+      const bucket = runTmpScanTracker.pending.get(key);
+      bucket?.delete(scanDone);
+      if (bucket?.size === 0) runTmpScanTracker.pending.delete(key);
+      finish();
+    };
+    const bucket = runTmpScanTracker.pending.get(key) ?? new Set<Promise<void>>();
+    bucket.add(scanDone);
+    runTmpScanTracker.pending.set(key, bucket);
+
+    return originalOpendir(target, options).then((directory) => {
+      const iterate = directory[Symbol.asyncIterator].bind(directory);
+      directory[Symbol.asyncIterator] = async function* () {
+        try {
+          yield* iterate();
+        } finally {
+          release();
+        }
+        return undefined;
+      };
+      const originalClose = directory.close.bind(directory);
+      directory.close = ((...args: Parameters<typeof directory.close>) => {
+        if (typeof args[0] === 'function') {
+          const cb = args[0];
+          return originalClose((err) => {
+            release();
+            cb(err);
+          });
+        }
+        return originalClose().finally(release);
+      }) as typeof directory.close;
+      return directory;
+    }, (error) => {
+      release();
+      throw error;
+    });
+  };
+  const promises = { ...actual.promises, opendir: trackedOpendir };
+  const actualWithDefault = actual as typeof actual & { default?: typeof actual };
+  return {
+    ...actual,
+    ...(actualWithDefault.default ? { default: { ...actualWithDefault.default, promises } } : {}),
+    promises,
+  };
+});
+
 // hoisted 控制旋钮:vi.mock 工厂被提升到 import 之上,不能闭包引用普通 let。
 const knobs = vi.hoisted(() => ({
   ctorThrows: false,
@@ -227,10 +299,11 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     mkdirSync(path.join(cwd, '.git'));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     // Drops this case's pending poll timers, so its supervisors stop with it.
     vi.useRealTimers();
     vi.restoreAllMocks();
+    await waitForRunTmpSweeps(agentHome);
     rmSync(agentHome, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });
@@ -369,10 +442,31 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     model: 'm',
   });
 
+  function runTmpScanKey(home: string): string {
+    const resolved = path.resolve(home, 'run-tmp');
+    return runTmpScanTracker.isWindows ? resolved.toLowerCase() : resolved;
+  }
+
+  /**
+   * Background orphan sweeps hold an open fs.Dir handle on `<agentHome>/run-tmp`
+   * until iteration finishes and closes it. Drain scheduled/in-flight sweeps
+   * before fixture teardown so Windows rmSync cannot race an open scandir handle.
+   */
+  async function waitForRunTmpSweeps(home: string): Promise<void> {
+    const key = runTmpScanKey(home);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    for (;;) {
+      const pending = runTmpScanTracker.pending.get(key);
+      if (!pending || pending.size === 0) break;
+      await Promise.all([...pending]);
+    }
+  }
+
   /**
    * Quarantine release starts local configHome and runtime-file removal without
-   * awaiting it. Wait for every spawned session's files under agentHome to
-   * disappear before afterEach recursively deletes the enclosing fixture.
+   * awaiting it, and replacement starts also schedule a background run-tmp
+   * orphan sweep. Wait for every spawned session's files under agentHome and
+   * any active run-tmp sweep to finish before afterEach deletes the fixture.
    */
   async function waitForSpawnedRuntimeCleanup(): Promise<void> {
     const targets = knobs.spawnedEnvs.flatMap((env) => [
@@ -381,6 +475,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       env.CINDY_PI_SUBAGENT_RUNTIME_FILE,
     ]).filter((target): target is string => Boolean(target));
     await Promise.all(targets.map((target) => waitFor(() => !existsSync(target))));
+    await waitForRunTmpSweeps(agentHome);
   }
 
   /**
@@ -3286,6 +3381,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       await fresh.close();
       expect(pendingRemovals.length).toBeGreaterThan(0);
       expect(existsSync(quarantinedHome)).toBe(true);
+      await waitFor(() => runTmpScanTracker.pending.has(runTmpScanKey(agentHome)));
     } finally {
       // Join the old runtime's removal before afterEach restores mocks and
       // recursively deletes its parent. Closing `fresh` only joins its own home.
@@ -3296,6 +3392,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       await Promise.allSettled(pendingRemovals);
     }
     expect(existsSync(quarantinedHome)).toBe(false);
+    expect(runTmpScanTracker.pending.has(runTmpScanKey(agentHome))).toBe(false);
   });
 
   it('allows fresh fallback after Pi explicitly rejects resume and the CAS clears its identity', async () => {
