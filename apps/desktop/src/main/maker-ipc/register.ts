@@ -43,7 +43,7 @@ import { createLocalSessionRuntimeReader } from './localSessionRuntimeReader.js'
 import { createRuntimePluginTaskPrompt, createPrepareTaskRuntimePluginTurn, createRuntimePluginSettingsHandler, createRuntimePluginInputHooks } from './runtimePluginTaskBindings.js';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { readRuntimePluginSettings, writeRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
-import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow } from '../cindy-brain/index.js';
+import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
 import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
@@ -789,7 +789,8 @@ import {
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
 import { t } from '../i18n.desktop.js';
-import { createLogger } from '../logger.js';
+import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
+import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createSessionActionRuntime, type SessionRuntimeAction } from './sessionActionRuntime.js';
 import {
   desktopClaudeAuthAdapter,
@@ -1604,6 +1605,7 @@ import {
   readActiveModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
+  persistAppliedModelGroupBinding,
   unbindModelGroupSession,
 } from '../model-groups/sessionBindings.js';
 import { readSessionRuntimeFallbackSettings } from '../maker-host/session-runtime-fallback-store.js';
@@ -3622,6 +3624,11 @@ export function tryGetOrcaCollabService(): OrcaCollabService | null {
 
 export function tryGetBotDirectMessageService(): BotDirectMessageService | null {
   return botDirectMessageServiceHolder;
+}
+
+export function tryGetBotGroupChatService(): BotGroupChatService | null {
+  settleCompanionOwner();
+  return botGroupChatServiceHolder;
 }
 
 function createBridgeWorkerLabel(task: string): string {
@@ -7399,7 +7406,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         locked ? { preserveOnStop: true } : undefined,
       );
     },
-    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onNameSelected }) =>
+    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onProgress, onNameSelected }) =>
       prepareHandoffWorktree(
         {
           getForSession: worktreeManager.getForSession,
@@ -7418,6 +7425,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(sourceRef ? { sourceRef } : {}),
           signal,
           onStageChange,
+          onProgress,
           onNameSelected,
         },
       ),
@@ -7425,7 +7433,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await worktreeManager.removeWorktreeForSession(sessionId);
     },
     isQueueBusy: async (baseRepo) =>
-      isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo)),
+      isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
     onWorktreeBound: (sessionId, meta) => {
       broadcastSessionPatched(sessionId, { workingDir: meta.path, worktreePath: meta.path });
     },
@@ -12182,20 +12190,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
   });
-  const settleAppliedModelChoice = async (
-    sessionId: string,
-    options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
-  ) => {
+  const settleAppliedModelChoice = async (sessionId: string) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
     await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
-      if (binding) {
-        if (!bindModelGroupSession(sessionId, binding.selection, binding.pickedKey, Date.now(), options)) {
-          throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
-        }
-      } else {
-        unbindModelGroupSession(sessionId);
-      }
+      persistAppliedModelGroupBinding(sessionId, binding);
     });
   };
   readPendingModelGroupTarget = (sessionId) => projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
@@ -14965,6 +14964,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ? handoffSessionControl.moveQueuedMessage(params)
         : Promise.resolve(notReadyControl),
       isSelfDeviceId: (id) => id === getSelfDeviceId(),
+    },
+    hostDiagnostics: {
+      getPluginRuntimeStatus: (pluginId) => readPluginRuntimeDiagnostics({
+        runtime: 'desktop',
+        getAppVersion: () => app.getVersion(),
+        getLogDir,
+        getCurrentMainLogPath,
+        getMainLogHealth: () => getLogStreamHealth().main,
+        listInstalledGhosts: () => getGhostManager().list(),
+        getNodeDiagnostics: () => getGhostNodeRuntimeBroker().getDiagnosticsSnapshot(),
+        getRuntimeStates: getGhostRuntimeStates,
+      }, pluginId),
+      readHostLogs: (options) => readHostMainLogTail({ getLogDir }, options),
     },
     captureAccess: (controllerDeviceId) => {
       const owner = captureDataOwnerBroadcastScope();
@@ -20428,6 +20440,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               const binding = {
                 selection: { type: 'route' as const, id: requestedModelGroup },
                 pickedKey: modelGroupCandidateKey(resolved.route),
+                ...(patch.effort !== undefined ? { options: {
+                  taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}),
+                } } : {}),
               };
               const modelChoiceCommit = pendingChoice && pendingChoice.choice.kind !== 'applied'
                 ? { expected: pendingChoice.raw, binding }
@@ -20465,13 +20480,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 } as const;
               }
               await keepSessionTaskChoice(found.sessionId, { changesRoute: true, preserveModelGroupBinding: true });
-              const bindingOptions = patch.effort !== undefined
-                ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
-                : {};
               if (modelChoiceCommit) {
-                await settleAppliedModelChoice(found.sessionId, bindingOptions);
+                await settleAppliedModelChoice(found.sessionId);
               } else {
-                bindModelGroupSession(found.sessionId, binding.selection, binding.pickedKey, Date.now(), bindingOptions);
+                bindModelGroupSession(found.sessionId, binding.selection, binding.pickedKey, Date.now(), binding.options);
               }
               return {
                 ok: true,

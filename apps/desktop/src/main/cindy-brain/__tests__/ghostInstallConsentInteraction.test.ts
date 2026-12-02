@@ -44,6 +44,7 @@ const STRINGS: Record<string, string> = {
   'settings.ghosts.installConsent.originRepository': 'Repository {{repository}}',
   'settings.ghosts.installConsent.originRepositoryRef': 'Repository {{repository}} ({{ref}})',
   'settings.ghosts.installConsent.originLocalFolder': 'Local folder',
+  'settings.ghosts.installConsent.runningEngineTasksWarning': 'Active engine tasks: {{count}}.',
   'settings.ghosts.perm.networkHost': 'Reach {{host}}',
   'settings.ghosts.perm.networkSecretOauth': 'Connect {{name}} ({{host}})',
   'settings.ghosts.perm.networkSecretOauthDetail': 'Requested scopes:',
@@ -255,6 +256,33 @@ describe('plugin install confirmation card', () => {
     const otherOrigin = buildGhostInstallConsentInteraction('req-8', { initiator: 'agent', origin: 'local-file',
       originSourceChanged: true, facts: update }, translate);
     expect(otherOrigin.input).not.toHaveProperty('originSourceChanged');
+  });
+
+  // 生产入口与可观察结果：renderGhostInstallConsentText 在带 runningEngineTurnCount 的更新确认中输出运行中任务警告。
+  // Bug／规则依据：2026-12-02 实机故障（任务确认卡与远端通道需与桌面弹窗同步提示活跃引擎任务会被中断）。
+  // 现有覆盖缺口：既有测试未覆盖 runningEngineTurnCount 字段的文本渲染。
+  // 最小失败输入与 tier：unit，带 runningEngineTurnCount: 2 的更新请求。
+  it('includes the running-engine-tasks warning in task card text when active turns exist', () => {
+    const text = renderGhostInstallConsentText(
+      {
+        initiator: 'agent',
+        origin: 'market',
+        runningEngineTurnCount: 2,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.13',
+          previousVersion: '0.7.12',
+          added: [],
+          removed: [],
+          unchangedCount: 1,
+          builtinOauthClientChanged: false,
+        },
+      },
+      translate,
+    );
+    expect(text.description).toContain('Active engine tasks: 2.');
   });
 });
 

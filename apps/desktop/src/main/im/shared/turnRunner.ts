@@ -86,6 +86,7 @@ import { createLogger } from '../../logger';
 import { beginHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface.js';
 
 import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
   createSessionUnavailableError,
   isTerminalAgentErrorEvent,
   MAIN_OWNED_SEND_CONTEXT,
@@ -96,6 +97,7 @@ import {
 import type {
   AgentEvent,
   AgentKind,
+  AutoReviewUserIntent,
   EngineKind,
   InteractionDecision,
   InteractionRequest,
@@ -118,6 +120,11 @@ import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-i
 import { readImPluginEngine } from './pluginEngineCatalog';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import { imAutoReviewReferences } from './autoReviewReferences';
+import { buildPersistedUserContent } from '../messagePersistenceCore';
+import {
+  restoreAutoReviewUserIntent,
+  type AutoReviewHistory,
+} from '../../maker-ipc/autoReviewUserIntent';
 import { bindingStore } from '../binding';
 import { buildImUserMessage } from './inboundMessage';
 import { buildImChannelNote, type ImChannelNoteSource } from './channelNote';
@@ -932,6 +939,12 @@ export function createTurnRunner(
   // Maker bounds its wait, not native teardown. Keep exact old-close ownership
   // until the actual event, without retaining failed runtimes strongly.
   const rebuildingRuntimeCloses = new WeakSet<MakerSession>();
+  // Sessions that accepted an unpersisted turn (e.g. Telegram protectedContent or
+  // non-fatal persist failure). While the same MakerSession stays live, its in-memory
+  // toolLoopUserIntent holds those restrictions; once replaced, DB history is incomplete
+  // and must never resurrect pre-gap grants.
+  const sessionsWithUnpersistedInput = new Set<string>();
+  const liveUnpersistedMakerSessions = new WeakSet<MakerSession>();
   /** 接线前跟随切换期间, 切换重建会话要用的渠道 vendorOptions(见 vendorOptionsForSession)。 */
   const coldWiringVendorOptions = new Map<string, Record<string, unknown>>();
   /** Agent-switch close suppression is scoped to its guarded preparation. */
@@ -1884,6 +1897,7 @@ export function createTurnRunner(
             item.contextSnapshot,
             item.messageOrigin,
           ),
+          ...(item.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
           existingClientId: prePersisted?.clientId,
         });
     await adapter.onUserMessagePersisted?.({
@@ -1892,6 +1906,83 @@ export function createTurnRunner(
       persisted: persisted !== null,
     });
     return persisted;
+  }
+
+  function buildImAutoReviewSendOptions(
+    rowId: string,
+    makerSession: MakerSession,
+    item: QueuedSend,
+    readHistory: ((sessionId: string) => Promise<AutoReviewHistory>) | undefined,
+    options?: { hadOutput?: boolean },
+  ): {
+    sendOptions: {
+      readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
+      resolveAutoReviewUserIntent?: () => Promise<AutoReviewUserIntent | undefined>;
+    };
+    markSeededIfAccepted?: () => void;
+  } {
+    if (item.requesterIsOwner !== true) return { sendOptions: {} };
+    const hadOutput = options?.hadOutput === true;
+    const sameLiveSession = liveUnpersistedMakerSessions.has(makerSession);
+    const restoreIncomplete = () => {
+      if (hadOutput) {
+        return restoreAutoReviewUserIntent({ messages: [], complete: false });
+      }
+      const prePersisted =
+        item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+      const persistedContent = buildPersistedUserContent(item.text, item.attachments);
+      return restoreAutoReviewUserIntent(
+        { messages: [], complete: false },
+        {
+          clientId: prePersisted?.clientId ?? '',
+          content: typeof persistedContent === 'string' ? { text: persistedContent } : persistedContent,
+          authoredText: item.text,
+        },
+      );
+    };
+    if (item.protectedContent) {
+      if (!hadOutput) return { sendOptions: {} };
+      if (sameLiveSession) {
+        return { sendOptions: { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } };
+      }
+      return {
+        sendOptions: { resolveAutoReviewUserIntent: async () => restoreIncomplete() },
+        markSeededIfAccepted: () => liveUnpersistedMakerSessions.add(makerSession),
+      };
+    }
+    if (sessionsWithUnpersistedInput.has(rowId)) {
+      if (sameLiveSession && hadOutput) {
+        return { sendOptions: { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } };
+      }
+      if (sameLiveSession && item.attachments.length === 0) {
+        return { sendOptions: {} };
+      }
+      return {
+        sendOptions: { resolveAutoReviewUserIntent: async () => restoreIncomplete() },
+        markSeededIfAccepted: () => liveUnpersistedMakerSessions.add(makerSession),
+      };
+    }
+    if (!readHistory) {
+      return {
+        sendOptions: hadOutput ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {},
+      };
+    }
+    return {
+      sendOptions: {
+        resolveAutoReviewUserIntent: async () => {
+          const history = await readHistory(rowId).catch(() => []);
+          if (hadOutput) return restoreAutoReviewUserIntent(history);
+          const prePersisted =
+            item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+          const persistedContent = buildPersistedUserContent(item.text, item.attachments);
+          return restoreAutoReviewUserIntent(history, {
+            clientId: prePersisted?.clientId ?? '',
+            content: typeof persistedContent === 'string' ? { text: persistedContent } : persistedContent,
+            authoredText: item.text,
+          });
+        },
+      },
+    };
   }
 
   /**
@@ -2218,6 +2309,12 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: 'aborted' };
       }
 
+      const autoReviewSend = buildImAutoReviewSendOptions(
+        rowId,
+        state.makerSession,
+        item,
+        runtime.readAutoReviewHistory,
+      );
       failureSource = 'session.send';
       const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
@@ -2232,6 +2329,7 @@ export function createTurnRunner(
           rawChannelText: item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
+        ...autoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
           if (!effectiveTurnPolicy) return;
@@ -2379,9 +2477,15 @@ export function createTurnRunner(
             if (item.channelToolScope) item.channelToolScope.inputClientId = persisted.clientId;
             await beginTurnChangeSetAtDispatch(state.makerSession, persisted.clientId);
             turnChangeSetStarted = true;
+          } else {
+            sessionsWithUnpersistedInput.add(rowId);
+            liveUnpersistedMakerSessions.add(state.makerSession);
           }
         },
       }));
+      if (sendResult.accepted) {
+        autoReviewSend.markSeededIfAccepted?.();
+      }
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
@@ -4903,6 +5007,13 @@ export function createTurnRunner(
       // 即将真正发出新一轮 attempt：清除 pending 与本轮底层重试标记，使新轮若再次过载按新来源重新判定。
       turn.overloadRetryPending = false;
       turn.hadInTurnOverloadRetry = false;
+      const retryAutoReviewSend = buildImAutoReviewSendOptions(
+        rowId,
+        state.makerSession,
+        item,
+        runtime.readAutoReviewHistory,
+        { hadOutput: turn.hadOutput },
+      );
       const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
@@ -4913,6 +5024,7 @@ export function createTurnRunner(
           rawChannelText: turn.hadOutput ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
+        ...retryAutoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
           if (!effectiveTurnPolicy) return;
@@ -5053,6 +5165,9 @@ export function createTurnRunner(
           }
         },
       }));
+      if (sendResult.accepted) {
+        retryAutoReviewSend.markSeededIfAccepted?.();
+      }
       if (retryPendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
@@ -5743,6 +5858,7 @@ export function createTurnRunner(
       }
     }
     sessionStates.clear();
+    sessionsWithUnpersistedInput.clear();
     unsubscribeMakerEvents?.();
     unsubscribeMakerEvents = null;
     subscribedMaker = null;
@@ -5815,6 +5931,7 @@ export function createTurnRunner(
         {},
         args.messageOrigin,
       ),
+      ...(args.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
       ...(args.attachments ? { attachments: args.attachments } : {}),
     });
     if (!persisted) return null;
