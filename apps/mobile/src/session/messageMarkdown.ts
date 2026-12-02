@@ -269,12 +269,12 @@ export function parseMobileMarkdownDocument(
   const hasReferenceContext = options?.hasReferenceContext
     ?? (definitions.size > 0 || REFERENCE_DEFINITION_CANDIDATE.test(normalized));
   const pendingInlines: Array<() => void> = [];
-  const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp, closesLiteralHtml = false, referenceStart = 0, htmlLimit = Infinity, quoteHtmlSpans?: Array<[number, number]>) => {
+  const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp, closesLiteralHtml = false, referenceStart = 0, htmlLimit = Infinity, quoteHtmlSpans?: Array<[number, number]>, allowRawElementBlocks = false) => {
     if (!hasReferenceContext) return parseMobileMarkdownInlines(text, inComment, localImages);
     const result: MobileMarkdownInline[] = [];
     // The block owns its entire closing line, even after the terminating marker.
     const referenceLimit = Math.min(htmlLimit, closesLiteralHtml ? text.lastIndexOf('\n') + 1 : Infinity);
-    pendingInlines.push(() => result.push(...parseMobileMarkdownInlines(text, inComment, localImages, definitions, rawEnd, referenceLimit, referenceStart, quoteHtmlSpans)));
+    pendingInlines.push(() => result.push(...parseMobileMarkdownInlines(text, inComment, localImages, definitions, rawEnd, referenceLimit, referenceStart, quoteHtmlSpans, allowRawElementBlocks)));
     return result;
   };
   const lines = normalized.split('\n');
@@ -470,14 +470,14 @@ export function parseMobileMarkdownDocument(
         const stable = joinParagraphInlines(retained?.stable ?? [],
           safeOffset > from ? parseMobileMarkdownInlines(text.slice(from, safeOffset)) : []);
         block.inlines = joinParagraphInlines(stable,
-          safeOffset < text.length ? parseMobileMarkdownInlines(text.slice(safeOffset), false, false, definitions) : []);
+          safeOffset < text.length ? parseMobileMarkdownInlines(text.slice(safeOffset), false, false, definitions, undefined, Infinity, 0, undefined, true) : []);
         paragraphInlineSnapshots.set(block, { source: text, safeOffset, stable });
         reusedInlineUtf16Length += from;
       };
       if (hasReferenceContext) pendingInlines.push(resolveParagraph);
       else resolveParagraph();
     } else {
-      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd, closesLiteralHtml, 0, htmlLimit);
+      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd, closesLiteralHtml, 0, htmlLimit, undefined, true);
     }
     pushBlock(block, paragraphStart, lineIndex);
   };
@@ -1660,8 +1660,9 @@ export function parseMobileMarkdownInlines(
   referenceLimit = Infinity,
   referenceStart = 0,
   quoteHtmlSpans?: Array<[number, number]>,
+  allowRawElementBlocks = false,
 ): MobileMarkdownInline[] {
-  return parseInlines(input, startsInsideHtmlComment, false, allowLocalHtmlImages, references, referenceRawEnd, referenceLimit, referenceStart, quoteHtmlSpans);
+  return parseInlines(input, startsInsideHtmlComment, false, allowLocalHtmlImages, references, referenceRawEnd, referenceLimit, referenceStart, quoteHtmlSpans, allowRawElementBlocks);
 }
 
 function parseInlines(
@@ -1674,12 +1675,13 @@ function parseInlines(
   referenceLimit = Infinity,
   referenceStart = 0,
   quoteHtmlSpans?: Array<[number, number]>,
+  allowRawElementBlocks = false,
 ): MobileMarkdownInline[] {
   const out: MobileMarkdownInline[] = [];
   // Emphasis already checks the surrounding literal span before passing any
   // definitions down. Its legacy comment hint only applies to ordinary inlines.
   const referenceStartsInsideComment = !imagesAsText && startsInsideHtmlComment;
-  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages, references, referenceRawEnd, referenceStartsInsideComment, referenceLimit, referenceStart, quoteHtmlSpans);
+  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages, references, referenceRawEnd, referenceStartsInsideComment, referenceLimit, referenceStart, quoteHtmlSpans, allowRawElementBlocks);
   let cursor = 0;
   while (cursor < input.length) {
     const token = findNextInlineToken(input, cursor, context);
@@ -1740,7 +1742,7 @@ function mobileMarkdownWrapMarker(prefix: string): string | null {
 // Image guards inspect the whole paragraph, not the remaining suffix: a later
 // disallowed HTML tag must still suppress an earlier image. Prepare those masks
 // lazily once rather than copying/scanning the paragraph for every inline token.
-function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false, references: MarkdownReferenceDefinitions = new Map(), referenceRawEnd?: RegExp, referenceStartsInsideComment = startsInsideHtmlComment, referenceLimit = Infinity, referenceStart = 0, quoteHtmlSpans?: Array<[number, number]>) {
+function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false, references: MarkdownReferenceDefinitions = new Map(), referenceRawEnd?: RegExp, referenceStartsInsideComment = startsInsideHtmlComment, referenceLimit = Infinity, referenceStart = 0, quoteHtmlSpans?: Array<[number, number]>, allowRawElementBlocks = false) {
   let probe: string | undefined;
   let imagesAllowed: boolean | undefined;
   let bareUrl: ReturnType<typeof matchBareUrl> | undefined;
@@ -1767,7 +1769,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
         const body = source.slice(referenceStart);
         const runs = referenceStart === 0 && source === input ? getCodeSpanEnds() : markdownCodeSpanEnds(body);
         const probe = blankEscapedAngles(blankReferenceCodeSpans(body, runs));
-        literalSpans = markdownReferenceLiteralSpans(probe, referenceStart === 0 && referenceStartsInsideComment, referenceStart === 0 ? referenceRawEnd : undefined)
+        literalSpans = markdownReferenceLiteralSpans(probe, referenceStart === 0 && referenceStartsInsideComment, referenceStart === 0 ? referenceRawEnd : undefined, true, allowRawElementBlocks)
           .map(([start, end]) => [start + referenceStart, end + referenceStart]);
         // The legacy code renderer may tokenize an inner, shorter backtick
         // run. Reference eligibility follows the actual equal-length span.

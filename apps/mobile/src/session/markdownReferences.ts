@@ -10,7 +10,7 @@ const RAW_MARKUP_OPENER = /<!--|<!\[CDATA\[|<\?|<![A-Za-z]|<(script|pre|style|te
 export const RAW_HTML_BLOCK_END_RE = /<\/(?:script|pre|style|textarea)>/i;
 
 /** Literal markup spans, in source order; code/escaped angles are blanked by the caller. */
-export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp, protectComments = true): Array<[number, number]> {
+export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp, protectComments = true, allowRawElementBlocks = false): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   if (!initialEnd && !inComment && !input.includes('<')) return spans;
   // Scan raw openers and complete tags in source order. A tag consumes its
@@ -31,7 +31,8 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
       spans.push([match.index, opening.lastIndex]);
       continue;
     }
-    const rawBlock = match[1] && /(?:^|\n) {0,3}$/.test(input.slice(Math.max(0, match.index - 4), match.index));
+    const rawBlock = allowRawElementBlocks && match[1]
+      && /(?:^|\n) {0,3}$/.test(input.slice(Math.max(0, match.index - 4), match.index));
     if (match[1] && !rawBlock) {
       // An inline raw-element name is just a complete tag or literal text.
       inlineTag ??= new RegExp(HTML_TAG_SPAN_RE.source, 'iy');

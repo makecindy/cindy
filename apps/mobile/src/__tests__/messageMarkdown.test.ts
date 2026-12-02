@@ -2856,6 +2856,19 @@ describe('root reference links and images', () => {
     expect(full.ranges.at(-1)?.endLineExclusive).toBe(source.split('\n').length - 1);
     expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(parseMobileMarkdown(source));
   });
+  it.each([
+    '# <pre> [site][s]',
+    '**<pre> [site][s]**',
+    '| Key | Value |\n| --- | --- |\n| one | <pre> [site][s] |',
+  ])('treats raw-element tags at the start of stripped inline content as inline: %s', content => {
+    const source = '[s]: https://example.com/\n\n' + content;
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => block.type === 'table'
+      ? [...block.header, ...block.rows.flatMap(row => row.cells)].flat().filter(inline => inline.type === 'link')
+      : 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link') : []);
+    expect(links).toMatchObject([{ type: 'link', text: 'site', url: 'https://example.com/' }]);
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
+  });
   it.each(['text <pre [site][s]', 'text <pre> [site][s]'])('does not extend an inline raw-element name into an HTML block: %s', line => {
     const source = line + '\n\n[s]: https://example.com/';
     const full = parseMobileMarkdownDocument(source);
