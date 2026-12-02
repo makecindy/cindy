@@ -63,7 +63,9 @@ export function ProviderAccountUsageModule({
   const errorText = bailian && bailianFailure === 'official-cli-missing'
     ? t('providerAccountUsage.bailian.cliMissing')
     : bailian && bailianFailure
-      ? t(`providerAccountUsage.error.${bailianFailure}`)
+      ? t(`providerAccountUsage.bailian.error.${bailianFailure}`)
+      : bailian && usage.result?.status === 'unavailable'
+        ? t(`providerAccountUsage.bailian.error.${usage.result.error}`)
       : usage.result?.status === 'unavailable'
       ? t(`providerAccountUsage.${kimi ? 'kimi.' : ''}error.${usage.result.error}`)
       : null;
@@ -89,7 +91,7 @@ export function ProviderAccountUsageModule({
           : 'Pi';
   }
 
-  if ((kimi || opencodeGo || commandCode) && usage.result?.status === 'ready' && usage.result.stale) {
+  if ((bailian || kimi || opencodeGo || commandCode) && usage.result?.status === 'ready' && usage.result.stale) {
     account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
   }
 
@@ -108,12 +110,12 @@ export function ProviderAccountUsageModule({
         {bailian && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailian.note')}</p>
           {snapshot?.kind === 'bailian-personal-quota' ? <>
-            <Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
-            <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>
+            <Button data-settings-search-action="Refresh the connected Bailian account quota" variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
+            <Button data-settings-search-action="Disconnect the Bailian account quota session" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>
           </> : <>
-            <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>
+            <Button data-settings-search-action="Connect the Bailian account to read its quota" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>
             {usage.result?.status === 'unavailable' && usage.result.error !== 'no-credentials' &&
-              <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
+              <Button data-settings-search-action="Disconnect the Bailian account quota session after a failed read" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
           </>}
         </div>}
         {(kimi || opencodeGo || commandCode) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}

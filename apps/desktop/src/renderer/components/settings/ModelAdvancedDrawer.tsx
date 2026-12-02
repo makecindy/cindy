@@ -830,6 +830,7 @@ export function ModelAdvancedDrawer({
                                   text={t('settings.providers.models.advanced.engineNotConfigured')}
                                 >
                                   <button
+                                    data-settings-search-action="Explain why this engine is not configured for the selected model"
                                     type="button"
                                     aria-label={`${AGENT_LABEL[agent]} · ${t('settings.providers.models.advanced.engineNotConfigured')}`}
                                     className="inline-flex rounded-full p-1"
@@ -841,6 +842,7 @@ export function ModelAdvancedDrawer({
                             </span>
                             <span className="inline-flex shrink-0 rounded-full border border-transparent p-0.5">
                               <Switch
+                                data-settings-search-action="Enable or disable this model for the selected engine"
                                 aria-describedby={protocol ? protocolId : undefined}
                                 data-compatibility={compatibility || undefined}
                                 checked={
@@ -947,7 +949,7 @@ export function ModelAdvancedDrawer({
                           {supportsMillionContext && (
                             <div className="mt-2 flex gap-2">
                               {[{ label: '256K', tokens: 262144 }, { label: '1M', tokens: 1_000_000 }].map((preset) => (
-                                <Button key={preset.tokens} variant={effectiveLimit === preset.tokens ? 'primary' : 'secondary'} compact
+                                <Button key={preset.tokens} data-settings-search-action="Set this model's context limit to a preset value" variant={effectiveLimit === preset.tokens ? 'primary' : 'secondary'} compact
                                   aria-pressed={effectiveLimit === preset.tokens}
                                   disabled={paymentRequired || ctx.loading || localConfigurationBlocked}
                                   onClick={() => {
@@ -969,6 +971,7 @@ export function ModelAdvancedDrawer({
                               )}
                             >
                               <input
+                                data-settings-search-action="Set the context token limit for this model"
                                 value={ctxDraft}
                                 onChange={(event) => {
                                   ctxDirtyRef.current = true;

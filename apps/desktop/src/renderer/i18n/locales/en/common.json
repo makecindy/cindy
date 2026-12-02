@@ -50,7 +50,18 @@
       "connect": "Connect Bailian",
       "disconnect": "Disconnect Bailian",
       "cliMissing": "Install the official Bailian CLI (bl) to connect.",
-      "note": "Shows the signed-in Bailian account's quota, not a verified model-key match. Authorization is for this app session."
+      "note": "Shows the signed-in Bailian account's quota, not a verified model-key match. Authorization is for this app session.",
+      "error": {
+        "no-credentials": "Connect a Bailian account to see its quota.",
+        "auth": "Bailian could not authorize the official CLI session. Connect again.",
+        "rate-limited": "Bailian is limiting quota requests. Try again later.",
+        "network": "Cindy could not reach the Bailian quota service. Check your network.",
+        "server": "Bailian cannot return quota right now. Try again later.",
+        "invalid-response": "The Bailian CLI returned quota data Cindy could not read.",
+        "throttled": "The quota was refreshed recently. Try again later.",
+        "unknown": "Cindy could not load the Bailian account quota. Try again.",
+        "updating": "The Bailian connection changed. Refresh to load the quota."
+      }
     },
     "kimi": {
       "refresh": "Refresh quota",

@@ -50,7 +50,18 @@
       "connect": "Ligar ao Bailian",
       "disconnect": "Desligar do Bailian",
       "cliMissing": "Instale a CLI oficial do Bailian (bl) para estabelecer ligação.",
-      "note": "Mostra a quota da conta do Bailian com sessão iniciada. A correspondência com a chave do modelo não é verificada. A autorização só se aplica a esta sessão."
+      "note": "Mostra a quota da conta do Bailian com sessão iniciada. A correspondência com a chave do modelo não é verificada. A autorização só se aplica a esta sessão.",
+      "error": {
+        "no-credentials": "Ligue uma conta do Bailian para ver a respetiva quota.",
+        "auth": "Não foi possível autorizar a sessão da CLI oficial do Bailian. Ligue novamente a conta.",
+        "rate-limited": "O Bailian está a limitar as consultas de quota. Tente novamente mais tarde.",
+        "network": "O Cindy não conseguiu contactar o serviço de quota do Bailian. Verifique a rede.",
+        "server": "O Bailian não consegue devolver a quota neste momento. Tente novamente mais tarde.",
+        "invalid-response": "A CLI do Bailian devolveu dados de quota que o Cindy não conseguiu ler.",
+        "throttled": "A quota foi atualizada recentemente. Tente novamente mais tarde.",
+        "unknown": "O Cindy não conseguiu carregar a quota da conta do Bailian. Tente novamente.",
+        "updating": "A ligação ao Bailian foi alterada. Atualize para carregar a quota."
+      }
     },
     "kimi": {
       "refresh": "Atualizar quota",

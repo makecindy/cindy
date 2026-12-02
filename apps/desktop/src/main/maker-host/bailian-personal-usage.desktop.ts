@@ -7,6 +7,7 @@ import { delimiter, isAbsolute, join } from 'node:path';
 import { app } from 'electron';
 
 import type { ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
+import { onQuit } from '../lifecycle.js';
 import { readBoundBailianPersonalQuota } from './bailian-personal-usage.js';
 
 const TTL = 5 * 60_000;
@@ -18,6 +19,8 @@ interface Session {
   executable: string;
   abort: AbortController;
   connected: boolean;
+  cleanupFailed?: boolean;
+  cleanup?: Promise<boolean>;
   child?: Promise<unknown>;
   pending?: Promise<Result>;
   last?: { result: Result; until: number; readAt: number };
@@ -54,24 +57,30 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string) {
   let clearing: Promise<boolean> | undefined;
   async function clear(session = active): Promise<boolean> {
     if (!session) return clearing ?? true;
-    if (active === session) active = undefined;
+    if (session.cleanup) return session.cleanup;
+    session.connected = false;
     session.abort.abort();
     // Wait for the CLI to stop before deleting its own isolated profile.
     const cleanup = (async () => {
       await session.child?.catch(() => {});
-      return rm(session.dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
-        .then(() => true, () => false);
+      try {
+        await rm(session.dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+        if (active === session) active = undefined;
+        session.cleanupFailed = false;
+        return true;
+      } catch {
+        session.cleanupFailed = true;
+        return false;
+      }
     })();
+    session.cleanup = cleanup;
     clearing = cleanup;
     const removed = await cleanup;
+    if (session.cleanup === cleanup) session.cleanup = undefined;
     if (clearing === cleanup) clearing = undefined;
     return removed;
   }
-  app.once('before-quit', (event) => {
-    if (!active && !clearing) return;
-    event.preventDefault();
-    void clear().finally(() => app.quit());
-  });
+  onQuit('bailian-personal-usage', async () => { await clear(); }, 'async');
 
   async function clearAbandonedSessions(): Promise<void> {
     const entries = await readdir(tmpdir(), { withFileTypes: true });
@@ -87,6 +96,10 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string) {
       }
     }
   }
+
+  // Windows session-end bypasses Electron's before-quit/disposer chain. Sweep
+  // this app instance's dead-PID profiles on every startup as a recovery path.
+  const startupSweep = clearAbandonedSessions().catch(() => {});
 
   function command(session: Session, args: string[], timeout: number) {
     // Do not inherit model keys, proxy credentials, CLI profiles, or user-specified endpoint overrides.
@@ -115,7 +128,12 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string) {
       if (session && session.owner !== currentOwner()) await clear(session);
       return unavailable('no-credentials');
     }
-    if (!session.connected) return unavailable('updating');
+    if (!session.connected) {
+      if (session.cleanupFailed && session.last?.result.status === 'ready') {
+        return { ...session.last.result, stale: true };
+      }
+      return unavailable('updating');
+    }
     if (session.pending) return session.pending;
     const now = Date.now();
     if (session.last && now < session.last.until && (!force || now < session.last.readAt + MIN_RETRY)) {
@@ -161,7 +179,8 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string) {
     if (starting) return Promise.resolve(unavailable('updating'));
     if (active?.owner === owner && active.connected) return read(owner, true);
     starting = (async (): Promise<Result> => {
-      await clear();
+      if (!(await clear())) return unavailable('unknown');
+      await startupSweep;
       const executable = await installedCli();
       if (!executable) return unavailable('official-cli-missing');
       await clearAbandonedSessions();
