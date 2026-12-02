@@ -3414,6 +3414,80 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
       vi.useRealTimers();
     }
   });
+
+  it('binds cached blocking results to the candidate registry record and invalidates on in-place overwrite', async () => {
+    const root = await tempRoot();
+    const devInstancesDir = path.join(root, '.dev-instances');
+    expect(process.ppid).toBeGreaterThan(0);
+    expect(process.ppid).not.toBe(process.pid);
+    const livePeerPid = process.ppid;
+    const peerPath = path.join(devInstancesDir, `${livePeerPid}.json`);
+    await writeDevInstanceRecord(root, livePeerPid, root);
+
+    const past = new Date(Date.now() - 5_000);
+    await fs.utimes(peerPath, past, past);
+    await fs.utimes(devInstancesDir, past, past);
+
+    const dirStat = fsSync.statSync(devInstancesDir, { bigint: true });
+    const peerStat = fsSync.lstatSync(peerPath, { bigint: true });
+    const latestStampMs = Math.max(
+      Number(dirStat.mtimeNs / 1_000_000n),
+      Number(dirStat.ctimeNs / 1_000_000n),
+      Number(peerStat.mtimeNs / 1_000_000n),
+      Number(peerStat.ctimeNs / 1_000_000n),
+    );
+
+    const readdirSpy = vi.spyOn(fsSync, 'readdirSync');
+    const readFileSpy = vi.spyOn(fsSync, 'readFileSync');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 1. Aged blocking record populates the blocking cache.
+      vi.setSystemTime(latestStampMs + 200);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+      // 2. Subsequent check on the unchanged blocking record hits the cache.
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      expect(readdirSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      // 3. In-place overwrite of `<pid>.json` (directory unchanged, PID still live)
+      //    must invalidate the blocking cache immediately within the 2s TTL.
+      const foreignDir = path.join(root, 'other-profile');
+      await fs.writeFile(
+        peerPath,
+        JSON.stringify({ schemaVersion: 1, pid: livePeerPid, userDataDir: foreignDir, passive: false }),
+        'utf-8',
+      );
+      const updated = new Date(latestStampMs + 250);
+      await fs.utimes(peerPath, updated, updated);
+
+      vi.setSystemTime(latestStampMs + 350);
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy).toHaveBeenCalledWith(peerPath, 'utf-8');
+
+      // 4. Symmetric check: overwriting that skipped live record back to this userDataDir
+      //    in place must immediately fail closed within the 2s TTL.
+      await fs.writeFile(
+        peerPath,
+        JSON.stringify({ schemaVersion: 1, pid: livePeerPid, userDataDir: root, passive: false }),
+        'utf-8',
+      );
+      const restored = new Date(latestStampMs + 360);
+      await fs.utimes(peerPath, restored, restored);
+
+      vi.setSystemTime(latestStampMs + 450);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('isSameUserDataDir', () => {

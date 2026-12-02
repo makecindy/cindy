@@ -356,6 +356,11 @@ interface StaleProvenRecordSnapshot {
   proofKey: string;
 }
 
+interface BlockingRecordSnapshot {
+  recordPath: string;
+  stamp: FileStatStamp;
+}
+
 interface ConcurrentInstanceCacheEntry {
   checkedAtMs: number;
   result: boolean;
@@ -365,6 +370,7 @@ interface ConcurrentInstanceCacheEntry {
   singletonLockProofKey: string | null;
   blockingPid: number | null;
   blockingProofKey: string | null;
+  blockingRecord: BlockingRecordSnapshot | null;
 }
 
 interface ClaimMarkerCacheEntry {
@@ -512,6 +518,18 @@ function tryReadConcurrentInstanceCache(
   if (cached.blockingPid === null || !isPidAliveDefault(cached.blockingPid)) {
     return null;
   }
+  if (cached.blockingRecord !== null) {
+    const currentRecord = probeStatSync(cached.blockingRecord.recordPath, 'lstat');
+    if (
+      !currentRecord ||
+      !currentRecord.exists ||
+      !currentRecord.stamp ||
+      !sameFileStatStamp(cached.blockingRecord.stamp, currentRecord.stamp) ||
+      !isStampPastRacyWindow(currentRecord.stamp, nowMs)
+    ) {
+      return null;
+    }
+  }
   if (cached.blockingProofKey && hasFreshStaleProcessProof(cached.blockingProofKey)) {
     return null;
   }
@@ -567,6 +585,7 @@ function hasConcurrentLiveInstanceSync(
     else if (name.endsWith('.json.bak')) recordNames.add(name.slice(0, -'.bak'.length));
   }
   let hasNonNumericRecord = false;
+  let hasSkippedLiveRecord = false;
   for (const name of recordNames) {
     const filePid = instancePidFromRecordName(name);
     if (filePid === null) {
@@ -588,22 +607,32 @@ function hasConcurrentLiveInstanceSync(
     let usedFallbackRecovery = false;
     try {
       const readResult = readRegistryRecordSync(recordPath, hasPrimary);
-      if (readResult.raw === null) continue;
+      if (readResult.raw === null) {
+        hasSkippedLiveRecord = true;
+        continue;
+      }
       raw = readResult.raw;
       usedFallbackRecovery = readResult.usedFallbackRecovery;
     } catch (error) {
       // A backup that cannot be restored may still be the only live-process
       // record. Fail closed rather than treating the instance as gone.
-      if (isMissing(error)) continue;
+      if (isMissing(error)) {
+        hasSkippedLiveRecord = true;
+        continue;
+      }
       if (useCache) concurrentInstanceCache.delete(cacheKey);
       return true;
     }
     const candidate = parseRegisteredInstanceCandidate(raw, name);
-    if (candidate === null || candidate.pid === selfPid) continue;
+    if (candidate === null || candidate.pid === selfPid) {
+      hasSkippedLiveRecord = true;
+      continue;
+    }
     if (
       candidate.userDataDir !== undefined &&
       !isSameUserDataDir(candidate.userDataDir, userDataDir, process.platform)
     ) {
+      hasSkippedLiveRecord = true;
       continue;
     }
     if (!isPidAlive(candidate.pid)) continue;
@@ -623,6 +652,7 @@ function hasConcurrentLiveInstanceSync(
   let cacheable =
     useCache &&
     !hasNonNumericRecord &&
+    !hasSkippedLiveRecord &&
     registryDirBefore !== null &&
     isProbePastRacyWindow(registryDirBefore, scanStartedAtMs);
   if (readProcessIdentity) {
@@ -641,7 +671,12 @@ function hasConcurrentLiveInstanceSync(
       );
       if (!hasFreshStaleProcessProof(proofKey)) {
         if (isPidAlive === isPidAliveDefault) refreshStaleProcessProofs(userDataDir);
-        if (cacheable && registryDirBefore) {
+        if (
+          cacheable &&
+          registryDirBefore &&
+          candidate.preReadStamp &&
+          isStampPastRacyWindow(candidate.preReadStamp, scanStartedAtMs)
+        ) {
           const lockSnap = probeStatSync(lockPath, 'lstat');
           if (lockSnap && isProbePastRacyWindow(lockSnap, scanStartedAtMs)) {
             setBoundedMapEntry(concurrentInstanceCache, cacheKey, {
@@ -653,6 +688,10 @@ function hasConcurrentLiveInstanceSync(
               singletonLockProofKey: null,
               blockingPid: candidate.pid,
               blockingProofKey: proofKey,
+              blockingRecord: {
+                recordPath: path.join(registryDir, candidate.fileName),
+                stamp: candidate.preReadStamp,
+              },
             });
           } else {
             concurrentInstanceCache.delete(cacheKey);
@@ -709,7 +748,7 @@ function hasConcurrentLiveInstanceSync(
         const proofKey = processProofKey(userDataDir, 'singleton-lock', fingerprint);
         if (!hasFreshStaleProcessProof(proofKey)) {
           if (isPidAlive === isPidAliveDefault) refreshStaleProcessProofs(userDataDir);
-          if (cacheable && registryDirBefore && lockBefore) {
+          if (cacheable && registryDirBefore && lockBefore?.exists && lockBefore.stamp) {
             setBoundedMapEntry(concurrentInstanceCache, cacheKey, {
               checkedAtMs: scanStartedAtMs,
               result: true,
@@ -719,6 +758,7 @@ function hasConcurrentLiveInstanceSync(
               singletonLockProofKey: null,
               blockingPid: lockPid,
               blockingProofKey: proofKey,
+              blockingRecord: null,
             });
           } else if (useCache) {
             concurrentInstanceCache.delete(cacheKey);
@@ -741,6 +781,7 @@ function hasConcurrentLiveInstanceSync(
       singletonLockProofKey,
       blockingPid: null,
       blockingProofKey: null,
+      blockingRecord: null,
     });
   } else if (useCache) {
     concurrentInstanceCache.delete(cacheKey);
