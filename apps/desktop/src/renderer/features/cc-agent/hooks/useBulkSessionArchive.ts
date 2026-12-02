@@ -5,6 +5,8 @@ import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { requestFollowLatest } from '@/components/chat/autoFollowIntent';
+import { resetSessionScrollToLatest } from '@/lib/sessionScrollStore';
 import { countDirtyWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { toast } from '@/lib/toast';
@@ -123,6 +125,7 @@ export function useBulkSessionArchive({
             patchLocal(session.id, { status: 'archived', pinnedAt: null });
           }
           makerChatStore.purgeSession(session.id);
+          resetSessionScrollToLatest(session.id);
           // Archive is reversible: retain the unsent draft and staged attachments.
         } catch (err) {
           log.error('[bulk session archive]', err);
@@ -137,6 +140,8 @@ export function useBulkSessionArchive({
       await refreshSessions();
 
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
+        resetSessionScrollToLatest(viewedSessionId);
+        requestFollowLatest(viewedSessionId);
         navigate('/cc-agent');
       }
 

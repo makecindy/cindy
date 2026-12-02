@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { createLogger } from '@/lib/logger';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
+import { resetSessionScrollToLatest } from '@/lib/sessionScrollStore';
 import { toast } from '@/lib/toast';
 import { readRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
 import { markScheduleRunsReadAndSync } from '@/features/scheduler/lib/scheduleRunReadSync';
@@ -20,6 +21,7 @@ export function useMarkSessionsRead() {
       // 远程任务拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
       // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
       clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
+      for (const id of sessionIds) resetSessionScrollToLatest(id);
       if (!deviceId) {
         try {
           const { processed, failed } =

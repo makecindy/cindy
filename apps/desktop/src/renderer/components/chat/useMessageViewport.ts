@@ -15,6 +15,8 @@ type Options = {
   initialAnchor?: string;
   initialHeights?: Record<string, number>;
   onProgrammaticScroll?: () => void;
+  /** Wrap internal virtualization scrollTop adjustments in the owner's programmatic-scroll guard. */
+  runProgrammaticScroll?: (write: () => void) => void;
   disabled: boolean;
   /** The owner connects after ancestor DOM refs have attached, before paint. */
   connection?: number;
@@ -56,6 +58,20 @@ export function useMessageViewport(options: Options) {
     key: string; offset: number; wasFollowing: boolean; atBottom: boolean;
   } | null>(null);
   const firstLayout = useRef(true);
+  const internalScrollWrites = useRef(0);
+  const lastSettledScroll = useRef<{ top: number; atBottom: boolean } | null>(null);
+  const writeScrollTop = (root: HTMLElement, value: number) => {
+    const apply = () => {
+      internalScrollWrites.current += 1;
+      try {
+        root.scrollTop = value;
+      } finally {
+        internalScrollWrites.current -= 1;
+      }
+    };
+    if (latest.current.runProgrammaticScroll) latest.current.runProgrammaticScroll(apply);
+    else apply();
+  };
   const measurement = useRef<{
     entries: readonly Entry[]; top: number; width: number; height: number; scrollHeight: number;
     itemsWidth: number; itemsHeight: number;
@@ -148,10 +164,10 @@ export function useMessageViewport(options: Options) {
     const initial = firstLayout.current;
     firstLayout.current = false;
     if (initial) {
-      if (options.followRef.current) root.scrollTop = root.scrollHeight;
+      if (options.followRef.current) writeScrollTop(root, root.scrollHeight);
       else if (options.initialAnchor) {
         const row = Array.from(items.children).find(e => (e as HTMLElement).dataset.renderItemKey === options.initialAnchor);
-        if (row) root.scrollTop += row.getBoundingClientRect().top - root.getBoundingClientRect().top;
+        if (row) writeScrollTop(root, root.scrollTop + row.getBoundingClientRect().top - root.getBoundingClientRect().top);
       }
     }
     const anchor = pendingAnchor.current;
@@ -161,14 +177,19 @@ export function useMessageViewport(options: Options) {
         // A NEW tail-follow intent supersedes an older reading anchor. An
         // already-following container can have been moved away by a script
         // before its scroll event updates followRef; preserve that destination.
-        if (Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) > 1) root.scrollTop = root.scrollHeight;
+        if (Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) > 1) writeScrollTop(root, root.scrollHeight);
+        lastSettledScroll.current = { top: root.scrollTop, atBottom: true };
       }
       else {
         const row = Array.from(items.children).find(e => (e as HTMLElement).dataset.renderItemKey === anchor.key);
         const delta = row ? row.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset : 0;
         // Even assigning the same scrollTop cancels Chromium's native smooth
         // animation. Only interrupt it when geometry actually needs correction.
-        if (Math.abs(delta) > 1) root.scrollTop += delta;
+        if (Math.abs(delta) > 1) writeScrollTop(root, root.scrollTop + delta);
+        lastSettledScroll.current = {
+          top: root.scrollTop,
+          atBottom: Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) <= 1,
+        };
       }
     }
     const needsReconcile = () => {
@@ -191,6 +212,7 @@ export function useMessageViewport(options: Options) {
     const reconcile = (preserveAnchor = true) => {
       if (!needsReconcile()) return;
       const current = latest.current;
+      const prevSettled = lastSettledScroll.current;
       const position = root.scrollTop;
       geometry.refresh(root, items, heights.current);
       const { keys, lower, upper, anchor: viewportAnchor } = geometry.range(position, root.clientHeight, OVERSCAN);
@@ -203,11 +225,19 @@ export function useMessageViewport(options: Options) {
         width: root.clientWidth, height: root.clientHeight, scrollHeight: root.scrollHeight,
         itemsWidth: items.clientWidth, itemsHeight: items.clientHeight,
         lower, upper };
+      const nowAtBottom = Math.abs(root.scrollHeight - position - root.clientHeight) <= 1;
+      // Content growing below while the reader is following must keep pinning
+      // to the tail; only an actual scrollTop move away from the previous
+      // bottom preserves a script-chosen destination before scroll fires.
+      const wasAtBottomBeforeGrowth = Boolean(
+        prevSettled && prevSettled.atBottom && position === prevSettled.top,
+      );
+      lastSettledScroll.current = { top: position, atBottom: nowAtBottom };
       if (next.size === mountedRef.current.size && [...next].every(key => mountedRef.current.has(key))) return;
       if (preserveAnchor && viewportAnchor) pendingAnchor.current = {
         ...viewportAnchor,
         wasFollowing: current.followRef.current,
-        atBottom: Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) <= 1,
+        atBottom: nowAtBottom || wasAtBottomBeforeGrowth,
       };
       mountedRef.current = next;
       setMounted(next);
@@ -233,7 +263,7 @@ export function useMessageViewport(options: Options) {
       // Its state updates batch normally; only the reconcile commits now.
       latest.current.onProgrammaticScroll?.();
       if (needsReconcileRef.current()) flushSync(() => reconcileRef.current());
-    });
+    }, () => internalScrollWrites.current > 0);
     const schedule = scheduleViewportReconcile;
     const onScroll = () => scheduleViewportReconcile();
     const retainInteraction = (event: Event) => {

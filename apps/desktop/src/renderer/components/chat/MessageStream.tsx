@@ -1290,14 +1290,16 @@ export function resolveViewportRestoreMessage(
   const representative = snapshot.messageClientId
     ? collapsedMessageRepresentative(item, snapshot.messageClientId)
     : undefined;
-  const oldOffsetOutOfBounds = itemHeight > 0 && snapshot.offset >= itemHeight
-    && collapsedMessageRepresentative(item) !== undefined;
+  // A measured viewport-top row always satisfies offset < rect.height;
+  // offset >= itemHeight means the row shrank (e.g. an expanded work_group
+  // remounted collapsed or a shorter replacement card). Clamp to its top edge.
+  const oldOffsetOutOfBounds = itemHeight > 0 && snapshot.offset >= itemHeight;
   return {
     clientId: representative ?? snapshot.messageClientId,
     // A replacement card may be shorter than the old card's expanded details.
     messageOffset: representative !== undefined ? 0 : (snapshot.messageOffset ?? 0),
-    // A saved offset into the old journal can point below its replacement,
-    // including snapshots taken between cards without an exact child anchor.
+    // A saved offset into the old journal or expanded group can point below
+    // its collapsed/replacement row, including snapshots without an exact child anchor.
     itemOffset: representative !== undefined || oldOffsetOutOfBounds ? 0 : snapshot.offset,
   };
 }
@@ -3459,6 +3461,8 @@ export function MessageStream({
     : undefined;
   const readingTailRef = useRef<HistoryReadingTail | undefined>(undefined);
   if (!hasOutline && canUseRawTail) readingTailRef.current = currentTail;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(
     sessionId ? readSessionScroll(sessionId) : undefined,
   );
@@ -3979,8 +3983,21 @@ export function MessageStream({
     const cTop = container.getBoundingClientRect().top;
     const indexedRow = messageViewportRef.current?.getViewportTopRow();
     // The viewport connects during mount; retain the DOM fallback until its
-    // index is available. Normal scrolling reads only the indexed visible row.
-    const children = indexedRow ? [indexedRow] : items.children;
+    // index is available. Verify the indexed row still owns the viewport top so
+    // a drifted height cache falls back to scanning items.children instead of
+    // returning null and leaving a stale bookmark behind.
+    let children: ArrayLike<Element> = items.children;
+    if (indexedRow) {
+      const indexedRect = indexedRow.getBoundingClientRect();
+      const prevSibling = indexedRow.previousElementSibling as HTMLElement | null;
+      const indexedIsTop =
+        indexedRect.height > 0 &&
+        indexedRect.bottom - cTop > 0 &&
+        (indexedRect.top <= cTop ||
+          !prevSibling ||
+          prevSibling.getBoundingClientRect().bottom - cTop <= 0);
+      if (indexedIsTop) children = [indexedRow];
+    }
     for (let i = 0; i < children.length; i++) {
       const itemElement = children[i] as HTMLElement;
       const rect = itemElement.getBoundingClientRect();
@@ -4905,8 +4922,7 @@ export function MessageStream({
     (includeHeights = false) => {
       // Do not overwrite the reading position with the temporary tail while loading it.
       if (restoringRef.current && restoreLoadRef.current !== 'settled') return;
-      const measured = refreshViewportAnchor(true);
-      if (!sessionId || !measured) return;
+      if (!sessionId) return;
       const items = itemsRef.current;
       const container = scrollRef.current;
       // 离开时若仍在真实尾部的近底容差内（例如只点开过底部折叠卡或轻碰滚轮），
@@ -4918,6 +4934,14 @@ export function MessageStream({
         container.clientHeight > 0 &&
         container.scrollHeight - container.scrollTop - container.clientHeight <= 100;
       const savedIsNearBottom = isNearBottomRef.current || withinBottomToleranceOnLeave;
+      const measured = refreshViewportAnchor(true);
+      if (!measured) {
+        // Leaving at the bottom (or within bottom tolerance) when the viewport
+        // cannot be measured (e.g. hidden pane) must still clear any stale
+        // non-bottom bookmark from an earlier visit.
+        if (savedIsNearBottom) resetSessionScrollToLatest(sessionId);
+        return;
+      }
       let itemHeights: SessionScrollSnapshot['itemHeights'];
       const visible = visibleRenderItemsRef.current;
       // Only capture sizes on leave, bounded to the last mounted window. Match
@@ -4944,7 +4968,14 @@ export function MessageStream({
       }
       // 渲染窗口覆盖地板:窗口首 item 覆盖的最老原始行(纯数据,无量测)。
       const windowFloorClientId = renderWindowFloorClientId(visible);
-      const readingTail = savedIsNearBottom ? undefined : readingTailRef.current;
+      // Avoid writing a tailless non-bottom bookmark while an outline is still
+      // loading: preserve the prior tail or fall back to the raw row tail so
+      // newer messages arriving later can still invalidate the bookmark.
+      const readingTail = savedIsNearBottom
+        ? undefined
+        : (readingTailRef.current ??
+          readSessionScroll(sessionId)?.readingTail ??
+          resolveHistoryReadingTail(undefined, messagesRef.current, undefined, isEphemeralHistoryRow));
       saveSessionScroll(sessionId, {
         windowAnchorKey: savedIsNearBottom ? null : firstVisibleItemKeyRef.current,
         viewportTopKey: measured.viewportTopKey,
@@ -5645,6 +5676,16 @@ export function MessageStream({
     unpinAutoFollowForUserUpIntent,
   ]);
   useNavigationKeyListener(clearChipJumpSuppression, ownsHardwareScrollActions);
+
+  const runViewportProgrammaticScroll = useCallback((write: () => void) => {
+    const generation = beginProgrammaticScroll();
+    write();
+    requestAnimationFrame(() => {
+      if (finishProgrammaticScroll(generation) === false && !isNearBottomRef.current) {
+        refreshViewportAnchor();
+      }
+    });
+  }, [beginProgrammaticScroll, finishProgrammaticScroll, refreshViewportAnchor]);
 
   const pinToBottom = useCallback((fromLayout = false) => {
     const el = scrollRef.current;
@@ -7110,6 +7151,7 @@ export function MessageStream({
                   disabled: shareSelectionActive,
                   // Refresh ownership before virtualization mutates the DOM.
                   onProgrammaticScroll: () => handleScroll(),
+                  runProgrammaticScroll: runViewportProgrammaticScroll,
                 }}>{(messageViewport) => (
                     <div
                   ref={itemsRef}

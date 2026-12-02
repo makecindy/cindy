@@ -5,7 +5,11 @@
  * Waiting until the writer's stack finishes also avoids flushSync inside a
  * React render/commit when layout effects themselves adjust the scroll offset.
  */
-export function observeProgrammaticScroll(root: HTMLElement, onChange: () => void): () => void {
+export function observeProgrammaticScroll(
+  root: HTMLElement,
+  onChange: () => void,
+  isIgnored?: () => boolean,
+): () => void {
   const originalOwn = Object.getOwnPropertyDescriptor(root, 'scrollTop');
   let owner: object | null = root;
   let descriptor: PropertyDescriptor | undefined;
@@ -21,7 +25,7 @@ export function observeProgrammaticScroll(root: HTMLElement, onChange: () => voi
   const setter = function (this: HTMLElement, value: number) {
     const before = read.call(this);
     write.call(this, value);
-    if (!active || this !== root || queued || read.call(this) === before) return;
+    if (!active || this !== root || queued || isIgnored?.() || read.call(this) === before) return;
     queued = true;
     queueMicrotask(() => {
       queued = false;

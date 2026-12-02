@@ -27,8 +27,8 @@ let setFollowing: (value: boolean) => void;
 const entries = Array.from({ length: 80 }, (_, index) => ({ key: String(index), retain: index === 79 }));
 const rectangle = (top: number, height: number) => ({ top, bottom: top + height, height, width: 800,
   left: 0, right: 800, x: 0, y: top, toJSON() {} }) as DOMRect;
-function Fixture({ disabled = false, restore = false, restoreOffset, onProgrammaticScroll, fade = false }: {
-  disabled?: boolean; restore?: boolean; restoreOffset?: number; onProgrammaticScroll?: () => void; fade?: boolean;
+function Fixture({ disabled = false, restore = false, restoreOffset, onProgrammaticScroll, runProgrammaticScroll, fade = false }: {
+  disabled?: boolean; restore?: boolean; restoreOffset?: number; onProgrammaticScroll?: () => void; runProgrammaticScroll?: (write: () => void) => void; fade?: boolean;
 }) {
   parentRenders++;
   const fadeState = useRef(createWordFadeState());
@@ -42,7 +42,7 @@ function Fixture({ disabled = false, restore = false, restoreOffset, onProgramma
   }, [restoreOffset]);
   setFollowing = value => { followRef.current = value; };
   return <div ref={scrollRef} data-scroll="" onWheel={() => { followRef.current = false; }}>
-    <MessageViewport apiRef={apiRef} options={{ entries, scrollRef, itemsRef, followRef, disabled, onProgrammaticScroll,
+    <MessageViewport apiRef={apiRef} options={{ entries, scrollRef, itemsRef, followRef, disabled, onProgrammaticScroll, runProgrammaticScroll,
       initialAnchor: restore ? '40' : undefined,
       initialHeights: restore ? Object.fromEntries(entries.map(entry => [entry.key, 180])) : undefined,
     }}>{viewport => {
@@ -666,5 +666,66 @@ describe('message viewport content virtualization', () => {
     await act(async () => root.render(<Fixture />));
     await act(async () => scroller().dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })));
     expect(host.querySelectorAll('button').length).toBe(80);
+  });
+
+  // Unit regression: content growing at the tail while following must keep
+  // pinning through runProgrammaticScroll and never invoke onProgrammaticScroll
+  // (which routes into MessageStream.handleScroll and would falsely unpin).
+  it('keeps pinning on tail growth without firing onProgrammaticScroll', async () => {
+    const observeScroll = vi.fn();
+    const guardedWrites: number[] = [];
+    const runProgrammaticScroll = vi.fn((write: () => void) => {
+      write();
+      guardedWrites.push(scroller().scrollTop);
+    });
+    await act(async () => root.render(
+      <Fixture onProgrammaticScroll={observeScroll} runProgrammaticScroll={runProgrammaticScroll} />,
+    ));
+    await flushFrames();
+    observeScroll.mockClear();
+    runProgrammaticScroll.mockClear();
+    guardedWrites.length = 0;
+
+    // Grow row 77 by 1400px (beyond viewport + overscan) before the owner's
+    // ResizeObserver pins, pushing row 78 out of overscan so reconcile commits
+    // a new mounted window while followRef is still true.
+    await act(async () => {
+      row(77).style.height = '1580px';
+      notifyResize();
+    });
+    await flushFrames();
+    await act(async () => { await new Promise<void>(resolve => queueMicrotask(resolve)); });
+
+    expect(scroller().scrollHeight - scroller().scrollTop - viewportHeight).toBe(0);
+    expect(runProgrammaticScroll).toHaveBeenCalled();
+    expect(observeScroll).not.toHaveBeenCalled();
+  });
+
+  // Unit regression: anchor-preservation scrollTop adjustments during non-follow
+  // remounts must run inside runProgrammaticScroll and skip onProgrammaticScroll.
+  it('guards internal anchor-preservation scrollTop writes from triggering owner scroll handling', async () => {
+    const observeScroll = vi.fn();
+    const runProgrammaticScroll = vi.fn((write: () => void) => write());
+    // Default mount (without initialHeights) leaves offscreen placeholders at
+    // 240px while mounted rows are 180px, so mounting rows above the anchor
+    // shrinks them and forces connectViewport's scrollTop += delta write.
+    await act(async () => root.render(
+      <Fixture onProgrammaticScroll={observeScroll} runProgrammaticScroll={runProgrammaticScroll} />,
+    ));
+    await flushFrames();
+    observeScroll.mockClear();
+    runProgrammaticScroll.mockClear();
+
+    await act(async () => {
+      scroller().dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      tops.set(scroller(), 10 * 240);
+      scroller().dispatchEvent(new Event('scroll'));
+    });
+    await flushFrames();
+    await act(async () => { await new Promise<void>(resolve => queueMicrotask(resolve)); });
+
+    expect(row(10).querySelector('button')).not.toBeNull();
+    expect(runProgrammaticScroll).toHaveBeenCalled();
+    expect(observeScroll).not.toHaveBeenCalled();
   });
 });
