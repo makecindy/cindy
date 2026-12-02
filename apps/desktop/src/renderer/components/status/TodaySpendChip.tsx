@@ -2127,7 +2127,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', collapsed && !isClaudeSubscription ? 'h-5 shrink-0' : 'h-7 min-w-0 max-w-full')}
+      className={cn('inline-flex items-center gap-3', collapsed && !isClaudeSubscription ? 'h-5 shrink-0' : 'min-h-7 min-w-0 max-w-full')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();
