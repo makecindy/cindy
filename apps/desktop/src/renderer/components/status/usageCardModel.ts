@@ -527,7 +527,7 @@ export function buildGithubCopilotUsageCard(
           }),
         );
       }
-      if (window.overagePermitted && window.overageCount > 0) {
+      if (window.overageCount > 0) {
         details.push(
           t(
             window.unit === 'ai-credits'

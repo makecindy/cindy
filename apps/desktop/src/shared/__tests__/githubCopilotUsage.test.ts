@@ -188,17 +188,19 @@ describe('githubCopilotUsage', () => {
       ],
     });
 
-    // Free TBB: chat is AI Credits, completions stay request/completion-based, and entitlement=0 premium_interactions is skipped (never 0% remaining).
+    // Free TBB: even when upstream sets token_based_billing:true on every bucket and quota_reset_at:0,
+    // chat is AI Credits, completions stay request/completion-based, quota_reset_at:0 falls back to
+    // quota_reset_date_utc, and entitlement=0 premium_interactions is skipped (never 0% remaining).
     const freeTbb = parseGithubCopilotUsage(
       {
         access_type_sku: 'free_limited_copilot',
-        copilot_plan: 'free',
+        copilot_plan: 'individual',
         token_based_billing: true,
         quota_reset_date_utc: accountResetIso,
         quota_snapshots: {
-          chat: { entitlement: '200', percent_remaining: 98.7, unlimited: false, has_quota: false },
-          completions: { entitlement: '4000', percent_remaining: 100, unlimited: false, has_quota: false },
-          premium_interactions: { entitlement: '0', percent_remaining: 0, unlimited: false, has_quota: false },
+          chat: { entitlement: 200, remaining: 200, quota_remaining: 200, percent_remaining: 100, unlimited: false, has_quota: true, quota_reset_at: 0, token_based_billing: true },
+          completions: { entitlement: 2000, remaining: 2000, quota_remaining: 2000, percent_remaining: 100, unlimited: false, has_quota: true, quota_reset_at: 0, token_based_billing: true },
+          premium_interactions: { entitlement: 0, remaining: 0, quota_remaining: 0, percent_remaining: 0, unlimited: false, has_quota: false, quota_reset_at: 0, token_based_billing: true },
         },
       },
       102,
@@ -213,8 +215,8 @@ describe('githubCopilotUsage', () => {
         {
           id: 'chat',
           unit: 'ai-credits',
-          usedPercent: 1.3,
-          remaining: null,
+          usedPercent: 0,
+          remaining: 200,
           entitlement: 200,
           overagePermitted: false,
           overageCount: 0,
@@ -224,8 +226,8 @@ describe('githubCopilotUsage', () => {
           id: 'completions',
           unit: 'requests',
           usedPercent: 0,
-          remaining: null,
-          entitlement: 4000,
+          remaining: 2000,
+          entitlement: 2000,
           overagePermitted: false,
           overageCount: 0,
           resetsAt: Date.parse(accountResetIso),
@@ -234,6 +236,52 @@ describe('githubCopilotUsage', () => {
       pooledQuota: null,
       included: [],
       fetchedAt: 102,
+    });
+
+    // Business seat quota with quota_reset_at:0 falls back to quota_reset_date_utc.
+    const businessSeatQuota = parseGithubCopilotUsage(
+      {
+        access_type_sku: 'copilot_for_business_seat_quota',
+        copilot_plan: 'business',
+        token_based_billing: true,
+        quota_reset_date_utc: accountResetIso,
+        quota_snapshots: {
+          chat: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true, quota_reset_at: 0, token_based_billing: true },
+          completions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true, quota_reset_at: 0, token_based_billing: true },
+          premium_interactions: {
+            entitlement: 197500,
+            remaining: 182428,
+            quota_remaining: 182428,
+            credits_used: 15072,
+            percent_remaining: 92.3,
+            unlimited: false,
+            has_quota: true,
+            overage_permitted: true,
+            overage_count: 0,
+            quota_reset_at: 0,
+            token_based_billing: true,
+          },
+        },
+      },
+      103,
+    );
+    expect(businessSeatQuota).toMatchObject({
+      planLabel: 'Business',
+      planScope: 'organization',
+      tokenBasedBilling: true,
+      resetsAt: Date.parse(accountResetIso),
+      pooledQuota: null,
+      included: ['chat', 'completions'],
+      windows: [
+        {
+          id: 'premium_interactions',
+          unit: 'ai-credits',
+          usedPercent: 7.7,
+          remaining: 182428,
+          entitlement: 197500,
+          resetsAt: Date.parse(accountResetIso),
+        },
+      ],
     });
   });
 

@@ -248,7 +248,7 @@ enum QuotaReadFreshness {
 const quotaInFlight = new Map<string, {
   freshness: QuotaReadFreshness;
   result: Promise<ProviderAccountUsageResult>;
-  glmCallers?: Set<() => boolean>;
+  sharedCallers?: Set<() => boolean>;
 }>();
 
 class AccountUsageRequestError extends Error {
@@ -673,6 +673,7 @@ export async function readProviderAccountUsage(
     try { await prepareOAuth(request.providerId); }
     catch {
       kimiIdentities.delete(scope);
+      if (hasGithubCopilotRoute) kimiIdentities.delete(providerScope);
       return { status: 'unavailable', error: 'auth' };
     }
     if (!ownerCurrent() || epoch !== kimiMutationEpoch) return { status: 'unavailable', error: 'updating' };
@@ -686,12 +687,22 @@ export async function readProviderAccountUsage(
   const oauthQuota = kimi || githubCopilot;
   const afterGoLimit = go && reason === 'after-limit';
   const shareRead = oauthQuota || go || zhipu || commandCode;
-  const identity = resolution ? createHash('sha256').update(JSON.stringify([config, resolution])).digest('hex') : null;
-  if (oauthQuota && kimiIdentities.get(scope)?.identity !== identity) {
-    kimiIdentities.set(scope, { identity, revision: ++kimiRevision });
+  // Copilot /copilot_internal/user is account-wide per provider + GitHub OAuth token,
+  // so Settings (agent=undefined) and local session chips (agent='pi'/'codex'/'claude-code')
+  // share one identity revision, in-flight request, cache slot, and auth-revocation boundary.
+  const identityScope = githubCopilot ? providerScope : scope;
+  const identity = resolution
+    ? createHash('sha256')
+        .update(JSON.stringify(githubCopilot
+          ? [config, resolution.integrationId, resolution.endpoint, resolution.key]
+          : [config, resolution]))
+        .digest('hex')
+    : null;
+  if (oauthQuota && kimiIdentities.get(identityScope)?.identity !== identity) {
+    kimiIdentities.set(identityScope, { identity, revision: ++kimiRevision });
   }
-  const generation = kimiIdentities.get(scope);
-  const current = () => !shareRead || (ownerCurrent() && (!oauthQuota || kimiIdentities.get(scope) === generation)
+  const generation = kimiIdentities.get(identityScope);
+  const current = () => !shareRead || (ownerCurrent() && (!oauthQuota || kimiIdentities.get(identityScope) === generation)
     && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution));
   if (!resolution) {
     // 没认领到官方端点，或 key 读不到。区分「本来就没有接口」与「有接口但 key 缺失」。
@@ -707,28 +718,32 @@ export async function readProviderAccountUsage(
     ownerStamp.dataOwnerId, ownerStamp.generation, resolution.integrationId, resolution.endpoint,
     createHash('sha256').update(resolution.key).digest('hex'),
   ]) : undefined;
-  const flightKey = zhipuAccountKey ?? `${providerScope}:${identity}:${revision}`;
+  const copilotAccountKey = githubCopilot
+    ? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${createHash('sha256').update(resolution.key).digest('hex').slice(0, 12)}:${revision}`
+    : undefined;
+  const sharedAccountKey = zhipuAccountKey ?? copilotAccountKey;
+  const flightKey = sharedAccountKey ?? `${providerScope}:${identity}:${revision}`;
   const previous = shareRead ? quotaInFlight.get(flightKey) : undefined;
   const freshness = afterGoLimit ? QuotaReadFreshness.AfterGoLimit
     : (go || zhipu || commandCode || githubCopilot) && request.forceRefresh ? QuotaReadFreshness.Manual : QuotaReadFreshness.Cached;
   let pending: Promise<ProviderAccountUsageResult>;
   if (previous && previous.freshness >= freshness) {
-    previous.glmCallers?.add(current);
+    previous.sharedCallers?.add(current);
     pending = previous.result;
   } else {
-    const glmCallers = zhipu ? new Set([current]) : undefined;
-    const readCurrent = glmCallers ? () => [...glmCallers].some(isCurrent => isCurrent()) : current;
+    const sharedCallers = (zhipu || githubCopilot) ? new Set([current]) : undefined;
+    const readCurrent = sharedCallers ? () => [...sharedCallers].some(isCurrent => isCurrent()) : current;
     const run = async (): Promise<ProviderAccountUsageResult> => {
       // Let the earlier read settle before refreshing. Its response cannot then overwrite the post-limit cache.
       if (previous) {
         await previous.result.catch(() => undefined);
         if (!readCurrent()) return { status: 'unavailable', error: 'updating' };
       }
-      return readResolvedAccountUsage(request, resolution, ownerStamp, readCurrent, revision, afterGoLimit, zhipuAccountKey);
+      return readResolvedAccountUsage(request, resolution, ownerStamp, readCurrent, revision, afterGoLimit, sharedAccountKey);
     };
     pending = run();
     if (shareRead) {
-      const entry = { freshness, result: pending, glmCallers };
+      const entry = { freshness, result: pending, sharedCallers };
       quotaInFlight.set(flightKey, entry);
       const clear = () => { if (quotaInFlight.get(flightKey) === entry) quotaInFlight.delete(flightKey); };
       void pending.then(clear, clear);
@@ -738,7 +753,7 @@ export async function readProviderAccountUsage(
   if (!current()) return { status: 'unavailable', error: 'updating' };
   return {
     ...result,
-    ...(zhipu && result.status === 'ready' ? { agent: resolution.agent } : {}),
+    ...((zhipu || githubCopilot) && result.status === 'ready' ? { agent: resolution.agent } : {}),
     dashboardUrl: getProviderAccountUsageDashboardUrl(resolution.endpoint),
   };
 }
@@ -750,11 +765,11 @@ async function readResolvedAccountUsage(
   current: () => boolean,
   revision: string,
   afterGoLimit: boolean,
-  zhipuAccountKey?: string,
+  sharedAccountKey?: string,
 ): Promise<ProviderAccountUsageResult> {
   // 缓存键含凭证指纹：同一供应商下换 key（不同账户）后旧账户快照绝不复用。
   const keyFingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
-  const cacheKey = zhipuAccountKey ?? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${keyFingerprint}:${revision}`;
+  const cacheKey = sharedAccountKey ?? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${keyFingerprint}:${revision}`;
   const activityKey = activityScopeKey(ownerStamp, request.providerId);
   const currentActivitySeq = () => providerActivitySeq.get(activityKey) ?? 0;
   const now = accountUsageNow();
@@ -766,7 +781,10 @@ async function readResolvedAccountUsage(
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   if (record?.lastError && (structuredQuota || (zhipu && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
-    return record.snapshot ? { status: 'ready', snapshot: record.snapshot, stale: true, error: record.lastError, agent: resolution.agent } : { status: 'unavailable', error: record.lastError };
+    const waitingRetry = record.retryAt > now ? { retryAt: record.retryAt } : {};
+    return record.snapshot
+      ? { status: 'ready', snapshot: record.snapshot, stale: true, error: record.lastError, ...waitingRetry, agent: resolution.agent }
+      : { status: 'unavailable', error: record.lastError, ...waitingRetry };
   }
   const refresh = request.forceRefresh === true || afterGoLimit;
   const refreshBlocked =
@@ -886,16 +904,33 @@ async function readResolvedAccountUsage(
       lastError: code,
       retryAt,
     });
+    const fallback = record?.snapshot;
     if (
       err instanceof AccountUsageRequestError
       && err.code === 'rate-limited'
       && refresh
     ) {
+      if (fallback && resolution.integrationId === 'github-copilot-quota-v1') {
+        return {
+          status: 'ready',
+          snapshot: fallback,
+          stale: true,
+          error: 'rate-limited',
+          ...(retryAt > now ? { retryAt } : {}),
+          agent: resolution.agent,
+        };
+      }
       return { status: 'unavailable', error: 'throttled', retryAt: err.retryAt };
     }
-    const fallback = record?.snapshot;
     if (fallback) {
-      return { status: 'ready', snapshot: fallback, stale: true, error: code, agent: resolution.agent };
+      return {
+        status: 'ready',
+        snapshot: fallback,
+        stale: true,
+        error: code,
+        ...(retryAt > now ? { retryAt } : {}),
+        agent: resolution.agent,
+      };
     }
     return { status: 'unavailable', error: code };
   }

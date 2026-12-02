@@ -1419,4 +1419,69 @@ describe('GitHub Copilot OAuth account quota', () => {
     await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
+
+  it('shares Copilot in-flight, cache, and bare-403 auth revocation across Settings and session runtimes', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    fetcher.mockImplementationOnce(async () => {
+      await firstGate;
+      return jsonRes(businessBody);
+    });
+
+    // Settings (agent omitted) and local session chip (agent='pi') coalesce into one upstream request.
+    const settingsRead = readProviderAccountUsage({ providerId: 'github-copilot' });
+    const sessionRead = readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    releaseFirst();
+    const [settingsRes, sessionRes] = await Promise.all([settingsRead, sessionRead]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(settingsRes).toMatchObject({ status: 'ready', stale: false, agent: 'claude-code' });
+    expect(sessionRes).toMatchObject({ status: 'ready', stale: false, agent: 'pi' });
+
+    // A third runtime ('codex') hits the same shared account cache with zero network calls.
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'codex' })).toMatchObject({
+      status: 'ready',
+      stale: false,
+      agent: 'codex',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // When one slot receives a bare 403 auth revocation, every runtime sees unavailable/auth immediately.
+    nowMs += 20_000;
+    fetcher.mockResolvedValueOnce(jsonRes({ message: 'Bad credentials' }, 403));
+    expect(
+      await readProviderAccountUsage({ providerId: 'github-copilot', forceRefresh: true }),
+    ).toEqual({
+      status: 'unavailable',
+      error: 'auth',
+      dashboardUrl: 'https://github.com/settings/copilot',
+    });
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' })).toEqual({
+      status: 'unavailable',
+      error: 'auth',
+      dashboardUrl: 'https://github.com/settings/copilot',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps cached Copilot snapshot as stale with retryAt when a manual refresh hits rate limit', async () => {
+    await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Past the 15s manual-refresh cooldown, a manual refresh hitting 403 rate limit keeps the card alive.
+    nowMs += 20_000;
+    const expectedUntil = nowMs + 90_000;
+    fetcher.mockResolvedValueOnce(jsonRes({ message: 'API rate limit exceeded' }, 403, { 'retry-after': '90' }));
+    expect(
+      await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi', forceRefresh: true }),
+    ).toMatchObject({
+      status: 'ready',
+      stale: true,
+      error: 'rate-limited',
+      retryAt: expectedUntil,
+      snapshot: { kind: 'github-copilot-quota', planLabel: 'Business' },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });

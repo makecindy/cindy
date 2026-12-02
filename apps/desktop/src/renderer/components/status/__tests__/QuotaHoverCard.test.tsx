@@ -1180,7 +1180,7 @@ it('renders GitHub Copilot Business legacy Premium Requests, AI Credits personal
                 usedPercent: 18,
                 remaining: 1558,
                 entitlement: 1900,
-                overagePermitted: true,
+                overagePermitted: false,
                 overageCount: 4,
                 resetsAt: NOW_MS + 3_600_000,
               },
