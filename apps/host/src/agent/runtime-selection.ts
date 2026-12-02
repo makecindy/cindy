@@ -606,7 +606,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       ? assertAgentDeviceRouteUsable(route.agentDeviceId, route.agentKind, route.model, route.providerId) : null,
     persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
     broadcastSessionPatched, broadcastSessionRuntimeProjection, log: deps.log, verifyExecutionRouteOnApply: true,
-    async startSelectedDeviceRuntime(sessionId, profile, assertCurrent) {
+    async startSelectedDeviceRuntime(sessionId, profile, assertCurrent, wireModelId) {
       const row = await getSessionRowSnapshot(sessionId);
       assertCurrent();
       if (!row || row.status !== 'active' && row.status !== 'archived' ||
@@ -616,6 +616,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const opts = {
         ...storedSessionOptions(row), id: sessionId, ...profile,
         effort: profile.effort ?? undefined, requireRemoteRuntimeSelection: true,
+        remoteRuntimeWireModelId: wireModelId,
       };
       const prior = { providerId: getSessionProvider(sessionId), effort: getSessionEffort(sessionId), fastMode: getSessionFastMode(sessionId) };
       const sameOwner = captureRouteOwner();

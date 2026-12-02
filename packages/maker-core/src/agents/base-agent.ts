@@ -2143,6 +2143,7 @@ export interface RemoteRuntimeAxes {
 
 export interface StartSessionOptions {
   requireRemoteRuntimeSelection?: true;
+  remoteRuntimeWireModelId?: string;
   /** Host-owned task instructions, appended after the native fixed prompt. */
   readonly [TASK_SYSTEM_PROMPT]?: string;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
@@ -2944,6 +2945,7 @@ export interface AgentSessionHandle {
       providerId?: string | null;
       effort?: Effort;
       remoteRuntimeAxes?: RemoteRuntimeAxes;
+      remoteRuntimeWireModelId?: string;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限

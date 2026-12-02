@@ -60,7 +60,7 @@ import type {
   RemoteAgentWireImportFile,
   RemoteAgentWirePersonal,
 } from '../wire';
-import { encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
+import { assertRemoteRuntimeSelectionReceipt, encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
 import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
@@ -131,6 +131,7 @@ export interface PreparedRemoteMcp {
 }
 
 export interface StartRemoteAgentDeps {
+  runtimeSelectionDeviceId?: string;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   nativeHistoryBackup?: boolean;
@@ -1020,6 +1021,14 @@ async function prepareAndStartRemoteAgentSession(
         throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       }
       const started = parseStartedInfo(raw, kind);
+      if (payload.requireRuntimeSelection) {
+        assertRemoteRuntimeSelectionReceipt(raw.runtimeSelectionReceipt, {
+          deviceId: deps.runtimeSelectionDeviceId, providerId: payload.options.providerId,
+          requestedModel: payload.options.model, wireModelId: opts.remoteRuntimeWireModelId,
+          effort: payload.options.effort ?? null,
+          fastMode: payload.options.fastMode ?? false,
+        }, started.model);
+      }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
         // Retire the rejected client before closing it. close() emits a local
         // 'closed' even on failure, so only its successful receipt can clean up.
@@ -1245,7 +1254,7 @@ async function prepareAndStartRemoteAgentSession(
       if (caps.virtualWorkspace !== true) {
         throw new Error('[REMOTE_AGENT_UNSUPPORTED] The other computer does not support the virtual workspace required to protect local paths.');
       }
-      if (!reconnect && opts.requireRemoteRuntimeSelection && caps.runtimeSelectionAdmission !== true) {
+      if (!reconnect && opts.requireRemoteRuntimeSelection && caps.runtimeSelectionReceipt !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer before changing this task’s runtime settings.');
       }
       // 不认识插件引擎的旧版本会把打开请求判成无效；先说清楚要更新，绝不改用那台的内置引擎。
@@ -1453,6 +1462,7 @@ async function prepareAndStartRemoteAgentSession(
       controller = createRemoteAgentHandle({
         link,
         started,
+        runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,
         sharedReconnectSendEvidence: () => {
           const capture = reconnectOfferCapture.getStore();
           return capture && capture.sessionId === opts.sessionId ? capture.evidence : undefined;

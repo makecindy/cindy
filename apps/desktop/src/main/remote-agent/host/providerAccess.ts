@@ -129,7 +129,7 @@ export function resolveSharedProviderId(
   kind: AgentKind,
   model: string,
   providerId: string | null | undefined,
-  context: { runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'> } = {},
+  context: { runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>; actualModel?: string } = {},
 ): string | null {
   if (context.runtimeAxes) {
     const candidates = views.filter(view => (!providerId || view.id === providerId) && isAllowed(view.id));
@@ -137,6 +137,8 @@ export function resolveSharedProviderId(
     if (selected) {
       const offered = findCatalogModel(candidates.find(view => view.id === selected), model, kind, { exact: true });
       if (!offered) return null;
+      if (context.actualModel !== undefined && context.actualModel !== offered.id &&
+          context.actualModel !== offered.selectedInterface?.wireModelId) return null;
       const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
       if (!axes.ok) {
         throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);

@@ -32,7 +32,7 @@ type AgentDeviceRuntimeSelectionPorts = Pick<SessionRuntimeSelectionPorts,
   readUsableAgentDeviceCatalog: ReadAgentDeviceCatalog;
   resolveHandoffWindow: typeof resolveDesktopHandoffWindow;
   verifyExecutionRouteOnApply?: boolean;
-  startSelectedDeviceRuntime?: (sessionId: string, profile: SessionRuntimeProfile, assertCurrent: () => void) => Promise<void>;
+  startSelectedDeviceRuntime?: (sessionId: string, profile: SessionRuntimeProfile, assertCurrent: () => void, wireModelId?: string) => Promise<void>;
 };
 
 /**
@@ -220,6 +220,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     const orcaSelectionOnSend = !!runtimeStatus.orcaRole && internalOptions.source === 'user' &&
       internalOptions.applyingUserSelectionOnSend === true;
     const verifyWindowOnSend = orcaSelectionOnSend || ownerWindowRebuild;
+    let wireModelId: string | undefined;
     const recheckExecutor = (verifyExecutionRouteOnApply || orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
     if (recheckExecutor) {
       // Selection-time metadata may be absent or stale after a queued turn. Read
@@ -238,6 +239,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         });
         if (!axes.ok) throwIpcError('INVALID_PARAMS', `The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}`);
         targetProviderId = route.provider.id;
+        wireModelId = route.model.selectedInterface?.wireModelId;
         targetEffort = axes.effort;
         targetFastMode = axes.fastMode;
       }
@@ -318,10 +320,10 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         assertCanApply();
         await startSelectedDeviceRuntime(sessionId, {
           agentKind, model, providerId: targetProviderId, agentDeviceId: runtimeStatus.agentDeviceId, ...runtimeAxes,
-        }, assertCanApply);
+        }, assertCanApply, wireModelId);
       } else if (live) {
         try {
-          await live.setModel(model, { providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes,
+          await live.setModel(model, { providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, remoteRuntimeWireModelId: wireModelId,
             ...(targetEffort ? { effort: targetEffort } : {}) });
         } catch (error) {
           await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(live, 'runtime-refresh'));

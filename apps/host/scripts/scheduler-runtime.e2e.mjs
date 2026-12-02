@@ -18,6 +18,7 @@ import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/
 import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
 import { createRemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.ts';
 import { resolveSharedProviderId } from '../../desktop/src/main/remote-agent/host/providerAccess.ts';
+import { bindHostedSessionProvider } from '../../desktop/src/main/maker-host/session-provider-store.ts';
 import { DeviceLinkClient, PROTOCOL_VERSION, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createHostDeviceLink } from '../src/device-link.ts';
@@ -229,6 +230,21 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let withdrawnModel;
   let withdrawnAxis;
   let executorRejectsFast = false;
+  let runtimeCase;
+  const runtimeReceipts = [];
+  const runtimeWireModel = 'fixture-verified-wire-model';
+  const selectionModel = 'fixture-next-model';
+  const appliedModel = (model) => {
+    if (model !== selectionModel) return model;
+    if (runtimeCase === 'verified alias') return runtimeWireModel;
+    if (runtimeCase === 'wrong model') return 'fixture-unverified-model';
+    return model;
+  };
+  const changeAfterApply = (model) => {
+    if (model !== selectionModel) return;
+    if (runtimeCase === 'source revoked after apply') withdrawnProvider = 'remote-provider';
+    if (runtimeCase === 'Fast withdrawn after apply') withdrawnAxis = 'Fast';
+  };
   let catalogOverlap;
   const executorProviders = () => [{
     ...providers[0], id: 'remote-provider', remoteInvocationEnabled: true,
@@ -241,10 +257,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         id, name: id, contextWindow: 200_000, contextWindowVerified: true,
         efforts: id === 'fixture-next-model' && withdrawnAxis === 'effort' ? ['low'] : ['low', 'high'],
         defaultEffort: 'low', supportsFastMode: id !== 'fixture-next-model' || withdrawnAxis !== 'Fast',
+        ...(id === selectionModel && runtimeCase === 'verified alias' ? {
+          selectedInterface: { wireModelId: runtimeWireModel },
+        } : {}),
       })),
     },
   }];
   scheduledAgentHost = createRemoteAgentHost({
+    runtimeSelectionDeviceId: () => remotePeer,
+    bindOwnerProviderRoute: bindHostedSessionProvider,
     runsRoot: path.join(profile, 'remote-agent-host'),
     captureOwner: () => 'fixture',
     isOwnerCurrent: () => true,
@@ -260,13 +281,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       remoteStarts.push({ providerId: input.options.providerId, model: input.options.model });
       remoteMemory.push({ enabled: input.options.makerMemoryEnabled, index: input.options.makerMemoryIndexSnapshot });
       const handle = await fixtureAgent(input.kind).startSession({ ...input.options, sessionId: remotePeer + remoteStarts.length }, false);
-      let model = input.options.model;
+      let model = appliedModel(input.options.model);
+      changeAfterApply(input.options.model);
       let effort = input.options.effort;
       let fastMode = !executorRejectsFast && (input.options.fastMode ?? false);
       return {
         ...handle,
         get model() { return model; },
-        async setModel(newModel) { model = newModel; },
+        async setModel(newModel) { model = appliedModel(newModel); changeAfterApply(newModel); },
         async setEffort(value) { effort = value; },
         async setFastMode(value) { fastMode = executorRejectsFast ? false : value; },
         getEffort: () => effort,
@@ -309,7 +331,18 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       assert.equal(channel, REMOTE_AGENT_CHANNEL);
       const result = await scheduledAgentHost.handle('schedule-host', request);
       if (legacyExecutor && request.op === 'caps') return { ok: true, result: { ...result, virtualWorkspace: false } };
-      if (legacyRuntimeSelection && request.op === 'caps') return { ok: true, result: { ...result, runtimeSelectionAdmission: undefined } };
+      if (legacyRuntimeSelection && request.op === 'caps') return { ok: true, result: { ...result, runtimeSelectionReceipt: undefined } };
+      if (request.op === 'poll' && runtimeCase) {
+        for (const run of result.runs) {
+          if (!run.data) continue;
+          const data = Buffer.from(run.data, 'base64').toString('utf8');
+          const forwarded = data.replace(/"deviceId":"scheduled-agent-computer"[^\n]*?"requestedModel":"fixture-next-model"[^\n]*?}/g, receipt => {
+            runtimeReceipts.push(JSON.parse('{' + receipt));
+            return runtimeCase === 'wrong receipt device' ? receipt.replace(remotePeer, 'X' + remotePeer.slice(1)) : receipt;
+          });
+          if (forwarded !== data) run.data = Buffer.from(forwarded).toString('base64');
+        }
+      }
       if (loseCallReceipt && request.op === 'call' && request.method === 'send') {
         return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'Lost send receipt' } };
       }
@@ -1127,6 +1160,48 @@ setInterval(() => {}, 1000);
       withdrawnProvider = withdrawnModel = withdrawnAxis = undefined;
       executorRejectsFast = false;
       await maker.closeSession(raceId);
+    }
+    for (const [boundary, scenario] of [
+      ['live', 'verified alias'], ['cold', 'verified alias'],
+      ['live', 'wrong model'], ['cold', 'wrong model'],
+      ['live', 'source revoked after apply'], ['cold', 'Fast withdrawn after apply'],
+      ['live', 'wrong receipt device'], ['cold', 'wrong receipt device'],
+    ]) {
+      await call('maker:schedule:run-now', selectionPlan.id);
+      const [run] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
+      assert.equal(run.status, 'success', JSON.stringify(run));
+      const id = run.sessionId;
+      selectionTasks.add(id);
+      const original = { ...readRoute(id), ...readAxes(id) };
+      if (boundary === 'cold') await maker.closeSession(id);
+      runtimeCase = scenario;
+      runtimeReceipts.length = 0;
+      const requested = { effort: 'low', fastMode: scenario === 'Fast withdrawn after apply' };
+      await call('maker:set-model', id, selectionModel, 'remote-provider', undefined, requested);
+      const sent = remoteSends.length;
+      await queue.enqueue(id, { clientId: 'runtime-receipt', text: 'Use only a confirmed selection' }, undefined, {});
+      await waitFor(() => Boolean(queue.projection(id).error) || (remoteSends.length > sent && !queue.isTurnRunning(id)));
+      const persisted = { ...readRoute(id), ...readAxes(id) };
+      const error = queue.projection(id).error;
+      if (scenario === 'verified alias') {
+        assert.ok(!error, JSON.stringify(queue.projection(id)));
+        assert.equal(remoteSends.length, sent + 1);
+        assert.deepEqual(remoteSendSettings.at(-1), { model: runtimeWireModel, ...requested });
+        assert.deepEqual(runtimeReceipts[0], {
+          deviceId: remotePeer, providerId: 'remote-provider', requestedModel: selectionModel, model: runtimeWireModel, ...requested,
+        });
+        assert.deepEqual(persisted, { ...original, model: selectionModel, effort: 'low', fastMode: 0 });
+      } else {
+        assert.match(String(error), /REMOTE_AGENT_(PROVIDER_NOT_ALLOWED|RUNTIME_UNCONFIRMED)/);
+        assert.equal(remoteSends.length, sent);
+        assert.deepEqual(persisted, original);
+        assert.ok(!maker.getSession(id));
+        assert.equal(runtimeReceipts.length, Number(scenario === 'wrong receipt device'));
+      }
+      console.log('Verified runtime receipt:', JSON.stringify({ boundary, scenario, receipts: runtimeReceipts,
+        execution: remoteSendSettings.slice(sent), persisted, error }));
+      runtimeCase = withdrawnProvider = withdrawnAxis = undefined;
+      await maker.closeSession(id);
     }
     // A profile can still have the owner's saved selection under an automation override.
     // Seed that pre-existing row and go through the same Device Link entry as the pending pick.

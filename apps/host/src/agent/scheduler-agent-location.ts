@@ -45,7 +45,7 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
     const caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(deviceId, device.invoke));
     device.assertAccess();
     if (caps.virtualWorkspace !== true) throwIpcError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the Agent computer');
-    if (runtimeSelection && caps.runtimeSelectionAdmission !== true)
+    if (runtimeSelection && caps.runtimeSelectionReceipt !== true)
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the Agent computer before changing this task’s runtime settings');
     return caps.agents.filter(agent => agent.available).map(agent => agent.kind);
   }

@@ -78,6 +78,7 @@ export function createHostScheduleAgentStarter(deps: {
     assertAccess();
     opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
     return startRemoteAgentSession(agentKind, opts, {
+      runtimeSelectionDeviceId: deviceId,
       assertStartupCurrent: assertAccess,
       attachmentPreservation: sessionId => attachmentPreservation(sessionId, assertAccess),
       attachmentStorageRoots,
