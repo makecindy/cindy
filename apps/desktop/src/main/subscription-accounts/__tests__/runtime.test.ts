@@ -2394,6 +2394,15 @@ describe('owner-only subscription identity', () => {
       expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
         .toEqual(['legacy', 'new-model', 'gpt-6.2-sol', 'gpt-6.2-astra']);
 
+      // A second cache loss must retain the model confirmed during recovery.
+      h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+      h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }], nextCursor: null });
+      await refreshSubscriptionPoolCodexModels(true);
+      expect(readSubscriptionPoolCodexModels()?.map(model => model.id)).toEqual(['legacy']);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(['legacy', 'new-model', 'gpt-6.2-sol', 'gpt-6.2-astra']);
+      expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
+
       if (outcome === 'confirmed empty') h.rpc.mockResolvedValue({ data: [], nextCursor: null });
       if (outcome === 'confirmed contraction') {
         h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }], nextCursor: null });

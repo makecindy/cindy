@@ -2036,7 +2036,17 @@ export async function refreshSubscriptionPoolCodexModels(
         // a nonempty response; a later consistent response can confirm contraction.
         // An explicit empty RPC list retains its authoritative empty semantics.
         const reported = new Set(mapped.map(model => model.id));
-        const displayBaseline = restored?.retainedDisplay ?? restored;
+        // The last displayed catalog includes live additions discovered while older
+        // removals were still unconfirmed. Prefer current entries within the snapshot budget.
+        let displayBaseline = restored;
+        if (restored?.retainedDisplay) {
+          const currentIds = new Set(restored.models.map(model => model.id));
+          const historical = restored.retainedDisplay.models.filter(model => !currentIds.has(model.id));
+          displayBaseline = {
+            models: [...restored.models, ...historical].slice(0, CODEX_MODEL_MAX_ITEMS),
+            confirmedAt: restored.retainedDisplay.confirmedAt,
+          };
+        }
         const priorIds = new Set(displayBaseline?.models.map(model => model.id));
         const cachelessContraction = nativeCache === null && reported.size > 0
           && reported.size < priorIds.size && [...reported].every(id => priorIds.has(id));
