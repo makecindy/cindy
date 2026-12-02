@@ -390,6 +390,7 @@ import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
 import {
   dismissNewSessionCreation,
   getNewSessionCreationTask,
+  retryNewSessionCreation, cancelPendingAttachmentCreation,
   shouldBlockSessionSync,
   stashNewSessionDraftForEdit,
   useNewSessionCreationTask,
@@ -1235,6 +1236,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const visualSearchQuery = MOBILE_VISUAL_MOCK_ENABLED ? readRouteParam(params.visualSearchQuery) : null;
   const navigation = useNavigation<SessionRouteParamsNavigation & {
     isFocused(): boolean;
+    addListener(event: 'beforeRemove', callback: () => void): () => void;
     setOptions(options: { animation?: 'none' | 'default' }): void;
     // useNavigation 返回的 navigation 对象没有 getRootState(那是容器 ref 的方法),
     // 这里只需要本 route 所属 navigator 的 state —— session 路由直属 root stack。
@@ -1735,6 +1737,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [discardAllPendingUploadsForScopeChange, sessionId]);
   useLayoutEffect(() => {
     const discard = () => {
+      cancelPendingAttachmentCreation(sessionId, deviceId);
       discardAllPendingUploadsForScopeChange();
       discardSessionComposerAttachmentStateRef.current();
     };
@@ -1742,7 +1745,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return () => {
       if (beforeSessionSwitchRef.current === discard) beforeSessionSwitchRef.current = null;
     };
-  }, [beforeSessionSwitchRef, discardAllPendingUploadsForScopeChange]);
+  }, [beforeSessionSwitchRef, discardAllPendingUploadsForScopeChange, sessionId, deviceId]);
   const queueEditLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const queueEditSaveOwnerRef = useRef<QueueEditLockOwner | null>(null);
   // 「已出队、消息尚未回流」的落定中条目:桌面端 drain 会先从 pendingQueue 摘除、
@@ -2794,7 +2797,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // A failed chat is handing its composer to the editor. Running creation still
   // keeps the normal composer; stop further edits only during this handoff.
   const canUseComposer = sessionOperationLayout.canUseComposer && !sessionResourceCards.blocked && companionEntry.canCompose
-    && creationTask?.status !== 'create-failed';
+    && creationTask?.status !== 'create-failed'
+    && !(creationTask?.attachmentPreview && !taskOutboxRecords.some(r => r.creation));
   // Answer-component buttons run plugin tools on the computer that runs this task.
   const callAnswerPlugin = useCallback<RichPluginCaller>(async (request) => {
     try {
@@ -4576,7 +4580,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   //  - enqueue-failed:会话已建成,首条消息文本 / 附件回填 composer,用户走正常发送
   //    (新桌面有 clientId 幂等去重,重复风险已兜)。
   const creationScreenFocused = useIsFocused();
-  useFailedCreationReturnToEdit({
+  const lastCreationTarget = useRef({ sessionId, deviceId });
+  useEffect(() => {
+    const previous = lastCreationTarget.current;
+    if (sessionId !== previous.sessionId || deviceId !== previous.deviceId) {
+      cancelPendingAttachmentCreation(previous.sessionId, previous.deviceId);
+      lastCreationTarget.current = { sessionId, deviceId };
+    }
+  }, [sessionId, deviceId]);
+  useEffect(() => navigation.addListener('beforeRemove', () => {
+    cancelPendingAttachmentCreation(sessionId, deviceId);
+  }), [navigation, sessionId, deviceId]);
+
+  const returnFailedCreationToEdit = useFailedCreationReturnToEdit({
     getToken: auth.getAccessToken,
     task: creationTask?.deviceId === deviceId ? creationTask : null,
     focused: creationScreenFocused,
@@ -6682,22 +6698,37 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || getNewSessionCreationTask(sessionId) !== null
     );
   };
-  const { retryOutboxItem, removeOutboxItem } = usePendingOutboxActions({
+  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem } = usePendingOutboxActions({
     deviceId, deviceName, sessionId, router, outboxSessionAliveRef,
     setError, setQueueSelectedClientId, t,
   });
+  const retryOutboxItem = useCallback((clientId: string) => {
+    const task = getNewSessionCreationTask(sessionId);
+    if (task?.enteredWithAttachments && task.deviceId === deviceId && task.firstMessageClientId === clientId) {
+      retryNewSessionCreation(sessionId);
+    } else retryStoredOutboxItem(clientId);
+  }, [sessionId, deviceId, retryStoredOutboxItem]);
   const outboxLeftVersion = useSyncExternalStore(subscribeOutboxLeftInBackground, getOutboxLeftInBackgroundVersion);
   const outboxDisplayItems = useMemo(() => {
     const head = taskOutboxRecords.findIndex((record) => !isDurableOutboxHandedOff(record));
-    return taskOutboxRecords.map((record, index) => ({
-      ...outboxDisplayItem(outboxItems[index]!),
-      sentAt: record.createdAt,
-      pendingDelivery: isPendingDeliveryAfterLeaving(record),
-      historyConfirmation: record.historyConfirmation,
-      waitingForPrevious: head !== -1 && index > head && !isDurableOutboxHandedOff(record),
-      canCancel: !record.historyConfirmation && !hasUncreatedHostSession(record),
-    }));
-  }, [taskOutboxRecords, outboxItems, outboxLeftVersion]);
+    const entry = creationTask?.enteredWithAttachments && creationTask.deviceId === deviceId ? creationTask : null;
+    const items = taskOutboxRecords.map((record, index) => {
+      const item = outboxItems[index]!;
+      const first = entry?.firstMessageClientId === item.clientId;
+      return { ...outboxDisplayItem(first ? { ...item,
+        phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error } : item),
+        sentAt: record.createdAt, pendingDelivery: isPendingDeliveryAfterLeaving(record),
+        historyConfirmation: record.historyConfirmation,
+        waitingForPrevious: head !== -1 && index > head && !isDurableOutboxHandedOff(record),
+        canCancel: !record.historyConfirmation && !hasUncreatedHostSession(record) };
+    });
+    if (entry?.attachmentPreview && !items.some(item => item.clientId === entry.firstMessageClientId)) {
+      items.unshift({ ...outboxDisplayItem({ ...entry.attachmentPreview,
+        phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error }),
+        sentAt: entry.startedAt, pendingDelivery: false, historyConfirmation: undefined, waitingForPrevious: false, canCancel: false });
+    }
+    return items;
+  }, [taskOutboxRecords, outboxItems, outboxLeftVersion, creationTask, deviceId]);
 
   // Legacy creation tasks have no app-owned first record. Never downgrade durable follow-ups
   // into the old ephemeral draft recovery; new creation tasks use the branch above.
@@ -6759,7 +6790,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         });
       });
       return buildPendingSendItems({
-        queue: inputProjection.pendingQueue,
+        queue: creationTask?.enteredWithAttachments
+          ? inputProjection.pendingQueue.filter(item => item.clientId !== creationTask.firstMessageClientId
+            || !outboxDisplayItems.some(outbox => outbox.clientId === item.clientId))
+          : inputProjection.pendingQueue,
         unsent: inputProjection.unsentInputs,
         settling: settlingItemsForRender,
         outbox: outboxDisplayItems,
@@ -6780,7 +6814,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       inputProjection,
       livePendingSendClientIds,
       outboxItems,
-      outboxDisplayItems,
+      outboxDisplayItems, creationTask,
       outboxWaitingFor,
       queueBusy,
       queueEditing?.clientId,
@@ -12744,6 +12778,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             </View>
           )) : (
             <>
+              {creationTask?.enteredWithAttachments && creationTask.status === 'create-failed' && (
+                <ErrorNotice message={creationTask.error || t('session.screen.createFailedDefault')} actions={<>
+                  <ErrorNoticeAction label={t('session.screen.retry')} onPress={() => retryNewSessionCreation(sessionId)} />
+                  <ErrorNoticeAction label={t('session.screen.backToEdit')} onPress={() => {
+                    if (creationTask.attachmentPreview && !taskOutboxRecords.some(r => r.creation)) deferredGoBackOneLevel();
+                    else returnFailedCreationToEdit();
+                  }} />
+                </>} />
+              )}
               {sideChatPending && currentSession?.sideChatCreationError && (
                 <ErrorNotice message={t(currentSession.sideChatCreationError)} actions={
                   <ErrorNoticeAction label={t('session.screen.retry')} onPress={() => {

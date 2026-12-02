@@ -269,6 +269,7 @@ export interface NewSessionCreatePreview {
 
 export interface NewSessionDraftContentState {
   attachmentCount?: number;
+  failedAttachmentName?: string;
 }
 
 export function serializeNewSessionDeviceOptions(
@@ -350,6 +351,9 @@ export function validateNewSessionDraft(
     return i18n.t('session.new.enterProjectPath');
   }
   if (!(draft.pluginEngine?.model ?? draft.model).trim()) return i18n.t('session.new.enterModel');
+  if (content.failedAttachmentName !== undefined) {
+    return i18n.t('composer.attachments.retryUpload', { name: content.failedAttachmentName });
+  }
   if (!hasFirstMessagePayload(draft, content)) return i18n.t('session.new.enterFirstMessageOrAttachment');
   return null;
 }
