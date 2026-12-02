@@ -25,6 +25,13 @@ const UI_KEYS = [
 ];
 const DURATION_KEYS = ['daysHours', 'days', 'hoursMinutes', 'hours', 'minutes'];
 
+/** Keeps older mobile widgets on colors they already know (`fill2`/`fill3` → `ink3`, `codex2` → `codex`). */
+function widgetColor(color: string): string {
+  if (color === 'fill2' || color === 'fill3') return 'ink3';
+  if (color === 'codex2') return 'codex';
+  return color;
+}
+
 export function buildUsageWidgetSnapshot(
   view: MenubarView,
   nowMs: number,
@@ -62,13 +69,13 @@ export function buildUsageWidgetSnapshot(
         detail: {
           title: detail.title,
           plan: detail.plan,
-          rings: detail.rings,
+          rings: detail.rings.map(ring => ({ fraction: ring.fraction, color: widgetColor(ring.color) })),
           bigValue: detail.bigValue,
           bigUnit: detail.bigUnit,
-          bigColor: detail.bigColor,
+          bigColor: detail.bigColor ? widgetColor(detail.bigColor) : null,
           bigCompact: detail.bigCompact,
           bigCaption: detail.bigCaption,
-          legend: detail.legend,
+          legend: detail.legend.map(item => ({ label: item.label, color: widgetColor(item.color) })),
         },
       } : {}),
     });

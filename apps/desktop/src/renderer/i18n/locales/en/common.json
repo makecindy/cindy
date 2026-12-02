@@ -1718,7 +1718,10 @@
       "resetExpires": "Valid until {{date}}",
       "resetAtLimit": "Usable at a usage limit",
       "device": "Computer",
-      "deviceSub": "One of your other computers"
+      "deviceSub": "One of your other computers",
+      "full": "Full",
+      "notStarted": "Starts on use",
+      "fromDevice": "From {{name}}"
     },
     "action": {
       "newTask": "Start a task with {{name}}",

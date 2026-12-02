@@ -1696,7 +1696,10 @@
       "resetExpires": "{{date}}まで有効",
       "resetAtLimit": "上限に達すると使用可能",
       "device": "コンピュータ",
-      "deviceSub": "自分の別のコンピュータ"
+      "deviceSub": "自分の別のコンピュータ",
+      "full": "満タン",
+      "notStarted": "使用開始後に計測",
+      "fromDevice": "{{name}} より"
     },
     "action": {
       "newTask": "{{name}} で新しいタスクを開始",

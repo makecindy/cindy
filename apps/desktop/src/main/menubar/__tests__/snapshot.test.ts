@@ -714,4 +714,81 @@ describe('plugin engine menubar and widget projection', () => {
     expect(JSON.stringify(privateView)).not.toContain('work@corp.example');
     expect(privateView.sources[0]?.name).toBe('w•••k@corp.example');
   });
+
+  // Unit: multi-pool plugin engines (e.g. Antigravity Gemini + Claude & GPT × weekly/5h) previously
+  // stacked 4 identical gray rings that collided with the center caption and truncated all legend items.
+  // Minimal failing input: 4 `<pool> · <period>` custom windows across 2 pools with an unstarted 5h window.
+  it('groups multi-pool plugin windows into two-ring tabs and preserves widget color compatibility', () => {
+    const antigravity: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'remote:grok-bot:antigravity',
+      providerId: 'acp-plugin:antigravity',
+      family: 'plugin',
+      logoSvg: familyLogo('plugin'),
+      brand: 'Antigravity',
+      account: null,
+      plan: null,
+      device: { id: 'grok-bot', name: 'grok-bot' },
+      windows: [
+        { kind: 'custom', label: 'Gemini Models · 5h', usedPercent: 4, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 0 },
+        { kind: 'custom', label: 'Gemini Models · weekly', usedPercent: 6, resetsAtMs: NOW + 6 * DAY, windowMinutes: 0 },
+        { kind: 'custom', label: 'Claude and GPT models · weekly', usedPercent: 8, resetsAtMs: NOW + 5 * DAY, windowMinutes: 0 },
+        { kind: 'custom', label: 'Claude and GPT models · 5h', usedPercent: 0, resetsAtMs: null, windowMinutes: 0 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 3 * 60_000,
+    };
+    const view = buildMenubarView(input([antigravity]));
+    const detail = view.details[antigravity.id];
+    expect(detail.defaultGroupId).toBe('claude and gpt models');
+    expect(detail.groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '94%'],
+      ['Claude & GPT', '92%'],
+    ]);
+    // Top-level mirrors the tightest pool so older consumers also get a clean 2-ring view.
+    expect(detail.rings).toEqual([
+      { fraction: 0.92, color: 'fill' },
+      { fraction: 1, color: 'fill2' },
+    ]);
+    expect(detail.bigValue).toBe('92');
+    expect(detail.bigCaption).toBe('Weekly left');
+    expect(detail.legend.map((item) => item.label)).toEqual(['Weekly 92%', '5-hour 100%']);
+    // Unstarted 100% 5h window still gets a paired reset fact instead of disappearing.
+    expect(detail.facts).toHaveLength(2);
+    expect(detail.facts[1]).toMatchObject({ value: 'Full', sub: 'Starts on use' });
+    expect(detail.footnote).toContain('grok-bot');
+    // Older iPhone widgets map fill2 down to ink3 so arcs stay legible without a wire bump.
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0].detail?.rings).toEqual([
+      { fraction: 0.92, color: 'fill' },
+      { fraction: 1, color: 'ink3' },
+    ]);
+
+    // Standard multi-ring accounts (e.g. Claude 5h + weekly + scoped model) stay ungrouped with original shades.
+    const claudeThreeRing: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'claude-max',
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: familyLogo('claude'),
+      brand: 'Claude',
+      account: 'kiro@example.com',
+      plan: 'Max',
+      windows: [
+        { kind: 'session', usedPercent: 78, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+        { kind: 'scoped', label: 'Sonnet', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const claudeDetail = buildMenubarView(input([claudeThreeRing])).details[claudeThreeRing.id];
+    expect(claudeDetail.groups).toBeUndefined();
+    expect(claudeDetail.footnote).toBeUndefined();
+    expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
+  });
 });
