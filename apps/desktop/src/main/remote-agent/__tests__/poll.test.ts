@@ -798,8 +798,8 @@ describe('link errors', () => {
     );
   });
 
-  // 2026-12-02 现场：5501da62 调 send_to_session 启动同对端远程任务时，共享 RemoteAgentPoller
-  // 继承了该工具调用的 AsyncLocalStorage 授权上下文；随后同一对端上 08156fc2 的反向请求与后台
+  // 2026-12-02 现场：会话 A 调 send_to_session 启动同对端远程任务时，共享 RemoteAgentPoller
+  // 继承了该工具调用的 AsyncLocalStorage 授权上下文；随后同一对端上会话 B 的反向请求与后台
   // 唤醒全部落在该已过期上下文里，触发 TASK_ACTION_AUTHORIZATION_EXPIRED 静默丢弃唤醒。
   it('clears ambient task-action authorization before running the shared poll loop and run callbacks', async () => {
     // Use real timers so Node's AsyncLocalStorage propagates across timers/microtasks
