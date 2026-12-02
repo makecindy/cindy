@@ -52,6 +52,7 @@ import type { VoiceInputSettings } from '../../shared/voiceInputData.js';
 import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { classifyVoiceExit, isVoiceSessionBindingValid } from './semanticExit.js';
+import { runVoiceConductorBenchmark } from './benchmark/index.js';
 
 const log = createLogger('voice-conversation');
 
@@ -670,6 +671,42 @@ export function registerVoiceConversationIpc(deps: {
       boundedString(requestId, 'requestId', 128),
     ),
   );
+  // Opt-in isolated dev-only IPC for `pnpm benchmark:voice-conductor --cdp`.
+  // Never registered in packaged builds or normal dev sessions.
+  if (
+    process.env.XDT_ISOLATED === '1' &&
+    process.env.CINDY_VOICE_BENCHMARK_IPC === '1' &&
+    process.defaultApp
+  ) {
+    handle('benchmark-run', async (_event, raw) => {
+      const electron = await import('electron');
+      if (electron.app?.isPackaged !== false) throw new Error('dev_only');
+      const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const models = Array.isArray(value.models)
+        ? value.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : ['cindy/realtime', 'cindy/realtime-pro'];
+      const voice = typeof value.voice === 'string' && value.voice.trim() ? value.voice.trim() : 'cedar';
+      const targetKind = value.targetKind === 'session' ? 'session' : 'companion';
+      const scenarioIds = Array.isArray(value.scenarioIds)
+        ? value.scenarioIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : undefined;
+      return runVoiceConductorBenchmark({
+        mode: 'cdp',
+        targetKind,
+        scenarioIds,
+        models: models.map((modelId) => ({
+          modelId,
+          voice,
+          resolveConnection: () =>
+            resolveRealtimeConnection(catalogDeps(), {
+              providerId: 'xd',
+              modelId,
+              protocol: 'openai-realtime',
+            }),
+        })),
+      });
+    });
+  }
   return {
     canSuspendForDictation: () => service.canSuspendForDictation(),
     suspendForDictation: () => service.suspendForDictation(),

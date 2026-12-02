@@ -2163,6 +2163,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('voice-conversation:event', listener);
       return () => ipcRenderer.removeListener('voice-conversation:event', listener);
     },
+    runVoiceConductorBenchmark: (input) => ipcRenderer.invoke('voice-conversation:benchmark-run', input),
   } satisfies VoiceConversationApi,
   voiceInput: {
     prewarm: (payload?: {

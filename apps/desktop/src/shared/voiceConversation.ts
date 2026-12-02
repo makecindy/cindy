@@ -327,6 +327,13 @@ export interface VoiceConversationApi {
   callCommand(command: VoiceCallCommand): Promise<{ ok: boolean }>;
   onCallStatus(callback: (update: VoiceCallStatusUpdate) => void): () => void;
   onCallCommand(callback: (command: VoiceCallCommand) => void): () => void;
+  /** Opt-in isolated dev-only runner for `pnpm benchmark:voice-conductor --cdp`. */
+  runVoiceConductorBenchmark?(input?: {
+    models?: string[];
+    voice?: string;
+    targetKind?: 'companion' | 'session';
+    scenarioIds?: string[];
+  }): Promise<unknown>;
 }
 
 export function normalizeVoiceConversationSelection(

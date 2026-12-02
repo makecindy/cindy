@@ -806,6 +806,7 @@ describe('Voice Conductor full-stack E2E', () => {
       ok: true,
       sessionId: 'task-pr-voice',
       title: '修复语音模式 PR #14723',
+      callSessionUnchanged: true,
     });
     expect(env.openedWindows).toEqual(['task-pr-voice']);
     // Step 3 mutating confirmation disables tools!
@@ -885,11 +886,12 @@ describe('Voice Conductor full-stack E2E', () => {
     }
     // Zero unsolicited response.create frames from passive chat sync!
     expect(env.received.filter((e) => e.type === 'response.create')).toHaveLength(0);
-    // Keeping latest 2 snapshots means oldest 2 sync items were deleted!
-    expect(syncDeletes).toHaveLength(2);
+    // Retaining a single authoritative rolling snapshot means the oldest 3 sync items were deleted!
+    expect(syncDeletes).toHaveLength(3);
     expect(syncDeletes.map((e) => e.item_id)).toEqual([
       (syncCreates[0].item as { id: string }).id,
       (syncCreates[1].item as { id: string }).id,
+      (syncCreates[2].item as { id: string }).id,
     ]);
 
     // Mid-turn steer into active turn + verify reply correlation via activeTurnClientId!
@@ -1069,7 +1071,7 @@ describe('Voice Conductor full-stack E2E', () => {
     expect(inboxJson.length).toBeLessThan(3_500);
     expect(crossTaskJson.length).toBeLessThan(2_000);
     expect(creates).toHaveLength(10);
-    expect(deletes).toHaveLength(8);
+    expect(deletes).toHaveLength(9);
     expect(retainedSyncChars).toBeLessThan(totalSyncChars * 0.25);
 
     console.info(

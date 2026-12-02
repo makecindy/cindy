@@ -81,6 +81,7 @@ export type VoiceChatStateSnapshot = {
 };
 
 export type VoiceChatSyncUpdate = {
+  sessionTitle?: string;
   messages: VoiceChatMessageSnapshot[];
   state: VoiceCallLiveSessionState | null;
 };
@@ -1235,7 +1236,15 @@ export class CompanionCallDialogue {
         const state = await this.readLiveStateSafe();
         this.latestLiveState = state;
         if (!this.ended && this.current()) {
-          this.input.nativeChatSync({ messages: newMessages, state });
+          const sessionTitle =
+            this.nativeReference.targetKind === 'session'
+              ? this.nativeReference.taskTitle
+              : this.nativeReference.companionName;
+          this.input.nativeChatSync({
+            ...(sessionTitle ? { sessionTitle } : {}),
+            messages: newMessages,
+            state,
+          });
         }
       }
     } catch {
