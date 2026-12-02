@@ -4083,7 +4083,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const readLiveInboxPendingKeys = useCallback((): readonly string[] => {
     const inputs = liveInboxPendingInputsRef.current;
     const now = Date.now();
-    const liveSessions = remoteSessionStore.getSessions();
+    const liveSessions = remoteSessionStore.getHomeSessions();
     const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(liveSessions, remoteSessionStore);
     const liveHomeSessions = excludeOrcaWorkerSessions(liveSessions, visibleWorkers);
     const liveActivities = new Map<string, RemoteSessionLiveActivity>();

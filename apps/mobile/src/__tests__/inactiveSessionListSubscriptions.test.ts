@@ -51,4 +51,15 @@ describe('inactive session list subscriptions', () => {
     expect(runningHook).toContain('() => remoteSessionStore.isSessionRunning(sessionId)');
     expect(runningHook).toContain('remoteSessionStore.subscribeHomeStatus');
   });
+
+  it('reads the same Home projection for the visible list and the detail reply observer', () => {
+    const screen = source('src/session/HomeSurface.tsx');
+    const pendingReader = screen.slice(
+      screen.indexOf('const readLiveInboxPendingKeys ='),
+      screen.indexOf('const inboxCelebrationTokenRef ='),
+    );
+    expect(screen).toContain('useRemoteHomeSessions()');
+    expect(pendingReader).toContain('remoteSessionStore.getHomeSessions()');
+    expect(pendingReader).not.toContain('remoteSessionStore.getSessions()');
+  });
 });
