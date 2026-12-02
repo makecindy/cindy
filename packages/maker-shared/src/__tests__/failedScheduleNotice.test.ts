@@ -362,6 +362,11 @@ describe('historical schedule failure notice', () => {
       { category: 'subscription-limited', errorCode: 'SUBSCRIPTION_ACCOUNT_LIMITED' },
     ],
     [
+      'subscription concurrency saturation is not quota exhaustion',
+      { failureKind: 'execution' as const, errorMsg: '[SUBSCRIPTION_ACCOUNTS_FULL] all accounts are busy' },
+      { category: 'execution', errorCode: 'SUBSCRIPTION_ACCOUNTS_FULL' },
+    ],
+    [
       'subscription sign-in required',
       { failureKind: 'execution' as const, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] re-auth' },
       { category: 'subscription-auth', errorCode: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' },

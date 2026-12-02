@@ -17,7 +17,7 @@ import {
 } from '@cindy/maker-shared/schedule-model';
 
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
-import { getDraft } from '@/lib/composerDraftStore';
+import { getDraft, plainTextToTiptapDoc } from '@/lib/composerDraftStore';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 
@@ -117,9 +117,9 @@ export function openAutomationAiResolve(params: {
   const { failures, t, locale, navigate } = params;
   if (failures.length === 0) return false;
   const prompt = buildAutomationResolvePrompt(t, failures, locale);
-  const trimmedPrompt = prompt.trim();
+  const normalizedPrompt = extractPlainTextFromDoc(plainTextToTiptapDoc(prompt)).trim();
   const existingText = extractPlainTextFromDoc(getDraft(NEW_MAKER_DRAFT_KEY)?.text);
-  if (!trimmedPrompt || !existingText.includes(trimmedPrompt)) {
+  if (!normalizedPrompt || !existingText.includes(normalizedPrompt)) {
     prefillErrorDiagnosisDraft(prompt);
   }
   navigate('/cc-agent/new');

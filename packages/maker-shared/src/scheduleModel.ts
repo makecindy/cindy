@@ -922,8 +922,7 @@ export function classifyScheduleFailureReason(
   const code = parsed?.code;
   if (
     code === 'SUBSCRIPTION_ACCOUNT_LIMITED' ||
-    code === 'SUBSCRIPTION_POOL_MODEL_LIMITED' ||
-    code === 'SUBSCRIPTION_ACCOUNTS_FULL'
+    code === 'SUBSCRIPTION_POOL_MODEL_LIMITED'
   ) {
     const resetAtMs = parseSubscriptionResetAtMs(parsed?.fallback, now);
     return {

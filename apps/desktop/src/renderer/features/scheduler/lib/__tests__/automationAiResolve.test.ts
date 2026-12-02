@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TFunction } from 'i18next';
+import { createInstance, type TFunction } from 'i18next';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import zhCN from '@/i18n/locales/zh-CN/common.json';
 import {
   clearDraft,
   getDraft,
@@ -83,12 +84,19 @@ describe('openAutomationAiResolve', () => {
     expect(json).toContain('PR #9838');
   });
 
-  it('does not duplicate the prompt when clicked again while already prefilled', () => {
+  it('does not duplicate the localized prompt with list items when clicked again', async () => {
+    const i18n = createInstance();
+    const t = await i18n.init({
+      lng: 'zh-CN',
+      resources: { 'zh-CN': { translation: zhCN } },
+      interpolation: { escapeValue: false },
+    });
     const navigate = vi.fn();
-    openAutomationAiResolve({ failures: [sampleFailure], t: fakeT, locale: 'zh-CN', navigate });
+    openAutomationAiResolve({ failures: [sampleFailure], t, locale: 'zh-CN', navigate });
     const firstSnapshot = JSON.stringify(getDraft(NEW_MAKER_DRAFT_KEY)?.text);
+    expect(firstSnapshot).toContain('bulletList');
 
-    openAutomationAiResolve({ failures: [sampleFailure], t: fakeT, locale: 'zh-CN', navigate });
+    openAutomationAiResolve({ failures: [sampleFailure], t, locale: 'zh-CN', navigate });
     const secondSnapshot = JSON.stringify(getDraft(NEW_MAKER_DRAFT_KEY)?.text);
     expect(secondSnapshot).toBe(firstSnapshot);
     expect(navigate).toHaveBeenCalledTimes(2);
