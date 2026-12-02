@@ -26,7 +26,22 @@ import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { TASK_TAG_COLORS, type TaskTagRequest, type TaskTagResult } from '@cindy/maker-shared';
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import { ApiError, type ApiFetchOptions } from '@/api/client';
-import { DeviceLinkError, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, type DeviceView, type LinkAcceptPayload, type RemoteResource, type RemoteResourceRef } from '@cindy/device-link';
+import {
+  DeviceLinkError,
+  MACHINE_STATUS_CHANNEL,
+  ORCA_WORKER_PERMISSION_PREFERENCE,
+  ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE,
+  PEER_APP_UPDATE_CHANNEL,
+  PEER_APP_UPDATE_VERSION,
+  REMOTE_RESOURCE_GET_CHANNEL,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL,
+  type DeviceView,
+  type LinkAcceptPayload,
+  type MachineStatus,
+  type PeerAppUpdateStatus,
+  type RemoteResource,
+  type RemoteResourceRef,
+} from '@cindy/device-link';
 import type { MobileUser } from '@/auth/AuthContext';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { refreshRemoteProjectAliases, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
@@ -56,6 +71,8 @@ import type { InputProjection, PendingInteraction, QueuedRemoteMessage, RemoteMe
 
 export const VISUAL_MOCK_DEVICE_ID = 'cindy-visual-mock-mac';
 export const VISUAL_MOCK_DEVICE_NAME = 'Mac Studio';
+export const VISUAL_MOCK_WINDOWS_DEVICE_ID = 'cindy-visual-mock-win';
+export const VISUAL_MOCK_LAPTOP_DEVICE_ID = 'cindy-visual-mock-air';
 export const VISUAL_MOCK_OFFLINE_DEVICE_ID = 'cindy-visual-mock-offline-mac';
 const VISUAL_MOCK_REALDATA_DEVICE_ID = 'cindy-realdata-mac';
 const VISUAL_MOCK_REALDATA_DEVICE_NAME = 'CINDY Real Data Mac';
@@ -174,6 +191,93 @@ let workerRoles: Array<{ role: string; [key: string]: unknown }> = [
   { role: 'reviewer' }, { role: 'developer' }, { role: 'tester' },
 ];
 
+const mockUpdatedVersions = new Map<string, string>();
+const mockPeerUpdateProgress = new Map<string, { targetVersion: string; startedAt: number }>();
+
+const GB = 1024 ** 3;
+
+function visualMockMachineStatus(deviceId: string): MachineStatus {
+  const capturedAt = new Date().toISOString();
+  if (deviceId === VISUAL_MOCK_WINDOWS_DEVICE_ID) {
+    return {
+      capturedAt,
+      cpu: { logicalCores: 16, busyPercent: 88, loadAverage1m: null },
+      memory: { totalBytes: 32 * GB, availableBytes: Math.round(5.2 * GB) },
+      disk: { freeBytes: 186 * GB, totalBytes: 1024 * GB },
+      idleSeconds: 480,
+      onBattery: false,
+      runningTasks: 1,
+    };
+  }
+  if (deviceId === VISUAL_MOCK_LAPTOP_DEVICE_ID) {
+    return {
+      capturedAt,
+      cpu: { logicalCores: 8, busyPercent: 11, loadAverage1m: 0.9 },
+      memory: { totalBytes: 16 * GB, availableBytes: Math.round(11.4 * GB) },
+      disk: { freeBytes: 218 * GB, totalBytes: 512 * GB },
+      idleSeconds: 1500,
+      onBattery: true,
+      runningTasks: 0,
+    };
+  }
+  return {
+    capturedAt,
+    cpu: { logicalCores: 24, busyPercent: 38, loadAverage1m: 3.2 },
+    memory: { totalBytes: 64 * GB, availableBytes: Math.round(41.2 * GB) },
+    disk: { freeBytes: 412 * GB, totalBytes: 1024 * GB },
+    idleSeconds: 12,
+    onBattery: false,
+    runningTasks: 2,
+  };
+}
+
+function visualMockPeerUpdateStatus(deviceId: string): PeerAppUpdateStatus {
+  const platform = deviceId === VISUAL_MOCK_WINDOWS_DEVICE_ID ? 'win32' : 'darwin';
+  const progress = mockPeerUpdateProgress.get(deviceId);
+  if (progress) {
+    const elapsed = Date.now() - progress.startedAt;
+    if (elapsed < 3_500) {
+      return {
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'downloading',
+        currentVersion: '2.3.1',
+        targetVersion: progress.targetVersion,
+        platform,
+      };
+    }
+    if (elapsed < 7_000) {
+      return {
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'relaunching',
+        currentVersion: '2.3.1',
+        targetVersion: progress.targetVersion,
+        platform,
+      };
+    }
+    mockPeerUpdateProgress.delete(deviceId);
+    mockUpdatedVersions.set(deviceId, progress.targetVersion);
+  }
+  const currentVersion =
+    mockUpdatedVersions.get(deviceId)
+    ?? (deviceId === VISUAL_MOCK_LAPTOP_DEVICE_ID ? '2.4.0' : '2.3.1');
+  if (currentVersion === '2.4.0') {
+    return {
+      version: PEER_APP_UPDATE_VERSION,
+      state: 'up-to-date',
+      currentVersion,
+      platform,
+    };
+  }
+  return {
+    version: PEER_APP_UPDATE_VERSION,
+    state: 'available',
+    currentVersion,
+    targetVersion: '2.4.0',
+    busy: deviceId === VISUAL_MOCK_DEVICE_ID,
+    platform,
+  };
+}
+
 export function visualMockDevices(): DeviceView[] {
   const realData = realDataSnapshot;
   const awaitingRealData = MOBILE_VISUAL_MOCK_REALDATA_URL && !didWarnRealDataLoad;
@@ -188,7 +292,9 @@ export function visualMockDevices(): DeviceView[] {
         deviceId: awaitingRealData ? VISUAL_MOCK_REALDATA_DEVICE_ID : VISUAL_MOCK_DEVICE_ID,
         name: awaitingRealData ? VISUAL_MOCK_REALDATA_DEVICE_NAME : VISUAL_MOCK_DEVICE_NAME,
         platform: 'darwin',
-        appVersion: awaitingRealData ? '0.0.0-realdata-preview' : '0.0.0-visual-mock',
+        appVersion: awaitingRealData
+          ? '0.0.0-realdata-preview'
+          : (mockUpdatedVersions.get(VISUAL_MOCK_DEVICE_ID) ?? '2.3.1'),
       };
   return [
     {
@@ -207,24 +313,66 @@ export function visualMockDevices(): DeviceView[] {
       name: desktopDevice.name,
       platform: desktopDevice.platform,
       appVersion: desktopDevice.appVersion,
+      deviceInfo: {
+        modelLabel: 'Mac Studio (M2 Ultra)',
+        osVersion: 'macOS 15.4',
+        cpuLabel: 'Apple M2 Ultra',
+        memoryGb: 64,
+      },
       lastSeenAt: ISO_NOW,
       online: true,
-      busy: false,
+      busy: true,
       remoteControlEnabled: true,
       isSelf: false,
     },
+    ...(!realData && !awaitingRealData ? [
+      {
+        deviceId: VISUAL_MOCK_WINDOWS_DEVICE_ID,
+        name: 'Workstation PC',
+        platform: 'win32',
+        appVersion: mockUpdatedVersions.get(VISUAL_MOCK_WINDOWS_DEVICE_ID) ?? '2.3.1',
+        deviceInfo: {
+          modelLabel: 'Workstation PC',
+          osVersion: 'Windows 11 Pro',
+          cpuLabel: 'AMD Ryzen 9 7950X',
+          memoryGb: 32,
+        },
+        lastSeenAt: ISO_NOW,
+        online: true,
+        busy: true,
+        remoteControlEnabled: true,
+        isSelf: false,
+      },
+      {
+        deviceId: VISUAL_MOCK_LAPTOP_DEVICE_ID,
+        name: 'MacBook Air',
+        platform: 'darwin',
+        appVersion: mockUpdatedVersions.get(VISUAL_MOCK_LAPTOP_DEVICE_ID) ?? '2.4.0',
+        deviceInfo: {
+          modelLabel: 'MacBook Air (M3)',
+          osVersion: 'macOS 15.4',
+          cpuLabel: 'Apple M3',
+          memoryGb: 16,
+        },
+        lastSeenAt: ISO_NOW,
+        online: true,
+        busy: false,
+        remoteControlEnabled: true,
+        isSelf: false,
+      },
+    ] : []),
     // Opt-in six-computer glance scene; regular mocks and imported data stay unchanged.
     ...(!realData && !awaitingRealData && process.env.EXPO_PUBLIC_CINDY_GLANCE_MULTI_DEVICE_DEMO === '1'
       ? ['Studio', 'MacBook Pro', 'Windows PC', 'Mac mini', 'Linux Desktop'].map((name, index) => ({
         deviceId: `visual-glance-computer-${index}`, name: `Demo ${name}`,
-        platform: 'darwin', appVersion: '0.0.0-visual-mock', lastSeenAt: ISO_NOW,
+        platform: 'darwin', appVersion: '2.4.0', lastSeenAt: ISO_NOW,
         online: true, busy: false, remoteControlEnabled: true, isSelf: false,
       })) : []),
     {
       deviceId: VISUAL_MOCK_OFFLINE_DEVICE_ID,
       name: 'CINDY Offline Mock Mac',
       platform: 'darwin',
-      appVersion: '0.0.0-visual-mock',
+      appVersion: '2.2.0',
       lastSeenAt: ISO_NOW,
       online: false,
       busy: false,
@@ -363,6 +511,23 @@ async function visualMockInvoke<T = unknown>(
   // then the mock computer answers (dispatcher N-1: without the receipt a lost reply looked like a refused request).
   try { opts?.preSend?.(); } catch (error) { opts?.onNotSent?.(); throw error; }
   opts?.onRequestWritten?.();
+  if (channel === MACHINE_STATUS_CHANNEL) {
+    return visualMockMachineStatus(_deviceId) as T;
+  }
+  if (channel === PEER_APP_UPDATE_CHANNEL) {
+    const request = args[0] as { action?: string; expectedVersion?: string } | undefined;
+    if (request?.action === 'install') {
+      const targetVersion = request.expectedVersion ?? '2.4.0';
+      mockPeerUpdateProgress.set(_deviceId, { targetVersion, startedAt: Date.now() });
+      return {
+        version: PEER_APP_UPDATE_VERSION,
+        accepted: true,
+        state: 'downloading',
+        targetVersion,
+      } as T;
+    }
+    return visualMockPeerUpdateStatus(_deviceId) as T;
+  }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
     const readings = [
