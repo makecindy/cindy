@@ -47,6 +47,9 @@ describe('remote agent installer', () => {
           expect(args).toContain(PINNED_CODEX_RELEASE_VERSION);
           const result = spawnSync(bash, ['-s', '--', ...args], {
             cwd: root, encoding: 'utf8',
+            // Hook timers cannot interrupt spawnSync. Bound each of the two
+            // real calls below the existing 60s setup budget, including cold start.
+            timeout: 20_000, killSignal: 'SIGKILL', windowsHide: true,
             input: 'export HOME="$PWD"\ncurl() { return 1; }\nwget() { return 1; }\n' + opts.input,
           });
           expect(result.error).toBeUndefined();
