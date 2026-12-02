@@ -2834,6 +2834,25 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
+  // Unit, #14779: the done entry must keep a legacy Pi total without assigning it
+  // to the selected model. The SSH request-receipt test has a model on every receipt.
+  it('marks SSH Pi aggregate usage without segments as unconfirmed', async () => {
+    const h = harness();
+    try {
+      pricing(false);
+      Object.defineProperty(h.session, 'remoteHostId', { value: 'ssh-host' });
+      h.deps.readSessionModelForUsage.mockResolvedValue('selected-model');
+      h.emit(event('done', { usage: tokens }, { source: 'pi' }));
+      await flushSessionPiTurnUsage();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'pi', model: 'selected-model', inputTokensDelta: 100,
+        attribution: { provider: 'unknown', billingSource: 'unknown', modelUnconfirmed: true },
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('leaves unavailable Pi pricing pending so terminal replay can finish it', async () => {
     const h = harness();
     pricing(false);
@@ -3386,7 +3405,9 @@ describe('usage through the production event pipeline', () => {
       expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledWith('task', 130);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         model, money: undefined, inputTokensDelta: 100, outputTokensDelta: 20, cacheReadTokensDelta: 10,
-        attribution: location === 'remoteHostId' ? { provider: 'unknown', billingSource: 'unknown' } : undefined,
+        attribution: location === 'remoteHostId'
+          ? { provider: 'unknown', billingSource: 'unknown', modelUnconfirmed: true }
+          : undefined,
       }));
       expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
         clientId: 'assistant-row',
@@ -3409,7 +3430,7 @@ describe('usage through the production event pipeline', () => {
       Object.defineProperty(h.session, location, { value: 'remote-computer' });
       effects.fn('readClaudeApiKey').mockReturnValue('test-key');
       h.deps.readSessionModelForUsage.mockRejectedValue(new Error('model unavailable'));
-      h.emit(event('done', { usage: usage('codex') }));
+      h.emit(event('done', { usage: { promptTokens: 100, completionTokens: 20, cachedTokens: 10 } }));
       await microtasks();
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         model: 'unknown', money: undefined, inputTokensDelta: 100, outputTokensDelta: 20,
@@ -3531,6 +3552,38 @@ describe('usage through the production event pipeline', () => {
     expect(tokenWrite.inputTokensDelta).toBe(reliable ? 100 : 101);
     expect(tokenWrite.attribution.modelUnconfirmed).toBe(confirmed && reliable ? undefined : true);
     await h.dispose();
+  });
+
+  // Unit, #14779: the SSH done and request entries must preserve each token row's
+  // confirmation. Local tests cover this predicate only with known billing routes.
+  it.each(['done', 'account_usage'] as const)('preserves per-model confirmation for SSH Codex %s', async type => {
+    const h = harness(undefined, 'codex');
+    try {
+      pricing(false);
+      Object.defineProperty(h.session, 'remoteHostId', { value: 'ssh-host' });
+      h.emit(event(type, {
+        type: type === 'account_usage' ? 'codex/usage_receipt' : 'codex/event/task_complete',
+        usage: {
+          promptTokens: 200, completionTokens: 40, cachedTokens: 20,
+          execution: { model: 'selected-model', providerId: 'xd', credentialMode: 'gateway-key' },
+          segments: [
+            { ...segment, id: 'codex:1:1', model: 'served-model', modelConfirmed: true },
+            { ...segment, id: 'codex:1:2', model: 'selected-model', modelConfirmed: false },
+          ],
+        },
+      }, { source: 'codex' }));
+      await microtasks();
+      const tokenWrites = effects.fn('recordModelTurnUsage').mock.calls
+        .map(([row]) => row).filter(row => row.inputTokensDelta > 0);
+      expect(tokenWrites).toEqual([
+        expect.objectContaining({ model: 'served-model', inputTokensDelta: 100,
+          attribution: { provider: 'unknown', billingSource: 'unknown' } }),
+        expect.objectContaining({ model: 'selected-model', inputTokensDelta: 100,
+          attribution: { provider: 'unknown', billingSource: 'unknown', modelUnconfirmed: true } }),
+      ]);
+    } finally {
+      await h.dispose();
+    }
   });
 
   it('keeps confirmation with each Codex model in a mixed turn', async () => {

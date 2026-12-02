@@ -218,8 +218,8 @@ export function recordSessionPiTurnUsage(
         const billing = turnBillingSource(turnContext, billingRoute);
         if (billing.billingSource === 'subscription' && !billing.providerId && effectiveProvider) billing.providerId = effectiveProvider;
         const attributionFor = (model: string) => session.agentDeviceId ? undefined
-          : session.remoteHostId ? sshTokenAttribution : {
-            ...tokenAttribution(piModelBilling(turnContext, model).billing, turnContext),
+          : {
+            ...(session.remoteHostId ? sshTokenAttribution : tokenAttribution(piModelBilling(turnContext, model).billing, turnContext)),
             ...(!piSegmentsReliable || !groupedSegments.get(model)?.segments.every(s => s.model)
               ? { modelUnconfirmed: true } : {}),
           };
