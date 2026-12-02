@@ -27,6 +27,34 @@ export interface ProjectArchiveApplySummary {
   skippedAttached: number;
 }
 
+export interface ProjectArchiveApplyOutcome {
+  fullyCompleted: boolean;
+  succeededCount: number;
+  failedCount: number;
+  lateSkippedCount: number;
+  hasFailures: boolean;
+  hasLateSkips: boolean;
+}
+
+export function classifyProjectArchiveApplyOutcome(
+  result: ProjectArchiveApplySummary,
+): ProjectArchiveApplyOutcome {
+  const succeededCount = result.succeededIds.length;
+  const failedCount = result.failedIds.length;
+  const lateSkippedCount =
+    result.skippedRunning + result.skippedPinned + result.skippedAttached;
+  const hasFailures = failedCount > 0;
+  const hasLateSkips = lateSkippedCount > 0;
+  return {
+    fullyCompleted: succeededCount > 0 && !hasFailures && !hasLateSkips,
+    succeededCount,
+    failedCount,
+    lateSkippedCount,
+    hasFailures,
+    hasLateSkips,
+  };
+}
+
 type DeviceInvoke = <T = unknown>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
 function isProjectArchiveMember(value: unknown): value is ProjectArchiveMember {

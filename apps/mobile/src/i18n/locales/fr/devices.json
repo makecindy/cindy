@@ -721,7 +721,8 @@
       "archivePartialFailure": "{{ok}} archivées, {{fail}} en échec, veuillez réessayer",
       "unarchivePartialFailure": "{{ok}} restaurées, {{fail}} en échec, veuillez réessayer",
       "previewFailed": "Impossible de charger les tâches du projet. Veuillez réessayer.",
-      "unsupported": "Cet ordinateur nécessite une version plus récente de Cindy pour archiver tout un projet."
+      "unsupported": "Cet ordinateur nécessite une version plus récente de Cindy pour archiver tout un projet.",
+      "skippedNotice": "{{skip}} sessions ignorées"
     }
   },
   "detail": {

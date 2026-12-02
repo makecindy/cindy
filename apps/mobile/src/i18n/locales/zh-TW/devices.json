@@ -717,7 +717,8 @@
       "archivePartialFailure": "已歸檔 {{ok}} 個，{{fail}} 個失敗，請重試",
       "unarchivePartialFailure": "已恢復 {{ok}} 個，{{fail}} 個失敗，請重試",
       "previewFailed": "讀取專案任務失敗，請稍後重試。",
-      "unsupported": "這台電腦上的 Cindy 版本暫不支援整專案封存，請先更新電腦端。"
+      "unsupported": "這台電腦上的 Cindy 版本暫不支援整專案封存，請先更新電腦端。",
+      "skippedNotice": "已略過{{skip}}的任務"
     }
   },
   "detail": {

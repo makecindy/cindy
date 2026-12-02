@@ -721,7 +721,8 @@
       "archivePartialFailure": "Se archivaron {{ok}}; fallaron {{fail}}. Inténtalo de nuevo",
       "unarchivePartialFailure": "Se restauraron {{ok}}; fallaron {{fail}}. Inténtalo de nuevo",
       "previewFailed": "No se pudieron consultar las tareas del proyecto. Inténtalo de nuevo.",
-      "unsupported": "Este equipo necesita una versión más reciente de Cindy para archivar proyectos completos."
+      "unsupported": "Este equipo necesita una versión más reciente de Cindy para archivar proyectos completos.",
+      "skippedNotice": "Se omitieron {{skip}} sesiones"
     }
   },
   "detail": {

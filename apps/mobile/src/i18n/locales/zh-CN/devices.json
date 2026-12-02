@@ -717,7 +717,8 @@
       "archivePartialFailure": "已归档 {{ok}} 个，{{fail}} 个失败，请重试",
       "unarchivePartialFailure": "已恢复 {{ok}} 个，{{fail}} 个失败，请重试",
       "previewFailed": "读取项目任务失败，请稍后重试。",
-      "unsupported": "这台电脑上的 Cindy 版本暂不支持整项目归档，请先更新电脑端。"
+      "unsupported": "这台电脑上的 Cindy 版本暂不支持整项目归档，请先更新电脑端。",
+      "skippedNotice": "已跳过{{skip}}的任务"
     }
   },
   "detail": {

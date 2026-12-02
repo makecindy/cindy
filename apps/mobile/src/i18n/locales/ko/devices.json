@@ -717,7 +717,8 @@
       "archivePartialFailure": "{{ok}}개 보관, {{fail}}개 실패. 다시 시도하세요",
       "unarchivePartialFailure": "{{ok}}개 복원, {{fail}}개 실패. 다시 시도하세요",
       "previewFailed": "프로젝트 작업을 불러오지 못했습니다. 다시 시도해 주세요.",
-      "unsupported": "이 컴퓨터의 Cindy 버전에서는 프로젝트 일괄 보관을 지원하지 않습니다."
+      "unsupported": "이 컴퓨터의 Cindy 버전에서는 프로젝트 일괄 보관을 지원하지 않습니다.",
+      "skippedNotice": "{{skip}} 세션을 건너뛰었습니다"
     }
   },
   "detail": {

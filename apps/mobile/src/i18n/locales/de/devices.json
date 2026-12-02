@@ -717,7 +717,8 @@
       "archivePartialFailure": "{{ok}} archiviert, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
       "unarchivePartialFailure": "{{ok}} wiederhergestellt, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
       "previewFailed": "Projektaufgaben konnten nicht geladen werden. Bitte erneut versuchen.",
-      "unsupported": "Auf diesem Computer ist eine neuere Cindy-Version für die Projektarchivierung erforderlich."
+      "unsupported": "Auf diesem Computer ist eine neuere Cindy-Version für die Projektarchivierung erforderlich.",
+      "skippedNotice": "{{skip}} Sitzungen übersprungen"
     }
   },
   "detail": {

@@ -717,7 +717,8 @@
       "archivePartialFailure": "Archived {{ok}}, {{fail}} failed. Try again.",
       "unarchivePartialFailure": "Restored {{ok}}, {{fail}} failed. Try again.",
       "previewFailed": "Failed to inspect project tasks. Try again.",
-      "unsupported": "This computer needs a newer version of Cindy to archive whole projects."
+      "unsupported": "This computer needs a newer version of Cindy to archive whole projects.",
+      "skippedNotice": "Skipped {{skip}} sessions"
     }
   },
   "detail": {

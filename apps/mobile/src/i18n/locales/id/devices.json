@@ -673,9 +673,7 @@
       "title": "Ganti nama sesi",
       "placeholder": "Judul sesi",
       "savingA11y": "Menyimpan judul sesi",
-      "saveA11y": "Simpan judul sesi",
-      "aiAction": "Ganti nama dengan AI",
-      "aiGenerate": "Buat dengan AI"
+      "saveA11y": "Simpan judul sesi"
     },
     "revoked": {
       "title": "Akses dicabut",
@@ -719,7 +717,8 @@
       "archivePartialFailure": "{{ok}} diarsipkan, {{fail}} gagal. Coba lagi.",
       "unarchivePartialFailure": "{{ok}} dipulihkan, {{fail}} gagal. Coba lagi.",
       "previewFailed": "Gagal memeriksa tugas proyek. Coba lagi.",
-      "unsupported": "Komputer ini memerlukan Cindy versi lebih baru untuk mengarsipkan seluruh proyek."
+      "unsupported": "Komputer ini memerlukan Cindy versi lebih baru untuk mengarsipkan seluruh proyek.",
+      "skippedNotice": "Melewati {{skip}}"
     }
   },
   "detail": {

@@ -721,7 +721,8 @@
       "archivePartialFailure": "{{ok}} arquivadas, {{fail}} falharam. Tente novamente.",
       "unarchivePartialFailure": "{{ok}} restauradas, {{fail}} falharam. Tente novamente.",
       "previewFailed": "Falha ao consultar as tarefas do projeto. Tente novamente.",
-      "unsupported": "Este computador precisa de uma versão mais recente do Cindy para arquivar projetos inteiros."
+      "unsupported": "Este computador precisa de uma versão mais recente do Cindy para arquivar projetos inteiros.",
+      "skippedNotice": "Sessões ignoradas: {{skip}}"
     }
   },
   "detail": {

@@ -717,7 +717,8 @@
       "archivePartialFailure": "{{ok}} 件アーカイブ、{{fail}} 件失敗。再試行してください",
       "unarchivePartialFailure": "{{ok}} 件を復元、{{fail}} 件が失敗しました。再試行してください",
       "previewFailed": "プロジェクトタスクの取得に失敗しました。再試行してください。",
-      "unsupported": "このコンピュータの Cindy はプロジェクト一括アーカイブに未対応です。最新版へ更新してください。"
+      "unsupported": "このコンピュータの Cindy はプロジェクト一括アーカイブに未対応です。最新版へ更新してください。",
+      "skippedNotice": "{{skip}}のセッションをスキップしました"
     }
   },
   "detail": {

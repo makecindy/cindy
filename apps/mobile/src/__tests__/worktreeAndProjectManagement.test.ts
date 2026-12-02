@@ -25,6 +25,7 @@ import {
 } from '@/session/remoteRecentWorkdirs';
 import {
   applyRemoteProjectArchive,
+  classifyProjectArchiveApplyOutcome,
   previewRemoteProjectArchive,
 } from '@/session/projectArchive';
 import { createMobileCheckoutOperationId } from '@/session/useMobileCheckout';
@@ -284,6 +285,61 @@ describe('projectArchive', () => {
     }
     expect(peakInFlight).toBeLessThanOrEqual(4);
     expect(peakInFlight).toBeGreaterThan(1);
+  });
+
+  it('classifies apply outcomes so late-skipped or failed batches are never treated as fully completed', () => {
+    expect(
+      classifyProjectArchiveApplyOutcome({
+        succeededIds: ['s1', 's2'],
+        failedIds: [],
+        skippedRunning: 0,
+        skippedPinned: 0,
+        skippedAttached: 0,
+      }),
+    ).toEqual({
+      fullyCompleted: true,
+      succeededCount: 2,
+      failedCount: 0,
+      lateSkippedCount: 0,
+      hasFailures: false,
+      hasLateSkips: false,
+    });
+
+    // Zero successes and zero failures, but a member became running during confirmation: must surface late-skip feedback.
+    expect(
+      classifyProjectArchiveApplyOutcome({
+        succeededIds: [],
+        failedIds: [],
+        skippedRunning: 1,
+        skippedPinned: 0,
+        skippedAttached: 0,
+      }),
+    ).toEqual({
+      fullyCompleted: false,
+      succeededCount: 0,
+      failedCount: 0,
+      lateSkippedCount: 1,
+      hasFailures: false,
+      hasLateSkips: true,
+    });
+
+    // Partial success plus late-pinned/attached skips and a failure: not fully completed, both flags surfaced.
+    expect(
+      classifyProjectArchiveApplyOutcome({
+        succeededIds: ['s1'],
+        failedIds: ['s2'],
+        skippedRunning: 0,
+        skippedPinned: 1,
+        skippedAttached: 1,
+      }),
+    ).toEqual({
+      fullyCompleted: false,
+      succeededCount: 1,
+      failedCount: 1,
+      lateSkippedCount: 2,
+      hasFailures: true,
+      hasLateSkips: true,
+    });
   });
 
   it('applies archive sequentially and accounts for updated, skipped, and failed members', async () => {

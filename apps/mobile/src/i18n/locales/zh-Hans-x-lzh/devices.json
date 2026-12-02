@@ -717,7 +717,8 @@
       "archivePartialFailure": "已封存 {{ok}} 个，{{fail}} 个未成，请再试",
       "unarchivePartialFailure": "已复 {{ok}} 个，{{fail}} 个未成，请再试",
       "previewFailed": "查项目任务未成，请复试。",
-      "unsupported": "此机 Cindy 未具整项目归档之能，请先更新。"
+      "unsupported": "此机 Cindy 未具整项目归档之能，请先更新。",
+      "skippedNotice": "已略过{{skip}}之差事"
     }
   },
   "detail": {

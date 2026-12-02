@@ -6,6 +6,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { remoteSessionStore } from './remoteSessionStore';
 import {
   applyRemoteProjectArchive,
+  classifyProjectArchiveApplyOutcome,
   previewRemoteProjectArchive,
   type ProjectArchiveAction,
 } from './projectArchive';
@@ -69,7 +70,32 @@ export function useProjectArchiveAction() {
         const { eligible, skippedPinned, skippedRunning, skippedAttached, dirtyWorktreeCount } =
           preview.summary;
 
+        const formatSkipText = (running: number, pinned: number, attached: number) => {
+          const skipParts: string[] = [];
+          if (running > 0) {
+            skipParts.push(t('devices.list.projectArchive.skipRunning', { count: running }));
+          }
+          if (pinned > 0) {
+            skipParts.push(t('devices.list.projectArchive.skipPinned', { count: pinned }));
+          }
+          if (attached > 0) {
+            skipParts.push(t('devices.list.projectArchive.skipAttached', { count: attached }));
+          }
+          return skipParts.join(t('devices.list.projectArchive.skipSeparator'));
+        };
+
+        const skipText = formatSkipText(skippedRunning, skippedPinned, skippedAttached);
+
         if (eligible.length === 0) {
+          const title = t(
+            action === 'archive'
+              ? 'devices.list.projectArchive.archiveTitle'
+              : 'devices.list.projectArchive.unarchiveTitle',
+          );
+          if (action === 'archive' && skippedAttached > 0 && skipText) {
+            Alert.alert(title, t('devices.list.projectArchive.skippedNotice', { skip: skipText }));
+            return;
+          }
           const emptyKey =
             action === 'unarchive'
               ? 'devices.list.projectArchive.unarchiveEmpty'
@@ -80,28 +106,9 @@ export function useProjectArchiveAction() {
                   : skippedPinned > 0
                     ? 'devices.list.projectArchive.allPinned'
                     : 'devices.list.projectArchive.archiveEmpty';
-          Alert.alert(
-            t(
-              action === 'archive'
-                ? 'devices.list.projectArchive.archiveTitle'
-                : 'devices.list.projectArchive.unarchiveTitle',
-            ),
-            t(emptyKey),
-          );
+          Alert.alert(title, t(emptyKey));
           return;
         }
-
-        const skipParts: string[] = [];
-        if (skippedRunning > 0) {
-          skipParts.push(t('devices.list.projectArchive.skipRunning', { count: skippedRunning }));
-        }
-        if (skippedPinned > 0) {
-          skipParts.push(t('devices.list.projectArchive.skipPinned', { count: skippedPinned }));
-        }
-        if (skippedAttached > 0) {
-          skipParts.push(t('devices.list.projectArchive.skipAttached', { count: skippedAttached }));
-        }
-        const skipText = skipParts.join(t('devices.list.projectArchive.skipSeparator'));
         const trimmedDevice = deviceName?.trim();
         const projectDisplay = trimmedDevice ? `${projectTitle} · ${trimmedDevice}` : projectTitle;
 
@@ -165,19 +172,41 @@ export function useProjectArchiveAction() {
         });
         if (!isActive()) return;
 
-        if (result.succeededIds.length > 0) {
-          onCompleted?.(result.succeededIds.length);
+        const outcome = classifyProjectArchiveApplyOutcome(result);
+
+        if (outcome.fullyCompleted) {
+          onCompleted?.(outcome.succeededCount);
         }
 
-        if (result.failedIds.length > 0) {
+        if (outcome.hasFailures || outcome.hasLateSkips) {
+          const notices: string[] = [];
+          if (outcome.hasFailures) {
+            notices.push(
+              t(
+                action === 'archive'
+                  ? 'devices.list.projectArchive.archivePartialFailure'
+                  : 'devices.list.projectArchive.unarchivePartialFailure',
+                { ok: outcome.succeededCount, fail: outcome.failedCount },
+              ),
+            );
+          }
+          if (outcome.hasLateSkips) {
+            const lateSkipText = formatSkipText(
+              result.skippedRunning,
+              result.skippedPinned,
+              result.skippedAttached,
+            );
+            notices.push(t('devices.list.projectArchive.skippedNotice', { skip: lateSkipText }));
+          }
           Alert.alert(
-            t('devices.list.alert.actionFailed'),
-            t(
-              action === 'archive'
-                ? 'devices.list.projectArchive.archivePartialFailure'
-                : 'devices.list.projectArchive.unarchivePartialFailure',
-              { ok: result.succeededIds.length, fail: result.failedIds.length },
-            ),
+            outcome.hasFailures
+              ? t('devices.list.alert.actionFailed')
+              : t(
+                  action === 'archive'
+                    ? 'devices.list.projectArchive.archiveTitle'
+                    : 'devices.list.projectArchive.unarchiveTitle',
+                ),
+            notices.join('\n\n'),
           );
         }
       } finally {
