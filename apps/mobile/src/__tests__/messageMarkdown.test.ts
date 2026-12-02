@@ -2553,6 +2553,42 @@ describe('root reference links and images', () => {
     expect(next.blocks).toEqual(parsed.blocks);
     expect(next.ranges).toEqual(parsed.ranges);
   });
+  // #11411 review: root code with container markers, quote-relative code and
+  // excess list padding. Check document nodes, gallery and streamed source ranges.
+  it.each([
+    '    > [hidden][s] ![hidden][p]\n\n[after][s]',
+    '    - [hidden][s] ![hidden][p]\n\n[after][s]',
+    '    | [hidden][s] | ![hidden][p] |\n    | --- | --- |\n\n[after][s]',
+    '>     [hidden][s] ![hidden][p]\n>     [also hidden][s]\n> [after][s]',
+    '> >     [hidden][s]\n> [after][s]',
+    '>     > [hidden][s]\n> [after][s]',
+    '-     [hidden][s] ![hidden][p]\n      [also hidden][s]\n  [after][s]',
+    '> -     [hidden][s] ![hidden][p]\n>   [after][s]',
+  ])('does not resolve references in container-shaped indented code: %s', body => {
+    const source = body + definitions;
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link').map(inline => inline.text) : []);
+    expect(links).toEqual(['after']);
+    expect(JSON.stringify(full.blocks)).toContain('[hidden][s]');
+    expect(collectMobileMarkdownImages(source)).toEqual([]);
+    const updated = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(body));
+    expect(updated.blocks).toEqual(full.blocks);
+    expect(updated.ranges).toEqual(full.ranges);
+  });
+  it('keeps references in existing quote prose and normally padded list items', () => {
+    const source = '> prose\n>     [in quote][s]\n\n-    [in list][s]' + definitions;
+    expect(parseMobileMarkdown(source)).toMatchObject([
+      { type: 'blockquote', inlines: [{ type: 'text', text: 'prose\n    ' }, { type: 'link', text: 'in quote' }] },
+      { type: 'list_item', inlines: [{ type: 'link', text: 'in list' }] },
+    ]);
+  });
+  it.each(['>    ', '-     '])('does not treat an indented container code comment as document markup (%j)', prefix => {
+    const source = prefix + ' <!-- literal [hidden][s]\n\n[after][s]' + definitions;
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks.at(-1)).toMatchObject({
+      inlines: [{ type: 'link', text: 'after', url: 'https://example.com/' }],
+    });
+  });
   it.each([
     '```md\n[s]: https://example.com/\n```',
     '<div>\n~~~md\n\n[s]: https://example.com/\n~~~\n</div>',

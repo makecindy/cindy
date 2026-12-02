@@ -354,6 +354,7 @@ export function parseMobileMarkdownDocument(
   let listHtmlIndent: number | undefined;
   let listQuoteSeed: { content: string; column: number; ownsBlockComment: boolean } | undefined;
   let listReferenceFence: { column: number; fence: ParsedOpeningCodeFence | '$$' } | undefined;
+  let listReferenceCodeColumn: number | undefined;
 
   const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean, contentIndent?: number) => {
     // Lazy paragraph continuation still belongs to the Markdown container,
@@ -492,6 +493,12 @@ export function parseMobileMarkdownDocument(
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    const inListReferenceCode = listReferenceCodeColumn !== undefined && line.trim() !== ''
+      && leadingIndentColumns(line) >= listReferenceCodeColumn;
+    if (listReferenceCodeColumn !== undefined && !inListReferenceCode && line.trim()) {
+      listReferenceCodeColumn = undefined;
+      if (readMarkdownReferenceDefinition(line) && paragraph.length === paragraphIndentedCodeLines) flushParagraph(index);
+    }
     if (listQuoteSeed && (!/^\s*>/.test(line) || leadingIndentColumns(line) < listQuoteSeed.column)) listQuoteSeed = undefined;
     if (listReferenceFence && line.trim()) {
       const { column, fence } = listReferenceFence;
@@ -641,7 +648,7 @@ export function parseMobileMarkdownDocument(
       // The final empty split segment after a trailing newline is not itself
       // a terminated line yet; retaining a checkpoint for it would advance
       // lineIndex one extra step on the next streaming append.
-      if (!inHtmlComment && !referenceHtmlEnd && !listReferenceFence && paragraph.length === 0 && index < lines.length - 1) {
+      if (!inHtmlComment && !referenceHtmlEnd && !listReferenceFence && listReferenceCodeColumn === undefined && paragraph.length === 0 && index < lines.length - 1) {
         if (!inHtmlComment && !referenceHtmlEnd) checkpoints.push({
           charOffset: lineEndOffset(index),
           lineIndex: lineNumber(index + 1),
@@ -675,12 +682,12 @@ export function parseMobileMarkdownDocument(
     const lineStartsInComment = inHtmlComment;
     // The existing renderer keeps plain indented code in a paragraph. Work
     // out its reference scope before a literal "<!--" can open a comment.
-    const isRootIndentedCodeLine = hasReferenceContext && paragraphIndentedCodeLines === paragraph.length
+    const isIndentedReferenceCodeLine = inListReferenceCode || (hasReferenceContext && paragraphIndentedCodeLines === paragraph.length
       && referenceListColumns.length === 0 && index !== containerParagraphEnd
-      && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock && leadingIndentColumns(line) >= 4;
+      && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock && leadingIndentColumns(line) >= 4);
     let htmlLine = line;
     let rawHtmlEnd = referenceLineHtmlEnd;
-    if (!isRootIndentedCodeLine && hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock && /^[\t ]*</.test(line)) {
+    if (!isIndentedReferenceCodeLine && hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock && /^[\t ]*</.test(line)) {
       const indent = leadingIndentColumns(line);
       const owner = referenceListColumns.filter(column => column <= indent).at(-1);
       if (owner !== undefined) {
@@ -695,7 +702,7 @@ export function parseMobileMarkdownDocument(
       if (rawHtmlEnd || referenceHtmlBlock || referenceBlockComment) listHtmlIndent = owner;
     }
     const wasBlockComment = referenceBlockComment;
-    if (!isRootIndentedCodeLine && !listQuoteSeed?.ownsBlockComment) {
+    if (!isIndentedReferenceCodeLine && !listQuoteSeed?.ownsBlockComment) {
       inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
     }
     const closesLiteralHtml = (wasBlockComment && !inHtmlComment) || rawHtmlEnd?.test(line) === true;
@@ -727,7 +734,7 @@ export function parseMobileMarkdownDocument(
       continue;
     }
 
-    if (/^\s*>\s?/.test(line)) {
+    if (!isIndentedReferenceCodeLine && /^\s*>\s?/.test(line)) {
       flushParagraph(index);
       const quoteStart = index;
       const quoteLines: string[] = [];
@@ -767,7 +774,7 @@ export function parseMobileMarkdownDocument(
               quoteHtmlSpans.push([Math.max(0, start + from - trimOffset), start + to - trimOffset]);
             }
           }
-        } else if (/<|\$\$|`{2}|~{2}/.test(quoteText)) {
+        } else if (/<|\$\$|`{2}|~{2}| {4}|\t/.test(quoteText)) {
           quoteHtmlSpans = collectQuoteReferenceLiteralSpans(quoteLines, literalPrefixEnd, trimOffset, lineStartsInComment, referenceLineHtmlEnd);
         }
       }
@@ -781,7 +788,7 @@ export function parseMobileMarkdownDocument(
       continue;
     }
 
-    const table = parseTableBlock(lines, index);
+    const table = !isIndentedReferenceCodeLine && parseTableBlock(lines, index);
     if (table) {
       flushParagraph(index);
       const tableStart = index;
@@ -824,7 +831,7 @@ export function parseMobileMarkdownDocument(
       continue;
     }
 
-    const list = line.match(/^(\s*)([-*]|\d+[.)])\s+(.+)$/);
+    const list = !isIndentedReferenceCodeLine && line.match(/^(\s*)([-*]|\d+[.)])\s+(.+)$/);
     if (list) {
       flushParagraph(index);
       // Use observed indentation levels rather than assuming two/four spaces:
@@ -845,15 +852,16 @@ export function parseMobileMarkdownDocument(
       // Markup starting in the marker's content owns the indented body.
       // Keep the existing item renderer and only exclude reference syntax.
       const canOpenListLiteral = hasReferenceContext && !endsAtReferenceBlock && !lineStartsInComment && !referenceHtmlEnd
-        && !insideReferenceHtml && !referenceHtmlBlock && paddedColumn - markerColumn <= 4;
+        && !insideReferenceHtml && !referenceHtmlBlock;
+      let opensListCode = canOpenListLiteral && paddedColumn - markerColumn > 4;
       let literalContent = list[3];
       let literalColumn = contentColumn;
-      if (canOpenListLiteral) {
+      if (canOpenListLiteral && !opensListCode) {
         for (let nesting = 0; nesting < REFERENCE_CONTAINER_PROBE_DEPTH; nesting++) {
           const quote = REFERENCE_QUOTE_PREFIX.exec(literalContent);
           if (quote) {
             const seed = literalContent.slice(quote[0].length);
-            if (/<|\$\$|`{2}|~{2}/.test(seed)) {
+            if (/<|\$\$|`{2}|~{2}| {4}|\t/.test(seed)) {
               let ownsBlockComment = false;
               const spans = collectQuoteReferenceLiteralSpans([seed], 0, 0, false, undefined, () => { ownsBlockComment = true; });
               if (spans.length) listQuoteSeed = { content: seed, column: literalColumn, ownsBlockComment };
@@ -864,24 +872,30 @@ export function parseMobileMarkdownDocument(
           if (!nested) break;
           literalContent = literalContent.slice(nested.length);
           literalColumn += nested.columns;
+          if (nested.excessIndent) {
+            opensListCode = true;
+            break;
+          }
         }
       }
-      const opensListComment = canOpenListLiteral && /^ {0,3}<!--/.test(literalContent);
-      const listRawEnd = opensListComment ? /-->/ : canOpenListLiteral ? referenceRawHtmlEnd(literalContent) : undefined;
+      if (opensListCode) listReferenceCodeColumn = literalColumn + 4;
+      const canOpenListMarkup = canOpenListLiteral && !opensListCode;
+      const opensListComment = canOpenListMarkup && /^ {0,3}<!--/.test(literalContent);
+      const listRawEnd = opensListComment ? /-->/ : canOpenListMarkup ? referenceRawHtmlEnd(literalContent) : undefined;
       // Container-owned comments must not also live in the document's inline
       // state. The direct marker uses a list terminator and the seed uses the
       // existing quote-local literal scanner.
-      if (opensListComment || listQuoteSeed?.ownsBlockComment) inHtmlComment = false;
-      const opensListHtml = canOpenListLiteral && !listRawEnd && startsReferenceHtmlBlock(literalContent, true);
-      const itemFence = canOpenListLiteral && !listRawEnd && !opensListHtml ? parseOpeningCodeFence(literalContent) : null;
-      const itemMath = canOpenListLiteral && !listRawEnd && !opensListHtml && parseReferenceMathFence(literalContent);
+      if (opensListCode || opensListComment || listQuoteSeed?.ownsBlockComment) inHtmlComment = false;
+      const opensListHtml = canOpenListMarkup && !listRawEnd && startsReferenceHtmlBlock(literalContent, true);
+      const itemFence = canOpenListMarkup && !listRawEnd && !opensListHtml ? parseOpeningCodeFence(literalContent) : null;
+      const itemMath = canOpenListMarkup && !listRawEnd && !opensListHtml && parseReferenceMathFence(literalContent);
       if (itemMath === 'open' || (itemFence && itemFence.markerLength >= 3)) {
         listReferenceFence = { column: literalColumn, fence: itemMath === 'open' ? '$$' : itemFence! };
       }
       if (listRawEnd && !listRawEnd.test(literalContent)) referenceHtmlEnd = listRawEnd;
       if (opensListHtml) referenceHtmlBlock = true;
       if ((listRawEnd && referenceHtmlEnd === listRawEnd) || opensListHtml) listHtmlIndent = literalColumn;
-      const opensListLiteral = Boolean(listRawEnd || opensListHtml || listReferenceFence || itemMath || listQuoteSeed);
+      const opensListLiteral = Boolean(opensListCode || listRawEnd || opensListHtml || listReferenceFence || itemMath || listQuoteSeed);
       if (!endsAtReferenceBlock && !opensListLiteral) rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
       pushBlock({
         type: 'list_item',
@@ -904,7 +918,7 @@ export function parseMobileMarkdownDocument(
     if (referenceHtmlBlock) paragraphHtmlLine ??= paragraph.length;
     // Preserve the literal prefix before paragraph trimming discards indent.
     // Indented lines cannot start a code block in an open prose paragraph.
-    if (isRootIndentedCodeLine) paragraphIndentedCodeLines++;
+    if (isIndentedReferenceCodeLine) paragraphIndentedCodeLines++;
     paragraph.push(line);
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.
@@ -2495,7 +2509,7 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
   startsInComment: boolean, initialEnd?: RegExp, onBlockComment?: () => void): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   type Literal = { start: number; depth: number } & (
-    { kind: 'html' | 'math' } | { kind: 'raw'; end: RegExp } | { kind: 'code'; fence: ParsedOpeningCodeFence }
+    { kind: 'html' | 'math' | 'indented' } | { kind: 'raw'; end: RegExp } | { kind: 'code'; fence: ParsedOpeningCodeFence }
   );
   const outerEnd = skipUntil > 0 ? undefined : initialEnd ?? (startsInComment ? /-->/ : undefined);
   let literal: Literal | undefined = outerEnd ? { kind: 'raw', start: 0, depth: 0, end: outerEnd } : undefined;
@@ -2523,7 +2537,8 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
       }
       depth++;
     }
-    if (literal && (depth < literal.depth || (literal.kind === 'html' && !content.trim()))) {
+    if (literal && (depth < literal.depth || (literal.kind === 'html' && !content.trim())
+      || (literal.kind === 'indented' && content.trim() && leadingIndentColumns(content) < 4))) {
       addRange(literal.start, start);
       literal = undefined;
       paragraphStart = true;
@@ -2550,9 +2565,17 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
       frames.push(list ? list.columns : 0);
       content = content.slice(list ? list.length : quote![0].length);
       paragraphStart = true;
+      if (list && list.excessIndent) {
+        content = ' '.repeat(list.excessIndent) + content;
+        break;
+      }
     }
     depth = frames.length;
     const trimmed = content.trim();
+    if (paragraphStart && trimmed && leadingIndentColumns(content) >= 4) {
+      literal = { kind: 'indented', start, depth };
+      continue;
+    }
     const startsBlockComment = /^ {0,3}<!--/.test(content);
     if (startsBlockComment) onBlockComment?.();
     const rawEnd = startsBlockComment ? /-->/ : referenceRawHtmlEnd(content);
@@ -2580,14 +2603,16 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
 
 const REFERENCE_QUOTE_PREFIX = /^ {0,3}>[\t ]?/;
 
-function readReferenceListPrefix(line: string, interruptsParagraph = false): { columns: number; length: number } | undefined {
+function readReferenceListPrefix(line: string, interruptsParagraph = false): { columns: number; length: number; excessIndent?: number } | undefined {
   const marker = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])[\t ]+/.exec(line);
   if (!marker || REFERENCE_THEMATIC_BREAK.test(line)) return undefined;
   if (interruptsParagraph && ((marker[1] !== undefined && Number(marker[1]) !== 1) || !line.slice(marker[0].length).trim())) return undefined;
   const prefix = marker[0];
   const markerColumn = prefix.trimEnd().length;
   const columns = leadingIndentColumns(prefix.replace(/\S/g, ' '));
-  if (columns - markerColumn > 4) return undefined;
+  if (columns - markerColumn > 4) {
+    return { columns: markerColumn + 1, length: prefix.length, excessIndent: columns - markerColumn - 1 };
+  }
   return { columns, length: prefix.length };
 }
 
