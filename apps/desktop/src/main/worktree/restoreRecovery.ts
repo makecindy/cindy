@@ -6,7 +6,13 @@ import { randomUUID } from 'node:crypto';
 
 import { GitExecError, gitExec } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
-import { buildMultiboxRestoreArgs, isCarriedMultiboxConfig, logMultiboxAddResult, shouldUseMultibox } from './multibox';
+import {
+  buildMultiboxRestoreArgs,
+  isCarriedMultiboxConfig,
+  logMultiboxAddResult,
+  parseMultiboxAddResult,
+  shouldUseMultibox,
+} from './multibox';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { extractRecoveryArchive, inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
@@ -20,8 +26,9 @@ import {
 import * as store from './worktreeStore';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
 import {
-  checkoutMissingSnapshotFiles, presentFilesMatchSnapshotTree, readWorktreeHeadRef, releaseSnapshotRef,
-  worktreeContentMatches,
+  checkoutMissingSnapshotFiles, liveConflictStateMatches,
+  presentFilesMatchSnapshotTree, readWorktreeHeadRef, releaseSnapshotRef,
+  restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
 
 function restoreCheckoutPathIsSafe(value: string): boolean {
@@ -35,11 +42,21 @@ function restoreCheckoutPathIsSafe(value: string): boolean {
     && parts[1] === 'checkout';
 }
 
-async function indexIsRestorable(worktreePath: string, indexTree: string): Promise<boolean> {
+async function indexIsRestorable(
+  worktreePath: string,
+  indexTree: string,
+  conflictTree?: string,
+  { allowPartialRestore = false }: { allowPartialRestore?: boolean } = {},
+): Promise<boolean> {
   const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
   try { await fs.lstat(stdout.trim()); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
     throw error;
+  }
+  if (conflictTree) {
+    return liveConflictStateMatches(worktreePath, indexTree, conflictTree, conflictTree.length, {
+      allowPartialRestore,
+    });
   }
   try {
     await gitExec(['diff', '--cached', '--quiet', indexTree, '--'], worktreePath, { extraEnv: { GIT_OPTIONAL_LOCKS: '0' } });
@@ -84,10 +101,18 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   if (!(await gitMetadataUsable(worktreePath))) {
     if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
     await gitExec(['worktree', 'prune'], record.meta.baseRepo);
-    const { stdout } = await withMultiboxHeavyOpQueue(() =>
-      gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo),
+    const { stdout } = await withMultiboxHeavyOpQueue(
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo),
+      { baseRepo: record.meta.baseRepo },
     );
-    logMultiboxAddResult(worktreePath, stdout);
+    const parsed = parseMultiboxAddResult(stdout);
+    logMultiboxAddResult(worktreePath, stdout, parsed);
+    if (parsed && Object.keys(parsed.environment).length > 0) {
+      record.meta = { ...record.meta, multibox: true, multiboxEnv: parsed.environment };
+    } else {
+      record.meta = { ...record.meta, multibox: true };
+    }
+    await writeRecycleRecord(record);
   }
   const identity = await fs.lstat(worktreePath, { bigint: true });
   const currentIdentity = formatDirectoryIdentity(identity);
@@ -104,8 +129,10 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   const head = headOutput.trim();
   if (headRef !== null && headRef !== snapshot.headRef) return false;
   if (head !== snapshot.commit && head !== snapshot.head) return false;
-  if (!(await indexIsRestorable(worktreePath, snapshot.indexTree))
-    && !(await indexIsRestorable(worktreePath, snapshot.tree))) return false;
+  const indexReadyForTarget = await indexIsRestorable(
+    worktreePath, snapshot.indexTree, snapshot.conflictTree, { allowPartialRestore: true },
+  );
+  if (!indexReadyForTarget && !(await indexIsRestorable(worktreePath, snapshot.tree))) return false;
   if (!guardHeld()) return false;
   if (head === snapshot.commit && snapshot.commit !== snapshot.head) {
     if (headRef !== null || await readWorktreeHeadRef(worktreePath) !== null) return false;
@@ -113,7 +140,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     // changed commit; --no-deref guarantees this write cannot move any branch ref.
     await gitExec(['update-ref', '--no-deref', 'HEAD', snapshot.head, snapshot.commit], worktreePath);
   }
-  if (!(await indexIsRestorable(worktreePath, snapshot.indexTree))) {
+  if (!indexReadyForTarget) {
     await gitExec(['read-tree', snapshot.indexTree], worktreePath);
   }
   if (snapshot.headRef && headRef === null) {
@@ -142,7 +169,9 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     const record = await readRecycleRecord(worktreePath, sessionId);
     if (!record?.snapshot || !restorableRecord(record)) return null;
     if ([record.snapshot.head, record.snapshot.tree, record.snapshot.indexTree, record.snapshot.commit]
-      .some((value) => typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))) return false;
+      .some((value) => typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))
+      || (record.snapshot.conflictTree !== undefined
+        && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))) return false;
     const headRef = record.snapshot.headRef;
     if (headRef != null && (typeof headRef !== 'string' || !headRef.startsWith('refs/heads/'))) return false;
     if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
@@ -233,7 +262,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
       record.phase = 'restoring';
       record.restoredGeneration ??= randomUUID();
       record.directoryIdentity = null;
-      if (!record.archive && !record.restoreCheckoutPath && await shouldUseMultibox(record.meta.baseRepo)) {
+      if (!record.archive && !record.restoreCheckoutPath && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
         record.multiboxRestore = true;
       }
       await writeRecycleRecord(record);
@@ -296,7 +325,8 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     const { stdout: head } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
     if (head.trim() !== record.snapshot.head) return false;
     if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
-    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree))) return false;
+    const allowPartialRestore = record.phase === 'restoring';
+    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
     if (record.archive) {
       await extractRecoveryArchive(record.archive, worktreePath, true);
     } else {
@@ -311,8 +341,12 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     const { stdout: currentHead } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
     if (currentHead.trim() !== record.snapshot.head) return false;
     if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
-    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree))) return false;
-    await gitExec(['read-tree', record.snapshot.indexTree], worktreePath);
+    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
+    if (record.snapshot.conflictTree) {
+      await restoreWorktreeConflictState(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree);
+    } else {
+      await gitExec(['read-tree', record.snapshot.indexTree], worktreePath);
+    }
     await store.set(sessionId, { ...record.meta, sessionId,
       ...(headRef ? { branch: headRef.slice('refs/heads/'.length) } : {}),
       generation: record.restoredGeneration, quarantinePath: undefined });

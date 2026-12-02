@@ -122,6 +122,7 @@ import { useBotGroupVoiceInput } from './useBotGroupVoiceInput';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { isVoiceInputShortcutMatch } from '@/voice-input/shortcut';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { botGroupInputElement, type BotGroupInitialPaste, type BotGroupTextInput } from './botGroupTextInput';
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
@@ -195,6 +196,7 @@ export function BotGroupComposer({
   ref,
   groupId,
   mode = 'group',
+  assistantEnabled,
   conversationKind,
   draftKey,
   members,
@@ -221,6 +223,7 @@ export function BotGroupComposer({
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   groupId: string;
+  assistantEnabled?: boolean;
   conversationKind?: 'direct';
   /** `thread`: a 话题's reply box (attachments, without 分工 or quotes). */
   mode?: 'group' | 'thread';
@@ -327,6 +330,7 @@ export function BotGroupComposer({
       setText(value);
     },
     members,
+    assistantEnabled,
     conversationKind,
     textareaRef,
     allLabels: thread ? threadAllLabels : undefined,
@@ -741,6 +745,7 @@ export function BotGroupComposer({
     }
     if (voice.isBusy) {
       if (event.key === 'Escape') {
+        if (hasOpenLightboxLayer()) return;
         event.preventDefault();
         event.stopPropagation();
         void voice.cancel();

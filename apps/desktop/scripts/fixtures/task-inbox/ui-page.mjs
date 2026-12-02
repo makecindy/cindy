@@ -50,6 +50,9 @@ export default {
     'buddy-folders-320': folderCase,
     'buddy-folders-390': { ...folderCase, viewport: { width: 390, height: 1120 }, data: { ...folderCase.data, sidebarWidth: 390 } },
     'buddy-folders-desktop': { ...folderCase, viewport: { width: 960, height: 1120 } },
+    'worktree-roundtrip': {
+      about: 'A dismissed worktree group stays hidden after switching to the list and back',
+    },
     structure: {
       about: 'Switch modes and filter automation tasks from the inbox menu',
       // Leave room next to the sidebar for its cascading desktop menus.
@@ -192,6 +195,22 @@ export default {
       assert.equal(animation.openInert, false);
       assert.equal(animation.expanding.at(-1), animation.start);
       assert.equal(animation.expanding.some(height => height > 0 && height < animation.start), !animation.reducingMotion);
+      return;
+    }
+    if (ui.case === 'worktree-roundtrip') {
+      const toggle = page.locator('[data-task-list-mode-toggle]');
+      const strip = page.getByTestId('inbox-environment-health');
+      await toggle.click();
+      await strip.waitFor();
+      await ui.capture('paused');
+      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.dismiss') }).click();
+      await strip.waitFor({ state: 'detached' });
+      await toggle.click();
+      await page.locator('[data-project-header]').first().waitFor();
+      await toggle.click();
+      await page.locator('[data-task-inbox-section="inbox"]').waitFor();
+      await ui.capture('returned-to-inbox');
+      assert.equal(await strip.count(), 0);
       return;
     }
     if (ui.case === 'cleared') {

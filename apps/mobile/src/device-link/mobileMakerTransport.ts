@@ -524,22 +524,26 @@ export interface MobileMakerTransport {
   listModelGroups(): Promise<unknown | null>;
   /** 请被控电脑按它的模式选来源；返回那台的选路结果(按不可信数据解析)。 */
   resolveModelGroup(request: {
+    existingSession?: true;
     selection: { type: 'route'; id: string };
-    context?: { hasImages?: boolean; effort?: string; fastMode?: boolean | 'ultrafast' };
+    context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' };
     location?: { agentDeviceId: string | null; sshHostId?: string };
   }): Promise<unknown>;
   commitModelGroupDecision(decisionId: string): Promise<void>;
   bindModelGroupSession(request: {
     sessionId: string;
     selection: { type: 'route'; id: string };
-    route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string };
-  }): Promise<void>;
+    route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string; accountId?: string };
+    taskEffort?: boolean;
+    taskEffortLevel?: string;
+    deferSelection?: { effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+  }): Promise<unknown>;
   /** 解除该任务的智能路由持续托管绑定(保留当前模型)；旧电脑没有该 channel 时返回 { unbound: false }。 */
   unbindModelGroupSession(sessionId: string): Promise<{ unbound: boolean }>;
   /** 读取该任务的智能路由绑定投影；旧电脑没有该 channel 时返回 null。 */
   getModelGroupSessionBinding(sessionId: string): Promise<unknown | null>;
   /** 任务出错时向被控电脑询问同一路由内的下一个可用来源；旧电脑返回 null。 */
-  getModelGroupSwitchOffer(sessionId: string): Promise<unknown | null>;
+  getModelGroupSwitchOffer(sessionId: string, options?: { providerGroupExhausted?: boolean }): Promise<unknown | null>;
   /** 请被控电脑在任务里写模型组那一行说明(远程不能裸写消息)。 */
   writeModelGroupRouteNote(request: { sessionId: string; note: Record<string, unknown> }): Promise<void>;
   getSessionTree(sessionId: string): Promise<unknown | null>;
@@ -631,7 +635,7 @@ export interface MobileMakerTransport {
     sessionId: string,
     model: string,
     providerId?: string,
-    selection?: { effort: string | null; fastMode: boolean | 'ultrafast' },
+    selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; taskChoice?: true },
   ): Promise<{ deferred?: boolean; superseded?: boolean } | undefined>;
   /**
    * 登记跨 Agent 切换意图；真正切换在下一条消息发送时由 desktop main 执行。
@@ -652,7 +656,7 @@ export interface MobileMakerTransport {
   getSessionAgentSwitchIntent(
     sessionId: string,
   ): Promise<MobileSessionAgentSwitchIntent | null>;
-  setEffort(sessionId: string, effort: string): Promise<void>;
+  setEffort(sessionId: string, effort: string, options?: { taskChoice?: true }): Promise<void>;
   setPermissionMode(sessionId: string, mode: string): Promise<void>;
   /** 计划模式一级开关(#494 新协议,capabilities.planMode.supported 时可用);
    *  被控端武装 live 会话并持久化 planModeEnabled,一次性消耗后经 sessions:patched 回流。 */
@@ -798,6 +802,8 @@ export interface MobileMakerTransport {
     sourceSessionId: string,
     messageClientId: string,
   ): Promise<RemoteSession>;
+  getForkCapabilities(): Promise<{ forkRequestVersion?: number; historyHandoff?: boolean }>;
+  requestFork(request: import('@cindy/maker-shared/fork-request').ForkRequest): Promise<import('@cindy/maker-shared/fork-request').ForkReceipt<RemoteSession>>;
   forkStripEncrypted(sourceSessionId: string): Promise<RemoteSession>;
   rewindPreview(
     sessionId: string,
@@ -869,7 +875,10 @@ export interface MobileMakerTransport {
   };
   schedule: {
     listSidebarIndexRuns?(): Promise<{ runs?: unknown[] }>;
-    list(filter?: ScheduleListFilter): Promise<RemoteSchedule[]>;
+    list(
+      filter?: ScheduleListFilter,
+      options?: { sessionBindings?: boolean; summaryOnly?: boolean },
+    ): Promise<RemoteSchedule[]>;
     get(id: string): Promise<RemoteSchedule>;
     listTemplates(): Promise<RemoteScheduleTemplate[]>;
     createFromTemplate(
@@ -1303,7 +1312,7 @@ export function createMobileMakerTransport({
         }),
     resolveModelGroup: (request) => call<unknown>("model-groups:resolve", [request]),
     commitModelGroupDecision: async (decisionId) => { await call("model-groups:commit", [decisionId]); },
-    bindModelGroupSession: async (request) => { await call("model-groups:bind-session", [request]); },
+    bindModelGroupSession: (request) => call<unknown>("model-groups:bind-session", [request]),
     unbindModelGroupSession: (sessionId) =>
       call<{ unbound: boolean }>("model-groups:unbind-session", [{ sessionId }])
         .catch((error: unknown) => {
@@ -1316,8 +1325,11 @@ export function createMobileMakerTransport({
           if (isPluginCatalogUnsupportedError(error)) return null;
           throw error;
         }),
-    getModelGroupSwitchOffer: (sessionId) =>
-      call<unknown | null>("model-groups:switch-offer", [{ sessionId }])
+    getModelGroupSwitchOffer: (sessionId, options) =>
+      call<unknown | null>("model-groups:switch-offer", [{
+        sessionId,
+        ...(options?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      }])
         .catch((error: unknown) => {
           if (isPluginCatalogUnsupportedError(error)) return null;
           throw error;
@@ -1434,8 +1446,8 @@ export function createMobileMakerTransport({
       ),
     getSessionAgentSwitchIntent: (sessionId) =>
       call("maker:get-session-agent-switch-intent", [sessionId]),
-    setEffort: (sessionId, effort) =>
-      call("maker:set-effort", [sessionId, effort]),
+    setEffort: (sessionId, effort, options) =>
+      call("maker:set-effort", options?.taskChoice ? [sessionId, effort, { taskChoice: true }] : [sessionId, effort]),
     setPermissionMode: (sessionId, mode) =>
       call("maker:set-permission-mode", [sessionId, mode]),
     setPlanMode: (sessionId, enabled) =>
@@ -1563,6 +1575,8 @@ export function createMobileMakerTransport({
       call("maker:get-context-usage", [sessionId, createOpts]),
     fork: (sourceSessionId, messageClientId) =>
       call("maker:fork", [sourceSessionId, messageClientId]),
+    getForkCapabilities: () => call('maker:fork', [{ action: 'capabilities' }]),
+    requestFork: (request) => call('maker:fork', [request]),
     forkStripEncrypted: (sourceSessionId) =>
       call("maker:fork-strip-encrypted", [sourceSessionId]),
     rewindPreview: (sessionId, clientId) =>
@@ -1612,7 +1626,11 @@ export function createMobileMakerTransport({
     schedule: {
       listSidebarIndexRuns: () =>
         call("maker:schedule:list-sidebar-index-runs"),
-      list: (filter) => call("maker:schedule:list", filter ? [filter] : []),
+      list: (filter, options) =>
+        call(
+          "maker:schedule:list",
+          options ? [filter ?? null, options] : filter ? [filter] : [],
+        ),
       get: (id) => call("maker:schedule:get", [id]),
       listTemplates: () => call("maker:schedule:list-templates"),
       createFromTemplate: (input) =>

@@ -219,6 +219,7 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
 export const MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS = 40_000;
 
 export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
+export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 // MCP Apps Host bounds loading at 90s (connection + discovery + HTML). Leave
 // room for response delivery without changing other MCP App operation budgets.
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
@@ -255,6 +256,8 @@ export function resolveRemoteInvokeTimeoutMs(
   const groupRequest = args?.[0] as { collectionId?: unknown; actionId?: unknown } | undefined;
   if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'bot-groups' && groupRequest.actionId === 'send')
     return BOT_GROUP_SEND_TIMEOUT_MS;
+  if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'pi-kernel' && groupRequest.actionId === 'install')
+    return PI_KERNEL_INSTALL_TIMEOUT_MS;
   if (channel === TASK_MIGRATION_CHANNEL) {
     const request = args?.[0];
     const action = request && typeof request === 'object' && 'action' in request ? request.action : undefined;
@@ -361,11 +364,18 @@ const COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Controller-side single-flight coalescing targets session and schedule index
- * reads. Provider/capability reads already go through MetadataContinuityReader.
+ * Controller-side single-flight coalescing targets idempotent listing,
+ * capability and catalog reads (`local-db:sessions:list`, `maker:get-capabilities`,
+ * `maker:provider:list`, `maker:schedule:list-sidebar-index-runs`).
+ * Multi-window Desktop renderers, Mobile views, and live-only / non-cached paths
+ * all converge at `DeviceLinkClient.invoke` / `AgentNetSessionLinks.invoke`,
+ * where `RemoteListingReadCoalescer` deduplicates concurrent identical in-flight
+ * reads without introducing a completed-result cache.
  */
 export const CONTROLLER_COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
+  'maker:get-capabilities',
+  'maker:provider:list',
   'maker:schedule:list-sidebar-index-runs',
 ]);
 

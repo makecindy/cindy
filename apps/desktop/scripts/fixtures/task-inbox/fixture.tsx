@@ -12,6 +12,8 @@ import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/
 import { filterSidebarTasks } from '../../../src/renderer/features/cc-agent/lib/sidebarTaskFilters';
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
 import { TaskInbox } from '../../../src/renderer/features/cc-agent/sidebar/TaskInbox';
+import { useEnvironmentHealthAlerts } from '../../../src/renderer/features/cc-agent/sidebar/useEnvironmentHealthAlerts';
+import { useTaskListMode } from '../../../src/renderer/hooks/useTaskListMode';
 import {
   buildEnvironmentHealthAlerts,
   shouldDismissEnvironmentHealthAlertOnAction,
@@ -205,8 +207,12 @@ function OrganizationSearch({ value }: { value: string }) {
 }
 
 function StructureSpecimen() {
-  const filter = useSidebarFilter(hidden, snapshot);
   const { mode } = useTaskListMode();
+  const health = useEnvironmentHealthAlerts({
+    enabled: ctx.case === 'worktree-roundtrip' && mode === 'inbox',
+    localSessions: sessions,
+  });
+  const filter = useSidebarFilter(hidden, snapshot);
   const [query, setQuery] = useState('');
   const showTeammates = ctx.case.startsWith('buddy-folders');
   const task = {
@@ -247,6 +253,9 @@ function StructureSpecimen() {
         projects={projects}
         dialogues={[]}
         inboxSessions={inboxSessions}
+        inboxHealthAlerts={health.alerts}
+        onInboxHealthAlertAction={health.onAction}
+        onDismissInboxHealthAlert={health.onDismiss}
         inboxNow={inboxNow}
         allKnownProjects={allProjects}
         allProjectKeysForOrder={projects.map((p) => p.projectKey)}
@@ -490,6 +499,11 @@ const notifyFixtureOfflineIntents = () => {
 void mountPage({
   route: '/cc-agent',
   host: {
+    worktreeRecycle: {
+      list: async () => ['cedar', 'maple'].map((id) => ({
+        id, generation: '1', name: id, path: id, state: 'paused', failures: 1, reason: 'storage',
+      })),
+    },
     maker: {
       schedule: {
         list: async () => [
@@ -566,7 +580,7 @@ void mountPage({
     <WorktreeProvider>
       {ctx.case === 'intro'
         ? <IntroSpecimen />
-        : (ctx.case === 'structure' || ctx.case.startsWith('buddy-folders'))
+        : ctx.case === 'structure' || ctx.case === 'worktree-roundtrip' || ctx.case.startsWith('buddy-folders')
           ? <StructureSpecimen />
           : ctx.case === 'offline'
             ? <OfflineSpecimen />

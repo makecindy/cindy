@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -89,9 +89,11 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 }));
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
 
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { ModelSelector, type RemoteAgentRelocation } from '@/components/new-chat/ModelSelector';
 import { evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { evictDeviceProviders } from '@/hooks/useDeviceProviders';
+import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
 import { makerApiForDevice } from '@/lib/makerTransport';
 import { MODEL_FAVORITES_GET } from '@cindy/device-link';
 
@@ -113,7 +115,7 @@ const capabilities = (modelId: string, modelName: string) => ({
 
 function renderRemoteAgentPicker(onRelocate: (selection: RemoteAgentRelocation) => Promise<boolean>) {
   return render(
-    <ModelSelector
+    <ModelSelector purpose="chat"
       modelId="cloud-model"
       effort="medium"
       vendorKey="cc"
@@ -133,7 +135,7 @@ function renderRemoteAgentPicker(onRelocate: (selection: RemoteAgentRelocation) 
 
 function renderRemoteDevicePicker(deviceId = 'cloud-device') {
   return render(
-    <ModelSelector remoteAgent={undefined}
+    <ModelSelector purpose="chat" remoteAgent={undefined}
       modelId="cloud-model"
       effort="medium"
       vendorKey="cc"
@@ -192,6 +194,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  remoteProjectsStore.removeDevice('cloud-device');
   for (const deviceId of ['cloud-device', 'task-device']) {
     evictDeviceCapabilities(deviceId);
     evictDeviceProviders(deviceId);
@@ -261,5 +264,146 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     await openPicker();
 
     expect((await screen.findByRole('status')).textContent).toContain(expectedText);
+  });
+
+  // Regression for PR #14296: the offline cases don't cover a reachable legacy host.
+  // Unit: exercise the actual picker when only provider:list is unsupported and capabilities succeed.
+  it('旧被控端只提供能力目录时仍可选用远程模型', async () => {
+    fixtures.cloudOnline = true;
+    const invoke = fixtures.invoke.getMockImplementation()!;
+    fixtures.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (deviceId === 'cloud-device' && channel === 'maker:provider:list') {
+        throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] provider:list is unsupported');
+      }
+      return invoke(deviceId, channel);
+    });
+    const onModelChange = vi.fn();
+    render(
+      <ModelSelector purpose="chat" remoteAgent={undefined}
+        modelId=""
+        effort="medium"
+        vendorKey="cc"
+        deviceId="cloud-device"
+        onModelChange={onModelChange}
+        onEffortChange={vi.fn()}
+      />,
+    );
+
+    await openPicker();
+    const option = await within(screen.getByRole('listbox')).findByRole('option', { name: /Cloud model/ });
+    expect(option.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(option);
+    expect(onModelChange).toHaveBeenCalledExactlyOnceWith('cloud-model');
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：真实 ModelSelector + useDeviceProviders + useAgentCapabilities + refreshRemoteCatalogSnapshot；
+   *   远程电脑瞬时断链或后台重新同步期间，面板和药丸保留上次读到的模型列表且保持可点选，重连后再静默换入新模型；
+   *   明确撤权 / 硬驱逐仍立即清空。
+   * - Bug／规则依据：2026-12-01 远程任务模型突然全部消失回归；docs/dev-rules/remote-and-mobile-adaptation.md。
+   * - 现有覆盖缺口：既有测试只覆盖冷启动离线（无缓存）与刷新超时单测，未覆盖「已有缓存 → 断链/刷新 → 面板重开仍可读可点」。
+   * - 最小失败输入：在线加载后触发 keepIdle 断链标旧或挂起 refreshRemoteCatalogSnapshot，再重开选择器。
+   * - tier：unit（jsdom，真实组件与缓存链路，仅 deviceLink IPC 受控）。
+   */
+  it('远程电脑短暂断链或后台重同步时保留已缓存模型并保持可选，重连后静默更新', async () => {
+    fixtures.cloudOnline = true;
+    const onModelChange = vi.fn();
+    const first = render(
+      <ModelSelector purpose="chat" remoteAgent={undefined}
+        modelId="cloud-model"
+        effort="medium"
+        vendorKey="cc"
+        deviceId="cloud-device"
+        currentProviderId="cloud-provider"
+        onModelChange={onModelChange}
+        onEffortChange={vi.fn()}
+        onProviderChange={vi.fn()}
+      />,
+    );
+    await openPicker();
+    expect(await within(screen.getByRole('listbox')).findByText('Cloud model')).toBeTruthy();
+
+    // 1. 瞬时断链（keepIdle 标旧）且对端暂时不可达、收藏同步报不可达：模型仍留在列表且可点选，不退回空白加载态。
+    fixtures.cloudOnline = false;
+    fixtures.favoritesErrorCode = 'DEVICE_LINK_TIMEOUT';
+    remoteProjectsStore.setDeviceSessions('cloud-device', 'Cloud computer', []);
+    remoteProjectsStore.markDeviceDisconnected('cloud-device');
+    fixtures.invoke.mockClear();
+    act(() => {
+      evictDeviceCapabilities('cloud-device', { retainDisplaySnapshot: true, keepIdle: true });
+      evictDeviceProviders('cloud-device', { retainDisplaySnapshot: true, keepIdle: true });
+    });
+    expect(within(screen.getByRole('listbox')).getByText('Cloud model')).toBeTruthy();
+    expect(screen.queryByText('正在读取远程设备上的模型…')).toBeNull();
+    first.unmount();
+
+    // 重新挂载 / 重开选择器（离线状态下）仍立刻用有界展示快照渲染且允许点击，不白屏也不锁死。
+    const reopened = render(
+      <ModelSelector purpose="chat" remoteAgent={undefined}
+        modelId="cloud-model"
+        effort="medium"
+        vendorKey="cc"
+        deviceId="cloud-device"
+        currentProviderId="cloud-provider"
+        onModelChange={onModelChange}
+        onEffortChange={vi.fn()}
+        onProviderChange={vi.fn()}
+      />,
+    );
+    await openPicker();
+    expect((await screen.findByRole('status')).textContent).toContain('收藏暂不可达');
+    const cachedRow = await within(screen.getByRole('listbox')).findByText('Cloud model');
+    expect(screen.queryByText('正在读取远程设备上的模型…')).toBeNull();
+    const anchor = cachedRow.closest('[data-unified-anchor]') as HTMLElement;
+    expect(anchor.getAttribute('aria-disabled')).not.toBe('true');
+    expect(fixtures.invoke.mock.calls.filter(([, channel]) =>
+      channel === 'maker:provider:list' || channel === 'maker:get-capabilities',
+    )).toEqual([]);
+
+    // 2. 对端恢复并推送目录变化，在刷新挂起期间旧模型依然保留；刷新落定后静默换入新模型。
+    fixtures.cloudOnline = true;
+    fixtures.favoritesErrorCode = null;
+    remoteProjectsStore.setDeviceSessions('cloud-device', 'Cloud computer', []);
+    let releaseRefresh!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    const prevImpl = fixtures.invoke.getMockImplementation()!;
+    fixtures.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (deviceId === 'cloud-device' && (channel === 'maker:provider:list' || channel === 'maker:get-capabilities')) {
+        await gate;
+        return channel === 'maker:provider:list'
+          ? {
+              providers: [{
+                ...fixtures.cloudProviders[0],
+                models: {
+                  'claude-code': [{
+                    ...fixtures.cloudProviders[0].models['claude-code']![0],
+                    id: 'cloud-model-v2',
+                    name: 'Cloud model v2',
+                  }],
+                },
+              }],
+            }
+          : capabilities('cloud-model-v2', 'Cloud model v2');
+      }
+      return prevImpl(deviceId, channel);
+    });
+    let refreshDone!: Promise<void>;
+    act(() => { refreshDone = refreshRemoteCatalogSnapshot('cloud-device'); });
+    expect(within(screen.getByRole('listbox')).getByText('Cloud model')).toBeTruthy();
+    expect(screen.queryByText('正在读取远程设备上的模型…')).toBeNull();
+
+    releaseRefresh();
+    await act(async () => { await refreshDone; });
+    expect(await within(screen.getByRole('listbox')).findByText('Cloud model v2')).toBeTruthy();
+
+    // 3. 明确硬驱逐（撤权 / 关闭被控 / 切号）仍立刻清空展示快照。
+    fixtures.invoke.mockImplementation(prevImpl);
+    act(() => {
+      evictDeviceCapabilities('cloud-device');
+      evictDeviceProviders('cloud-device');
+    });
+    expect(within(screen.getByRole('listbox')).queryByText('Cloud model v2')).toBeNull();
+    reopened.unmount();
   });
 });

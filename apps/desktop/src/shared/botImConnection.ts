@@ -38,6 +38,11 @@ export interface PersonalChannelState {
   companionBotId: string | null;
   /** 可选的侧栏本机项目(名字与「项目与模型」一致)。 */
   projects: Array<{ dir: string; name: string }>;
+  /**
+   * 选了项目时, 这个项目在「项目与模型」里此刻解析出的模型(含智能路由), 供设置页「跟随项目」显示;
+   * 没选项目或解析不出时缺省 / null。
+   */
+  projectModel?: string | null;
 }
 
 /**

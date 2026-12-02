@@ -64,7 +64,9 @@ describe('mobile session list drawer', () => {
     expect(text).toContain('pointerEvents={handoffShell ? "none" : "auto"}');
     // 临时面板不再有重复主页底栏;左上角与常驻列一样是系统菜单,关闭走遮罩、左滑与系统返回。
     expect(text).not.toContain('sessionDrawer.home');
-    expect(text).not.toContain('onDismiss');
+    const mobileHomeStart = text.indexOf('<MobileHome');
+    const mobileHome = text.slice(mobileHomeStart, text.indexOf('/>', mobileHomeStart));
+    expect(mobileHome).not.toContain('onDismiss');
     expect(text).toContain('newSessionInHeader={!persistent}');
   });
 

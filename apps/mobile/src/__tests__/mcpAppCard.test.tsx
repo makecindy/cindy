@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { Script } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
-import { mcpAppSandboxDocument } from '@cindy/maker-shared/mcp-apps';
+import { MCP_APP_CINDY_LINKS, mcpAppSandboxDocument } from '@cindy/maker-shared/mcp-apps';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MCP_APP_DEFAULT_HEIGHT, McpAppView } from '../session/mcpAppView';
 import { MessageListVisibility, MessageListVisibilityContext } from '../session/messageListVisibility';
@@ -121,6 +121,8 @@ const state = vi.hoisted(() => ({
   props: {} as Record<string, any>,
   inject: vi.fn(),
   invoke: vi.fn(),
+  cachedSessions: [] as Array<{ id: string; deviceLinkDeviceId: string }>,
+  readDeviceList: async () => ({ devices: [{ deviceId: 'settings-device', name: 'Settings fixture' }] }),
   getUserCloseEpoch: vi.fn(() => 0),
   onUserClose: vi.fn(() => () => {}),
   presence: () => true,
@@ -216,11 +218,13 @@ vi.mock('@/components/AppText', () => ({
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({
     invoke: state.invoke, getUserCloseEpoch: state.getUserCloseEpoch, onUserClose: state.onUserClose,
+    readDeviceList: state.readDeviceList,
     status: 'online', connectionEpoch: 1, getPresenceAvailability: state.presence,
     subscribe: state.subscribeSession, unsubscribe: state.unsubscribeSession,
   }),
 }));
 vi.mock('expo-router', () => ({
+  router: { push: state.push },
   Stack: {
     Screen: () => null,
     Toolbar: Object.assign(({ children }: { children: React.ReactNode }) => <>{children}</>, {
@@ -273,7 +277,10 @@ vi.mock('../session/SessionOptionsExpoSheet', () => ({
 vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
 vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
 vi.mock('../session/remoteSessionStore', () => ({
-  remoteSessionStore: { subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity },
+  remoteSessionStore: {
+    subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity,
+    getSessions: () => state.cachedSessions, getSessionDeviceId: () => undefined,
+  },
 }));
 vi.mock('@/theme', () => {
   const colors = {
@@ -335,6 +342,7 @@ beforeEach(() => {
   state.appStateListeners.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.invoke.mockReset();
+  state.cachedSessions = [];
   state.maker.clearSessionAttention.mockClear();
   state.inject.mockReset();
   state.props = {};
@@ -437,6 +445,55 @@ it('binds a served resource origin and gates declared frame navigation', async (
   expect(nativePost).not.toHaveBeenCalled();
   listeners.get('message')!({ source: appFrame.contentWindow, origin: 'http://127.0.0.1:5001', data: message });
   expect(JSON.parse(nativePost.mock.calls[0][0]).message).toEqual(message);
+});
+
+// MCP Apps compatibility, unit: the real card/controller forwards capability
+// only in its envelope and reports one native routing result for the granted URL.
+it.each([
+  ['cindy://session/target?message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
+  ['cindy://session/target?device=execution-device&message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
+  ['cindy://settings-link/providers?device=settings-device', '/devices/desktop/[deviceId]', { deviceId: 'settings-device' }, false],
+  ['cindy://settings-link/providers?device=settings-device', '/devices/desktop/[deviceId]', { deviceId: 'settings-device' }, true],
+] as const)('routes %s on the phone through a polled authorization (%s %j, closed=%s)', async (url, pathname, params, closeBeforeSend) => {
+  state.push.mockClear();
+  state.cachedSessions = [{ id: 'target', deviceLinkDeviceId: 'old-cache' }];
+  const sentSettings = vi.fn();
+  let resumeSettings!: () => void;
+  let deliver!: (events: unknown[]) => void;
+  let sentPoll = false;
+  state.invoke.mockImplementation(async (_device, channel, args, options) => {
+    if (channel === 'maker:settings:navigate') {
+      if (closeBeforeSend) await new Promise<void>(resolve => { resumeSettings = resolve; });
+      options?.preSend?.();
+      sentSettings();
+      return { ok: true, deviceId: 'settings-device' };
+    }
+    const input = args[1];
+    if (input.op === 'open') return { ...doc };
+    if (input.op === 'poll') {
+      if (sentPoll) return new Promise(() => {});
+      sentPoll = true;
+      return new Promise(resolve => { deliver = resolve; });
+    }
+    if (input.op === 'authorize-link') return { authorized: true, validForMs: 30_000 };
+    return {};
+  });
+  await act(async () => render(<McpAppCard deviceId="execution-device" sessionId="task" clientId="card" title="App" />));
+  await act(async () => pageMessage('ui/open-link', { url }, 1));
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input?.op === 'open' && input.context?.[MCP_APP_CINDY_LINKS] === true)).toBe(true);
+  expect(state.push).not.toHaveBeenCalled();
+  await act(async () => deliver([{ seq: 1, openLink: { id: 'link', url } }]));
+  if (closeBeforeSend) {
+    expect(resumeSettings).toBeTypeOf('function');
+    await act(async () => render(null));
+    await act(async () => resumeSettings());
+    expect(sentSettings).not.toHaveBeenCalled();
+    expect(state.push).not.toHaveBeenCalled();
+    return;
+  }
+  expect(state.push).toHaveBeenCalledTimes(1);
+  expect(state.push.mock.lastCall?.[0]).toEqual({ pathname, params: expect.objectContaining(params) });
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input?.op === 'link-result' && input.success === true)).toBe(true);
 });
 
 /* #10431: the card's native WebView must remain a content-sized inline surface,
@@ -624,6 +681,25 @@ it('returns to the declared height when a reopened card rotates before measureme
   expect(state.props.style.height).toBe(640);
   await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 760 } } }));
   expect(state.props.style.height).toBe(240);
+});
+
+// iOS 26.5, 100-row inline App: a 369⅓ pt slot exposes 369 CSS px. Integer-width
+// fixtures miss the four pixels of overflow that capture a drag halfway down.
+// Unit: deliver the SDK measurement to a mounted card and inspect its native height.
+it('fits a tall iOS resource measured in CSS pixels into a fractional-width card', async () => {
+  state.platform = 'ios';
+  await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="fractional" title="App" />));
+  const measure = async (width: number, height: number) => {
+    await act(async () => pageMessage('ui/notifications/size-changed', { width, height }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    return state.props.style.height;
+  };
+  await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 369 + 1 / 3 } } }));
+  expect(await measure(369, 4040)).toBe(4044);
+  expect(await measure(369, 6300)).toBe(5000);
+  await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 700 } } }));
+  expect(await measure(369, 4040)).toBe(4040);
+  expect(await measure(700, 4040)).toBe(4040);
 });
 
 it('persists a live card measurement after a slow account read without writing into the next account', async () => {

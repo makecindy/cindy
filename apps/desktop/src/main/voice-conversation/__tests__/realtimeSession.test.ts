@@ -81,9 +81,6 @@ async function fixture(
   });
   await session.start();
   const send = (e: object) => peer.send(JSON.stringify(e));
-  const flush = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  };
   return {
     session,
     received,
@@ -92,7 +89,6 @@ async function fixture(
     turns,
     handoff,
     send,
-    flush,
     async drainEvents() {
       const pong = once(peer, 'pong');
       peer.ping();
@@ -124,7 +120,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         expect(config.tools[0].function.name).toBe('handoff_task');
       }
       f.session.audio(new ArrayBuffer(640));
-      await f.flush();
+      await f.drainEvents();
       const audio = f.received.find((e) => e.type === 'input_audio_buffer.append');
       expect(Buffer.from(audio.audio, 'base64').length).toBe(
         protocol === 'openai-realtime' ? 958 : 640,
@@ -139,7 +135,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         delta: Buffer.alloc(480).toString('base64'),
       });
       f.send({ type: 'response.done', response: { id: 'response', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       expect(f.events).toContainEqual({ type: 'realtime-audio', itemId: 'answer' });
       expect(await f.session.read('answer')).toEqual({ pcm: new ArrayBuffer(480), done: true });
     });
@@ -166,7 +162,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       transcribe('q1', 'First question');
       f.send({ type: 'input_audio_buffer.committed', item_id: 'silence' });
       transcribe('silence', '');
-      await f.flush();
+      await f.drainEvents();
       expect(f.record.turns.map(turn => turn.id)).toEqual(['greeting', 'q1', 'a1', 'q2', 'a2']);
       expect(f.record.turns[2]).toMatchObject({ text: 'First answer', complete: true });
     });
@@ -175,7 +171,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       const f = await fixture(protocol);
       f.send({ type: 'response.created', response: { id: 'stream' } });
       f.send({ type: 'response.audio.delta', response_id: 'stream', item_id: 'answer', delta: Buffer.alloc(48).toString('base64') });
-      await f.flush();
+      await f.drainEvents();
       await f.session.read('answer');
       const pending = f.session.read('answer');
       f.send({ type: 'error', error: { code: 'server_error', message: 'private diagnostics' } });
@@ -235,7 +231,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         transcript: 'Still heard you',
       });
       f.send({ type: 'response.done', response: { id: 'resp-2', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       expect(f.events.some((e) => e.type === 'error')).toBe(false);
       expect(await f.session.read('answer-2')).toEqual({ pcm: new ArrayBuffer(480), done: true });
       expect(f.record.turns).toMatchObject([{ id: 'answer-2', role: 'assistant', text: 'Still heard you', complete: true }]);
@@ -258,14 +254,17 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       f.send(tool);
       f.send(tool);
       f.send({ type: 'response.done', response: { id: 'response', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       expect(f.handoff).not.toHaveBeenCalled();
       f.send({
         type: 'conversation.item.input_audio_transcription.completed',
         item_id: 'user-1',
         transcript: '实际用户原话',
       });
-      await f.flush();
+      await vi.waitFor(() => {
+        expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
+      });
+      await f.drainEvents();
       expect(f.turns).toContainEqual(['user-1', 'user', '实际用户原话']);
       expect(f.handoff).toHaveBeenCalledExactlyOnceWith('user-1', 'model context');
       expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
@@ -277,7 +276,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       await f.drainEvents();
       f.session.deliverResult('task-1', 'actual result');
       f.session.deliverResult('task-1', 'actual result');
-      await f.flush();
+      await f.drainEvents();
       expect(
         f.received.filter((e) => e.item?.content?.[0]?.text?.includes('actual result')),
       ).toHaveLength(1);
@@ -323,7 +322,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         item_id: 'question-answer',
         transcript: '选第一个',
       });
-      await f.flush();
+      await f.drainEvents();
       expect(f.events).toContainEqual({
         type: 'realtime-utterance',
         itemId: 'question-answer',
@@ -333,8 +332,9 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       expect(f.turns).toHaveLength(0);
       f.changeOwner();
       f.send({ type: 'response.created', response: { id: 'late' } });
-      await f.flush();
-      expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      await vi.waitFor(() => {
+        expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      });
       expect(f.handoff).not.toHaveBeenCalled();
     });
 
@@ -351,11 +351,11 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         delta: Buffer.alloc(480).toString('base64'),
       });
       f.send({ type: 'response.done', response: { id: 'next', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       const interrupt = f.events.find((e) => e.type === 'realtime-interrupt');
       f.session.interrupt(undefined, interrupt.throughResponse);
       expect((await f.session.read('next-answer')).pcm.byteLength).toBe(480);
-      await f.flush();
+      await f.drainEvents();
       expect(f.received.filter((e) => e.type === 'response.cancel')).toHaveLength(0);
     });
 
@@ -385,7 +385,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
     it('suppresses a muted unfinished utterance and its automatic response after unmute', async () => {
       const f = await fixture(protocol);
       f.send({ type: 'input_audio_buffer.speech_started', item_id: 'muted-input' });
-      await f.flush();
+      await f.drainEvents();
       f.session.setMuted(true);
       f.session.setMuted(false);
       f.send({ type: 'input_audio_buffer.committed', item_id: 'muted-input' });
@@ -394,7 +394,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         item_id: 'muted-input',
         transcript: '旧音频',
       });
-      await f.flush();
+      await f.drainEvents();
       expect(f.turns).toHaveLength(0);
       expect(f.events.some((e) => e.type === 'realtime-utterance')).toBe(false);
       f.send({ type: 'response.created', response: { id: 'stream' } });
@@ -404,7 +404,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         item_id: 'stream-answer',
         delta: Buffer.alloc(48).toString('base64'),
       });
-      await f.flush();
+      await f.drainEvents();
       // The suppressed automatic response is discarded, and no audio escapes.
       expect((await f.session.read('stream-answer')).done).toBe(true);
     });
@@ -434,7 +434,11 @@ it.each(['cancelled', 'ambiguous', 'superseded'])('does not dispatch a %s untagg
   if (scenario === 'superseded') f.send({ type: 'input_audio_buffer.committed', item_id: 'two' });
   f.send({ type: 'response.done', response: { id: 'reply', status: scenario === 'cancelled' ? 'cancelled' : 'completed' } });
   f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'one', transcript: 'original' });
-  await f.flush();
+  if (scenario === 'ambiguous') {
+    await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'error', text: '' }));
+  } else {
+    await f.drainEvents();
+  }
   expect(f.handoff).not.toHaveBeenCalled();
 });
 
@@ -1032,4 +1036,236 @@ it('defers taskResult injection until user speech and its reply finish so the re
   expect(f.session.takePendingResults()).toEqual([
     { taskId: 'task-queued-for-reconnect', text: 'Queued while busy' },
   ]);
+});
+
+// Regression (P1-6 + P2-7): OpenAI Realtime sends native audio.output.speed
+// (default 1.1 or user-configured), retries once without speed if a proxy
+// rejects speed on session.update, and logs privacy-safe connect timings + serverModel.
+it('applies OpenAI realtime speed with graceful proxy fallback and logs connect observability', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  let rejectSpeed = false;
+  const receivedUpdates: any[] = [];
+  server.on('connection', (socket) => {
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type === 'session.update') {
+        receivedUpdates.push(e.session);
+        if (rejectSpeed && e.session?.audio?.output?.speed !== undefined) {
+          socket.send(
+            JSON.stringify({
+              type: 'error',
+              error: {
+                type: 'invalid_request_error',
+                code: 'unknown_parameter',
+                param: 'session.audio.output.speed',
+                message: 'Unsupported speed parameter',
+              },
+            }),
+          );
+          return;
+        }
+        socket.send(
+          JSON.stringify({
+            type: 'session.updated',
+            session: { ...e.session, model: 'gpt-realtime-2-2026-09-01' },
+          }),
+        );
+      }
+    });
+  });
+  cleanups.push(async () => {
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  // Case 1: Custom speed accepted + observability logged with serverModel.
+  const info1 = vi.fn();
+  const s1 = new RealtimeVoiceSession({
+    callId: 'call-obs-1',
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime-pro',
+      voice: 'marin',
+      speed: 1.25,
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit: vi.fn(),
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+    log: { info: info1, warn: vi.fn() },
+  });
+  cleanups.push(async () => {
+    s1.stop();
+  });
+  await s1.start();
+  expect(receivedUpdates[0].audio.output.speed).toBe(1.25);
+  expect(s1.getServerModel()).toBe('gpt-realtime-2-2026-09-01');
+  expect(s1.getAppliedSpeed()).toBe(1.25);
+  expect(info1).toHaveBeenCalledWith(
+    'realtime session ready',
+    expect.objectContaining({
+      callId: 'call-obs-1',
+      protocol: 'openai-realtime',
+      requestedModel: 'cindy/realtime-pro',
+      serverModel: 'gpt-realtime-2-2026-09-01',
+      voice: 'marin',
+      speed: 1.25,
+      dialMs: expect.any(Number),
+      sessionUpdateMs: expect.any(Number),
+      totalConnectMs: expect.any(Number),
+    }),
+  );
+
+  // Case 2: Proxy rejects audio.output.speed -> retries session.update once without speed.
+  rejectSpeed = true;
+  receivedUpdates.length = 0;
+  const warn2 = vi.fn();
+  const s2 = new RealtimeVoiceSession({
+    callId: 'call-obs-2',
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'custom-proxy',
+      agent: 'codex',
+      modelId: 'gpt-realtime-2',
+      voice: 'marin',
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit: vi.fn(),
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+    log: { info: vi.fn(), warn: warn2 },
+  });
+  cleanups.push(async () => {
+    s2.stop();
+  });
+  await s2.start();
+  expect(receivedUpdates).toHaveLength(2);
+  expect(receivedUpdates[0].audio.output.speed).toBe(1.1);
+  expect(receivedUpdates[1].audio.output.speed).toBeUndefined();
+  expect(s2.getAppliedSpeed()).toBeUndefined();
+  expect(warn2).toHaveBeenCalledWith(
+    'realtime session speed unsupported, retrying without speed',
+    expect.objectContaining({ callId: 'call-obs-2', errorCode: 'unknown_parameter' }),
+  );
+});
+
+// Regression (P1-6): deliverProgress must not stack onto audio still playing on
+// the speaker, and deliverResult must immediately supersede an active progress response.
+it('skips taskProgress while speaker playback is active and supersedes progress playback when taskResult arrives', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  let clock = 100_000;
+  const received: any[] = [];
+  const events: any[] = [];
+  let peer!: WebSocket;
+  server.on('connection', (socket) => {
+    peer = socket;
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      received.push(e);
+      if (e.type === 'session.update') {
+        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      }
+    });
+  });
+  const session = new RealtimeVoiceSession({
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_MODEL_ID,
+      voice: 'marin',
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit: (e) => events.push(e),
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+    now: () => clock,
+  });
+  cleanups.push(async () => {
+    session.stop();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await session.start();
+  const drain = async () => {
+    const pong = once(peer, 'pong');
+    peer.ping();
+    await pong;
+  };
+
+  // Server emits a 2-second spoken reply (96,000 bytes at 24 kHz PCM16) and finishes generating immediately.
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-1' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.output_audio.delta',
+      response_id: 'resp-1',
+      item_id: 'item-1',
+      delta: Buffer.alloc(96_000).toString('base64'),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-1', status: 'completed' } }));
+  await drain();
+  // Drain buffered bytes from session so only speaker playback time remains.
+  expect((await session.read('item-1')).done).toBe(true);
+
+  // 500ms later, speaker still has 1.5s left -> deliverProgress MUST return false!
+  clock += 500;
+  expect(
+    session.deliverProgress('task-1', { elapsedSec: 20, summary: '正在查阅日志' }),
+  ).toBe(false);
+
+  // After playback completes (clock + 2000ms), deliverProgress succeeds with hardened narrationRequirement.
+  clock += 2_000;
+  expect(
+    session.deliverProgress('task-1', { elapsedSec: 22, summary: '正在查阅日志' }),
+  ).toBe(true);
+  await vi.waitFor(() =>
+    expect(received.some((e) => e.item?.content?.[0]?.text?.includes('STILL RUNNING'))).toBe(true),
+  );
+
+  // Server starts speaking the progress update (3 seconds of audio) and finishes generating.
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-prog' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.output_audio.delta',
+      response_id: 'resp-prog',
+      item_id: 'item-prog',
+      delta: Buffer.alloc(144_000).toString('base64'),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-prog', status: 'completed' } }));
+  await drain();
+
+  // Final result arrives while the progress audio is still playing -> immediately cancels
+  // stale progress playback (emits realtime-interrupt) and sends taskResult right away.
+  clock += 400;
+  events.length = 0;
+  expect(session.deliverResult('task-1', '已定位原因并完成修复')).toBe(true);
+  expect(events).toContainEqual(expect.objectContaining({ type: 'realtime-interrupt' }));
+  await vi.waitFor(() =>
+    expect(
+      received.some((e) => e.item?.content?.[0]?.text?.includes('已定位原因并完成修复')),
+    ).toBe(true),
+  );
 });

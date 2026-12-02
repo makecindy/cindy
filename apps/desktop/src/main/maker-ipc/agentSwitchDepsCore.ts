@@ -41,10 +41,10 @@ export const readAgentSwitchSessionRow: SwitchDeps['getSessionRow'] = async (ses
 
 /** The engine switch's row commit, with the target route's verified window (agentSwitchDeps.applyAgentSwitchToDb). */
 export function createAgentSwitchDbApply(
-  applyAgentSwitchToSessionRow: (sessionId: string, patch: Parameters<SwitchDeps['applyAgentSwitchToDb']>[1] & { contextWindow?: number | null }) => Promise<void>,
+  applyAgentSwitchToSessionRow: (sessionId: string, patch: Parameters<SwitchDeps['applyAgentSwitchToDb']>[1] & { contextWindow?: number | null }, commit?: Parameters<SwitchDeps['applyAgentSwitchToDb']>[2]) => Promise<void>,
   resolveConfiguredContextWindow: ResolveConfiguredContextWindow,
 ): SwitchDeps['applyAgentSwitchToDb'] {
-  return async (sessionId, patch) => {
+  return async (sessionId, patch, modelChoiceCommit) => {
       // 把 Agent 挪到另一台电脑时那台的目录才算数，不拿本机目录的窗口写进去。
       const movingToOtherDevice = typeof patch.agentDeviceId === 'string';
       // 插件引擎不在内置模型目录里，没有可核实的上下文窗口。
@@ -63,7 +63,7 @@ export function createAgentSwitchDbApply(
       await applyAgentSwitchToSessionRow(sessionId, {
         ...patch,
         ...(verifiedWindow ? { contextWindow: verifiedWindow } : {}),
-      });
+      }, ...(modelChoiceCommit ? [modelChoiceCommit] as const : []));
   };
 }
 

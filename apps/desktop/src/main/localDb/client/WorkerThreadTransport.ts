@@ -1,8 +1,10 @@
+import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
-import { extractToolResultDiagnostics, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from '../worker/opHandlers/pluginUsageTx.js';
 import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
@@ -18,7 +20,9 @@ import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL, ORCA_WORKER_
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { compactToolCardResult } from '../../../shared/toolResultPersistCap.js';
+import { compactToolCardResultWithProjection } from '../../../shared/toolResultPersistCap.js';
+import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn.js';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 
 import {
   createDbTransportError,
@@ -38,10 +42,12 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
 const installDeletedTaskVectorCleanup = ${installDeletedTaskVectorCleanup.toString()};
+const installHistorySessionWriteCounters = ${installHistorySessionWriteCounters.toString()};
 const isSqliteCorruption = ${isSqliteCorruption.toString()};
 const createCorruptDbUnavailableError = ${createCorruptDbUnavailableError.toString()};
 let corruptionError = null;
@@ -51,7 +57,9 @@ const saveMcpAppViewState = ${saveMcpAppViewState.toString()};
 const deleteDeletedSessionViewStates = ${deleteDeletedSessionViewStates.toString()};
 const sanitizeToolResultDiagnostics = ${sanitizeToolResultDiagnostics.toString()};
 const extractToolResultDiagnostics = ${extractToolResultDiagnostics.toString()};
-const compactToolCardResult = ${compactToolCardResult.toString()};
+const projectToolResultPresentation = ${projectToolResultPresentation.toString()};
+const compactToolCardResultWithProjection = ${compactToolCardResultWithProjection.toString()};
+const compactToolCardResult = (text, limit, diagnostics) => compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation);
 const createAutoReviewIntentProjection = ${createAutoReviewIntentProjection.toString()};
 const readAutoReviewProjection = ${readAutoReviewProjection.toString()};
 const batchAutoReviewProjection = ${batchAutoReviewProjection.toString()};
@@ -69,6 +77,34 @@ const recordMediaSpend = ${recordMediaSpend.toString()};
 const writeModelUsage = ${writeModelUsage.toString()};
 const recordPiUsage = ${recordPiUsage.toString()};
 const fastModeToStorage = ${fastModeToStorage.toString()};
+const UI_ACTION_TRIGGER_PREFIX = ${JSON.stringify(UI_ACTION_TRIGGER_PREFIX)};
+const ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX = ${JSON.stringify(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX)};
+function isEditableVisibleUserRow(row) {
+  if (!row || row.role !== 'user') return false;
+  if (typeof row.clientId === 'string' && row.clientId.startsWith(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX)) return false;
+  let content = row.content;
+  if (typeof content === 'string') {
+    if (content.startsWith(UI_ACTION_TRIGGER_PREFIX)) return false;
+    try { content = JSON.parse(content); } catch {}
+  }
+  if (typeof content === 'string' && content.startsWith(UI_ACTION_TRIGGER_PREFIX)) return false;
+  if (content && typeof content === 'object' && !Array.isArray(content) && typeof content.text === 'string' && content.text.startsWith(UI_ACTION_TRIGGER_PREFIX)) return false;
+  let meta = row.agentMeta;
+  if (typeof meta === 'string' && meta.trimStart().startsWith('{')) {
+    try { meta = JSON.parse(meta); } catch { meta = null; }
+  }
+  if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+    if (meta.autoResume === true) return false;
+    const parent =
+      (typeof meta.parentToolUseId === 'string' && meta.parentToolUseId) ||
+      (typeof meta.parentUuid === 'string' && meta.parentUuid) ||
+      null;
+    if (parent && (/^(?:(?:toolu|call)[_-]|chatcmpl-tool-)/iu.test(parent.trim()) || /^[A-Za-z][A-Za-z0-9_-]*_x*\d+(?:_dup\d+)?$/u.test(parent.trim()))) {
+      return false;
+    }
+  }
+  return true;
+}
 // 旧版 inline worker fallback。默认运行时走 .vite/build/dbWorker.js；
 // 这段只作为打包路径回滚口保留，后续验证 macOS / Windows packaged 后删除。
 const { parentPort, workerData } = require('node:worker_threads');
@@ -346,6 +382,7 @@ function createDatabase(opts) {
     applyPragmas(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
+    installHistorySessionWriteCounters(nextDb);
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVec(nextDb, opts.sqliteVecExtPath);
       postLog(vec.loaded ? 'info' : 'warn', 'db-worker', {
@@ -430,13 +467,8 @@ function readLocalWorktreeReferences() {
   if (fs.existsSync(profiles) && fs.readdirSync(profiles).length) {
     throw new Error('profile database catalog requires a compatible reader');
   }
-  const names = fs.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
-  if (!names.includes(path.basename(currentPath))) throw new Error('unknown task database layout');
   const rows = [];
-  for (const name of names) {
-    const file = path.join(root, name);
-    if (!fs.lstatSync(file).isFile()) throw new Error('task database is not a regular file');
-    const isCurrent = file === currentPath;
+  scanWorktreeReferenceFiles(fs, path, currentPath, (file, isCurrent) => {
     let nextDb;
     try {
       nextDb = isCurrent ? db : new Database(file, {
@@ -453,11 +485,7 @@ function readLocalWorktreeReferences() {
     } finally {
       if (!isCurrent && nextDb) nextDb.close();
     }
-  }
-  const after = fs.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
-  if (after.length !== names.length || after.some((name) => !names.includes(name))) {
-    throw new Error('task database catalog changed during scan');
-  }
+  });
   return rows;
 }
 
@@ -1115,6 +1143,9 @@ function messageDelete(readyDb, args) {
             ).all(sessionId, subagentTurnWindow.startedAtInclusive, subagentTurnWindow.startedAtExclusive);
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
+      const deleteTranscript = readyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()
+        ? readyDb.prepare('DELETE FROM subagent_transcript_entries WHERE run_id = ?')
+        : null;
       const scrubSubagent = readyDb.prepare(
         "UPDATE subagent_runs SET title = NULL, description = NULL, summary = NULL, activity = '[]', updated_at = MAX(updated_at, ?), deleted_at = ? WHERE id = ? AND session_id = ? AND rewind_at IS NULL AND deleted_at IS NULL",
       );
@@ -1125,6 +1156,7 @@ function messageDelete(readyDb, args) {
             code: 'PRECONDITION_FAILED',
           });
         }
+        deleteTranscript?.run(runId);
       }
     }
 
@@ -1815,13 +1847,22 @@ function rewindCommit(readyDb, args) {
       }
     : null;
   const rows = readyDb.prepare(
-    'SELECT id, client_id, role, created_at, agent_meta, tool_use_id FROM messages WHERE session_id = ? AND rewind_at IS NULL',
+    'SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id FROM messages WHERE session_id = ? AND rewind_at IS NULL',
   ).all(sessionId);
   // edit-last-message 原子守卫(与 worker/opHandlers/tx.ts 镜像同步):软删同一
   // 临界区内断言 target 之后没有更新的可见 user 消息,命中 → 抛错,软删不发生。
   if (requireLatestUser) {
     for (const row of rows) {
-      if (row.role !== 'user') continue;
+      if (
+        !isEditableVisibleUserRow({
+          role: row.role,
+          clientId: row.client_id,
+          content: row.content,
+          agentMeta: row.agent_meta,
+        })
+      ) {
+        continue;
+      }
       const rowCreatedAt = Number(row.created_at);
       const isNewer =
         rowCreatedAt > targetCreatedAt ||
@@ -2137,6 +2178,11 @@ function forkSession(readyDb, args) {
     'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
   );
   return readyDb.transaction(() => {
+    if (payload.sourceAnchorClientId != null && !readyDb.prepare(
+      "SELECT 1 FROM sessions s JOIN messages m ON m.session_id = s.id WHERE s.id = ? AND s.status != 'deleted' AND s.cleared_at IS ? AND m.client_id = ? AND m.rewind_at IS NULL AND m.role IN ('user', 'assistant') AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)",
+    ).get(sourceSessionId, sourceClearedAt, expectString(payload.sourceAnchorClientId, 'sourceAnchorClientId'))) {
+      throw invalidArgs('Source fork point changed while preparing fork');
+    }
     if (newSession.source === 'side-chat' && !readyDb.prepare(
       "SELECT 1 FROM sessions WHERE id = ? AND status = 'active' AND cleared_at IS ?",
     ).get(sourceSessionId, sourceClearedAt)) {
@@ -2163,9 +2209,13 @@ function forkSession(readyDb, args) {
       throw invalidArgs('Source history changed while preparing fork');
     }
     const childCreatedAt = expectNumber(newSession.createdAt, 'newSession.createdAt');
-    // Keep inherited history before the side-chat boundary, preserving relative order.
-    const historyTimeOffset = newSession.source === 'side-chat'
-      ? sourceMessages.reduce((offset, message) => Math.max(offset, message.created_at - childCreatedAt + 1), 0)
+    // Same fresh-context time boundary as the bundled worker; native forks retain their times.
+    const historyBoundary = newSession.source === 'side-chat' ? childCreatedAt
+      : payload.recoveryMarker != null
+        ? expectNumber(asRecord(payload.recoveryMarker, 'recoveryMarker').createdAt, 'recoveryMarker.createdAt')
+        : null;
+    const historyTimeOffset = historyBoundary !== null
+      ? sourceMessages.reduce((offset, message) => Math.max(offset, message.created_at - historyBoundary + 1), 0)
       : 0;
     readyDb.prepare(
       'INSERT INTO sessions (id, title, working_dir, model, provider_id, effort, permission_mode, status, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, context_window_runtime, fast_mode, cleared_at, pinned_at, user_send_at, agent_kind, workspace_kind, codex_history_has_product_prompt, parent_session_id, forked_at_message_id, agent_device_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -2646,6 +2696,7 @@ function elapsedMs(from: number, to: number): number {
 
 interface QueuedRpc {
   replan?: ReplanRpcLimit;
+  preSend?: () => void;
   enqueuedAt: number;
   req: RpcRequest;
   transferList: unknown[];
@@ -2748,7 +2799,7 @@ export class WorkerThreadTransport implements DbTransport {
     this.worker = this.spawnWorker();
   }
 
-  send<R = unknown>(op: string, args?: unknown, transferList?: unknown[]): Promise<R> {
+  send<R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void): Promise<R> {
     if (this.closed || this.closing) {
       return Promise.reject(
         createDbTransportError(DB_TRANSPORT_NOT_SENT, 'db worker transport is closed'),
@@ -2764,6 +2815,7 @@ export class WorkerThreadTransport implements DbTransport {
     return new Promise<R>((resolve, reject) => {
       const queued: QueuedRpc = {
         replan,
+        preSend,
         enqueuedAt: performance.timeOrigin + performance.now(),
         req,
         transferList: transferList ?? [],
@@ -2920,6 +2972,12 @@ export class WorkerThreadTransport implements DbTransport {
   private dispatch(item: QueuedRpc): void {
     const { id, op } = item.req;
     if (item.queueTimeout) clearTimeout(item.queueTimeout);
+    try {
+      item.preSend?.();
+    } catch (error) {
+      item.reject(toError(error));
+      return;
+    }
     if (item.replan) {
       const { scheduleId, limit } = item.replan;
       const count = this.replanCounts.get(scheduleId) ?? 0;

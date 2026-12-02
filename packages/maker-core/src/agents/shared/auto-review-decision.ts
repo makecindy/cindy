@@ -743,7 +743,10 @@ export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | unde
   if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION] && previous !== undefined) return normalizeAutoReviewUserIntent(previous);
   // The authenticated Host snapshot already includes this input; never append it twice.
   if (sendOpts?.[AUTO_REVIEW_USER_INTENT] !== undefined) {
-    return normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]);
+    return intentProjection.withReferences(
+      normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]),
+      sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
+    );
   }
   const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
   // Only Main's Symbol carries authenticated channel text, never decorated assistant replies.
@@ -823,6 +826,22 @@ export function createAutoReviewAgentTextTracker() {
       return Object.keys(context).length ? context : undefined;
     },
   };
+}
+
+/**
+ * Two auto-review authority snapshots share the same principal when both are the
+ * owner (desktop default `undefined` or explicit `requesterAuthority: 'owner'`),
+ * or when their serialized authority matches verbatim. Guests and unknown senders
+ * stay strictly isolated from owner intent.
+ */
+export function sameAutoReviewAuthority(
+  previous: AutoReviewRequest['authorizationContext'] | null | undefined,
+  next: AutoReviewRequest['authorizationContext'] | null | undefined,
+): boolean {
+  const prevRole = previous?.requesterAuthority ?? 'owner';
+  const nextRole = next?.requesterAuthority ?? 'owner';
+  if (prevRole === 'owner' && nextRole === 'owner') return true;
+  return JSON.stringify(previous ?? null) === JSON.stringify(next ?? null);
 }
 
 /** Keep actual denied actions across one user follow-up, without assistant explanations or grants. */

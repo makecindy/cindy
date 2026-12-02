@@ -1,4 +1,6 @@
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
+import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { useState } from 'react';
 import { appendPendingQueueItems } from '../../../src/renderer/components/chat/pendingQueueItems';
 import { mountPage } from '../../ui-page/harness';
@@ -35,20 +37,25 @@ function Fixture() {
         displayText: '复核已完成，请先查看这条结果。',
       },
     },
+    entry(
+      `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture-job`,
+      `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited (exit code 0).`,
+    ),
     entry('first', '先检查手机版消息排队的处理逻辑。'),
     entry('second', '再把桌面版的交互对齐：消息显示在对话里，点击「排队中」调整顺序、编辑或取消。'),
   ]);
   const [editing, setEditing] = useState<string | null>(null);
   const visibleIds = new Set(appendPendingQueueItems([], queue.map(item => item.chatMessage), [])
     .map(item => item.type === 'message' ? item.message.clientId : ''));
+  const visibleQueue = queue.filter((item) => visibleIds.has(item.clientId));
   return (
     <main className="mx-auto flex max-w-[880px] flex-col gap-4 p-6">
-      {queue.map((entry, index) => visibleIds.has(entry.clientId) ? (
+      {visibleQueue.map((entry, visibleIndex) => (
         <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           key={entry.clientId}
           entry={entry}
-          index={index}
-          count={queue.length}
+          index={visibleIndex}
+          count={visibleQueue.length}
           editingClientId={editing}
           steeringClientIds={[]}
           editLocks={editing ? [editing] : []}
@@ -59,16 +66,20 @@ function Fixture() {
             return true;
           }}
           onRemove={(id) => setQueue((q) => q.filter((e) => e.clientId !== id))}
-          onMove={(id, target) =>
+          onMove={(id, visibleTarget) =>
             setQueue((q) => {
+              const currentVisible = q.filter((e) => !isHiddenPendingQueueClientId(e.clientId));
+              const target = mapVisibleQueueTargetIndex(q, currentVisible, visibleTarget);
               const from = q.findIndex((e) => e.clientId === id);
+              if (from < 0) return q;
               const result = q.filter((e) => e.clientId !== id);
-              result.splice(target > from ? target - 1 : target, 0, q[from]);
+              const insertAt = Math.max(0, Math.min(result.length, target > from ? target - 1 : target));
+              result.splice(insertAt, 0, q[from]);
               return result;
             })
           }
         />
-      ) : null)}
+      ))}
     </main>
   );
 }

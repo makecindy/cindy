@@ -4,6 +4,7 @@ import { botGroupRuntimeFailureCode } from '../botGroupRuntimeFailure.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
 
 import {
+  INTERRUPTED_TURN_EPISODE_WINDOW_MS,
   INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
   InterruptedTurnAutoResumeGuard,
@@ -30,36 +31,36 @@ describe('runtime fallback rebuild ownership', () => {
   });
 });
 
-// Basis: pre-send subscription failover / native-session recovery closes the
-// old runtime with 'runtime-refresh' (or inside rehydrateCloseSuppression) while
-// an auto-resume retry is already in sendToAgent. Gap: previously only
-// continuation-only unexpected closes and runtime-fallback callbacks were
-// preserved, so pre-send rebuilds tore down autoResumeBookkeeping and failed
-// the active scheduler run. Tier: unit.
+// Basis: pre-send subscription/plugin failover and native-session recovery close
+// the old runtime inside both rehydrateCloseSuppression and the auto-resume
+// send lease while the retry is already in sendToAgent. Gap: previously either
+// pre-send rebuilds tore down autoResumeBookkeeping and failed the active
+// scheduler run, or without the send-scope lease an unrelated close could
+// inherit preservation. Tier: unit.
 describe('pre-send auto-resume rebuild ownership', () => {
   it.each([
-    { closeReason: 'runtime-refresh', isRehydrateCloseSuppressed: true, expected: true },
-    { closeReason: 'runtime-refresh', isRehydrateCloseSuppressed: false, expected: true },
-    { closeReason: 'requested', isRehydrateCloseSuppressed: true, expected: true },
-    { closeReason: 'agent-switch', isRehydrateCloseSuppressed: true, expected: true },
-    { closeReason: 'unexpected', isRehydrateCloseSuppressed: true, expected: true },
-    { closeReason: 'requested', isRehydrateCloseSuppressed: false, expected: false },
-    { closeReason: 'agent-switch', isRehydrateCloseSuppressed: false, expected: false },
-    { closeReason: 'unexpected', isRehydrateCloseSuppressed: false, expected: false },
-    { closeReason: 'deleted', isRehydrateCloseSuppressed: true, expected: false },
-    { closeReason: 'account-boundary', isRehydrateCloseSuppressed: true, expected: false },
-    { closeReason: 'app-quit', isRehydrateCloseSuppressed: true, expected: false },
-  ])('returns $expected for closeReason=$closeReason (suppressed=$isRehydrateCloseSuppressed)', ({ closeReason, isRehydrateCloseSuppressed, expected }) => {
-    expect(shouldPreservePreSendAutoResumeRebuild({
+    { closeReason: 'runtime-refresh', expected: true },
+    { closeReason: 'requested', expected: true },
+    { closeReason: 'agent-switch', expected: true },
+    { closeReason: 'unexpected', expected: true },
+    { closeReason: 'deleted', expected: false },
+    { closeReason: 'account-boundary', expected: false },
+    { closeReason: 'app-quit', expected: false },
+  ])('returns $expected for closeReason=$closeReason only when all fences hold', ({ closeReason, expected }) => {
+    const allFences = {
       closeReason,
-      isRehydrateCloseSuppressed,
+      isRehydrateCloseSuppressed: true,
+      isPreSendAutoResumeRebuild: true,
       hasInFlightPreSendAutoResume: true,
-    })).toBe(expected);
-    expect(shouldPreservePreSendAutoResumeRebuild({
-      closeReason,
-      isRehydrateCloseSuppressed,
-      hasInFlightPreSendAutoResume: false,
-    })).toBe(false);
+    };
+    expect(shouldPreservePreSendAutoResumeRebuild(allFences)).toBe(expected);
+    for (const missing of [
+      { isRehydrateCloseSuppressed: false },
+      { isPreSendAutoResumeRebuild: false },
+      { hasInFlightPreSendAutoResume: false },
+    ]) {
+      expect(shouldPreservePreSendAutoResumeRebuild({ ...allFences, ...missing })).toBe(false);
+    }
   });
 });
 
@@ -76,6 +77,17 @@ describe('isInterruptedTurnError', () => {
     // A terminal snapshot consumer can omit codexErrorInfo; reason must suffice.
     expect(isInterruptedTurnError({ message: data.message, reason: typeof data.reason === 'string' ? data.reason : undefined })).toBe(false);
     expect(botGroupRuntimeFailureCode(data)).toBe('UPSTREAM_OVERLOADED');
+    expect(classifyTurnOverload(data)).toBe(false);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+  });
+
+  it('keeps Codex premature SSE close presentation-only and out of host auto-resume', () => {
+    const data = classifyCodexError({
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    }).data;
+    expect(data.reason).toBe('upstream-stream-interrupted');
+    expect(isInterruptedTurnError(data)).toBe(false);
     expect(classifyTurnOverload(data)).toBe(false);
     expect(classifyTurnUsageLimit(data)).toBe(false);
   });
@@ -213,10 +225,21 @@ describe('isInterruptedTurnError', () => {
     expect(isInterruptedTurnError({ reason: 'upstream_response_idle_timeout' })).toBe(true);
   });
 
-  it('marks accepted-turn timeouts as continuation-only', () => {
+  // 生产入口与可观察结果：isAcceptedTurnContinuationOnlyReason / isContinuationOnlyAutoResumeReason / isInterruptedTurnError
+  // 将 acp-agent-exited 纳入已接受回合的 CONTINUE-only 自动续跑，跨过 250ms terminal-error drain 的 unexpected close。
+  // Bug／规则依据：2026-12-02 实机故障（插件热更新重启引擎进程导致活跃 ACP 任务收 acp-agent-exited 后无法自动续跑）。
+  // 现有覆盖缺口：此前仅覆盖 timeout / codex_reconnect_stalled，未覆盖 acp-agent-exited。
+  // 最小失败输入与 tier：unit，{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }。
+  it('marks accepted-turn timeouts and ACP agent exits as continuation-only', () => {
     expect(isAcceptedTurnContinuationOnlyReason('turn_no_event_timeout')).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('upstream_response_idle_timeout')).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('codex_reconnect_stalled')).toBe(true);
+    expect(isAcceptedTurnContinuationOnlyReason('acp-agent-exited')).toBe(true);
+    expect(isContinuationOnlyAutoResumeReason('acp-agent-exited')).toBe(true);
+    expect(isInterruptedTurnError({
+      reason: 'acp-agent-exited',
+      message: 'The agent process ended unexpectedly.',
+    })).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('empty-response')).toBe(false);
     expect(isAcceptedTurnContinuationOnlyReason('upstream-overload')).toBe(false);
     expect(isAcceptedTurnContinuationOnlyReason('turn-failed')).toBe(false);
@@ -939,5 +962,78 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     const otherDecision = g.guard.onInterruptedTurn(other, g.now());
     expect(otherDecision.action).toBe('resume');
     if (otherDecision.action === 'resume') expect(otherDecision.sessionTotal).toBe(1);
+  });
+
+  // 依据：实机排查（2026-12-01）—— 长时间运行的 PR 跟进 / 长任务在高频 30s 过载下会被永久累计的
+  // episodeAttempts 锁死，且后台定时任务开启新轮次时连 consecutiveAttempts 也不重置。
+  // 覆盖缺口：此前无滑动窗口滑出恢复、noteAutomaticTurn、及 acp-overloaded 放行回归覆盖。
+  // 最小失败输入与 tier：unit，注入单调时钟纯内存断言。
+  it('slides expired episode attempts out of the window so long-lived sessions recover', () => {
+    const g = createGuard();
+    for (let round = 0; round < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS; round++) {
+      const decision = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+      expect(decision.action).toBe('resume');
+      if (decision.action === 'resume') g.guard.noteProgress(SID, decision.attemptToken);
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+      episodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+    });
+    expect(g.guard.isBudgetExhausted(SID)).toBe(true);
+
+    // 超过滑动时间窗后旧过载记录滑出，无需人工发话也可恢复自动续跑。
+    g.tick(INTERRUPTED_TURN_EPISODE_WINDOW_MS + 1);
+    expect(g.guard.isBudgetExhausted(SID)).toBe(false);
+    const recovered = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+    expect(recovered).toMatchObject({
+      action: 'resume',
+      attempt: 1,
+      episodeAttempt: 1,
+    });
+  });
+
+  it('noteAutomaticTurn resets consecutive failures for a fresh automated turn without bypassing the sliding episode cap', () => {
+    const g = createGuard();
+    // 先把连续失败打满 5 次（此时 episode 窗口还远未到 20 上限）。
+    for (let i = 0; i < INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS; i++) {
+      expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g)).action).toBe('resume');
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'consecutive',
+    });
+
+    // 新一轮定时任务到达：连续失败归零，保留同一窗口内的 episode 累计。
+    g.guard.noteAutomaticTurn(SID);
+    expect(g.guard.isBudgetExhausted(SID)).toBe(false);
+    const nextRun = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+    expect(nextRun).toMatchObject({
+      action: 'resume',
+      attempt: 1,
+      episodeAttempt: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS + 1,
+    });
+
+    // 若在窗口内把剩余 episode 额度全部耗尽，再次 noteAutomaticTurn 也不能突破窗口硬上限。
+    for (let i = INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS + 1; i < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS; i++) {
+      const d = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+      expect(d.action).toBe('resume');
+      if (d.action === 'resume') g.guard.noteProgress(SID, d.attemptToken);
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+    });
+    g.guard.noteAutomaticTurn(SID);
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+      consecutiveAttempts: 0,
+      episodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+    });
+  });
+
+  it('allows acp-overloaded through isInterruptedTurnError like upstream-overload', () => {
+    expect(isInterruptedTurnError({ reason: 'acp-overloaded', errorStatus: 529, message: 'The plugin engine service is currently overloaded.' })).toBe(true);
   });
 });
