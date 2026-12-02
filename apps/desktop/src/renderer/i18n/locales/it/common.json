@@ -4492,7 +4492,8 @@
           },
           "codexContextUnknown": "Configurazione CLI non disponibile",
           "codexContextValues": "Totale {{total}} · Utilizzabili {{usable}} · Compattazione automatica {{compact}} token",
-          "contextLimitGptHint": "Per impostazione predefinita, GPT usa al massimo 272K; qui puoi impostarlo su 1M. Codex applica insieme la finestra e la soglia di compattazione automatica, mantenendo un margine del 5%. La capacità effettiva dipende dal servizio del modello."
+          "contextLimitGptHint": "Per impostazione predefinita, GPT usa al massimo 272K; qui puoi impostarlo su 1M. Codex applica insieme la finestra e la soglia di compattazione automatica, mantenendo un margine del 5%. La capacità effettiva dipende dal servizio del modello.",
+          "contextLimitClaudeHint": "I modelli Claude 1M usano per impostazione predefinita un contesto di massimo 400K per ridurre il consumo; qui puoi personalizzarlo fino a 1M. Si applica a tutti i motori disponibili per questo modello nelle esecuzioni successive. La capacità effettiva dipende comunque dal servizio del modello."
         },
         "kindFilter": {
           "all": "Tutti",
@@ -15430,7 +15431,8 @@
         "stepTextHint": "Solo chi ha effettuato la richiesta può rispondere. Rispondi con {{code}} seguito dalla tua risposta.",
         "unanswered": "⚠️ Non hai ancora risposto: domanda {{numbers}}. Rispondi a tutte le domande, poi invia.",
         "unansweredSingle": "⚠️ Non hai ancora risposto. Prima scegli un'opzione o scrivi una risposta.",
-        "numberSeparator": ", "
+        "numberSeparator": ", ",
+        "fallbackTitle": "Richiede una tua risposta"
       }
     }
   },
