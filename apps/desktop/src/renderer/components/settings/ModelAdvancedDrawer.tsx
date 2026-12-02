@@ -46,6 +46,7 @@ import { useModelImageInputOverride } from '@/hooks/useModelImageInputOverride';
 import { parseContextTokenInput } from '../../../shared/modelContextLimit';
 import { buildContextWindowBudgetOptions } from '../../../shared/sessionContextWindowBudget';
 import { ModelCompactionSettings } from './ModelCompactionSettings';
+import { providersSettings } from './ProvidersSection.settings-search';
 import {
   modelAdvancedLayoutClasses, ModelAdvancedContent, ModelAdvancedFooter,
   ModelAdvancedRow as Row, ModelAdvancedSection as Section,
@@ -724,8 +725,9 @@ export function ModelAdvancedDrawer({
                 <div className="min-w-0">
                   {conversational && (
                     <Section
-                      title={t('settings.providers.models.advanced.engines')}
-                      hint={t('settings.providers.models.advanced.enginesHint')}
+                      id={providersSettings.modelEngines.targetId}
+                      title={t(providersSettings.modelEngines.titleKey)}
+                      hint={t(providersSettings.modelEngines.descriptionKey)}
                     >
                       {!selectionAvailable && (
                         <p className="mb-2 text-12 text-[var(--text-secondary)]">
@@ -847,6 +849,7 @@ export function ModelAdvancedDrawer({
                                 >
                                   <button
                                     type="button"
+                                    data-settings-search-action="Explain why this engine is unavailable for the model"
                                     aria-label={`${AGENT_LABEL[agent]} · ${t('settings.providers.models.advanced.engineNotConfigured')}`}
                                     className="inline-flex rounded-full p-1"
                                   >
@@ -857,6 +860,7 @@ export function ModelAdvancedDrawer({
                             </span>
                             <span className="inline-flex shrink-0 rounded-full border border-transparent p-0.5">
                               <Switch
+                                data-setting-id={providersSettings.modelEngines.id}
                                 aria-describedby={protocol ? protocolId : undefined}
                                 data-compatibility={compatibility || undefined}
                                 checked={
@@ -964,7 +968,8 @@ export function ModelAdvancedDrawer({
                       && (primaryModel.group === 'anthropic' || /^(?:anthropic\/)?claude-/i.test(primaryModel.id));
                     return (
                     <Section
-                      title={t('settings.providers.models.advanced.contextLimit')}
+                      id={providersSettings.modelContextLimit.targetId}
+                      title={t(providersSettings.modelContextLimit.titleKey)}
                       hint={t(
                         supportsMillionContext
                           ? 'settings.providers.models.advanced.contextLimitLocalMillionHint'
@@ -984,7 +989,7 @@ export function ModelAdvancedDrawer({
                           {supportsMillionContext && (
                             <div className="mt-2 flex gap-2">
                               {[{ label: '256K', tokens: 262144 }, { label: '1M', tokens: 1_000_000 }].map((preset) => (
-                                <Button key={preset.tokens} variant={effectiveLimit === preset.tokens ? 'primary' : 'secondary'} compact
+                                <Button key={preset.tokens} data-setting-id={providersSettings.modelContextLimit.id} variant={effectiveLimit === preset.tokens ? 'primary' : 'secondary'} compact
                                   aria-pressed={effectiveLimit === preset.tokens}
                                   disabled={paymentRequired || ctx.loading || localConfigurationBlocked}
                                   onClick={() => {
@@ -1012,7 +1017,7 @@ export function ModelAdvancedDrawer({
                                     compact
                                     aria-pressed={isActive}
                                     data-context-limit-preset={preset.tokens}
-                                    data-settings-search-action="Select a preset context window limit for this model"
+                                    data-setting-id={providersSettings.modelContextLimit.id}
                                     disabled={paymentRequired || ctx.loading || localConfigurationBlocked}
                                     onClick={() => {
                                       if (isDefaultPreset) {
@@ -1040,6 +1045,7 @@ export function ModelAdvancedDrawer({
                               )}
                             >
                               <input
+                                data-setting-id={providersSettings.modelContextLimit.id}
                                 value={ctxDraft}
                                 onChange={(event) => {
                                   ctxDirtyRef.current = true;
