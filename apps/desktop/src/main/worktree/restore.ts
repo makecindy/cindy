@@ -42,7 +42,7 @@ import {
 import { copyClaudeSiviDirs } from './WorktreeManager';
 import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
 import { hasRecordedRecovery, restoreRecordedWorktree } from './restoreRecovery';
-import { readRecycleRecord, worktreeGeneration } from './recycleJournal';
+import { InvalidRecycleRecordError, readRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { withWorktreeResourceLock } from './resourceLock';
 import * as store from './worktreeStore';
 import { getDbClient } from '../localDb/client/current';
@@ -101,6 +101,8 @@ interface WorktreeRestorePlan {
   status: WorktreeRestoreStatus;
   parsed?: ParsedManagedPath;
   branch?: string;
+  /** The recycle journal exists but is unreadable: never run recorded recovery from it. */
+  recordUnreadable?: true;
 }
 
 interface SessionWorktreeBinding {
@@ -390,6 +392,9 @@ async function finishRestoredWorktree(
   await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras));
 }
 
+/** Recycle phases in which the registered directory has not started being deleted. */
+const LIVE_CHECKOUT_PHASES: ReadonlySet<string> = new Set(['pending', 'snapshotted', 'restored']);
+
 async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestorePlan> {
   let worktreePath: string | null = null;
   let registeredMeta: WorktreeMeta | null = null;
@@ -407,7 +412,25 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
   if (!worktreePath) return { status: { state: 'no-worktree' } };
   const parsed = parseManagedWorktreePath(worktreePath);
   if (!parsed) return { status: { state: 'no-worktree' } };
-  const recovery = await readRecycleRecord(worktreePath, sessionId);
+  let recovery: Awaited<ReturnType<typeof readRecycleRecord>>;
+  try {
+    recovery = await readRecycleRecord(worktreePath, sessionId);
+  } catch (error) {
+    if (!(error instanceof InvalidRecycleRecordError)) throw error;
+    // Recycling only deletes files after journaling `removing`, and every destructive step
+    // re-reads the journal, so an unreadable one also stops further deletion. Before that
+    // phase (or once restored) the registered directory is the task's live checkout. Any
+    // other state stays untouched: the journal and snapshot are kept and nothing is rebuilt.
+    const registeredHere = registeredMeta !== null
+      && error.phase !== undefined && LIVE_CHECKOUT_PHASES.has(error.phase)
+      && pathKey(registeredMeta.path) === pathKey(worktreePath)
+      && await pathIsDirectory(worktreePath);
+    log.warn(`[restore] unreadable recycle record for ${worktreePath}; ` +
+      (registeredHere ? 'continuing in the registered worktree' : 'recorded recovery unavailable'));
+    return registeredHere
+      ? { status: { state: 'present', worktreePath, hasSnapshot: false }, parsed, recordUnreadable: true }
+      : { status: { state: 'gone', worktreePath }, parsed, recordUnreadable: true };
+  }
   if (recovery?.phase === 'restored' && registeredMeta
     && [recovery.generation, recovery.restoredGeneration].includes(worktreeGeneration(registeredMeta))
     && await pathExists(worktreePath)) {
@@ -491,7 +514,7 @@ export async function getWorktreeRestoreStatus(sessionId: string): Promise<Workt
 async function restoreWorktreeForSessionOnce(sessionId: string): Promise<WorktreeRestoreResult> {
   const plan = await getWorktreeRestorePlan(sessionId);
   const { status } = plan;
-  if ('worktreePath' in status) {
+  if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
       const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
       if (restored !== null) return { ok: restored, snapshotApplied: restored, ...(restored ? {} : { reason: 'git-error' as const }) };

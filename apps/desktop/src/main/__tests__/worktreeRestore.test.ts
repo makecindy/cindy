@@ -8,6 +8,8 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock';
+import { recycleJournalRoot } from '../worktree/recycleJournal';
+import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
 
 const gitExecMock = vi.fn();
 const { MockGitExecError } = vi.hoisted(() => ({
@@ -673,6 +675,30 @@ describe('worktree restore', () => {
     dbFailure = false;
     await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
     expect(gitExecMock).not.toHaveBeenCalled();
+  });
+
+  // Regression: one unreadable recycle journal made restore-status and every send of the task
+  // throw `invalid worktree recycle record`, so the whole task stopped working.
+  it.each([
+    { name: 'restored, registered, directory present', raw: { version: 1, phase: 'restored' }, status: 'present', readiness: 'ready' },
+    { name: 'removing, registered, directory present', raw: { version: 1, phase: 'removing' }, status: 'gone', readiness: 'retry' },
+    { name: 'truncated JSON, registered, directory present', raw: '{"version":1,"pha', status: 'gone', readiness: 'retry' },
+  ])('unreadable recycle record ($name) never throws or rewrites the journal', async ({ raw, status, readiness }) => {
+    fsSync.mkdirSync(wtPath, { recursive: true });
+    storeGetMock.mockReturnValue({ sessionId: 's1', name: 'wt1', path: wtPath, baseRepo, branch: 'cindy/wt1', createdAt: '2026-12-01T00:00:00.000Z' });
+    const journal = path.join(recycleJournalRoot(), `${worktreeResourceId(await physicalWorktreeKey(wtPath))}.json`);
+    const content = typeof raw === 'string' ? raw : JSON.stringify(raw);
+    fsSync.mkdirSync(path.dirname(journal), { recursive: true });
+    fsSync.writeFileSync(journal, content);
+    try {
+      await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: status });
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe(readiness);
+      expect(fsSync.readFileSync(journal, 'utf8')).toBe(content);
+      expect(storeSetMock).not.toHaveBeenCalled();
+      expect(gitExecMock.mock.calls.map(argsOf).filter((args) => args[0] === 'worktree')).toEqual([]);
+    } finally {
+      fsSync.rmSync(journal, { force: true });
+    }
   });
 
   it('only reports gone after a successful branch inventory confirms missing refs', async () => {

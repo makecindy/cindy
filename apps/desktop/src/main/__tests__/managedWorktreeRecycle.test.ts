@@ -650,6 +650,14 @@ describe('shared worktree recycling', () => {
     const record = (await readRecycleRecord(meta.path))!;
     expect(record.snapshot).toMatchObject({ head: headSha, commit: headSha, ref: `${recoveryRef}-head` });
     expect(record.discardedSnapshot).toEqual({ ref: recoveryRef, commit: commitSha });
+    // Regression: the pinned HEAD keeps this record restorable, and restoreRecordedWorktree only
+    // advances `phase`. The journal must still read back, or the restored task can never send.
+    for (const phase of ['restoring', 'restored'] as const) {
+      await writeRecycleRecord({ ...record, phase, restoredGeneration: 'restored-generation' });
+      await expect(readRecycleRecord(meta.path, meta.sessionId)).resolves.toMatchObject({
+        phase, discardedSnapshot: { ref: recoveryRef, commit: commitSha },
+      });
+    }
   });
 
   it('preserves a clean managed branch that still has unique commits not contained in any other ref', async () => {
