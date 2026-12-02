@@ -455,7 +455,23 @@ describe('buildEnvironmentHealthAlerts', () => {
     expect(alerts[4].descriptionKey).toBe(
       'ccAgent.sidebar.inbox.health.automationMissingPluginDesc',
     );
-    expect(alerts[4].action).toEqual({
+    expect(alerts[4].actionLabelKey).toBe(
+      'ccAgent.sidebar.inbox.health.actions.resolveWithAi',
+    );
+    expect(alerts[4].action).toMatchObject({
+      type: 'resolve-automations-with-ai',
+      failures: [
+        expect.objectContaining({
+          scheduleId: 'sched-pr',
+          runId: 'run-fail',
+          reasonCategory: 'missing-plugin',
+        }),
+      ],
+    });
+    expect(alerts[4].secondaryActionLabelKey).toBe(
+      'ccAgent.sidebar.inbox.health.actions.inspectAutomation',
+    );
+    expect(alerts[4].secondaryAction).toEqual({
       type: 'navigate',
       path: '/cc-agent/scheduled?focus=sched-pr',
     });
@@ -491,7 +507,19 @@ describe('buildEnvironmentHealthAlerts', () => {
 
     expect(first).toHaveLength(2);
     expect(first[0].action).toEqual({ type: 'navigate', path: PROVIDERS_SETTINGS_PATH });
-    expect(first[1].action).toEqual({ type: 'navigate', path: AUTOMATIONS_PAGE_PATH });
+    expect(first[1].action).toMatchObject({
+      type: 'resolve-automations-with-ai',
+      failures: [
+        expect.objectContaining({ scheduleId: 's1', reasonCategory: 'execution' }),
+        expect.objectContaining({ scheduleId: 's2', reasonCategory: 'precheck' }),
+      ],
+    });
+    expect(first[1].secondaryAction).toEqual({ type: 'navigate', path: AUTOMATIONS_PAGE_PATH });
+    expect(first[1].descriptionKey).toBe('ccAgent.sidebar.inbox.health.automationMultiMixedDesc');
+    expect(first[1].reasonSegments).toEqual([
+      { labelKey: 'ccAgent.sidebar.inbox.health.automationReasonSegment.execution', count: 1 },
+      { labelKey: 'ccAgent.sidebar.inbox.health.automationReasonSegment.precheck', count: 1 },
+    ]);
 
     const dismissed = new Set([first[0].fingerprint]);
     expect(filterDismissedEnvironmentHealthAlerts(first, dismissed).map((a) => a.kind)).toEqual([
@@ -568,5 +596,83 @@ describe('buildEnvironmentHealthAlerts', () => {
     const dismissed = new Set([singleConflict[0].fingerprint]);
     expect(filterDismissedEnvironmentHealthAlerts(singleConflict, dismissed)).toEqual([]);
     expect(filterDismissedEnvironmentHealthAlerts(multi, dismissed)).toHaveLength(1);
+  });
+
+  it('surfaces uniform subscription quota causes with earliest reset time and single-item quota copy', () => {
+    const now = 1_796_165_000_000;
+    const earlierReset = 1_796_320_799_000;
+    const laterReset = 1_796_490_000_000;
+
+    const multiQuota = buildEnvironmentHealthAlerts({
+      now,
+      locale: 'en',
+      scheduleRuns: [
+        {
+          runId: 'r-drift',
+          scheduleId: '7fcbb72f',
+          scheduleName: 'Drift Check',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${earlierReset}`,
+          firedAt: now - 5_000,
+        },
+        {
+          runId: 'r-pr',
+          scheduleId: '854a6ea6',
+          scheduleName: 'PR #9838',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${laterReset}`,
+          firedAt: now - 3_000,
+        },
+        {
+          runId: 'r-cat',
+          scheduleId: 'd618d09d',
+          scheduleName: 'Catalog Sync',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: `[SUBSCRIPTION_POOL_MODEL_LIMITED] limit\nresetAtMs=${earlierReset + 1000}`,
+          firedAt: now - 1_000,
+        },
+      ],
+    });
+
+    expect(multiQuota).toHaveLength(1);
+    expect(multiQuota[0]).toMatchObject({
+      kind: 'automation-stalled',
+      titleKey: 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionLimitedTitle',
+      titleParams: { count: 3 },
+      descriptionKey: 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionLimitedUntilDesc',
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi',
+      secondaryActionLabelKey: 'ccAgent.sidebar.inbox.health.actions.viewAutomations',
+      secondaryAction: { type: 'navigate', path: AUTOMATIONS_PAGE_PATH },
+    });
+    expect(multiQuota[0].descriptionParams?.names).toBe('Drift Check、PR #9838 +1');
+    expect(typeof multiQuota[0].descriptionParams?.resetAt).toBe('string');
+
+    const singleQuota = buildEnvironmentHealthAlerts({
+      now,
+      locale: 'en',
+      scheduleRuns: [
+        {
+          runId: 'r-only',
+          scheduleId: 's-only',
+          scheduleName: 'PR #9838',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${laterReset}`,
+          firedAt: now - 1_000,
+        },
+      ],
+    });
+    expect(singleQuota).toHaveLength(1);
+    expect(singleQuota[0].descriptionKey).toBe(
+      'ccAgent.sidebar.inbox.health.automationSubscriptionLimitedUntilDesc',
+    );
+    expect(typeof singleQuota[0].descriptionParams?.resetAt).toBe('string');
   });
 });

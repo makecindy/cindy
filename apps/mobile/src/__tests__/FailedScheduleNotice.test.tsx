@@ -85,3 +85,10 @@ it('discloses the recorded error and keeps it out of dismissal preferences', asy
   await act(async () => host.querySelector('button')!.click());
   expect(storage.get('scheduleFailureDismissal:owner/device/task')).toBe(JSON.stringify(run));
 });
+
+it('surfaces localized subscription quota guidance instead of generic failed text', async () => {
+  const futureReset = Date.now() + 86_400_000;
+  await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"
+    run={{ ...run, failureKind: 'execution', errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${futureReset}` }} />));
+  expect(host.textContent).toContain('chat.subscriptionAccountError.limitedUntil');
+});

@@ -13,19 +13,27 @@
  * 状态 chip：success/running 实色 grayscale；failed/aborted 描边。
  */
 
-import { ChevronDown, ExternalLink, MoreHorizontal, RotateCw, Trash2 } from 'lucide-react';
+import { ChevronDown, ExternalLink, MoreHorizontal, RotateCw, Sparkles, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
+import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import {
+  classifyScheduleFailure,
+  classifyScheduleFailureReason,
   isOneTimeModelRebuildFailure,
   isScheduleActionExpired,
   isScheduleModelOverloaded,
+  localizeScheduleSubscriptionError,
+  readPrCheckDiagnosis,
   scheduleFailureDetails,
+  scheduleFailureMessageKey,
+  scheduleFailureMessageParams,
+  scheduleRunMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
@@ -39,6 +47,7 @@ import {
 
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { buildSessionDeepLink } from '@/lib/deepLink';
+import { openAutomationAiResolve } from '../lib/automationAiResolve';
 import { AgentMark } from './AgentMark';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { formatDuration, formatRunTimestamp, formatStartedAgo } from '../lib/formatters';
@@ -152,6 +161,8 @@ function PreRunHookResultDetails({ result }: { result: NonNullable<ScheduleRun['
 
 interface Props {
   run: ScheduleRun;
+  /** Optional schedule name for richer one-click AI resolution context. */
+  scheduleName?: string;
   agentKind: ScheduleAgentKind;
   /** 删除单条历史 run 的回调；省略则不渲染删除按钮（向后兼容）。 */
   onDelete?: (run: ScheduleRun) => void | Promise<void>;
@@ -166,12 +177,14 @@ interface Props {
 
 export function RunHistoryCard({
   run,
+  scheduleName,
   agentKind,
   onDelete,
   onRestart,
   sessionReference,
 }: Props) {
   const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
   const errorDetail = run.errorMsg?.replace(/^scheduled task auto-resume failed: /, '');
   const errorCode = errorDetail ? parseAgentErrorCode(errorDetail)?.code : undefined;
   const boundPluginEngineRefusal = run.status === 'failed'
@@ -180,6 +193,22 @@ export function RunHistoryCard({
   const pluginEngineRecoveryKey = boundPluginEngineRefusal && errorDetail
     ? PLUGIN_ENGINE_RECOVERY_KEYS.get(errorDetail.slice(boundPluginEngineRefusal[0].length).trim())
     : undefined;
+  const missingPlugin = scheduleRunMissingPlugin(run);
+  const prCheckDiagnosis = readPrCheckDiagnosis(run.preRunHookResult?.prCheckDiagnosis);
+  const failureSnapshot = {
+    runId: run.id,
+    firedAt: run.firedAt,
+    ...(typeof run.finishedAt === 'number' ? { finishedAt: run.finishedAt } : {}),
+    scheduleId: run.scheduleId,
+    failureKind: classifyScheduleFailure(run),
+    ...(run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
+    ...(run.errorMsg ? { errorMsg: run.errorMsg } : {}),
+    ...(missingPlugin ? { missingPlugin } : {}),
+    ...(prCheckDiagnosis ? { prCheckDiagnosis } : {}),
+  };
+  const subscriptionMessage = run.status === 'failed'
+    ? localizeScheduleSubscriptionError(failureSnapshot, t, locale)
+    : null;
   const errorKey = boundPluginEngineRefusal
     ? pluginEngineRecoveryKey ?? 'scheduler.runs.boundPluginEngineRecovery'
     : run.status === 'failed' && isOneTimeModelRebuildFailure(run.errorMsg)
@@ -190,7 +219,18 @@ export function RunHistoryCard({
     : run.status === 'failed' && isScheduleModelOverloaded(run.errorMsg)
     ? 'chat.unreadFailedScheduleBanner.modelOverloaded'
     : undefined;
-  const errorMessage = errorKey && i18n.exists(errorKey) ? t(errorKey) : t('chat.unreadFailedScheduleBanner.text');
+  const classifiedMessageKey = run.status === 'failed' ? scheduleFailureMessageKey(failureSnapshot) : 'text';
+  const resolvedClassifiedKey = classifiedMessageKey === 'precheck' && failureSnapshot.preRunBlocked === true
+    ? 'preRunBlocked'
+    : classifiedMessageKey;
+  const errorMessage = boundPluginEngineRefusal
+    ? (errorKey && i18n.exists(errorKey) ? t(errorKey) : t('chat.unreadFailedScheduleBanner.text'))
+    : subscriptionMessage
+    ?? (errorKey && i18n.exists(errorKey)
+      ? t(errorKey)
+      : resolvedClassifiedKey !== 'text'
+        ? t(`chat.unreadFailedScheduleBanner.${resolvedClassifiedKey}`, scheduleFailureMessageParams(failureSnapshot, locale))
+        : t('chat.unreadFailedScheduleBanner.text'));
   // The specific reasons come from the bound-task check. The run identifies
   // the task, and its reference can supply a title,
   // but its current device cannot establish where this historical run failed.
@@ -294,6 +334,32 @@ export function RunHistoryCard({
   // 显式触发更安全。
   const canRestart =
     !!onRestart && !run.sessionId && (run.status === 'interrupted' || run.status === 'aborted');
+
+  const handleResolveWithAi = () => {
+    const reason = classifyScheduleFailureReason(failureSnapshot);
+    openAutomationAiResolve({
+      failures: [
+        {
+          scheduleId: run.scheduleId,
+          ...(scheduleName ? { scheduleName } : {}),
+          runId: run.id,
+          firedAt: run.firedAt,
+          finishedAt: run.finishedAt,
+          sessionId: run.sessionId,
+          failureKind: failureSnapshot.failureKind,
+          preRunBlocked: failureSnapshot.preRunBlocked,
+          errorMsg: run.errorMsg,
+          missingPlugin,
+          prCheckDiagnosis,
+          reasonCategory: reason.category,
+          ...(reason.resetAtMs !== undefined ? { resetAtMs: reason.resetAtMs } : {}),
+        },
+      ],
+      t,
+      locale,
+      navigate,
+    });
+  };
 
   return (
     <article
@@ -423,6 +489,17 @@ export function RunHistoryCard({
         <ErrorNotice
           message={failureMessage}
           details={run.errorMsg!}
+          actions={(
+            <Button
+              size="sm"
+              compact
+              type="button"
+              onClick={handleResolveWithAi}
+            >
+              <Sparkles size={12} aria-hidden />
+              {t('ccAgent.sidebar.inbox.health.actions.resolveWithAi')}
+            </Button>
+          )}
           onDiagnose={() => {
             // 当前自动化可能已切换或重新绑定；只信任这次运行记录保存的任务归属。
             prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t,

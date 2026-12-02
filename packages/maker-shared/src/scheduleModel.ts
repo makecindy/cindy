@@ -5,7 +5,13 @@ import type {
   RemoteScheduleStatus,
   RemoteTimestamp,
 } from './scheduleTypes';
-import { isAcpSignInRequiredStartupError, parseAgentErrorCode } from './errorRedaction.js';
+import {
+  formatSubscriptionResetTime,
+  isAcpSignInRequiredStartupError,
+  localizeSubscriptionAccountError,
+  parseAgentErrorCode,
+  parseSubscriptionResetAtMs,
+} from './errorRedaction.js';
 import {
   presentationDate,
   presentationText,
@@ -852,6 +858,119 @@ export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
     Number.isFinite(date.getTime()) && `firedAt: ${date.toISOString()}`,
     run.errorMsg,
   ].filter(Boolean).join('\n');
+}
+
+/** High-level cause bucket for a failed schedule run (for summaries, alerts, and AI triage). */
+export type ScheduleFailureReasonCategory =
+  | 'subscription-limited'
+  | 'subscription-auth'
+  | 'missing-plugin'
+  | 'pr-check-auth'
+  | 'precheck'
+  | 'model-unavailable'
+  | 'auth-expired'
+  | 'execution';
+
+export interface ScheduleFailureReasonInfo {
+  category: ScheduleFailureReasonCategory;
+  /** Future Unix-ms reset timestamp parsed from subscription quota errors, when available. */
+  resetAtMs?: number;
+  /** Structured agent error code parsed from the execution error envelope, when available. */
+  errorCode?: string;
+}
+
+export { formatSubscriptionResetTime };
+
+/** Strip the host auto-resume prefix so structured error matchers recognize both dispatch and auto-resume runs. */
+export function stripScheduleAutoResumePrefix(message?: string): string {
+  return message?.replace(/^scheduled task auto-resume failed:\s*/, '').trim() ?? '';
+}
+
+/**
+ * Classify a schedule run failure into a concise cause category so inbox health alerts,
+ * desktop notifications, and AI resolution flows can explain *why* an automation failed
+ * upfront instead of hiding the reason behind raw logs.
+ */
+export function classifyScheduleFailureReason(
+  run: Pick<FailedScheduleRunSnapshot, 'failureKind' | 'preRunBlocked' | 'errorMsg' | 'missingPlugin' | 'prCheckDiagnosis'>,
+  now = Date.now(),
+): ScheduleFailureReasonInfo {
+  if (run.failureKind === 'precheck' && run.missingPlugin) {
+    return { category: 'missing-plugin' };
+  }
+  if ((run.failureKind === 'precheck' || run.failureKind === 'rate-limit') && run.prCheckDiagnosis?.kind === 'auth') {
+    return { category: 'pr-check-auth' };
+  }
+  if (run.preRunBlocked === true || run.failureKind === 'precheck') {
+    return { category: 'precheck' };
+  }
+  const detail = stripScheduleAutoResumePrefix(run.errorMsg);
+  if (!detail) return { category: 'execution' };
+  if (/^pre-run hook\b/i.test(detail)) return { category: 'precheck' };
+  if (isScheduleActionExpired(run.errorMsg)) return { category: 'auth-expired' };
+  if (
+    isOneTimeModelRebuildFailure(run.errorMsg) ||
+    SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail) ||
+    BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)
+  ) {
+    return { category: 'model-unavailable' };
+  }
+  if (isAcpSignInRequiredStartupError(detail)) {
+    return { category: 'subscription-auth' };
+  }
+  const parsed = parseAgentErrorCode(detail);
+  const code = parsed?.code;
+  if (
+    code === 'SUBSCRIPTION_ACCOUNT_LIMITED' ||
+    code === 'SUBSCRIPTION_POOL_MODEL_LIMITED' ||
+    code === 'SUBSCRIPTION_ACCOUNTS_FULL'
+  ) {
+    const resetAtMs = parseSubscriptionResetAtMs(parsed?.fallback, now);
+    return {
+      category: 'subscription-limited',
+      errorCode: code,
+      ...(resetAtMs !== undefined ? { resetAtMs } : {}),
+    };
+  }
+  if (
+    code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' ||
+    code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' ||
+    code === 'SUBSCRIPTION_ACCOUNT_SIGNING_IN'
+  ) {
+    return { category: 'subscription-auth', errorCode: code };
+  }
+  if (
+    code === 'MODEL_CATALOG_UNCONFIRMED' ||
+    code === 'MODEL_SELECTION_UNAVAILABLE' ||
+    code === 'PLUGIN_ENGINE_RESUME_UNAVAILABLE' ||
+    code === 'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED' ||
+    code === 'SSH_HARNESS_SWITCH_UNSUPPORTED'
+  ) {
+    return { category: 'model-unavailable', errorCode: code };
+  }
+  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)) {
+    return { category: 'subscription-auth' };
+  }
+  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(detail)) {
+    return { category: 'subscription-limited' };
+  }
+  return { category: 'execution', ...(code ? { errorCode: code } : {}) };
+}
+
+/**
+ * Localize subscription account / pool errors carried in a schedule run's `errorMsg`.
+ * Only matches execution failures so pre-run hook stderr quoting an error code never hijacks the notice.
+ */
+export function localizeScheduleSubscriptionError(
+  run: Pick<FailedScheduleRunSnapshot, 'failureKind' | 'preRunBlocked' | 'errorMsg'>,
+  translate: (key: string, options?: { resetAt: string }) => string,
+  locale?: string,
+): string | null {
+  if (run.preRunBlocked === true) return null;
+  if (run.failureKind && run.failureKind !== 'execution') return null;
+  const detail = stripScheduleAutoResumePrefix(run.errorMsg);
+  if (!detail || /^pre-run hook\b/i.test(detail)) return null;
+  return localizeSubscriptionAccountError(detail, translate, locale);
 }
 
 /** Old hosts can omit the classification; keep their warning generic. */

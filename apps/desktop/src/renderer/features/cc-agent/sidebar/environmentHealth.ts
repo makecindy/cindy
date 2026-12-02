@@ -1,9 +1,13 @@
 import {
   activeScheduleFailures,
+  classifyScheduleFailureReason,
+  formatSubscriptionResetTime,
   isScheduleFailureSupersededBySession,
   isScheduleModelOverloaded,
+  type ScheduleFailureReasonCategory,
   type ScheduleSessionProgress,
 } from '@cindy/maker-shared/schedule-model';
+import type { AutomationFailureContext } from '@/features/scheduler/lib/automationAiResolve';
 import type { ScheduleSidebarIndexRun } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 import {
   AUXILIARY_MODEL_SETTINGS_PATH,
@@ -24,7 +28,13 @@ export type EnvironmentHealthSeverity = 'error' | 'warning';
 
 export type EnvironmentHealthAction =
   | { type: 'open-github-connect' }
-  | { type: 'navigate'; path: string };
+  | { type: 'navigate'; path: string }
+  | { type: 'resolve-automations-with-ai'; failures: readonly AutomationFailureContext[] };
+
+export interface EnvironmentHealthReasonSegment {
+  labelKey: string;
+  count: number;
+}
 
 export interface EnvironmentHealthAlert {
   id: string;
@@ -35,8 +45,12 @@ export interface EnvironmentHealthAlert {
   titleParams?: Record<string, string | number>;
   descriptionKey: string;
   descriptionParams?: Record<string, string | number>;
+  /** Optional localized reason segments combined into `descriptionParams.reasons` by the strip. */
+  reasonSegments?: readonly EnvironmentHealthReasonSegment[];
   actionLabelKey: string;
   action: EnvironmentHealthAction;
+  secondaryActionLabelKey?: string;
+  secondaryAction?: EnvironmentHealthAction;
 }
 
 export interface PrAuthAlertSummary {
@@ -84,6 +98,10 @@ export interface EnvironmentHealthInputs {
   scheduleSessions?: readonly EnvironmentHealthSessionInput[];
   scheduleFocusPath?: (scheduleId: string) => string;
   worktreeRecycles?: readonly WorktreeRecycleStatus[];
+  /** Locale for formatting reset timestamps in alert summaries. */
+  locale?: string;
+  /** Reference timestamp for validating future reset times (defaults to Date.now()). */
+  now?: number;
 }
 
 export const PROVIDERS_SETTINGS_PATH = '/settings?tab=providers';
@@ -115,6 +133,64 @@ const DEFAULT_SCHEDULE_FOCUS_PATH = (scheduleId: string) =>
 function formatNamePreview(names: readonly string[], maxVisible = 2): string {
   if (names.length <= maxVisible) return names.join('、');
   return `${names.slice(0, maxVisible).join('、')} +${names.length - maxVisible}`;
+}
+
+const MULTI_REASON_TITLE_KEY: Partial<Record<ScheduleFailureReasonCategory, string>> = {
+  'subscription-limited': 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionLimitedTitle',
+  'subscription-auth': 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionAuthTitle',
+  'missing-plugin': 'ccAgent.sidebar.inbox.health.automationMultiMissingPluginTitle',
+  'pr-check-auth': 'ccAgent.sidebar.inbox.health.automationMultiPrCheckAuthTitle',
+  precheck: 'ccAgent.sidebar.inbox.health.automationMultiPrecheckTitle',
+  'model-unavailable': 'ccAgent.sidebar.inbox.health.automationMultiModelUnavailableTitle',
+  'auth-expired': 'ccAgent.sidebar.inbox.health.automationMultiAuthExpiredTitle',
+};
+
+const MIXED_REASON_SEGMENT_KEY: Record<ScheduleFailureReasonCategory, string> = {
+  'subscription-limited': 'ccAgent.sidebar.inbox.health.automationReasonSegment.subscriptionLimited',
+  'subscription-auth': 'ccAgent.sidebar.inbox.health.automationReasonSegment.subscriptionAuth',
+  'missing-plugin': 'ccAgent.sidebar.inbox.health.automationReasonSegment.missingPlugin',
+  'pr-check-auth': 'ccAgent.sidebar.inbox.health.automationReasonSegment.prCheckAuth',
+  precheck: 'ccAgent.sidebar.inbox.health.automationReasonSegment.precheck',
+  'model-unavailable': 'ccAgent.sidebar.inbox.health.automationReasonSegment.modelUnavailable',
+  'auth-expired': 'ccAgent.sidebar.inbox.health.automationReasonSegment.authExpired',
+  execution: 'ccAgent.sidebar.inbox.health.automationReasonSegment.execution',
+};
+
+function singleAutomationDescription(
+  target: ScheduleSidebarIndexRun,
+  category: ScheduleFailureReasonCategory,
+  resetAtMs: number | undefined,
+  locale?: string,
+): { descriptionKey: string; descriptionParams?: Record<string, string | number> } {
+  switch (category) {
+    case 'missing-plugin':
+      return {
+        descriptionKey: 'ccAgent.sidebar.inbox.health.automationMissingPluginDesc',
+        descriptionParams: {
+          plugin: target.missingPlugin?.name ?? target.missingPlugin?.ghostId ?? '',
+        },
+      };
+    case 'subscription-limited':
+      if (resetAtMs !== undefined) {
+        return {
+          descriptionKey: 'ccAgent.sidebar.inbox.health.automationSubscriptionLimitedUntilDesc',
+          descriptionParams: { resetAt: formatSubscriptionResetTime(resetAtMs, locale) },
+        };
+      }
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationSubscriptionLimitedDesc' };
+    case 'subscription-auth':
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationSubscriptionAuthDesc' };
+    case 'pr-check-auth':
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationPrCheckAuthDesc' };
+    case 'precheck':
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationPrecheckDesc' };
+    case 'model-unavailable':
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationModelUnavailableDesc' };
+    case 'auth-expired':
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationAuthExpiredDesc' };
+    default:
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationFailedDesc' };
+  }
 }
 
 /**
@@ -294,10 +370,46 @@ export function buildEnvironmentHealthAlerts(
     const brokenSchedules = [...brokenBySchedule.values()].sort((a, b) =>
       a.scheduleId.localeCompare(b.scheduleId),
     );
+    const now = inputs.now ?? Date.now();
+    const classifiedFailures: AutomationFailureContext[] = brokenSchedules.map((run) => {
+      const reason = classifyScheduleFailureReason(
+        {
+          failureKind: run.failureKind,
+          preRunBlocked: run.preRunBlocked,
+          errorMsg: run.errorMsg,
+          missingPlugin: run.missingPlugin,
+          prCheckDiagnosis: run.prCheckDiagnosis,
+        },
+        now,
+      );
+      return {
+        scheduleId: run.scheduleId,
+        scheduleName: run.scheduleName,
+        runId: run.runId,
+        firedAt: run.firedAt,
+        finishedAt: run.finishedAt,
+        sessionId: run.sessionId,
+        failureKind: run.failureKind,
+        preRunBlocked: run.preRunBlocked,
+        errorMsg: run.errorMsg,
+        missingPlugin: run.missingPlugin,
+        prCheckDiagnosis: run.prCheckDiagnosis,
+        reasonCategory: reason.category,
+        ...(reason.resetAtMs !== undefined ? { resetAtMs: reason.resetAtMs } : {}),
+      };
+    });
+
     if (brokenSchedules.length === 1) {
       const target = brokenSchedules[0];
+      const failure = classifiedFailures[0];
       const focusPath = (inputs.scheduleFocusPath ?? DEFAULT_SCHEDULE_FOCUS_PATH)(
         target.scheduleId,
+      );
+      const { descriptionKey, descriptionParams } = singleAutomationDescription(
+        target,
+        failure.reasonCategory,
+        failure.resetAtMs,
+        inputs.locale,
       );
       alerts.push({
         id: 'automation-stalled',
@@ -306,31 +418,72 @@ export function buildEnvironmentHealthAlerts(
         fingerprint: `automation-stalled:${target.scheduleId}:${target.runId}`,
         titleKey: 'ccAgent.sidebar.inbox.health.automationSingleTitle',
         titleParams: { name: target.scheduleName },
-        descriptionKey: target.missingPlugin
-          ? 'ccAgent.sidebar.inbox.health.automationMissingPluginDesc'
-          : target.preRunBlocked || target.failureKind === 'precheck'
-            ? 'ccAgent.sidebar.inbox.health.automationPrecheckDesc'
-            : 'ccAgent.sidebar.inbox.health.automationFailedDesc',
-        descriptionParams: target.missingPlugin
-          ? { plugin: target.missingPlugin.name ?? target.missingPlugin.ghostId }
-          : undefined,
-        actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.inspectAutomation',
-        action: { type: 'navigate', path: focusPath },
+        descriptionKey,
+        ...(descriptionParams ? { descriptionParams } : {}),
+        actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi',
+        action: { type: 'resolve-automations-with-ai', failures: classifiedFailures },
+        secondaryActionLabelKey: 'ccAgent.sidebar.inbox.health.actions.inspectAutomation',
+        secondaryAction: { type: 'navigate', path: focusPath },
       });
     } else if (brokenSchedules.length > 1) {
+      const names = formatNamePreview(brokenSchedules.map((s) => s.scheduleName));
+      const counts = new Map<ScheduleFailureReasonCategory, number>();
+      let earliestResetAtMs: number | undefined;
+      for (const failure of classifiedFailures) {
+        counts.set(failure.reasonCategory, (counts.get(failure.reasonCategory) ?? 0) + 1);
+        if (
+          failure.reasonCategory === 'subscription-limited' &&
+          failure.resetAtMs !== undefined &&
+          (earliestResetAtMs === undefined || failure.resetAtMs < earliestResetAtMs)
+        ) {
+          earliestResetAtMs = failure.resetAtMs;
+        }
+      }
+
+      const uniqueCategories = [...counts.keys()];
+      const uniformCategory = uniqueCategories.length === 1 ? uniqueCategories[0] : null;
+      const uniformTitleKey = uniformCategory ? MULTI_REASON_TITLE_KEY[uniformCategory] : undefined;
+
+      let titleKey = 'ccAgent.sidebar.inbox.health.automationMultiTitle';
+      let descriptionKey = 'ccAgent.sidebar.inbox.health.automationMultiDesc';
+      let descriptionParams: Record<string, string | number> = { names };
+      let reasonSegments: EnvironmentHealthReasonSegment[] | undefined;
+
+      if (uniformTitleKey) {
+        titleKey = uniformTitleKey;
+        if (uniformCategory === 'subscription-limited' && earliestResetAtMs !== undefined) {
+          descriptionKey = 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionLimitedUntilDesc';
+          descriptionParams = {
+            names,
+            resetAt: formatSubscriptionResetTime(earliestResetAtMs, inputs.locale),
+          };
+        }
+      } else if (uniqueCategories.some((cat) => cat !== 'execution')) {
+        // Mixed causes with at least one specific diagnosis: show concise cause breakdown + names.
+        reasonSegments = [...counts.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .slice(0, 3)
+          .map(([category, count]) => ({
+            labelKey: MIXED_REASON_SEGMENT_KEY[category],
+            count,
+          }));
+        descriptionKey = 'ccAgent.sidebar.inbox.health.automationMultiMixedDesc';
+      }
+
       alerts.push({
         id: 'automation-stalled',
         kind: 'automation-stalled',
         severity: 'warning',
         fingerprint: `automation-stalled:${brokenSchedules.map((s) => `${s.scheduleId}:${s.runId}`).join(',')}`,
-        titleKey: 'ccAgent.sidebar.inbox.health.automationMultiTitle',
+        titleKey,
         titleParams: { count: brokenSchedules.length },
-        descriptionKey: 'ccAgent.sidebar.inbox.health.automationMultiDesc',
-        descriptionParams: {
-          names: formatNamePreview(brokenSchedules.map((s) => s.scheduleName)),
-        },
-        actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.viewAutomations',
-        action: { type: 'navigate', path: AUTOMATIONS_PAGE_PATH },
+        descriptionKey,
+        descriptionParams,
+        ...(reasonSegments ? { reasonSegments } : {}),
+        actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi',
+        action: { type: 'resolve-automations-with-ai', failures: classifiedFailures },
+        secondaryActionLabelKey: 'ccAgent.sidebar.inbox.health.actions.viewAutomations',
+        secondaryAction: { type: 'navigate', path: AUTOMATIONS_PAGE_PATH },
       });
     }
   }

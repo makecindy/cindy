@@ -402,6 +402,7 @@ export function RunHistoryPane({
                     <li key={entry.key}>
                       <RunHistoryCard
                         run={r}
+                        scheduleName={s.name}
                         agentKind={resolveRunAgent(r)}
                         sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
                         onDelete={handleDeleteRun}
@@ -465,6 +466,7 @@ export function RunHistoryPane({
                             <li key={r.id}>
                               <RunHistoryCard
                                 run={r}
+                                scheduleName={s.name}
                                 agentKind={resolveRunAgent(r)}
                                 sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
                                 onDelete={handleDeleteRun}

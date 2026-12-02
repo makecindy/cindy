@@ -18897,7 +18897,34 @@
             "viewAutomations": "查看自动化",
             "connectGithub": "连接 GitHub",
             "openGithubPlugin": "打开 GitHub 插件",
-            "openWorktreeCleanup": "前往处理"
+            "openWorktreeCleanup": "前往处理",
+            "resolveWithAi": "让 AI 处理"
+          },
+          "automationSubscriptionLimitedUntilDesc": "订阅用量已达上限，预计 {{resetAt}} 重置。",
+          "automationSubscriptionLimitedDesc": "订阅用量已达上限，可切换模型来源或等待重置。",
+          "automationSubscriptionAuthDesc": "关联的订阅账号需要重新登录或暂不可用。",
+          "automationPrCheckAuthDesc": "GitHub 登录已失效，启动前检查受阻。",
+          "automationModelUnavailableDesc": "所选模型或路由当前不可用。",
+          "automationAuthExpiredDesc": "操作授权已失效，需要重新确认。",
+          "automationMultiSubscriptionLimitedUntilDesc": "涉及：{{names}}。最早预计 {{resetAt}} 重置。",
+          "automationMultiMixedDesc": "{{reasons}}。涉及：{{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 项自动化因订阅用量达上限受阻",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 项自动化需要重新登录订阅账号",
+          "automationMultiMissingPluginTitle_other": "{{count}} 项自动化缺少所需插件",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 项自动化因 GitHub 登录失效受阻",
+          "automationMultiPrecheckTitle_other": "{{count}} 项自动化启动前检查未通过",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 项自动化所选模型暂不可用",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 项自动化操作授权已失效",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "订阅用量达上限 {{count}} 项",
+            "subscriptionAuth_other": "订阅账号异常 {{count}} 项",
+            "missingPlugin_other": "缺少插件 {{count}} 项",
+            "prCheckAuth_other": "GitHub 鉴权失效 {{count}} 项",
+            "precheck_other": "前置检查未通过 {{count}} 项",
+            "modelUnavailable_other": "模型不可用 {{count}} 项",
+            "authExpired_other": "授权已失效 {{count}} 项",
+            "execution_other": "运行失败 {{count}} 项"
           }
         }
       },
@@ -20371,6 +20398,10 @@
       "usage": "正等待额度恢复",
       "permission": "正等待权限状态可用",
       "other": "已顺延执行"
+    },
+    "aiResolve": {
+      "singlePrompt": "请帮我排查下面这条运行受阻的自动化，查明完整原因和当前可用的解决选项：\n\n自动化：{{name}}\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。",
+      "multiPrompt_other": "请帮我排查下面这 {{count}} 项运行受阻的自动化，汇总共同原因与各自状态，并查明当前可用的解决选项：\n\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。"
     }
   },
   "issueTracker": {

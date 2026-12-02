@@ -18897,7 +18897,34 @@
             "viewAutomations": "자동화 보기",
             "connectGithub": "GitHub 연결",
             "openGithubPlugin": "GitHub 플러그인 열기",
-            "openWorktreeCleanup": "정리 관리"
+            "openWorktreeCleanup": "정리 관리",
+            "resolveWithAi": "AI로 해결"
+          },
+          "automationSubscriptionLimitedUntilDesc": "구독 사용량 한도에 도달했습니다. 예상 초기화: {{resetAt}}.",
+          "automationSubscriptionLimitedDesc": "구독 사용량 한도에 도달했습니다. 다른 모델 소스로 전환하거나 초기화를 기다리세요.",
+          "automationSubscriptionAuthDesc": "연결된 구독 계정에 다시 로그인해야 하거나 현재 사용할 수 없습니다.",
+          "automationPrCheckAuthDesc": "GitHub 로그인이 만료되어 실행 전 검사가 차단되었습니다.",
+          "automationModelUnavailableDesc": "선택한 모델 또는 경로를 현재 사용할 수 없습니다.",
+          "automationAuthExpiredDesc": "작업 권한 승인이 만료되어 다시 확인해야 합니다.",
+          "automationMultiSubscriptionLimitedUntilDesc": "대상: {{names}}. 가장 빠른 초기화 예정: {{resetAt}}.",
+          "automationMultiMixedDesc": "{{reasons}}. 대상: {{names}}.",
+          "reasonSeparator": ", ",
+          "automationMultiSubscriptionLimitedTitle_other": "자동화 {{count}}건이 구독 사용량 한도로 중단되었습니다",
+          "automationMultiSubscriptionAuthTitle_other": "자동화 {{count}}건에 구독 계정 재로그인이 필요합니다",
+          "automationMultiMissingPluginTitle_other": "자동화 {{count}}건에 필요한 플러그인이 없습니다",
+          "automationMultiPrCheckAuthTitle_other": "자동화 {{count}}건이 GitHub 인증 만료로 중단되었습니다",
+          "automationMultiPrecheckTitle_other": "자동화 {{count}}건이 실행 전 검사에서 차단되었습니다",
+          "automationMultiModelUnavailableTitle_other": "자동화 {{count}}건의 모델 경로를 사용할 수 없습니다",
+          "automationMultiAuthExpiredTitle_other": "자동화 {{count}}건의 작업 권한이 만료되었습니다",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "사용량 한도 {{count}}건",
+            "subscriptionAuth_other": "계정 재로그인 {{count}}건",
+            "missingPlugin_other": "플러그인 누락 {{count}}건",
+            "prCheckAuth_other": "GitHub 인증 {{count}}건",
+            "precheck_other": "사전 검사 {{count}}건",
+            "modelUnavailable_other": "모델 사용 불가 {{count}}건",
+            "authExpired_other": "권한 만료 {{count}}건",
+            "execution_other": "실행 실패 {{count}}건"
           }
         }
       },
@@ -20371,6 +20398,10 @@
       "usage": "사용 한도 복구 대기 중",
       "permission": "권한 상태 확인 대기 중",
       "other": "실행 연기됨"
+    },
+    "aiResolve": {
+      "singlePrompt": "중단된 다음 자동화를 점검하여 근본 원인과 사용 가능한 해결 방안을 찾아 주세요.\n\n자동화: {{name}}\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요.",
+      "multiPrompt_other": "중단된 다음 자동화 {{count}}건을 점검하여 공통 원인과 개별 상태를 정리하고 해결 방안을 찾아 주세요.\n\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요."
     }
   },
   "issueTracker": {

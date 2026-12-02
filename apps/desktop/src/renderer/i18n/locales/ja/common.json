@@ -18897,7 +18897,34 @@
             "viewAutomations": "自動化を見る",
             "connectGithub": "GitHub を接続",
             "openGithubPlugin": "GitHub プラグインを開く",
-            "openWorktreeCleanup": "クリーンアップを管理"
+            "openWorktreeCleanup": "クリーンアップを管理",
+            "resolveWithAi": "AI で解決"
+          },
+          "automationSubscriptionLimitedUntilDesc": "サブスクリプションの利用上限に達しました。リセット予定: {{resetAt}}。",
+          "automationSubscriptionLimitedDesc": "サブスクリプションの利用上限に達しました。モデルソースを切り替えるかリセットをお待ちください。",
+          "automationSubscriptionAuthDesc": "関連するサブスクリプションアカウントの再ログインが必要か、利用できません。",
+          "automationPrCheckAuthDesc": "GitHub の認証が切れており、実行前チェックがブロックされました。",
+          "automationModelUnavailableDesc": "選択中のモデルまたはルートは現在利用できません。",
+          "automationAuthExpiredDesc": "操作の承認期限が切れています。再確認が必要です。",
+          "automationMultiSubscriptionLimitedUntilDesc": "対象: {{names}}。最短リセット予定: {{resetAt}}。",
+          "automationMultiMixedDesc": "{{reasons}}。対象: {{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 件の自動化がサブスクリプション上限で停止しています",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 件の自動化でサブスクリプションの再ログインが必要です",
+          "automationMultiMissingPluginTitle_other": "{{count}} 件の自動化で必要なプラグインが不足しています",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 件の自動化で GitHub 認証が失敗しています",
+          "automationMultiPrecheckTitle_other": "{{count}} 件の自動化が実行前チェックで停止しています",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 件の自動化で選択モデルが利用できません",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 件の自動化で承認の再確認が必要です",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "利用上限 {{count}} 件",
+            "subscriptionAuth_other": "再ログイン必要 {{count}} 件",
+            "missingPlugin_other": "プラグイン不足 {{count}} 件",
+            "prCheckAuth_other": "GitHub 認証 {{count}} 件",
+            "precheck_other": "実行前チェック {{count}} 件",
+            "modelUnavailable_other": "モデル利用不可 {{count}} 件",
+            "authExpired_other": "承認期限切れ {{count}} 件",
+            "execution_other": "実行失敗 {{count}} 件"
           }
         }
       },
@@ -20371,6 +20398,10 @@
       "usage": "利用上限の回復待ち",
       "permission": "権限状態の確認待ち",
       "other": "実行を延期中"
+    },
+    "aiResolve": {
+      "singlePrompt": "次の停止している自動化を調査し、根本原因と利用可能な解決策を特定してください。\n\n自動化: {{name}}\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。",
+      "multiPrompt_other": "次の {{count}} 件の停止している自動化を調査し、共通原因と個別の状態、利用可能な解決策をまとめてください。\n\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。"
     }
   },
   "issueTracker": {

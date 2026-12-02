@@ -18985,7 +18985,49 @@
             "viewAutomations": "View automations",
             "connectGithub": "Connect GitHub",
             "openGithubPlugin": "Open GitHub plugin",
-            "openWorktreeCleanup": "Manage cleanup"
+            "openWorktreeCleanup": "Manage cleanup",
+            "resolveWithAi": "Resolve with AI"
+          },
+          "automationSubscriptionLimitedUntilDesc": "Subscription usage limit reached. Expected reset: {{resetAt}}.",
+          "automationSubscriptionLimitedDesc": "Subscription usage limit reached. Switch model sources or wait for reset.",
+          "automationSubscriptionAuthDesc": "The linked subscription account needs sign-in or is unavailable.",
+          "automationPrCheckAuthDesc": "GitHub sign-in expired and blocked the pre-run check.",
+          "automationModelUnavailableDesc": "The selected model or route is currently unavailable.",
+          "automationAuthExpiredDesc": "Action authorization expired and needs confirmation.",
+          "automationMultiSubscriptionLimitedUntilDesc": "Affected: {{names}}. Earliest reset: {{resetAt}}.",
+          "automationMultiMixedDesc": "{{reasons}}. Affected: {{names}}.",
+          "reasonSeparator": ", ",
+          "automationMultiSubscriptionLimitedTitle_one": "{{count}} automation hit its subscription usage limit",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} automations hit subscription usage limits",
+          "automationMultiSubscriptionAuthTitle_one": "{{count}} automation needs subscription sign-in",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} automations need subscription sign-in",
+          "automationMultiMissingPluginTitle_one": "{{count}} automation is missing a required plugin",
+          "automationMultiMissingPluginTitle_other": "{{count}} automations are missing required plugins",
+          "automationMultiPrCheckAuthTitle_one": "{{count}} automation failed GitHub auth check",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} automations failed GitHub auth checks",
+          "automationMultiPrecheckTitle_one": "{{count}} automation was blocked by its pre-run check",
+          "automationMultiPrecheckTitle_other": "{{count}} automations were blocked by pre-run checks",
+          "automationMultiModelUnavailableTitle_one": "{{count}} automation has an unavailable model route",
+          "automationMultiModelUnavailableTitle_other": "{{count}} automations have unavailable model routes",
+          "automationMultiAuthExpiredTitle_one": "{{count}} automation needs action re-authorization",
+          "automationMultiAuthExpiredTitle_other": "{{count}} automations need action re-authorization",
+          "automationReasonSegment": {
+            "subscriptionLimited_one": "{{count}} usage limit",
+            "subscriptionLimited_other": "{{count}} usage limits",
+            "subscriptionAuth_one": "{{count}} account sign-in",
+            "subscriptionAuth_other": "{{count}} account sign-ins",
+            "missingPlugin_one": "{{count}} missing plugin",
+            "missingPlugin_other": "{{count}} missing plugins",
+            "prCheckAuth_one": "{{count}} GitHub auth",
+            "prCheckAuth_other": "{{count}} GitHub auth",
+            "precheck_one": "{{count}} pre-run check",
+            "precheck_other": "{{count}} pre-run checks",
+            "modelUnavailable_one": "{{count}} model route",
+            "modelUnavailable_other": "{{count}} model routes",
+            "authExpired_one": "{{count}} expired authorization",
+            "authExpired_other": "{{count}} expired authorizations",
+            "execution_one": "{{count}} run failure",
+            "execution_other": "{{count}} run failures"
           }
         }
       },
@@ -20459,6 +20501,11 @@
       "usage": "Waiting for usage limit to reset",
       "permission": "Waiting for permission status",
       "other": "Execution deferred"
+    },
+    "aiResolve": {
+      "singlePrompt": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\nAutomation: {{name}}\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
+      "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
+      "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
     }
   },
   "issueTracker": {

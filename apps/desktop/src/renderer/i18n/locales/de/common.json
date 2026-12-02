@@ -18985,7 +18985,49 @@
             "viewAutomations": "Automatisierungen anzeigen",
             "connectGithub": "GitHub verbinden",
             "openGithubPlugin": "GitHub-Plugin öffnen",
-            "openWorktreeCleanup": "Bereinigung verwalten"
+            "openWorktreeCleanup": "Bereinigung verwalten",
+            "resolveWithAi": "Mit AI lösen"
+          },
+          "automationSubscriptionLimitedUntilDesc": "Abo-Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}.",
+          "automationSubscriptionLimitedDesc": "Abo-Nutzungslimit erreicht. Modellquelle wechseln oder Zurücksetzung abwarten.",
+          "automationSubscriptionAuthDesc": "Das verknüpfte Abo-Konto muss erneut angemeldet werden oder ist nicht verfügbar.",
+          "automationPrCheckAuthDesc": "Die GitHub-Anmeldung ist abgelaufen und blockiert die Vorabprüfung.",
+          "automationModelUnavailableDesc": "Das gewählte Modell oder die Route ist derzeit nicht verfügbar.",
+          "automationAuthExpiredDesc": "Die Aktionsfreigabe ist abgelaufen und muss bestätigt werden.",
+          "automationMultiSubscriptionLimitedUntilDesc": "Betroffen: {{names}}. Früheste Zurücksetzung: {{resetAt}}.",
+          "automationMultiMixedDesc": "{{reasons}}. Betroffen: {{names}}.",
+          "reasonSeparator": ", ",
+          "automationMultiSubscriptionLimitedTitle_one": "{{count}} Automatisierung hat das Abo-Nutzungslimit erreicht",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} Automatisierungen haben das Abo-Nutzungslimit erreicht",
+          "automationMultiSubscriptionAuthTitle_one": "{{count}} Automatisierung erfordert Abo-Anmeldung",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} Automatisierungen erfordern Abo-Anmeldung",
+          "automationMultiMissingPluginTitle_one": "{{count}} Automatisierung fehlt ein erforderliches Plugin",
+          "automationMultiMissingPluginTitle_other": "{{count}} Automatisierungen fehlen erforderliche Plugins",
+          "automationMultiPrCheckAuthTitle_one": "{{count}} Automatisierung scheiterte an der GitHub-Anmeldung",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} Automatisierungen scheiterten an der GitHub-Anmeldung",
+          "automationMultiPrecheckTitle_one": "{{count}} Automatisierung durch Vorabprüfung blockiert",
+          "automationMultiPrecheckTitle_other": "{{count}} Automatisierungen durch Vorabprüfungen blockiert",
+          "automationMultiModelUnavailableTitle_one": "{{count}} Automatisierung hat eine nicht verfügbare Modellroute",
+          "automationMultiModelUnavailableTitle_other": "{{count}} Automatisierungen haben nicht verfügbare Modellrouten",
+          "automationMultiAuthExpiredTitle_one": "{{count}} Automatisierung erfordert erneute Freigabe",
+          "automationMultiAuthExpiredTitle_other": "{{count}} Automatisierungen erfordern erneute Freigabe",
+          "automationReasonSegment": {
+            "subscriptionLimited_one": "{{count}} Nutzungslimit",
+            "subscriptionLimited_other": "{{count}} Nutzungslimits",
+            "subscriptionAuth_one": "{{count}} Konto-Anmeldung",
+            "subscriptionAuth_other": "{{count}} Konto-Anmeldungen",
+            "missingPlugin_one": "{{count}} fehlendes Plugin",
+            "missingPlugin_other": "{{count}} fehlende Plugins",
+            "prCheckAuth_one": "{{count}} GitHub-Anmeldung",
+            "prCheckAuth_other": "{{count}} GitHub-Anmeldungen",
+            "precheck_one": "{{count}} Vorabprüfung",
+            "precheck_other": "{{count}} Vorabprüfungen",
+            "modelUnavailable_one": "{{count}} Modellroute",
+            "modelUnavailable_other": "{{count}} Modellrouten",
+            "authExpired_one": "{{count}} abgelaufene Freigabe",
+            "authExpired_other": "{{count}} abgelaufene Freigaben",
+            "execution_one": "{{count}} Ausführungsfehler",
+            "execution_other": "{{count}} Ausführungsfehler"
           }
         }
       },
@@ -20459,6 +20501,11 @@
       "usage": "Warte auf Zurücksetzung des Nutzungslimits",
       "permission": "Warte auf Berechtigungsstatus",
       "other": "Ausführung aufgeschoben"
+    },
+    "aiResolve": {
+      "singlePrompt": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\nAutomatisierung: {{name}}\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
+      "multiPrompt_one": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
+      "multiPrompt_other": "Untersuche diese {{count}} blockierten Automatisierungen, fasse gemeinsame sowie einzelne Ursachen zusammen und ermittle verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder sie neu startest."
     }
   },
   "issueTracker": {

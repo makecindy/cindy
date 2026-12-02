@@ -18897,7 +18897,34 @@
             "viewAutomations": "览自动差事",
             "connectGithub": "连接 GitHub",
             "openGithubPlugin": "启 GitHub 法器",
-            "openWorktreeCleanup": "前往处治"
+            "openWorktreeCleanup": "前往处治",
+            "resolveWithAi": "交 AI 处治"
+          },
+          "automationSubscriptionLimitedUntilDesc": "订阅用量已罄，约于 {{resetAt}} 复原。",
+          "automationSubscriptionLimitedDesc": "订阅用量已罄，可易模型之源，或候其复原。",
+          "automationSubscriptionAuthDesc": "所系订阅账号须重登，或今不可用。",
+          "automationPrCheckAuthDesc": "GitHub 凭信已失，前检受阻。",
+          "automationModelUnavailableDesc": "所择模型或路径今不可用。",
+          "automationAuthExpiredDesc": "行差授权已失，须重核准。",
+          "automationMultiSubscriptionLimitedUntilDesc": "涉：{{names}}。最早约于 {{resetAt}} 复原。",
+          "automationMultiMixedDesc": "{{reasons}}。涉：{{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 桩自动差事因订阅用量已罄受阻",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 桩自动差事须重登订阅账号",
+          "automationMultiMissingPluginTitle_other": "{{count}} 桩自动差事缺所赖法器",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 桩自动差事因 GitHub 凭信失效受阻",
+          "automationMultiPrecheckTitle_other": "{{count}} 桩自动差事前检未过",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 桩自动差事所择模型不可用",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 桩自动差事授权已失",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "订阅用量已罄 {{count}} 桩",
+            "subscriptionAuth_other": "订阅账号有碍 {{count}} 桩",
+            "missingPlugin_other": "缺法器 {{count}} 桩",
+            "prCheckAuth_other": "GitHub 凭信失效 {{count}} 桩",
+            "precheck_other": "前检未过 {{count}} 桩",
+            "modelUnavailable_other": "模型不可用 {{count}} 桩",
+            "authExpired_other": "授权已失 {{count}} 桩",
+            "execution_other": "行而未成 {{count}} 桩"
           }
         }
       },
@@ -20371,6 +20398,10 @@
       "usage": "正候额度复原",
       "permission": "正候权限状态可用",
       "other": "已顺延执行"
+    },
+    "aiResolve": {
+      "singlePrompt": "请为我查察下述受阻之自动差事，明其缘由与今可用之解法：\n\n自动差事：{{name}}\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。",
+      "multiPrompt_other": "请为我查察下述 {{count}} 桩受阻之自动差事，综其共因与各况，并明今可用之解法：\n\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。"
     }
   },
   "issueTracker": {
