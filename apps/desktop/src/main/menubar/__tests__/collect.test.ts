@@ -264,6 +264,33 @@ describe('collectMenubarInputs', () => {
     expect(remote.sources.map(row => [row.id, row.account])).toEqual([['remote:peer:' + ids[0], alpha.identity]]);
   });
 
+  // Owner request: a plugin engine renamed in Settings still showed the login email prefix on its
+  // quota tube. Real entry: collectMenubarInputs -> buildMenubarView. Minimal failing input: one
+  // Antigravity account whose engine name is the user's, not the plugin's. Tier: unit.
+  it('uses a renamed plugin engine name instead of the account email prefix', async () => {
+    const engine = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Gemini', declaredName: 'Antigravity', reportsUsage: true as const,
+      availability: { state: 'available' as const }, models: [], permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const account = {
+      id: 'default', identity: 'prickywy@example.test', plan: 'Pro', paused: false, running: 0,
+      status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+    };
+    const view = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [engine],
+      readPluginEnginePool: async () => ({ providerId: engine.providerId, configured: true, strategy: 'rotate', accounts: [account] }),
+    }));
+    expect(view.sources.map(source => source.name)).toEqual(['Gemini']);
+    expect(view.headlinePrimary).toContain('Gemini');
+    expect(view.manage.map(row => row.title)).toEqual(['Gemini']);
+    expect(view.details['acp-plugin:agy:agy']?.facts.find(fact => fact.label === 'Account')?.value).toBe('prickywy@example.test');
+  });
+
   it.each([
     { label: 'a missing 5-hour reset', reading: ready(), value: '65', fills: [0.8, 0.65], resets: ['Weekly resets'], plan: '' },
     {

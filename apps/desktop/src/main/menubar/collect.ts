@@ -201,9 +201,12 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       const pool = await safe(`plugin-pool:${engine.key}`, async () => deps.readPluginEnginePool?.(engine.providerId), null);
       if (!pool) return [];
       const base = engine.accountProviderOf && pluginEngines.find(view => view.key === engine.accountProviderOf);
-      // A detached provider's generated name can contain its literal login. Only the
-      // account field goes through the panel and widget's privacy mask.
-      return pluginEnginePoolSources(base ? { ...engine, name: base.name } : engine, pool, deps.nowMs);
+      // A detached provider's generated name can contain its literal login. Keep the base
+      // engine's display name, including a name the user chose, and let only the account
+      // field go through the panel and widget's privacy mask.
+      return pluginEnginePoolSources(base
+        ? { ...engine, name: base.name, declaredName: engine.declaredName ?? base.declaredName }
+        : engine, pool, deps.nowMs);
     }
     const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key), null);
     return usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [];
@@ -1032,16 +1035,24 @@ export function pluginEnginePoolSources(
   if (pool.providerId !== engine.providerId) return [];
   const baseKey = engine.accountProviderOf ?? engine.key;
   const baseId = pluginEngineProviderId(baseKey);
+  const active = pool.accounts.filter(account =>
+    !account.paused && (account.status === 'ready' || account.status === 'limited'));
+  // A name the user gave this engine replaces the email prefix, same as a renamed subscription
+  // provider. Several accounts stay distinguishable, so only a single account inherits it.
+  const customEngineName = engine.declaredName ? engine.name.trim() : '';
   return pool.accounts.flatMap(account => {
     if (account.paused || (account.status !== 'ready' && account.status !== 'limited')) return [];
     const usage = parseGhostHarnessUsage(account.usage?.plugin);
     if (!usage) return [];
     const source = pluginEngineSource(engine, usage, nowMs, scopeKey);
     if (!source.windows.length && !source.balances?.length) return [];
+    const accountLabel = typeof account.label === 'string' ? account.label.trim() : '';
+    const label = accountLabel || (active.length === 1 ? customEngineName : '');
     return [{
       ...source,
       id: account.id === 'default' ? baseId : `${baseId}:account:${account.id}`,
       account: typeof account.identity === 'string' ? account.identity.trim() || null : null,
+      ...(label ? { label } : {}),
       plan: typeof account.plan === 'string' ? account.plan : null,
       accountKeys: [`plugin:account:${scopeKey}:${baseKey}:${account.id}`],
       pooled: true,
