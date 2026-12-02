@@ -487,6 +487,7 @@
     "agentSwitchLocationThisComputer": "Agent 归此机行之",
     "agentSwitchLocationOtherComputer": "Agent 移至他机行之",
     "agentSwitchLocationQuotaRebalance": "此名籍之限额宜先用",
+    "agentSwitchLocationStartFailed": "{{device}}未能启动",
     "learnStarted": "技艺修习已启",
     "learnStartedBody": "蒸馏于机上幕后行之，毕则请至机上审阅技艺草案。",
     "learnFailed": "技艺修习未能启",

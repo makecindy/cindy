@@ -219,6 +219,16 @@ describe('formatMobileSystemCard — 中断自动重连状态', () => {
   });
 });
 
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：formatMobileSystemCard / formatAgentSwitchLocationLabel——手机端
+ *   边界卡标题读出「这一轮跑在哪 + 为什么换过去」，与桌面同一句。
+ * - Bug／规则依据：issue #12182（换机失败后界面仍停在换机前那台）。
+ * - 现有覆盖缺口：既有用例只覆盖 quota-rebalance 那句原因，没有 start-failed 的说法。
+ * - 最小失败输入：switchReason='start-failed' + 没起来那台电脑的名字。
+ * - tier：unit（纯函数 + 真实 i18n 实例，不起 App）。
+ * - 实测耗时：1 秒（pnpm --dir apps/mobile exec vitest run 该文件）。
+ */
 describe('formatMobileSystemCard — Agent 切换', () => {
   // Unit, 2026-11-18 decision. A newer host can report coverage alongside
   // nativeHistory=fallback. A location-only fixture cannot catch stale copy.
@@ -282,6 +292,17 @@ describe('formatMobileSystemCard — Agent 切换', () => {
       switchReason: 'quota-rebalance',
     }).title).toBe(
       `${i18n.t('message.systemCard.agentSwitchLocation', { device: 'Office PC' })} · ${i18n.t('message.systemCard.agentSwitchLocationQuotaRebalance')}`,
+    );
+    // 换过去的那台没启动成功、组自动换到下一台(issue #12182)：写明是它没起来，与桌面一致。
+    expect(formatMobileSystemCard('agent-switch', {
+      ...base,
+      fromAgentDeviceId: 'device-studio-mac',
+      fromAgentDeviceName: 'Studio Mac',
+      toAgentDeviceId: 'device-office-pc',
+      toAgentDeviceName: 'Office PC',
+      switchReason: 'start-failed',
+    }).title).toBe(
+      `${i18n.t('message.systemCard.agentSwitchLocation', { device: 'Office PC' })} · ${i18n.t('message.systemCard.agentSwitchLocationStartFailed', { device: 'Studio Mac' })}`,
     );
   });
 });

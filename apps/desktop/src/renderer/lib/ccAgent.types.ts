@@ -664,7 +664,9 @@ export interface AgentSwitchContent {
   handoffCoverage?: HandoffCoverage;
   toAgentDeviceId?: string | null;
   toAgentDeviceName?: string | null;
-  switchReason?: 'quota-rebalance';
+  /** 没起来的那台电脑的名字快照(换机原因要指名道姓时用)。 */
+  fromAgentDeviceName?: string | null;
+  switchReason?: 'quota-rebalance' | 'start-failed';
 }
 
 export type HandoffCoverage = 'complete' | 'condensed';

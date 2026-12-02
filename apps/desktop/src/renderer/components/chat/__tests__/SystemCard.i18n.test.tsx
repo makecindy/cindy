@@ -18,6 +18,17 @@ afterEach(async () => {
   await i18n.changeLanguage('en');
 });
 
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：SystemCard 的 agent-switch 卡片——分隔条的可访问名称读出
+ *   「这一轮跑在哪 + 为什么换过去」。
+ * - Bug／规则依据：issue #12182（换机失败后界面仍停在换机前那台）。
+ * - 现有覆盖缺口：既有用例只覆盖 quota-rebalance 那句原因，没有 start-failed 的说法。
+ * - 最小失败输入：switchReason='start-failed' + 没起来那台电脑的名字。
+ * - tier：unit（渲染真实组件 + 真实 i18n 目录）。
+ * - 实测耗时：3 秒（pnpm --dir apps/desktop exec vitest run 该文件）。
+ */
+
 it('shows a model-only boundary without inventing a Harness change', () => {
   render(<SystemCard cardType="agent-switch" data={{
     fromModel: 'owner-model', toModel: 'automation-model', modelOnly: true,
@@ -35,6 +46,17 @@ it('says why the task moved when the user switched accounts to use quota first',
     fromAgentDeviceId: null, toAgentDeviceId: 'office-pc', toAgentDeviceName: 'Office PC', switchReason: 'quota-rebalance',
   }} />);
   expect(screen.getByRole('separator').getAttribute('aria-label')).toBe('Agent 已改到 Office PC 上运行 · 这个账号的配额更该先用');
+});
+
+// issue #12182：换过去的那台没启动成功、组自动换到下一台后，分隔条写明是它没起来(手机端同一句)。
+it('says which computer failed to start when the group moved the round after a startup failure', async () => {
+  await i18n.changeLanguage('zh-CN');
+  render(<SystemCard cardType="agent-switch" data={{
+    fromAgentKind: 'cc', toAgentKind: 'cc', toModel: 'claude-opus-5-5',
+    fromAgentDeviceId: 'studio-mac', fromAgentDeviceName: 'Studio Mac',
+    toAgentDeviceId: 'office-pc', toAgentDeviceName: 'Office PC', switchReason: 'start-failed',
+  }} />);
+  expect(screen.getByRole('separator').getAttribute('aria-label')).toBe('Agent 已改到 Office PC 上运行 · Studio Mac 没能启动');
 });
 
 describe('command card localization boundaries', () => {
