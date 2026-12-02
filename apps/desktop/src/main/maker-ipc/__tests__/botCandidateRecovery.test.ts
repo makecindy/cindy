@@ -513,8 +513,10 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals as never)).toBe(scope);
   });
 
-  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true) {
+  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true, isBot = false) {
     const item = { clientId: 'input', createOpts: {} };
+    const botFallbackInputs = new WeakSet<object>();
+    if (isBot) botFallbackInputs.add(item.createOpts);
     const scheduled: Array<() => Promise<void>> = [];
     const delays: number[] = [];
     const fallback = vi.fn(async (..._args: unknown[]): Promise<Record<string, unknown>> => ({ session: null, outcome: 'unchanged' }));
@@ -548,7 +550,7 @@ describe('model group failure handling', () => {
       getStableSessionForTurnBoundary: () => ({}),
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
       log,
-      botFallbackInputs: new WeakSet(),
+      botFallbackInputs,
       modelGroupInputs: {
         get: (opts: object) => opts === item.createOpts ? policy : undefined,
         isInterruptedTurnAutoResumeEnabled: () => interruptedResumeEnabled,
@@ -881,5 +883,41 @@ describe('model group failure handling', () => {
     if (expectedReschedules > 0) {
       expect(rescheduleWaitingDelay).toHaveBeenCalledWith('s1', 1, ACCOUNT_SWITCH_RESUME_DELAY_MS);
     }
+  });
+
+  // Basis: model-groups.md (autoSwitch=false forbids switching; companion must not fall into a same-source retry loop on quota/auth errors; REMOTE_AGENT_GROUP_USAGE_LIMIT & provider-rejected-before-dispatch must classify properly).
+  // Coverage gap: previous tests only ran groupHarness('disabled') with isBot=false, and omitted providerGroupUsageLimit / provider-rejected-before-dispatch classification.
+  // Minimal failing input: companion turn with modelGroupPolicy='disabled' receiving 429 usageLimit or 401 auth error; providerGroupUsageLimit object; provider-rejected-before-dispatch with 429 vs acp-image-prompt-too-large. Tier: unit.
+  it.each([
+    ['usage limit', { reason: 'rate_limit', errorStatus: 429, usageLimit: true }],
+    ['auth failure', { sdkError: 'authentication_failed', errorStatus: 401 }],
+  ])('does not loop same-source retries for a companion when Smart Routing autoSwitch is disabled (%s)', async (_label, signals) => {
+    const h = groupHarness('disabled', true, true);
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
+  });
+
+  it('classifies REMOTE_AGENT_GROUP_USAGE_LIMIT and provider-rejected-before-dispatch accurately', () => {
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      providerGroupUsageLimit: { resetAtMs: null },
+      message: 'all computers limited',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      message: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      errorStatus: 429,
+      usageLimit: true,
+      message: 'quota exceeded',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      message: 'acp-image-prompt-too-large',
+    })).toBeNull();
   });
 });

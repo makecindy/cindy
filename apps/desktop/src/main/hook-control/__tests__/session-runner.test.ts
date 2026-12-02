@@ -176,12 +176,16 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT: actual.AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
     isAutoReviewConfirmUndeliveredNotice: actual.isAutoReviewConfirmUndeliveredNotice,
     isTerminalAgentErrorEvent: actual.isTerminalAgentErrorEvent,
+    isContextOverflowErrorMessage: actual.isContextOverflowErrorMessage,
+    isNetworkishErrorMessage: actual.isNetworkishErrorMessage,
+    isOverloadErrorMessage: actual.isOverloadErrorMessage,
     MAIN_OWNED_SEND_CONTEXT: actual.MAIN_OWNED_SEND_CONTEXT,
     parseOverloadError: actual.parseOverloadError,
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
     UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
+    UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
   };
 });
 vi.mock('../../device-link/broadcast-tap.js', () => ({
@@ -3854,6 +3858,112 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(outcome.status).toBe('error');
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
     expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  // 依据：docs/product-rules/model-groups.md §4.1 & im-turn-flow.md。
+  // 覆盖缺口：#14668 仅覆盖官方 Hook 过载，429 额度耗尽未走智能路由跨引擎切源与 DB 重载。
+  // 最小失败输入：官方 Hook 命中 429 usageLimit 终态 error，由 claude-code 切到 codex 完成，及候选耗尽仅触发一次 onTurnTerminal。Tier: unit。
+  it('官方 Hook 命中非过载 429 额度耗尽时走智能路由切到新引擎完成任务', async () => {
+    setMainLocale('zh-CN');
+    const sentMessages: unknown[] = [];
+    const firstSession = makeManualSession('sess-new');
+    const secondSession = makeManualSession('sess-new');
+    firstSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    secondSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(firstSession)
+      .mockResolvedValueOnce(secondSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'Claude Opus', to: 'GPT-5.4' },
+    });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai-fallback',
+      agentDeviceId: null,
+      effort: 'medium',
+      fastMode: false,
+      sdkSessionId: null,
+      workingDir: 'D:/repo/.xdt-worktrees/wt-1',
+    } as never);
+
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ prompt: 'Hook 限额切源问题', onTurnTerminal }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: {
+        message: 'You have reached your usage limit',
+        errorStatus: 429,
+        usageLimit: true,
+        isTerminal: true,
+      },
+    });
+    await vi.waitFor(() => expect(fakeMaker.createSession).toHaveBeenCalledTimes(2));
+
+    expect(onTurnTerminal).not.toHaveBeenCalled();
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledWith(
+      'sess-new',
+      expect.objectContaining({
+        accountUnavailable: true,
+        fallbackReason: 'usage-limit',
+      }),
+    );
+    expect(fakeMaker.createSession.mock.calls[1][0]).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+    });
+    expect(sentMessages).toHaveLength(2);
+    expect(h.createMessage).toHaveBeenCalledTimes(1);
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '切到 Codex 完成回答', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('切到 Codex 完成回答');
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('官方 Hook 429 额度耗尽且智能路由候选耗尽时只触发一次 onTurnTerminal 并返回 error', async () => {
+    setMainLocale('zh-CN');
+    fakeMaker.createSession.mockResolvedValueOnce(makeManualSession('sess-new'));
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({ outcome: 'exhausted' });
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ onTurnTerminal }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: {
+        message: 'You have reached your usage limit',
+        errorStatus: 429,
+        usageLimit: true,
+        isTerminal: true,
+      },
+    });
+    const outcome = await runPromise;
+
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+    expect(outcome.status).toBe('error');
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
   });
 
   it.each([

@@ -16,8 +16,11 @@ import {
   CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
   CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
   CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+  decideChannelFallbackRecovery,
   decideChannelOverloadRecovery,
+  extractChannelTurnErrorSignals,
   formatChannelOverloadSwitchNotice,
+  isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
 } from '../overloadAutoRetry';
@@ -299,5 +302,91 @@ describe('createChannelModelGroupOverloadFallback', () => {
     });
     expect(result).toEqual({ outcome: 'superseded' });
     expect(maybeApply).not.toHaveBeenCalled();
+  });
+
+  // 依据：docs/product-rules/model-groups.md §4.1、§4.5、§6.2 及 telegram-bot-parity.md。
+  // 覆盖缺口：此前渠道层仅覆盖过载（overload），未覆盖额度/欠费/鉴权/供应商组耗尽/瞬态 503/首派被拒及伙伴静态备用链。
+  // 最小失败输入：429 usageLimit、401/402/403、503 瞬态、provider-rejected-before-dispatch、UPSTREAM_OVERLOADED、伙伴静态链。Tier: unit。
+  it('routes non-overload Smart Routing and companion failures via decideChannelFallbackRecovery and channelModelGroupFallback', async () => {
+    expect(extractChannelTurnErrorSignals(new Error('401: invalid api key'))).toMatchObject({
+      errorStatus: 401,
+      message: '401: invalid api key',
+    });
+    expect(isChannelFallbackCandidateError({ reason: 'UPSTREAM_OVERLOADED', message: 'busy' })).toBe(false);
+    expect(isChannelFallbackCandidateError({ errorStatus: 400, message: 'prompt too long' })).toBe(false);
+    expect(isChannelFallbackCandidateError({ errorStatus: 429, usageLimit: true, message: 'quota exceeded' })).toBe(true);
+
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 429, usageLimit: true, message: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      accountUnavailable: true,
+      providerGroupExhausted: true,
+      cause: 'usage-limit',
+    });
+
+    // 503 瞬态故障先同源重试 2 次再换源
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 503, message: 'service unavailable' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      random: () => 0.5,
+    })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2 });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 503, message: 'service unavailable' },
+      sameSourceAttempt: 2,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({ action: 'switch-model-group', accountUnavailable: false });
+
+    // 未绑智能路由但为伙伴任务：允许通过 allowBotFallback 回落静态备用链
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 401, message: 'invalid api key' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      allowBotFallback: true,
+      cause: 'auth',
+    });
+
+    const maybeApply = vi.fn(async () => ({ session: null, outcome: 'switched' as const }));
+    const runFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => false,
+      canUseBotFallback: async () => true,
+      isSessionBusy: () => false,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      log: { warn: vi.fn() },
+    });
+    expect(await runFallback('bot-sess', {
+      hasImages: false,
+      allowBotFallback: true,
+      fallbackReason: 'auth',
+    })).toEqual({ outcome: 'switched' });
+    expect(maybeApply).toHaveBeenCalledWith(
+      'bot-sess',
+      1,
+      expect.any(Number),
+      true,
+      expect.any(Function),
+      undefined,
+      'auth',
+    );
   });
 });

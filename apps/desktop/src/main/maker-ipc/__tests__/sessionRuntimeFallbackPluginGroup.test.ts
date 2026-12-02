@@ -662,4 +662,75 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       }),
     );
   });
+
+  // Basis: model-groups.md §6.2 & cindy-bots-runtime.md (when a Companion's Smart Routing group has no candidate or exhausts, fall back to the companion static backup chain with by:'fallback' and without persistRoute:true).
+  // Coverage gap: advanceConfiguredRoute previously returned false as soon as group returned null, skipping readBotFallbackCandidate.
+  // Minimal failing input: companion with group returning null initially or after failing candidate B, while readBotFallbackCandidate offers backup C. Tier: unit.
+  it.each(['empty-group-initially', 'exhausted-after-group-candidate-fails'] as const)(
+    'falls back to companion static backup chain when Smart Routing is %s',
+    async (mode) => {
+      const id = `bot-group-exhaust-${mode}`;
+      sqlite.prepare(
+        `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+         VALUES (?, 'bot', 'active', 'pi', 'group-a', 'src-a', '')`,
+      ).run(id);
+      const current: FallbackRouteProfile = {
+        agentKind: 'pi', agentDeviceId: null, model: 'group-a', providerId: 'src-a', effort: null, fastMode: false,
+      };
+      const groupCandidate: FallbackRouteProfile = {
+        agentKind: 'pi', agentDeviceId: null, model: 'group-b', providerId: 'src-b', effort: null, fastMode: false,
+      };
+      const botBackup: FallbackRouteProfile = {
+        agentKind: 'pi', agentDeviceId: null, model: 'bot-backup', providerId: 'src-c', effort: null, fastMode: false,
+      };
+      let groupCalls = 0;
+      const readGroup = vi.fn(async () => {
+        groupCalls += 1;
+        if (mode === 'exhausted-after-group-candidate-fails' && groupCalls === 1) {
+          return { candidate: groupCandidate, labels: { from: 'A', to: 'B' } };
+        }
+        return { candidate: null };
+      });
+      const readBot = vi.fn(async () => ({ isBot: true, candidate: botBackup }));
+      const apply = vi.fn(async (_sid: string, model: string, ..._rest: unknown[]) => {
+        if (model === 'group-b') throw new Error('group source B failed to apply');
+        return { deferred: false, superseded: false };
+      });
+      const fallback = createSessionRuntimeFallback({
+        maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+        readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+        canApplyAutomaticRuntimeSelection: () => true,
+        readBotFallbackCandidate: readBot,
+        readModelGroupFallbackCandidate: readGroup,
+        readSessionAgentDeviceId: async () => null,
+        readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+        getDesktopProviderService: vi.fn() as never,
+        pendingSessionRuntimeFallbackRebuilds: new Map(),
+        applySessionRuntimeSelection: apply as never,
+        getPendingCredentialSwitchTarget: () => null,
+        clearPendingCredentialSwitchForSession: vi.fn(),
+        broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+        agentSwitchDeps: {} as never,
+        performSessionAgentSwitch: vi.fn() as never,
+        runtimeSelectionRequiresModelWindowConfirmation: () => false,
+        log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      });
+
+      const result = await fallback(id, 1, 1, true, () => true, {
+        accountUnavailable: true,
+        hasImages: false,
+      });
+      expect(result).toEqual({ session: null, outcome: 'switched' });
+      expect(apply).toHaveBeenLastCalledWith(
+        id,
+        'bot-backup',
+        'src-c',
+        expect.anything(),
+        expect.objectContaining({
+          routeChangeAttribution: expect.objectContaining({ by: 'fallback' }),
+        }),
+      );
+      expect(apply.mock.calls.at(-1)?.[4]).not.toHaveProperty('persistRoute', true);
+    },
+  );
 });

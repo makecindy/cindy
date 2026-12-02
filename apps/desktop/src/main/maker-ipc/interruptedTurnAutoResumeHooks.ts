@@ -115,7 +115,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       : item && modelGroupInputs?.get(item.createOpts) === 'enabled'
       ? modelGroupFailureScope(signals) !== null
       : isInterruptedTurnError(signals) ||
-        (!!item && botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals));
+        (!!item &&
+          modelGroupInputs?.get(item.createOpts) !== 'disabled' &&
+          botFallbackInputs.has(item.createOpts) &&
+          isBotCandidateUnavailable(signals));
   // Every candidate can get two retries plus one attempt to move to the next candidate or surface exhaustion.
   // Keep a hard cap even if an upstream that keeps interrupting also produces output between failures.
   const modelGroupEpisodeLimit = MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);

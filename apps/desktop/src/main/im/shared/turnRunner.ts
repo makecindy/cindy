@@ -182,12 +182,14 @@ import {
   turnRetryNotice,
 } from './turnRetryNotice';
 import {
-  decideChannelOverloadRecovery,
+  decideChannelFallbackRecovery,
   formatChannelOverloadRetryNotice,
-  formatChannelOverloadSwitchNotice,
+  formatChannelSourceSwitchNotice,
+  isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
 } from './overloadAutoRetry';
+import type { ModelGroupSwitchCause } from '../../maker-ipc/botCandidateRecovery.js';
 import type {
   ChannelModelGroupOverloadFallbackOptions,
   ChannelModelGroupOverloadFallbackResult,
@@ -810,7 +812,7 @@ export interface ImTurnRunnerDeps {
    */
   acquirePendingAgentSwitch?: (
     sessionId: string,
-    opts?: { channelOwned?: boolean },
+    opts?: { channelOwned?: boolean; hasImages?: boolean },
   ) => Promise<() => void>;
   /** 渠道默认跟随: 发送前授权检查按真实会跑的路由判断; 未接线的任务接线前先对齐。 */
   channelDefaultRoute?: Pick<ImChannelDefaultRouteSync, 'previewSwitchTarget' | 'syncBeforeWiring'>;
@@ -818,8 +820,10 @@ export interface ImTurnRunnerDeps {
   companion?: ImCompanionRouteDeps;
   /** 同池是否存在另一个此刻可接手该任务的健康账号（用于过载立即切号重试）。 */
   canSwitchAccount?: (sessionId: string) => Promise<boolean>;
-  /** 会话是否绑定了开启自动换源的智能路由（用于过载按 model-groups.md §4.1 换源）。 */
+  /** 会话是否绑定了开启自动换源的智能路由（用于按 model-groups.md §4.1 换源）。 */
   canUseModelGroupOverloadFallback?: (sessionId: string) => Promise<boolean>;
+  /** 会话是否属于伙伴会话（未绑智能路由时允许回落伙伴静态备用链）。 */
+  canUseBotRuntimeFallback?: (sessionId: string) => Promise<boolean>;
   /**
    * 上游容量过载时按智能路由切换到下一个可用来源（Desktop / Host 共用）。
    * 调用方必须在未持有 send 锁时调用。
@@ -1380,6 +1384,7 @@ export function createTurnRunner(
             coldWiringVendorOptions.set(id, adapter.buildVendorOptions(userId, target.scopeKey));
           release = await deps.acquirePendingAgentSwitch(id, {
             channelOwned: !target.attached && !target.notificationReply && !target.botOwned,
+            ...(attachments.some((att) => att.kind === 'image') ? { hasImages: true } : {}),
           });
           const current = await repo.peekSessionById(id);
           if (!current) throw new Error(`session ${id} missing after cold route preparation`);
@@ -2037,6 +2042,7 @@ export function createTurnRunner(
           releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
             // 伙伴任务跟随伙伴模型链, 不对齐渠道默认。
             channelOwned: !state.attached && !item.turn.notificationReply && !state.botLane,
+            ...(item.attachments.some((att) => att.kind === 'image') ? { hasImages: true } : {}),
           });
         } finally {
           expectedSessionCloses.delete(rowId);
@@ -2383,8 +2389,99 @@ export function createTurnRunner(
         source: `${channel}-runner`,
         context: buildSendContext(rowId),
       });
+      const tryStartupFallback = async (
+        startupErrData: unknown,
+        startupReason?: string | null,
+      ): Promise<boolean> => {
+        if (
+          !deps.tryModelGroupOverloadFallback ||
+          item.turn.stopRequested ||
+          state.disposalIntent ||
+          !isChannelFallbackCandidateError(startupErrData, startupReason)
+        ) {
+          return false;
+        }
+        const [modelGroupAutoSwitch, botFallback] = await Promise.all([
+          deps.canUseModelGroupOverloadFallback
+            ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
+            : Promise.resolve(false),
+          deps.canUseBotRuntimeFallback
+            ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
+            : Promise.resolve(false),
+        ]);
+        const decision = decideChannelFallbackRecovery({
+          errorData: startupErrData,
+          errorReason: startupReason,
+          sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
+          totalAttempt: item.turn.overloadRetryCount,
+          hasOutput: false,
+          hadInTurnOverloadRetry: false,
+          canSwitchAccount: false,
+          modelGroupAutoSwitch,
+          botFallback,
+          fromStartupFailure: true,
+        });
+        if (decision.action !== 'switch-model-group') return false;
+        // 必须先释放当前持有的 send 锁，再调用 maybeApplySessionRuntimeFallback（内部需获取同一把锁）。
+        releaseAgentSwitchLock();
+        releaseAgentSwitchLock = (): void => {};
+        const hasImages =
+          item.attachments.some((att) => att.kind === 'image') ||
+          (Array.isArray(item.userMessage.content) &&
+            item.userMessage.content.some((block) => block.type === 'image'));
+        const suppression = { expectedSession: state.makerSession, anyForSession: true };
+        expectedSessionCloses.set(rowId, suppression);
+        let fallbackResult: ChannelModelGroupOverloadFallbackResult;
+        try {
+          fallbackResult = await deps.tryModelGroupOverloadFallback(rowId, {
+            hasImages,
+            accountUnavailable: decision.accountUnavailable,
+            providerGroupExhausted: decision.providerGroupExhausted,
+            fallbackReason: decision.cause,
+            allowBotFallback: decision.allowBotFallback,
+            isCurrent: () =>
+              sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
+          });
+        } catch (fallbackErr) {
+          log.warn(
+            `[${channel}/turn] startup Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+          );
+          return false;
+        } finally {
+          expectedSessionCloses.delete(rowId);
+        }
+        if (
+          fallbackResult.outcome !== 'switched' ||
+          sessionStates.get(rowId) !== state ||
+          item.turn.stopRequested ||
+          state.disposalIntent
+        ) {
+          return false;
+        }
+        item.turn.overloadRetryCount += 1;
+        item.turn.sameSourceOverloadRetryCount = 0;
+        releaseTurnInteractionRoute(item.turn, 'overload_retry');
+        item.turn.releaseHeadlessSetupTurn?.();
+        item.turn.releaseHeadlessSetupTurn = null;
+        if (setActivityNotice(item.turn.presenter.activity, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause))) {
+          ensureActivityTicker(item.turn);
+          void ensureStreamingHandle(item.turn).then((h) => h?.replace(composeStreamingView(item.turn)));
+        }
+        const idx = state.queue.indexOf(item.turn);
+        if (idx >= 0) state.queue.splice(idx, 1);
+        return true;
+      };
       if (!outcome.dispatched) {
         if (turnChangeSetStarted) clearPendingTurnChangeSets(rowId);
+        const rejected = !sendResult.accepted ? sendResult : null;
+        const startupErrorData = {
+          reason: outcome.reason,
+          message: typeof rejected?.diagnostic === 'string' ? rejected.diagnostic : outcome.reason,
+          ...(rejected?.upstreamStatus !== undefined ? { errorStatus: rejected.upstreamStatus } : {}),
+        };
+        if (await tryStartupFallback(startupErrorData, outcome.reason)) {
+          return await dispatchQueuedSend(state, userId, item);
+        }
         await handleSendPreDispatchFailure(state, userId, {
           turn: item.turn,
           source: outcome.source,
@@ -2473,6 +2570,81 @@ export function createTurnRunner(
         await notifyQueuedPosition(userId, item, 1);
         armDispatchRetry(state, userId);
         return { kind: 'busy', reason: 'queued_internally' };
+      }
+      if (
+        failureSource === 'session.send' &&
+        deps.tryModelGroupOverloadFallback &&
+        !item.turn.stopRequested &&
+        !state.disposalIntent &&
+        isChannelFallbackCandidateError(err, normalized.reason)
+      ) {
+        const [modelGroupAutoSwitch, botFallback] = await Promise.all([
+          deps.canUseModelGroupOverloadFallback
+            ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
+            : Promise.resolve(false),
+          deps.canUseBotRuntimeFallback
+            ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
+            : Promise.resolve(false),
+        ]);
+        const decision = decideChannelFallbackRecovery({
+          errorData: err,
+          errorReason: normalized.reason,
+          sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
+          totalAttempt: item.turn.overloadRetryCount,
+          hasOutput: false,
+          hadInTurnOverloadRetry: false,
+          canSwitchAccount: false,
+          modelGroupAutoSwitch,
+          botFallback,
+          fromStartupFailure: true,
+        });
+        if (decision.action === 'switch-model-group') {
+          releaseAgentSwitchLock();
+          releaseAgentSwitchLock = (): void => {};
+          const hasImages =
+            item.attachments.some((att) => att.kind === 'image') ||
+            (Array.isArray(item.userMessage.content) &&
+              item.userMessage.content.some((block) => block.type === 'image'));
+          const suppression = { expectedSession: state.makerSession, anyForSession: true };
+          expectedSessionCloses.set(rowId, suppression);
+          let fallbackResult: ChannelModelGroupOverloadFallbackResult | null = null;
+          try {
+            fallbackResult = await deps.tryModelGroupOverloadFallback(rowId, {
+              hasImages,
+              accountUnavailable: decision.accountUnavailable,
+              providerGroupExhausted: decision.providerGroupExhausted,
+              fallbackReason: decision.cause,
+              allowBotFallback: decision.allowBotFallback,
+              isCurrent: () =>
+                sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
+            });
+          } catch (fallbackErr) {
+            log.warn(
+              `[${channel}/turn] send-exception Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+            );
+          } finally {
+            expectedSessionCloses.delete(rowId);
+          }
+          if (
+            fallbackResult?.outcome === 'switched' &&
+            sessionStates.get(rowId) === state &&
+            !item.turn.stopRequested &&
+            !state.disposalIntent
+          ) {
+            item.turn.overloadRetryCount += 1;
+            item.turn.sameSourceOverloadRetryCount = 0;
+            releaseTurnInteractionRoute(item.turn, 'overload_retry');
+            item.turn.releaseHeadlessSetupTurn?.();
+            item.turn.releaseHeadlessSetupTurn = null;
+            if (setActivityNotice(item.turn.presenter.activity, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause))) {
+              ensureActivityTicker(item.turn);
+              void ensureStreamingHandle(item.turn).then((h) => h?.replace(composeStreamingView(item.turn)));
+            }
+            const idx = state.queue.indexOf(item.turn);
+            if (idx >= 0) state.queue.splice(idx, 1);
+            return await dispatchQueuedSend(state, userId, item);
+          }
+        }
       }
       await handleSendPreDispatchFailure(state, userId, {
         turn: item.turn,
@@ -3540,8 +3712,14 @@ export function createTurnRunner(
             !turn.overloadRetryPending &&
             !turn.overloadRetryTimer &&
             turn.overloadRetryItem &&
-            isChannelOverloadError(event.data) &&
-            (isChannelOverloadRetryable(event.data) || Boolean(deps.canUseModelGroupOverloadFallback))
+            (
+              (isChannelOverloadError(event.data) &&
+                (isChannelOverloadRetryable(event.data) ||
+                  Boolean(deps.canUseModelGroupOverloadFallback) ||
+                  Boolean(deps.canUseBotRuntimeFallback))) ||
+              (isChannelFallbackCandidateError(event.data) &&
+                (Boolean(deps.canUseModelGroupOverloadFallback) || Boolean(deps.canUseBotRuntimeFallback)))
+            )
           ) {
             void tryScheduleOverloadRetry(state, userId, turn, event.data);
             return;
@@ -4519,10 +4697,13 @@ export function createTurnRunner(
     turn.overloadRetryPending = true;
     turn.overloadRetryGeneration += 1;
     const generation = turn.overloadRetryGeneration;
-    const [canSwitchAccount, modelGroupAutoSwitch] = await Promise.all([
+    const [canSwitchAccount, modelGroupAutoSwitch, botFallback] = await Promise.all([
       deps.canSwitchAccount ? deps.canSwitchAccount(rowId).catch(() => false) : Promise.resolve(false),
       deps.canUseModelGroupOverloadFallback
         ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
+        : Promise.resolve(false),
+      deps.canUseBotRuntimeFallback
+        ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
         : Promise.resolve(false),
     ]);
     if (
@@ -4534,7 +4715,7 @@ export function createTurnRunner(
     ) {
       return;
     }
-    const decision = decideChannelOverloadRecovery({
+    const decision = decideChannelFallbackRecovery({
       errorData: errData,
       sameSourceAttempt: turn.sameSourceOverloadRetryCount,
       totalAttempt: turn.overloadRetryCount,
@@ -4542,6 +4723,7 @@ export function createTurnRunner(
       hadInTurnOverloadRetry: turn.hadInTurnOverloadRetry,
       canSwitchAccount,
       modelGroupAutoSwitch,
+      botFallback,
     });
     if (decision.action === 'stop') {
       turn.overloadRetryPending = false;
@@ -4555,11 +4737,15 @@ export function createTurnRunner(
     turn.overloadRetryCount += 1;
     if (decision.action === 'switch-model-group') {
       log.warn(
-        `[${channel}/turn] hit upstream-overload; switching Smart Routing source (session=...${rowId.slice(-8)}, totalAttempt=${turn.overloadRetryCount}/${decision.maxTotalAttempts}, hasOutput=${turn.hadOutput})`,
+        `[${channel}/turn] switching Smart Routing/companion source (session=...${rowId.slice(-8)}, cause=${decision.cause}, totalAttempt=${turn.overloadRetryCount}/${decision.maxTotalAttempts}, hasOutput=${turn.hadOutput})`,
       );
       void executeOverloadRetryAsync(state, userId, turn, errData, generation, {
         mode: 'switch-model-group',
         maxAttempts: decision.maxTotalAttempts,
+        accountUnavailable: decision.accountUnavailable,
+        providerGroupExhausted: decision.providerGroupExhausted,
+        cause: decision.cause,
+        allowBotFallback: decision.allowBotFallback,
       });
       return;
     }
@@ -4588,7 +4774,14 @@ export function createTurnRunner(
     turn: TurnState,
     errData: unknown,
     generation: number,
-    plan: { mode: 'retry-same-source' | 'switch-model-group'; maxAttempts: number },
+    plan: {
+      mode: 'retry-same-source' | 'switch-model-group';
+      maxAttempts: number;
+      accountUnavailable?: boolean;
+      providerGroupExhausted?: boolean;
+      cause?: ModelGroupSwitchCause;
+      allowBotFallback?: boolean;
+    },
   ): Promise<void> {
     const rowId = state.makerSession.id;
     const isStillCurrent = (): boolean =>
@@ -4626,6 +4819,10 @@ export function createTurnRunner(
                 ...(!turn.hadOutput && item.prePersistedUserMessage?.clientId
                   ? { retryClientId: item.prePersistedUserMessage.clientId }
                   : {}),
+                ...(plan.accountUnavailable ? { accountUnavailable: true } : {}),
+                ...(plan.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+                ...(plan.cause && plan.cause !== 'overload' ? { fallbackReason: plan.cause } : {}),
+                ...(plan.allowBotFallback ? { allowBotFallback: true } : {}),
                 isCurrent: isStillCurrent,
               })
             : { outcome: 'unchanged' };
@@ -4643,7 +4840,10 @@ export function createTurnRunner(
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        if (sourceSwitch && setActivityNotice(turn.presenter.activity, formatChannelOverloadSwitchNotice(sourceSwitch))) {
+        if (
+          sourceSwitch &&
+          setActivityNotice(turn.presenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, plan.cause ?? 'overload'))
+        ) {
           ensureActivityTicker(turn);
           void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
         }
@@ -4826,7 +5026,7 @@ export function createTurnRunner(
                       agentSwitch: {
                         from: sourceSwitch.from,
                         to: sourceSwitch.to,
-                        cause: 'overload' as const,
+                        cause: plan.cause ?? ('overload' as const),
                       },
                     },
                   }
