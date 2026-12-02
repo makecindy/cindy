@@ -96,6 +96,18 @@ async function deleteLocalUris(uris: readonly string[]): Promise<void> {
   )));
 }
 
+/** Expo creates fresh files in these cache subdirectories; never delete provider/original URIs. */
+async function deletePickerCacheCopies(uris: readonly string[], directory: 'DocumentPicker' | 'ImagePicker'): Promise<void> {
+  if (!FileSystem.cacheDirectory) return;
+  const prefix = `${FileSystem.cacheDirectory}${directory}/`;
+  await deleteLocalUris(uris.filter((uri) => {
+    if (!uri.startsWith(prefix)) return false;
+    const file = uri.slice(prefix.length);
+    // Native copies have generated leaf names. Reject directories and encoded/path traversal.
+    return file !== '.' && file !== '..' && /^[^/\\%?#]+$/.test(file);
+  }));
+}
+
 export interface UseMobileLocalAttachmentsResult {
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
@@ -497,6 +509,7 @@ export function useMobileLocalAttachments(
   const addImages = async (source: 'library' | 'camera'): Promise<void> => {
     const begun = beginPick();
     if (!begun) return;
+    let unclaimedPickerUris: string[] = [];
     try {
       // iOS 模拟器无相机:不拦截会在原生层直接崩进程(见 isCameraUnavailableOnSimulator)。
       if (source === 'camera'
@@ -550,8 +563,9 @@ export function useMobileLocalAttachments(
           quality: 1,
           selectionLimit: begun.remainingSlots,
         });
-      if (!isAttachmentScopeActive()) return;
       if (picked.canceled) return;
+      unclaimedPickerUris = picked.assets.map((asset) => asset.uri.trim());
+      if (!isAttachmentScopeActive()) return;
 
       const limit = Math.max(0, Math.min(begun.remainingSlots, getRemainingSlots()));
       if (picked.assets.length > limit) {
@@ -572,10 +586,12 @@ export function useMobileLocalAttachments(
       // 立即入 pending 托盘(不先 await token):token 等待窗里任务已可被 waitForIdle 看到,
       // composer 抢发会等它落定而不是丢图;token 由任务开跑时自行等待(拿不到→该任务失败报错)。
       enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
+      unclaimedPickerUris = unclaimedPickerUris.slice(limit);
       optionsRef.current.onPicked?.();
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
+      void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
       pickerBusyRef.current = false;
     }
   };
@@ -583,13 +599,15 @@ export function useMobileLocalAttachments(
   const addDocument = async (): Promise<void> => {
     const begun = beginPick();
     if (!begun) return;
+    let unclaimedPickerUris: string[] = [];
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
         multiple: false,
       });
-      if (!isAttachmentScopeActive()) return;
       if (picked.canceled) return;
+      unclaimedPickerUris = picked.assets.map((asset) => asset.uri.trim());
+      if (!isAttachmentScopeActive()) return;
 
       const asset = picked.assets?.[0];
       const uri = asset?.uri?.trim();
@@ -614,10 +632,12 @@ export function useMobileLocalAttachments(
         size,
         mimeType: asset.mimeType || undefined,
       }], { token: optionsRef.current.getAccessToken() });
+      unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
+      void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
       pickerBusyRef.current = false;
     }
   };
