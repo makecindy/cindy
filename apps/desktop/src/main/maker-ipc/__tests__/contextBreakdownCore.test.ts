@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../../shared/toolResultPersistCap.js';
 import {
   cleanSingleLinePreview,
   computeContextBreakdown,
@@ -321,7 +322,7 @@ Please help me optimize this function.`;
         messages,
       });
 
-      const systemCatHigh = resultHigh.categories.find((c) => c.key === 'system')!;
+      const systemCatHigh = resultHigh.categories.find((c) => c.key === 'unattributed')!;
       expect(systemCatHigh.estimatedTokens).toBe(5000);
       expect(systemCatHigh.itemCount).toBe(1);
       expect(resultHigh.totalBasisTokens).toBe(reportedHigh);
@@ -340,7 +341,7 @@ Please help me optimize this function.`;
         messages,
       });
 
-      const systemCatLow = resultLow.categories.find((c) => c.key === 'system')!;
+      const systemCatLow = resultLow.categories.find((c) => c.key === 'unattributed')!;
       expect(systemCatLow.estimatedTokens).toBe(0);
       expect(systemCatLow.itemCount).toBe(0);
       expect(resultLow.totalBasisTokens).toBe(visibleTokens);
@@ -353,7 +354,7 @@ Please help me optimize this function.`;
         messages,
       });
 
-      const systemCatZero = resultZero.categories.find((c) => c.key === 'system')!;
+      const systemCatZero = resultZero.categories.find((c) => c.key === 'unattributed')!;
       expect(systemCatZero.estimatedTokens).toBe(0);
       expect(resultZero.totalBasisTokens).toBe(visibleTokens);
     });
@@ -435,6 +436,123 @@ Please help me optimize this function.`;
         expect(result.sessionId).toBe('session-malformed');
         expect(result.estimatedVisibleTokens).toBeGreaterThanOrEqual(0);
       }).not.toThrow();
+    });
+
+    it('respects context_rebuild boundary, detects truncated tool results, and counts process media (#14210 regression)', () => {
+      const messages: ContextBreakdownMessageRow[] = [
+        // 1. Pre-rebuild huge message: 50,000 characters (~12,500 tokens), must NOT appear in topItems or visible categories
+        {
+          id: 'pre-rebuild-huge',
+          clientId: 'client-pre-huge',
+          role: 'user',
+          content: 'X'.repeat(50_000),
+          createdAt: 100,
+        },
+        // 2. context_rebuild marker with short handoff summary
+        {
+          id: 'rebuild-marker',
+          clientId: 'client-rebuild',
+          role: 'context_rebuild',
+          content: JSON.stringify({
+            handoff: 'Previous conversation summarized: user worked on optimization.',
+            reason: 'context-overflow',
+          }),
+          createdAt: 200,
+        },
+        // 3. Post-rebuild tool_use + truncated >8K tool_result
+        {
+          id: 'tu-1',
+          clientId: 'client-tu-1',
+          role: 'tool_use',
+          toolUseId: 'call_bash_1',
+          content: JSON.stringify({ toolName: 'bash', input: { command: 'cat /var/log/syslog' } }),
+          createdAt: 300,
+        },
+        {
+          id: 'tr-1',
+          clientId: 'client-tr-1',
+          role: 'tool_result',
+          toolUseId: 'call_bash_1',
+          // Truncated tool result text ending with the exact 8K truncation suffix
+          content: 'log entry line\n'.repeat(500) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX,
+          createdAt: 400,
+        },
+        // 4. Post-rebuild tool_use + tool_result with cindy_process_media screenshot
+        {
+          id: 'tu-2',
+          clientId: 'client-tu-2',
+          role: 'tool_use',
+          toolUseId: 'call_screen_2',
+          content: JSON.stringify({ toolName: 'screenshot', input: { window: 'main' } }),
+          createdAt: 500,
+        },
+        {
+          id: 'tr-2',
+          clientId: 'client-tr-2',
+          role: 'tool_result',
+          toolUseId: 'call_screen_2',
+          content: JSON.stringify({
+            text: 'Screenshot captured successfully',
+            cindy_process_media: [
+              {
+                kind: 'image',
+                url: 'cindy-media://blobs/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789.png',
+              },
+            ],
+          }),
+          createdAt: 600,
+        },
+      ];
+
+      const reportedContextTokens = 30_000;
+      const result = computeContextBreakdown({
+        sessionId: 'session-rebuild-truncated',
+        reportedContextTokens,
+        reportedContextWindow: 200_000,
+        messages,
+      });
+
+      // Flags
+      expect(result.hasContextRebuild).toBe(true);
+      expect(result.hasTruncatedToolResults).toBe(true);
+
+      // Pre-rebuild huge message excluded from visible message count (only 4 post-rebuild messages: tu-1, tr-1, tu-2, tr-2)
+      expect(result.messageCount).toBe(4);
+
+      // Pre-rebuild huge message must NOT appear in topItems
+      expect(result.topItems.some((it) => it.clientId === 'client-pre-huge')).toBe(false);
+      // context_rebuild marker must NOT appear in topItems
+      expect(result.topItems.some((it) => it.clientId === 'client-rebuild')).toBe(false);
+
+      // User category must have 0 tokens because the only user message was pre-rebuild!
+      const userCat = result.categories.find((c) => c.key === 'user')!;
+      expect(userCat.estimatedTokens).toBe(0);
+
+      // Tool result tr-1 must be marked as truncated in topItems and paired to tu-1 clientId
+      const truncatedToolItem = result.topItems.find(
+        (it) => it.clientId === 'client-tu-1' && it.role === 'tool_result',
+      );
+      expect(truncatedToolItem).toBeDefined();
+      expect(truncatedToolItem!.truncated).toBe(true);
+      expect(truncatedToolItem!.label).toBe('Bash');
+
+      // Tool result tr-2 with screenshot must be counted in media category, mediaCount >= 1, and paired to tu-2 clientId
+      const mediaCat = result.categories.find((c) => c.key === 'media')!;
+      expect(mediaCat.estimatedTokens).toBeGreaterThanOrEqual(TOKENS_PER_IMAGE);
+      expect(mediaCat.itemCount).toBeGreaterThanOrEqual(1);
+
+      const screenshotItem = result.topItems.find(
+        (it) => it.clientId === 'client-tu-2' && it.role === 'tool_result',
+      );
+      expect(screenshotItem).toBeDefined();
+      expect(screenshotItem!.category).toBe('media');
+      expect(screenshotItem!.mediaCount).toBe(1);
+
+      // The delta between reportedContextTokens (30,000) and visible tokens is attributed to 'unattributed'
+      const unattributedCat = result.categories.find((c) => c.key === 'unattributed')!;
+      expect(unattributedCat.estimatedTokens).toBe(reportedContextTokens - result.estimatedVisibleTokens);
+      expect(unattributedCat.estimatedTokens).toBeGreaterThan(0);
+      expect(result.totalBasisTokens).toBe(reportedContextTokens);
     });
   });
 });

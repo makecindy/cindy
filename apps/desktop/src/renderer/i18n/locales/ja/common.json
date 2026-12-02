@@ -19475,12 +19475,14 @@
       "breakdownTitle": "内訳",
       "breakdownEstimated": "推定値",
       "breakdownTopItems": "主な消費項目",
-      "breakdownNote": "カテゴリ別の数値はローカル履歴に基づく推定値です。総トークン数はモデルランタイムの報告に準拠します。",
+      "breakdownNote": "カテゴリおよび上位項目の数値はローカル履歴に基づく推定値です。総トークン数はモデルランタイムの報告に準拠します。",
       "breakdownCategoryUser": "ユーザー",
       "breakdownCategoryAssistant": "アシスタント",
       "breakdownCategoryTools": "ツール",
       "breakdownCategoryMedia": "メディア",
-      "breakdownCategorySystem": "システムオーバーヘッド",
+      "breakdownCategoryUnattributed": "未分類",
+      "breakdownTruncatedBadge": "切り詰め済み",
+      "breakdownTruncatedNote": "保存時に一部のツール出力が切り詰められたため、保存された断片のみで推定されています。未計上分は「未分類」に含まれます。",
       "breakdownJumpHint": "チャット内のメッセージへ移動"
     },
     "contextWindowBudget": {

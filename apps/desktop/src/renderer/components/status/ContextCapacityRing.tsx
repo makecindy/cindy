@@ -41,6 +41,7 @@ export function ContextCapacityRing({
   reportedOnly = false,
   verifiedContextWindow,
   deviceId,
+  remoteHostId,
   onCompact,
   providers,
   disabled,
@@ -56,6 +57,8 @@ export function ContextCapacityRing({
   reportedOnly?: boolean;
   verifiedContextWindow?: number | null;
   deviceId?: string;
+  /** SSH 远程会话所属 hostId(本机会话 undefined / null)。 */
+  remoteHostId?: string | null;
   onCompact?: () => void;
   providers?: ComponentProps<typeof ContextWindowBudgetChip>['providers'];
   disabled?: boolean;
@@ -227,10 +230,11 @@ export function ContextCapacityRing({
           </details>
         </div>
       )}
-      {sessionId && !reportedOnly && !deviceId && (
+      {sessionId && !reportedOnly && !deviceId && !remoteHostId && (
         <ContextBreakdownSection
           sessionId={sessionId}
           deviceId={deviceId}
+          remoteHostId={remoteHostId}
           contextTokens={usedTokens}
           contextWindow={contextWindow}
           inspectTrigger={contextInspection}

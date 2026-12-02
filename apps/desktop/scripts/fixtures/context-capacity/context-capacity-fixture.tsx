@@ -48,7 +48,7 @@ mountPage({
                 { key: 'assistant', estimatedTokens: 42_600, share: 0.1702, itemCount: 5 },
                 { key: 'tools', estimatedTokens: 112_840, share: 0.4509, itemCount: 6 },
                 { key: 'media', estimatedTokens: 22_400, share: 0.0895, itemCount: 2 },
-                { key: 'system', estimatedTokens: 54_000, share: 0.2158, itemCount: 1 },
+                { key: 'unattributed', estimatedTokens: 54_000, share: 0.2158, itemCount: 1 },
               ],
               topItems: [
                 {
@@ -93,6 +93,8 @@ mountPage({
                   createdAt: 1700000200000,
                 },
               ],
+              hasTruncatedToolResults: false,
+              hasContextRebuild: false,
               computedAt: Date.now(),
             }
           : null,

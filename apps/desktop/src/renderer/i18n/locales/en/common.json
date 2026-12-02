@@ -19576,12 +19576,14 @@
       "breakdownTitle": "Breakdown",
       "breakdownEstimated": "Estimated",
       "breakdownTopItems": "Top Items",
-      "breakdownNote": "Category figures are estimated from local history. Total tokens are reported by the model runtime.",
+      "breakdownNote": "Categories and top items are estimated from local history. Total tokens are reported by the model runtime.",
       "breakdownCategoryUser": "User",
       "breakdownCategoryAssistant": "Assistant",
       "breakdownCategoryTools": "Tools",
       "breakdownCategoryMedia": "Media",
-      "breakdownCategorySystem": "System overhead",
+      "breakdownCategoryUnattributed": "Unattributed",
+      "breakdownTruncatedBadge": "Truncated",
+      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
       "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {

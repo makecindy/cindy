@@ -48,7 +48,7 @@ describe('ContextBreakdownSection', () => {
       { key: 'assistant', estimatedTokens: 5_000, share: 0.25, itemCount: 3 },
       { key: 'tools', estimatedTokens: 7_000, share: 0.35, itemCount: 3 },
       { key: 'media', estimatedTokens: 0, share: 0, itemCount: 0 },
-      { key: 'system', estimatedTokens: 5_000, share: 0.25, itemCount: 1 },
+      { key: 'unattributed', estimatedTokens: 5_000, share: 0.25, itemCount: 1 },
     ],
     topItems: [
       {
@@ -73,10 +73,12 @@ describe('ContextBreakdownSection', () => {
         mediaCount: 3,
       },
     ],
+    hasTruncatedToolResults: false,
+    hasContextRebuild: false,
     computedAt: Date.now(),
   };
 
-  it('does not fetch when inspectTrigger === 0 or deviceId is set (remote graceful degradation)', () => {
+  it('does not fetch and renders nothing when inspectTrigger === 0, deviceId is set, or remoteHostId is set (remote graceful degradation)', () => {
     const { container, rerender } = render(
       <ContextBreakdownSection
         sessionId="session-123"
@@ -94,6 +96,20 @@ describe('ContextBreakdownSection', () => {
       <ContextBreakdownSection
         sessionId="session-123"
         deviceId="remote-device-456"
+        inspectTrigger={1}
+        contextTokens={10_000}
+        contextWindow={200_000}
+      />,
+    );
+
+    expect(mockGetContextBreakdown).not.toHaveBeenCalled();
+    expect(container.firstChild).toBeNull();
+
+    // With remoteHostId set (SSH remote session): should gracefully degrade and not invoke local IPC
+    rerender(
+      <ContextBreakdownSection
+        sessionId="session-123"
+        remoteHostId="ssh-host-789"
         inspectTrigger={1}
         contextTokens={10_000}
         contextWindow={200_000}
@@ -133,11 +149,11 @@ describe('ContextBreakdownSection', () => {
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownTitle')).toBeDefined();
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownEstimated')).toBeDefined();
 
-    // Renders active categories in legend (user, assistant, tools, system)
+    // Renders active categories in legend (user, assistant, tools, unattributed)
     expect(screen.getAllByText('ccAgent.contextRingPanel.breakdownCategoryUser').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownCategoryAssistant')).toBeDefined();
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownCategoryTools')).toBeDefined();
-    expect(screen.getByText('ccAgent.contextRingPanel.breakdownCategorySystem')).toBeDefined();
+    expect(screen.getByText('ccAgent.contextRingPanel.breakdownCategoryUnattributed')).toBeDefined();
     // Media with 0 estimatedTokens should not be in the active legend
     expect(queryByText('ccAgent.contextRingPanel.breakdownCategoryMedia')).toBeNull();
 
@@ -154,6 +170,41 @@ describe('ContextBreakdownSection', () => {
 
     expect(mockRequestChatTaskFocus).toHaveBeenCalledWith('session-123', 'client-tool-1');
     expect(mockOnJumpToMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders truncated badge on truncated top items and truncated note when hasTruncatedToolResults is true', async () => {
+    const truncatedBreakdown: ContextBreakdownResult = {
+      ...sampleBreakdown,
+      hasTruncatedToolResults: true,
+      topItems: [
+        {
+          clientId: 'client-tool-trunc',
+          category: 'tools',
+          role: 'tool_result',
+          label: 'Bash',
+          preview: 'first 8kb of output...',
+          estimatedTokens: 2_000,
+          share: 0.1,
+          createdAt: 1000,
+          truncated: true,
+        },
+      ],
+    };
+    mockGetContextBreakdown.mockResolvedValueOnce(truncatedBreakdown);
+
+    render(
+      <ContextBreakdownSection
+        sessionId="session-123"
+        inspectTrigger={1}
+        contextTokens={20_000}
+        contextWindow={200_000}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('ccAgent.contextRingPanel.breakdownTruncatedBadge')).toBeDefined();
+      expect(screen.getByText('ccAgent.contextRingPanel.breakdownTruncatedNote')).toBeDefined();
+    });
   });
 
   it('renders nothing when breakdown returns null or empty (totalBasisTokens === 0 && topItems.length === 0)', async () => {

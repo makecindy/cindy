@@ -10,6 +10,7 @@ import type {
 export interface ContextBreakdownSectionProps {
   sessionId: string;
   deviceId?: string;
+  remoteHostId?: string | null;
   contextTokens: number;
   contextWindow: number;
   inspectTrigger: number;
@@ -36,8 +37,8 @@ const CATEGORY_META: Record<
     labelKey: 'ccAgent.contextRingPanel.breakdownCategoryMedia',
     colorVar: 'var(--status-info)',
   },
-  system: {
-    labelKey: 'ccAgent.contextRingPanel.breakdownCategorySystem',
+  unattributed: {
+    labelKey: 'ccAgent.contextRingPanel.breakdownCategoryUnattributed',
     colorVar: 'var(--text-tertiary)',
   },
 };
@@ -45,6 +46,7 @@ const CATEGORY_META: Record<
 export function ContextBreakdownSection({
   sessionId,
   deviceId,
+  remoteHostId,
   contextTokens,
   contextWindow,
   inspectTrigger,
@@ -61,7 +63,7 @@ export function ContextBreakdownSection({
 
   useEffect(() => {
     // Only inspect local session when inspection is actively requested
-    if (deviceId || !sessionId || inspectTrigger <= 0) {
+    if (deviceId || remoteHostId || !sessionId || inspectTrigger <= 0) {
       return;
     }
 
@@ -91,10 +93,12 @@ export function ContextBreakdownSection({
     return () => {
       active = false;
     };
-  }, [sessionId, deviceId, contextTokens, contextWindow, inspectTrigger]);
+  }, [sessionId, deviceId, remoteHostId, contextTokens, contextWindow, inspectTrigger]);
 
   // Render nothing until valid breakdown data arrives (zero loading spinner / flicker)
   if (
+    deviceId ||
+    remoteHostId ||
     !breakdown ||
     breakdown.sessionId !== sessionId ||
     (breakdown.totalBasisTokens <= 0 && breakdown.topItems.length === 0)
@@ -212,6 +216,11 @@ export function ContextBreakdownSection({
                           ({item.mediaCount})
                         </span>
                       )}
+                      {item.truncated && (
+                        <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 font-medium text-[var(--text-tertiary)]">
+                          {t('ccAgent.contextRingPanel.breakdownTruncatedBadge')}
+                        </span>
+                      )}
                     </span>
                     <span className="shrink-0 text-11 tabular-nums text-[var(--text-secondary)]">
                       ~{formatTokenCount(item.estimatedTokens)} {pct}%
@@ -227,6 +236,13 @@ export function ContextBreakdownSection({
             })}
           </div>
         </div>
+      )}
+
+      {/* Partial-estimate note when tool outputs were truncated */}
+      {breakdown.hasTruncatedToolResults && (
+        <p className="text-11 leading-relaxed text-[var(--text-tertiary)]">
+          {t('ccAgent.contextRingPanel.breakdownTruncatedNote')}
+        </p>
       )}
 
       {/* Local estimate footer note */}

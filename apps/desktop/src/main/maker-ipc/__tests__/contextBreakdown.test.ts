@@ -139,7 +139,7 @@ describe('contextBreakdown service & IPC', () => {
 
     // Verify SQL query had no cleared_at condition when clearedAt is null
     const [sql] = h.mockDb.query.mock.calls[0];
-    expect(sql).toContain('WHERE session_id = ? AND rewind_at IS NULL AND role != \'context_rebuild\'');
+    expect(sql).toContain('WHERE session_id = ? AND (rewind_at IS NULL OR role = \'context_rebuild\')');
     expect(sql).not.toContain('created_at > ?');
   });
 

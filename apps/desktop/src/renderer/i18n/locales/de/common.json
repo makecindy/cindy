@@ -19578,12 +19578,14 @@
       "breakdownTitle": "Aufschlüsselung",
       "breakdownEstimated": "Geschätzt",
       "breakdownTopItems": "Hauptbestandteile",
-      "breakdownNote": "Kategoriewerte werden anhand des lokalen Verlaufs geschätzt. Die Gesamttokenanzahl wird von der Modell-Laufzeit gemeldet.",
+      "breakdownNote": "Kategoriewerte und Top-Einträge werden anhand des lokalen Verlaufs geschätzt. Die Gesamttokenanzahl wird von der Modell-Laufzeit gemeldet.",
       "breakdownCategoryUser": "Benutzer",
       "breakdownCategoryAssistant": "Assistent",
       "breakdownCategoryTools": "Werkzeuge",
       "breakdownCategoryMedia": "Medien",
-      "breakdownCategorySystem": "System-Overhead",
+      "breakdownCategoryUnattributed": "Nicht zugeordnet",
+      "breakdownTruncatedBadge": "Gekürzt",
+      "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
       "breakdownJumpHint": "Zur Nachricht im Chat springen"
     },
     "contextWindowBudget": {

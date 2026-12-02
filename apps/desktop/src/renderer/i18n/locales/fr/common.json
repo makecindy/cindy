@@ -19780,12 +19780,14 @@
       "breakdownTitle": "Répartition",
       "breakdownEstimated": "Estimation",
       "breakdownTopItems": "Éléments principaux",
-      "breakdownNote": "Les montants par catégorie sont estimés à partir de l'historique local. Le nombre total de jetons est rapporté par le moteur du modèle.",
+      "breakdownNote": "Les catégories et éléments principaux sont estimés à partir de l'historique local. Le nombre total de jetons est rapporté par le moteur du modèle.",
       "breakdownCategoryUser": "Utilisateur",
       "breakdownCategoryAssistant": "Assistant",
       "breakdownCategoryTools": "Outils",
       "breakdownCategoryMedia": "Médias",
-      "breakdownCategorySystem": "Surcoût système",
+      "breakdownCategoryUnattributed": "Non attribué",
+      "breakdownTruncatedBadge": "Tronqué",
+      "breakdownTruncatedNote": "Certaines sorties d'outils enregistrées ont été tronquées et sont partiellement estimées; l'utilisation restante à l'exécution est indiquée sous Non attribué.",
       "breakdownJumpHint": "Aller au message dans la discussion"
     },
     "contextWindowBudget": {

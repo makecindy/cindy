@@ -19780,12 +19780,14 @@
       "breakdownTitle": "Desglose",
       "breakdownEstimated": "Estimado",
       "breakdownTopItems": "Elementos principales",
-      "breakdownNote": "Las cifras por categoría se estiman a partir del historial local. Los tokens totales son reportados por el entorno del modelo.",
+      "breakdownNote": "Las categorías y elementos principales se estiman a partir del historial local. Los tokens totales son reportados por el entorno del modelo.",
       "breakdownCategoryUser": "Usuario",
       "breakdownCategoryAssistant": "Asistente",
       "breakdownCategoryTools": "Herramientas",
       "breakdownCategoryMedia": "Medios",
-      "breakdownCategorySystem": "Sobrecarga del sistema",
+      "breakdownCategoryUnattributed": "No atribuido",
+      "breakdownTruncatedBadge": "Truncado",
+      "breakdownTruncatedNote": "Algunas salidas de herramientas guardadas se truncaron y se estiman parcialmente; el uso restante en ejecución se muestra en No atribuido.",
       "breakdownJumpHint": "Ir al mensaje en el chat"
     },
     "contextWindowBudget": {
