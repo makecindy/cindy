@@ -35,6 +35,13 @@ const UPSTREAM_STATUS_SUFFIX_RE =
 const ANCHORED_UPSTREAM_SAFETY_TEXT_RE =
   /^(?:this request was flagged for (?:possible|potential) (?:cybersecurity|cbrn|biological|biosecurity) risk(?:\b|$)|output blocked by content filtering policy(?:\b|$)|(?:invalid prompt:\s*)?(?:your prompt|this request|the response|the output) (?:was )?(?:rejected as a result of our safety system|blocked by our safety system|flagged as potentially violating our usage polic(?:y|ies)|violates our usage polic(?:y|ies))(?:\b|$)|openai(?:'s)? safety system (?:has )?blocked the output stream\b[^\r\n]*\bsafety_violation\b|\[?(?:content_policy_violation|moderation_blocked|cyber_policy_violation|misalignment_policy_violation)\]?(?:\s*[:—.-]|$)|(?:the )?response was blocked due to (?:safety|prohibited content)(?:\b|$)|FinishReason\.SAFETY(?:\b|$))/i;
 
+export const TLS_CERTIFICATE_ERROR_REASON = 'tls-certificate-error';
+
+export function isTlsCertificateError(message: string, reason?: unknown): boolean {
+  return reason === TLS_CERTIFICATE_ERROR_REASON ||
+    /\b(?:UNABLE_TO_GET_ISSUER_CERT(?:_LOCALLY)?|UNABLE_TO_VERIFY_LEAF_SIGNATURE|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|CERT_UNTRUSTED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|ERR_TLS_CERT_ALTNAME_INVALID|unable to get local issuer certificate)\b/i.test(message);
+}
+
 function unwrapUpstreamErrorBody(sample: string): string {
   const withoutSuffix = sample.trim().replace(UPSTREAM_STATUS_SUFFIX_RE, '').trim();
   return withoutSuffix.replace(UPSTREAM_ERROR_WRAPPER_PREFIX_RE, '').trim();

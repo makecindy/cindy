@@ -4,6 +4,7 @@ import {
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
   parseGeminiInputRateLimit,
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
@@ -193,6 +194,7 @@ export function localizeAgentError(
     return i18n.t(TOOL_LOOP_I18N_KEYS[toolLoop.kind], { count: toolLoop.count });
   }
   if (message.startsWith('provider-rejected-before-dispatch:')) return null;
+  if (isTlsCertificateError(message, reason)) return i18n.t('session.tail.certificateError');
   if (isMobileStreamInterruptedError(message, reason)) {
     return provider
       ? i18n.t(retry ? 'session.tail.streamInterruptedRetryWithProvider' : 'session.tail.streamInterruptedWithProvider', { provider })

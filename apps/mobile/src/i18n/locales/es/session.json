@@ -688,6 +688,7 @@
     "overloadBusyRetryWithProvider": "{{provider}} está ocupado temporalmente y sin capacidad disponible. Toca «Reintentar» o cambia de modelo.",
     "streamInterruptedRetry": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Toca «Reintentar».",
     "streamInterruptedRetryWithProvider": "La respuesta de {{provider}} se interrumpió a mitad de transmisión. Toca «Reintentar».",
+    "certificateError": "No se pudo verificar el certificado. Comprueba que el nombre de host de la URL base coincida con el certificado, así como la cadena de certificados y la configuración de confianza de la CA de tu organización.",
     "networkUnreachable": "Error de red: el servicio no está disponible temporalmente.",
     "networkUnreachableRetry": "Error de red: el servicio no está disponible temporalmente. Toca «Reintentar».",
     "upstreamStatusError": "El servicio del proveedor de modelos devolvió un error (HTTP {{status}}). Esta respuesta no se completó.",

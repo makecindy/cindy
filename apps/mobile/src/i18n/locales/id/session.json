@@ -687,6 +687,7 @@
     "overloadBusyRetryWithProvider": "{{provider}} sedang sibuk dan untuk sementara tidak memiliki kapasitas yang tersedia. Ketuk Coba lagi atau beralih ke model lain.",
     "streamInterruptedRetry": "Aliran balasan dari Penyedia model terputus sebelum respons selesai. Ketuk Coba lagi untuk mencoba kembali.",
     "streamInterruptedRetryWithProvider": "Aliran balasan dari {{provider}} terputus sebelum respons selesai. Ketuk Coba lagi untuk mencoba kembali.",
+    "certificateError": "Verifikasi sertifikat gagal. Periksa apakah hostname URL dasar cocok dengan sertifikat, serta rantai sertifikat dan konfigurasi kepercayaan CA organisasi kamu.",
     "networkUnreachable": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau.",
     "networkUnreachableRetry": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau. Ketuk Coba lagi untuk mencoba kembali.",
     "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",

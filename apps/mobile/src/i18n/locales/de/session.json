@@ -685,6 +685,7 @@
     "overloadBusyRetryWithProvider": "{{provider}} ist vorübergehend ausgelastet und hat keine freie Kapazität. Tippe auf „Erneut versuchen“ oder wechsle das Modell.",
     "streamInterruptedRetry": "Die Antwortübertragung des Modellanbieters wurde unterbrochen. Tippe auf „Erneut versuchen“.",
     "streamInterruptedRetryWithProvider": "Die Antwortübertragung von {{provider}} wurde unterbrochen. Tippe auf „Erneut versuchen“.",
+    "certificateError": "Die Zertifikatsprüfung ist fehlgeschlagen. Prüfe, ob der Hostname der Basis-URL zum Zertifikat passt, sowie die Zertifikatskette und die CA-Vertrauenseinstellungen deiner Organisation.",
     "networkUnreachable": "Netzwerkfehler: Der Dienst ist vorübergehend nicht erreichbar.",
     "networkUnreachableRetry": "Netzwerkfehler: Der Dienst ist vorübergehend nicht erreichbar. Tippe auf „Erneut versuchen“.",
     "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",

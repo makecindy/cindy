@@ -631,3 +631,13 @@ it.each([502, 503, 504])('keeps Codex premature close with HTTP %i on the mobile
   expect(localizeAgentError(undefined, null, `  ${message}  \n`)).toBe(i18n.t('session.tail.streamInterrupted'));
   expect(localizeAgentError(undefined, null, `${message} (HTTP ${status})`)).toBe(i18n.t('session.tail.networkUnreachable'));
 });
+
+// #14915 unit: remote message history and live input projection receive the original Pi error.
+it('shows certificate guidance on mobile for remote history and live errors', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const error = 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)';
+  await act(async () => root.render(<InlineQueueSection projection={{ error } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(i18n.t('session.tail.certificateError'));
+  expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.certificateError'));
+});

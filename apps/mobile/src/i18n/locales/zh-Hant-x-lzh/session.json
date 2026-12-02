@@ -685,6 +685,7 @@
     "overloadBusyRetryWithProvider": "{{provider}} 暫繁，無餘力可承。可點「再試」，或更他型。",
     "streamInterruptedRetry": "模型供方傳覆中斷，可點「再試」。",
     "streamInterruptedRetryWithProvider": "{{provider}} 傳覆中斷，可點「再試」。",
+    "certificateError": "憑證驗證失敗，請核基礎 URL 主機名與憑證是否相符，並查憑證鏈及企業 CA 信任設定",
     "networkUnreachable": "網路有異，服暫不可達。",
     "networkUnreachableRetry": "網路有異，服暫不可達，可點「再試」。",
     "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",

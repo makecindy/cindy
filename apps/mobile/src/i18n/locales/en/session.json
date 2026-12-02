@@ -685,6 +685,7 @@
     "overloadBusyRetryWithProvider": "{{provider}} is temporarily busy and has no available capacity. Tap Retry or switch to another model.",
     "streamInterruptedRetry": "The reply stream from the model provider was interrupted mid-response. Tap Retry to try again.",
     "streamInterruptedRetryWithProvider": "The reply stream from {{provider}} was interrupted mid-response. Tap Retry to try again.",
+    "certificateError": "Certificate verification failed. Check that the base URL hostname matches the certificate, as well as the certificate chain and your organization’s CA trust configuration.",
     "networkUnreachable": "Network error: the service is temporarily unreachable.",
     "networkUnreachableRetry": "Network error: the service is temporarily unreachable. Tap Retry to try again.",
     "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",

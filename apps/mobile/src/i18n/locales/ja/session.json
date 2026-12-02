@@ -685,6 +685,7 @@
     "overloadBusyRetryWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。「再試行」をタップするか、別のモデルに切り替えてください。",
     "streamInterruptedRetry": "モデルプロバイダーからの応答ストリームが途中で中断されました。「再試行」をタップしてください。",
     "streamInterruptedRetryWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。「再試行」をタップしてください。",
+    "certificateError": "証明書の検証に失敗しました。ベース URL のホスト名と証明書が一致するか、証明書チェーンと組織の CA 信頼設定を確認してください。",
     "networkUnreachable": "ネットワークエラー:サービスに一時的に接続できません。",
     "networkUnreachableRetry": "ネットワークエラー:サービスに一時的に接続できません。「再試行」をタップしてください。",
     "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",

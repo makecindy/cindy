@@ -41,6 +41,7 @@ import {
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
   isResponsesLiteParallelToolCallsError,
   isRemoteCompactEncryptedContentError,
   parseAgentErrorCode,
@@ -446,6 +447,7 @@ export function ErrorBanner({
   // 网络类错误(502/连接失败/fetch failed 等):友好文案 + 原始错误折叠可查。
   // Codex `Reconnecting... N/M` 额外解析次数，让 recoverable 状态持续更新而非裸英文。
   const reconnectAttempt = isProviderSafetyRefusal ? null : parseReconnectAttemptMessage(error);
+  const certificateFailure = isTlsCertificateError(error, errorReason);
   const isNetworkishError =
     !isProviderSafetyRefusal && (reconnectAttempt !== null || isNetworkishErrorMessage(error));
   // 服务过载(模型容量不足 / 上游 529):与网络类分开判定——把容量问题说成"网络
@@ -835,6 +837,8 @@ export function ErrorBanner({
             : 'chat.errorBanner.streamInterruptedNoRetry',
         );
     explain = buildChatErrorExplain('streamInterrupted', t, { providerName: externalProviderName });
+  } else if (certificateFailure) {
+    displayError = t('providerError.CERT_ERROR');
   } else if (isNetworkishError) {
     // 网络类错误:原始英文报错(502/ECONNREFUSED/fetch failed 等)对用户没有
     // 行动价值,换成友好文案;原始错误折叠可查(下方「查看原始错误」)。
@@ -903,6 +907,7 @@ export function ErrorBanner({
   const canShowErrorDetails =
     isReconnectStalled ||
     piCloudContextRecovery ||
+    certificateFailure ||
     isNetworkishError ||
     isOverloadError ||
     isStreamInterrupted ||

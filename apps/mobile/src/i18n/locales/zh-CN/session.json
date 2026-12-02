@@ -685,6 +685,7 @@
     "overloadBusyRetryWithProvider": "{{provider}} 暂时繁忙，当前没有可用容量。可点按「重试」，或换一个模型。",
     "streamInterruptedRetry": "模型供应商返回回复时中途中断，可点按「重试」。",
     "streamInterruptedRetryWithProvider": "{{provider}} 返回回复时中途中断，可点按「重试」。",
+    "certificateError": "证书验证失败，请检查基础 URL 的主机名是否与证书匹配，以及证书链和企业 CA 信任配置",
     "networkUnreachable": "网络异常，服务暂时不可达。",
     "networkUnreachableRetry": "网络异常，服务暂时不可达，可点按「重试」。",
     "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",

@@ -688,6 +688,7 @@
     "overloadBusyRetryWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Toque em «Tentar novamente» ou troque de modelo.",
     "streamInterruptedRetry": "A resposta do provedor de modelos foi interrompida no meio da transmissão. Toque em «Tentar novamente».",
     "streamInterruptedRetryWithProvider": "A resposta de {{provider}} foi interrompida no meio da transmissão. Toque em «Tentar novamente».",
+    "certificateError": "A verificação do certificado falhou. Verifique se o nome do host da URL base corresponde ao certificado, assim como a cadeia de certificados e a configuração de confiança da CA da sua organização.",
     "networkUnreachable": "Erro de rede: o serviço está temporariamente inacessível.",
     "networkUnreachableRetry": "Erro de rede: o serviço está temporariamente inacessível. Toque em «Tentar novamente».",
     "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
