@@ -738,6 +738,7 @@ import { readLatestAgentSwitchAttribution } from '../localDb/agentSwitchRows.js'
 
 import {
   addOrUpdateWorker,
+  attachRemoteWorkerModelIdentities,
   archiveSingleWorkerSession,
   archiveWorkersByTeam,
   createActiveTeam,
@@ -24827,7 +24828,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
   });
 
-  ipcMain.handle(MAKER_INVOKE.LIST_ACTIVE, (_event, options?: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.LIST_ACTIVE, async (_event, options?: unknown) => {
     const activityService = getAgentIslandService();
     const activityById = new Map(activityService?.getSessionActivitySnapshots()
       .map((activity) => [activity.sessionId, activity] as const) ?? []);
@@ -24880,7 +24881,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
-      return { format: 'active-sessions-v2', sessions: sessionsList };
+      const leadDevice = readDeviceLinkModelSelectionOrigin() === 'owner'
+        ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
+      return { format: 'active-sessions-v2', sessions: await attachRemoteWorkerModelIdentities(sessionsList, options, leadDevice) };
     }
     return sessionsList;
   });
