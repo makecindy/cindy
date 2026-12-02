@@ -15301,6 +15301,7 @@
         "stepHint": "Hanya pembuat pertanyaan yang bisa menjawab. Klik opsi untuk menjawab, atau balas {{code}} diikuti jawaban teks.",
         "stepSubmitHint": "Hanya pembuat pertanyaan yang bisa menjawab. Pilih lalu klik \"{{action}}\"; atau balas {{code}} diikuti jawaban teks, lalu balas {{code}} OK.",
         "stepTextHint": "Hanya pembuat pertanyaan yang bisa menjawab. Balas {{code}} diikuti jawabanmu.",
+        "fallbackTitle": "Perlu jawabanmu",
         "unanswered": "⚠️ Pertanyaan nomor {{numbers}} belum dijawab; jawab semuanya sebelum mengirim.",
         "unansweredSingle": "⚠️ Belum ada jawaban; pilih atau isi jawaban dulu.",
         "numberSeparator": ", "
