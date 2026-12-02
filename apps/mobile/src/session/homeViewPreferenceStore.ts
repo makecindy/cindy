@@ -1,3 +1,4 @@
+import { parsePluginSessionFilter, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { HomeListSortBy, HomeStatusFilter } from './homeListPriority';
@@ -13,6 +14,7 @@ import {
   normalizeTaskInfoFields,
   normalizeVendorFilter,
   normalizeViewMode,
+  serializeVendorFilter,
   type HomeFilterSelection,
   type HomeModeDisplayPreferences,
   type HomeLastActivityFilter,
@@ -45,11 +47,13 @@ export interface HomeViewPreferences {
   projectFilter: HomeProjectFilter;
   teammateFilter: HomeTeammateFilter;
   teammateFilterOwner: string;
+  pluginFilter?: PluginSessionFilter;
   /** 保存项目筛选时的账号身份(homeNavigationOwner);读取时与当前身份不符则视为不筛选。 */
   projectFilterOwner: string;
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideTaskCreated?: boolean;
   /** 旧记录的顶层筛选属于普通任务列表；收件箱的选择单独保存。 */
   inboxFilters?: HomeModeDisplayPreferences;
   taskListMode?: 'tasks' | 'inbox';
@@ -76,9 +80,11 @@ export interface HomeViewPreferencePatch {
   /** 写项目筛选必须同时给 owner,否则无法判断它属于哪个账号。 */
   projectFilter?: { owner: string; value: HomeProjectFilter };
   teammateFilter?: { owner: string; value: HomeTeammateFilter };
+  pluginFilter?: { owner: string; value: PluginSessionFilter };
   vendorFilter?: HomeVendorFilter;
   lastActivityFilter?: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideTaskCreated?: boolean;
   taskListMode?: 'tasks' | 'inbox';
   viewMode?: HomeListViewMode;
   taskInfoFields?: HomeTaskInfoField[];
@@ -157,14 +163,28 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
       filters[`${field}Owner`] = filter.owner;
     }
   }
-  for (const field of ['vendorFilter', 'lastActivityFilter'] as const) {
-    const value = patch[field];
-    if (value === undefined) continue;
-    if (value === 'all') delete filters[field];
-    else filters[field] = value;
+  if (patch.pluginFilter) {
+    if (patch.pluginFilter.value === 'all') {
+      delete filters.pluginFilter;
+      delete filters.pluginFilterOwner;
+    } else {
+      filters.pluginFilter = patch.pluginFilter.value;
+      filters.pluginFilterOwner = patch.pluginFilter.owner;
+    }
   }
-  if (patch.hideAutomations === true) filters.hideAutomations = true;
-  if (patch.hideAutomations === false) delete filters.hideAutomations;
+  if (patch.vendorFilter !== undefined) {
+    const serialized = serializeVendorFilter(patch.vendorFilter);
+    if (serialized === undefined) delete filters.vendorFilter;
+    else filters.vendorFilter = serialized;
+  }
+  if (patch.lastActivityFilter !== undefined) {
+    if (patch.lastActivityFilter === 'all') delete filters.lastActivityFilter;
+    else filters.lastActivityFilter = patch.lastActivityFilter;
+  }
+  for (const field of ['hideAutomations', 'hideTaskCreated'] as const) {
+    if (patch[field] === true) filters[field] = true;
+    if (patch[field] === false) delete filters[field];
+  }
   if (filterMode === 'inbox') {
     if (Object.keys(filters).length) record.inboxFilters = filters;
     else delete record.inboxFilters;
@@ -225,9 +245,12 @@ function readFilters(record: Record<string, unknown>, owner: string): HomeFilter
   return {
     projectFilter: sameProjectOwner ? normalizeProjectFilter(record.projectFilter) : 'all',
     teammateFilter: teammate === 'none' ? 'none' : normalizeProjectFilter(teammate),
+    ...(owner && readString(record.pluginFilterOwner) === owner
+      ? { pluginFilter: parsePluginSessionFilter(record.pluginFilter) } : {}),
     vendorFilter: normalizeVendorFilter(record.vendorFilter),
     lastActivityFilter: normalizeLastActivityFilter(record.lastActivityFilter),
     ...(record.hideAutomations === true ? { hideAutomations: true } : {}),
+    ...(record.hideTaskCreated === true ? { hideTaskCreated: true } : {}),
   };
 }
 
@@ -320,11 +343,15 @@ export interface LastTeammateIdentity {
   resourceKind: 'bot';
   resourceId: string;
 }
+export type HomeTeammatesViewMode = 'list' | 'icons';
+
 export interface HomeNavigationPreferences {
   /** Preselects the computer when creating another teammate; launch never reopens it. */
   lastTeammate?: LastTeammateIdentity;
   /** The task home's teammate section: expanded rows or collapsed header. */
   teammatesCollapsed?: boolean;
+  /** The task home's teammate presentation: list rows or horizontal avatar strip. */
+  teammatesViewMode?: HomeTeammatesViewMode;
   /** Explicit account override; absent defaults to showing the collapsed avatar strip. */
   showCollapsedTeammateAvatars?: boolean;
   inboxShowCollapsedTeammateAvatars?: boolean;
@@ -338,10 +365,14 @@ export function normalizeHomeNavigationPreferences(value: unknown): HomeNavigati
   const identityFields = ['deviceId', 'collectionId', 'resourceId'] as const;
   const validLast = last?.resourceKind === 'bot' && identityFields.every((field) =>
     typeof last[field] === 'string' && last[field].trim().length > 0 && last[field].length <= 256);
+  const teammatesViewMode = record.teammatesViewMode === 'icons' || record.teammatesViewMode === 'list'
+    ? record.teammatesViewMode
+    : undefined;
   // The retired tasks/teammates `mode` is dropped here, so the next write clears it.
   return {
     ...(typeof record.inboxShowCollapsedTeammateAvatars === 'boolean' ? { inboxShowCollapsedTeammateAvatars: record.inboxShowCollapsedTeammateAvatars } : {}),
     ...(typeof record.showCollapsedTeammateAvatars === 'boolean' ? { showCollapsedTeammateAvatars: record.showCollapsedTeammateAvatars } : {}),
+    ...(teammatesViewMode ? { teammatesViewMode } : {}),
     ...(typeof record.teammatesCollapsed === 'boolean' ? { teammatesCollapsed: record.teammatesCollapsed } : {}),
     ...(validLast ? { lastTeammate: {
       deviceId: last!.deviceId as string,

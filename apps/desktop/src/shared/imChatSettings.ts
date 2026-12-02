@@ -61,8 +61,8 @@ export interface ImChatRoute {
 /** 渲染端可见的一个群（或频道）的设置。 */
 export interface ImChatSettingsView {
   chatId: string;
-  /** 群聊；Discord 服务器里的文字频道为 channel。 */
-  kind: 'group' | 'channel';
+  /** 群聊；Discord 服务器里的文字频道为 channel；机器人的私聊为 dm（`chatId` 为 `IM_CHAT_DM_KEY`）。 */
+  kind: 'group' | 'channel' | 'dm';
   /** 群名；读不到时为 null，界面显示 ID 尾段。 */
   name: string | null;
   /** 群头像（https）；平台不给或没读到时为 null，界面显示首字母。 */
@@ -80,7 +80,7 @@ export interface ImChatSettingsView {
   } | null;
   route: ImChatRoute | null;
   permissionMode: ImDefaultPermissionMode | null;
-  /** 群成员也能提问。 */
+  /** 群成员也能提问（私聊恒为 false）。 */
   members: boolean;
   /** 群成员连续问满上限、你还没在群里说话，已暂停回答他们。 */
   membersPaused: boolean;
@@ -145,6 +145,17 @@ const CHAT_ID_RES: Record<ImChatSettingsChannel, RegExp> = {
 /** 这个平台的群 / 频道标识。私聊与其他标识一律不收。 */
 export function isImChatId(channel: ImChatSettingsChannel, value: unknown): value is string {
   return typeof value === 'string' && CHAT_ID_RES[channel].test(value);
+}
+
+/**
+ * 机器人所有私聊共用的一条设置（2026-11-30 主人裁决：群和私聊都能单独改模型）。不是平台标识：
+ * 只在「群聊和私聊」总表与建任务的解析里出现，群成员准入、群名单都不认它。
+ */
+export const IM_CHAT_DM_KEY = '@dm';
+
+/** 总表里能保存设置的键：一个群 / 频道，或机器人的私聊。 */
+export function isImChatSettingsKey(channel: ImChatSettingsChannel, value: unknown): value is string {
+  return value === IM_CHAT_DM_KEY || isImChatId(channel, value);
 }
 
 /** 权限档从严到宽（与「项目与模型」合并时用的顺序一致）。 */

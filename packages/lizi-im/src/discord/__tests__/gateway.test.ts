@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { Socket } from 'node:net';
-import type { ClientOptions, RESTOptions } from 'discord.js';
+import type { ClientOptions, RESTOptions, WebSocketManagerOptions } from 'discord.js';
 
 import type { IMStatus } from '../../types.js';
 
@@ -71,6 +71,8 @@ vi.mock('discord.js', async () => {
   const actual = await vi.importActual<typeof import('discord.js')>('discord.js');
   return {
     DefaultRestOptions: actual.DefaultRestOptions,
+    DefaultWebSocketManagerOptions: actual.DefaultWebSocketManagerOptions,
+    SimpleShardingStrategy: actual.SimpleShardingStrategy,
     ChannelType: {
       DM: 1,
       GuildText: 0,
@@ -122,6 +124,7 @@ import {
   mapDiscordCloseCodeToStatus,
   mapDiscordLoginErrorToStatus,
 } from '../gateway.js';
+import type { DiscordGatewayOptions } from '../gateway.js';
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -139,7 +142,7 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-function createGatewayHarness(): { gateway: ReturnType<typeof createDiscordGateway>; statuses: IMStatus[] } {
+function createGatewayHarness(options?: DiscordGatewayOptions): { gateway: ReturnType<typeof createDiscordGateway>; statuses: IMStatus[] } {
   const statuses: IMStatus[] = [];
   const gateway = createDiscordGateway({
     onButtonInteraction: vi.fn(),
@@ -148,7 +151,7 @@ function createGatewayHarness(): { gateway: ReturnType<typeof createDiscordGatew
     onStatus(status) {
       statuses.push(status);
     },
-  });
+  }, options);
   return { gateway, statuses };
 }
 
@@ -170,11 +173,11 @@ beforeEach(() => {
 // undici #5520: prior gateway mocks never exercised native FormData crossing v6/v8.
 // Minimal input: one in-memory file; unit tier, no socket/credentials/production encoder copy.
 // Standalone wall time: 0.6s locally (25 tests, including existing gateway guards).
-describe('discord gateway REST body compatibility', () => {
+describe('discord gateway SDK integration', () => {
   async function withClient(run: (
     client: InstanceType<typeof actualDiscord.Client>,
     request: MockInstance<RESTOptions['makeRequest']>,
-  ) => Promise<void>): Promise<void> {
+  ) => Promise<void>, gatewayOptions?: DiscordGatewayOptions): Promise<void> {
     vi.spyOn(Socket.prototype, 'connect').mockImplementation(() => {
       throw new Error('Network is forbidden in the offline REST regression');
     });
@@ -182,7 +185,7 @@ describe('discord gateway REST body compatibility', () => {
     const request = vi.spyOn(DefaultRestOptions, 'makeRequest').mockImplementation(async () => {
       throw new Error('Offline recorder was not configured');
     });
-    const { gateway } = createGatewayHarness();
+    const { gateway } = createGatewayHarness(gatewayOptions);
     await gateway.connect('fake-offline-not-a-token');
     const options = discordMock.MockDiscordClient.instances[0].options as unknown as ClientOptions;
     const client = new actualDiscord.Client(options);
@@ -198,6 +201,23 @@ describe('discord gateway REST body compatibility', () => {
       vi.restoreAllMocks();
     }
   }
+
+  // #14047 review: the CONNECT fixture exercises only in-process shards.
+  // Use the real SDK login with a worker strategy and a socket factory. It
+  // must reject the configuration before making a REST or socket request.
+  it('rejects a worker strategy when the Host provides a Gateway socket factory', async () => {
+    const createWebSocket = vi.fn<NonNullable<DiscordGatewayOptions['createWebSocket']>>();
+    await withClient(async (client, request) => {
+      const defaults: Pick<WebSocketManagerOptions, 'buildStrategy'> = actualDiscord.DefaultWebSocketManagerOptions;
+      vi.spyOn(defaults, 'buildStrategy')
+        .mockImplementation(manager => new actualDiscord.WorkerShardingStrategy(manager, { shardsPerWorker: 1 }));
+
+      await expect(client.login('fake-offline-not-a-token')).rejects.toThrow('SimpleShardingStrategy');
+      expect(request).not.toHaveBeenCalled();
+      expect(createWebSocket).not.toHaveBeenCalled();
+      expect(Socket.prototype.connect).not.toHaveBeenCalled();
+    }, { createWebSocket });
+  });
 
   it('delivers complete SDK multipart bytes with their matching boundary to Desktop v8', async () => {
     await withClient(async (client, request) => {
@@ -398,6 +418,31 @@ describe('discord gateway pure logic', () => {
     expect(warn).toHaveBeenCalledWith('[im:discord:gateway]', 'shard error shard=2: ws hiccup');
 
     warn.mockRestore();
+    await gateway.destroy();
+  });
+
+  it.each([4004, 4013, 4014])('keeps terminal close code %s as error after ShardError', async (code) => {
+    const { gateway, statuses } = createGatewayHarness();
+    await gateway.connect('token');
+    const client = discordMock.MockDiscordClient.instances[0];
+    client.emit('shardDisconnect', { code });
+    client.emit('shardError', { code: 'gateway-error' }, 0);
+    expect(statuses.at(-2)).toEqual(mapDiscordCloseCodeToStatus(code));
+    expect(statuses.at(-1)).toEqual(mapDiscordCloseCodeToStatus(code));
+    await gateway.destroy();
+  });
+
+  it('clears a terminal gateway code before a replacement connection', async () => {
+    const { gateway, statuses } = createGatewayHarness();
+    await gateway.connect('old-token');
+    const oldClient = discordMock.MockDiscordClient.instances[0];
+    oldClient.emit('shardDisconnect', { code: 4004 });
+    await gateway.destroy();
+
+    await gateway.connect('new-token');
+    const newClient = discordMock.MockDiscordClient.instances[1];
+    newClient.emit('shardError', { code: 'gateway-error' }, 0);
+    expect(statuses.at(-1)).toEqual({ kind: 'connecting' });
     await gateway.destroy();
   });
 

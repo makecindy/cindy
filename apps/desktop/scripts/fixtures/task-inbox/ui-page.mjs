@@ -11,6 +11,9 @@ export default {
     },
   },
   cases: {
+    'worktree-roundtrip': {
+      about: 'A dismissed worktree group stays hidden after switching to the list and back',
+    },
     structure: {
       about: 'Switch modes and filter automation tasks from the inbox menu',
       // Leave room next to the sidebar for its cascading desktop menus.
@@ -42,8 +45,27 @@ export default {
     'health-multi': {
       about: 'Multiple environment health alerts aggregate into a collapsible summary card',
     },
+    'health-worktree': {
+      about: 'Paused worktree cleanup conflict surfaces in Inbox health strip with Storage settings action',
+    },
   },
   async check(page, ui) {
+    if (ui.case === 'worktree-roundtrip') {
+      const toggle = page.locator('[data-task-list-mode-toggle]');
+      const strip = page.getByTestId('inbox-environment-health');
+      await toggle.click();
+      await strip.waitFor();
+      await ui.capture('paused');
+      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.dismiss') }).click();
+      await strip.waitFor({ state: 'detached' });
+      await toggle.click();
+      await page.locator('[data-project-header]').first().waitFor();
+      await toggle.click();
+      await page.locator('[data-task-inbox-section="inbox"]').waitFor();
+      await ui.capture('returned-to-inbox');
+      assert.equal(await strip.count(), 0);
+      return;
+    }
     if (ui.case === 'cleared') {
       await page.evaluate(() => {
         window.__confettiSeen = false;
@@ -81,6 +103,17 @@ export default {
       assert.equal(
         await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
         'github:connect',
+      );
+      return;
+    }
+    if (ui.case === 'health-worktree') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await ui.capture('health-worktree');
+      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup'), exact: true }).click();
+      assert.equal(
+        await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
+        '/settings?tab=storage',
       );
       return;
     }

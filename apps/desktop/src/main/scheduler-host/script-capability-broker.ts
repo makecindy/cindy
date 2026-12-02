@@ -25,7 +25,9 @@ export interface SchedulerScriptRuntime {
   findTrustedXdGhostForScript: typeof import('../cindy-brain/index.js').findTrustedXdGhostForScript;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
-  tryGetOrcaCollabService: typeof import('../maker-ipc/register.js').tryGetOrcaCollabService;
+  tryGetOrcaCollabService: () => Pick<NonNullable<ReturnType<typeof import('../maker-ipc/register.js').tryGetOrcaCollabService>>, 'sendToSession'> | null;
+  /** Host can omit the Desktop collaboration service without advertising dispatch. */
+  sessionDispatchAvailable?: () => boolean;
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   settings?: {
@@ -253,28 +255,33 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
 
   /** 新建任务的配置:模型留空时按新建任务口径实时解析,不写死型号。 */
   private async createDefaultsFor(schedule: Schedule) {
-    if (schedule.modelAgentDeviceId ?? schedule.agentDeviceId) {
+    const modelGroup = schedule.modelGroup?.trim() || undefined;
+    const hasRemoteFallback = Boolean(schedule.modelAgentDeviceId ?? schedule.agentDeviceId);
+    if (!modelGroup && hasRemoteFallback) {
       fail('PRECONDITION_FAILED', 'script execution does not support remote model sources; select a local model before switching modes');
     }
     const scheduleAgentKind = schedule.modelAgentKind ?? schedule.agentKind;
     // 插件引擎不用于脚本执行(保存时已拒绝)；旧数据走到这里也明确拒绝，不当成内置引擎。
-    if (scheduleAgentKind === 'acp') fail('PRECONDITION_FAILED', 'script execution does not support plugin engines');
-    const agentKind: AgentKind = scheduleAgentKind;
-    const explicitProviderId = schedule.providerId?.trim() || null;
-    const dynamicDefaultRoute = !schedule.model?.trim()
-      ? await this.deps.resolveDefaultModelRoute?.(agentKind, explicitProviderId) ?? null
+    if (!modelGroup && scheduleAgentKind === 'acp') fail('PRECONDITION_FAILED', 'script execution does not support plugin engines');
+    const fallbackAgentKind: AgentKind | null = scheduleAgentKind === 'acp' ? null : scheduleAgentKind;
+    const canUseSavedFallback = !hasRemoteFallback && fallbackAgentKind !== null;
+    const explicitProviderId = canUseSavedFallback ? (schedule.providerId?.trim() || null) : null;
+    const savedModel = canUseSavedFallback ? (schedule.model?.trim() || '') : '';
+    const dynamicDefaultRoute = !savedModel && canUseSavedFallback
+      ? await this.deps.resolveDefaultModelRoute?.(fallbackAgentKind, explicitProviderId) ?? null
       : null;
-    const model = schedule.model?.trim() || dynamicDefaultRoute?.model;
-    if (!model) fail('PRECONDITION_FAILED', `${agentKind} has no connected model source`);
+    const model = savedModel || dynamicDefaultRoute?.model || '';
+    if (!model && !modelGroup) fail('PRECONDITION_FAILED', `${scheduleAgentKind} has no connected model source`);
     return {
-      agentKind,
+      agentKind: fallbackAgentKind ?? 'codex',
       model,
       providerId: explicitProviderId ?? dynamicDefaultRoute?.providerId ?? null,
-      effort: schedule.effort as DispatchEffort | undefined,
-      fastMode: (schedule.fastMode ?? false),
+      effort: canUseSavedFallback ? (schedule.effort as DispatchEffort | undefined) : undefined,
+      fastMode: canUseSavedFallback ? (schedule.fastMode ?? false) : false,
       workingDir: schedule.workingDir ?? '',
       ...await projectForScheduledTask(schedule, this.deps.projectForNewTask),
       permissionMode: 'bypassPermissions' as const,
+      ...(modelGroup && schedule.primaryHostKey?.trim() ? { modelGroupLocalOnly: true as const } : {}),
     };
   }
 
@@ -313,7 +320,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           methods: SCRIPT_METHOD_CATALOG.map((entry) => ({
             ...entry,
             available: entry.capability === null || (granted.has(entry.capability)
-              && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)),
+              && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
+              && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)),
           })),
         };
       case 'settings.list_provider_share_members':
@@ -490,12 +498,16 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       }
       case 'sessions.dispatch': {
         requireCapability(granted, 'sessions.dispatch');
+        if (this.runtime.sessionDispatchAvailable?.() === false)
+          fail('UNSUPPORTED_CAPABILITY', 'Session dispatch is unavailable on this device');
         rejectHostOwnedParams(params, [
           'agent_kind',
           'dispatcher_session_id',
           'effort',
           'fast_mode',
           'model',
+          'model_group',
+          'origin',
           'permission_mode',
           'provider_id',
           'use_worktree',
@@ -526,12 +538,22 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             await this.runtime.restoreArchivedSessionForSend(targetSessionId);
           }
         }
+        const modelGroup = !targetSessionId ? schedule.modelGroup?.trim() || undefined : undefined;
+        // 脚本轮次会在派发后立即收口且可一次派发多个会话，不附带 runId，避免把
+        // 独立会话的限额/断链恢复错绑到已结束的脚本 run 上。
+        const origin = {
+          kind: 'scheduler' as const,
+          scheduleId: schedule.id,
+          scheduleName: schedule.name,
+        };
         const result = await service.sendToSession({
           targetSessionId,
           deliveryClientId,
           message,
           title: typeof params.title === 'string' ? params.title : undefined,
           useWorktree: false,
+          origin,
+          ...(modelGroup ? { modelGroup } : {}),
           // 投递到已有任务时沿用该任务自己的配置,只有新建任务才需要默认路由。
           ...(targetSessionId
             ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }

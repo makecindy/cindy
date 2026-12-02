@@ -1,3 +1,5 @@
+import { utf8ByteLength } from './utf8ByteLength';
+export { utf8ByteLength } from './utf8ByteLength';
 import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
@@ -77,7 +79,39 @@ export async function getCachedHomeListState(userId: string): Promise<{ devices:
 
 // 写入快照:入参是 store 里已 stamp 的合并会话列表(带 deviceLinkDeviceId/Name),内部按设备分组
 // + 白名单瘦身 + 条数/体积裁剪。归一化后为空(没有可缓存内容)等于清掉缓存,避免残留陈旧快照。
-export async function cacheHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
+let pendingWrite = Promise.resolve();
+function enqueueHomeCacheWrite(write: () => Promise<void>): Promise<void> {
+  const epoch = writeEpoch;
+  const next = pendingWrite.then(() => epoch === writeEpoch ? write() : undefined);
+  pendingWrite = next.catch(() => undefined);
+  return next;
+}
+
+export function cacheHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
+  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, sessions));
+}
+
+// A cold snapshot can contain rows that the current (limited) list has never loaded.
+// Edit only the confirmed row, preserving the other devices, ordering and aliases.
+export function removeMissingHomeSession(userId: string, deviceId: string, sessionId: string, isCurrent: () => boolean): Promise<void> {
+  if (!userId) return Promise.resolve();
+  return enqueueHomeCacheWrite(async () => {
+    const key = storageKeyForUser(userId);
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw || !isCurrent()) return;
+    const saved: StoredHomeListCache = JSON.parse(raw);
+    if (saved?.version !== 1 || !Array.isArray(saved.devices)) return;
+    const device = saved.devices.find(item => item?.deviceId === deviceId);
+    if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return;
+    device.sessions = device.sessions.filter(row => row?.id !== sessionId);
+    if (!device.sessions.length) saved.devices = saved.devices.filter(item => item !== device);
+    lastPersistedContentByUser.delete(userId);
+    if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
+    else await AsyncStorage.removeItem(key);
+  }).catch(() => undefined);
+}
+
+async function writeHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
   if (!userId.trim()) return;
   const storageKey = storageKeyForUser(userId);
   // 捕获发起时代际:clearCachedHomeListSnapshot(登出)会自增代际,作废 in-flight 写入
@@ -171,9 +205,11 @@ export async function clearCachedHomeListSnapshot(): Promise<void> {
     persistTimer = null;
   }
   pendingCollect = null;
-  const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
-  const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
-  await AsyncStorage.multiRemove([...targets, LEGACY_STORAGE_KEY]).catch(() => undefined);
+  await enqueueHomeCacheWrite(async () => {
+    const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
+    const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
+    await AsyncStorage.multiRemove([...targets, LEGACY_STORAGE_KEY]).catch(() => undefined);
+  });
 }
 
 // 按物理设备 id(deviceLinkDeviceId)分组:store 种入时按 shard 维度回放,与 setDeviceSessions 对齐。
@@ -324,19 +360,3 @@ export const __testing = {
   coerceCachedSession,
   groupSessionsByDevice,
 };
-
-/**
- * UTF-8 字节数(体积上限的真实口径)。`string.length` 是 UTF-16 code unit 数,
- * 中文在 AsyncStorage 实际落盘的 UTF-8 里占 3 字节,直接比 length 会低估至 3 倍。
- * 不用 Blob/TextEncoder:两者在 RN/Hermes 与 node 测试环境的可用性不一致,
- * 手算编码宽度零依赖且可单测。
- */
-export function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.codePointAt(i)!;
-    if (code > 0xffff) i += 1; // surrogate pair 占两个 code unit
-    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-  }
-  return bytes;
-}

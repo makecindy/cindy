@@ -21,8 +21,11 @@
 
 - **准入**：`CloudInstanceAccessProvider` 经 Main 调用 `GET /client/access`。结果不落盘，换账号立即丢弃；
   它只决定是否显示，每次操作由 CIS 重新校验准入和归属。
-- **运维**：云实例是「设置 → 远程连接 → 我的设备」里的一台设备（`AdmittedCloudDeviceDirectory`）。可领取、休眠、唤醒、
+- **运维**：云实例是「设置 → 远程连接 → 我的设备」里的一台设备（`AdmittedCloudDeviceDirectory`）。可休眠、唤醒、
   立即更新和改维护策略。结果未知的请求只回读，不重发；打开设置或读取状态不会唤醒实例。
+- **不在客户端领取**：「领取云端 Cindy」「再领取一台」已关闭，名下没有实例的账号看不到任何领取入口；Main 的
+  `instanceClaim` 在请求 CIS 之前就以 `CLOUD_SETTINGS_ADMISSION_CLOSED` 拒绝，不创建、不唤醒。已有实例照常
+  列出和管理。
 - **登录**：实例待登录时打开独立非模态窗口（`main/cloud-settings-client/login-window.ts`），复用本机登录界面，
   只持有不透明句柄。凭证写回在 CIS 与实例之间完成，本机登录态不复制到云端。换账号、关窗或改选实例取消旧尝试。
 - **设置页**：`/cloud-settings?deviceId=<id>`。展示组件与本机设置页共用（`*View` 或 `settingsTarget`），取值、候选项、

@@ -121,7 +121,8 @@ export interface Capabilities {
    */
   sessionHtmlExport?: CapabilityStatus;
   /**
-   * 手动压缩会话上下文 —— Pi compact / Codex thread/compact/start 原生 RPC。
+   * 手动压缩会话上下文 —— Pi compact / Codex thread/compact/start 原生 RPC；插件引擎(acp)
+   * 在对端经 available_commands_update 上报自己的 `compact` 命令时支持，随上报变化。
    * 支持时 handle 实现 compactSession;UI 据此决定是否显示「压缩会话」入口。
    * Claude Code 的 /compact 走内置斜杠命令，不经此能力。聚焦指令仅 Pi 支持。
    */
