@@ -167,7 +167,7 @@ export function ComposerSheet({
                   <Form
                     testID={testID ? `${testID}.list` : undefined}
                     initialScrollTargetId={nativeRoot.initialScrollTargetId}
-                    modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden")]}
+                    modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden"), scrollDismissesKeyboard("interactively")]}
                   >
                     {nativeRoot.content}
                   </Form>
@@ -182,7 +182,7 @@ export function ComposerSheet({
                     {nativeHeader}
                     <Form
                       testID={testID}
-                      modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden")]}
+                      modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden"), scrollDismissesKeyboard("interactively")]}
                     >
                       {children}
                     </Form>
@@ -204,6 +204,7 @@ export function ComposerSheet({
                 ...editModeModifiers,
                 containerRelativeFrame({ axes: 'horizontal' }),
                 scrollContentBackground("hidden"),
+                scrollDismissesKeyboard("interactively"),
                 ...(aboveContent ? [padding({ top: -12 })] : []),
               ]}>
                 {children}

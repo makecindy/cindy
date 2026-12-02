@@ -996,6 +996,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [worktreeBranchList, setWorktreeBranchList] =
     useState<WorktreeBranchListSnapshot | null>(null);
   const [worktreeBranchSheetOpen, setWorktreeBranchSheetOpen] = useState(false);
+  const [pendingCheckoutHandoff, setPendingCheckoutHandoff] = useState(false);
+  const pendingCheckoutBranchRef = useRef<{ branch: string; deviceId: string; baseRepo: string } | null>(null);
+  const mainCheckoutBusyRef = useRef(false);
   const [worktreeBranchSheetSnap, setWorktreeBranchSheetSnap] =
     useState<ContextSheetSnap>('half');
   const [worktreeBranchPreferenceSavingKey, setWorktreeBranchPreferenceSavingKey] =
@@ -1818,15 +1821,44 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 2026-09-11: show this draft's explicit choice, otherwise the last host mirror.
   // Eligibility failures still cannot silently downgrade an enabled worktree.
   const worktreeChecked = worktreeEnabled;
+  const worktreeBranchSheetOpenRef = useRef(worktreeBranchSheetOpen);
+  worktreeBranchSheetOpenRef.current = worktreeBranchSheetOpen;
+  const loadWorktreeBranchesRef = useRef<(force?: boolean) => void>(() => {});
+  // Update the probed branch in-place without re-entering `probing`: resetting
+  // `worktreeEligibility` would clear `baseRepo`, wipe checkout notice/undo state,
+  // and trigger redundant `detect-cwd` + `checkout:status` round-trips.
+  const handleCheckoutBranchSwitched = useCallback((branch: string) => {
+    const nextBranch = branch.trim();
+    if (!nextBranch) return;
+    if (worktreeBranchSheetOpenRef.current) {
+      loadWorktreeBranchesRef.current(true);
+    } else {
+      setWorktreeBranchList(null);
+    }
+    setWorktreeProbe((prev) => {
+      if (!prev || prev.eligibility.status !== 'eligible' || prev.eligibility.sourceBranch === nextBranch) {
+        return prev;
+      }
+      const nextEligibility: NewSessionWorktreeEligibility = {
+        ...prev.eligibility,
+        sourceBranch: nextBranch,
+      };
+      worktreeEligibilityRef.current = nextEligibility;
+      return { ...prev, eligibility: nextEligibility };
+    });
+  }, []);
   const worktreeCheckout = useMobileCheckout({
     invoke,
     deviceId: selectedDeviceId,
     baseRepo: worktreeBranchBaseRepo || null,
     supported: worktreeHostSupportsCheckout && worktreeEligibility.status === 'eligible',
-    onBranchSwitched: () => {
-      setWorktreeDetectRetryNonce((n) => n + 1);
-    },
+    autoRefresh: !worktreeChecked,
+    onBranchSwitched: handleCheckoutBranchSwitched,
   });
+  const branchSelectsWorktreeSource = worktreeChecked || !worktreeHostSupportsCheckout;
+  const mainCheckoutBusy = !worktreeChecked && (worktreeCheckout.busy || pendingCheckoutHandoff);
+  mainCheckoutBusyRef.current = mainCheckoutBusy;
+  const worktreeToggleEffectiveDisabled = worktreeToggleDisabled || mainCheckoutBusy;
   const actualRepoBranch = worktreeCheckout.status
     ? worktreeCheckout.status.current === worktreeCheckout.status.head
       ? 'HEAD'
@@ -1834,25 +1866,26 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     : worktreeEligibility.status === 'eligible'
       ? worktreeEligibility.sourceBranch
       : worktreeSourceBranch;
-  const displayedWorktreeBranch = worktreeChecked
+  const displayedWorktreeBranch = branchSelectsWorktreeSource
     ? displayWorktreeSourceBranch
     : actualRepoBranch;
+  // 分支区与 checkbox 是两条独立轴：OFF 且宿主支持 checkout 时可切主仓分支；ON 或旧宿主选 worktree 源分支。
+  const worktreeBranchDisabled = creating
+    || worktreeCheckout.busy
+    || pendingCheckoutHandoff
+    || worktreeBranchPreferenceSaving
+    || worktreeEligibility.status !== 'eligible'
+    || (branchSelectsWorktreeSource && !worktreeBranchPreferenceReady && !worktreeBranchPreferenceError);
+  const worktreeBranchSheetVisible = worktreeBranchSheetOpen
+    && worktreeEligibility.status === 'eligible'
+    && worktreeBranchListMatchesTarget;
   const worktreeBranchSync = useMobileBranchSync({
     invoke,
     deviceId: selectedDeviceId,
     baseRepo: worktreeBranchBaseRepo || null,
     branch: displayedWorktreeBranch,
-    enabled: worktreeEligibility.status === 'eligible' && Boolean(worktreeBranchBaseRepo),
+    enabled: worktreeBranchSheetVisible && Boolean(worktreeBranchBaseRepo),
   });
-  // 分支区与 checkbox 是两条独立轴：OFF 且宿主支持 checkout 时可切主仓分支；ON 时选 worktree 源分支。
-  const worktreeBranchDisabled = creating
-    || worktreeCheckout.busy
-    || worktreeBranchPreferenceSaving
-    || worktreeEligibility.status !== 'eligible'
-    || (worktreeChecked && !worktreeBranchPreferenceReady && !worktreeBranchPreferenceError);
-  const worktreeBranchSheetVisible = worktreeBranchSheetOpen
-    && worktreeEligibility.status === 'eligible'
-    && worktreeBranchListMatchesTarget;
 
   const settleRenderedWorktreeBranchTransaction = useCallback((
     key: string,
@@ -1939,7 +1972,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && !creationPending
     && !creating
     && !voiceIsProcessing
-    && !worktreeCreateBlocked;
+    && !worktreeCreateBlocked
+    && !mainCheckoutBusy;
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   // 停止后 150ms 内保持录音胶囊(仍禁止操作),超过才换处理转圈:快速收尾不闪转圈。
   const voiceProcessingIndicator = useMobileVoiceProcessingIndicator(voiceState);
@@ -2071,7 +2105,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [atResources, composerTrigger],
   );
   const visibleBrowseEntries = useMemo(
-    () => filterRemoteDirectoryEntries(browseEntries, showHiddenDirectories),
+    () => filterRemoteDirectoryEntries(
+      browseEntries.filter((entry) => entry.kind !== 'file'),
+      showHiddenDirectories,
+    ),
     [browseEntries, showHiddenDirectories],
   );
 
@@ -3108,6 +3145,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setWorktreeBranchPreferenceSavingKey(null);
     setWorktreeBranchPreferenceErrorKey(null);
     setWorktreeBranchCompatibilitySelection(null);
+    pendingCheckoutBranchRef.current = null;
+    setPendingCheckoutHandoff(false);
     setWorktreeBranchSheetOpen(false);
     setWorktreeBranchList(null);
   }, [selectedDeviceId, draft.workspaceKind, draft.workingDir]);
@@ -3377,9 +3416,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchList,
     worktreeEligibility,
   ]);
+  loadWorktreeBranchesRef.current = loadWorktreeBranches;
 
   const openWorktreeBranchPicker = useCallback(() => {
     if (creatingRef.current || worktreeBranchDisabled) return;
+    pendingCheckoutBranchRef.current = null;
+    setPendingCheckoutHandoff(false);
     setDevicePickerOpen(false);
     setWorkspacePickerOpen(false);
     setAgentPickerOpen(false);
@@ -4659,6 +4701,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (leaveForeignOutboxRecovery()) return;
     if (
       creatingRef.current
+      || mainCheckoutBusyRef.current
       || voicePermissionRequestInFlightRef.current
       || voiceStartupInFlightRef.current
       || voiceStopInFlightRef.current
@@ -5175,7 +5218,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 不重放写入、不重复创建；成功交接后保留创建锁直到页面卸载。
   const createGoalSession = useCallback(async (input: { objective: string; limits?: MobileGoalLimitsInput }) => {
     if (leaveForeignOutboxRecovery()) return;
-    if (creatingRef.current || goalBusy) return;
+    if (creatingRef.current || goalBusy || mainCheckoutBusyRef.current) return;
     // 与 create() 同一道门:模型仍在等这台电脑的数据时不创建(目标表单此时也是禁用的)。
     if (runtimePendingRef.current) return;
     if (!selectedDeviceId) {
@@ -6186,11 +6229,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       />
                       <Pressable
                         accessibilityLabel={t('session.new.selectWorktreeBranchA11y', {
-                          branch: displayWorktreeSourceBranch,
+                          branch: displayedWorktreeBranch.replace(/^refs\/remotes\//, ''),
                         })}
                         accessibilityRole="button"
                         accessibilityState={{
-                          busy: worktreeBranchPreferenceSaving || undefined,
+                          busy: worktreeBranchPreferenceSaving || mainCheckoutBusy || undefined,
                           disabled: worktreeBranchDisabled || undefined,
                           expanded: worktreeBranchSheetVisible || undefined,
                         }}
@@ -6211,7 +6254,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                         <Text style={styles.worktreeBranchLabel} numberOfLines={1}>
                           {displayedWorktreeBranch.replace(/^refs\/remotes\//, '')}
                         </Text>
-                        {worktreeCheckout.busy ? (
+                        {worktreeCheckout.busy || pendingCheckoutHandoff ? (
                           <ActivityIndicator color={colors.textTertiary} size="small" />
                         ) : !worktreeBranchDisabled ? (
                           <ChevronDown
@@ -6227,14 +6270,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                         accessibilityRole="checkbox"
                         accessibilityState={{
                           checked: worktreeChecked,
-                          disabled: worktreeToggleDisabled || undefined,
+                          disabled: worktreeToggleEffectiveDisabled || undefined,
                         }}
-                        disabled={worktreeToggleDisabled}
+                        disabled={worktreeToggleEffectiveDisabled}
                         onPress={toggleWorktree}
                         style={({ pressed }) => [
                           styles.worktreeToggleRow,
                           pressed && styles.pressed,
-                          worktreeToggleDisabled && styles.disabled,
+                          worktreeToggleEffectiveDisabled && styles.disabled,
                         ]}
                         testID="newSession.worktreeToggle"
                       >
@@ -6256,6 +6299,64 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     <Text style={styles.worktreeCaption} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
                     </Text>
+                  ) : null}
+                  {!worktreeChecked && worktreeCheckout.errorMessage ? (
+                    <Text
+                      accessibilityLiveRegion="polite"
+                      style={styles.worktreeCheckoutErrorCaption}
+                      testID="newSession.checkoutErrorCaption"
+                    >
+                      {worktreeCheckout.errorMessage}
+                    </Text>
+                  ) : !worktreeChecked && worktreeCheckout.notice ? (
+                    <View style={styles.worktreeCheckoutNoticeCard} testID="newSession.checkoutNoticeRow">
+                      <View style={styles.worktreeCheckoutNoticeTop}>
+                        <Text
+                          accessibilityLiveRegion="polite"
+                          style={styles.worktreeCheckoutNoticeText}
+                        >
+                          {worktreeCheckout.notice.message}
+                        </Text>
+                        <Pressable
+                          accessibilityLabel={t('shared.dismiss')}
+                          accessibilityRole="button"
+                          hitSlop={10}
+                          onPress={worktreeCheckout.dismissNotice}
+                          style={({ pressed }) => [styles.worktreeCheckoutDismissBtn, pressed && styles.pressed]}
+                          testID="newSession.checkoutNoticeDismiss"
+                        >
+                          <X color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                        </Pressable>
+                      </View>
+                      {worktreeCheckout.notice.undoReceiptId ? (
+                        <View style={styles.worktreeCheckoutNoticeActions}>
+                          <Pressable
+                            accessibilityLabel={t('session.checkout.undo')}
+                            accessibilityRole="button"
+                            accessibilityState={{
+                              disabled: worktreeCheckout.busy || undefined,
+                              busy: worktreeCheckout.busy || undefined,
+                            }}
+                            disabled={worktreeCheckout.busy}
+                            hitSlop={8}
+                            onPress={() => void worktreeCheckout.undo(worktreeCheckout.notice!.undoReceiptId!)}
+                            style={({ pressed }) => [
+                              styles.worktreeCheckoutUndoBtn,
+                              worktreeCheckout.busy && styles.disabled,
+                              pressed && styles.pressed,
+                            ]}
+                            testID="newSession.checkoutNoticeUndo"
+                          >
+                            {worktreeCheckout.busy ? (
+                              <ActivityIndicator color={colors.textPrimary} size="small" />
+                            ) : (
+                              <RotateCcw color={colors.textPrimary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                            )}
+                            <Text style={styles.worktreeCheckoutUndoText}>{t('session.checkout.undo')}</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
+                    </View>
                   ) : null}
                 </View>
               ) : (
@@ -6840,7 +6941,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ) : (
           <ContextSheetGoalCreateForm
             busy={goalBusy}
-            disabled={worktreeCreateBlocked || creationPending}
+            disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}
             disabledHint={creationPending
               ? t('session.new.modelLoading')
               : worktreeCreateBlocked && worktreeControlCaptionKey
@@ -6899,18 +7000,34 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       <WorktreeBranchSheet
         visible={worktreeBranchSheetVisible}
         onClose={() => setWorktreeBranchSheetOpen(false)}
+        onClosed={() => {
+          const pending = pendingCheckoutBranchRef.current;
+          pendingCheckoutBranchRef.current = null;
+          setPendingCheckoutHandoff(false);
+          if (
+            pending
+            && !creatingRef.current
+            && !worktreeChecked
+            && worktreeHostSupportsCheckout
+            && pending.deviceId === selectedDeviceId
+            && pending.baseRepo === worktreeBranchBaseRepo
+          ) {
+            void worktreeCheckout.pick(pending.branch);
+          }
+        }}
         heights={permissionSheetHeights}
         snap={worktreeBranchSheetSnap}
         onSnapChange={setWorktreeBranchSheetSnap}
         bottomInset={safeAreaInsets.bottom}
         worktreeEnabled={worktreeChecked}
+        supportsCheckout={worktreeHostSupportsCheckout}
         activeBranch={displayedWorktreeBranch}
         remoteDefaultBranch={worktreeBranchListMatchesTarget ? worktreeBranchList?.remoteDefaultBranch : undefined}
         branches={worktreeBranchListMatchesTarget ? worktreeBranchList.branches : []}
         loading={Boolean(worktreeBranchList?.loading)}
         failed={Boolean(worktreeBranchList?.failed)}
-        disabled={creating}
-        canUseWorktree={!worktreeToggleDisabled && !worktreeChecked && !worktreeCheckout.busy}
+        disabled={creating || pendingCheckoutHandoff}
+        canUseWorktree={!worktreeToggleEffectiveDisabled && !worktreeChecked && !worktreeCheckout.busy}
         sync={worktreeBranchSync}
         checkout={worktreeCheckout}
         onRetryBranches={() => loadWorktreeBranches(true)}
@@ -6923,8 +7040,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             setWorktreeBranchSheetOpen(false);
             return;
           }
+          // Wait for the native branch sheet to finish dismissing before triggering checkout,
+          // so iOS UIKit never drops a follow-up conflict BottomSheet presentation.
+          if (selectedDeviceId && worktreeBranchBaseRepo) {
+            pendingCheckoutBranchRef.current = {
+              branch,
+              deviceId: selectedDeviceId,
+              baseRepo: worktreeBranchBaseRepo,
+            };
+            setPendingCheckoutHandoff(true);
+          }
           setWorktreeBranchSheetOpen(false);
-          void worktreeCheckout.pick(branch);
         }}
         onUseWorktree={() => {
           if (!worktreeChecked) toggleWorktree();
@@ -7534,6 +7660,55 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     marginLeft: spacing.sm,
+  },
+  worktreeCheckoutErrorCaption: {
+    color: colors.errorText,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    marginLeft: spacing.sm,
+  },
+  worktreeCheckoutNoticeCard: {
+    gap: spacing.xs,
+    marginLeft: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  worktreeCheckoutNoticeTop: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  worktreeCheckoutNoticeActions: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+  },
+  worktreeCheckoutNoticeText: {
+    color: colors.textSecondary,
+    flex: 1,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
+  worktreeCheckoutUndoBtn: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceChip,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: spacing.xs,
+    minHeight: 28,
+    paddingHorizontal: spacing.sm,
+  },
+  worktreeCheckoutUndoText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
+  worktreeCheckoutDismissBtn: {
+    alignItems: 'center',
+    height: 28,
+    justifyContent: 'center',
+    width: 28,
   },
   worktreeBranchStatusRow: {
     alignItems: 'center',

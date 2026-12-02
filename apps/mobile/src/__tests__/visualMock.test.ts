@@ -308,6 +308,31 @@ it('allows preview deep links only for explicit development visual mock fixtures
   vi.unstubAllEnvs();
 });
 
+// Regression: visualMock previously fell through to `{}` for worktree default and
+// source-branch preference channels, causing New Task sync to fail after toggle/select.
+it('persists worktree default and repo-scoped source branch preferences across mock reads', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const baseRepo = '/Users/demo/Projects/orbit-garden-zh';
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-defaults', ['claude-code'])).toEqual({
+    worktreeEnabled: false,
+  });
+  await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-pref', [{ worktreeEnabled: true }]);
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-defaults', ['claude-code'])).toEqual({
+    worktreeEnabled: true,
+  });
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-worktree-branch-pref', [{ baseRepo }])).toBeNull();
+  const first = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-branch-pref', [
+    { baseRepo, sourceBranch: 'feat/mobile-worktree' },
+  ]);
+  expect(first).toEqual({ baseRepo, sourceBranch: 'feat/mobile-worktree', revision: 1 });
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-worktree-branch-pref', [{ baseRepo }])).toEqual(first);
+  const second = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-branch-pref', [
+    { baseRepo, sourceBranch: 'main' },
+  ]);
+  expect(second).toEqual({ baseRepo, sourceBranch: 'main', revision: 2 });
+});
+
 // Regression: --mock had no sidebar group; deep links alone missed task → group navigation.
 // Unit: exercise the actual roster/get/normalization path, including usable rich message data.
 it('opens the group advertised in the ordinary mock sidebar', async () => {
@@ -341,7 +366,7 @@ it('round-trips project profiles and changes image identity on replacement', asy
   const save = (icon: string | null) => link.invoke<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>(mock.VISUAL_MOCK_DEVICE_ID, contracts.PROJECT_SETTINGS_SET_CHANNEL, [{projectKey, field: 'profile', value: {name: 'Cindy', icon}, ...initial.ownerStamp}]);
   const first = await save('data:image/png;base64,AAAA');
   const second = await save('data:image/png;base64,BBBB');
-  expect(contracts.parseHostProjectAliasesSnapshot(second)?.settingsVersion).toBe(5);
+  expect(contracts.parseHostProjectAliasesSnapshot(second)?.settingsVersion).toBe(7);
   expect(second.icons?.[projectKey]).not.toBe(first.icons?.[projectKey]);
   expect(second.aliases).toContainEqual({projectKey, alias: 'Cindy'});
   expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, contracts.PROJECT_ICON_IMAGE_CHANNEL, [{projectKey}])).toBe('data:image/png;base64,BBBB');

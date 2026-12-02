@@ -71,25 +71,34 @@ export async function previewRemoteProjectArchive(input: {
     const skippedRunning = members.filter((m) => m.blocked === 'running').length;
     const skippedAttached = members.filter((m) => m.blocked === 'attached').length;
 
+    const REMOVAL_PREVIEW_CONCURRENCY = 4;
+
     let dirtyWorktreeCount = 0;
     if (input.action === 'archive') {
       const worktreeMembers = eligible.filter((m) => m.hasWorktree);
       if (worktreeMembers.length > 0) {
-        const checks = await Promise.all(
-          worktreeMembers.map(async (member) => {
-            try {
-              const preview = await input.invoke<{ hasWorktree?: unknown; dirty?: unknown } | null>(
-                input.deviceId,
-                'worktree:removal-preview',
-                [member.id],
-              );
-              return preview?.hasWorktree === true && preview?.dirty === true;
-            } catch {
-              return false;
+        let nextIndex = 0;
+        const workerCount = Math.min(REMOVAL_PREVIEW_CONCURRENCY, worktreeMembers.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIndex < worktreeMembers.length) {
+              const member = worktreeMembers[nextIndex++];
+              if (!member) break;
+              try {
+                const preview = await input.invoke<{ hasWorktree?: unknown; dirty?: unknown } | null>(
+                  input.deviceId,
+                  'worktree:removal-preview',
+                  [member.id],
+                );
+                if (preview?.hasWorktree === true && preview?.dirty === true) {
+                  dirtyWorktreeCount += 1;
+                }
+              } catch {
+                // Best-effort preview; keep counting remaining worktrees.
+              }
             }
           }),
         );
-        dirtyWorktreeCount = checks.filter(Boolean).length;
       }
     }
 

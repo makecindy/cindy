@@ -12,8 +12,8 @@ import {
   type ProjectDirectory,
 } from "@cindy/maker-shared/project-alias-sync";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
-import { Archive, ArchiveRestore, ChevronDown, ChevronRight, FolderMinus, Pencil, Check, Monitor } from "lucide-react-native";
+import { ActivityIndicator, Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
+import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check, Monitor } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
 import {
@@ -761,6 +761,10 @@ export function ProjectSettingsSheet({
                           ? "devices.list.projectActions.unarchiveAll"
                           : "devices.list.projectActions.archiveAll",
                       )}
+                      accessibilityState={{
+                        busy: projectArchive.busy || undefined,
+                        disabled: (busy || imageBusy || projectArchive.busy) || undefined,
+                      }}
                       disabled={busy || imageBusy || projectArchive.busy}
                       onPress={() => {
                         void projectArchive.run({
@@ -796,7 +800,9 @@ export function ProjectSettingsSheet({
                             : "devices.list.projectActions.archiveAll",
                         )}
                       </Text>
-                      <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
+                      {projectArchive.busy ? (
+                        <ActivityIndicator size="small" color={colors.textTertiary} />
+                      ) : null}
                     </Pressable>
                     <View
                       style={[
@@ -806,7 +812,17 @@ export function ProjectSettingsSheet({
                     />
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={t("session.new.removeRecentDirTitle")}
+                      accessibilityLabel={
+                        recentRemoved
+                          ? t("session.new.recentDirRemoved")
+                          : t("session.new.removeRecentDirTitle")
+                      }
+                      accessibilityState={{
+                        busy: removingRecent || undefined,
+                        disabled:
+                          (busy || imageBusy || removingRecent || recentRemoved) ||
+                          undefined,
+                      }}
                       disabled={busy || imageBusy || removingRecent || recentRemoved}
                       onPress={() => {
                         const projectLabel = name.trim() || defaultName;
@@ -859,11 +875,11 @@ export function ProjectSettingsSheet({
                           ? t("session.new.recentDirRemoved")
                           : t("session.new.removeRecentDirTitle")}
                       </Text>
-                      {recentRemoved ? (
+                      {removingRecent ? (
+                        <ActivityIndicator size="small" color={colors.textTertiary} />
+                      ) : recentRemoved ? (
                         <Check size={iconSize.sm} color={colors.textTertiary} />
-                      ) : (
-                        <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
-                      )}
+                      ) : null}
                     </Pressable>
                   </View>
                 </View>
