@@ -230,16 +230,15 @@ export function DeviceUpdateDialog({
               </div>
 
               <div className="mt-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain">
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-3.5">
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface)] p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <span className="text-13 font-medium text-[var(--text-primary)]">
                         {t('settings.devices.updateDialog.versionSectionTitle')}
                       </span>
                       {isCheckingStatus ? (
-                        <Badge size="xs" tone="neutral">
-                          <Spinner size="xs" />
-                          <span>{t('settings.devices.updateDialog.statusChecking')}</span>
+                        <Badge size="xs" tone="neutral" icon={<Spinner size={10} />}>
+                          {t('settings.devices.updateDialog.statusChecking')}
                         </Badge>
                       ) : isHost ? (
                         <Badge size="xs" tone="neutral">
@@ -250,13 +249,10 @@ export function DeviceUpdateDialog({
                           {t('settings.devices.updateDialog.statusAvailable', { version: entry.targetVersion })}
                         </Badge>
                       ) : entry?.kind === 'updating' ? (
-                        <Badge size="xs" tone="accent">
-                          <Spinner size="xs" />
-                          <span>
-                            {entry.phase === 'relaunching'
-                              ? t('settings.devices.updateDialog.statusRelaunching')
-                              : t('settings.devices.updateDialog.statusDownloading')}
-                          </span>
+                        <Badge size="xs" tone="accent" icon={<Spinner size={10} />}>
+                          {entry.phase === 'relaunching'
+                            ? t('settings.devices.updateDialog.statusRelaunching')
+                            : t('settings.devices.updateDialog.statusDownloading')}
                         </Badge>
                       ) : entry?.kind === 'up-to-date' ? (
                         <Badge size="xs" tone="outline" icon={<CheckCircle2 size={11} />}>
@@ -279,7 +275,7 @@ export function DeviceUpdateDialog({
                         disabled={isCheckingStatus}
                         onClick={() => void handleRecheck()}
                       >
-                        <RefreshCw size={12} aria-hidden className={isCheckingStatus ? 'animate-spin' : undefined} />
+                        <Spinner icon={RefreshCw} size={12} spinning={isCheckingStatus} />
                         {t('settings.devices.updateDialog.recheck')}
                       </Button>
                     )}
@@ -314,8 +310,8 @@ export function DeviceUpdateDialog({
                         })}
                       </p>
                       {entry.busy && (
-                        <div className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-primary)] px-2.5 py-2 text-12 text-[var(--text-secondary)]">
-                          <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[var(--status-warning)]" aria-hidden />
+                        <div className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-2.5 py-2 text-12 text-[var(--text-secondary)]">
+                          <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" aria-hidden />
                           <span>{t('settings.devices.updateDialog.busyHint')}</span>
                         </div>
                       )}
@@ -342,14 +338,14 @@ export function DeviceUpdateDialog({
                 </div>
 
                 {!isHost && (
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-3.5">
+                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface)] p-3.5">
                     <div className="text-13 font-medium text-[var(--text-primary)]">
                       {t('settings.devices.updateDialog.policySectionTitle')}
                     </div>
 
                     {isCheckingStatus && !policy ? (
                       <div className="mt-2.5 flex items-center gap-2 text-12 text-[var(--text-secondary)]">
-                        <Spinner size="xs" />
+                        <Spinner size={12} />
                         <span>{t('settings.devices.updateDialog.loadingPolicy')}</span>
                       </div>
                     ) : canManageAutoUpdate ? (
@@ -373,7 +369,7 @@ export function DeviceUpdateDialog({
                           </div>
 
                           {autoRelaunchOnIdle && (
-                            <div className="flex items-start justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+                            <div className="flex items-start justify-between gap-3 border-t border-[var(--border-default)] pt-3">
                               <div className="min-w-0">
                                 <div className="text-13 text-[var(--text-primary)]">
                                   {t('settings.about.autoUpdateWindowLabel')}

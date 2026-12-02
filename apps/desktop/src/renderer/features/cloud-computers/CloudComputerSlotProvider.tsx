@@ -435,16 +435,16 @@ export function CloudComputerSlotProvider({
       }
 
       return (
-        <div className="mt-3 flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-3">
+        <div className="mt-3 flex flex-col gap-2 border-t border-[var(--border-default)] pt-3">
           {isTransitioning && (
             <div className="flex items-center gap-2 text-12 text-[var(--text-secondary)]">
-              <Spinner size="xs" />
+              <Spinner size={12} />
               <span>{machineStatusView(machine, pending, deviceOnline, t).label}</span>
             </div>
           )}
 
           {isStopped && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2">
               <span className="text-12 text-[var(--text-secondary)]">
                 {t('cloudComputer.banner.stopped')}
               </span>
@@ -466,9 +466,9 @@ export function CloudComputerSlotProvider({
           )}
 
           {activeReconnect && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2">
               <span className="flex items-center gap-2 text-12 text-[var(--text-secondary)]">
-                <Spinner size="xs" />
+                <Spinner size={12} />
                 <span>{t('cloudComputer.banner.reconnecting')}</span>
               </span>
               <Button
@@ -484,9 +484,9 @@ export function CloudComputerSlotProvider({
           )}
 
           {likelyLostAuth && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-secondary)] px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2">
               <span className="flex min-w-0 flex-1 items-start gap-2 text-12 text-[var(--text-secondary)]">
-                <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[var(--status-warning)]" aria-hidden />
+                <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" aria-hidden />
                 <span>{t('cloudComputer.banner.likelyLostAuth')}</span>
               </span>
               <Button
@@ -503,7 +503,7 @@ export function CloudComputerSlotProvider({
           )}
 
           {powerFailed && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--surface-secondary)] px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--error-bg)] px-3 py-2">
               <span className="text-12 text-[var(--error-fg)]">
                 {t('cloudComputer.banner.powerFailed')}
               </span>
@@ -568,7 +568,7 @@ export function CloudComputerSlotProvider({
         : t('cloudComputer.details.sshNotConfigured');
 
       return (
-        <div className="mt-3 border-t border-[var(--border-subtle)] pt-2.5">
+        <div className="mt-3 border-t border-[var(--border-default)] pt-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-11 text-[var(--text-tertiary)]">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span className="font-medium text-[var(--text-secondary)]">
@@ -607,7 +607,7 @@ export function CloudComputerSlotProvider({
           </div>
 
           <Collapse open={expanded}>
-            <dl className="mt-2.5 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-3 py-2.5 text-12">
+            <dl className="mt-2.5 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2.5 text-12">
               <dt className="text-[var(--text-tertiary)]">{t('cloudComputer.details.systemLabel')}</dt>
               <dd className="min-w-0 break-words text-[var(--text-primary)]">{systemText}</dd>
               <dt className="text-[var(--text-tertiary)]">{t('cloudComputer.details.specsLabel')}</dt>

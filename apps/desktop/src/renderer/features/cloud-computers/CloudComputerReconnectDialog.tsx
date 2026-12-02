@@ -152,7 +152,7 @@ export function CloudComputerReconnectDialog({
             </div>
 
             <div className="mt-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain">
-              <ol className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-3.5">
+              <ol className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface)] p-3.5">
                 {steps.map((step) => (
                   <li key={step.key} className="flex items-start gap-2.5">
                     <span
@@ -167,7 +167,7 @@ export function CloudComputerReconnectDialog({
                       {step.status === 'done' ? (
                         <Check size={11} strokeWidth={2.5} />
                       ) : step.status === 'active' ? (
-                        <Spinner size="xs" />
+                        <Spinner size={12} />
                       ) : (
                         <Circle size={12} />
                       )}
@@ -192,7 +192,7 @@ export function CloudComputerReconnectDialog({
               </ol>
 
               {errorCode && (
-                <div className="flex items-start gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--surface-secondary)] px-3 py-2 text-12 text-[var(--error-fg)]">
+                <div className="flex items-start gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--error-bg)] px-3 py-2 text-12 text-[var(--error-fg)]">
                   <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden />
                   <span>
                     {errorCode === 'UNAVAILABLE'
