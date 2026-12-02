@@ -449,6 +449,37 @@ it('offers no reveal action for a remote session listing', async () => {
   }
 });
 
+// #14724, unit: a device-link tab restored before remoteProjectsStore registers it has
+// unresolved ownership (deviceLinkDeviceId undefined, registry empty). isRemote is
+// false in that window, but the session may live on the controlled device — local-only
+// capabilities must fail closed (TabKindHostContext tri-state contract).
+it('offers no reveal action while device-link ownership is unresolved', async () => {
+  const showItemInFolder = vi.fn(async () => ({ success: true }));
+  const listDir = vi.fn(async ({ relPath }: { relPath: string }) =>
+    relPath ? [] : [{ name: 'pending.txt', relPath: 'pending.txt', type: 'file', size: 12, mtimeMs: 1 }]);
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+    showItemInFolder,
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const restoreViewport = stubViewportSize();
+  try {
+    // deviceLinkDeviceId 缺省(undefined)= 归属尚未解析;remoteHostId 为 null;
+    // sessionId 不在 remoteProjectsStore 注册表 → deviceId 解析为 undefined。
+    const ctx = { sessionId: 'unresolved-dl', tabId: 'dl-files', remoteHostId: null, deviceLinkDeviceId: undefined,
+      workdir: '/pending', patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+    const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} active />);
+    const row = await view.findByText('pending.txt');
+    fireEvent.contextMenu(row.closest('button')!);
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.treeMenu.showInFolder'))).toBeNull();
+    expect(showItemInFolder).not.toHaveBeenCalled();
+    view.unmount();
+  } finally {
+    restoreViewport();
+  }
+});
+
 // #14724, unit: closing the context menu returns focus to the row that opened it.
 // The menu's trigger is a 0×0 placeholder, so without onCloseAutoFocus Radix would
 // drop focus to <body> and a keyboard user would lose their place in the list.
