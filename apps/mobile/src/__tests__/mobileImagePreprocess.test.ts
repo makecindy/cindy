@@ -1,3 +1,4 @@
+import { deleteAsync } from 'expo-file-system/legacy';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
@@ -8,6 +9,8 @@ import {
   preprocessMobileImageForUpload,
   renameForMobileImagePreprocess,
 } from '@/session/mobileImagePreprocess';
+
+vi.mock('expo-file-system/legacy', () => ({ deleteAsync: vi.fn() }));
 
 const BIG = MOBILE_IMAGE_UPLOAD_SKIP_BYTES + 1;
 const SMALL = MOBILE_IMAGE_UPLOAD_SKIP_BYTES - 1;
@@ -126,6 +129,7 @@ describe('preprocessMobileImageForUpload', () => {
   });
 
   it('处理成功时返回新 uri / 新 size / 重命名后的文件名', async () => {
+    vi.mocked(deleteAsync).mockClear();
     const out = await preprocessMobileImageForUpload(bigJpeg, {
       run: vi.fn().mockResolvedValue({ uri: 'file:///tmp/a-resized.jpg' }),
       statSize: vi.fn().mockResolvedValue(500_000),
@@ -136,6 +140,7 @@ describe('preprocessMobileImageForUpload', () => {
       mimeType: 'image/jpeg',
       size: 500_000,
     });
+    expect(deleteAsync).not.toHaveBeenCalled();
   });
 
   it('manipulator 抛错时回退原图(压缩失败不能挡发图)', async () => {
@@ -147,19 +152,28 @@ describe('preprocessMobileImageForUpload', () => {
     expect(out.size).toBe(bigJpeg.size);
   });
 
-  it('产物没有变小时回退原图', async () => {
+  it.each([
+    ['压缩后变大', async (): Promise<number> => bigJpeg.size + 1],
+    ['大小未知', async (): Promise<number> => 0],
+    ['读取失败', async (): Promise<number> => { throw new Error('stat failed'); }],
+  ] as const)('%s 时只清理副本，即使清理失败也能返回原图', async (_, statSize) => {
+    const copyUri = 'file:///tmp/a-resized.jpg';
+    vi.mocked(deleteAsync).mockReset().mockRejectedValueOnce(new Error('cleanup failed'));
     const out = await preprocessMobileImageForUpload(bigJpeg, {
-      run: vi.fn().mockResolvedValue({ uri: 'file:///tmp/a-bloated.jpg' }),
-      statSize: vi.fn().mockResolvedValue(bigJpeg.size + 1),
+      run: async () => ({ uri: copyUri }),
+      statSize,
     });
     expect(out.uri).toBe(bigJpeg.uri);
+    expect(vi.mocked(deleteAsync).mock.calls).toEqual([[copyUri, { idempotent: true }]]);
   });
 
-  it('产物 stat 不到大小时回退原图', async () => {
+  it('处理器返回原图 URI 时保留原图', async () => {
+    vi.mocked(deleteAsync).mockReset();
     const out = await preprocessMobileImageForUpload(bigJpeg, {
-      run: vi.fn().mockResolvedValue({ uri: 'file:///tmp/a-resized.jpg' }),
-      statSize: vi.fn().mockResolvedValue(0),
+      run: async () => ({ uri: bigJpeg.uri }),
+      statSize: async () => 0,
     });
     expect(out.uri).toBe(bigJpeg.uri);
+    expect(deleteAsync).not.toHaveBeenCalled();
   });
 });
