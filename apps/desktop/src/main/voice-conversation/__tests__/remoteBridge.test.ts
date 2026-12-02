@@ -410,8 +410,8 @@ describe('RemoteVoiceCallBridge', () => {
   it('supports ordinary local sessions, remote speech/TTS streaming with barge-in, get-voices, and v2 global/companion settings', async () => {
     const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
     const submitTurn = vi.fn(async () => undefined);
-    const speak = vi.fn(async (_sender: string, _callId: string, _requestId: string, _text: string, streaming: boolean) =>
-      streaming ? { deferred: true as const } : { sampleRate: 24_000 },
+    const speak = vi.fn(async (_sender: string, _callId: string, _requestId: string, text: string, streaming: boolean) =>
+      streaming && text === '初稿。' ? { deferred: true as const } : { sampleRate: 24_000 },
     );
     let readCount = 0;
     const readSpeech = vi.fn(async () => {
@@ -589,7 +589,26 @@ describe('RemoteVoiceCallBridge', () => {
       turns: [{ id: 'u1:reply', role: 'assistant' as const, text: '初稿。', createdAt: Date.now(), complete: false as const }],
       handoffs: [],
     };
-    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'call-record', record: partial } });
+    for (const text of ['The value is 3.', 'The value is 3.14', 'See [unfinished label.']) {
+      bridge.handleServiceEvent(sender, {
+        callId: partial.callId,
+        event: { type: 'call-record', record: { ...partial, turns: [{ ...partial.turns[0]!, text }] } },
+      });
+    }
+    expect(speak).not.toHaveBeenCalled();
+
+    const decimalSentence = 'The value is 3.14.';
+    const sendReply = (text: string) => bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: { type: 'call-record', record: { ...partial, turns: [{ ...partial.turns[0]!, text }] } },
+    });
+    sendReply(decimalSentence + ' Next');
+    await vi.waitFor(() => expect(pushed.some(({ payload: { event } }) =>
+      event.type === 'realtime-audio-chunk' && event.itemId === 'sp-1' && event.done === true,
+    )).toBe(true));
+    expect(speak.mock.calls.map((args) => args.slice(3))).toEqual([[decimalSentence, true]]);
+
+    sendReply(decimalSentence + ' 初稿。');
     // ASR can detect a brief sound during synthesis and settle with no text.
     const beforeNoise = interrupt.mock.calls.length;
     bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'speech-started' } });
@@ -613,7 +632,7 @@ describe('RemoteVoiceCallBridge', () => {
             {
               id: 'u1:reply',
               role: 'assistant',
-              text: '日志一切正常。',
+              text: decimalSentence + ' 日志一切正常。\n\n[状态](https://example.test/status) ![图](https://example.test/a.png)\n\n```js\nsecret();\n```',
               createdAt: Date.now(),
               complete: true,
             },
@@ -628,12 +647,17 @@ describe('RemoteVoiceCallBridge', () => {
           (p) =>
             p.payload.event.type === 'realtime-audio-chunk' &&
             p.payload.event.sampleRate === 24_000 &&
+            p.payload.event.itemId === 'sp-3' &&
             p.payload.event.done === true,
         ),
       ).toBe(true),
     );
 
-    expect(speak.mock.calls.map((args) => args.slice(3))).toEqual([['初稿。', true], ['日志一切正常。', false]]);
+    expect(speak.mock.calls.map((args) => args.slice(3))).toEqual([
+      [decimalSentence, true],
+      ['初稿。', true],
+      ['日志一切正常。 状态', false],
+    ]);
 
     // finish-utterance forwards to service.finishUtterance.
     await bridge.handleInvoke('mobile-1', { op: 'finish-utterance', callId: 'call-speech-1' }, sendPush);
@@ -655,7 +679,7 @@ describe('RemoteVoiceCallBridge', () => {
       await expect(bridge.handleInvoke('mobile-1', {
         op: 'interrupt', callId: partial.callId,
         throughResponse: stopEvent.throughResponse,
-        position: { itemId: 'sp-2', playedMs: 50 },
+        position: { itemId: 'sp-3', playedMs: 50 },
       }, sendPush)).resolves.toEqual({ ok: true });
     }
     expect(interrupt).toHaveBeenCalledTimes(beforeAck);
@@ -670,7 +694,7 @@ describe('RemoteVoiceCallBridge', () => {
       ],
     };
     bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'call-record', record: streaming } });
-    await vi.waitFor(() => expect(speak).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(speak).toHaveBeenCalledTimes(5));
     await bridge.handleInvoke('mobile-1', { op: 'interrupt', callId: partial.callId }, sendPush);
     const completed = {
       ...streaming,
@@ -696,6 +720,6 @@ describe('RemoteVoiceCallBridge', () => {
     await vi.waitFor(() => expect(speak).toHaveBeenLastCalledWith(
       sender, partial.callId, expect.any(String), '新的回复。', false,
     ));
-    expect(speak.mock.calls.slice(4).map((args) => args[3])).toEqual(['新的回复。']);
+    expect(speak.mock.calls.slice(5).map((args) => args[3])).toEqual(['新的回复。']);
   });
 });

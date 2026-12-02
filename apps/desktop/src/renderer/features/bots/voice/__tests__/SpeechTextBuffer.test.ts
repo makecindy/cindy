@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { completeSpeechPrefix, streamingSpeechText } from '../SpeechTextBuffer';
+import { completeSpeechPrefix, streamingSpeechText } from '@/../shared/speechTextBuffer';
 
 it('never reads an unfinished fenced code block, including nested Markdown blocks', () => {
   expect(streamingSpeechText('说明。\n```js\nsecret();\n', false)).toBe('说明。');

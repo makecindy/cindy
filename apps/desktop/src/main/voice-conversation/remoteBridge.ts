@@ -44,6 +44,7 @@ import {
   gatewayReferenceSpeechVoices,
   referenceSpeechVoices,
 } from '../../shared/speechVoices.js';
+import { completeSpeechPrefix, speechChunks, streamingSpeechText } from '../../shared/speechTextBuffer.js';
 import type { VoiceInputSettings } from '../../shared/voiceInputData.js';
 import {
   companionVoiceOverride,
@@ -77,9 +78,9 @@ type ActiveSpeechState = {
   interruptSeq: number;
   requestSeq: number;
   activeInputId: string | null;
-  spokenCharsByTurnId: Map<string, number>;
+  queuedTextByTurnId: Map<string, string>;
   completedTurns: Set<string>;
-  deferredOffsets: Map<string, number>;
+  deferredTurns: Set<string>;
   latestRecord: VoiceCallRecord | null;
   questionPending: boolean;
   queue: SpeechQueueItem[];
@@ -270,39 +271,6 @@ export function resolveRemoteRealtimeSelection(
   };
 }
 
-/** Splits long reply text into bounded TTS segments at sentence/clause boundaries. */
-function chunkTextForSpeech(raw: string, maxChars: number): string[] {
-  let remaining = raw.trim();
-  if (!remaining) return [];
-  const chunks: string[] = [];
-  while (remaining.length > maxChars) {
-    let end = maxChars;
-    if (/[\uD800-\uDBFF]/.test(remaining[end - 1] ?? '')) end -= 1;
-    for (let i = end - 1; i >= Math.floor(maxChars / 2); i -= 1) {
-      if (/[。！？.!?\n;；]/u.test(remaining[i] ?? '')) {
-        end = i + 1;
-        break;
-      }
-    }
-    const head = remaining.slice(0, end).trim();
-    if (head) chunks.push(head);
-    remaining = remaining.slice(end).trim();
-  }
-  if (remaining) chunks.push(remaining);
-  return chunks;
-}
-
-function splitSpeakableSentencePrefix(delta: string): { ready: string; consumed: number } {
-  let lastBoundary = -1;
-  for (let i = 0; i < delta.length; i += 1) {
-    if (/[。！？.!?\n;；]/u.test(delta[i] ?? '')) {
-      lastBoundary = i + 1;
-    }
-  }
-  if (lastBoundary <= 0) return { ready: '', consumed: 0 };
-  return { ready: delta.slice(0, lastBoundary).trim(), consumed: lastBoundary };
-}
-
 /**
  * Bridges a single same-account remote controller (Mobile over Device-Link) onto
  * Desktop Main's `VoiceConversationService` in both Realtime and Speech (TTS) modes,
@@ -362,7 +330,8 @@ export class RemoteVoiceCallBridge {
     if (!speech) return;
     speech.epoch += 1;
     speech.queue.length = 0;
-    speech.deferredOffsets.clear();
+    speech.deferredTurns.clear();
+    speech.queuedTextByTurnId.clear();
     speech.activeInputId = null;
     // Results can arrive independently of the current input. Suppress those
     // already streaming, while allowing future results to be announced.
@@ -625,32 +594,34 @@ export class RemoteVoiceCallBridge {
     let enqueued = false;
     for (const turn of candidates) {
       if (speech.completedTurns.has(turn.id)) continue;
-      const deferredOffset = speech.deferredOffsets.get(turn.id);
-      if (deferredOffset !== undefined && !turn.complete) continue;
-      const offset = deferredOffset ?? speech.spokenCharsByTurnId.get(turn.id) ?? 0;
-      const delta = turn.text.slice(offset);
-      const { ready, consumed } = turn.complete
-        ? { ready: delta, consumed: delta.length }
-        : call.sentencePlayback
-          ? splitSpeakableSentencePrefix(delta)
-          : { ready: '', consumed: 0 };
+      if (!turn.complete && (!call.sentencePlayback || speech.deferredTurns.has(turn.id))) continue;
+      const queued = speech.queuedTextByTurnId.get(turn.id) ?? '';
+      const prose = streamingSpeechText(turn.text, turn.complete);
       if (turn.complete) {
         speech.completedTurns.add(turn.id);
-        speech.deferredOffsets.delete(turn.id);
+        speech.deferredTurns.delete(turn.id);
       }
-      if (!consumed) continue;
-      speech.spokenCharsByTurnId.set(turn.id, offset + consumed);
-      const maxChars = call.sentencePlayback ? 500 : 3_500;
+      // A rewrite no longer has a meaningful incremental suffix. Leave audio
+      // already dispatched alone and discard unsent chunks of that reply.
+      if (!prose.startsWith(queued)) {
+        if (turn.complete) speech.queue = speech.queue.filter((item) => item.turnId !== turn.id);
+        continue;
+      }
+      const delta = prose.slice(queued.length);
+      const ready = turn.complete ? delta : completeSpeechPrefix(delta);
+      if (!ready) continue;
+      speech.queuedTextByTurnId.set(turn.id, queued + ready);
+      if (/^[\s\p{P}]*$/u.test(ready)) continue;
       let cursor = 0;
-      for (const text of chunkTextForSpeech(ready, maxChars)) {
-        const start = delta.indexOf(text, cursor);
+      for (const text of speechChunks(ready.trim(), call.sentencePlayback ? 500 : 3_500)) {
+        const start = ready.indexOf(text, cursor);
         cursor = start + text.length;
         speech.queue.push({
           requestId: `sp-${++speech.requestSeq}`,
           text,
           streaming: !turn.complete,
           turnId: turn.id,
-          offset: offset + start,
+          offset: queued.length + start,
         });
         enqueued = true;
       }
@@ -680,7 +651,9 @@ export class RemoteVoiceCallBridge {
           );
           if (this.active !== call || speech.epoch !== epoch) break;
           if ('deferred' in started) {
-            speech.deferredOffsets.set(item.turnId, item.offset);
+            const queued = speech.queuedTextByTurnId.get(item.turnId) ?? '';
+            speech.queuedTextByTurnId.set(item.turnId, queued.slice(0, item.offset));
+            speech.deferredTurns.add(item.turnId);
             speech.completedTurns.delete(item.turnId);
             speech.queue = speech.queue.filter((queued) => queued.turnId !== item.turnId);
             // The final snapshot can arrive while speak() is still resolving.
@@ -698,6 +671,10 @@ export class RemoteVoiceCallBridge {
           }
           speech.hasDispatchedAudio = true;
           await this.pumpAudioStream(call, call.callId, item.requestId, started.sampleRate);
+          if (speech.epoch === epoch && speech.completedTurns.has(item.turnId) &&
+              !speech.queue.some((queued) => queued.turnId === item.turnId)) {
+            speech.queuedTextByTurnId.delete(item.turnId);
+          }
         } catch (error) {
           if (this.active !== call || speech.epoch !== epoch) break;
           this.deps.log?.warn('remote speech synthesis failed', {
@@ -950,9 +927,9 @@ export class RemoteVoiceCallBridge {
                   interruptSeq: 0,
                   requestSeq: 0,
                   activeInputId: null,
-                  spokenCharsByTurnId: new Map(),
+                  queuedTextByTurnId: new Map(),
                   completedTurns: new Set(),
-                  deferredOffsets: new Map(),
+                  deferredTurns: new Set(),
                   latestRecord: null,
                   questionPending: false,
                   queue: [],
