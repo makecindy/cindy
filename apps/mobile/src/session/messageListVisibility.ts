@@ -5,7 +5,7 @@ export class MessageListVisibility {
   private readonly viewportListeners = new Set<() => void>();
   constructor(readonly viewport?: () => { top: number; bottom: number } | undefined) {}
 
-  // Only quota-blocked inline pages subscribe. Normal list scrolling performs no measurements.
+  // Only content waiting to enter the viewport subscribes.
   onViewportChange(listener: () => void): () => void {
     this.viewportListeners.add(listener);
     return () => { this.viewportListeners.delete(listener); };

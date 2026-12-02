@@ -1,6 +1,6 @@
 import { cardPrLinkKey } from '@cindy/maker-shared';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { prStatusItemKeys, type PrStatusKind, type PrStatusResult } from "@cindy/maker-shared";
 import {
   parseGhostCardForm,
@@ -75,7 +75,7 @@ import { PluginNativeIntent } from "./PluginNativeIntent";
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw, Settings, ChevronDown } from 'lucide-react-native';
 import { prStatusVisual } from '@/session/prStatusVisual';
-import { MessageListItemViewableContext } from '@/session/messageListVisibility';
+import { MessageListItemViewableContext, MessageListVisibilityContext } from '@/session/messageListVisibility';
 import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
 
@@ -399,21 +399,41 @@ function CardControls({
   );
   // "Seen": this armed card was on screen in the focused task page with the app in front, not merely mounted.
   // The message row is only the first gate (a row can hold several cards and passes at 5%): the notice itself must be
-  // inside the window. A frame that cannot be measured does not count, and neither does one that scrolled into view later
-  // inside a tall row (no event reports it); both only mean no auto-archive, never an archive nobody saw.
+  // inside the scrolling viewport, including when it enters later without changing the row's visibility.
   const viewable = useContext(MessageListItemViewableContext) ?? true;
+  const list = useContext(MessageListVisibilityContext);
   const { height: windowHeight } = useWindowDimensions();
   const noticeRef = useRef<ViewInstance>(null);
-  const seenGate = useRef({ pending: false, viewable, focused, foreground });
-  seenGate.current = { pending: autoArchive && autoArchiveState === "pending", viewable, focused, foreground };
-  const checkNoticeSeen = useCallback(() => {
-    const gate = seenGate.current;
-    if (!gate.pending || !gate.viewable || !gate.focused || !gate.foreground) return;
-    noticeRef.current?.measureInWindow((_x, y, _width, height) => {
-      if (Number.isFinite(y) && height > 0 && y + height > 0 && y < windowHeight) taskAutoArchive.markSeen(sessionId);
-    });
-  }, [sessionId, windowHeight]);
-  useEffect(checkNoticeSeen, [checkNoticeSeen, autoArchive, autoArchiveState, viewable, focused, foreground]);
+  const measureNotice = useRef<(() => void) | null>(null);
+  const checkNoticeSeen = useCallback(() => measureNotice.current?.(), []);
+  const watchNotice = autoArchive && autoArchiveState === "pending" && viewable && focused && foreground;
+  useLayoutEffect(() => {
+    if (!watchNotice) return;
+    let active = true;
+    const measure = () => {
+      const notice = noticeRef.current;
+      notice?.measureInWindow((_x, y, _width, height) => {
+        if (!active || notice !== noticeRef.current) return;
+        const viewport = list?.viewport?.();
+        if (list?.viewport && !viewport) return;
+        const top = viewport?.top ?? 0;
+        const bottom = viewport?.bottom ?? windowHeight;
+        if (bottom > top && height > 0 && y + height > top && y < bottom) {
+          active = false;
+          unsubscribe?.();
+          taskAutoArchive.markSeen(sessionId);
+        }
+      });
+    };
+    const unsubscribe = list?.onViewportChange(measure);
+    measureNotice.current = () => { if (active) measure(); };
+    measure();
+    return () => {
+      active = false;
+      measureNotice.current = null;
+      unsubscribe?.();
+    };
+  }, [watchNotice, list, windowHeight, sessionId, callId]);
   const archiveHint = autoArchive && autoArchiveState !== "inactive" ? autoArchiveState : undefined;
   const [prompt, setPrompt] = useState<Action>();
   const [draft, setDraft] = useState("");

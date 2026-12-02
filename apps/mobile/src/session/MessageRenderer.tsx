@@ -918,9 +918,21 @@ export function MessageRenderer({
   useEffect(() => () => richContent?.clear(), [richContent]);
   // Match LegendList's key: a new list must never inherit old visibility.
   const listRef = useRef<LegendListRef>(null);
-  const messageListVisibility = useMemo(() => new MessageListVisibility(
-    () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
-  ), [scrollResetKey]);
+  const topOverlayHeightRef = useRef(topOverlayHeight);
+  topOverlayHeightRef.current = topOverlayHeight;
+  const bottomOverlayHeightRef = useRef(bottomOverlayHeight);
+  bottomOverlayHeightRef.current = bottomOverlayHeight;
+  const messageListVisibility = useMemo(() => new MessageListVisibility(() => {
+    const frame = listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.();
+    if (!frame) return undefined;
+    return {
+      top: frame.top + (topOverlayHeightRef.current ?? 0),
+      bottom: frame.bottom - (bottomOverlayHeightRef.current ?? 0),
+    };
+  }), [scrollResetKey]);
+  useLayoutEffect(() => {
+    messageListVisibility.viewportChanged();
+  }, [messageListVisibility, topOverlayHeight, bottomOverlayHeight]);
   const tableDocuments = useTableDocumentList(richContent);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
@@ -2167,10 +2179,6 @@ export function MessageRenderer({
   });
   const shareSelectionActiveRef = useRef(shareSelectionActive);
   shareSelectionActiveRef.current = shareSelectionActive;
-  const topOverlayHeightRef = useRef(topOverlayHeight);
-  topOverlayHeightRef.current = topOverlayHeight;
-  const bottomOverlayHeightRef = useRef(bottomOverlayHeight);
-  bottomOverlayHeightRef.current = bottomOverlayHeight;
   const revealWindowRect = useCallback(async (rect: { top: number; bottom: number }) => {
     const list = listRef.current;
     const frame = list ? await measureInWindow(list.getNativeScrollRef()) : null;

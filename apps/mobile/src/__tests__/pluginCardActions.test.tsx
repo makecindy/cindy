@@ -2,6 +2,7 @@
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MessageListVisibility, MessageListVisibilityContext } from "../session/messageListVisibility";
 import { PluginCardActions } from "../plugins/PluginCardActions";
 import { pluginCardPlainText } from "../plugins/pluginCardText";
 import { pendingGhostCardFormDelivery } from "@cindy/maker-shared/ghost-card-form";
@@ -534,24 +535,23 @@ describe("rich plugin card hints", () => {
     const disable = taskAutoArchive.enable('s-seen');
     const container = document.createElement('div'), root = createRoot(container);
     unmount = () => { act(() => root.unmount()); disable(); taskAutoArchive.setArmed('s-seen', 'c', false); };
-    const card = () => act(async () => root.render(createElement(PluginCardActions, {
-      deviceId: 'device', sessionId: 's-seen', callId: 'c', text: '#9 Fix login',
-      data: { pluginId: 'cindy-github', revision: '1', items: [], taskArchive: { auto: true } } })));
+    const list = new MessageListVisibility(() => ({ top: 80, bottom: 600 }));
     h.noticeFrame = { y: 1200, height: 24 };
-    await card();
+    await act(async () => root.render(createElement(MessageListVisibilityContext.Provider, { value: list },
+      createElement(PluginCardActions, {
+        deviceId: 'device', sessionId: 's-seen', callId: 'c', text: '#9 Fix login',
+        data: { pluginId: 'cindy-github', revision: '1', items: [], taskArchive: { auto: true } },
+      }))));
     expect(container.textContent).toContain('plugins.taskArchive.pending');
     expect(taskAutoArchive.takeSeen('s-seen')).toBe(false);
-    h.noticeFrame = { y: -60, height: 24 };
-    await card();
-    expect(taskAutoArchive.takeSeen('s-seen')).toBe(false);
-    // Back on screen (a fresh mount measures again): now the notice is really seen.
-    act(() => root.unmount());
+    // Unit regression: the row stays viewable throughout a scroll. The composer still covers the notice at y=650.
+    for (const y of [650, 20]) {
+      h.noticeFrame = { y, height: 24 };
+      list.viewportChanged();
+      expect(taskAutoArchive.takeSeen('s-seen')).toBe(false);
+    }
     h.noticeFrame = { y: 300, height: 24 };
-    const again = createRoot(container);
-    unmount = () => { act(() => again.unmount()); disable(); taskAutoArchive.setArmed('s-seen', 'c', false); };
-    await act(async () => again.render(createElement(PluginCardActions, {
-      deviceId: 'device', sessionId: 's-seen', callId: 'c', text: '#9 Fix login',
-      data: { pluginId: 'cindy-github', revision: '1', items: [], taskArchive: { auto: true } } })));
+    list.viewportChanged();
     expect(taskAutoArchive.takeSeen('s-seen')).toBe(true);
   });
 
