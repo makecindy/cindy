@@ -763,7 +763,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
 // screen must dismiss the keyboard before attachment handoff/outbox awaits, while
 // still waiting for Android WebView flushDocument so IME composition is captured
 // before blur. Previous code blurred only after mobileDurableOutbox.add.
-it.each(['ios-native', 'android-webview'] as const)('dismisses the task keyboard on Send before outbox handoff (%s)', async (editorKind) => {
+it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only dismisses the task keyboard on the original Send before outbox handoff (%s)', async (editorKind) => {
   const dismiss = vi.fn();
   const nativeBlur = vi.fn();
   const setComposerVoiceHoldArmed = vi.fn();
@@ -789,7 +789,7 @@ it.each(['ios-native', 'android-webview'] as const)('dismisses the task keyboard
   });
   const currentSession = { id: 's1', workingDir: '/repo', permissionMode: 'ask', planModeEnabled: false };
   const sendFn = pageCallback('send', {
-    messageEditSubmittingRef: { current: false },
+    messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
     composerDraftHydrated: true,
     voiceState: 'idle',
     messageEditingRef: { current: null },
@@ -809,7 +809,7 @@ it.each(['ios-native', 'android-webview'] as const)('dismisses the task keyboard
     composerInputRef,
     queueEditingRef: { current: null },
     slashCommandsRef: { current: [] },
-    composerDocumentRef: { current: doc },
+    composerDocumentRef: { current: editorKind === 'message-edit-resend' ? textComposerDocument('等待回退时的新输入') : doc },
     composerDocumentProjectedText,
     serializeComposerDocument: (value: ComposerDocument) => ({
       text: composerDocumentProjectedText(value), quotesEncoded: false, agentReferences: [], pastedTextRanges: [], slashCommandRanges: [],
@@ -854,7 +854,9 @@ it.each(['ios-native', 'android-webview'] as const)('dismisses the task keyboard
     beginOutboxAttachmentHandoff: () => handoffPromise,
     formatRemoteError: (err: unknown) => String(err),
   });
-  const running = sendFn();
+  const running = editorKind === 'message-edit-resend'
+    ? sendFn({ documentOverride: doc, messageEditResend: true })
+    : sendFn();
   if (editorKind === 'android-webview') {
     // Must not blur before WebView returns the IME composition snapshot.
     expect(webPage!.blur).not.toHaveBeenCalled();
@@ -863,10 +865,16 @@ it.each(['ios-native', 'android-webview'] as const)('dismisses the task keyboard
     webSend!({ type: 'snapshot', requestId, documentId: webPage!.id, document: doc, pendingPaste: false });
   }
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(setComposerVoiceHoldArmed).toHaveBeenCalledWith(false);
-  if (editorKind === 'android-webview') expect(webPage!.blur).toHaveBeenCalledOnce();
-  else expect(nativeBlur).toHaveBeenCalledOnce();
-  expect(dismiss).toHaveBeenCalledOnce();
+  if (editorKind === 'message-edit-resend') {
+    expect(setComposerVoiceHoldArmed).not.toHaveBeenCalled();
+    expect(nativeBlur).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  } else {
+    expect(setComposerVoiceHoldArmed).toHaveBeenCalledWith(false);
+    if (editorKind === 'android-webview') expect(webPage!.blur).toHaveBeenCalledOnce();
+    else expect(nativeBlur).toHaveBeenCalledOnce();
+    expect(dismiss).toHaveBeenCalledOnce();
+  }
   finishHandoff();
   await running;
 });
