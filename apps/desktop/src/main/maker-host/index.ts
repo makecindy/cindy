@@ -272,6 +272,7 @@ import {
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
+import { noteExecutorBackgroundCommandWork } from './claude-session-background-activity.js';
 import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
@@ -2633,6 +2634,8 @@ export function getMaker(): Maker {
         ensureWorktreeReady: (sessionId, signal) =>
           WorktreeManager.ensureBackgroundCheckoutReady(sessionId, signal),
         backgroundContinuation: () => _remoteExecBackgroundContinuation,
+        // 回合先结束、cindy_exec 后台命令还在本机跑：任务列表与状态栏显示仍在后台工作。
+        backgroundCommandWork: noteExecutorBackgroundCommandWork,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
@@ -2645,7 +2648,13 @@ export function getMaker(): Maker {
         // 插件工具经隧道回到本机：对方 Agent 的插件花名册也按本机真实工作目录给。
         ghostRosterPrompt: (workingDir) => getGhostRosterPrompt({ workingDir }),
         // 内置与插件带的 Skill 同样以本机为准：说明与它要用的工具、脚本都在本机。
-        managedSkills: listCindyManagedSkills,
+        managedSkills: async (sessionId) => {
+          const skills = await listCindyManagedSkills();
+          if (!sessionId || !isGroupCindyTask(sessionId)) return skills;
+          const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch(() => null);
+          return mount ? [{ kind: 'agent-skill', source: 'skill', name: mount.name, path: mount.filePath,
+            claudeCommandName: `cindy-group:${mount.name}` }, ...skills] : skills;
+        },
         disabledSkillPaths: (kind) => kind === 'pi' ? readDisabledSkillPaths() : readRuntimeDisabledSkillPaths(),
         captureKnownFileBefore,
         noteOpaqueTurnChange,
@@ -2813,7 +2822,7 @@ export function getMaker(): Maker {
           }
           // A group's Cindy task starts with Cindy's 「群协作」 Skill, mounted for that task alone
           // (bot-group-chat.md §9). A missing Skill never keeps the task from starting.
-          if (!createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
+          if (!createOpts.agentDeviceId && !createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
             const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch((error) => {
               desktopMakerLogger.warn('Group collaboration Skill not mounted', { error: String(error) });
               return null;
