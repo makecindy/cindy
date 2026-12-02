@@ -102,6 +102,13 @@ export function hasHostModelGroupsConsumers(deviceId: string): boolean {
   return !!cachedEntry(deviceId)?.readers.size;
 }
 
+export function observedHostModelGroupDeviceIds(): string[] {
+  const prefix = cacheKey('');
+  if (!prefix) return [];
+  return [...cache].filter(([key, entry]) => key.startsWith(prefix) && entry.readers.size > 0)
+    .map(([key]) => key.slice(prefix.length));
+}
+
 export function refreshObservedHostModelGroups(deviceId: string, canRead: () => boolean): Promise<boolean> {
   const entry = cachedEntry(deviceId);
   const maker = entry?.readers.values().next().value;

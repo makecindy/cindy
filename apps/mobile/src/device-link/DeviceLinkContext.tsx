@@ -13,6 +13,7 @@ import { invokeSendEvidence } from './invokeSendEvidence';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase } from './recoveryDiagnostics';
 import { classifySyncErrorCode } from '@/debug/syncErrorCode';
+import { observedHostModelGroupDeviceIds } from '@/session/hostModelGroups';
 import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAcknowledgements } from './subscriptionAcknowledgements';
 import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { receiveHostTaskActivity } from '../widgets/foregroundTaskActivity';
@@ -1615,10 +1616,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const catalogRefresh = createDeviceCatalogRefresh({
       connectionEpoch: connectionEpochFor,
       canRead: (deviceId) => client === clientRef.current
+        && scopeCurrent()
         && canUsePeerData(client, deviceId)
         && !backgroundReleaseInFlightRef.current
         && !unresponsiveDevicesStore.has(deviceId)
         && !revokedDevicesStore.has(deviceId)
+        && !client.isOutboundExplicitlyClosed(deviceId)
+        && !rehydrateSuppressedDeviceIds.has(deviceId)
         && presenceAvailableByDeviceRef.current.get(deviceId) !== false,
       readProviders: (deviceId) => sendInvokeWithAccessHandling<DeviceProvidersPayload>(
         client, deviceId, 'maker:provider:list',
@@ -1669,10 +1673,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       ...forcedPeerRecoveryIntentRef.current.deviceIds(),
       ...unresponsiveDevicesStore.getSnapshot(),
       ...catalogRefresh.deviceIds(),
+      ...observedHostModelGroupDeviceIds(),
     ])].filter((deviceId) => routed.connectionFor(deviceId) === connection);
     // This phone lost its route to a peer; that is not a verdict about the peer.
     const invalidatePeerWithoutRoute = (deviceId: string) => {
-      catalogRefresh.cancel(deviceId);
+      catalogRefresh.suspend(deviceId);
       invalidatePeerLinkState(deviceId, openLinkInFlightRef.current,
         remoteSubscribedTopicsRef.current, noteSessionLiveStreamsInterrupted);
       peerRecoverySchedulerRef.current?.cancel(deviceId);
@@ -1974,7 +1979,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // data; with the path gone that verdict applies.
       applyPresence({ deviceId, online: false, remoteControlEnabled: true,
         deviceName: '', platform: '', appVersion: '', busy: false, lastSeenAt: Date.now() }, 'synthetic');
-      catalogRefresh.cancel(deviceId);
+      catalogRefresh.suspend(deviceId);
       invalidatePeerLinkState(deviceId, openLinkInFlightRef.current,
         remoteSubscribedTopicsRef.current, noteSessionLiveStreamsInterrupted);
     });
@@ -2024,7 +2029,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       onLinkClosed: (deviceId, reason) => {
         resetMobilePeer(deviceId);
         if (isSharedTaskPeer(deviceId)) setPresenceVersion((version) => version + 1);
-        catalogRefresh.cancel(deviceId);
+        if (reason === 'transport-timeout') catalogRefresh.suspend(deviceId);
+        else catalogRefresh.cancel(deviceId);
         resetRemoteProjectOrderPushFence(deviceId);
         suspendRemoteProjectAliases(deviceId);
         markPluginResultCardCacheStaleForDevice(deviceId);
@@ -2073,6 +2079,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           // verdict 时才顺带清 timer,覆盖不了无 verdict 的 stale 路径。)
           clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
           if (shouldRecover) void rehydrate(deviceId);
+          else catalogRefresh.wake(deviceId);
         } else {
           forcedPeerRecoveryIntentRef.current.cancel(deviceId);
         }

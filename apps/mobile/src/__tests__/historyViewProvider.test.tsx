@@ -1786,6 +1786,71 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
+  // P0-3 / unit-jsdom: a stable, mounted picker must recover from a lost route or a
+  // peer timeout without dropping its snapshot or accepting a pre-disconnect result.
+  it.each(['relay reconnect', 'peer timeout'] as const)('refreshes mounted model groups after %s without clearing them', async (recovery) => {
+    vi.useFakeTimers();
+    const deviceId = 'model-groups-' + recovery.replace(' ', '-');
+    const names: (string | undefined)[] = [];
+    function Picker({ index }: { index: number }) {
+      const transport = useMobileMakerTransport(deviceId);
+      names[index] = useHostModelGroupsState(deviceId, transport, true).payload?.groups[0]?.name;
+      return null;
+    }
+    try {
+      setMobileAuthOwner('owner');
+      auth.accountGeneration++;
+      await act(async () => { render(); });
+      const client = transport.clients.at(-1)!;
+      client.openLink.mockResolvedValue(accepted(supported));
+      const groups = (name: string) => ({ ok: true as const, result: { routes: [{ id: 'group', name }] } });
+      let finishOldRead!: (value: ReturnType<typeof groups>) => void;
+      const oldRead = new Promise<ReturnType<typeof groups>>(resolve => { finishOldRead = resolve; });
+      client.invoke.mockResolvedValue(groups('Before'));
+      await act(async () => { render(createElement('div', null, createElement(Picker, { index: 0 }), createElement(Picker, { index: 1 }))); });
+      expect(names).toEqual(['Before', 'Before']);
+
+      client.invoke.mockClear();
+      const modelReads = () => client.invoke.mock.calls.filter(([, { channel }]) => channel === 'model-groups:get');
+      if (recovery === 'peer timeout') {
+        client.invoke.mockImplementation(async (_peer, { channel }) => channel === 'model-groups:get' ? oldRead : { ok: true, result: null });
+        await act(async () => {
+          client.frame({ v: 1, kind: 'push', src: deviceId, dst: 'mobile',
+            payload: { channel: PROVIDER_GROUP_CHANGED_CHANNEL, payload: {} } } as Parameters<typeof client.frame>[0]);
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(modelReads()).toHaveLength(1);
+      }
+      const relayStatus = (status: DeviceLinkStatus) => {
+        client.status = status;
+        client.statusChanged(status);
+      };
+      await act(async () => {
+        if (recovery === 'relay reconnect') relayStatus('connecting');
+        else client.frame({ v: 1, kind: 'link-close', src: deviceId, dst: 'mobile',
+          payload: { reason: 'transport-timeout' } } as Parameters<typeof client.frame>[0]);
+      });
+      expect(names).toEqual(['Before', 'Before']);
+      expect(modelReads()).toHaveLength(recovery === 'peer timeout' ? 1 : 0);
+
+      let finishNewRead!: (value: ReturnType<typeof groups>) => void;
+      const newRead = new Promise<ReturnType<typeof groups>>(resolve => { finishNewRead = resolve; });
+      client.invoke.mockImplementation(async (_peer, { channel }) => channel === 'model-groups:get' ? newRead : { ok: true, result: null });
+      if (recovery === 'peer timeout') await act(async () => { finishOldRead(groups('Obsolete')); });
+      else await act(async () => relayStatus('online'));
+      expect(names).toEqual(['Before', 'Before']);
+      expect(modelReads()).toHaveLength(recovery === 'peer timeout' ? 2 : 1);
+      expect(client.invoke.mock.calls.some(([, { channel }]) => channel === 'maker:provider:list' || channel === 'maker:get-capabilities')).toBe(false);
+      await act(async () => { finishNewRead(groups('After')); });
+      expect(names).toEqual(['After', 'After']);
+
+      await act(async () => { relayStatus('connecting'); render(); });
+      client.invoke.mockClear();
+      await act(async () => relayStatus('online'));
+      expect(modelReads()).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['foreground', 'peer response'] as const)('wakes a blocked invalidation on %s before its long retry timer expires', async (recovery) => {
     vi.useFakeTimers();
     try {

@@ -14,7 +14,9 @@ import {
 
 const catalogAgents = ['claude-code', 'codex', 'pi'] as const;
 type CatalogChange = 'catalog' | 'observed' | 'groups';
-type CatalogWork = Record<CatalogChange, boolean> & { touchedCapabilities: boolean };
+type CatalogWork = Record<CatalogChange, boolean> & { reconnectGroups: boolean; touchedCapabilities: boolean };
+
+const emptyCatalogWork = (): CatalogWork => ({ catalog: false, observed: false, groups: false, reconnectGroups: false, touchedCapabilities: false });
 
 /** Provider pushes are invalidations, not an instruction to start four more
  * parallel RPCs. Reuse peer recovery's serialized rerun and cancellation rules. */
@@ -27,30 +29,39 @@ export function createDeviceCatalogRefresh(options: {
   let disposed = false;
   const queued = new Map<string, ReturnType<typeof setTimeout>>();
   const devices = new Map<string, CatalogWork>();
-  const forget = (id: string) => {
+  const discardWork = (id: string) => {
     const work = devices.get(id);
     if (work) {
       devices.delete(id);
       invalidateDeviceProvidersForRefresh(id);
       if (work.touchedCapabilities) evictAgentCapabilitiesForDevice(id);
     }
+  };
+  const cancelWork = (id: string) => {
+    clearTimeout(queued.get(id));
+    queued.delete(id);
+    scheduler.cancel(id);
+    discardWork(id);
+  };
+  const evict = (id: string) => {
+    discardWork(id);
     evictHostModelGroups(id);
   };
   const scheduler = new PeerRecoveryScheduler(async (id) => {
     const work = devices.get(id);
     if (disposed || !work) return { retry: false };
-    const { catalog, observed, groups } = work;
-    const readGroups = groups && hasHostModelGroupsConsumers(id);
+    const { catalog, observed, groups, reconnectGroups } = work;
+    const readGroups = (groups || reconnectGroups) && hasHostModelGroupsConsumers(id);
     const providers = catalog || ((groups || observed) && hasDeviceProvidersConsumers(id));
     const agents = catalog ? catalogAgents : observed ? catalogAgents.filter(agent => hasAgentCapabilitiesConsumers(id, agent)) : [];
     if (!providers && !readGroups && !agents.length) {
-      work.observed = work.groups = false;
+      work.observed = work.groups = work.reconnectGroups = false;
       return { retry: false };
     }
     // Keep the invalidation pending without putting requests on an unreadable
     // link. Reuse the scheduler's backoff and cancellation, including dispose.
     if (options.canRead?.(id) === false) return { retry: true };
-    work.catalog = work.observed = work.groups = false;
+    work.catalog = work.observed = work.groups = work.reconnectGroups = false;
     const epoch = options.connectionEpoch(id);
     const providerGeneration = getDeviceProvidersGen(id);
     const generation = getAgentCapabilitiesGeneration(id);
@@ -77,6 +88,7 @@ export function createDeviceCatalogRefresh(options: {
       work.catalog ||= catalog;
       work.observed ||= observed;
       work.groups ||= groups;
+      work.reconnectGroups ||= reconnectGroups;
     }
     return { retry };
   });
@@ -85,11 +97,9 @@ export function createDeviceCatalogRefresh(options: {
     wake(deviceId?: string) {
       if (disposed) return;
       for (const id of deviceId ? [deviceId] : devices.keys()) {
-        // Resume only accepted work. Do not invalidate a healthy cache or
-        // resurrect cancellation. Include running attempts so a recovery
-        // racing their settlement cannot leave a newly installed retry asleep.
-        if (devices.has(id) && options.canRead?.(id) !== false
-          && scheduler.getSnapshot(id).phase !== 'idle') scheduler.request(id);
+        const work = devices.get(id);
+        if (work && options.canRead?.(id) !== false && !queued.has(id)
+          && (work.reconnectGroups || scheduler.getSnapshot(id).phase !== 'idle')) scheduler.request(id);
       }
     },
     notify(id: string, kind: CatalogChange = 'catalog') {
@@ -102,7 +112,7 @@ export function createDeviceCatalogRefresh(options: {
         markAgentCapabilitiesStaleForDevice(id);
         if (kind === 'observed' && !hasDeviceProvidersConsumers(id) && !catalogAgents.some(agent => hasAgentCapabilitiesConsumers(id, agent))) return;
       }
-      const work = devices.get(id) ?? { catalog: false, observed: false, groups: false, touchedCapabilities: false };
+      const work = devices.get(id) ?? emptyCatalogWork();
       work[kind] = true;
       if (kind !== 'groups') work.touchedCapabilities = true;
       devices.set(id, work);
@@ -115,24 +125,27 @@ export function createDeviceCatalogRefresh(options: {
         scheduler.request(id);
       }, 50));
     },
+    suspend(id: string) {
+      cancelWork(id);
+      markHostModelGroupsStale(id);
+      if (hasHostModelGroupsConsumers(id)) devices.set(id, { ...emptyCatalogWork(), reconnectGroups: true });
+    },
     cancel(id: string) {
-      clearTimeout(queued.get(id));
-      queued.delete(id);
-      scheduler.cancel(id);
-      forget(id);
+      cancelWork(id);
+      evictHostModelGroups(id);
     },
     clear() {
       for (const timer of queued.values()) clearTimeout(timer);
       queued.clear();
       scheduler.clear();
-      for (const id of devices.keys()) forget(id);
+      for (const id of devices.keys()) evict(id);
     },
     dispose() {
       disposed = true;
       for (const timer of queued.values()) clearTimeout(timer);
       queued.clear();
       scheduler.clear();
-      for (const id of devices.keys()) forget(id);
+      for (const id of devices.keys()) evict(id);
     },
   };
 }
