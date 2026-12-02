@@ -108,7 +108,8 @@ export function teammateFolderPath(folders: readonly TeammateFolder[], id: strin
 }
 
 export function teammatePinnedKeys(state: TeammateOrganization, legacy: readonly string[]): string[] {
-  return [...new Set([...state.pins, ...legacy.filter(key => !state.legacyUnpinned.includes(key))])];
+  return [...new Set([...state.pins, ...legacy.filter(key => !state.legacyUnpinned.includes(key))])]
+    .filter(key => !key.startsWith('["chat-group",'));
 }
 
 export function teammateCanMoveFolder(folders: readonly TeammateFolder[], id: string, parentId: string | null): boolean {

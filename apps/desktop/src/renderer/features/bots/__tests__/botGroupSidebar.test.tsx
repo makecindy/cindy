@@ -991,6 +991,24 @@ describe('group pinning and unpinning', () => {
     expect(readPinnedBotGroups('owner')).toEqual({});
   });
 
+  it('places a newly pinned and re-pinned group before the saved buddy order', async () => {
+    mocks.profiles = [{ ...bot('mimi', '咪咪'), pinnedAt: 100 }, bot('xiaoman', '小满')];
+    mocks.groups = [group({ id: 'g1', name: '周末出游' }), group({ id: 'g2', name: '读书会' })];
+    writePinnedBotGroups('owner', { g1: 200 });
+    const view = await renderSidebar();
+    const togglePin = async (name: string, action: 'pin' | 'unpin') => {
+      fireEvent.contextMenu(screen.getByRole('button', { name: new RegExp(name) }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.' + action }));
+    };
+    const order = () => visibleOrder(view.container, ['周末出游', '读书会', '咪咪', '小满']);
+    await togglePin('小满', 'pin');
+    await togglePin('读书会', 'pin');
+    expect(order()).toEqual(['读书会', '周末出游', '咪咪', '小满']);
+    await togglePin('周末出游', 'unpin');
+    await togglePin('周末出游', 'pin');
+    expect(order()).toEqual(['周末出游', '读书会', '咪咪', '小满']);
+  });
+
   it('supports pinning/unpinning groups in icon strip mode and syncs cross-window storage updates', async () => {
     writeTeammatesViewMode('owner', 'icons');
     mocks.profiles = [{ ...bot('mimi', '咪咪'), lastMessageAt: 500 }];

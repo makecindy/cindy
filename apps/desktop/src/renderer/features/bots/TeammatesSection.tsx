@@ -533,14 +533,19 @@ export function TeammatesSection() {
     ? JSON.stringify(['chat-group', entry.group.id])
     : entry.kind === 'cindy' ? JSON.stringify(['cindy']) : teammateOrganizationKey(entry.bot, cloud)]));
   const organizationKey = (entry: (typeof visibleChats)[number]) => organizationKeys.get(entry)!;
-  const legacyPins = visibleChats.filter(entry => entry.legacyPinnedAt > 0)
-    .sort((a, b) => b.legacyPinnedAt - a.legacyPinnedAt || organizationKey(a).localeCompare(organizationKey(b)))
-    .map(organizationKey);
-  const pinnedRanks = new Map(teammatePinnedKeys(organization, legacyPins).map((key, rank) => [key, rank]));
-  // Group chats still use their own pin setting, even after a buddy reorder saved their position.
-  for (const entry of visibleChats) {
-    if (entry.kind === 'group' && !entry.legacyPinnedAt) pinnedRanks.delete(organizationKey(entry));
+  const legacyPinnedChats = visibleChats.filter(entry => entry.legacyPinnedAt > 0)
+    .sort((a, b) => b.legacyPinnedAt - a.legacyPinnedAt || organizationKey(a).localeCompare(organizationKey(b)));
+  const legacyPins = legacyPinnedChats.filter(entry => entry.kind !== 'group').map(organizationKey);
+  const buddyPinOrder = teammatePinnedKeys(organization, legacyPins);
+  const pinnedAtByKey = new Map(legacyPinnedChats.map(entry => [organizationKey(entry), entry.legacyPinnedAt]));
+  const pinnedOrder = [...buddyPinOrder];
+  // Insert timestamp-ordered group pins without reordering the user's buddy pins.
+  // Earlier versions may have saved group keys in the buddy order. The group store owns those pins.
+  for (const group of legacyPinnedChats.filter(entry => entry.kind === 'group')) {
+    const index = pinnedOrder.findIndex(key => (pinnedAtByKey.get(key) ?? 0) < group.legacyPinnedAt);
+    pinnedOrder.splice(index === -1 ? pinnedOrder.length : index, 0, organizationKey(group));
   }
+  const pinnedRanks = new Map(pinnedOrder.map((key, rank) => [key, rank]));
   const organizedChats = [...visibleChats].sort((left, right) => {
     const a = pinnedRanks.get(organizationKey(left)) ?? Infinity;
     const b = pinnedRanks.get(organizationKey(right)) ?? Infinity;
@@ -659,7 +664,7 @@ export function TeammatesSection() {
   };
   const organizationMenuItems = (key: string, name: string) => {
     const folderId = organization.membership[key];
-    const shownPins = pinnedChats.map(organizationKey);
+    const shownPins = pinnedChats.filter(entry => entry.kind !== 'group').map(organizationKey);
     const position = shownPins.indexOf(key);
     return (
       <>
