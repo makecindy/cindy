@@ -4116,6 +4116,7 @@ export function MessageStream({
   );
   const latestTurnReplyKeyRef = useRef<string | null>(null);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
+  const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
   if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
     explicitBottomOverrideKeyRef.current = null;
   }
@@ -5761,6 +5762,7 @@ export function MessageStream({
       el.scrollTop = pinned.scrollTop;
       isNearBottomRef.current = false;
       setIsNearBottom(false);
+      setIsTurnTopAnchored(true);
       if (fromLayout) reconcileMessageViewport();
       else syncMessageViewport();
       refreshViewportAnchor();
@@ -5772,6 +5774,7 @@ export function MessageStream({
       return;
     }
 
+    setIsTurnTopAnchored(false);
     const generation = beginProgrammaticScroll();
     suppressScrollbarActivation(el);
     el.scrollTop = el.scrollHeight;
@@ -5798,7 +5801,8 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
-    explicitBottomOverrideKeyRef.current = null;
+    explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    setIsTurnTopAnchored(false);
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -5837,6 +5841,7 @@ export function MessageStream({
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
       explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     }
+    setIsTurnTopAnchored(false);
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     // 显式的新导航取代尚未落定的搜索 focus；自身的底部落点会消费此前延期的删除补偿。
@@ -7636,7 +7641,7 @@ export function MessageStream({
           unreadCount===0 才显示;isNearBottom=true 时无意义,handleScroll
           已经会 reset showJumpDown,这里再叠一层 visible 守护防边界 race。 */}
             <JumpToBottomChip
-              visible={showJumpDown && unreadCount === 0 && !isNearBottom}
+              visible={(showJumpDown || isTurnTopAnchored) && unreadCount === 0 && !isNearBottom}
               onClick={scrollToBottomSmooth}
               bottomOffset={indicatorBottomOffset}
             />

@@ -2297,7 +2297,10 @@ export function MessageRenderer({
   }, [cancelHistoryPrependTransaction, scrollToEndProgrammatically]);
 
   const handleJumpToBottom = useCallback(() => {
-    const currentReply = findMobileLatestTurnReply(listData);
+    const currentItems = typeof listDataRef !== 'undefined'
+      ? listDataRef.current
+      : (typeof listData !== 'undefined' ? listData : []);
+    const currentReply = findMobileLatestTurnReply(currentItems);
     explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
     anchoredTurnTopKeyRef.current = null;
     scrollToBottom();
@@ -2305,7 +2308,10 @@ export function MessageRenderer({
 
   const checkTurnTopAnchor = useCallback((contentHeight: number): 'anchor-reply-top' | 'hold-reply-top' | 'follow-bottom' => {
     if (!nearBottomRef.current && !anchoredTurnTopKeyRef.current) return 'follow-bottom';
-    const reply = findMobileLatestTurnReply(listData);
+    const currentItems = typeof listDataRef !== 'undefined'
+      ? listDataRef.current
+      : (typeof listData !== 'undefined' ? listData : []);
+    const reply = findMobileLatestTurnReply(currentItems);
     if (!reply) return 'follow-bottom';
 
     if (shouldResetTurnTopOverride(explicitBottomOverrideKeyRef.current, reply.key)) {
@@ -2348,6 +2354,8 @@ export function MessageRenderer({
     }
     return 'follow-bottom';
   }, [listData, scrollToIndexProgrammatically, setIsAwayFromBottom]);
+  const checkTurnTopAnchorRef = useRef(checkTurnTopAnchor);
+  checkTurnTopAnchorRef.current = checkTurnTopAnchor;
 
   // The send-time follow runs before the local bubble exists, so the bubble would then land through
   // the instant tail correction. Follow once more, animated, the moment it is in the list: the list
@@ -2823,8 +2831,11 @@ export function MessageRenderer({
       // list back to its end, e.g. dismissing the keyboard) returns to the latest edge.
       if (!wasNearBottom && nearBottom && (scrollDelta > 0 || repinnedByViewportExpand)) {
         userScrollForOlderRef.current = false;
-        if (typeof listData !== 'undefined' && typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
-          const currentReply = findMobileLatestTurnReply(listData);
+        if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
+          const currentItems = typeof listDataRef !== 'undefined'
+            ? listDataRef.current
+            : (typeof listData !== 'undefined' ? listData : []);
+          const currentReply = findMobileLatestTurnReply(currentItems);
           explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
           anchoredTurnTopKeyRef.current = null;
         }
@@ -3074,8 +3085,11 @@ export function MessageRenderer({
     ) {
       nearBottomRef.current = true;
       userScrollForOlderRef.current = false;
-      if (typeof listData !== 'undefined' && typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
-        const currentReply = findMobileLatestTurnReply(listData);
+      if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
+        const currentItems = typeof listDataRef !== 'undefined'
+          ? listDataRef.current
+          : (typeof listData !== 'undefined' ? listData : []);
+        const currentReply = findMobileLatestTurnReply(currentItems);
         explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
         anchoredTurnTopKeyRef.current = null;
       }
@@ -3144,8 +3158,11 @@ export function MessageRenderer({
       return;
     }
     refreshReadingPositionAfterResize(previous);
-    if (typeof checkTurnTopAnchor === 'function') {
-      const turnTopAction = checkTurnTopAnchor(height);
+    const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+      ? checkTurnTopAnchorRef.current
+      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+    if (typeof anchorChecker === 'function') {
+      const turnTopAction = anchorChecker(height);
       if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
         acknowledgeCompanionReadRef.current();
         return;
