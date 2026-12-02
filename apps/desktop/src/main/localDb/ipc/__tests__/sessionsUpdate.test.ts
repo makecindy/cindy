@@ -18,7 +18,7 @@ import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/ty
  * 通过 mock electron ipcMain 捕获真实 handler + 内存 sqlite 全列 sessions 表做集成断言。
  */
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -688,6 +688,42 @@ it('archives only still-eligible project members from a complete project preview
 });
 
 describe('local-db:sessions:update handler wiring', () => {
+  // #14797: a restored on-disk record must admit the next terminal DB write.
+  it.each(['archived', 'deleted'])('commits %s after a clean worktree restore', async (status) => {
+    const { set } = await import('../../../worktree/worktreeStore.js');
+    const { newRecycleRecord, readRecycleRecord, writeRecycleRecord } = await import('../../../worktree/recycleJournal.js');
+    const { requestWorktreeRecycle } = await import('../../../worktree/managedRecycle.js');
+    const name = 'restored-checkout';
+    const checkout = path.join(h.userDataDir!, '.cindy-worktrees', name);
+    await mkdir(checkout, { recursive: true });
+    const meta = { name, path: checkout, baseRepo: h.userDataDir!, sessionId: 'codex-local',
+      branch: `cindy/${name}`, sourceBranch: 'main', createdAt: new Date().toISOString(), generation: 'before-restore' };
+    const record = await newRecycleRecord(meta);
+    const ref = `refs/cindy/worktree-recovery/${record.id}/original`;
+    const head = '1'.repeat(40);
+    await writeRecycleRecord({ ...record, phase: 'restored', restoredGeneration: 'after-restore',
+      discardedSnapshot: { ref, commit: '2'.repeat(40) },
+      snapshot: { ref: `${ref}-head`, head, commit: head, tree: head, indexTree: head, indexHash: head, untracked: true } });
+    await set(meta.sessionId, { ...meta, generation: 'after-restore' }, undefined, { syncDb: false });
+    h.sqlite!.prepare('UPDATE sessions SET working_dir=?, worktree_path=? WHERE id=?').run(checkout, checkout, meta.sessionId);
+    setSessionWorktreeRecycle(requestWorktreeRecycle);
+    if (status === 'deleted') {
+      const journal = path.join(h.userDataDir!, 'worktree-recycle', `${record.id}.json`);
+      const valid = await readFile(journal, 'utf8');
+      const damaged = JSON.parse(valid);
+      delete damaged.snapshot.commit;
+      delete damaged.snapshot.head;
+      const bytes = JSON.stringify(damaged);
+      await writeFile(journal, bytes);
+      await expect(invokeUpdate(meta.sessionId, { status })).rejects.toThrow();
+      expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id=?').get(meta.sessionId)).toEqual({ status: 'active' });
+      expect(await readFile(journal, 'utf8')).toBe(bytes);
+      await writeFile(journal, valid);
+    }
+    await invokeUpdate(meta.sessionId, { status });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id=?').get(meta.sessionId)).toEqual({ status });
+    expect(await readRecycleRecord(checkout)).toMatchObject({ phase: 'pending', generation: 'after-restore' });
+  });
   // #10546 review, db tier: the ordinary restore/engine tests missed patch-meta's
   // production transaction branch used by archive undo. Minimal input: one old
   // archived task and an async retention save. Activation must wait for the save;

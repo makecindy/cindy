@@ -1115,7 +1115,12 @@ process.stdin.on('end', () => process.exit(0));
     const otherHead = await git(otherWt, 'rev-parse', 'HEAD');
     await git(repo, 'worktree', 'remove', '--force', otherWt);
 
-    const meta = await createFixture('merge-conflict');
+    const initial = await createFixture('merge-conflict');
+    await fs.rm(path.join(initial.path, 'draft.txt'));
+    expect(await recycleManagedWorktree(initial, { canRemove: async () => true })).toBe(true);
+    expect(await restoreRecordedWorktree(initial.sessionId, initial.path)).toBe(true);
+    const meta = state.registry.get(initial.sessionId)!;
+    await fs.writeFile(path.join(meta.path, 'draft.txt'), 'merge-conflict contents\n');
     await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'worktree side\n');
     await fs.writeFile(path.join(meta.path, '中文 空格.txt'), 'ours unicode\n');
     const stashPath = path.join(meta.path, 'pre-merge.txt');
@@ -1139,6 +1144,7 @@ process.stdin.on('end', () => process.exit(0));
     expect(originalMarkers).toContain('<<<<<<<');
 
     // Auto-recycle snapshots conflict state and removes the directory without pausing.
+    await requestWorktreeRecycle(meta.sessionId);
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
     const removed = (await readRecycleRecord(meta.path))!;
@@ -1320,11 +1326,26 @@ process.stdin.on('end', () => process.exit(0));
     expect(record.discardedSnapshot?.ref).toMatch(/^refs\/cindy\/worktree-recovery\//);
     await expect(git(repo, 'show-ref', '--verify', '--quiet', record.discardedSnapshot!.ref)).rejects.toThrow();
 
+    // Recreate a crash between persisting removal and releasing the superseded ref.
+    await git(repo, 'update-ref', record.discardedSnapshot!.ref, record.discardedSnapshot!.commit);
+    await releaseObsoleteRecoverySnapshots(async () => []);
+    expect(await git(repo, 'for-each-ref', record.discardedSnapshot!.ref)).toBe('');
+    expect(await git(repo, 'rev-parse', record.snapshot!.ref)).toBe(head);
+
     // Unarchiving still recreates the managed branch and restores cleanly.
     expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
     expect(await git(meta.path, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${meta.branch}`);
     expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
     expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('base\n');
+    const restored = (await readRecycleRecord(meta.path, meta.sessionId))!;
+    expect(restored.phase).toBe('restored');
+    // A crash after registry persistence leaves the previous restoring journal on disk.
+    await writeRecycleRecord({ ...restored, phase: 'restoring', discardedSnapshot: record.discardedSnapshot });
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    await requestWorktreeRecycle(meta.sessionId, [meta.path]);
+    expect((await readRecycleRecord(meta.path))?.generation).toBe(restored.restoredGeneration);
+    expect(await recycleManagedWorktree(state.registry.get(meta.sessionId)!, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 30_000);
 
   it('pins a clean unique HEAD even if its branch later disappears', async () => {

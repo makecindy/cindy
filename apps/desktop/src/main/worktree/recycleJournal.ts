@@ -134,7 +134,13 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.snapshot?.conflictTree !== undefined
       && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))
     || (record.discardedSnapshot !== undefined && (
-      !record.discardedSnapshot || record.phase !== 'removed'
+      // Restore carries the old ref forward for deferred cleanup alongside the recoverable HEAD pin.
+      !record.discardedSnapshot || (record.phase !== 'removed' && !(
+        (record.phase === 'restoring' || record.phase === 'restored') && record.snapshot
+        && typeof record.restoredGeneration === 'string' && record.restoredGeneration.length > 0
+        && record.snapshot.ref === `${record.discardedSnapshot.ref}-head`
+        && typeof record.snapshot.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.head)
+        && record.snapshot.commit === record.snapshot.head))
       || typeof record.discardedSnapshot.ref !== 'string'
       || typeof record.discardedSnapshot.commit !== 'string'))
     || (record.multiboxRestore !== undefined && record.multiboxRestore !== true)
