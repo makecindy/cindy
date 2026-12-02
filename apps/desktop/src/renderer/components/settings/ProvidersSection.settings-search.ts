@@ -3,6 +3,18 @@ import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes
 
 /** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const providersSettings = defineSettings({
+  connectionKeys: {
+    id: 'providers.connectionKeys',
+    tab: 'providers',
+    targetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.custom.editAria',
+    descriptionKey: 'settings.providers.custom.keySync.help',
+    keywordKeys: [
+      'settings.providers.custom.fields.apiKey',
+      'settings.providers.custom.keySync.title',
+    ],
+    sectionKey: 'settings.tabs.providers',
+  },
   localImport: {
     id: 'providers.localImport',
     tab: 'providers',

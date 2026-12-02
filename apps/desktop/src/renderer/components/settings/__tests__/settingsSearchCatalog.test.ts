@@ -47,6 +47,16 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  // PR #14952: the key-sync title was missing from the searchable catalog and
+  // failed CI. Unit tier: real translations + production search, no host reads.
+  it('finds connection key replacement by its localized sync title before opening settings', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.providers.custom.keySync.title', { lng });
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers.connectionKeys')?.entry)
+        .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+    }
+  });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of [
