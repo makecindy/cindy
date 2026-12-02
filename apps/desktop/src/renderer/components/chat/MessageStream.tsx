@@ -6793,6 +6793,9 @@ export function MessageStream({
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+      // Re-anchoring outside the current window would trim its message rows and
+      // unmount any row-owned annotation editor. Settle that leave guard first.
+      if (blockAnnotationRenderWindowTrim()) return;
       // 目标在渲染窗口外:先把窗口锚到目标。本 effect 因 visibleRenderItems
       // 变化重跑,下一轮走下面的滚动分支(focus-jump 同款两段式)。
       setFirstVisibleItemKey(targetKey);
@@ -6824,7 +6827,13 @@ export function MessageStream({
       (el.getBoundingClientRect().top - root.getBoundingClientRect().top) -
       NAV_RAIL_JUMP_TOP_OFFSET_PX;
     root.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-  }, [railJumpRequest, allRenderItems, visibleRenderItems, beginChipJump]);
+  }, [
+    blockAnnotationRenderWindowTrim,
+    railJumpRequest,
+    allRenderItems,
+    visibleRenderItems,
+    beginChipJump,
+  ]);
 
   // 第一条 user 消息没有可 fork 的前文(fork 出来等价于复制整条任务),UI 层藏掉 fork 入口。
   // 注意:这里要用全量 messages 而不是 visibleRenderItems —— "首条 user" 的语义

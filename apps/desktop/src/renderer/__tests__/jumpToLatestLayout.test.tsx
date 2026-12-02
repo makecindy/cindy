@@ -56,6 +56,23 @@ const manualTailCode = ts.transpileModule(manualTailStatement!.getText(source), 
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
+let railReanchorStatement: ts.IfStatement | undefined;
+const visitRailStatements = (node: ts.Node): void => {
+  if (
+    ts.isIfStatement(node) &&
+    node.expression.getText(source).includes('!visibleRenderItems.some') &&
+    node.getText(source).includes('blockAnnotationRenderWindowTrim')
+  ) {
+    railReanchorStatement = node;
+    return;
+  }
+  ts.forEachChild(node, visitRailStatements);
+};
+visitRailStatements(component.body!);
+const railReanchorCode = ts.transpileModule(railReanchorStatement!.getText(source), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
 function mountJumpFixture(
   preview: HTMLElement | null,
   firstKey: string,
@@ -312,4 +329,43 @@ it('guards the manual scroll-to-tail render-window trim', () => {
   } finally {
     preview.remove();
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实轮次导航重锚分支在未保存标注预览存在时保留当前窗口；
+//   无阻断预览时才重锚并恢复初始前向窗口。
+// - Bug／规则依据：#11952 round 39 review PRRT_kwDOTgdRUs6-a4PI。
+// - 现有覆盖缺口：上一轮只覆盖 anchor→null 的尾窗返回；轮次导航直接设置目标锚点。
+// - 最小失败输入：目标不在 visibleRenderItems + blockAnnotationRenderWindowTrim 返回 true；
+//   修复前 setFirstVisibleItemKey(targetKey) 直接卸载当前消息行。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('guards rail navigation re-anchor outside the current window', () => {
+  const setFirstVisibleItemKey = vi.fn();
+  const setAnchoredForwardItems = vi.fn();
+  const blockAnnotationRenderWindowTrim = vi.fn(() => true);
+  const bindings = {
+    visibleRenderItems: [] as Array<{ key: string }>,
+    targetKey: 'target',
+    blockAnnotationRenderWindowTrim,
+    setFirstVisibleItemKey,
+    setAnchoredForwardItems,
+    RENDER_WINDOW_FIRST_PAINT_ITEMS: 15,
+  };
+  const runReanchor = () =>
+    new Function(
+      ...Object.keys(bindings),
+      `return (() => { ${railReanchorCode} })();`,
+    )(...Object.values(bindings));
+
+  runReanchor();
+  expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledTimes(1);
+  expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
+  expect(setAnchoredForwardItems).not.toHaveBeenCalled();
+
+  blockAnnotationRenderWindowTrim.mockReturnValue(false);
+  setFirstVisibleItemKey.mockClear();
+  setAnchoredForwardItems.mockClear();
+  runReanchor();
+  expect(setFirstVisibleItemKey).toHaveBeenCalledWith('target');
+  expect(setAnchoredForwardItems).toHaveBeenCalledWith(15);
 });

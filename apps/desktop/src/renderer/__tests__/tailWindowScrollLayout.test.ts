@@ -26,6 +26,10 @@ const NO_UNREAD_KEYS: ReadonlySet<string> = new Set();
 
 function fixture(following: boolean, delta: number, distance = 0, coversEnd = true) {
   const setFirstVisibleItemKey = vi.fn();
+  const clearHistoryWindowAnchor = vi.fn(() => {
+    setFirstVisibleItemKey(null);
+    return true;
+  });
   const setAnchoredForwardItems = vi.fn();
   const setUnreadKeys = vi.fn();
   const onLoadMore = vi.fn();
@@ -40,7 +44,8 @@ function fixture(following: boolean, delta: number, distance = 0, coversEnd = tr
     programmaticScrollRef: { current: false }, isLoadingMore: false,
     prevScrollHeightRef: { current: 0 }, saveRafRef: { current: 1 },
     firstVisibleItemKey: 'msg-qa5406-340', windowCoversEnd: coversEnd,
-    setFirstVisibleItemKey, anchoredForwardItems: 160, setAnchoredForwardItems,
+    setFirstVisibleItemKey, clearHistoryWindowAnchor,
+    anchoredForwardItems: 160, setAnchoredForwardItems,
     updateJumpDown: vi.fn(),
     SCROLL_DIRECTION_DEAD_ZONE_PX: 1, RENDER_WINDOW_GROWTH_ITEMS: 80,
     TOP_HISTORY_TRIGGER_PX: 50, onLoadMore, expandWindow,

@@ -123,6 +123,9 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   const previewRef = useRef<FilePreviewRequest | null>(null);
   previewRef.current = preview;
   const imageLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
+  // `undefined` = no later request, `null` = close requested during a guard.
+  const pendingPreviewRef = useRef<FilePreviewRequest | null | undefined>(undefined);
+  const guardInFlightRef = useRef(false);
   const [changed, setChanged] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   // 变化代次:每检测到一次新的文件变化 +1。
@@ -131,35 +134,56 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   const changeGen = useRef(0);
   const refreshGen = useRef(0);
 
-  const applyPreview = useCallback((request: FilePreviewRequest) => {
+  const applyPreview = useCallback((request: FilePreviewRequest | null) => {
+    pendingPreviewRef.current = undefined;
+    previewRef.current = request;
     setPreview(request);
     setChanged(false);
     setRefreshToken(0);
   }, []);
   const open = useCallback(
     (request: FilePreviewRequest) => {
-      const apply = () => applyPreview(request);
+      // While a leave guard is settling, every later request (including image
+      // retargets and close) queues; only the newest one is applied.
+      if (guardInFlightRef.current) {
+        pendingPreviewRef.current = request;
+        return;
+      }
       // Switching away from an image unmounts ImageLightbox. Settle its
       // annotation leave guard first so unsaved strokes are not silently lost.
       if (previewRef.current?.kind === 'image' && request.kind !== 'image') {
         const guard = imageLeaveGuardRef.current;
         if (guard) {
-          void guard(apply).then((outcome: PreviewLeaveOutcome) => {
+          guardInFlightRef.current = true;
+          pendingPreviewRef.current = request;
+          const applyLatest = () => {
+            const pending = pendingPreviewRef.current;
+            applyPreview(pending === undefined ? request : pending);
+          };
+          void guard(applyLatest).then((outcome: PreviewLeaveOutcome) => {
+            guardInFlightRef.current = false;
             if (outcome === 'applied') return;
-            // Cancelled or busy leaves keep the image viewer mounted.
+            // A later image request can retarget the still-mounted viewer; a
+            // queued close still closes it. Cancelled non-image switches drop.
+            const pending = pendingPreviewRef.current;
+            if (pending === null || pending?.kind === 'image') applyPreview(pending);
+            else pendingPreviewRef.current = undefined;
           });
           return;
         }
       }
-      apply();
+      applyPreview(request);
     },
     [applyPreview],
   );
 
   const close = useCallback(() => {
-    setPreview(null);
-    setChanged(false);
-  }, []);
+    if (guardInFlightRef.current) {
+      pendingPreviewRef.current = null;
+      return;
+    }
+    applyPreview(null);
+  }, [applyPreview]);
 
   const refresh = useCallback(() => {
     // 只递增加计数,不在这里清提示:刷新可能只拿到历史副本(远端不可达)或直接失败,
@@ -231,9 +255,10 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   const value = useMemo(() => ({ open }), [open]);
 
   return (
-    <MessageStreamPreviewScope.Provider value={true}>
-      <FilePreviewLightboxContext.Provider value={value}>
-      {children}
+    <FilePreviewLightboxContext.Provider value={value}>
+      <MessageStreamPreviewScope.Provider value={true}>
+        {children}
+      </MessageStreamPreviewScope.Provider>
       {preview?.kind === 'diff' ? (
         <ToolPayloadLightbox
           payload={preview.payload}
@@ -275,7 +300,6 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
           changedBadge={changed ? <FileChangedBadge onClick={refresh} /> : undefined}
         />
       ) : null}
-      </FilePreviewLightboxContext.Provider>
-    </MessageStreamPreviewScope.Provider>
+    </FilePreviewLightboxContext.Provider>
   );
 }

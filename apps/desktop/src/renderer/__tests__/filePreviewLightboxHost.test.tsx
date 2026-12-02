@@ -42,6 +42,7 @@
  * - 实测耗时:单文件 vitest run 用时 612ms(用例 526ms + 126ms)。
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useContext } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -50,7 +51,11 @@ import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContex
 import {
   FilePreviewLightboxProvider,
   useFilePreviewLightbox,
+  type FilePreviewRequest,
 } from '@/components/chat/FilePreviewLightboxHost';
+import {
+  MessageStreamPreviewScope,
+} from '@/components/chat/AttachmentCollectionContext';
 import { i18n } from '@/i18n';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
@@ -70,11 +75,16 @@ const imageGuardState = vi.hoisted(() => ({
   calls: 0,
   resolve: null as null | (() => void),
 }));
-vi.mock('@/components/chat/ImageLightbox', () => {
-  const React = require('react');
+vi.mock('@/components/chat/ImageLightbox', async () => {
+  const { createElement, useContext, useEffect } = await import('react');
+  const { MessageStreamPreviewScope } = await import('@/components/chat/AttachmentCollectionContext');
   return {
-    ImageLightbox: ({ leaveGuardRef }: { leaveGuardRef?: { current: unknown } }) => {
-      React.useEffect(() => {
+    ImageLightbox: ({ src, leaveGuardRef }: {
+      src?: string;
+      leaveGuardRef?: { current: unknown };
+    }) => {
+      const scope = useContext(MessageStreamPreviewScope);
+      useEffect(() => {
         if (!leaveGuardRef) return;
         leaveGuardRef.current = (leave: () => void) =>
           new Promise((resolve) => {
@@ -88,7 +98,11 @@ vi.mock('@/components/chat/ImageLightbox', () => {
           leaveGuardRef.current = null;
         };
       }, [leaveGuardRef]);
-      return React.createElement('div', { 'data-image-lightbox': '' });
+      return createElement('div', {
+        'data-image-lightbox': '',
+        'data-src': src ?? '',
+        'data-host-scope': String(scope),
+      });
     },
     imageSourceSnapshotFields: (request: Record<string, unknown>) => ({
       src: request.src,
@@ -117,6 +131,30 @@ vi.mock('@/components/chat/useFileChipContextMenu', () => ({
 const SESSION_ID = 'preview-session';
 const WORKDIR = '/repo';
 const FILE_PATH = '/repo/notes.txt';
+
+function imageRequest(src: string): FilePreviewRequest {
+  return {
+    kind: 'image',
+    src,
+    sessionId: SESSION_ID,
+    filename: src,
+    galleryId: undefined,
+    galleryTarget: undefined,
+    galleryOccurrence: undefined,
+    enableGallery: false,
+    annotationFallbackSrc: undefined,
+    autoAnnotate: false,
+    annotationDisabled: false,
+    file: {
+      sessionId: SESSION_ID,
+      workingDir: WORKDIR,
+      origin: LOCAL_FILE_ORIGIN,
+    },
+    images: null,
+    scope: null,
+    attachments: null,
+  };
+}
 
 const mkTool = (id: string, toolName: string, toolInput: unknown): ChatMessage => ({
   clientId: id,
@@ -204,6 +242,8 @@ function RemoteHarness({ message }: { message?: ChatMessage }) {
 beforeEach(() => {
   sessionMessages = [];
   notifyStore = null;
+  imageGuardState.calls = 0;
+  imageGuardState.resolve = null;
   readTextFilePreview.mockReset();
   readTextFilePreview.mockResolvedValue({ success: true, data: 'v1', size: 2 });
   chatFetch.mockReset();
@@ -458,4 +498,115 @@ it('settles the image leave guard before switching preview kind', async () => {
     imageGuardState.resolve?.();
   });
   await waitFor(() => expect(document.querySelector('[data-text-lightbox-overlay]')).toBeTruthy());
+});
+
+// 测试价值
+// - 生产入口与可观察结果：FilePreviewLightboxProvider 的消息行子元素继承裁窗作用域，
+//   宿主自己渲染的会话级 ImageLightbox 不继承；因此稳定宿主的标注不会阻断跳到底部。
+// - Bug／规则依据：#11952 round 39 review PRRT_kwDOTgdRUs6-a4PS。
+// - 现有覆盖缺口：上一轮把整个 Provider 包进 MessageStreamPreviewScope，宿主预览也
+//   被打上裁窗标记。
+// - 最小失败输入：Provider 子元素读取作用域 + 打开宿主图片预览；修复前两者都为 true。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('keeps the stable host preview outside the row trim scope', async () => {
+  function ScopeControls() {
+    const preview = useFilePreviewLightbox();
+    const scope = useContext(MessageStreamPreviewScope);
+    return (
+      <>
+        <div data-child-scope={String(scope)} />
+        <button
+          type="button"
+          onClick={() => preview?.open(imageRequest('a.png'))}
+        >
+          open image
+        </button>
+      </>
+    );
+  }
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+    >
+      <FilePreviewLightboxProvider>
+        <ScopeControls />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>,
+  );
+  expect(document.querySelector('[data-child-scope]')?.getAttribute('data-child-scope')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'open image' }));
+  await waitFor(() => expect(document.querySelector('[data-image-lightbox]')).toBeTruthy());
+  expect(
+    document.querySelector('[data-image-lightbox]')?.getAttribute('data-host-scope'),
+  ).toBe('false');
+});
+
+// 测试价值
+// - 生产入口与可观察结果：image→document 守卫在途时，后来的 image B 排队；守卫结算后
+//   只显示 B，旧 document D 不再覆盖最新请求。
+// - Bug／规则依据：#11952 round 39 review PRRT_kwDOTgdRUs6-a4PN。
+// - 现有覆盖缺口：上一轮 open 直接捕获首个 D 请求的 apply 回调，没有 pending 队列。
+// - 最小失败输入：image A -> document D（守卫挂起）-> image B -> 守卫完成；
+//   修复前 B 立即显示，守卫完成时又被 D 覆盖。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('applies the newest request after an in-flight file preview guard', async () => {
+  function Controls() {
+    const preview = useFilePreviewLightbox();
+    return (
+      <>
+        <button type="button" onClick={() => preview?.open(imageRequest('a.png'))}>
+          open image A
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            preview?.open({
+              kind: 'document',
+              sessionId: SESSION_ID,
+              filePath: FILE_PATH,
+              fileName: 'notes.txt',
+            })
+          }
+        >
+          open document
+        </button>
+        <button type="button" onClick={() => preview?.open(imageRequest('b.png'))}>
+          open image B
+        </button>
+      </>
+    );
+  }
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+    >
+      <FilePreviewLightboxProvider>
+        <Controls />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'open image A' }));
+  await waitFor(() =>
+    expect(document.querySelector('[data-image-lightbox]')?.getAttribute('data-src')).toBe('a.png'),
+  );
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'open document' }));
+  });
+  expect(imageGuardState.calls).toBe(1);
+  expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'open image B' }));
+  });
+  expect(document.querySelector('[data-image-lightbox]')?.getAttribute('data-src')).toBe('a.png');
+  expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+
+  await act(async () => {
+    imageGuardState.resolve?.();
+  });
+  await waitFor(() =>
+    expect(document.querySelector('[data-image-lightbox]')?.getAttribute('data-src')).toBe('b.png'),
+  );
+  expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
 });
