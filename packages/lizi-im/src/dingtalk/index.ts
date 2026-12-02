@@ -155,8 +155,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
 
   async dispose(): Promise<void> {
     this.connectionRetry.reset();
-    this.connectionVersion += 1;
-    this.abortConnectionDownloads();
+    this.abortInboundDownloads();
     this.stopStatusMonitor();
     this.client?.disconnect();
     this.client = null;
@@ -187,7 +186,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   presetOwnerUserId(ownerUserId: string): boolean {
     const next = ownerUserId.trim();
     if (!next) return false;
-    if (!this.host.secrets.write(this.key(OWNER_USER_ID_SECRET), next)) return false;
+    if (!this.host.secrets.write(this.key(OWNER_USER_ID_SECRET), next))
+      return false;
     this.ownerUserId = next;
     return true;
   }
@@ -202,10 +202,17 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   }): Promise<DingTalkPublicState> {
     const appKey = credentials.appKey.trim();
     const appSecret = credentials.appSecret.trim();
-    if (!appKey || !appSecret || appKey.length > 256 || appSecret.length > 512) {
+    if (
+      !appKey ||
+      !appSecret ||
+      appKey.length > 256 ||
+      appSecret.length > 512
+    ) {
       throw new Error("[INVALID_PAYLOAD] appKey and appSecret required");
     }
-    return this.runInAccountScope(() => this.saveAndConnect({ appKey, appSecret }));
+    return this.runInAccountScope(() =>
+      this.saveAndConnect({ appKey, appSecret }),
+    );
   }
 
   /** 断开并清掉本实例的全部凭证(含 TOFU 主人)。 */
@@ -274,7 +281,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       status: this.status,
       appKey: credentials?.appKey ?? null,
       hasSecret: Boolean(credentials),
-      ownerUserId: this.host.secrets.read(this.key(OWNER_USER_ID_SECRET))?.trim() || null,
+      ownerUserId:
+        this.host.secrets.read(this.key(OWNER_USER_ID_SECRET))?.trim() || null,
     };
   }
 
@@ -427,16 +435,21 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }, timeoutMs);
     const pending: PendingReply<T> = {
       parse,
-      resolve: (value) => { if (shared) shared.decide(value); else resolveReply(value); },
+      resolve: (value) => {
+        if (shared) shared.decide(value);
+        else resolveReply(value);
+      },
       reject: rejectReply,
       timer,
     };
     this.pendingReplies.set(userId, pending as PendingReply);
-    if (shared) void shared.result.then((value) => {
-      if (this.pendingReplies.get(userId) === pending) this.pendingReplies.delete(userId);
-      clearTimeout(timer);
-      resolveReply(value);
-    });
+    if (shared)
+      void shared.result.then((value) => {
+        if (this.pendingReplies.get(userId) === pending)
+          this.pendingReplies.delete(userId);
+        clearTimeout(timer);
+        resolveReply(value);
+      });
     try {
       await this.sendText(userId, prompt);
     } catch (error) {
@@ -458,7 +471,9 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }
 
     const previous = this.readCredentials();
-    const previousOwner = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET));
+    const previousOwner = this.host.secrets.read(
+      this.key(OWNER_USER_ID_SECRET),
+    );
     const version = this.connectionVersion + 1;
     try {
       await this.connect(credentials);
@@ -473,7 +488,10 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     } catch (error) {
       if (version !== this.connectionVersion) throw error;
       this.restoreSecret(this.key(APP_KEY_SECRET), previous?.appKey ?? null);
-      this.restoreSecret(this.key(APP_SECRET_SECRET), previous?.appSecret ?? null);
+      this.restoreSecret(
+        this.key(APP_SECRET_SECRET),
+        previous?.appSecret ?? null,
+      );
       this.restoreSecret(this.key(OWNER_USER_ID_SECRET), previousOwner);
       this.ownerUserId = previousOwner?.trim() ?? "";
       if (previous) {
@@ -502,23 +520,31 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: "idle" });
   }
 
-  private async connect(credentials: Credentials, retrying = false): Promise<void> {
+  private async connect(
+    credentials: Credentials,
+    retrying = false,
+  ): Promise<void> {
     const version = this.connectionVersion + (retrying ? 0 : 1);
     await this.stopConnection(!retrying);
-    if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    if (version !== this.connectionVersion)
+      throw new Error("DINGTALK_CONNECTION_REPLACED");
     // 重连沿用同一条连接代次，在途下载继续有效；只有换连接才另起一个取消信号。
     if (!retrying) this.connectionAbort = new AbortController();
     try {
       await this.openConnection(credentials, version);
-      if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+      if (version !== this.connectionVersion)
+        throw new Error("DINGTALK_CONNECTION_REPLACED");
       this.connectionRetry.reset();
     } catch (error) {
       if (version !== this.connectionVersion) throw error;
       const reason = safeConnectionError(error);
       this.setStatus({ kind: "error", reason });
       const saved = this.readCredentials();
-      if (reason !== "DINGTALK_AUTH_FAILED" && saved?.appKey === credentials.appKey
-        && saved?.appSecret === credentials.appSecret) {
+      if (
+        reason !== "DINGTALK_AUTH_FAILED" &&
+        saved?.appKey === credentials.appKey &&
+        saved?.appSecret === credentials.appSecret
+      ) {
         this.scheduleReconnect(credentials, version);
       }
       throw error;
@@ -532,7 +558,10 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     });
   }
 
-  private async openConnection(credentials: Credentials, version: number): Promise<void> {
+  private async openConnection(
+    credentials: Credentials,
+    version: number,
+  ): Promise<void> {
     this.setStatus({ kind: "connecting" });
     const api = new DingTalkApiClient(
       credentials.appKey,
@@ -592,10 +621,15 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.startStatusMonitor(version, credentials);
   }
 
+  /** 账号边界关闭时立即释放在途下载，不等串行生命周期排到 dispose。 */
+  abortInboundDownloads(): void {
+    this.abortConnectionDownloads();
+    this.api?.abortActiveRequests();
+  }
+
   private async stopConnection(resetRetry = true): Promise<void> {
     if (resetRetry) this.connectionRetry.reset();
     if (resetRetry) {
-      this.connectionVersion += 1;
       // 代次已换：旧连接的在途下载没有接收方了，立刻中止，别把字节读完。
       this.abortConnectionDownloads();
     }
@@ -617,6 +651,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   private abortConnectionDownloads(): void {
     this.connectionAbort?.abort();
     this.connectionAbort = null;
+    this.connectionVersion += 1;
   }
 
   private startStatusMonitor(version: number, credentials: Credentials): void {
@@ -628,7 +663,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
           this.setStatus({ kind: "connected", appId: this.appKey });
         }
       } else {
-        if (this.status.kind === "connected") this.setStatus({ kind: "connecting" });
+        if (this.status.kind === "connected")
+          this.setStatus({ kind: "connecting" });
         this.scheduleReconnect(credentials, version);
       }
     }, STATUS_POLL_MS);
@@ -737,23 +773,22 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       else unsupported.push({ type: "picture", label: "图片（下载失败）" });
     }
     for (const file of content.files) {
-      const resolution = await this.resolveFile(
-        file,
-        connectionVersion,
-      ).catch((error) => {
-        if (connectionVersion === this.connectionVersion) {
-          this.log.warn(
-            `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        return {
-          attachment: null,
-          unsupported: {
-            type: file.kind === "video" ? "video" : "file",
-            label: `${file.fileName}（下载失败）`,
-          },
-        } satisfies DingTalkFileResolution;
-      });
+      const resolution = await this.resolveFile(file, connectionVersion).catch(
+        (error) => {
+          if (connectionVersion === this.connectionVersion) {
+            this.log.warn(
+              `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+          return {
+            attachment: null,
+            unsupported: {
+              type: file.kind === "video" ? "video" : "file",
+              label: `${file.fileName}（下载失败）`,
+            },
+          } satisfies DingTalkFileResolution;
+        },
+      );
       if (resolution.attachment) attachments.push(resolution.attachment);
       else if (resolution.unsupported) unsupported.push(resolution.unsupported);
     }
@@ -762,7 +797,10 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const event: IMMessageEvent = {
       channelName: "dingtalk",
       interactionSource: {
-        chatName: typeof envelope.raw.conversationTitle === 'string' ? envelope.raw.conversationTitle : envelope.conversationId,
+        chatName:
+          typeof envelope.raw.conversationTitle === "string"
+            ? envelope.raw.conversationTitle
+            : envelope.conversationId,
         senderName: envelope.senderName,
       },
       senderId: userId,
@@ -796,18 +834,19 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     if (connectionVersion !== this.connectionVersion) return null;
     const media = this.host.media;
     if (!media) return null;
+    const signal = this.connectionAbort?.signal;
     const cached = await media.getCachedImage("dingtalk", downloadCode);
     if (connectionVersion !== this.connectionVersion) return null;
     if (cached) {
       return imageAttachment(cached.absPath, cached.url, cached.mimeType);
     }
+    const mediaFetcher = media.fetchRemoteImage
+      ? (url: string, maxBytes: number) =>
+          media.fetchRemoteImage!(url, maxBytes, { signal })
+      : undefined;
     const downloaded = await this.requireApi().downloadImage(
       downloadCode,
-      media.fetchRemoteImage
-        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes, {
-            signal: this.connectionAbort?.signal,
-          })
-        : undefined,
+      mediaFetcher,
     );
     if (connectionVersion !== this.connectionVersion) return null;
     const stored = await media.cacheImage({
@@ -816,7 +855,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       buffer: downloaded.buffer,
       mimeType: downloaded.mimeType,
     });
-    return imageAttachment(stored.absPath, stored.url, stored.mimeType ?? downloaded.mimeType);
+    return imageAttachment(
+      stored.absPath,
+      stored.url,
+      stored.mimeType ?? downloaded.mimeType,
+    );
   }
 
   private canStoreInbound(kind: DingTalkInboundKind): boolean {
@@ -835,8 +878,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     kind: DingTalkInboundKind,
   ): IMUnsupportedEntry {
     return {
-      type:
-        kind === "av" ? (file.kind === "video" ? "video" : "media") : kind,
+      type: kind === "av" ? (file.kind === "video" ? "video" : "media") : kind,
       label: `${file.fileName}（当前环境不支持保存）`,
     };
   }
@@ -864,7 +906,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     file: DingTalkInboundFile,
     connectionVersion: number,
   ): Promise<DingTalkFileResolution> {
-    if (connectionVersion !== this.connectionVersion) return { attachment: null };
+    if (connectionVersion !== this.connectionVersion)
+      return { attachment: null };
     const planned =
       file.kind === "video"
         ? { kind: "av" as const, mimeType: "video/mp4" }
@@ -882,16 +925,20 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }
 
     const media = this.host.media;
+    const signal = this.connectionAbort?.signal;
+    const mediaFetcher = media?.fetchRemoteImage
+      ? (url: string, maxBytes: number) =>
+          media.fetchRemoteImage!(url, maxBytes, {
+            includeNonImageMime: true,
+            signal,
+          })
+      : undefined;
     const downloaded = await this.requireApi().downloadFile(
       file.downloadCode,
-      media?.fetchRemoteImage
-        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes, {
-            includeNonImageMime: true,
-            signal: this.connectionAbort?.signal,
-          })
-        : undefined,
+      mediaFetcher,
     );
-    if (connectionVersion !== this.connectionVersion) return { attachment: null };
+    if (connectionVersion !== this.connectionVersion)
+      return { attachment: null };
     const classified =
       file.kind === "video"
         ? {
@@ -1026,7 +1073,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
 
   private claimOwner(senderId: string): boolean {
     if (!this.host.secrets.isAvailable()) return false;
-    if (!this.host.secrets.write(this.key(OWNER_USER_ID_SECRET), senderId)) return false;
+    if (!this.host.secrets.write(this.key(OWNER_USER_ID_SECRET), senderId))
+      return false;
     this.ownerUserId = senderId;
     if (this.options.ipc !== false) {
       this.host.ipc.broadcast("dingtalkBot:owner-change", {
@@ -1100,8 +1148,10 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   }
 
   private readCredentials(): Credentials | null {
-    const appKey = this.host.secrets.read(this.key(APP_KEY_SECRET))?.trim() ?? "";
-    const appSecret = this.host.secrets.read(this.key(APP_SECRET_SECRET))?.trim() ?? "";
+    const appKey =
+      this.host.secrets.read(this.key(APP_KEY_SECRET))?.trim() ?? "";
+    const appSecret =
+      this.host.secrets.read(this.key(APP_SECRET_SECRET))?.trim() ?? "";
     return appKey && appSecret ? { appKey, appSecret } : null;
   }
 
@@ -1110,7 +1160,12 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const previousSecret = this.host.secrets.read(this.key(APP_SECRET_SECRET));
     if (!this.host.secrets.write(this.key(APP_KEY_SECRET), credentials.appKey))
       return false;
-    if (this.host.secrets.write(this.key(APP_SECRET_SECRET), credentials.appSecret))
+    if (
+      this.host.secrets.write(
+        this.key(APP_SECRET_SECRET),
+        credentials.appSecret,
+      )
+    )
       return true;
     this.restoreSecret(this.key(APP_KEY_SECRET), previousKey);
     this.restoreSecret(this.key(APP_SECRET_SECRET), previousSecret);

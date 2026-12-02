@@ -48,12 +48,16 @@ export class DingTalkApiClient {
     this.oapiAccessToken = null;
   }
 
+  abortActiveRequests(): void {
+    for (const controller of this.activeRequests) controller.abort();
+    this.activeRequests.clear();
+  }
+
   close(): void {
     this.closed = true;
     this.accessToken = null;
     this.oapiAccessToken = null;
-    for (const controller of this.activeRequests) controller.abort();
-    this.activeRequests.clear();
+    this.abortActiveRequests();
   }
 
   async validateCredentials(): Promise<void> {
@@ -171,16 +175,12 @@ export class DingTalkApiClient {
       }
       return validateDownloadedImage(downloaded.buffer);
     }
-    const res = await this.fetchTrustedMedia(normalizedDownloadUrl);
-    if (!res.ok)
-      throw new Error(`dingtalk media download failed: HTTP ${res.status}`);
-    const declaredLength = Number(res.headers.get("content-length") ?? 0);
-    if (declaredLength > MAX_DINGTALK_IMAGE_BYTES) {
-      throw new Error("dingtalk media exceeds the image size limit");
-    }
-    return validateDownloadedImage(
-      await readBodyLimited(res, MAX_DINGTALK_IMAGE_BYTES),
+    const downloaded = await this.fetchTrustedMedia(
+      normalizedDownloadUrl,
+      MAX_DINGTALK_IMAGE_BYTES,
+      "dingtalk media",
     );
+    return validateDownloadedImage(downloaded.buffer);
   }
 
   /**
@@ -219,44 +219,74 @@ export class DingTalkApiClient {
         mimeType: downloaded.mimeType ?? "application/octet-stream",
       };
     }
-    const res = await this.fetchTrustedMedia(normalizedDownloadUrl);
-    if (!res.ok)
-      throw new Error(`dingtalk file download failed: HTTP ${res.status}`);
-    const declaredLength = Number(res.headers.get("content-length") ?? 0);
-    if (declaredLength > MAX_DINGTALK_FILE_BYTES) {
-      throw new Error("dingtalk file exceeds the file size limit");
-    }
-    return {
-      buffer: await readBodyLimited(
-        res,
-        MAX_DINGTALK_FILE_BYTES,
-        "dingtalk file exceeds the file size limit",
-      ),
-      mimeType: res.headers.get("content-type") ?? "application/octet-stream",
-    };
+    return this.fetchTrustedMedia(
+      normalizedDownloadUrl,
+      MAX_DINGTALK_FILE_BYTES,
+      "dingtalk file",
+    );
   }
 
-  private async fetchTrustedMedia(downloadUrl: string): Promise<Response> {
-    let currentUrl = new URL(downloadUrl);
-    for (let redirects = 0; redirects <= MAX_MEDIA_REDIRECTS; redirects += 1) {
-      if (!isAllowedMediaHost(currentUrl)) {
-        throw new Error("dingtalk media response returned an untrusted URL");
+  private async fetchTrustedMedia(
+    downloadUrl: string,
+    maxBytes: number,
+    description: string,
+  ): Promise<{ buffer: Uint8Array; mimeType: string }> {
+    if (this.closed) throw new Error("dingtalk API client is closed");
+    const controller = new AbortController();
+    this.activeRequests.add(controller);
+    const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+    try {
+      let currentUrl = new URL(downloadUrl);
+      for (
+        let redirects = 0;
+        redirects <= MAX_MEDIA_REDIRECTS;
+        redirects += 1
+      ) {
+        controller.signal.throwIfAborted();
+        if (!isAllowedMediaHost(currentUrl)) {
+          throw new Error("dingtalk media response returned an untrusted URL");
+        }
+        const response = await this.fetcher(currentUrl, {
+          redirect: "manual",
+          signal: controller.signal,
+        });
+        if (isRedirectResponse(response)) {
+          const location = response.headers.get("location");
+          await response.body?.cancel();
+          if (!location)
+            throw new Error("dingtalk media redirect is missing a location");
+          if (redirects === MAX_MEDIA_REDIRECTS) {
+            throw new Error("dingtalk media response has too many redirects");
+          }
+          currentUrl = new URL(location, currentUrl);
+          continue;
+        }
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(
+            `${description} download failed: HTTP ${response.status}`,
+          );
+        }
+        if (Number(response.headers.get("content-length") ?? 0) > maxBytes) {
+          await response.body?.cancel();
+          throw new Error(`${description} exceeds the size limit`);
+        }
+        return {
+          buffer: await readBodyLimited(
+            response,
+            maxBytes,
+            `${description} exceeds the size limit`,
+            controller.signal,
+          ),
+          mimeType:
+            response.headers.get("content-type") ?? "application/octet-stream",
+        };
       }
-      const response = await this.fetchWithTimeout(currentUrl, {
-        redirect: "manual",
-      });
-      if (!isRedirectResponse(response)) return response;
-      const location = response.headers.get("location");
-      await response.body?.cancel();
-      if (!location) {
-        throw new Error("dingtalk media redirect is missing a location");
-      }
-      if (redirects === MAX_MEDIA_REDIRECTS) {
-        throw new Error("dingtalk media response has too many redirects");
-      }
-      currentUrl = new URL(location, currentUrl);
+      throw new Error("dingtalk media response has too many redirects");
+    } finally {
+      clearTimeout(timer);
+      this.activeRequests.delete(controller);
     }
-    throw new Error("dingtalk media response has too many redirects");
   }
 
   private isWebhookUsable(target: DingTalkOutboundTarget): boolean {
@@ -467,14 +497,20 @@ async function readBodyLimited(
   response: Response,
   maxBytes: number,
   sizeErrorMessage = "dingtalk media exceeds the image size limit",
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (!response.body) return new Uint8Array();
+  signal?.throwIfAborted();
   const reader = response.body.getReader();
+  const cancel = () => reader.cancel(signal?.reason).catch(() => undefined);
+  signal?.addEventListener("abort", cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     for (;;) {
+      signal?.throwIfAborted();
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -484,6 +520,7 @@ async function readBodyLimited(
       chunks.push(value);
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
   const output = new Uint8Array(total);

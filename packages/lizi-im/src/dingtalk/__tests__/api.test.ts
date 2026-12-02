@@ -278,6 +278,71 @@ describe("DingTalkApiClient", () => {
     ]);
   });
 
+  it("keeps client-close cancellation active while reading a media body", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(PNG_BYTES);
+        // Never close: the next read stays pending until the signal aborts it.
+      },
+      cancel() {},
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ accessToken: "token", expireIn: 7200 }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          downloadUrl: "https://download.dingtalk.com/final/image.png",
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(body, { headers: { "content-type": "image/png" } }),
+      );
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+
+    const downloading = api.downloadImage("download-code");
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+    api.close();
+
+    await expect(downloading).rejects.toThrow();
+  });
+
+  it("keeps the media timeout active through body reads", async () => {
+    vi.useFakeTimers();
+    try {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(PNG_BYTES);
+        },
+        cancel() {},
+      });
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          jsonResponse({ accessToken: "token", expireIn: 7200 }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            downloadUrl: "https://download.dingtalk.com/final/image.png",
+          }),
+        )
+        .mockResolvedValueOnce(new Response(body));
+      const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+      let settled = false;
+      const downloading = api.downloadImage("download-code").finally(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+      const rejected = expect(downloading).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await rejected;
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects a trusted media URL that redirects outside the allowlist", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
