@@ -4444,9 +4444,19 @@ function getGhostFirstPartyFactsLoader(): GhostFirstPartyFactsLoader {
       isPendingLegacyNamespace: (ghostId) => getGhostManager().isPendingLegacyNamespace(ghostId),
       readLegacyFirstPartyEligible: (ghostId) => getGhostManager().readLegacyFirstPartyEligible(ghostId),
       readTrustedSource: (ghostId) => {
-        const ghost = findGhostForInstanceId(ghostId);
+        // loadGhostFirstPartyFactsLoader 传入 installRelId（如 `_ns/xd/foo`）；先按规范实例键
+        // 直查单实例并核对物理目录一致，避免命名空间插件退化为全量 scanInstalled()，同时保留
+        // 非规范 instanceKey（如模拟器迁移）回退到原 findGhostForInstanceId(ghostId) 的精确语义。
+        const lookupId = isValidPluginInstallRelId(ghostId)
+          ? pluginInstallStoragePart(ghostId)
+          : ghostId;
+        const exact = lookupId !== ghostId ? getGhostManager().findInstalledInstance(lookupId) : undefined;
+        const ghost = exact && installedGhostPhysicalRelId(exact) === ghostId
+          ? (isGhostAvailableForActiveSession(installedGhostStoragePart(exact)) ? exact : null)
+          : findGhostForInstanceId(ghostId);
+        if (!ghost?.builtin || ghost.trust?.level !== 'cindy-official') return null;
         const evidence = getGhostManager().approvedInstallEvidence(ghostId);
-        if (!ghost?.builtin || ghost.trust?.level !== 'cindy-official' || !evidence?.packageSha256) return null;
+        if (!evidence?.packageSha256) return null;
         return {
           kind: 'builtin-official',
           ghostId: ghost.manifest.id,

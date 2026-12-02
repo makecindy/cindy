@@ -488,6 +488,17 @@ test('with account services available, plugin identity reads are the same as bef
   // current organization's own market install may use the token broker.
   assert.deepEqual(verified, { thirdParty: false, marketOfficial: true, accountOfficial: true, organization: false });
   assert.deepEqual(broker, { thirdParty: false, marketOfficial: false, accountOfficial: false, organization: true });
+  // Regression (GLOBAL-96ZM-N6GP): namespaced/root identity reads must hit
+  // findInstalledInstance directly instead of falling back to full list() scans.
+  let listCalls = 0;
+  const origList = fixture.manager.list.bind(fixture.manager);
+  fixture.manager.list = () => { listCalls++; return origList(); };
+  try {
+    for (const part of Object.values(parts)) identity.loadFirstPartyFacts(part, 'runtime');
+    assert.equal(listCalls, 0);
+  } finally {
+    fixture.manager.list = origList;
+  }
 });
 
 test('with account services unavailable, a plugin that needs an account is left out of the Skill list; its identity facts read as on the desktop', { timeout: TEST_TIMEOUT_MS }, async t => {
