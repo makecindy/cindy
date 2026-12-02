@@ -563,6 +563,7 @@ import { runSessionExecutionAction } from './sessionExecutionActions.js';
 import {
   createQueueReorderAdapter,
   type SessionQueueControlResult,
+  type SessionQueueHoldGate,
   type SessionQueueHoldReleaseResult,
   type SessionQueueMoveResult,
   type SessionQueueSteerResult,
@@ -18122,10 +18123,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getWorkerQueueHeld: (sessionId: string) =>
       inputCoordinator.getProjection(sessionId).pendingQueue.some((item) => item.held === true),
-    holdQueuedMessage: (sessionId: string, clientId: string) => {
+    holdQueuedMessage: async (sessionId: string, clientId: string, gate?: SessionQueueHoldGate) => {
+      // 与 stop 的 assertAuthority 同口径：入口拦一次，排队等待让完后再拦一次。
+      await gate?.assertAuthorized?.();
       inputCoordinator.hold(sessionId, clientId);
     },
-    releaseQueueHold: (sessionId: string) => {
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+      await gate?.assertAuthorized?.();
       inputCoordinator.releaseHold(sessionId);
     },
     ensureWorkerQueueRestored: async (sessionId: string) => {
@@ -19886,10 +19890,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     steerStoredQueuedMessage: steerStoredControlMessage,
     moveQueuedMessage: moveStoredControlMessage,
-    holdQueuedMessage: (sessionId: string, clientId: string) => {
+    holdQueuedMessage: async (sessionId: string, clientId: string, gate?: SessionQueueHoldGate) => {
+      await gate?.assertAuthorized?.();
       inputCoordinator.hold(sessionId, clientId);
     },
-    releaseQueueHold: (sessionId: string) => {
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+      await gate?.assertAuthorized?.();
       inputCoordinator.releaseHold(sessionId);
     },
     createId,
