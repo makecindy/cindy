@@ -325,6 +325,7 @@
     "nextAgentSwitch": "下條切到 {{agent}} · {{model}}",
     "nextModelSelection": "下條 · {{model}}",
     "createFailedTitle": "任務建立失敗",
+    "fileUploadFailed": "「{{name}}」上傳失敗。{{reason}}",
     "createFailedDefault": "任務建立失敗。",
     "createFailedNotice": "任務建立失敗：{{message}}",
     "backToEdit": "返回編輯",

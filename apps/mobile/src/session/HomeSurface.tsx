@@ -1,3 +1,5 @@
+import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
+import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
@@ -239,7 +241,7 @@ import {
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
-import { hydrateRemoteProjectAliases, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { hydrateRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import {
   buildMobileHomePresentation,
   excludeOrcaWorkerSessions,
@@ -857,6 +859,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     actionSheetContext,
+    allowMenuAiRename, aiRenameBusy, generateAiRename,
     archiveSession,
     closeRenameSession,
     confirmRenameSession,
@@ -1354,6 +1357,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     updateDeviceConnectionState(device.deviceId, 'syncing');
     const freshnessToken = homeListFreshnessRef.current.capture(device.deviceId);
     try {
+      const cacheScopeAtStart = getColdStartScope();
       const assertCurrentScope = () => {
         if (
           homeAccountGenerationRef.current !== expectedAccountGeneration
@@ -1432,6 +1436,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         };
       }
       const nextSessions = Array.isArray(list) ? list : [];
+      if (requestedListFilter !== 'archived' && cacheScopeAtStart === getColdStartScope()) {
+        putColdStartValue('directories', device.deviceId, buildRecentWorkspaceOptions(nextSessions, device.deviceId, 6, remoteProjectAliasesSnapshot()));
+      }
       remoteSessionStore.batch(() => {
         remoteSessionStore.setDeviceSessions(
           device.deviceId,
@@ -4908,6 +4915,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         );
       }}</MountOnFirstOpen>
       <MountOnFirstOpen open={actionSheetSession !== null}>{() => <SessionOptionsPresenter
+        allowAiRename={allowMenuAiRename}
         inboxMode={sessionOptionsInboxMode(taskListMode === 'inbox', actionSheetContext)}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
@@ -4921,6 +4929,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         onClose={closeSnooze} onClosed={handleSnoozeClosed} onConfirm={confirmSnooze} />}</MountOnFirstOpen>
       <MountOnFirstOpen open={renameSessionTarget !== null}>{() => <RenameSessionModal
         draft={renameSessionDraft}
+        generating={aiRenameBusy}
+        onGenerate={generateAiRename}
         onCancel={closeRenameSession}
         onChangeDraft={setRenameSessionDraft}
         onConfirm={confirmRenameSession}

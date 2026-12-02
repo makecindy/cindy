@@ -50,6 +50,8 @@ export const AttachmentCollectionContext = createContext<
 >(null);
 /** Marks previews whose host lives in MessageStream's trimmable render window. */
 export const MessageStreamPreviewScope = createContext(false);
+/** Marks portaled previews opened from a collapsible work group by stable group id. */
+export const WorkGroupPreviewScope = createContext<string | null>(null);
 export const ActivePreviewCollection = createContext<{
   items: readonly AttachmentCollectionItem[];
   index: number;

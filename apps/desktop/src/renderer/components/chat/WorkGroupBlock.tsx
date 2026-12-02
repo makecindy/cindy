@@ -42,6 +42,7 @@ import { cn } from '@/lib/utils';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { Collapse } from '@/components/ui/collapse';
+import { WorkGroupPreviewScope } from './AttachmentCollectionContext';
 import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
 
@@ -575,14 +576,13 @@ function ActivityWorkGroupBlock({
 
   // 外层完成态组展开成文字 + 内层动作组;内层动作组与运行态组复用本组件,
   // 展开后直接渲染 thinking /工具行,不再多套一层子卡摘要。
-  const groupRef = useRef<HTMLDivElement>(null);
   const onToggle = useCallback(() => {
-    // Collapse unmounts row-owned MarkdownImageLightboxHost state. Keep an
-    // unsaved annotation editor mounted and focused until its leave is settled.
+    // ImageLightbox portals to document.body, so match the unsaved preview by
+    // the work-group identity carried through React context instead of DOM ancestry.
     if (effectiveExpanded) {
-      const blockingPreview = groupRef.current?.querySelector<HTMLElement>(
-        '[data-preview-annotation-unsaved="true"]',
-      );
+      const blockingPreview = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-preview-annotation-unsaved="true"]'),
+      ).find((preview) => preview.dataset.workGroupPreview === blockId);
       if (blockingPreview) {
         blockingPreview.focus({ preventScroll: true });
         return;
@@ -593,7 +593,7 @@ function ActivityWorkGroupBlock({
       return;
     }
     setExpanded((v) => !v);
-  }, [deferred, effectiveExpanded, setExpanded]);
+  }, [blockId, deferred, effectiveExpanded, setExpanded]);
 
   if (childItems.length === 0 && !deferred) return null;
 
@@ -633,7 +633,8 @@ function ActivityWorkGroupBlock({
     : baseSummaryText;
 
   return (
-    <div ref={groupRef} className="flex w-full min-w-0 justify-start">
+    <WorkGroupPreviewScope.Provider value={blockId}>
+      <div className="flex w-full min-w-0 justify-start">
       <div className="w-full min-w-0">
         <button
           type="button"
@@ -736,6 +737,7 @@ function ActivityWorkGroupBlock({
           </div>
         </Collapse>
       </div>
-    </div>
+      </div>
+    </WorkGroupPreviewScope.Provider>
   );
 }

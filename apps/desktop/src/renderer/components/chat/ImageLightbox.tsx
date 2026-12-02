@@ -159,6 +159,7 @@ import {
 import {
   AttachmentCollectionContext,
   MessageStreamPreviewScope,
+  WorkGroupPreviewScope,
   normalizedLiveCollectionItem,
   type AttachmentCollectionItem,
 } from './AttachmentCollectionContext';
@@ -1236,6 +1237,7 @@ function ImageLightboxContent({
   // 每次渲染的值)。
   const activeCollection = useContext(ActivePreviewCollection);
   const messageStreamTrimHost = useContext(MessageStreamPreviewScope);
+  const workGroupPreviewId = useContext(WorkGroupPreviewScope);
   /** Single leave guard for close, collection switch, source retarget and unmount. */
   const requestClose = async (leave = handleClose): Promise<PreviewLeaveOutcome> => {
     if (confirmPendingRef.current || annotationEditorLocked()) return 'busy';
@@ -2297,6 +2299,7 @@ function ImageLightboxContent({
       data-preview-annotation-trim-host={
         viewerLocalAnnotationPending && messageStreamTrimHost ? '' : undefined
       }
+      data-work-group-preview={workGroupPreviewId ?? undefined}
       role="dialog"
       aria-modal={false}
       tabIndex={-1}
