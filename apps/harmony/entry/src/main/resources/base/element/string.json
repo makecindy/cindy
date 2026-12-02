@@ -2386,6 +2386,11 @@
     },
     {"name": "room_all", "value": "所有人"},
     {"name": "room_all_bots", "value": "所有伙伴"},
+    {"name": "answer_mark_box", "value": "框选"},
+    {"name": "answer_mark_brush", "value": "画笔"},
+    {"name": "answer_mark_arrow", "value": "箭头"},
+    {"name": "answer_mark_point", "value": "打点"},
+    {"name": "answer_mark_undo", "value": "撤销"},
     {"name": "group_manage", "value": "群管理"},
     {"name": "group_edit_name", "value": "群名称"},
     {"name": "group_invite_bots", "value": "邀请伙伴"},
@@ -2448,6 +2453,8 @@
     {"name": "manage_disable", "value": "停用"},
     {"name": "manage_enable", "value": "启用"},
     {"name": "manage_empty", "value": "暂无项目"},
+    {"name": "answer_add_row", "value": "添加一行"},
+    {"name": "answer_remove_row", "value": "删除这一行"},
     {"name": "manage_delete", "value": "删除"},
     {"name": "group_invite_link", "value": "邀请链接"}
   ]

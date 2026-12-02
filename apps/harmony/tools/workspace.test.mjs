@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -2074,6 +2074,28 @@ test('render bounded answer controls and send only the exact tapped text indepen
   assert.deepEqual(sent.map(m=>m.text),['$hello 4']);
   assert.equal(ws.state.draft,'$hello 4');
   assert.equal(cards.card('reply:0').update(block.text,true,{}).roots[2].status,'sent');
+  const card2=cards.card('rich-taps'),calls=[];
+  ws.invoke=async(ch,args)=>{assert.equal(ch,'maker:answer-plugin-call:v1');calls.push(args);return {ok:true,value:{count:1}};};
+  const operations=[
+    {id:'budget',kind:'table',props:{bind:'rows',default:[{item:'Paper'}],columns:[{key:'item',label:'Item',input:'text'}]}},
+    {id:'each',kind:'repeat',props:{items:['Alpha','Beta'],as:'name'}},
+    {id:'label',parent:'each',kind:'stat',props:{value:{ref:'name'}}},
+    {id:'open',kind:'button',props:{open:'https://example.org'}},
+    {id:'invalid',kind:'button',props:{open:'javascript:alert(1)'}},
+    {id:'picture',kind:'annotate',props:{src:'https://example.org/img.png',tools:['point']}},
+    {id:'plugin',kind:'button',props:{call:{plugin:'example',tool:'read_status',args:{},once:true}}}
+  ].map((v,i)=>JSON.stringify({...v,op:'create',...(i===0?{version:1}:{}),seq:i+1})).join('\n');
+  const render=()=>card2.update(operations,true,{}).items;
+  assert.deepEqual(render().get('each').children.map(c=>c.text),['Alpha','Beta']);
+  assert.ok(render().get('open').url);assert.equal(render().get('invalid').enabled,false);
+  assert.equal(render().get('budget').table[0][0].value,'Paper');
+  card2.editCell('budget',0,'item','Ink');assert.equal(render().get('budget').table[0][0].value,'Ink');
+  card2.resizeTable('budget');assert.equal(render().get('budget').table.length,2);
+  card2.editCell('budget',1,'item','Envelope');render();
+  card2.resizeTable('budget',0);assert.equal(render().get('budget').table[0][0].value,'Envelope');
+  card2.mark('picture','point',[[.2,.4]],'',false);
+  assert.equal(render().get('picture').marks.length,1);
+  assert.equal(calls.length,0);await card2.send('plugin');await card2.send('plugin');assert.equal(calls.length,1);
 });
 
 test('gate task sharing and rewind mutations behind the selected session and confirmed preview',async t=>{
@@ -2165,6 +2187,96 @@ test('share usage reads between a task menu and its detail page without reusing 
   ws.modelOptions = [{ model: plugin.model, provider: plugin.providerId, title: 'Gemini 4 Neon' }];
   ws.show({ model: plugin.model });
   assert.deepEqual((await ws.taskActions().usage()).limits.map(row => row.value), ['80%', '95%']);
+});
+
+// Tier 2. Work folds alone cannot show plan progress. Drive a live plan through
+// Workspace and reopen the same four steps through each supported Host history API.
+test('keep the four-step task plan visible during updates and on history replay', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, TaskTimeline, projectHistoryView } = await import('data:text/javascript;base64,' +
+    Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#inline-plan');
+  const labels = ['核对清单', '补齐卡片', '验证显示', '回看历史'];
+  const input = (done) => ({ plan: labels.map((step, i) => ({ step,
+    status: i < done ? 'completed' : i === done ? 'in_progress' : 'pending' })) });
+  const row = (id, role, content, second, toolUseId = null) => ({ id, clientId: id, sessionId: 'task', role,
+    content, toolUseId, createdAt: new Date(1700000000000 + second * 1000).toISOString() });
+  const plan = (done) => row('stored-plan', 'tool_use', { toolName: 'update_plan', input: input(done) }, 3, 'plan:turn');
+  let history = [row('user', 'user', '查看进度', 1), row('thinking', 'thinking', 'Reading', 2), plan(0)];
+  let lastView;
+  const open = (projected) => {
+    const ws = new Workspace(view => { lastView = view; });
+    ws.show({ task: 'task', device: 'host' });
+    ws.session = { id: 'reader' };
+    ws.cache = { write: async () => {} };
+    ws.invoke = async channel => {
+      if (channel === 'local-db:messages:list') return [...history].reverse();
+      if (channel === 'local-db:messages:view') return { version: 1, items: projectHistoryView(history, ws.state.running, true), nextCursor: null, hasMore: false };
+      if (channel === 'local-db:messages:view-intent') return;
+      assert.fail('Unexpected read: ' + channel);
+    };
+    if (projected) ws.timeline = new TaskTimeline(ws, ws.version, 'task');
+    return ws;
+  };
+  const cards = () => lastView.messages.filter(r => r.role === 'todo');
+  const push = (ws, done) => ws.push('maker:event', { sessionId: 'task', persistId: 'stored-plan', event: {
+    type: 'tool_use', source: 'codex', data: { toolName: 'update_plan', toolUseId: 'plan:turn', input: input(done) } } });
+  const ws = open(true);
+  ws.show({ running: true });
+  await ws.history(ws.version);
+  assert.equal(cards().length, 1);
+  const cardId = cards()[0].id;
+  assert.equal(cards()[0].title, '0/4 · 核对清单');
+  assert.ok(cards()[0].expanded && cards()[0].running);
+  ws.toggleWork(cardId);
+  push(ws, 1);
+  await ws.history(ws.version); // stale Host page while the newer plan is live
+  assert.equal(cards().length, 1);
+  assert.equal(cards()[0].id, cardId);
+  assert.equal(cards()[0].expanded, false);
+  assert.equal(cards()[0].title, '1/4 · 补齐卡片');
+  ws.toggleWork(cardId);
+  assert.deepEqual(cards()[0].todos.map(step => [step.content, step.status]),
+    input(1).plan.map(step => [step.step, step.status]));
+  // Reopening an interrupted round must preserve the reported statuses, even with a new round running.
+  history = [history[0], history[1], plan(1), row('receipt', 'tool_result', 'Plan updated', 4, 'plan:turn'),
+    row('answer', 'assistant', '暂停于第二步', 5), row('next', 'user', '下一轮', 6),
+    row('nested', 'tool_use', { toolName: 'TodoWrite', input: { todos: [{ content: 'child only', status: 'pending' }] } }, 7, 'child-plan')];
+  history[6].agentMeta = { parentUuid: 'toolu_child' };
+  for (const projected of [false, true]) {
+    const reopened = open(projected);
+    reopened.show({ running: true });
+    await reopened.history(reopened.version);
+    assert.equal(cards().length, 1);
+    const card = cards()[0];
+    assert.deepEqual([card.id, card.title, card.expanded, !!card.running], [cardId, '1/4 · 补齐卡片', true, false]);
+    assert.deepEqual(card.todos.map(step => step.status), ['completed', 'in_progress', 'pending', 'pending']);
+    assert.ok(lastView.messages.findIndex(r => r.id === cardId) < lastView.messages.findIndex(r => r.id === 'answer'));
+    assert.ok(!lastView.messages.some(r => r.title === 'Plan updated'));
+  }
+  // First push can beat its insert, and terminal data can follow the idle status.
+  history = [history[0]];
+  const live = open(false);
+  t.after(() => clearTimeout(live.timer));
+  await live.history(live.version);
+  push(live, 1);
+  assert.equal(cards()[0].title, '1/4 · 补齐卡片');
+  history.push(plan(0));
+  await live.history(live.version);
+  assert.deepEqual(cards().map(card => card.id), [cardId]);
+  live.push('maker:event', { event: { type: 'status', data: { isRunning: false } } });
+  live.push('maker:event', { event: { type: 'done', source: 'codex',
+    data: { raw: { id: 'turn', status: 'completed' }, plan: input(4).plan } } });
+  assert.equal(cards()[0].title, '4/4 · 回看历史');
+  assert.ok(cards()[0].todos.every(step => step.status === 'completed'));
+
+  const write = (id, done, second) => row(id, 'tool_use', { toolName: 'TodoWrite',
+    input: { todos: input(done).plan.map(({step, status}) => ({content: step, status})) } }, second, id);
+  history = [history[0], write('first-write', 0, 2), write('next-write', 1, 3),
+    row('next-turn', 'user', '按新计划执行', 4), write('new-write', 0, 5)];
+  const claude = open(true);
+  await claude.history(claude.version);
+  assert.deepEqual(cards().map(card => card.title), ['1/4 · 补齐卡片', '0/4 · 核对清单']);
 });
 
 // Tier 2. Android keeps child logs behind their own header. A real Host may supply the

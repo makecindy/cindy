@@ -17,6 +17,10 @@
       "value": "#2A2A2A"
     },
     {
+      "name": "chat_code_surface",
+      "value": "#1A1A1A"
+    },
+    {
       "name": "ink",
       "value": "#EDEDED"
     },

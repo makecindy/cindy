@@ -2386,6 +2386,11 @@
     },
     {"name": "room_all", "value": "Everyone"},
     {"name": "room_all_bots", "value": "All buddies"},
+    {"name": "answer_mark_box", "value": "Box"},
+    {"name": "answer_mark_brush", "value": "Brush"},
+    {"name": "answer_mark_arrow", "value": "Arrow"},
+    {"name": "answer_mark_point", "value": "Point"},
+    {"name": "answer_mark_undo", "value": "Undo"},
     {"name": "group_manage", "value": "Group management"},
     {"name": "group_edit_name", "value": "Group name"},
     {"name": "group_invite_bots", "value": "Add buddies"},
@@ -2448,6 +2453,8 @@
     {"name": "manage_disable", "value": "Disable"},
     {"name": "manage_enable", "value": "Enable"},
     {"name": "manage_empty", "value": "No items"},
+    {"name": "answer_add_row", "value": "Add row"},
+    {"name": "answer_remove_row", "value": "Remove row"},
     {"name": "manage_delete", "value": "Delete"},
     {"name": "group_invite_link", "value": "Invitation link"}
   ]

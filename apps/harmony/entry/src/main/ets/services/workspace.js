@@ -4,6 +4,7 @@ import { HomeManagement } from './homeManagement';
 import { GuestTasks } from './guestTasks';
 import { isMobilePlatform, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
+import { RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
 import { TaskAnswerCards } from './richCards';
 import { queueProjection } from './taskInputActions';
 import { TaskActions } from './taskActions';
@@ -12,6 +13,7 @@ import { TaskTimeline } from './taskTimeline';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './protocol.generated';
 import { desktopViewer, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
 import { taskWorkRows } from './taskWork';
+import { TaskPlanStream } from './taskPlanStream';
 import { feedbackError, feedbackText, setFeedbackResources } from './interfaceFeedback';
 import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
@@ -48,6 +50,7 @@ export class Workspace {
     this.management=new HomeManagement(this);
     this.guestTasks = new GuestTasks(this);
     this.textStream = new TaskTextStream();
+    this.planStream = new TaskPlanStream();
     this.promptMemory = new Map();
     this.promptVisible = true;
     this.localMedia = new Map();
@@ -99,7 +102,10 @@ export class Workspace {
       this.timeline?.view.setNetworkAvailable(true);
     }
     const wasRunning = this.state.running;
-    if (patch.linked === false || ('task' in patch && patch.task !== this.state.task)) this.textStream = new TaskTextStream();
+    if (patch.linked === false || ('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) {
+      this.textStream = new TaskTextStream();
+      this.planStream = new TaskPlanStream();
+    }
     if (patch.messages) patch.messages = this.textStream.acceptHistory(patch.messages);
     if (patch.running === false) this.textStream.finish();
     patch.live = this.textStream.live;
@@ -115,7 +121,8 @@ export class Workspace {
       patch.cards || 'canEditHistory' in patch;
     if (refreshActions) {
       const writable = this.state.linked && !isSharedTaskPeer(this.state.device);
-      this.visibleMessages = messageActionRows(this.state.messages, running, writable && !this.companion && !this.botSession,
+      const history = this.state.taskCompanion ? this.state.messages : this.planStream.project(this.state.messages, running);
+      this.visibleMessages = messageActionRows(history, running, writable && !this.companion && !this.botSession,
         writable && this.state.canEditHistory && !this.state.cards.length);
       if (this.state.taskCompanion) this.visibleMessages = conversationRows(this.visibleMessages, this.locale, true, true);
       else this.visibleMessages = taskWorkRows(this.visibleMessages, running, this.openWork, this.locale, this.state.hasOlder);
@@ -163,6 +170,10 @@ export class Workspace {
           const target = messageFileTarget(src,this.state.taskDirectory);
           if (!target || target.type !== 'file') throw new Error('INVALID_PREVIEW');
           return this.taskMedia(target.relPath,kind,visible,onCancel);
+        }, isSharedTaskPeer(this.state.device) ? undefined : async request => {
+          this.guard(version);
+          if (!this.ready || !this.state.linked || !this.state.task || this.botSession) throw feedbackError('action_unavailable');
+          return this.invoke(RICH_ANSWER_CALL_CHANNEL,[this.state.task,request],version);
         });
     }
     return this.cardMemory;
@@ -222,7 +233,7 @@ export class Workspace {
     return hits;
   }
   toggleWork(id) {
-    const work = this.visibleMessages?.find(row => row.id === id && (row.role === 'work' || row.role === 'subagent'));
+    const work = this.visibleMessages?.find(row => row.id === id && ['work', 'subagent', 'todo'].includes(row.role));
     if (!work) return;
     if (this.openWork.has(id)) this.openWork.delete(id);
     else this.openWork.add(id);
@@ -1233,6 +1244,7 @@ export class Workspace {
     }
     if (channel === 'local-db:messages:deleted') {
       const ids = new Set(payload.clientIds || [payload.clientId]);
+      this.planStream.remove(ids);
       this.show({ messages: this.state.messages.filter(m => !ids.has(m.clientId)) });
     }
     if (channel.startsWith('local-db:messages:')) this.scheduleHistory();
@@ -1246,7 +1258,9 @@ export class Workspace {
     } else if (event.type === 'tool_use' || event.type === 'tool_result') {
       this.textStream.boundary();
       this.runtimeTick++;
-      this.show({ running: true, activity: (event.type === 'tool_use' ? '正在使用 ' : '已完成 ') + (data.toolName || data.name || '工具') });
+      const plan = event.type === 'tool_use' && !this.state.taskCompanion && this.planStream.update(payload, this.state.task);
+      this.show({ running: true, ...(plan ? { messages: this.state.messages } : {}),
+        activity: (event.type === 'tool_use' ? '正在使用 ' : '已完成 ') + (data.toolName || data.name || '工具') });
     } else if (event.type === 'status' && typeof data.isRunning === 'boolean') {
       this.runtimeTick++;
       if (data.isRunning) {
@@ -1255,7 +1269,9 @@ export class Workspace {
       } else if (!isTurnContinuationBoundaryEvent(event)) this.show({ running: false, activity: '' });
     } else if (['done','error'].includes(event.type) && !isTurnContinuationBoundaryEvent(event)) {
       this.runtimeTick++;
-      this.show({ running: false, terminalError: event.type === 'error', activity: '', error: event.type === 'error' ? (data.message || '执行失败') : '' });
+      const plan = this.planStream.finish(event, this.state.messages);
+      this.show({ running: false, ...(plan ? { messages: this.state.messages } : {}),
+        terminalError: event.type === 'error', activity: '', error: event.type === 'error' ? (data.message || '执行失败') : '' });
       this.scheduleHistory();
     }
   }

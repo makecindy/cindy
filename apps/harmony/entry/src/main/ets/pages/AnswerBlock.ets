@@ -1,5 +1,5 @@
 import util from '@ohos.util';
-import { AnswerCard, AnswerView, CardItem, CardPalette, TaskAnswerCards, RichChoice } from '../services/richCards';
+import { AnswerCard, AnswerView, RichCell, CardItem, CardPalette, TaskAnswerCards, RichChoice } from '../services/richCards';
 import { MessageSpan, messageSpans } from '../services/taskModel';
 import { AnswerMedia } from './AnswerMedia';
 import { AnswerFormula } from './AnswerFormula';
@@ -105,15 +105,38 @@ struct AnswerNode {
   @Builder childrenList() {
     ForEach(this.node.children,(child:CardItem)=>{ this.child(child) },(n:CardItem)=>n.id)
   }
+  private cell(i: number, j: number): RichCell {
+    return this.node.table?.[i]?.[j] || { key:'', label:'', value:'', options:[] };
+  }
+  @Builder tableCell(i: number, j: number) {
+    Row({space:8}) {
+      Text(this.cell(i,j).label).fontSize(13*this.textScale).fontColor($r('app.color.muted')).layoutWeight(1)
+      if (this.cell(i,j).input==='select') {
+        Select(this.cell(i,j).options.map((o:RichChoice):SelectOption=>({value:o.label})))
+          .value(this.cell(i,j).options.find((o:RichChoice)=>o.value===this.cell(i,j).value)?.label || this.cell(i,j).value)
+          .onSelect((index:number)=>{const c=this.cell(i,j); if(c.options[index]) this.updateCell(i,c,c.options[index].value);})
+      } else if (this.cell(i,j).input) {
+        TextInput({text:this.cell(i,j).value, placeholder:this.cell(i,j).input==='date'?'YYYY-MM-DD':''})
+          .accessibilityText(this.cell(i,j).label).layoutWeight(2).maxLength(1024)
+          .onChange((v:string)=>{const c=this.cell(i,j); if(c.value!==v) this.updateCell(i,c,v);})
+      } else {
+        Text(this.cell(i,j).value || this.cell(i,j).url || '').fontSize(15*this.textScale).fontColor(this.role()).layoutWeight(2)
+          .copyOption(CopyOptions.InApp).onClick(()=>{const url=this.cell(i,j).url; if(url) this.openLink(url);})
+      }
+    }.width('100%')
+  }
+  private updateCell(index:number,cell:RichCell,value:string):void {
+    this.card?.editCell(this.node.id,index,cell.key,value); this.change('',true);
+  }
   @Builder action() {
     if (this.node.sendText) { Text(this.node.sendText).fontSize(14*this.textScale).fontColor($r('app.color.muted')).copyOption(CopyOptions.InApp) }
     Button(this.node.status==='sent' ? $r('app.string.answer_sent') : this.node.label || this.node.text || $r('app.string.send'))
-      .enabled(this.node.enabled).onClick(()=>{ if(this.node.send) this.send(this.node.id); else this.change(this.node.id,true); })
-    if (this.node.status==='failed') { Text($r('app.string.operation_failed')).fontSize(12).fontColor($r('app.color.danger')) }
+      .enabled(this.node.enabled).onClick(()=>{ if(this.node.url) this.openLink(this.node.url); else if(this.node.send || this.node.calling) this.send(this.node.id); else this.change(this.node.id,true); })
+    if (this.node.status==='failed' || this.node.error) { Text($r('app.string.operation_failed')).fontSize(12).fontColor($r('app.color.danger')) }
   }
   build() {
     Column({space:5}) {
-      if (['stack','group'].includes(this.node.kind)) { this.childrenList() }
+      if (['stack','group','repeat'].includes(this.node.kind)) { this.childrenList() }
       else if (this.node.kind==='row' || this.node.kind==='grid') {
         GridRow({columns:this.node.columns,gutter:6}) {
           ForEach(this.node.children,(child:CardItem)=>{ GridCol(){ this.child(child) } },(n:CardItem)=>n.id)
@@ -131,6 +154,21 @@ struct AnswerNode {
           },(n:CardItem)=>n.id)
         } }.scrollable(ScrollDirection.Horizontal)
         ForEach(this.node.children.filter((n:CardItem)=>n.id===this.node.tab),(child:CardItem)=>{this.child(child)},(n:CardItem)=>n.id)
+      } else if (this.node.kind==='table') {
+        if (this.node.label) { Text(this.node.label).fontColor(this.role()).fontWeight(FontWeight.Medium) }
+        ForEach((this.node.table || []).map((_: RichCell[], i: number) => i), (i: number) => {
+          Column({space:4}) {
+            ForEach((this.node.table?.[i] || []).map((_: RichCell, j: number) => j), (j: number) => {
+              this.tableCell(i, j)
+            }, (j: number) => String(j))
+            if (this.node.editableTable) {
+              Button($r('app.string.answer_remove_row')).onClick(() => { this.card?.resizeTable(this.node.id,i); this.change('',true); })
+            }
+          }.padding(10).backgroundColor($r('app.color.chip')).borderRadius(8)
+        }, (i: number) => String(i))
+        if (this.node.editableTable && (this.node.table?.length || 0) < 200) {
+          Button(this.node.addLabel || $r('app.string.answer_add_row')).onClick(() => { this.card?.resizeTable(this.node.id); this.change('',true); })
+        }
       } else if (this.node.kind==='form' || this.node.kind==='button') {
         this.childrenList()
         this.action()
@@ -156,8 +194,8 @@ struct AnswerNode {
       } else if (this.node.svg) {
         if (this.node.label) {Text(this.node.label).fontColor(this.role())}
         Image(this.vector(this.node.svg)).width('100%').aspectRatio(this.node.aspect || 1.5).objectFit(ImageFit.Contain).accessibilityText(this.node.label)
-      } else if (['image','video','audio'].includes(this.node.kind) && this.node.media) {
-        AnswerMedia({node:this.node,card:this.card})
+      } else if (['image','video','audio','annotate'].includes(this.node.kind) && this.node.media) {
+        AnswerMedia({node:this.node,card:this.card,changed:()=>this.change('',true)})
       } else if (this.node.kind==='icon') {
         Row({space:6}) { SymbolGlyph(this.icon()).fontSize(20).fontColor([this.role()]); Text(this.node.label || this.node.text).fontColor(this.role()) }
       } else if (this.node.kind==='stat') {

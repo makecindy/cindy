@@ -8,6 +8,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { ChoiceRow, PillAction } from './Controls';
 
 import { AnswerBlock } from './AnswerBlock';
+import { TaskTodoCard } from './TaskTodoCard';
 import { TaskAnswerCards } from '../services/richCards';
 import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../services/taskModel';
 
@@ -216,6 +217,8 @@ export struct HistoryMessage {
         Text($r('app.string.subagent_result')).fontSize(12*this.uiScale).fontColor($r('app.color.muted'))
         Text(this.item.title).fontSize(15*this.messageScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
       }.alignItems(HorizontalAlign.Start).width('100%')
+    } else if (this.item.role === 'todo') {
+      TaskTodoCard({ item: this.item, onToggle: this.toggleWork })
     } else if (this.item.role === 'work') {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {

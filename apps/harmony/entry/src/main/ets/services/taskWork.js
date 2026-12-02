@@ -1,4 +1,5 @@
 import { isSubagentResultError, groupWorkRuns, isDeliveryProseText, formatDuration, projectHistoryWorkLines, formatToolRowText, englishTool, TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './protocol.generated';
+import { findMessageTodoInsertions, summarizeTodoCardPresentation } from './protocol.generated';
 
 const english = {
   verb: key => englishTool.verb[TOOL_ROW_VERB_I18N_KEY[key].split('.').pop()],
@@ -52,6 +53,7 @@ const adapter = {
   startTimestamp: time, endTimestamp: endTime, boundaryTimestamp: row => row && !activity(row) ? time(row) : null,
   userBoundaryEnd: (row, prev) => Math.max(time(row) ?? 0, prev ?? 0) || null,
   createGroup: group, createCompletedGroup: (children, next, boundary) => group(children, next, false, boundary),
+  activeStandalone: (row, running) => row.role === 'todo' ? { ...row, running } : row,
 };
 
 function livePreview(group, locale) {
@@ -157,8 +159,34 @@ function revealAgent(row, open, depth = row.depth || 0) {
     revealAgent({...item, depth:depth+1, actions:false}, open, depth+1)) : [])];
 }
 
+// Project across the whole loaded window so paging, a reopened turn and repeated
+// tool snapshots use Android's ownership boundaries and stable card identity.
+function taskPlanRows(rows, toggled) {
+  if (!rows.some(row => row.planSource)) return rows;
+  const planTools = new Set();
+  const sources = rows.map(row => {
+    if (row.planSource) {
+      if (row.toolKey) planTools.add(row.toolKey);
+      return row.planSource;
+    }
+    if (row.role === 'tool_result') return { role: row.role, toolUseId: row.toolKey, content: row.title };
+    return row.planBoundary === false ? {} : row;
+  });
+  const cards = findMessageTodoInsertions(sources);
+  return rows.flatMap((row, index) => {
+    const card = cards.get(index);
+    if (card) {
+      const presentation = summarizeTodoCardPresentation(card);
+      return [{ id: card.key, role: 'todo', createdAt: card.createdAt, title: presentation.title,
+        todos: card.todos, expanded: !toggled.has(card.key) }];
+    }
+    return row.planSource || (row.role === 'tool_result' && planTools.has(row.toolKey)) ? [] : [row];
+  });
+}
+
 export function taskWorkRows(rows, running, open, locale, hasOlder) {
-  return groupWorkRuns(agentCards(rows, running), running, adapter).flatMap(row => {
+  const entries = taskPlanRows(agentCards(rows, running), open);
+  return groupWorkRuns(entries, running, adapter).flatMap(row => {
     if (!row.children) return [row];
     if (!row.children.some(child => activity(child) || child.commentary)) return row.children;
     const old = open.size && row.children.find(child => open.has('work:' + child.id));

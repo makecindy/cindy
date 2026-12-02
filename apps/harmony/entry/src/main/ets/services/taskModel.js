@@ -4,7 +4,7 @@ import { editSource } from './messageEdit';
 import { readChatReplyQuote, normalizeAskQuestions, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
   selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId } from './protocol.generated';
 
-import { normalizeAgentTaskTerminalStatus } from './protocol.generated';
+import { normalizeAgentTaskTerminalStatus, isAgentPlanToolName, isPlanUserBoundary } from './protocol.generated';
 import { historyFileReference } from './messageAttachments';
 
 import { splitRichAnswer, classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './protocol.generated';
@@ -167,9 +167,20 @@ export function taskPage(rows, task, viewer = {}) {
         detail = [data?.input?.description, data?.input?.command, data?.input?.file_path, data?.input?.path]
           .filter(v => typeof v === 'string' && v).join('\n').slice(0, 8192);
       }
-      if (row.role === 'tool_result') title = body(data) || body(data?.content) || data?.output || '工具已返回';
+      if (row.role === 'tool_result') title = body(data) || body(data?.content) ||
+        (typeof data?.result === 'string' && data.result) || data?.output || '工具已返回';
     }
     const content = decode(row.content);
+    const toolKey = row.toolUseId || content?.toolUseId || content?.tool_use_id || content?.id;
+    // Keep only the fields the shared plan projector reads. Other tool payloads can be very large.
+    const planSource = row.role === 'tool_use' && isAgentPlanToolName(title) ? {
+      role: 'tool_use', toolUseId: toolKey, toolName: title, toolInput: row.toolInput ?? content?.input,
+      clientId: row.clientId || row.id, createdAt: messageTimestamp(row.createdAt),
+      parentToolUseId: row.parentToolUseId ?? row.agentMeta?.parentToolUseId ?? row.agentMeta?.parent_tool_use_id,
+      agentMeta: row.agentMeta?.parentUuid ? { parentUuid: row.agentMeta.parentUuid } : undefined,
+      terminalPlanSnapshot: row.terminalPlanSnapshot ?? content?.terminalPlanSnapshot,
+      turnCompleted: row.turnCompleted ?? content?.turnCompleted,
+    } : undefined;
     const media = [];
     for (const kind of ['images', 'files']) {
       for (const file of Array.isArray(content?.[kind]) ? content[kind] : []) {
@@ -193,7 +204,9 @@ export function taskPage(rows, task, viewer = {}) {
       ((row.role === 'assistant' && emptyTextContent(row.content)) || (row.role === 'thinking' && emptyTextContent(content)));
     page.push({ createdAt: messageTimestamp(row.createdAt), turnCompleted: row.agentMeta?.turnCompleted === true,
       ...(row.role === 'tool_use' ? { workLabels: toolLabels(row, content, title) } : {}),
-      ...(['tool_use','tool_result'].includes(row.role) ? { toolKey: row.toolUseId || content?.toolUseId || content?.tool_use_id || content?.id } : {}),
+      ...(['tool_use','tool_result'].includes(row.role) ? { toolKey } : {}),
+      ...(planSource ? { planSource } : {}),
+      ...(row.role === 'user' && !isPlanUserBoundary(row) ? { planBoundary: false } : {}),
       ...(row.role === 'tool_use' && title === 'Agent' ? { agentCall:true, agentType:content?.input?.subagent_type,
         agentDescription:content?.input?.description, agentStatus:normalizeAgentTaskTerminalStatus(row.agentMeta?.agentTaskStatus) } : {}),
       ...(row.agentMeta?.parentUuid ? { nested: true, parentTool: row.agentMeta.parentUuid } : {}),
