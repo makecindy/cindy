@@ -64,7 +64,8 @@ function fixture() {
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
     remoteSessionStore: store, isExplicitRemoteNotFoundError, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
-    goBackToHome: vi.fn(), Alert: { alert: vi.fn() }, humanizeRemoteError: String,
+    goBackToHome: vi.fn(), prepareSessionRemovalAdvance: undefined as undefined | ((target: unknown, options?: unknown) => { commit: () => boolean; cancel: () => void }),
+    Alert: { alert: vi.fn() }, humanizeRemoteError: String,
     animateListChange: undefined, t: (key: string) => key,
     withNewSessionCreationRemoval: (_sid: string, _device: string, _status: string, remove: () => Promise<unknown>) => remove(),
   };
@@ -122,6 +123,83 @@ describe('orphan task status actions', () => {
       }
     },
   );
+
+  // Unit regression: in dual-pane mode, archiving or deleting from detail must
+  // snapshot the sidebar order BEFORE beginSessionListRemovalPreview hides the
+  // row, switch to the next task on commit without returning to Home, and fall
+  // back to goBackToHome only when no next task remains.
+  it.each([
+    { status: 'archived' as const, hasNext: true, outcome: 'confirm' as const },
+    { status: 'archived' as const, hasNext: false, outcome: 'confirm' as const },
+    { status: 'archived' as const, hasNext: true, outcome: 'cancel' as const },
+    { status: 'deleted' as const, hasNext: true, outcome: 'confirm' as const },
+    { status: 'deleted' as const, hasNext: false, outcome: 'confirm' as const },
+    { status: 'deleted' as const, hasNext: true, outcome: 'fail' as const },
+  ])('detail $status advances in dual-pane before going Home (hasNext=$hasNext, $outcome)', async ({ status, hasNext, outcome }) => {
+    const f = fixture();
+    const order: string[] = [];
+    const advance = vi.fn((onNoNext: () => void) => {
+      order.push('advance');
+      if (!hasNext) onNoNext();
+      return hasNext;
+    });
+    const cancel = vi.fn(() => {
+      order.push('cancel');
+    });
+    f.store.beginSessionListRemovalPreview.mockImplementation(() => {
+      order.push('preview');
+      return vi.fn();
+    });
+    const prepareSessionRemovalAdvance = vi.fn((_target, { onNoNext }: { onNoNext: () => void }) => {
+      order.push('snapshot');
+      return { commit: () => advance(onNoNext), cancel };
+    });
+    const patchSession = callback('src/session/useSessionListActions.ts', 'patchSession', f.bindings);
+    const patchSessionFromList = callback('src/session/useSessionListActions.ts', 'patchSessionWithoutOutcome', { patchSession });
+    const patchDetail = callback('app/sessions/[sessionId].tsx', 'patchSessionMeta', {
+      ...f.bindings,
+      patchSessionFromList,
+      prepareSessionRemovalAdvance,
+      sessionSubscriptionIdentity: 'page',
+      sessionSubscriptionIdentityRef: { current: 'page' },
+    });
+    let decide!: (ok: boolean) => void;
+    const decision = new Promise<boolean>((resolve) => { decide = resolve; });
+    const req = status === 'archived'
+      ? patchDetail({ status }, () => decision)
+      : patchDetail({ status });
+    if (status === 'archived') {
+      expect(order).toEqual(['snapshot', 'preview']);
+      expect(advance).not.toHaveBeenCalled();
+      expect(f.bindings.goBackToHome).not.toHaveBeenCalled();
+      decide(outcome === 'confirm');
+      if (outcome === 'confirm') {
+        await vi.waitFor(() => expect(f.bindings.sessionMetaWriteQueue.enqueue).toHaveBeenCalledOnce());
+        f.resolve({ ...session, status });
+      }
+      await req;
+    } else {
+      await tick();
+      expect(order).toEqual(['snapshot']);
+      expect(f.store.applySessionPatch).toHaveBeenCalled();
+      if (outcome === 'fail') f.reject(new Error('permission denied'));
+      else f.resolve({ ...session, status });
+      await req;
+    }
+    if (outcome !== 'confirm') {
+      expect(advance).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(f.bindings.goBackToHome).not.toHaveBeenCalled();
+      return;
+    }
+    expect(advance).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+    if (hasNext) {
+      expect(f.bindings.goBackToHome).not.toHaveBeenCalled();
+    } else {
+      expect(f.bindings.goBackToHome).toHaveBeenCalledOnce();
+    }
+  });
 
   // Unit regression: archive must leave the list while its remote schedule
   // lookup is pending, without committing before confirmation. Existing cases

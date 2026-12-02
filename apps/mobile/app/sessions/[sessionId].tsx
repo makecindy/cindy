@@ -1174,7 +1174,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const renderMessageScroll = useCallback(
@@ -11108,7 +11108,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   //(sessionMetaWriteGuard / sessionMetaWriteQueue / sessionPendingWrites),
   // 首页与本页是同组元数据写的两个入口,写序必须跨页面共享(review P1:首页
   // 置顶在退避中,本页取消置顶——实例级守卫感知不到对方,退避恢复后旧写覆盖
-  // 新写)。归档经列表事务先预览、确认后退出；删除立即退回首页。RPC
+  // 新写)。归档、删除共用列表事务；RPC
   // 经共享队列串行出网;成功仅在本笔仍是最新写时用回包对账,失败时最新写整体
   // 还原会话对象(归档 / 删除把行移出了列表,反向 patch 复活不了)、非最新写
   // requestReseed 收敛,并 Alert 提示(人可能已回到首页,会话页 error 条看不见)。
@@ -11119,23 +11119,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ) => {
     const session = currentSession;
     if (!deviceId || !session) return;
-    if (patch.status === 'deleted') {
-      return patchSessionFromList(session, patch, undefined, goBackToHome).catch((err: unknown) => {
-        if (isRemoteSessionDeletionUnknown(err)) Alert.alert(t('session.screen.deleteUnconfirmed'));
-        else Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
-      });
-    }
-    if (patch.status === 'archived') {
-      // 列表与详情共用预览、确认、写序与失败回滚；只在实际提交时退出详情。
+    if (patch.status === 'archived' || patch.status === 'deleted') {
       const isCurrent = () => sessionSubscriptionIdentityRef.current === sessionSubscriptionIdentity;
       if (!isCurrent()) return;
-      return patchSessionFromList(session, patch, async (isLatest) => {
-        const canConfirm = () => isCurrent() && isLatest();
-        return (
-              canConfirm() && (await (prepare?.(canConfirm) ?? true)) && canConfirm()
-            );
-      }, goBackToHome).catch((err: unknown) => {
-        Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
+      const advanceAfterRemoval = prepareSessionRemovalAdvance?.({
+        sessionId,
+        deviceId,
+        source: session.source,
+      }, { includeArchived: session.status === 'archived', onNoNext: goBackToHome });
+      return patchSessionFromList(
+        session,
+        patch,
+        patch.status === 'archived' ? async (isLatest) => {
+          const canConfirm = () => isCurrent() && isLatest();
+          return canConfirm() && (await (prepare?.(canConfirm) ?? true)) && canConfirm();
+        } : undefined,
+        advanceAfterRemoval ? undefined : () => { if (isCurrent()) goBackToHome(); },
+        advanceAfterRemoval?.commit,
+        advanceAfterRemoval?.cancel,
+      ).catch((err: unknown) => {
+        if (patch.status === 'deleted' && isRemoteSessionDeletionUnknown(err)) Alert.alert(t('session.screen.deleteUnconfirmed'));
+        else Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
       });
     }
     // 出网沿用本页路由设备;乐观 patch / 回滚 / reseed 落行真实所在的物理 shard(与首页
@@ -11187,8 +11191,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             // A cached mobile row can outlive its desktop session. An exact
             // NOT_FOUND proves that the remote row is gone, so retire the
             // local mirror instead of restoring a row that can never sync.
-            remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
-            goBackToHome();
+            if (sessionSubscriptionIdentityRef.current !== sessionSubscriptionIdentity) {
+              remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
+              return;
+            }
+            const advanceAfterOrphanRemoval = prepareSessionRemovalAdvance?.({
+              sessionId,
+              deviceId,
+              source: session.source,
+            }, { includeArchived: session.status === 'archived', onNoNext: goBackToHome });
+            try {
+              remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
+            } finally {
+              if (advanceAfterOrphanRemoval) advanceAfterOrphanRemoval.commit();
+              else goBackToHome();
+            }
             return;
           }
           if (fields.includes('status')) {
@@ -11221,7 +11238,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         releasePending();
       }
     })();
-  }, [currentSession, deviceId, goBackToHome, invoke, maker, patchSessionFromList, sessionId, sessionSubscriptionIdentity, t]);
+  }, [currentSession, deviceId, goBackToHome, invoke, maker, patchSessionFromList, prepareSessionRemovalAdvance, sessionId, sessionSubscriptionIdentity, t]);
 
   // 插件卡片「立即归档」走与菜单相同的流程;合并后自动归档在离开任务页时进行(与电脑端同一规则)。
   const archiveFromCard = useCallback(() => {
