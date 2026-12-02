@@ -486,12 +486,12 @@ export function orderPluginUsageCardWindows(
     .flatMap(({ group }) => sortByDurationAscending(group.rows));
 }
 
-function isWeeklyWindow(window: PluginQuotaWindow): boolean {
+function isWeeklyWindow(window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>): boolean {
   const minutes = effectivePluginWindowMinutes(window);
   return minutes !== null && minutes >= WEEKLY_WINDOW_MIN_MINUTES && minutes <= WEEKLY_WINDOW_MAX_MINUTES;
 }
 
-function isShortWindow(window: PluginQuotaWindow): boolean {
+function isShortWindow(window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>): boolean {
   const minutes = effectivePluginWindowMinutes(window);
   return minutes !== null && minutes <= SHORT_WINDOW_MAX_MINUTES;
 }
