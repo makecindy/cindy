@@ -354,6 +354,50 @@ describe('native e2e developer workflows', () => {
     expect(await host.invoke('device-link:voice:dictionary-learning', [])).toMatchObject({ ok: true, ignoreReason: 'mock-host' });
   });
 
+  it('serves idempotent v1 fork receipts keyed by requestId without duplicating forks on status', async () => {
+    const host = mockHost();
+    host.state.messages.set('session', [{ id: 'm1', role: 'user', content: 'seed' }]);
+    expect(await host.invoke('maker:fork', [{ action: 'capabilities' }])).toEqual({
+      forkRequestVersion: 1,
+      historyHandoff: true,
+    });
+    const req = {
+      version: 1,
+      requestId: '33333333-3333-4333-8333-333333333333',
+      sourceSessionId: 'session',
+      messageClientId: 'm1',
+    };
+    expect(await host.invoke('maker:fork', [{ ...req, action: 'status' }])).toEqual({ state: 'not-sent' });
+    expect(host.state.sessions).toHaveLength(1);
+    const created = await host.invoke('maker:fork', [{ ...req, action: 'create' }]);
+    expect(created).toMatchObject({
+      state: 'complete',
+      outcome: 'native',
+      session: { parentSessionId: 'session', forkedAtMessageId: 'm1' },
+    });
+    expect(host.state.sessions).toHaveLength(2);
+    expect(host.state.messages.get(created.session.id)).toEqual([{ id: 'm1', role: 'user', content: 'seed' }]);
+    expect(await host.invoke('maker:fork', [{ ...req, action: 'status' }])).toEqual(created);
+    expect(await host.invoke('maker:fork', [{ ...req, action: 'create' }])).toEqual(created);
+    expect(host.state.sessions).toHaveLength(2);
+    await expect(host.invoke('maker:fork', [{ ...req, action: 'status', messageClientId: 'm2' }])).rejects.toMatchObject({
+      code: 'INVALID_PARAMS',
+    });
+    const handoff = await host.invoke('maker:fork', [{
+      version: 1,
+      action: 'create',
+      requestId: '44444444-4444-4444-8444-444444444444',
+      sourceSessionId: 'session',
+      messageClientId: 'm1',
+      target: { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', agentDeviceId: null },
+    }]);
+    expect(handoff).toMatchObject({
+      state: 'complete',
+      outcome: 'history-handoff',
+      session: { agentKind: 'codex', model: 'gpt-5.4', parentSessionId: 'session' },
+    });
+  });
+
   it.each(['safe controller', 'transcribeVoice(', 'DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL', 'device-link:voice:transcribe'])('runs the mobile scope gate against %s', (fixture) => {
     const error = vi.fn();
     const execute = () => runInNewContext(scriptBody('scripts/mobile-scope-guard.mjs', 'const contentRules ='), {

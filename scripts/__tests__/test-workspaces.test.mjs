@@ -524,10 +524,18 @@ test("unit workspace concurrency reserves the full worker budget for heavy works
 		`--maxWorkers=${desktopUnitWorkerCount()}`,
 		...unitTestShardArgs(),
 	]);
-	assert.equal(desktopUnitWorkerCount(1), 1);
-	assert.equal(desktopUnitWorkerCount(4), 4);
-	assert.equal(desktopUnitWorkerCount(32), 8);
-	assert.equal(desktopUnitWorkerCount(Number.NaN), 1);
+	assert.equal(desktopUnitWorkerCount(1, {}), 1);
+	assert.equal(desktopUnitWorkerCount(4, {}), 4);
+	assert.equal(desktopUnitWorkerCount(32, {}), 8);
+	assert.equal(desktopUnitWorkerCount(Number.NaN, {}), 1);
+	assert.equal(
+		desktopUnitWorkerCount(16, { CINDY_VITEST_MAX_WORKERS: "3" }),
+		3,
+	);
+	assert.equal(
+		desktopUnitWorkerCount(16, { CI: "true", CINDY_VITEST_MAX_WORKERS: "3" }),
+		8,
+	);
 	assert.equal(mobile.tiers.unit.execution, "exclusive");
 	assert.deepEqual(mobile.tiers.unit.command.args, [
 		"run",

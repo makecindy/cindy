@@ -74,6 +74,8 @@ export interface BrowserExtensionSlotDeps {
   policyDir(): string;
   /** 当前数据所有者标识;变化时所有桥接重建(配对不跨账号)。 */
   ownerScopeKey(): string;
+  /** 用户在浏览器操作标记上点击「查看任务」时聚焦 Cindy 主窗口并打开该任务。 */
+  onOpenTask?(taskId: string): boolean | Promise<boolean>;
   createBridge?(options: BrowserExtensionBridgeOptions): BrowserExtensionBridge;
   createNativeBinding?(options: NativeBindingOptions): NativeBinding;
   now?(): number;
@@ -249,6 +251,7 @@ export class GhostBrowserExtensionSlot {
       extensionIds: needs.extensionIds,
       ...(native ? { nativeToken: native.token } : {}),
       onRelay: (notice) => void this.relay(instanceId, notice),
+      ...(this.deps.onOpenTask ? { onOpenTask: (taskId) => this.deps.onOpenTask!(taskId) } : {}),
       ...(this.deps.now ? { now: this.deps.now } : {}),
       ...(this.deps.log ? { log: this.deps.log } : {}),
     });

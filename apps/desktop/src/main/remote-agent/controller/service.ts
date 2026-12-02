@@ -343,20 +343,21 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     requireCurrent();
     const sessionId = opts.sessionId;
-    // 插件引擎不参与供应商组分配与组内换机：即使任务此前归属过供应商组且残留绑定或换机凭证，
-    // 打开插件引擎时也不携带 groupAssigned / groupSwitch，避免被远端宿主按协议拒绝。
-    const groupSwitch = !pluginEngine && sessionId && deps.groupSwitch ? deps.groupSwitch : null;
-    const switchToken = groupSwitch && sessionId && !opts.resumeSessionId ? groupSwitch.takeForOpen(sessionId) : undefined;
-    if (switchToken && sessionId) {
-      directTasks.delete(`${parseProviderShareAgentDeviceId(input.deviceId) ?? ''}:${sessionId}`);
-      forgetSharedTaskAuthorization(input.deviceId, sessionId);
-    }
     // 受邀者任务(分享来的供应商)：可直连组内执行电脑；不可达时由分享者的电脑中转。
     //  - Agent 自带的 WebFetch 在分享者电脑上已关闭，改由本机抓取；
     //  - 凭证类文件不随启动同步，任务中读写凭证类文件、执行读取凭证的命令不论权限档都要本机确认。
     // 同账号任务都不提供。
     const shared = deps.isSharedProviderDevice?.(input.deviceId) === true || !!parseProviderShareAgentDeviceId(input.deviceId);
     const shareId = shared ? parseProviderShareAgentDeviceId(input.deviceId) : null;
+    // 插件引擎不参与供应商组分配与组内换机：打开自有电脑的插件引擎时不携带 groupAssigned / groupSwitch，
+    // 避免被远端宿主按协议拒绝；直连分享的插件引擎仍不携带 groupAssigned，但保留 groupSwitch 以便对方
+    // 账号移除/变更导致旧会话无法恢复时，受控交接上下文并重开新会话。
+    const groupSwitch = (!pluginEngine || !!shareId) && sessionId && deps.groupSwitch ? deps.groupSwitch : null;
+    const switchToken = groupSwitch && sessionId && !opts.resumeSessionId ? groupSwitch.takeForOpen(sessionId) : undefined;
+    if (switchToken && sessionId) {
+      directTasks.delete(`${parseProviderShareAgentDeviceId(input.deviceId) ?? ''}:${sessionId}`);
+      forgetSharedTaskAuthorization(input.deviceId, sessionId);
+    }
     let target = input.deviceId;
     let grantRenewable = true;
     let selectedDirectRoute: ReturnType<typeof directTasks.get>;
