@@ -30,6 +30,7 @@ export interface GrokBotReviewApp {
   name: string;
   entryId?: string;
   url?: string;
+  reviewAddress?: string;
   notes?: string;
 }
 

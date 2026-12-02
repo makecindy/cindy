@@ -29,6 +29,17 @@ afterEach(async () => {
 });
 
 describe('Grok Bot export parser, discovery and AI review draft', () => {
+  // Unit, PR #14873: first-class connector data is private; a URL quoted
+  // inside freeform memory is not and must receive the resource checks.
+  it('validates credential-bearing URLs in manifest text before creating a review draft', async () => {
+    const url = 'https://demo:fixture-value@example.test/report';
+    await expect(parseGrokBotExportFromText(JSON.stringify({ name: 'Scout', memories: [`Report: ${url}`] })))
+      .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+    await expect(parseGrokBotExportFromText(JSON.stringify({
+      name: 'Scout', instructions: 'Use reports.',
+      connectors: [{ name: 'Reports', url, notes: `Saved notes: ${url}` }],
+    }))).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+  });
   // Unit, PR #14873: inspectGrokBotSource must preserve valid JSON text,
   // preview every record and give each imported Skill its own target directory.
   // The existing small export only exercises distinct names and repaired JSON.
@@ -225,7 +236,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
           key: 'ops',
           name: 'Ops Bot',
           title: 'Release helper',
-          description: 'Short summary',
+          description: 'General export description that is deliberately longer than the actual operating instructions. '.repeat(3),
           avatar: 'agents/ops/avatar.png',
           skills: ['agents/ops/skills/release-check'],
           connectors: [{ name: 'Legacy reports', url: 'https://example.test/reports', transport: 'sse' }],

@@ -8,7 +8,7 @@ import { parse as parseToml } from 'smol-toml';
 import { parseRoutineInput, type RoutineInput, type RoutineTrigger } from '@cindy/maker-scheduler';
 import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarSelection.js';
 import { normalizeBotSkillSlug, validateBotSkillFiles } from '../maker-ipc/botSkillStore.js';
-import { isImportedCredentialField } from './connectionCatalog.js';
+import { isImportedCredentialField, urlCredentialValues } from './connectionCatalog.js';
 import { captureImportReads, createImportBudget, fingerprint, readImportFile, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';
 import {
   CompanionImportError,
@@ -200,17 +200,25 @@ function assertNoResourceUrlCredentials(text: string): void {
   }
 }
 
-function assertNoSecretKeys(value: unknown, {
-  manifestBots, resourceUrls = false,
-}: { manifestBots?: ReadonlySet<object>; resourceUrls?: boolean } = {}): void {
+const GROK_APP_FIELDS = ['apps', 'connectors', 'plugins'] as const;
+const GROK_APP_URL_FIELDS = ['url', 'mcp_url', 'mcpUrl'] as const;
+
+function parseGrokConnectorUrl(value: string): URL | undefined {
+  if (!/^https?:\/\/[^\s<>"']+$/i.test(value)) return undefined;
+  try { return new URL(value); } catch { return undefined; }
+}
+
+function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<Record<string, unknown>>): void {
+  const connectors = new Set([...(manifestBots ?? [])].flatMap(bot => GROK_APP_FIELDS.flatMap(field =>
+    Array.isArray(bot[field]) ? bot[field].map(object) : [])));
   // YAML aliases may visit the same object first as ordinary metadata and
   // later as a credential. Verify each object once under each classification.
   const seenPublic = new WeakSet<object>();
   const seenCredential = new WeakSet<object>();
-  const visit = (node: unknown, credential: boolean, depth: number): void => {
+  const visit = (node: unknown, credential: boolean, depth: number, privateConnectorUrl = false): void => {
     if (!node || typeof node !== 'object') {
       if (credential) assertPlaceholderSecret(node);
-      if (resourceUrls && typeof node === 'string') assertNoResourceUrlCredentials(node);
+      if (!privateConnectorUrl && typeof node === 'string') assertNoResourceUrlCredentials(node);
       return;
     }
     const seen = credential ? seenCredential : seenPublic;
@@ -224,7 +232,9 @@ function assertNoSecretKeys(value: unknown, {
       // OpenBot's manifest key names a Bot. A key in any other object is
       // classified by the same policy as a skill resource or connection.
       const botIdentity = key === 'key' && typeof child === 'string' && manifestBots?.has(record);
-      visit(child, credential || !botIdentity && grokCredentialField(key, child), depth + 1);
+      const privateUrl = typeof child === 'string' && connectors.has(record)
+        && GROK_APP_URL_FIELDS.some(field => field === key) && !!parseGrokConnectorUrl(child.trim());
+      visit(child, credential || !botIdentity && grokCredentialField(key, child), depth + 1, privateUrl);
     }
   };
   visit(value, false, 0);
@@ -306,7 +316,7 @@ function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; 
   const { text, encoding } = decoded;
   const content = text.replace(/^\uFEFF/, '');
   assertNoResourceUrlCredentials(content);
-  const inspectConfig = (value: unknown) => assertNoSecretKeys(value, { resourceUrls: true });
+  const inspectConfig = (value: unknown) => assertNoSecretKeys(value);
   const frontmatter = /(?:^|\/)SKILL\.md$/i.test(name)
     ? /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1]
     : undefined;
@@ -391,6 +401,7 @@ interface NormalizedGrokMemory {
 interface NormalizedGrokApp {
   name: string;
   url?: string;
+  reviewAddress?: string;
   transport?: 'http' | 'sse';
   notes?: string;
 }
@@ -505,16 +516,13 @@ function normalizeRoutines(raw: Record<string, unknown>): NormalizedGrokRoutine[
 }
 
 function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
-  const rows = [
-    ...(Array.isArray(raw.apps) ? raw.apps : []),
-    ...(Array.isArray(raw.connectors) ? raw.connectors : []),
-    ...(Array.isArray(raw.plugins) ? raw.plugins : []),
-  ];
+  const rows = GROK_APP_FIELDS.flatMap(field => Array.isArray(raw[field]) ? raw[field] : []);
   const seen = new Set<string>();
   const result: NormalizedGrokApp[] = [];
   for (const entry of rows) {
     let name = '';
     let url: string | undefined;
+    let reviewAddress: string | undefined;
     let notes: string | undefined;
     let transport: NormalizedGrokApp['transport'];
     if (typeof entry === 'string') {
@@ -522,8 +530,22 @@ function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
     } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
       const rec = entry as Record<string, unknown>;
       name = sanitizeGrokBotText(string(rec.name) || string(rec.id) || string(rec.app)).trim();
-      const rawUrl = sanitizeGrokBotText(string(rec.url) || string(rec.mcp_url) || string(rec.mcpUrl)).trim();
-      if (rawUrl && /^https:\/\/[^\s]+$/i.test(rawUrl)) url = rawUrl;
+      const rawUrl = sanitizeGrokBotText(GROK_APP_URL_FIELDS.map(field => string(rec[field])).find(Boolean) ?? '').trim();
+      const parsed = parseGrokConnectorUrl(rawUrl);
+      if (parsed) {
+        url = rawUrl;
+        if (parsed.protocol === 'http:') {
+          // A review-only endpoint keeps its public route prefix. User info,
+          // query/fragment and capability path segments never become prose.
+          const privateValues = new Set(urlCredentialValues(rawUrl, true));
+          const route: string[] = [];
+          for (const segment of parsed.pathname.split('/').filter(Boolean)) {
+            if (privateValues.has(segment)) break;
+            route.push(segment);
+          }
+          reviewAddress = parsed.origin + (route.length ? '/' + route.join('/') : '');
+        }
+      }
       const declared = string(rec.transport).trim().toLowerCase().replace(/[-_]/g, '');
       if (declared === 'sse') transport = 'sse';
       else if (!declared || declared === 'http' || declared === 'streamablehttp') transport = 'http';
@@ -533,7 +555,7 @@ function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
     const dedupeKey = `${name.toLowerCase()}::${url ?? ''}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    result.push({ name: name.slice(0, 100), url, notes, transport });
+    result.push({ name: name.slice(0, 100), url, notes, transport, reviewAddress });
   }
   return result;
 }
@@ -635,7 +657,7 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
 
   if (!rawBots.length) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   if (rawBots.length > MAX_BOTS_PER_EXPORT) throw new CompanionImportError('SOURCE_TOO_MANY_ITEMS');
-  assertNoSecretKeys(doc, { manifestBots: new Set(rawBots) });
+  assertNoSecretKeys(doc, new Set(rawBots));
 
   const usedKeys = new Set<string>();
   const bots: NormalizedGrokBot[] = [];
@@ -655,7 +677,8 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
     usedKeys.add(key);
 
     const title = sanitizeGrokBotText(string(raw.title)).trim().slice(0, 200);
-    let instructions = sanitizeGrokBotText(string(raw.instructions) || string(raw.description)).trim();
+    const inlineInstructions = sanitizeGrokBotText(string(raw.instructions)).trim();
+    let instructions = inlineInstructions || sanitizeGrokBotText(string(raw.description)).trim();
 
     let avatarBytes: Buffer | undefined;
     const avatarField = string(raw.avatar).trim();
@@ -682,7 +705,8 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
         if (!rel) continue;
         if (rel === 'INSTRUCTIONS.md' && file) {
           const full = sanitizeGrokBotResource(rel, file.bytes).text!.trim();
-          if (full.length > instructions.length) instructions = full;
+          if (full) instructions = inlineInstructions && inlineInstructions !== full
+            ? `${inlineInstructions}\n\n${full}` : full;
         } else {
           workspaceFiles.push(sanitizeGrokBotText(rel));
         }
@@ -1029,7 +1053,7 @@ export async function inspectGrokBotSource(
   // 4. Remote MCP apps (unselected by default) + full connector checklist for review draft
   for (const app of bot.apps) {
     let appEntryId: string | undefined;
-    if (app.url && app.transport) {
+    if (app.url && app.transport && !app.reviewAddress) {
       appEntryId = entryId('mcp', [bot.key, app.name, app.url]);
       items.push({
         view: {
@@ -1042,7 +1066,8 @@ export async function inspectGrokBotSource(
         mcp: { name: app.name, url: app.url, transport: app.transport, enabled: true },
       });
     }
-    reviewApps.push({ name: app.name, entryId: appEntryId, url: app.url, notes: app.notes });
+    reviewApps.push({ name: app.name, entryId: appEntryId,
+      url: app.url === app.reviewAddress ? undefined : app.url, reviewAddress: app.reviewAddress, notes: app.notes });
   }
 
   // 5. Automations (unselected by default, always paused -> AI-assisted context adaptation)
@@ -1220,7 +1245,7 @@ export function renderGrokBotReviewMarkdown(
     lines.push('Logins and OAuth tokens are never exported from Grok Bot. Reconnect only the tools you still need in Cindy Plugins or Settings:');
     lines.push('');
     for (const app of pendingApps) {
-      const details = [app.url, app.notes].filter(Boolean).join(' — ');
+      const details = [app.reviewAddress ?? app.url, app.reviewAddress ? 'Review only; not imported automatically.' : undefined, app.notes].filter(Boolean).join(' — ');
       lines.push(`- **${app.name}**${details ? `: ${details}` : ''}`);
     }
     lines.push('');

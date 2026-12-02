@@ -1455,12 +1455,15 @@ it('keeps the Grok review checkpoint redacted and preserves edits when setup ret
 it('keeps an oversized Grok routine in review rather than saving a truncated automation', async () => {
   const tail = 'Do not omit the final constraint.';
   const instruction = 'a'.repeat(100_000) + tail;
-  const exported = await parseGrokBotExportFromText(JSON.stringify({ name: 'Ada', routines: [
+  const exported = await parseGrokBotExportFromText(JSON.stringify({ name: 'Ada', connectors: [
+    { name: 'Local reports', url: 'http://localhost:8080/mcp?api_key=fixture-value' },
+  ], routines: [
     { name: 'Report', instruction, schedule_cron: '0 9 * * *', timezone: 'UTC' },
   ] }));
   h.snapshot = await inspectGrokBotSource(exported.sources[0]!);
   const [source] = await listCompanionImportSources('fixture');
   const preview = await previewCompanionImport(source!.id, 'fixture');
+  expect(preview.entries.some(entry => entry.category === 'connections')).toBe(false);
   const entryId = preview.entries.find(entry => entry.category === 'automations')!.id;
   const result = await importFinished(await startCompanionImport({
     requestId: 'fixture-grok-prompt-limit', previewId: preview.id, name: 'Ada', entryIds: [entryId], takeover: false,
@@ -1470,6 +1473,8 @@ it('keeps an oversized Grok routine in review rather than saving a truncated aut
   expect(h.routines).toHaveLength(0);
   const draft = await fs.readFile(path.join(h.root, 'bots', result.botId, 'workspace', 'grok-bot-migration-review.md'), 'utf8');
   expect(draft.includes(instruction)).toBe(true);
+  expect(draft).toContain('http://localhost:8080/mcp — Review only');
+  expect(draft).not.toContain('fixture-value');
   expect(createMessage).toHaveBeenCalledWith('chat', expect.objectContaining({
     content: expect.stringContaining('grok-bot-migration-review.md'),
   }));
