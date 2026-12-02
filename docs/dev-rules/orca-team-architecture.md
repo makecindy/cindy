@@ -661,13 +661,14 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    capture 把资格放回来（还是原来那次派单），前提不成立（派单已变、已主动回报、已停止）就不恢复。
    派单回滚不恢复 Worker 已主动回报过的派单（结果已经在 Lead 手里）。不变量：资格存在 ⇔ 这次派单
    还可能写出要回传的回合外回答；资格只认它绑定的那份派单状态，不以 `autoBridge` 当前条目为准——
-   派单收口后条目会移除、窗口仍开着，所以「还欠不欠账 / 有没有在途回报」都按派单身份判断。实现指针：`orcaTeamService.ts` 的
+   派单收口后条目会移除、窗口仍开着，所以「还欠不欠账 / 有没有在途回报」都按派单身份判断。
+   以后再出现资格与派单脱节，先查**哪条路径绕过了 `ownsReportState` 或没走 `trackInFlightReport`**
+   （自己判 `autoBridge.get()`、自己往 `reportsInFlight` 里塞、或在收口/抑制/回滚里另起一套），
+   而不是再补一个点。实现指针：`orcaTeamService.ts` 的
    `captureWorkerTerminalTurn` / `reportOutOfTurnWorkerText` / `revokeOutOfTurnWorkerTarget` /
    `restoreOutOfTurnWorkerTarget`，以及 `sessionEventStreamCore.ts` 的 text 分支、
    `sessionEventTerminal.ts` 的终态抑制分支、`register.ts` 与 Host `auto-resume.ts` 的
    surface 路径；回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例。
-   这条不变量已经被同一块代码连补过三轮，以后再出脱节，先查**哪条路径绕过了它**（自己判
-   `autoBridge.get()`、自己读写 `reportsInFlight`、或在收口/抑制/回滚里另起一套），而不是再补一个点。
 
 5. **手动中断不 auto-bridge（状态：不变量）**<br>
    用户手动 stop / abort worker 后，terminal turn 不应把最后消息 auto-bridge 给 Lead。实现指针：`register.ts` 的 stop / abort IPC handlers，以及 `orcaTeamService.ts` 的 `handleWorkerTerminalTurn`。
