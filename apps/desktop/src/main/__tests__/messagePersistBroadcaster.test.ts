@@ -1,7 +1,7 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
 import { createHash } from 'node:crypto';
-const dbQuery = vi.hoisted(() => vi.fn(async () => [] as { clientId: string }[]));
+const dbQuery = vi.hoisted(() => vi.fn(async (_sql: string, _params?: unknown[]) => [] as { clientId: string }[]));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
@@ -25,7 +25,8 @@ vi.mock('../botTaskReplyResults.js', async (importOriginal) => {
   return {
     readTaskResultsForReply: vi.fn(async () => []),
     findLatestCompletionWakeInCurrentRound: vi.fn(
-      (sessionId: string, db: { query: typeof dbQuery }) => actual.findLatestCompletionWakeInCurrentRound(sessionId, db),
+      (sessionId: string, db: Parameters<typeof actual.findLatestCompletionWakeInCurrentRound>[1]) =>
+        actual.findLatestCompletionWakeInCurrentRound(sessionId, db),
     ),
   };
 });

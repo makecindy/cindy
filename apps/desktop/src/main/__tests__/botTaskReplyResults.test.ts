@@ -17,7 +17,7 @@ const card = (id = 'job', runSequence = 1): BotCollaborationMeta => ({ v: 1, rol
   delegationId: id, fromBotId: 'bot', fromBotName: 'Cindy', toBotId: null, toBotName: '',
   parentSessionId: 'chat', childSessionId: 'child', objective: 'Prepare report',
   result: { title: 'Report', runSequence, status: 'completed', text: 'Frozen result', artifacts: [] } });
-function row(id: string, role: string, content: string, meta: object = {}, session = 'chat') {
+function row(id: string, role: string, content: unknown, meta: object = {}, session = 'chat') {
   sqlite.prepare('INSERT INTO messages (session_id,client_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?)')
     .run(session, id, role, JSON.stringify(content), JSON.stringify(meta), ++createdAt);
 }

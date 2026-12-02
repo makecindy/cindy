@@ -3138,7 +3138,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!message) return null;
     const occurredAt = Date.now();
     return {
-      content: buildTurnErrorContent(sessionId, data, message),
+      content: buildTurnErrorContent(sessionId, data, message, 'turn'),
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       turnStartedAt:
