@@ -108,13 +108,12 @@ export function buildMobileSessionRenderWindow({
   // before a later fallback, and never normalize a transcript we will not show.
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
-  const rawTail = raw.messages.at(-1);
   let orderedOverlayTail: RemoteMessage | undefined;
   const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
     ...history, cacheKey: raw.cacheKey, onOrderedOverlayTail: row => { orderedOverlayTail = row; },
   });
   const readingTail = resolveHistoryReadingTail(
-    history.snapshot.ready ? history.snapshot.items : undefined, rawTail, raw.messages.at(-2), orderedOverlayTail,
+    history.snapshot.ready ? history.snapshot.items : undefined, raw.messages, orderedOverlayTail,
   );
   let items = insertMobileForkOriginItem(
     historyItems,

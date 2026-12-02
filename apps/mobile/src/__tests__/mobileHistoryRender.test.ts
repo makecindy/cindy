@@ -38,6 +38,42 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
 }
 
 describe('remote history preserves original folding', () => {
+  // Unit #14561: the cold outline lacks the raw work row, but a displayed
+  // optimistic user message is still the same reading tail after persistence.
+  it('keeps the bookmark when the displayed local user message is confirmed', async () => {
+    const question = row(0, 'user', 'Work');
+    const thinking = thought(1);
+    const sent = row(2, 'user', 'Follow up');
+    const pending = { ...sent, id: sent.clientId, createdAt: question.createdAt };
+    const rows = [question, thinking];
+    const { view, details } = harness(rows, false, true);
+    const window = (messages: RemoteMessage[], localUserClientIds?: ReadonlySet<string>) =>
+      buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages, localUserClientIds,
+          streaming: false, sessionId: 'session' },
+        raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+      });
+    try {
+      await view.refresh();
+      const folded = window([question]).readingTail;
+      const optimistic = window([question, pending], new Set([pending.clientId]));
+      expect(optimistic.items.at(-1)).toMatchObject({ type: 'message', message: { source: { clientId: sent.clientId } } });
+      expect(optimistic.readingTail?.clientId).toBe(sent.clientId);
+      const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 }, readingTail: optimistic.readingTail };
+      expect(shouldRestoreMobileReadingPosition(saved, folded)).toBe(true);
+
+      rows.push(sent);
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window([question, sent]).readingTail)).toBe(true);
+      rows.push(row(3, 'assistant', 'New reply'));
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window([question, sent]).readingTail)).toBe(false);
+      expect(details).not.toHaveBeenCalled();
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   // #14561: stored replies can start before a preceding thinking range
   // finishes. Only the source order is evidence of reading-tail movement.
   it('uses folded source order rather than display times for reading bookmarks', async () => {

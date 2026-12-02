@@ -75,14 +75,18 @@ function outlineEndpoint<T extends HistoryMessageSource>(
 }
 
 /** The outline and the rendered overlay supply order, never the device clock. */
-export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
+export function resolveHistoryReadingTail<T extends HistoryMessageSource, R extends TailRow>(
   outline: readonly HistoryViewItem<T>[] | undefined,
-  sourceTail: TailRow | undefined,
-  sourcePredecessor?: TailRow,
+  sourceRows: readonly R[],
   orderedOverlayTail?: TailRow,
+  isEphemeral?: (row: R) => boolean,
 ): HistoryReadingTail | undefined {
-  const raw = sourceTail ? rowTail(sourceTail) : undefined;
-  const source = raw && sourcePredecessor ? carryOrder(raw, rowTail(sourcePredecessor)) : raw;
+  let end = sourceRows.length - 1;
+  while (end >= 0 && isEphemeral?.(sourceRows[end])) end--;
+  let beforeSource = end - 1;
+  while (beforeSource >= 0 && isEphemeral?.(sourceRows[beforeSource])) beforeSource--;
+  const raw = end >= 0 ? rowTail(sourceRows[end]) : undefined;
+  const source = raw && beforeSource >= 0 ? carryOrder(raw, rowTail(sourceRows[beforeSource])) : raw;
   const leaves = outline && outlineFromEnd(outline);
   const leaf = leaves?.next().value || undefined;
   const endpoint = outlineEndpoint(leaf);

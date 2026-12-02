@@ -2779,6 +2779,8 @@ export function buildCachedRenderItems(
   return projection;
 }
 
+const isEphemeralHistoryRow = (row: ChatMessage) => row.isLocalSystemCard === true;
+
 /** Build the displayed remote history without evaluating the raw transcript fallback. */
 export function buildMessageStreamRenderProjection({
   historyView,
@@ -2821,7 +2823,7 @@ export function buildMessageStreamRenderProjection({
         onOrderedOverlayTail: row => { orderedOverlayTail = row; },
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
-        isLocalMessage: (row) => row.isLocalSystemCard === true,
+        isLocalMessage: isEphemeralHistoryRow,
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||
@@ -2863,7 +2865,6 @@ export function buildMessageStreamRenderProjection({
               : item,
         },
       });
-      const rawTail = historyLiveMessages.at(-1);
       const keys = new Set<string>();
       const unique = items.filter((item) => {
         if (keys.has(item.key)) return false;
@@ -2873,8 +2874,8 @@ export function buildMessageStreamRenderProjection({
       return {
         items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
         singleResultMap: results,
-        readingTail: resolveHistoryReadingTail(historySnapshot.items, rawTail,
-          historyLiveMessages.at(-2), orderedOverlayTail),
+        readingTail: resolveHistoryReadingTail(historySnapshot.items, historyLiveMessages,
+          orderedOverlayTail, isEphemeralHistoryRow),
       };
     };
     if (!historyProjection) return buildHistory();
@@ -3450,12 +3451,11 @@ export function MessageStream({
   // 该 session 的快照在第一次 render 时确定,后续不再变。
   // While the outline is loading, the raw mirror may only contain old prose.
   // Do not discard a valid bookmark before the authoritative endpoint is known.
-  const rawTail = messages.at(-1);
   const hasOutline = historySnapshot?.ready === true;
   const canUseRawTail = historyReadSource !== 'outline'
     && (!historyView || isHistoryViewUnavailable(historySnapshot?.error));
   const currentTail = !hasOutline && canUseRawTail
-    ? resolveHistoryReadingTail(undefined, rawTail, messages.at(-2))
+    ? resolveHistoryReadingTail(undefined, messages, undefined, isEphemeralHistoryRow)
     : undefined;
   const readingTailRef = useRef<HistoryReadingTail | undefined>(undefined);
   if (!hasOutline && canUseRawTail) readingTailRef.current = currentTail;
