@@ -552,7 +552,7 @@ export function useAutomaticProjectIcon(
         Promise.resolve(
           invoke(deviceId, PROJECT_AUTO_ICON_CHANNEL, [
             { projectKey, ...MOBILE_AUTOMATIC_PROJECT_ICON_OPTIONS },
-          ]),
+          ], { background: true }),
         ).then(parseAutomaticProjectIcon),
     );
     const entry = autoCache.get(identity);
