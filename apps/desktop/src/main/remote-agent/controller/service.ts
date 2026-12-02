@@ -32,9 +32,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
   isolatedBotProfile,
-  readProjectCoreMemoryIndex,
   resolveAllowedManagedSkills,
-  resolveMemoryScopeKey,
   snapshotManagedSkillGrants,
 } from '@cindy/maker-core';
 import { isProviderSharePeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
@@ -64,7 +62,7 @@ import {
   collectProjectInstructionFiles,
   type LocalManagedSkill,
 } from './projectFiles';
-import { isGitRepo, mcpTargets } from './localEnvironment.js';
+import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvironment.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
@@ -266,30 +264,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     };
     requireCurrent();
     const opts: StartSessionOptions = { ...input.options };
-    // 记忆在本机：对方只用这里给的索引快照，工具读写也回到本机记忆库。
-    if (opts.makerMemoryEnabled === true) {
-      const scopeKey = opts.makerMemoryScopeKey ?? await resolveMemoryScopeKey(opts.workingDir, undefined);
-      requireCurrent();
-      opts.makerMemoryScopeKey = scopeKey;
-      if (opts.makerMemoryIndexSnapshot === undefined) {
-        try {
-          const manager = deps.makerMemory();
-          opts.makerMemoryProjectDir = manager?.getProjectMemoryDirectory(scopeKey);
-          if (opts.makerMemoryProjectDir) {
-            opts.makerMemoryIndexSnapshot = await readProjectCoreMemoryIndex(opts.makerMemoryProjectDir);
-            requireCurrent();
-          } else {
-            const store = await manager?.getStore(scopeKey);
-            requireCurrent();
-            opts.makerMemoryIndexSnapshot = await store?.getIndex() ?? '';
-          }
-        } catch (error) {
-          requireCurrent();
-          log.warn('remote agent: memory index unavailable; starting without it', { error: String(error) });
-          opts.makerMemoryIndexSnapshot = '';
-        }
-      }
-    }
+    await prepareRemoteMemorySnapshot(opts, deps.makerMemory, requireCurrent, log);
     // 插件工具同样经隧道回到本机：花名册也按本机真实工作目录现算一次(会话内恒定)。
     // 与本机引擎同一判断：隔离运行的伙伴另有发现规则，带空花名册(不带时对方会回退到它自己的插件)；
     // V2 伙伴在自己项目里的对话按普通任务，照常带。外部应用只开放它自己的工具，不带。

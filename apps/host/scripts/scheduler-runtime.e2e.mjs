@@ -207,6 +207,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const remoteStarts = [];
   const remoteSends = [];
+  const remoteMemory = [];
+  const archivedRemoteSessions = new Set();
   const remotePeer = 'scheduled-agent-computer';
   let remoteAccess = true;
   let remoteOnline = true;
@@ -220,6 +222,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     isAgentAvailable: kind => kind === 'claude-code',
     async startHosted(input) {
       remoteStarts.push({ providerId: input.options.providerId, model: input.options.model });
+      remoteMemory.push({ enabled: input.options.makerMemoryEnabled, index: input.options.makerMemoryIndexSnapshot });
       const handle = await fixtureAgent(input.kind).startSession({ ...input.options, sessionId: remotePeer + remoteStarts.length }, false);
       return {
         ...handle,
@@ -266,6 +269,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     startDeviceAgentSession: createHostScheduleAgentStarter({
       link: () => remoteLink, rgPath: () => 'rg', mcpProviders: [],
       prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
+      makerMemory: {
+        isEnabled: () => true,
+        getProjectMemoryDirectory: () => undefined,
+        getStore: async () => ({ getIndex: async () => 'fixture Host memory index' }),
+      },
     }),
   });
   const hub = createEventHub();
@@ -289,7 +297,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       const meta = await storage.get(id);
       if (!meta) throw new Error('Scheduled fixture task is missing');
       const row = opened.db.prepare('SELECT source, permission_mode AS permissionMode, plan_mode_enabled AS planModeEnabled FROM sessions WHERE id = ?').get(id);
-      return { ...meta, ...row, planModeEnabled: Boolean(row?.planModeEnabled), status: 'active', workingDir: meta.workDir };
+      return { ...meta, ...row, planModeEnabled: Boolean(row?.planModeEnabled),
+        status: archivedRemoteSessions.has(id) ? 'archived' : 'active', workingDir: meta.workDir };
+    },
+    async restoreArchivedSessionForSend(id, options) {
+      options?.assertAdmitted();
+      if (archivedRemoteSessions.delete(id)) {
+        opened.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run(id);
+      }
     },
     hub, persistMessage: createMessage, admitLocalRoute: async () => {},
   });
@@ -801,6 +816,19 @@ setInterval(() => {}, 1000);
   assert.equal((await storage.get(remoteRun.sessionId)).workDir, profile);
   await maker.closeSession(remoteRun.sessionId);
 
+  assert.deepEqual(remoteMemory, [{ enabled: true, index: 'fixture Host memory index' }]);
+  const resumedId = remoteRun.sessionId;
+  archivedRemoteSessions.add(resumedId);
+  opened.db.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(resumedId);
+  await queue.enqueue(resumedId, { clientId: 'archived-remote-input', text: 'Follow-up after archive' }, undefined, {});
+  for (let remaining = 125; remaining > 0; remaining--) {
+    if (remoteSends.length === 2 && !queue.isTurnRunning(resumedId)) break;
+    await delay(80);
+  }
+  assert.equal(remoteSends.length, 2, 'an archived scheduled task still sends on its saved device');
+  assert.equal(opened.db.prepare('SELECT status FROM sessions WHERE id = ?').get(resumedId).status, 'active');
+  await maker.closeSession(resumedId);
+
   const automaticRemote = await invoke('create', { ...remoteInput, name: 'Automatic remote Agent plan', manual: false,
     intervalMs: 250, kind: 'interval' });
   for (let remaining = 125; remaining > 0; remaining--) {
@@ -810,7 +838,7 @@ setInterval(() => {}, 1000);
     await delay(80);
   }
   assert.equal(remoteRun?.status, 'success', JSON.stringify(remoteRun));
-  assert.equal(remoteSends.length, 2);
+  assert.equal(remoteSends.length, 3);
   await maker.closeSession(remoteRun.sessionId);
 
   remoteOnline = false;
@@ -818,20 +846,20 @@ setInterval(() => {}, 1000);
   [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
   assert.equal(remoteRun.status, 'failed');
   assert.match(remoteRun.errorMsg ?? '', /offline/i);
-  assert.equal(remoteStarts.length, 2);
+  assert.equal(remoteStarts.length, 3);
   remoteOnline = true;
   remoteAccess = false;
   remoteGeneration++;
   await invoke('run-now', remotePlan.id);
   [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
   assert.equal(remoteRun.status, 'failed');
-  assert.equal(remoteStarts.length, 2);
+  assert.equal(remoteStarts.length, 3);
   remoteAccess = true;
   loseCallReceipt = true;
   await invoke('run-now', remotePlan.id);
   loseCallReceipt = false;
-  assert.equal(remoteStarts.length, 3);
-  assert.equal(remoteSends.length, 3, 'the received input is never resent after a lost receipt');
+  assert.equal(remoteStarts.length, 4);
+  assert.equal(remoteSends.length, 4, 'the received input is never resent after a lost receipt');
   assert.equal(nativeStarts.length, localStartsBeforeRemote, 'no local SDK start is used for any remote plan');
   console.log('PASS Remote Agent schedules: timed and Run now, durable route, offline and revoked targets, one delivery after lost send receipt');
 

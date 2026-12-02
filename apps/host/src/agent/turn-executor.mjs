@@ -14,7 +14,7 @@ import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNo
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
-import { assertHostTaskExecutionSupported as assertSupported, prepareHostUserMessage } from './send-preflight.ts';
+import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
 import { createHostContextRecovery } from './context-recovery.ts';
@@ -90,8 +90,7 @@ export function createTurnExecutor(deps) {
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
   const assertHostTaskExecutionSupported = (facts, stored = facts) => {
-    const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true &&
-      stored.source === 'scheduler' && Boolean(stored.agentDeviceId);
+    const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
       throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
     assertSupported(facts, Boolean(deps.getOrca?.()),

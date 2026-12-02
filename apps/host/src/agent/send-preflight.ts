@@ -15,6 +15,10 @@ export interface HostTaskExecutionFacts {
   botId?: string | null;
 }
 
+export function isScheduledDeviceAgentTask(facts: HostTaskExecutionFacts): boolean {
+  return facts.source === 'scheduler' && Boolean(facts.agentDeviceId) && !facts.remoteHostId;
+}
+
 /** These runtimes require services which the Node launcher has not wired yet.
  * Checking before send, steer and restore prevents a remote task running here. */
 export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false, localCompanionReady = false, scheduledDeviceAgentReady = false): void {

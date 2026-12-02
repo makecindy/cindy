@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   resolveAllowedManagedSkills,
-  type AgentDeps, type MakerDeps, type McpProvider, type PiExtraSpawnConfigContext,
+  type AgentDeps, type MakerDeps, type MakerMemoryManager, type McpProvider, type PiExtraSpawnConfigContext,
   type PiExtraSpawnConfig,
 } from '@cindy/maker-core';
 import { RemoteConnectionPool } from '../../../desktop/src/main/remote-agent/controller/connectionPool.js';
 import { remoteAgentEventMapper } from '../../../desktop/src/main/remote-agent/controller/eventMap.js';
-import { isGitRepo, mcpTargets } from '../../../desktop/src/main/remote-agent/controller/localEnvironment.js';
+import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from '../../../desktop/src/main/remote-agent/controller/localEnvironment.js';
 import {
   collectAncestorInstructionFiles, collectAncestorMarkers, collectInstructionImports,
   collectPersonalConfig, collectProjectInstructionFiles,
@@ -27,6 +27,7 @@ export function createHostScheduleAgentStarter(deps: {
   mcpProviders: McpProvider[];
   prepareMcpBridge(providers: McpProvider[],
     context: PiExtraSpawnConfigContext): Promise<PiExtraSpawnConfig | null>;
+  makerMemory?: MakerMemoryManager;
   managedSkills?: AgentDeps['getManagedSkills'];
   disabledSkillPaths(): readonly string[] | Promise<readonly string[]>;
   ghostRoster?: AgentDeps['getGhostRosterPrompt'];
@@ -64,7 +65,9 @@ export function createHostScheduleAgentStarter(deps: {
       peers.set(deviceId, peer);
     }
     const { assertAccess, poller, pool } = peer;
-    const opts = { ...options };
+    const opts = { ...options, makerMemoryEnabled: options.makerMemoryEnabled ?? deps.makerMemory?.isEnabled() ?? false };
+    await prepareRemoteMemorySnapshot(opts, () => deps.makerMemory, assertAccess, log);
+    assertAccess();
     opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
     return startRemoteAgentSession(agentKind, opts, {
       assertStartupCurrent: assertAccess,

@@ -1,6 +1,9 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { PiExtraSpawnConfig } from '@cindy/maker-core';
+import {
+  readProjectCoreMemoryIndex, resolveMemoryScopeKey,
+  type Logger, type MakerMemoryManager, type PiExtraSpawnConfig, type StartSessionOptions,
+} from '@cindy/maker-core';
 import type { LocalMcpTarget } from './router.js';
 
 export function mcpTargets(extra: PiExtraSpawnConfig | null): Map<string, LocalMcpTarget> {
@@ -36,4 +39,36 @@ export async function isGitRepo(workingDir: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+export async function prepareRemoteMemorySnapshot(
+  opts: StartSessionOptions,
+  readManager: () => MakerMemoryManager | undefined,
+  requireCurrent: () => void,
+  log: Pick<Logger, 'warn'>,
+): Promise<void> {
+  // 记忆在本机：对方只用这里给的索引快照，工具读写也回到本机记忆库。
+  if (opts.makerMemoryEnabled === true) {
+    const scopeKey = opts.makerMemoryScopeKey ?? await resolveMemoryScopeKey(opts.workingDir, undefined);
+    requireCurrent();
+    opts.makerMemoryScopeKey = scopeKey;
+    if (opts.makerMemoryIndexSnapshot === undefined) {
+      try {
+        const manager = readManager();
+        opts.makerMemoryProjectDir = manager?.getProjectMemoryDirectory(scopeKey);
+        if (opts.makerMemoryProjectDir) {
+          opts.makerMemoryIndexSnapshot = await readProjectCoreMemoryIndex(opts.makerMemoryProjectDir);
+          requireCurrent();
+        } else {
+          const store = await manager?.getStore(scopeKey);
+          requireCurrent();
+          opts.makerMemoryIndexSnapshot = await store?.getIndex() ?? '';
+        }
+      } catch (error) {
+        requireCurrent();
+        log.warn('remote agent: memory index unavailable; starting without it', { error: String(error) });
+        opts.makerMemoryIndexSnapshot = '';
+      }
+    }
+  }
 }
