@@ -24,7 +24,8 @@ const OFFICIAL = 'https://agent-net.example.test';
 const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), writes: 0, asyncWrites: 0,
   onAsyncRename: null as null | (() => Promise<void>), writeFail: false, warn: vi.fn(), http: vi.fn(), card: vi.fn(),
   api: null as any, active: true, agentNetEnabled: true, linkedSupported: true, onlyEncrypted: false, relayConnected: true,
-  sessionRoute: null as null | ((peer: string) => unknown), openSocket: vi.fn(), scopedTarget: vi.fn(), executorCert: vi.fn() }));
+  sessionRoute: null as null | ((peer: string) => unknown), openSocket: vi.fn(), scopedTarget: vi.fn(), executorCert: vi.fn(),
+  delegationListeners: new Set<() => void>(), refreshDirectory: vi.fn() }));
 vi.mock('node:fs', () => ({ default: {
   existsSync: (file: string) => state.files.has(file), statSync: (file: string) => ({ size: state.files.get(file)?.length ?? 0 }),
   readFileSync: (file: string) => state.files.get(file), mkdirSync() {},
@@ -46,7 +47,8 @@ vi.mock('electron', () => ({ safeStorage: {
   decryptString: (value: Buffer) => value.toString().slice('unit-vault:'.length),
 } }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn: state.warn, debug() {}, error() {} }) }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, isAppSessionBoundaryPending: () => false }));
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, getDataOwnerLifetime: () => 0,
+  isAppSessionBoundaryPending: () => false }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'account-' + state.key, getDeviceId: () => state.selfDeviceId,
   getActiveAuthRealm: () => 'global', getAuthState: () => ({ isAuthenticated: true }) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: (key: string) => key === 'agentNetApiBaseUrl' ? OFFICIAL : 'https://auth.example.test' }));
@@ -68,6 +70,8 @@ vi.mock('../agentNetRuntime.js', () => ({ currentAgentNetClient: () => state.act
   outgoingAgentNetClient: () => state.api, outgoingAgentNetClientForRelay: () => null, agentNetClientForRelay: () => null,
   agentNetAllowsLegacy: () => true, agentNetSelectionKey: () => 'official', agentNetPeerSnapshot: () => null,
   agentNetRelayRoute: () => null, agentNetRelayConnected: () => state.relayConnected,
+  onAgentNetDelegationsChange: (listener: () => void) => { state.delegationListeners.add(listener); return () => { state.delegationListeners.delete(listener); }; },
+  refreshCurrentAgentNetDirectory: () => state.refreshDirectory(),
   setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { agentNetProviderShareRoutes, agentNetSharingRoute, bindAgentNetSharing, stopAgentNetSharing } from '../agentNetSharing.js';
 import { __testing, ensureLinkedProviderShares, grantLinkedProviderShareExecutor, handleProviderShareAgentNetLink,
@@ -102,7 +106,8 @@ const calls = (method: string, suffix: string) => state.http.mock.calls.filter((
 beforeEach(() => {
   state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.writes = 0; state.asyncWrites = 0; state.onAsyncRename = null; state.active = true;
   state.agentNetEnabled = true; state.linkedSupported = true; state.onlyEncrypted = false; state.relayConnected = true;
-  state.warn.mockReset(); state.http.mockReset(); state.card.mockReset(); state.openSocket.mockReset(); state.scopedTarget.mockReset(); state.executorCert.mockReset();
+  state.http.mockReset(); state.card.mockReset(); state.openSocket.mockReset(); state.scopedTarget.mockReset(); state.executorCert.mockReset();
+  state.warn.mockReset(); state.delegationListeners.clear(); state.refreshDirectory.mockReset();
   state.card.mockImplementation(async () => unitIdentityCard());
   const own = accountNetwork('self-device', 'account-owner-a');
   state.api = new AgentNetClient(OFFICIAL, own.identity, own.certificate, own.rootPublicKey, undefined, { fetch: state.http });
@@ -1044,4 +1049,215 @@ it('serializes async activity writes per vault path and preserves a concurrent r
   __testing.reset();
   expect(linkedProviderShareAdmission(request(guest))).toBe(false);
   expect(linkedProviderShareAdmission(request(guest2, { scope: { memberId: 'member-2', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+});
+
+// 测试价值：覆盖执行机授权强优先的四个结构性修复：
+// 1. 访客侧 hasLinkedProviderShareGuest 不因启动/重连瞬态 live.socket 缺失漏传 linkedShareExecutor，同时关开关或未迁移分享保持 false；
+// 2. 宿主机侧并发多执行机分配复用已确认放行证缓存免除全量 GET /grants，CAS 冲突先定向 GET /grants/<id>，撤销与换钥严格失效缓存防绕过；
+// 3. 执行机 waitLinkedProviderShareExecutorProof 由目录/委托事件即时唤醒，400ms 未到触发一次有界目录刷新；
+// 4. 任一降级回 Device Link 路径输出脱敏分类告警，绝不泄露密钥或静默吞错。tier: unit。
+it('keeps hasLinkedProviderShareGuest true during transient live.socket startup/reconnect windows while staying false when ineligible', async () => {
+  const host = accountNetwork('remote-host', 'remote-owner');
+  const route = { server: OFFICIAL, networkId: 'account:remote-owner', rootPublicKey: host.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' };
+  const executorPeer = providerShareHostPeer('share-1', 'builder13');
+  let resolveSocket!: (socket: FakeSocket) => void;
+  state.openSocket.mockImplementation(() => new Promise<FakeSocket>(resolve => { resolveSocket = resolve; }));
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (!String(url).endsWith('/api/agent-net/sharing/transport')) return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    const body = JSON.parse(String(init?.body));
+    const guestGrant = createDelegation(host.identity, host.certificate, {
+      kind: 'provider-share', resourceId: body.resourceId,
+      scope: { memberId: body.memberId, guestSubject: 'account-owner-a', memberVersion: 1 },
+      guest: { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey },
+    });
+    return Response.json({ id: guestGrant.id, status: 'ready', networkId: route.networkId, rootPublicKey: host.rootPublicKey,
+      certificate: host.certificate, delegation: guestGrant });
+  });
+  const stop = bindGuest();
+  expect(hasLinkedProviderShareGuest('share-1')).toBe(false);
+  linkReceivedProviderShares({ received: [share()], confirmedShareIds: new Set(['share-1']),
+    isAgentNetShare: () => false, invoke: async () => ({ ok: true as const, result: { route } }) });
+  await vi.waitFor(() => expect(state.openSocket).toHaveBeenCalledTimes(1));
+  // Socket is still opening (live.socket === undefined): must still declare linkedShareExecutor.
+  expect(hasLinkedProviderShareGuest('share-1')).toBe(true);
+  noteLinkedProviderShareExecutor('share-1', 'builder13', Date.now() + 60_000);
+  expect(isLinkedProviderShareConnecting(executorPeer)).toBe(true);
+  // Once connected, pending flips false and sessionRoute resolves to the live socket.
+  const firstSocket = new FakeSocket();
+  resolveSocket(firstSocket);
+  await vi.waitFor(() => expect(isLinkedProviderShareConnecting(executorPeer)).toBe(false));
+  expect(state.sessionRoute!(executorPeer)).toBe(firstSocket);
+  // A transient close preserves capability; the upstream reconnect backoff is not an active dial.
+  firstSocket.emit('close', 1006);
+  expect(hasLinkedProviderShareGuest('share-1')).toBe(true);
+  expect(isLinkedProviderShareConnecting(executorPeer)).toBe(false);
+  // Disabling Agent-Net or enabling encrypted-only immediately turns it off.
+  state.agentNetEnabled = false;
+  expect(hasLinkedProviderShareGuest('share-1')).toBe(false);
+  expect(isLinkedProviderShareConnecting(executorPeer)).toBe(false);
+  state.agentNetEnabled = true;
+  state.onlyEncrypted = true;
+  expect(hasLinkedProviderShareGuest('share-1')).toBe(false);
+  stop();
+});
+
+it('caches confirmed host delegations across concurrent executor grants, recovers CAS via targeted GET /grants/<id>, and enforces revocation/key-rotation fences', async () => {
+  const ownerNet = accountNetwork('cooker02', 'owner-group');
+  const exec1 = generateIdentity('builder13');
+  const exec2 = generateIdentity('builder14');
+  const cert1 = issueCertificate(ownerNet.root, { networkId: 'account:owner-group', subject: 'owner-group', identity: exec1, role: 'member' });
+  const cert2 = issueCertificate(ownerNet.root, { networkId: 'account:owner-group', subject: 'owner-group', identity: exec2, role: 'member' });
+  const guest = generateIdentity('guest-laptop');
+  const guestPeer = providerShareGuestPeer('share-1', 'member-1', guest.deviceId);
+  state.key = 'owner-group'; state.selfDeviceId = 'cooker02';
+  state.api = new AgentNetClient(OFFICIAL, ownerNet.identity, ownerNet.certificate, ownerNet.rootPublicKey, undefined, { fetch: state.http });
+  let savedGrant = createDelegation(ownerNet.identity, ownerNet.certificate, {
+    kind: 'provider-share', resourceId: 'share-1',
+    scope: { memberId: 'member-1', guestSubject: 'account-guest-a', memberVersion: 1 }, guest,
+  });
+  let injectCasConflictOnce = false;
+  let fullListGets = 0;
+  let targetedGets = 0;
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = String(url), method = init?.method ?? 'GET';
+    if (u.endsWith('/provider-shares/linked') && method === 'POST') return Response.json({ shareId: 'share-1', linked: true });
+    if (u.endsWith('/api/agent-net/grants') && method === 'GET') {
+      fullListGets += 1;
+      return Response.json({ grants: [savedGrant] });
+    }
+    if (u.endsWith('/api/agent-net/grants/' + savedGrant.id) && method === 'GET') {
+      targetedGets += 1;
+      return Response.json({ delegation: savedGrant });
+    }
+    if (u.endsWith('/api/agent-net/grants') && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as { delegation: typeof savedGrant; previousSignature?: string };
+      if (injectCasConflictOnce) {
+        injectCasConflictOnce = false;
+        // Simulate a concurrent renewal updating the server signature before this CAS lands.
+        savedGrant = createDelegation(ownerNet.identity, ownerNet.certificate, {
+          id: savedGrant.id, kind: 'provider-share', resourceId: 'share-1',
+          scope: { memberId: 'member-1', guestSubject: 'account-guest-a', memberVersion: 1 }, guest,
+          now: savedGrant.issuedAt + 1,
+        });
+        return Response.json({ error: { code: 'GRANT_CHANGED' } }, { status: 409 });
+      }
+      if (body.previousSignature && body.previousSignature !== savedGrant.signature) {
+        return Response.json({ error: { code: 'GRANT_CHANGED' } }, { status: 409 });
+      }
+      savedGrant = body.delegation;
+      return Response.json({ delegation: savedGrant, guestRelayId: 'guest:' + savedGrant.id }, { status: 201 });
+    }
+    if (u.includes('/api/agent-net/grants/') && method === 'DELETE') return Response.json({ deleted: true });
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+  state.executorCert.mockImplementation((id: string) => id === 'builder13' ? cert1 : id === 'builder14' ? cert2 : null);
+
+  await handleProviderShareAgentNetLink(guestPeer, { version: 1, signingKey: guest.signingKey, transportKey: guest.transportKey });
+
+  // Concurrent multi-executor allocations: cold miss does 1 full GET, second allocation hits cache with 0 extra GETs.
+  const [g1, g2] = await Promise.all([
+    grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' }),
+    grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder14' }),
+  ]);
+  expect(g1).toMatchObject({ linkedShareAgentNet: true });
+  expect(g2).toMatchObject({ linkedShareAgentNet: true });
+  expect(g1!.generation).not.toBe(g2!.generation);
+  expect(fullListGets).toBe(1);
+  expect(targetedGets).toBe(0);
+  expect(savedGrant.executors?.map(e => e.certificate.deviceId).sort()).toEqual(['builder13', 'builder14']);
+
+  // External CAS bump (GRANT_CHANGED): recovers via targeted GET /grants/<id> with 0 full GET /grants.
+  injectCasConflictOnce = true;
+  const g3 = await grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' });
+  expect(g3).toMatchObject({ linkedShareAgentNet: true });
+  expect(fullListGets).toBe(1);
+  expect(targetedGets).toBe(1);
+
+  // Revoke hits cache cleanly without full GET /grants.
+  await expect(revokeLinkedProviderShareExecutor({
+    shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId,
+    executorDeviceId: 'builder13', generation: g3!.generation, linkedShareAgentNet: true,
+  })).resolves.toBe(true);
+  expect(fullListGets).toBe(1);
+
+  // Key rotation invalidates cached delegation so an old-key delegation is never reused.
+  const rotated = generateIdentity('guest-laptop');
+  await handleProviderShareAgentNetLink(guestPeer, { version: 1, signingKey: rotated.signingKey, transportKey: rotated.transportKey });
+  state.warn.mockClear();
+  await expect(grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' }))
+    .resolves.toBeNull();
+  expect(state.warn).toHaveBeenCalledWith(expect.stringContaining('reason=grant_missing'));
+  expect(state.warn.mock.calls.flat().join(' ')).not.toContain(rotated.signingKey);
+
+  // Member revocation blocks subsequent grants cleanly and logs redacted guest_unregistered.
+  revokeLinkedProviderShareGuests(peer => peer === guestPeer);
+  state.warn.mockClear();
+  await expect(grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' }))
+    .resolves.toBeNull();
+  expect(state.warn).toHaveBeenCalledWith(expect.stringContaining('reason=guest_unregistered'));
+});
+
+it('wakes waitLinkedProviderShareExecutorProof immediately on delegation events and triggers bounded refresh after 400ms', async () => {
+  vi.useFakeTimers();
+  const ownerNet = accountNetwork('cooker02', 'owner-group');
+  const execIdentity = generateIdentity('builder13');
+  const execCert = issueCertificate(ownerNet.root, { networkId: 'account:owner-group', subject: 'owner-group', identity: execIdentity, role: 'member' });
+  const guest = generateIdentity('guest-laptop');
+  const generation = '11111111-1111-4111-8111-111111111111';
+  const delegation = createDelegation(ownerNet.identity, ownerNet.certificate, {
+    kind: 'provider-share', resourceId: 'share-1',
+    scope: { memberId: 'member-1', guestSubject: 'account-guest-a', memberVersion: 1 }, guest,
+  });
+  const withExec = { ...delegation, executors: [{ certificate: execCert, generation, expiresAt: delegation.expiresAt }] };
+  // Sign with owner private key via real grant flow helper isn't needed if we build via createDelegation + signature,
+  // so reuse the real host grant helper by invoking grantLinkedProviderShareExecutor first.
+  state.key = 'owner-group'; state.selfDeviceId = 'cooker02';
+  state.api = new AgentNetClient(OFFICIAL, ownerNet.identity, ownerNet.certificate, ownerNet.rootPublicKey, undefined, { fetch: state.http });
+  let signed = delegation;
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = String(url), method = init?.method ?? 'GET';
+    if (u.endsWith('/provider-shares/linked') && method === 'POST') return Response.json({ shareId: 'share-1', linked: true });
+    if (u.endsWith('/api/agent-net/grants') && method === 'GET') return Response.json({ grants: [signed] });
+    if (u.endsWith('/api/agent-net/grants') && method === 'POST') {
+      signed = JSON.parse(String(init?.body)).delegation;
+      return Response.json({ delegation: signed, guestRelayId: 'guest:' + signed.id }, { status: 201 });
+    }
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+  state.executorCert.mockReturnValue(execCert);
+  await handleProviderShareAgentNetLink(providerShareGuestPeer('share-1', 'member-1', guest.deviceId),
+    { version: 1, signingKey: guest.signingKey, transportKey: guest.transportKey });
+  const granted = await grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' });
+  expect(granted).toBeTruthy();
+
+  // Switch to executor context.
+  state.key = 'exec-scope'; state.selfDeviceId = 'builder13';
+  state.api = new AgentNetClient(OFFICIAL, execIdentity, execCert, ownerNet.rootPublicKey, undefined, { fetch: state.http });
+  state.scopedTarget.mockReturnValue(null);
+
+  // Case 1: immediate event wakeup at 5ms (before 400ms refresh timer).
+  const fastWait = waitLinkedProviderShareExecutorProof(
+    { shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' },
+    granted!.generation,
+  );
+  await vi.advanceTimersByTimeAsync(5);
+  state.scopedTarget.mockReturnValue({ relayId: 'guest:' + signed.id, transportKey: guest.transportKey, delegation: signed });
+  for (const listener of [...state.delegationListeners]) listener();
+  await expect(fastWait).resolves.toMatchObject({ active: true, generation: granted!.generation, proofId: signed.id });
+  expect(state.refreshDirectory).not.toHaveBeenCalled();
+
+  // Case 2: delayed push triggers ONE bounded refresh at 400ms, then wakes immediately when refresh lands.
+  state.scopedTarget.mockReturnValue(null);
+  const delayedWait = waitLinkedProviderShareExecutorProof(
+    { shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' },
+    granted!.generation,
+  );
+  await vi.advanceTimersByTimeAsync(399);
+  expect(state.refreshDirectory).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(state.refreshDirectory).toHaveBeenCalledTimes(1);
+  state.scopedTarget.mockReturnValue({ relayId: 'guest:' + signed.id, transportKey: guest.transportKey, delegation: signed });
+  for (const listener of [...state.delegationListeners]) listener();
+  await expect(delayedWait).resolves.toMatchObject({ active: true, generation: granted!.generation, proofId: signed.id });
+  void withExec;
 });

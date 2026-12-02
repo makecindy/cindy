@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -12457,7 +12458,7 @@
       "pinFailed": "同伴置首未能更易",
       "hideFailed": "同伴隐显未能更易",
       "moreActions": "{{name}} 之余事",
-      "viewIcons": "图标",
+      "viewIcons": "头像",
       "showCollapsedTeammateAvatars": "收时示头像",
       "sectionExpand": "展同伴",
       "showLess": "收",
@@ -16048,6 +16049,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切换，然新引擎启动未成；遣讯时将自再试",
+        "waitingForCompaction": "俟上下文压缩毕，再登记切换模型…",
         "failed": "引擎切换未成，未生效",
         "deferred": "已登记切换：下则讯遣出时，将切换至 {{agent}} · {{model}}"
       }
@@ -21775,6 +21777,19 @@
     },
     "rolePill": {
       "unread": "新报未读",
+      "identifier": "Worker 识别码",
+      "copyIdentifier": "录 Worker 识别码",
+      "identifierCopied": "已录 Worker 识别码",
+      "identifierCopyFailed": "未能录 Worker 识别码。",
+      "deviceLabel": "执行之装置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待处置",
+      "status": {
+        "idle": "闲",
+        "running": "方行",
+        "done": "已毕",
+        "error": "有误"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 方行",
@@ -21792,9 +21807,8 @@
       "scrollWorkersRight": "右观更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",
       "scrollWorkersRightEdge": "已至最右之 Worker",
-      "errorBadge": "谬",
       "errorBadgeAria": "有 Worker 出谬",
-      "awaitingBadgeAria": "有 Worker 待君回复",
+      "awaitingBadgeAria": "有 Worker 待处置",
       "executionDevice": "行于 {{device}}",
       "deviceUnreachable": "暂不得其状",
       "unknownDevice": "他机",
@@ -22634,7 +22648,9 @@
       "bytedance": "字节跳动",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "阶跃星辰"
     },
     "families": {
       "qwen": "千问",
@@ -24576,8 +24592,8 @@
         "hint": "订阅限额余多而将重设者先用，不使虚掷；限额不可读之源居后。"
       },
       "order": {
-        "title": "依序",
-        "hint": "居前者不可用，方用其次。"
+        "title": "依序而用",
+        "hint": "常先居前者；不可用方易其次，复常则归。"
       },
       "rotate": {
         "title": "轮值",
@@ -24588,16 +24604,16 @@
         "hint": "订阅尚有限额者先用，不另费钱；余者依标价由低至高，无标价者居后。"
       },
       "drain": {
-        "title": "尽而后易",
+        "title": "尽其一再易",
         "hint": "恒用前番之源，待其限额尽或不可用乃易其次；前者复可用，亦不复归。"
       },
       "headroom": {
-        "title": "余多者先",
+        "title": "所余最多者先",
         "hint": "余额之比最高者先用（有周限者视周限）；不得其限额者居后。"
       },
       "weighted": {
-        "title": "依权",
-        "hint": "新差事依诸源之权，错落分之；不可用者此番不与。"
+        "title": "按比例分",
+        "hint": "新差事依各源比例交错分派；不可用者此番不与。"
       }
     },
     "picker": {
@@ -24606,13 +24622,18 @@
       "deviceTitle": "智能路由 · {{device}}",
       "switched": "「{{name}}」已将此差事易为 {{model}}",
       "switchUnavailable": "「{{name}}」今无可供此差事之源，模型未易。",
+      "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
-      "detached": "已解智能路由常管，仍用今之模型"
+      "detached": "已解智能路由常管，仍用今之模型",
+      "autoTab": "自动",
+      "routeDefault": "路定",
+      "taskEffortHint": "独施此务，路「{{name}}」常设不易",
+      "draftEffortHint": "独施此新务，路「{{name}}」常设不易"
     },
     "why": {
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
@@ -24635,7 +24656,7 @@
       "drainNext": "前源已尽或不可用，易至此",
       "headroom": "余额最多",
       "headroomQuota": "限额尚余 {{left}}%，多于诸源",
-      "weighted": "依权此番分至彼",
+      "weighted": "按比例此番分至彼",
       "noVision": "讯中有图，彼不能观图",
       "exceptionImage": "讯中有图，唯于能观图之源中择",
       "exceptionImageFallback": "讯中有图，然无能观图之源，照常择之",
@@ -24677,7 +24698,7 @@
       "effortHint": "所择模型不支此档时，依其常例而行。",
       "weight": "权",
       "weightAria": "「{{name}}」之权",
-      "weightHint": "依权分时，权愈重者得新差事愈多，一至一千。",
+      "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可纳不同模型 · 实用何者皆书于差事之中 · 于下增已连线之模型",
       "sourcesEmptyMerged": "尚无源。于下增已连线之供应者。",

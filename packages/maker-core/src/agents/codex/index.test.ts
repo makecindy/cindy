@@ -11782,11 +11782,18 @@ describe('CodexAgent MCP thread context hooks', () => {
   it.each([{ resume: false, remote: false }, { resume: true, remote: false }, { resume: false, remote: true }, { resume: true, remote: true }])('registers discovery identity around native startup ($resume, $remote)', async ({ resume, remote }) => {
     const order: string[] = [];
     const deps = createDeps();
+    // #14411: a mounted server can initialize immediately after native startup.
+    // The previous RPC-order check missed the interval with neither binding.
+    let boundInstance: string | undefined;
+    deps.registerCodexMcpThreadContext = (ctx) => { boundInstance = ctx.sessionInstanceId; };
     deps.withCodexMcpDiscoveryContext = async (ctx, run) => {
       expect(ctx).toMatchObject({ sessionId: 'bot-parent', sessionInstanceId: 'bot-instance' });
       expect(ctx.remoteHostId).toBe(remote ? 'remote-bot-host' : undefined);
       order.push('discovery');
-      try { return await run(); } finally { order.push('released'); }
+      const result = await run();
+      order.push('released');
+      if (!resume) expect(boundInstance).toBe(ctx.sessionInstanceId);
+      return result;
     };
     const agent = new CodexAgent(deps);
     const host = installFakeHost(agent);

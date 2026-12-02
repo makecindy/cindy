@@ -1,13 +1,17 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { aiRenameFailureKey, sessionMenuAllowsRename } from './sessionMenu';
+import { isHostManagedSession } from './hostManagedSession';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
+import { removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import {
   getMobileOfflineInboxIntent,
   isOfflineInboxTransientError,
@@ -83,13 +87,26 @@ export function useSessionListActions(options?: {
   isDeviceOfflineRef.current = options?.isDeviceOffline;
   const preferredRpcDeviceId = options?.preferredRpcDeviceId;
   const { t } = useTranslation();
-  const { invoke } = useDeviceLink();
+  const { invoke, status: linkStatus, connectionEpoch, getConnectionState, getConnectionEpoch,
+    getPresenceAvailability, getDevicePresenceEpoch } = useDeviceLink();
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
   const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
   /** Where the options sheet was opened; undefined keeps the list mode's default. */
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);
   const [renameSessionTarget, setRenameSessionTarget] = useState<RemoteSession | null>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
+  const [generatingFor, setGeneratingFor] = useState<string | null>(null);
+  const pendingGeneration = useRef<{ sessionId: string; draftOnly: boolean } | null>(null);
+  const unsupportedHosts = useRef(new Map<string, string>());
+  useEffect(() => () => { pendingGeneration.current = null; }, []);
+
+  const discardRenameDraft = useCallback((editingSessionId?: string) => {
+    const pending = pendingGeneration.current;
+    if (pending && (pending.draftOnly || pending.sessionId === editingSessionId)) {
+      pendingGeneration.current = null;
+      setGeneratingFor(null);
+    }
+  }, []);
   const [snoozeSessionTarget, setSnoozeSessionTarget] = useState<RemoteSession | null>(null);
   const pendingSnoozeActionRef = useRef<(() => void) | null>(null);
   const pendingSheetActionRef = useRef<(() => void) | null>(null);
@@ -103,7 +120,9 @@ export function useSessionListActions(options?: {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) throw new Error(t('devices.list.error.sessionDeviceNotFound'));
     const { rpcDeviceId, shardId } = devices;
-    const deletionCurrent = patch.status === 'deleted' ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
+    const cacheUserId = getMobileAuthOwner().accountId;
+    const removing = patch.status === 'deleted' || patch.status === 'archived';
+    const deletionCurrent = removing ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
     if (!deletionCurrent()) return false;
     // Snooze and archive timestamps are host-derived; mask, settle and roll them back with status.
     const localPatch = patch.status !== undefined
@@ -128,6 +147,7 @@ export function useSessionListActions(options?: {
       : sessionMetaWriteGuard.begin(session.id, writeGuardFields(localPatch));
     let rollbackSession = session;
     let applied = false;
+    let missingTargetError: Error | undefined;
     let finishPreview: (() => void) | undefined;
     const updateList = (apply: () => void): Promise<void> => new Promise((resolve, reject) => {
       const commit = () => {
@@ -187,7 +207,15 @@ export function useSessionListActions(options?: {
           'local-db:sessions:patch-meta',
           [session.id, body],
           { preSend: assertStillLatest },
-        )),
+        ).catch((error: unknown) => {
+          // patch-meta's missing database row is distinct from a hidden resource
+          // or an unconfirmed write. Only the row's own Host can settle its mirror.
+          if (removing && rpcDeviceId === (session.canonicalDeviceId || shardId)
+              && error instanceof Error && error.message === '[NOT_FOUND] Session 不存在') {
+            missingTargetError = error;
+          }
+          throw error;
+        })),
         patch.status === 'deleted' ? 1 : undefined,
       )), () => write.isLatest() && deletionCurrent());
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
@@ -218,7 +246,13 @@ export function useSessionListActions(options?: {
         if (reseed) remoteSessionStore.requestReseed(shardId);
       } else if (write.isLatest()) {
         if (fields.includes('status')) {
-          if (patch.status !== 'deleted' && isExplicitRemoteNotFoundError(err)) {
+          if (missingTargetError && err === missingTargetError) {
+            remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
+            await removeMissingHomeSession(cacheUserId, shardId, session.id,
+              () => write.isLatest() && deletionCurrent());
+            return false;
+          }
+          if (!removing && isExplicitRemoteNotFoundError(err)) {
             remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
             remoteSessionStore.requestReseed(shardId);
             return false;
@@ -312,7 +346,7 @@ export function useSessionListActions(options?: {
   // 归档预检提示 active 自动化后续会恢复原任务；沿用乐观归档事务，取消时恢复行。
   const runSwipeAction = useCallback((
     session: RemoteSession,
-    action: Exclude<SessionSwipeAction, 'rename' | 'snooze' | 'wake'>,
+    action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'snooze' | 'wake'>,
     options: {
       skipScheduleConfirm?: boolean;
       inboxComplete?: boolean;
@@ -386,6 +420,52 @@ export function useSessionListActions(options?: {
     );
   }, [applyOfflineInboxAction, invoke, isSessionHostOffline, patchSession, preferredRpcDeviceId, swipeRegistry, t]);
 
+  const getTitleHostEpoch = useCallback((deviceId: string) => {
+    const relayEpoch = getConnectionEpoch?.(deviceId) ?? connectionEpoch ?? 0;
+    const presenceEpoch = getDevicePresenceEpoch?.(deviceId) ?? 0;
+    return `${relayEpoch}:${presenceEpoch}`;
+  }, [connectionEpoch, getConnectionEpoch, getDevicePresenceEpoch]);
+
+  const canGenerateTitle = useCallback((session: RemoteSession | null) => {
+    if (!session || !sessionMenuAllowsRename(session, isHostManagedSession(session))) return false;
+    const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+    if (!devices || isSessionHostOffline(session) || getPresenceAvailability?.(devices.rpcDeviceId) === false) return false;
+    const status = getConnectionState?.(devices.rpcDeviceId).status ?? linkStatus;
+    return (status === undefined || status === 'online')
+      && unsupportedHosts.current.get(devices.rpcDeviceId) !== getTitleHostEpoch(devices.rpcDeviceId);
+  }, [getConnectionState, getPresenceAvailability, getTitleHostEpoch, isSessionHostOffline, linkStatus, preferredRpcDeviceId]);
+
+  const generateTitle = useCallback(async (session: RemoteSession, draftOnly: boolean) => {
+    const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+    if (!devices || !canGenerateTitle(session) || pendingGeneration.current) return;
+    const currentScope = captureMobileRemoteControlScope(devices.rpcDeviceId);
+    const request = { sessionId: session.id, draftOnly };
+    const epoch = getTitleHostEpoch(devices.rpcDeviceId);
+    const write = sessionMetaWriteGuard.begin(session.id, [], ['title', 'status']);
+    const current = () => pendingGeneration.current === request && currentScope() && write.isLatest();
+    pendingGeneration.current = request;
+    setGeneratingFor(session.id);
+    try {
+      const maker = createMobileMakerTransport({ deviceId: devices.rpcDeviceId, invoke, isCurrent: current });
+      const { title } = await maker.regenerateSessionTitle(session.id);
+      if (!current()) return;
+      const next = title?.trim().slice(0, 128);
+      if (!next) throw new Error('[TITLE_NO_MATERIAL]');
+      if (draftOnly) setRenameSessionDraft(next);
+      else if (next !== session.title) await patchSession(session, { title: next });
+    } catch (error) {
+      if (pendingGeneration.current !== request || !currentScope()) return;
+      const failure = aiRenameFailureKey(error);
+      if (failure === 'session.menu.aiRenameUnsupported') unsupportedHosts.current.set(devices.rpcDeviceId, epoch);
+      Alert.alert(t('devices.list.alert.renameFailed'), t(failure));
+    } finally {
+      if (pendingGeneration.current === request) {
+        pendingGeneration.current = null;
+        setGeneratingFor(null);
+      }
+    }
+  }, [canGenerateTitle, getTitleHostEpoch, invoke, patchSession, preferredRpcDeviceId, t]);
+
   const applySessionSheetAction = useCallback((session: RemoteSession, action: SessionSwipeAction) => {
     if (action === 'delete') {
       const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim()
@@ -415,18 +495,23 @@ export function useSessionListActions(options?: {
       return;
     }
     if (action === 'rename') {
+      discardRenameDraft(session.id);
       setRenameSessionDraft(projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')));
       setRenameSessionTarget(session);
       return;
     }
+    if (action === 'aiRename') {
+      void generateTitle(session, false);
+      return;
+    }
     runSwipeAction(session, action);
-  }, [applyOfflineInboxAction, isSessionHostOffline, patchSession, runSwipeAction, t]);
+  }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, runSwipeAction, t]);
 
   const handleSessionSheetAction = useCallback((action: SessionSwipeAction) => {
     const session = actionSheetSession;
     setActionSheetSession(null);
     if (!session) return;
-    if (action === 'rename' || action === 'delete' || action === 'archive' || action === 'snooze' || action === 'wake') {
+    if (action === 'rename' || action === 'delete' || action === 'archive' || action === 'snooze' || action === 'wake' || action === 'aiRename') {
       // Android Compose BottomSheet、iOS Expo BottomSheet、系统 Alert 都不能在 Sheet
       // dismiss 过程中再 present,否则会被吞掉或压在后面。归档可能弹自动化确认,同样延后。
       pendingSheetActionRef.current = () => applySessionSheetAction(session, action);
@@ -442,20 +527,21 @@ export function useSessionListActions(options?: {
   }, []);
 
   const closeRenameSession = useCallback(() => {
+    discardRenameDraft();
     setRenameSessionTarget(null);
-  }, []);
+  }, [discardRenameDraft]);
 
   const confirmRenameSession = useCallback(() => {
     const target = renameSessionTarget;
     const title = renameSessionDraft.trim();
     if (!target || !title) return;
-    setRenameSessionTarget(null);
+    closeRenameSession();
     if (title === (target.title ?? '')) return;
     if (title === projectDraftSessionTitle(target.title, t('session.menu.unnamedTitle'))) return;
     void patchSession(target, { title }).catch((err: unknown) => {
       Alert.alert(t('devices.list.alert.renameFailed'), humanizeRemoteError(err));
     });
-  }, [patchSession, renameSessionDraft, renameSessionTarget, t]);
+  }, [closeRenameSession, patchSession, renameSessionDraft, renameSessionTarget, t]);
 
   const toggleSessionPinned = useCallback((session: RemoteSession) => {
     runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin');
@@ -637,6 +723,11 @@ export function useSessionListActions(options?: {
     handleSessionSheetClosed,
     renameSessionDraft,
     renameSessionTarget,
+    allowMenuAiRename: canGenerateTitle(actionSheetSession) && generatingFor === null,
+    aiRenameBusy: generatingFor !== null && generatingFor === renameSessionTarget?.id,
+    generateAiRename: renameSessionTarget && (generatingFor === renameSessionTarget.id
+      || (generatingFor === null && canGenerateTitle(renameSessionTarget)))
+      ? () => { void generateTitle(renameSessionTarget, true); } : undefined,
     sessionSwipeControls,
     setActionSheetSession,
     setRenameSessionDraft,

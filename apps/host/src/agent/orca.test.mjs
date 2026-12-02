@@ -37,6 +37,7 @@ import {
   agentInputQueueSnapshots, botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, orcaWorkers, sessions,
 } from '../../../desktop/src/main/localDb/schema.ts';
 import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
+import { getModelGroupStartBridge, registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.ts';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
 import { hasAssistantProgressAfterMessage } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { createOrcaRemoteWorkerBridge, createOrcaRemoteWorkerForwarder } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.ts';
@@ -309,10 +310,13 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       orcaWorkerApproval: approval,
     });
     const mcp = createHostOrcaMcp({ orca, approval, getMaker: () => maker, readProviderViews: async () => [provider], selection: {
+      pendingSwitches,
       async setOrcaWorkerRuntime({ targetSessionId, patch }, assertCurrent) {
         assertCurrent();
         const effectiveProfile = { agentKind: 'codex', model: model.id, providerId: provider.id, effort: 'medium', fastMode: false };
-        const profile = { ...effectiveProfile, model: patch.model };
+        const previous = pendingSwitches.get(targetSessionId);
+        const profile = { ...effectiveProfile, model: patch.model,
+          agentKind: patch.harness ?? previous?.agentKind ?? effectiveProfile.agentKind };
         pendingSwitches.set(targetSessionId, profile);
         return { ok: true, status: 'deferred', effectiveBoundary: 'next_send', generation: 1, effectiveProfile,
           pendingMutation: { generation: 1, source: 'user', profile } };
@@ -712,10 +716,26 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
   await runtime.input.closeRuntime(second.workerSessionId);
-  const selected = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', {
-    worker_id: second.workerId, agent: 'codex', model: replacementModel.id, provider_id: provider.id,
+  // PR #14279: the Host's resolved model group must replace a pending Pi pick even
+  // when the Worker is still on the group's Codex harness.
+  const staged = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', {
+    worker_id: second.workerId, agent: 'pi', model: model.id, provider_id: provider.id,
   });
-  assert.equal(selected.ok, true, JSON.stringify(selected));
+  assert.equal(staged.ok, true, JSON.stringify(staged));
+  const previousBridge = getModelGroupStartBridge();
+  registerModelGroupStartBridge({
+    resolve: async () => ({ outcome: 'routed',
+      route: { agentKind: 'codex', model: replacementModel.id, providerId: provider.id } }),
+  });
+  try {
+    const selected = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', {
+      worker_id: second.workerId, model_group: 'local-group',
+    });
+    assert.equal(selected.ok, true, JSON.stringify(selected));
+    assert.equal(selected.pending?.profile.agent, 'codex', JSON.stringify(selected));
+  } finally {
+    registerModelGroupStartBridge(previousBridge);
+  }
   assert.equal(sql.prepare('SELECT model FROM sessions WHERE id = ?').get(second.workerSessionId).model, model.id);
   runtime.unavailableModels.add(model.id);
   const secondAssignment = await fromAgent(runtime.mcp, 'lead', 'send_to_worker', {

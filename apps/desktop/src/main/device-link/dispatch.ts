@@ -13,6 +13,7 @@ import { PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsig
 import { PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL } from '../../shared/providerShareAgentNetLink.js';
 import { sharedTaskRecoveryError } from '../../shared/sharedTaskRecovery.js';
 import { GITHUB_PLUGIN_ORIGIN_CAPABILITY, isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
+import { providerShareDelegationErrorKind } from './providerShareDelegationChecks.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { hasRichAnswer, compactRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import type { RemoteAgentLimitUsage } from '../../shared/remoteAgentLimits.js';
@@ -189,7 +190,7 @@ import type {
   assertRemoteBotInvocationAllowed, projectRemoteSessionResult, projectRemoteBotPush,
   hasRemoteBotSessionLookup, setRemoteBotSessionLookup,
 } from './remoteBotSessionBoundary.js';
-import { getControllerPlatform, isMobilePlatform } from './controllerPlatform';
+import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
 import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
 import {
@@ -221,6 +222,7 @@ import * as subscriptions from './subscriptions';
 import { LEGACY_TOPIC, type ActiveController } from './subscriptions';
 import { MAKER_INVOKE, MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { RECOVERY_CHECKPOINT_MARKER } from '../maker-ipc/recoveryCoordinator.js';
+import { stripGhostGrantPreviewsForRemote } from '../cindy-brain/interactionProjection.js';
 import type {
   sanitizeBotAuthorizationMetaForRemote,
   projectInteractionDismissedForRemote,
@@ -1615,6 +1617,8 @@ const acceptedLinkControllers = new Map<string, {
   background: boolean;
   catalogInvalidations: boolean;
   githubPluginOrigin: boolean;
+  /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
+  openKey?: string;
   pendingCatalog?: LatestStatePushStage;
   pendingPluginCatalog?: LatestStatePushStage;
 }>();
@@ -1718,7 +1722,13 @@ function readConnectionEpoch(client: PeerLinks): number | undefined {
   return candidate.getConnectionEpoch?.();
 }
 
-function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilities: readonly string[] = []): void {
+/**
+ * `sameLink`：client 只原样重发了这条入站链路的 accept（重复的同一 link-open），且连接与连接代次都没变。入站链路没换，只把
+ * 记录的链路代次原位更新（互控时出站 accept 也推进它），不换记录，保留待发的目录状态，已捕获的守卫照常有效。
+ */
+function markControllerLinkActive(
+  client: PeerLinks, deviceId: string, capabilities: readonly string[] = [], sameLink = false,
+): void {
   const connection = connectionOf(client, deviceId);
   const epoch = readConnectionEpoch(connection);
   if (epoch !== undefined) controllerConnectionEpochByDevice.set(deviceId, epoch);
@@ -1735,6 +1745,10 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilit
   // Learn authority from link-open only. A generic subscribe cannot attest a Host-origin write.
   const githubPluginOrigin = capabilities.includes(GITHUB_PLUGIN_ORIGIN_CAPABILITY);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
+  if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0)) {
+    previous.generation = generation;
+    return;
+  }
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
       previous.generation !== generation || previous.background !== background ||
       previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
@@ -2202,24 +2216,50 @@ function stageMakerEventPush(
  * 顺序规则与在线主路完全一致:`maker:event` 入批,其它 channel 先收口该会话的批再发,
  * 因此积压内的跨 channel 相对顺序不变。drain 完立即收口(恢复要快,不等 120ms 窗口)。
  */
+function stripGhostGrantPreviewsForPeer(
+  dst: string,
+  channel: string,
+  payload: unknown,
+): unknown {
+  if (
+    channel !== MAKER_PUSH.INTERACTION_REQUEST ||
+    !payload ||
+    typeof payload !== 'object' ||
+    !('request' in payload) ||
+    supportsRemoteGhostGrantPlatform(getControllerPlatform(dst))
+  ) {
+    return payload;
+  }
+  const original = (payload as { request: unknown }).request;
+  const withoutPreviews = stripGhostGrantPreviewsForRemote(original);
+  return withoutPreviews === original
+    ? payload
+    : { ...(payload as Record<string, unknown>), request: withoutPreviews };
+}
+
 function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
   const batchCapable = subscriptions.controllerSupports(
     src,
     CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   );
   for (const queued of offlinePushQueue.drain(src, topics)) {
+    const replayPayload = stripGhostGrantPreviewsForPeer(
+      src,
+      queued.channel,
+      queued.payload,
+    );
     const sessionId = batchCapable && queued.channel === MAKER_PUSH.EVENT
-      ? readPushSessionId(queued.payload)
+      ? readPushSessionId(replayPayload)
       : null;
     if (
       sessionId !== null
-      && estimateMakerEventBytes(queued.payload) < MAKER_EVENT_BATCH_MAX_BYTES
+      && estimateMakerEventBytes(replayPayload) < MAKER_EVENT_BATCH_MAX_BYTES
     ) {
-      stageMakerEventPush(src, sessionId, queued.payload, queued.ownerStamp);
+      stageMakerEventPush(src, sessionId, replayPayload, queued.ownerStamp);
       continue;
     }
-    flushMakerEventBatchesForSessionPush(src, queued.channel, queued.payload);
-    sendPushBestEffort(src, queued.channel, queued.payload, queued.ownerStamp);
+    flushMakerEventBatchesForSessionPush(src, queued.channel, replayPayload);
+    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp);
   }
   flushMakerEventBatchesFor(src);
 }
@@ -3109,7 +3149,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     return mobilePayloads.get(base);
   };
   // 共享任务访客只能看见本任务：新消息推送里的来源身份与 invoke 读取同口径脱敏。
-  const payloadFor = (dst: string): unknown => {
+  const payloadFor = (dst: string, forOfflineQueue = false): unknown => {
     let projected = projectedPayloadFor(dst);
     // 「待切到插件引擎」的意图只给认识它的控制端；旧控制端看到的是「没有待切换」，
     // 不会把插件引擎显示成 Claude Code。
@@ -3123,6 +3163,24 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
         projected = { ...push, message: versionMessageBody(push.message) };
       }
       projected = listMessagePayload(dst, readPushSessionId(remotePayload)!, projected);
+    }
+    // Keep inline image previews out of the 2 MiB offline push backlog; reconnecting desktop/web
+    // controllers receive previews from GET_PENDING_INTERACTIONS. Live pushes strip previews for mobile/unknown peers.
+    if (forOfflineQueue) {
+      if (
+        channel === MAKER_PUSH.INTERACTION_REQUEST &&
+        projected &&
+        typeof projected === 'object' &&
+        'request' in projected
+      ) {
+        const original = (projected as { request: unknown }).request;
+        const withoutPreviews = stripGhostGrantPreviewsForRemote(original);
+        if (withoutPreviews !== original) {
+          projected = { ...(projected as Record<string, unknown>), request: withoutPreviews };
+        }
+      }
+    } else {
+      projected = stripGhostGrantPreviewsForPeer(dst, channel, projected);
     }
     if (isSharedTaskPeer(dst)) projected = redactSharedGuestPush(channel, projected);
     return channel === MAKER_PUSH.EVENT ? anchorMakerSpeedSampleAge(projected) : projected;
@@ -3140,11 +3198,14 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     && subscriptions.keepsFoldedAcrossLink(dst, historySessionId);
   for (const dst of offlineTargets) {
     if (deferred && historySessionId && (subscriptions.hasHistoryView(dst, historySessionId) || keptFolded(dst))) continue;
+    // Exclude pushes that a shared-task guest may never receive before consuming its 2 MiB offline backlog;
+    // replay still enforces captureSharedTaskPush at the last mile.
+    if (isSharedTaskPeer(dst) && captureSharedTaskPush(dst, channel, remotePayload)?.() !== true) continue;
     const sharedMetadata = isSharedTaskPeer(dst) && sharedTaskTopic !== null;
     if (OFFLINE_QUEUEABLE_PUSH_CHANNELS.has(channel) || sharedMetadata) {
       offlinePushQueue.enqueue(dst, {
         channel,
-        payload: payloadFor(dst),
+        payload: payloadFor(dst, true),
         topic: sharedMetadata ? sharedTaskTopic : listMessage && receivesListMessages(dst)
           && !subscriptions.controllerHasTopic(dst, `session:${historySessionId}`) ? 'sessions' : topic,
         ...(ownerStamp ? { ownerStamp } : {}),
@@ -3880,10 +3941,16 @@ function handleLinkOpen(
     topicSubscriptionControllers.has(src)
     || rememberedModernTopics
     || capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
+  // 控制端在连接被换掉后会以原 id 重发 link-open，原件也可能已送到：该控制端仍是这条请求建起的活动链路、client 也只是
+  // 原样重发了这条入站链路的应答时，这里不清历史视图、不重装订阅。不比链路代次：互控时本机出站方向的 accept 也会推进它。
+  // 链路已失活（如 presence 下线）或 client 已重建入站链路则照常重新激活。
+  const openKey = `${requestId}\u0000${JSON.stringify(payload ?? null)}`;
+  const repeated = acceptedLinkControllers.get(src)?.openKey === openKey;
+  let replayedAccept: boolean;
   // 先确认 link-accept 已经进入 socket/可靠层，再提交本地订阅状态。弱网背压下
   // accept 发送失败时不能留下“控制端未连上、被控端却显示已受控”的幽灵订阅。
   try {
-    client.sendLinkAccept(src, requestId, {
+    replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
       capabilities: ports.sameAccountCapabilities?.() ?? [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1],
@@ -3897,7 +3964,18 @@ function handleLinkOpen(
     scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
     return;
   }
+  if (repeated && replayedAccept) {
+    const accepted = acceptedLinkControllers.get(src);
+    const connection = connectionOf(client, src);
+    if (accepted?.connection === connection && accepted.epoch === (readConnectionEpoch(connection) ?? 0)) {
+      markControllerLinkActive(client, src, capabilities, true);
+      log.info(`control link re-accepted for a repeated link-open from ${shortId(src)}`);
+      return;
+    }
+  }
   markControllerLinkActive(client, src, capabilities);
+  const link = acceptedLinkControllers.get(src);
+  if (link) link.openKey = openKey;
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {
@@ -6208,15 +6286,36 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: true, result: await timing.measure('handler', () => handler.handle(src, payload.args?.[0])) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const bracketed = /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message);
+      const record = error && typeof error === 'object'
+        ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
+        : null;
+      const failure = providerShareDelegationErrorKind(error);
+      if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
+        log.warn('remote agent handler failed', {
+          op: diagnosticOperation(payload),
+          from: shortId(src),
+          errorName: typeof record?.name === 'string' ? record.name : typeof error,
+          ...(typeof record?.code === 'string' ? { code: record.code } : {}),
+          ...(typeof record?.status === 'number' ? { status: record.status } : {}),
+          ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+        });
+      }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message)
-            ? message
-            : message === 'REMOTE_AGENT_INVALID'
+          message: failure === 'denied'
+            ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
+            : failure === 'invalid'
               ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+              : failure === 'rate'
+                ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+                : bracketed
+                  ? message
+                  : message === 'REMOTE_AGENT_INVALID'
+                    ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+                    : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
         },
       };
     }
@@ -6811,6 +6910,7 @@ const __testing = {
   sessionActivityStageMaxKeys: SESSION_ACTIVITY_STAGE_MAX_KEYS,
   sessionActivityDrainRetryMs: SESSION_ACTIVITY_DRAIN_RETRY_MS,
   handleLinkOpen,
+  captureInboundController,
   handleInvoke,
   handleSubscriptionFrame,
   purgeRevokedController,

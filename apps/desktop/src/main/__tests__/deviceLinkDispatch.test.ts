@@ -6,6 +6,7 @@ vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvai
  * 与 invoke-registry 的 dispatchLocalInvoke。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clearControllerPlatforms, setControllerPlatform } from '../device-link/controllerPlatform.js';
 
 // This dispatch suite runs without an Electron profile. The dedicated GLM
 // dispatch tests supply the per-provider permission and exercise both verdicts.
@@ -3280,6 +3281,60 @@ describe('被控端订阅 registry + topic 转发', () => {
     });
     expect(JSON.stringify(calls.push[0].payload)).not.toContain('private');
     expect(JSON.stringify(calls.push[0].payload)).not.toContain(`${kind}-1`);
+  });
+
+  // Basis: Same-account controllers must share one ghost-grant-* ID across request and dismissal; desktop/web receive bounded inline previews while mobile and unclassified controllers omit previewDataUrl thumbnails.
+  // Coverage gap: deviceLinkDispatch tests did not assert preview omission across desktop, web, mobile, and unclassified controllers alongside uniform dismissal IDs.
+  // Minimal failing input: tapWindowBroadcast(INTERACTION_REQUEST, { sessionId: 's1', request: { kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1', items: [{ previewDataUrl: 'data:image/png;base64,...' }] } }) with desktop, web, mobile, and unknown controllers subscribed.
+  // Tier: unit
+  it('device-link keeps uniform ghost_grant_confirm IDs and omits inline previews for mobile and unknown controllers', () => {
+    remoteControlEnabled = true;
+    clearControllerPlatforms();
+    setControllerPlatform('ctrl-desktop', 'darwin');
+    setControllerPlatform('ctrl-web', 'web');
+    setControllerPlatform('ctrl-mobile', 'ios');
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed(subFrame('ctrl-desktop', SUB, ['session:s1']));
+    feed(subFrame('ctrl-web', SUB, ['session:s1']));
+    feed(subFrame('ctrl-mobile', SUB, ['session:s1']));
+    feed(subFrame('ctrl-unknown', SUB, ['session:s1']));
+
+    const previewDataUrl = 'data:image/png;base64,AAAA';
+    const request = {
+      kind: 'ghost_grant_confirm',
+      remoteConfirmSupported: true,
+      requestId: 'ghost-grant-1',
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments',
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png', previewDataUrl }],
+    };
+    const withoutPreviews = {
+      ...request,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png' }],
+    };
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: 's1', request });
+
+    const byDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    expect(byDst.get('ctrl-desktop')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-web')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-mobile')).toEqual({ sessionId: 's1', request: withoutPreviews });
+    expect(byDst.get('ctrl-unknown')).toEqual({ sessionId: 's1', request: withoutPreviews });
+
+    // Every same-account controller receives the same live dismissal ID regardless of platform.
+    calls.push.length = 0;
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED, {
+      sessionId: 's1',
+      requestId: 'ghost-grant-1',
+      reason: 'resolved',
+      resolvedAs: 'allow',
+    });
+    const dismissedByDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    for (const peer of ['ctrl-desktop', 'ctrl-web', 'ctrl-mobile', 'ctrl-unknown']) {
+      expect(dismissedByDst.get(peer)).toMatchObject({ requestId: 'ghost-grant-1' });
+    }
+    clearControllerPlatforms();
   });
 
   it('device-link dismisses a Desktop-only status with its opaque request id', () => {

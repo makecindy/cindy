@@ -6,6 +6,7 @@ import {
   truncateToolText,
 } from './toolUseDescriptor.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
+import { projectToolResultPresentation } from './toolResultCompaction.js';
 
 export type PayloadKind = 'text' | 'diff' | 'media' | 'mermaid' | 'file';
 
@@ -453,9 +454,7 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
 /** Only unwrap the documented ghost_call envelope, never arbitrary nested tool data. */
 export function parseToolResultPayload(text: string): Record<string, unknown> | null {
   const outer = parsePayloadJsonObject(text);
-  if (!outer) return null;
-  const inner = outer.ok === true ? readPayloadRecord(outer.result) : null;
-  return inner ? { ...inner, ...outer, ...(inner._xdt_render_image === false ? { _xdt_render_image: false } : {}) } : outer;
+  return outer ? projectToolResultPresentation(outer) : null;
 }
 
 export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' | null {
