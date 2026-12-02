@@ -685,6 +685,37 @@ function timerScopes(code, timerEvents) {
     if (ts.isVariableDeclaration(bound) && bound.initializer) return helper(bound.initializer, seen);
     return null;
   }
+  function fakesSetTimeout(call) {
+    if (!call || call.arguments.length === 0) return true;
+    const option = unwrap(call.arguments[0]);
+    if (!option || !ts.isObjectLiteralExpression(option)) return true;
+    let toFakeExpr = null;
+    for (const prop of option.properties) {
+      if (ts.isSpreadAssignment(prop)) return true;
+      if (ts.isPropertyAssignment(prop) && propertyName(prop.name) === 'toFake') toFakeExpr = prop.initializer;
+      else if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'toFake') toFakeExpr = prop.name;
+    }
+    if (!toFakeExpr) return true;
+    let target = unwrap(toFakeExpr);
+    if (ts.isIdentifier(target)) {
+      const bound = binding(target);
+      if (bound && ts.isVariableDeclaration(bound) && (bound.parent.flags & ts.NodeFlags.Const) && bound.initializer && !writes.has(bound)) {
+        target = unwrap(bound.initializer);
+      }
+    }
+    if (!ts.isArrayLiteralExpression(target)) return true;
+    for (const elem of target.elements) {
+      if (ts.isSpreadElement(elem)) return true;
+      const item = unwrap(elem);
+      if (!ts.isStringLiteralLike(item)) return true;
+      if (item.text === 'setTimeout') return true;
+    }
+    return false;
+  }
+  function timerEventName(name, call) {
+    if (name === 'useFakeTimers' && call && !fakesSetTimeout(call)) return 'useRealTimers';
+    return name;
+  }
   function helperEvents(fn, seen = new Set()) {
     if (!fn?.body || seen.has(fn)) return [];
     seen = new Set(seen).add(fn);
@@ -694,7 +725,7 @@ function timerScopes(code, timerEvents) {
       if (ts.isCallExpression(node)) {
         const expression = node.expression;
         const name = identity(expression);
-        if (isTimer(name)) events.push(name);
+        if (isTimer(name)) events.push(timerEventName(name, node));
         else events.push(...helperEvents(helper(expression), seen));
       }
       ts.forEachChild(node, inspect);
@@ -711,7 +742,7 @@ function timerScopes(code, timerEvents) {
     const index = call.getStart(source);
     if (scopes.find(scope => scope.start <= index && index < scope.end)?.kind === 'helper') continue;
     const name = identity(call.expression);
-    addEvents(isTimer(name) ? [name] : helperEvents(helper(call.expression)), index);
+    addEvents(isTimer(name) ? [timerEventName(name, call)] : helperEvents(helper(call.expression)), index);
   }
   for (const { argument, scope } of registeredHelpers) {
     const name = identity(argument);
@@ -963,30 +994,49 @@ function countNonBigintInodes(sourceCode) {
     }
     return false;
   }
+  const isUndefinedIdentifier = node => Boolean(node) && ts.isIdentifier(node) && node.text === 'undefined' && !binding(node);
+  function staticBooleanOrUndefined(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node) return undefined;
+    if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+    if (node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.UndefinedKeyword || isUndefinedIdentifier(node)) return undefined;
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+      const inner = staticBooleanOrUndefined(node.operand, seen);
+      if (inner === true) return false;
+      if (inner === false || inner === undefined) return true;
+      return 'unknown';
+    }
+    if (ts.isIdentifier(node)) {
+      const bound = binding(node);
+      if (!bound || seen.has(bound) || reassignedBindings.has(bound)) return 'unknown';
+      if (ts.isVariableDeclaration(bound) && bound.initializer) {
+        return staticBooleanOrUndefined(bound.initializer, new Set(seen).add(bound));
+      }
+    }
+    return 'unknown';
+  }
   function isMissingBigintOption(call) {
     if (call.arguments.length < 2) return true;
     const option = unwrap(call.arguments[1]);
-    if (!option) return true;
-    if (option.kind === ts.SyntaxKind.UndefinedKeyword || option.kind === ts.SyntaxKind.NullKeyword) return true;
+    if (!option || staticBooleanOrUndefined(option) === undefined) return true;
     if (!ts.isObjectLiteralExpression(option)) return false;
-    let bigintProp = null;
+    let bigintValueExpr = null;
     for (const property of option.properties) {
       if (ts.isSpreadAssignment(property)) return false;
       if (ts.isShorthandPropertyAssignment(property)) {
-        if (property.name.text === 'bigint') return false;
+        if (property.name.text === 'bigint') bigintValueExpr = property.name;
         continue;
       }
       const key = propertyName(property.name);
       if (key === null) return false;
       if (key !== 'bigint') continue;
-      if (ts.isPropertyAssignment(property)) bigintProp = property;
+      if (ts.isPropertyAssignment(property)) bigintValueExpr = property.initializer;
       else return false;
     }
-    if (!bigintProp) return true;
-    const value = unwrap(bigintProp.initializer);
-    if (value?.kind === ts.SyntaxKind.TrueKeyword) return false;
-    if (value?.kind === ts.SyntaxKind.FalseKeyword) return true;
-    return false;
+    if (!bigintValueExpr) return true;
+    const resolved = staticBooleanOrUndefined(bigintValueExpr);
+    return resolved === false || resolved === undefined;
   }
   const nonBigintStatCalls = new Set();
   for (const call of calls) {
@@ -1001,7 +1051,7 @@ function countNonBigintInodes(sourceCode) {
     if (ts.isConditionalExpression(node)) {
       const whenTrue = unwrap(node.whenTrue);
       const whenFalse = unwrap(node.whenFalse);
-      const isNullish = expr => expr && (expr.kind === ts.SyntaxKind.NullKeyword || expr.kind === ts.SyntaxKind.UndefinedKeyword);
+      const isNullish = expr => Boolean(expr) && (expr.kind === ts.SyntaxKind.NullKeyword || expr.kind === ts.SyntaxKind.UndefinedKeyword || isUndefinedIdentifier(expr));
       if (isNonBigintStatExpr(whenTrue) && (isNullish(whenFalse) || isNonBigintStatExpr(whenFalse))) return true;
       if (isNonBigintStatExpr(whenFalse) && isNullish(whenTrue)) return true;
     }
