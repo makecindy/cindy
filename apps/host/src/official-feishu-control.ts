@@ -41,7 +41,8 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
 
   function cancel(current = attempt) {
     const row = snapshot().binding;
-    return Boolean(current && current.id && row?.attemptId === current.id && manager.providerBindCancel(provider));
+    return Boolean(current && current.id && row?.attemptId === current.id && row.scopeId === current.appId &&
+      manager.providerBindCancel(provider));
   }
 
   function rejectAdmission(failure: AdmissionRejection) {
@@ -197,7 +198,7 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
 
   return {
     notify,
-    rejectIdentity(failure: HookIdentityRejection) { rejection = failure; notify(); },
+    rejectIdentity(failure: HookIdentityRejection) { attempt = null; rejection = failure; notify(); },
     prepareStart(hasCachedBinding: boolean) {
       if (!hasCachedBinding && !attempt && snapshot().enabled) manager.setProviderEnabled(provider, false);
     },
@@ -216,7 +217,9 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
       if (action === 'official-list') return list();
       if (action === 'official-connect') return connect(value);
       if (action === 'official-cancel') {
-        const cancelled = cancel();
+        const row = snapshot().binding;
+        const cancelled = Boolean(row?.expiresAt && row.expiresAt > Date.now()
+          && manager.providerBindingIsCurrent(provider) && cancel());
         if (cancelled) attempt = null;
         notify();
         return { cancelled };
