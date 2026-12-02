@@ -162,7 +162,9 @@ import {
   resolveBuiltinVendorPermissionMode,
   setDraftPermissionMode,
   patchDraft,
+  clearUnavailableRemoteAgentDevice,
   clearUnavailableRemotePluginEngine,
+  isDraftSourcePinned,
   patchCollab,
   patchVendorPrefs,
   patchVendorPrefsPreservingModelChoice,
@@ -1628,9 +1630,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     return findModelGroupRoute(modelGroupsConfig, selection) ? selection : null;
   }, [modelGroupsAllowed, activePluginModel, dlPluginEngine, modelGroupsConfig, draft.modelGroup, isDeviceLinkDraft, devicesModelGroups]);
   // 非 SSH 草稿、没在用插件模型或插件引擎时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
-  // 用户在某一家自己那一格里选的(draft.sourcePinned)不算：那是「只用这一家」。没有这个标记的旧草稿照旧交给路由。
+  // 用户或工具固定到某一家时(isDraftSourcePinned)不算：那是「只用这一家」。远程/ACP 固定标记各自独立，回到本机恢复本机原标记。
   const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel && !dlPluginEngine
-    && !draft.sourcePinned;
+    && !isDraftSourcePinned(draft);
   /** 组里没有能用的模型时，说明里写用户原来选的那个模型的显示名。 */
   const localProvidersForGroupNoteRef = useRef<ReturnType<typeof useProviders>['providers']>([]);
   const keptModelNameForGroupNote = (agentKind: Parameters<typeof dbToMakerAgentKind>[0], providerId: string | null | undefined, model: string) =>
@@ -3042,7 +3044,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             onAttach: (selection: ModelGroupSelection) => patchDraft({ modelGroup: selection, sourcePinned: false }),
           }),
           // 这份草稿是在某一家自己那一格里选的：面板不再把它算进合并后的供应商。
-          memberPinned: draft.sourcePinned,
+          memberPinned: isDraftSourcePinned(draft),
           // 「管理模型组」只在本机：另一台电脑的模式在那台上改。
           ...(isDeviceLinkDraft ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
           ...(modelGroupDevices.length > 0 ? { devices: modelGroupDevices } : {}),
@@ -3054,7 +3056,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned, draft.remoteModelChoice?.sourcePinned, draft.pluginEngine, draft.pluginEngineSourcePinned],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
@@ -4312,8 +4314,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 必须无条件进入 store 的 rebase：当前 renderer 的 draft.vendor 可能还停在 storage
       // event 到达前的旧 Harness。switchVendor 自身同值早返，不会制造额外写入。
       // 手动选了普通模型 = 取消插件模型、模型组与插件引擎，并记下「只用这一家」(选的是合并后的供应商里的一行时，
-      // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。
-      if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
+      // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。选远程模型时把固定标记绑在 remoteModelChoice 上，不覆盖本机标记。
+      if (localRemoteChoice) {
+        if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine) {
+          patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
+        }
+      } else if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
         patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
       }
       // ── 远程 Agent:模型面板里选到了另一台电脑上的模型(或从那台回到任务所在电脑)──────
@@ -4332,6 +4338,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             deviceId: localRemoteChoice.deviceId, deviceName: localRemoteChoice.name, vendor: selection.vendor,
             model: selection.modelId, providerId: selection.providerId,
             effort: selection.effort ?? 'high', fastMode: selection.fast,
+            sourcePinned: true,
           },
         });
         switchVendor(selection.vendor, { userSelected: true });
@@ -4693,7 +4700,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setDlSel(null);
       return;
     }
-    patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    clearUnavailableRemoteAgentDevice(effectiveAgentDeviceId);
   }, [effectiveAgentDeviceId, controlledModelRoute.catalogHostDeviceId, selectableDevices, selectableDevicesLoaded, localAlternate, setAlternateModel, forgetRemoteAlternateDraftModel, setDlSel]);
 
   // 远程 ACP 插件引擎（同账号另一台电脑）：目标被解除配对或撤销远程控制后清理已存选择并恢复原本机默认；

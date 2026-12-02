@@ -159,6 +159,8 @@ export interface NewMakerDraft {
     providerId: string;
     effort: Effort;
     fastMode: boolean | 'ultrafast';
+    /** 是否由用户或工具显式固定到该远端来源，独立于本机 `sourcePinned`。 */
+    sourcePinned?: boolean;
   };
   /**
    * 本机最后选中的内置 Harness，独立于 `vendor` 保存。
@@ -262,6 +264,8 @@ export interface NewMakerDraft {
    * 单独一个字段，不进 vendor / lastByVendor —— 内置 Harness 的类型与记忆保持不变。
    */
   pluginEngine: PluginEngineSelection | null;
+  /** 是否由工具显式固定到当前插件引擎，独立于本机 `sourcePinned`；清除 `pluginEngine` 时一并归 false。 */
+  pluginEngineSourcePinned?: boolean;
 }
 
 /**
@@ -383,6 +387,7 @@ function makeDefault(): NewMakerDraft {
     modelGroup: null,
     sourcePinned: false,
     pluginEngine: null,
+    pluginEngineSourcePinned: false,
   };
 }
 
@@ -430,7 +435,11 @@ function sanitize(raw: unknown): NewMakerDraft {
     typeof choice.providerId === 'string' && choice.providerId.length > 0 &&
     typeof choice.effort === 'string' &&
     (typeof choice.fastMode === 'boolean' || choice.fastMode === 'ultrafast')
-    ? choice : undefined;
+    ? {
+        ...choice,
+        ...(typeof choice.sourcePinned === 'boolean' ? { sourcePinned: choice.sourcePinned } : {}),
+      }
+    : undefined;
   const fastModeByModelRaw =
     r.fastModeByModel && typeof r.fastModeByModel === 'object'
       ? (r.fastModeByModel as Record<string, unknown>)
@@ -676,6 +685,7 @@ function sanitize(raw: unknown): NewMakerDraft {
     modelGroup: sanitizeModelGroupSelection(r.modelGroup),
     sourcePinned: r.sourcePinned === true,
     pluginEngine: syncedPluginEngine,
+    pluginEngineSourcePinned: Boolean(syncedPluginEngine && r.pluginEngineSourcePinned === true),
   };
 }
 
@@ -733,11 +743,10 @@ function loadFromStorage(): NewMakerDraft {
 type StoredDraftRecord = Record<string, unknown>;
 
 // A failed deletion write must survive subsequent rebases from the pre-deletion
-// snapshot. Keep only the invalidated identity, not a stale complete draft.
+// snapshot. Keep only the invalidated provider identity, not a stale complete draft.
 const unpersistedProviderDeletions = new Map<MakerVendor, {
   ownerStamp: DataOwnerPushStamp;
   providerId: string;
-  model: string;
 }>();
 
 function parseStoredDraftRecord(raw: string | null): StoredDraftRecord | undefined {
@@ -754,8 +763,7 @@ function parseStoredDraftRecord(raw: string | null): StoredDraftRecord | undefin
       }
       const draft = sanitize(record);
       const prefs = draft.lastByVendor[vendor];
-      if (prefs.providerId !== deletion.providerId || prefs.model !== deletion.model
-        || prefs.modelSelectionPending) {
+      if (prefs.providerId !== deletion.providerId || prefs.modelSelectionPending) {
         unpersistedProviderDeletions.delete(vendor);
         continue;
       }
@@ -782,6 +790,7 @@ type StoredDefaultTuplePreference = Pick<
   | 'lastByVendor'
   | 'remoteModelChoice'
   | 'pluginEngine'
+  | 'pluginEngineSourcePinned'
   | 'pluginModel'
   | 'modelGroup'
   | 'sourcePinned'
@@ -805,6 +814,7 @@ function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePrefe
     lastByVendor: draft.lastByVendor,
     remoteModelChoice: draft.remoteModelChoice,
     pluginEngine: draft.pluginEngine,
+    pluginEngineSourcePinned: Boolean(draft.pluginEngine && draft.pluginEngineSourcePinned === true),
     pluginModel: draft.pluginModel,
     modelGroup: draft.modelGroup,
     sourcePinned: draft.sourcePinned,
@@ -1253,6 +1263,18 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   if (clearedRemoteDefault && !('vendor' in normalizedPatch) && next.localBuiltinVendor) {
     next.vendor = next.localBuiltinVendor;
   }
+  if (!next.pluginEngine) {
+    next.pluginEngineSourcePinned = false;
+  }
+  if (
+    'sourcePinned' in normalizedPatch &&
+    normalizedPatch.sourcePinned === false &&
+    next.remoteModelChoice &&
+    !('remoteModelChoice' in normalizedPatch)
+  ) {
+    next.remoteModelChoice = { ...next.remoteModelChoice, sourcePinned: false };
+    next.sourcePinned = currentDraft.sourcePinned;
+  }
   // 换目标设备(含本机 ↔ 被控设备、被控设备 A ↔ B)→ 丢掉 Worker 富配置,只留
   // enabled + worker。model / providerId / effort / fast 都是**设备作用域**的:被控端
   // 装的模型目录、连的供应商都是它自己那一套,原样透传过去会撞被控端 main 的精确
@@ -1274,6 +1296,38 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   currentDraft = next;
   scheduleWrite({ preserveStoredWorktreePreference: true, preserveStoredDefaultTuplePreference: false });
   emit();
+}
+
+/**
+ * 仅在合入跨窗口持久状态后、当前远程内置来源（或非持久远程 Agent 设备）仍属于本次确认失效的设备时才清理并恢复原本机默认。
+ * 若另一窗口已切到其他可用设备或本机模型，只收敛内存视图，不覆写新选择。
+ */
+export function clearUnavailableRemoteAgentDevice(expectedDeviceId: string): boolean {
+  const targetDeviceId = expectedDeviceId.trim();
+  if (!targetDeviceId) return false;
+  rebaseStoredDefaultTuplePreference();
+  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  const matchesRemoteChoice = isLocalTaskDraft && currentDraft.remoteModelChoice?.deviceId === targetDeviceId;
+  const matchesAgentDevice = currentDraft.agentDeviceId === targetDeviceId;
+  if (!matchesRemoteChoice && !matchesAgentDevice) {
+    return false;
+  }
+  const next: NewMakerDraft = {
+    ...currentDraft,
+    ...(matchesAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
+  };
+  if (matchesRemoteChoice) {
+    delete next.remoteModelChoice;
+    next.agentDeviceId = null;
+    next.agentDeviceName = null;
+    if (next.localBuiltinVendor) {
+      next.vendor = next.localBuiltinVendor;
+    }
+  }
+  currentDraft = next;
+  scheduleWrite({ preserveStoredWorktreePreference: true, preserveStoredDefaultTuplePreference: false });
+  emit();
+  return true;
 }
 
 /**
@@ -1300,6 +1354,7 @@ export function clearUnavailableRemotePluginEngine(expected: {
   const next: NewMakerDraft = {
     ...currentDraft,
     pluginEngine: null,
+    pluginEngineSourcePinned: false,
   };
   if (next.localBuiltinVendor) {
     next.vendor = next.localBuiltinVendor;
@@ -1415,35 +1470,55 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
   return local?.model ? local : null;
 }
 
+/**
+ * 当前生效来源是否由用户或工具显式固定到单个供应商（不经隐式供应商路由改派）。
+ * 固定标记按来源分别保存：插件引擎绑在 `pluginEngineSourcePinned`，远程内置绑在
+ * `remoteModelChoice.sourcePinned`，本机内置绑在 `sourcePinned`，回到本机时自动恢复本机原标记。
+ */
+export function isDraftSourcePinned(
+  draft: Pick<NewMakerDraft, 'sourcePinned' | 'remoteModelChoice' | 'pluginEngine' | 'pluginEngineSourcePinned'>,
+): boolean {
+  if (draft.pluginEngine) return draft.pluginEngineSourcePinned === true;
+  if (draft.remoteModelChoice) return draft.remoteModelChoice.sourcePinned === true;
+  return draft.sourcePinned === true;
+}
+
 /** The owner-fenced Main mirror must not advertise an invalidated default as a route. */
 export function appDefaultModelRouteForDraft(draft: NewMakerDraft): BotModelRoute | undefined {
   return readAppDefaultModelRoute(draft) ?? undefined;
 }
 
-/** Capture before the async deletion. Only its successful, current-owner result may invalidate the local default slot. */
+/** Capture before the async deletion. Only its successful, current-owner result may invalidate local slots still referencing the deleted provider. */
 export function prepareAppDefaultProviderDeletion(providerId: string, ownerStamp: DataOwnerPushStamp): () => void {
   const owner = getDataOwnerGeneration();
   const isCurrent = () => owner.dataOwnerId === ownerStamp.dataOwnerId
     && owner.generation === ownerStamp.ownerGeneration
     && isDataOwnerPushStampCurrent(ownerStamp) && activeDataOwnerId === ownerStamp.dataOwnerId;
-  if (!isCurrent()) return () => {};
-  const before = getDraftForPreferenceSync();
-  const localVendor = before.localBuiltinVendor ?? before.vendor;
-  const prefs = before.lastByVendor[localVendor];
-  if (prefs.providerId !== providerId || prefs.modelSelectionPending) return () => {};
+  if (!providerId || !isCurrent()) return () => {};
   return () => {
     if (!isCurrent()) return;
     const base = getDraftForPreferenceSync();
-    const baseLocalVendor = base.localBuiltinVendor ?? base.vendor;
-    // Tuning or switching the active app default to a remote/ACP engine is not a new choice for
-    // this local slot: retain the latest effort/Fast and any active remote/ACP default, and still
-    // invalidate this deleted local source. Only a different local slot identity cancels this write.
-    if (baseLocalVendor !== localVendor
-      || base.lastByVendor[localVendor].providerId !== providerId
-      || base.lastByVendor[localVendor].model !== prefs.model) return;
-    const next = { ...base, defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
-      lastByVendor: { ...base.lastByVendor,
-      [localVendor]: { ...base.lastByVendor[localVendor], modelSelectionPending: true as const } } };
+    // Deleting a provider removes the entire source across all models and local harnesses:
+    // re-check every local built-in slot by providerId so concurrent model switches on the same
+    // deleted source or local-harness switches never leave a stale deleted fallback behind,
+    // while retaining the latest model/tuning, slots already switched to another provider, and
+    // any active remote/ACP default.
+    const nextLastByVendor: Record<MakerVendor, VendorPrefs> = { ...base.lastByVendor };
+    const changedVendors: MakerVendor[] = [];
+    for (const slotVendor of ALL_BUILTIN_VENDORS) {
+      const slot = base.lastByVendor[slotVendor];
+      if (slot.providerId === providerId && !slot.modelSelectionPending) {
+        nextLastByVendor[slotVendor] = { ...slot, modelSelectionPending: true as const };
+        changedVendors.push(slotVendor);
+      }
+    }
+    if (changedVendors.length === 0) return;
+    const next = {
+      ...base,
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+      lastByVendor: nextLastByVendor,
+    };
     // Keep the exact source for diagnostics and older clients' fail-closed admission.
     // Never turn deletion into providerId=null (implicit gateway/default routing).
     try {
@@ -1451,7 +1526,9 @@ export function prepareAppDefaultProviderDeletion(providerId: string, ownerStamp
     } catch (error) {
       // The connection is already gone: retain the fail-closed state in this window,
       // even when persistence fails, and report the incomplete deletion cleanup.
-      unpersistedProviderDeletions.set(localVendor, { ownerStamp, providerId, model: prefs.model });
+      for (const slotVendor of changedVendors) {
+        unpersistedProviderDeletions.set(slotVendor, { ownerStamp, providerId });
+      }
       currentDraft = mergeStoredTuple(defaultTuplePreferenceOf(next));
       preferenceSyncFallback = 'full-draft';
       emit();
@@ -1504,9 +1581,9 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       ...(base.vendor === 'orca' ? { vendor: 'cc' as const } : {}),
       localBuiltinVendor: preservedLocalVendor,
       pluginEngine,
+      pluginEngineSourcePinned: true,
       pluginModel: null,
       modelGroup: null,
-      sourcePinned: true,
       remoteModelChoice: undefined,
       agentDeviceId: null,
       agentDeviceName: null,
@@ -1526,9 +1603,9 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       vendor,
       localBuiltinVendor: preservedLocalVendor,
       pluginEngine: null,
+      pluginEngineSourcePinned: false,
       pluginModel: null,
       modelGroup: null,
-      sourcePinned: true,
       agentDeviceId: base.remoteHostId ? null : deviceId,
       agentDeviceName: base.remoteHostId ? null : (deviceName ?? null),
       remoteModelChoice: {
@@ -1539,6 +1616,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
         providerId: route.providerId,
         effort: route.effort as Effort,
         fastMode: route.fastMode,
+        sourcePinned: true,
       },
       defaultTupleCustomized: true,
       defaultTupleSelectionCustomized: true,
@@ -1551,6 +1629,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       vendor,
       localBuiltinVendor: normalizeLocalBuiltinVendor(vendor),
       pluginEngine: null,
+      pluginEngineSourcePinned: false,
       pluginModel: null,
       modelGroup: null,
       sourcePinned: true,
@@ -1623,7 +1702,7 @@ export function applyPluginEngineDraftRoute(route: {
     },
     pluginModel: null,
     modelGroup: null,
-    sourcePinned: false,
+    pluginEngineSourcePinned: false,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
     ...(leavesRemoteTask
       ? {

@@ -419,15 +419,15 @@ it.each([
 // controller's own device list never contains.
 describe('Agent location chosen on a controlled new-task draft', () => {
   function runLocationFallback(catalogHostDeviceId: string | undefined) {
-    const patchDraft = vi.fn();
+    const clearUnavailableRemoteAgentDevice = vi.fn();
     effect('selected agent computer is no longer selectable', {
       effectiveAgentDeviceId: 'controller-device',
       selectableDevices: [{ deviceId: 'task-device' }],
       selectableDevicesLoaded: true,
       controlledModelRoute: { catalogHostDeviceId },
-      isProviderShareAgentDeviceId, patchDraft, localAlternate: null, log: { warn: vi.fn() },
+      isProviderShareAgentDeviceId, clearUnavailableRemoteAgentDevice, localAlternate: null, log: { warn: vi.fn() },
     })();
-    return patchDraft;
+    return clearUnavailableRemoteAgentDevice;
   }
 
   it('keeps a location offered by the task computer', () => {
@@ -435,7 +435,7 @@ describe('Agent location chosen on a controlled new-task draft', () => {
   });
 
   it('still drops a location missing from the device list when this computer owns that list', () => {
-    expect(runLocationFallback(undefined)).toHaveBeenCalledWith({ agentDeviceId: null, agentDeviceName: null });
+    expect(runLocationFallback(undefined)).toHaveBeenCalledWith('controller-device');
   });
 
   it.each([
@@ -447,20 +447,20 @@ describe('Agent location chosen on a controlled new-task draft', () => {
   ])('invalidates a temporary Agent only after authoritative device removal: %o', ({ loaded, listed, clears, deviceId, catalogHostDeviceId }) => {
     const setAlternateModel = vi.fn();
     const setDlSel = vi.fn();
-    const patchDraft = vi.fn();
+    const clearUnavailableRemoteAgentDevice = vi.fn();
     effect('selected agent computer is no longer selectable', {
       effectiveAgentDeviceId: deviceId,
       localAlternate: { agentDevice: { deviceId } },
       selectableDevices: listed ? [{ deviceId, online: false }] : [],
       selectableDevicesLoaded: loaded,
       controlledModelRoute: { catalogHostDeviceId },
-      isProviderShareAgentDeviceId, patchDraft, setAlternateModel, setDlSel, forgetRemoteAlternateDraftModel: vi.fn(),
+      isProviderShareAgentDeviceId, clearUnavailableRemoteAgentDevice, setAlternateModel, setDlSel, forgetRemoteAlternateDraftModel: vi.fn(),
       log: { warn: vi.fn() },
     })();
     if (clears) {
       expect(setAlternateModel).toHaveBeenCalledWith(null);
       expect(setDlSel).toHaveBeenCalledWith(null);
-      expect(patchDraft).not.toHaveBeenCalled();
+      expect(clearUnavailableRemoteAgentDevice).not.toHaveBeenCalled();
     } else {
       expect(setAlternateModel).not.toHaveBeenCalled();
       expect(setDlSel).not.toHaveBeenCalled();
@@ -1994,7 +1994,7 @@ it('remembers an explicit remote replacement and applies the latest same-device 
     fast: false, favoriteUid: null, agentDevice });
   expect(patchDraft).toHaveBeenCalledWith({
     agentDeviceId: agentDevice.deviceId, agentDeviceName: agentDevice.name,
-    remoteModelChoice: { deviceId: agentDevice.deviceId, deviceName: agentDevice.name, vendor: 'pi', model: 'auto', providerId: 'xd', effort: 'high', fastMode: false },
+    remoteModelChoice: { deviceId: agentDevice.deviceId, deviceName: agentDevice.name, vendor: 'pi', model: 'auto', providerId: 'xd', effort: 'high', fastMode: false, sourcePinned: true },
   });
   select({ vendor: 'pi', providerId: 'xd', modelId: 'other-model', effort: 'medium',
     fast: true, favoriteUid: null, agentDevice });
@@ -2252,6 +2252,106 @@ it('preserves a newer remote ACP selection saved in another window when a stale 
     const fresh = await import('@/state/newMakerDraft');
     fresh.setNewMakerDraftOwner(ownerId);
     expect(fresh.readAppDefaultModelRoute(fresh.getDraft())).toEqual(remoteAcpOnC);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+// Review #14634 P1 (unit): existing remote built-in removal tests only ran in a single window.
+// Minimal failure: Window 1 still shows removed remote built-in computer A while Window 2 has
+// already saved computer B as default; Window 1's removal effect must rebase first and skip
+// clearing when persisted storage already points to B.
+it('preserves a newer remote built-in selection saved in another window when a stale window runs its removal effect', async () => {
+  const storeMap = new Map<string, string>();
+  const fakeWindow = {
+    localStorage: {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v); },
+      removeItem: (k: string) => { storeMap.delete(k); },
+    },
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  vi.stubGlobal('window', fakeWindow);
+  try {
+    const ownerId = 'owner-stale-remote-builtin';
+    const ownerStamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    const remoteBuiltinOnA = {
+      harness: 'claude' as const,
+      providerId: 'openai',
+      model: 'claude-sonnet-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'computer-a',
+    };
+    const remoteBuiltinOnB = {
+      harness: 'claude' as const,
+      providerId: 'openai',
+      model: 'claude-sonnet-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'computer-b',
+    };
+
+    // reset-modules: simulate Window 1 with an isolated in-memory newMakerDraft store holding computer A.
+    vi.resetModules();
+    const ownerGen1 = await import('@/contexts/dataOwnerGeneration');
+    const window1 = await import('@/state/newMakerDraft');
+    ownerGen1.setDataOwnerGeneration(ownerId, 1);
+    window1.setNewMakerDraftOwner(ownerId);
+    expect(window1.applyAppDefaultModelSelection({
+      requestId: 'req-win1-a',
+      expectedRoute: window1.readAppDefaultModelRoute(window1.getDraft()),
+      route: remoteBuiltinOnA,
+      deviceName: 'Computer A',
+      ownerStamp,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    const staleAgentDeviceInWindow1 = window1.getDraft().agentDeviceId;
+    expect(staleAgentDeviceInWindow1).toBe('computer-a');
+
+    // Window 2 loads from shared localStorage and saves computer B as the new default.
+    // reset-modules: isolate Window 2's in-memory newMakerDraft store from Window 1.
+    vi.resetModules();
+    const ownerGen2 = await import('@/contexts/dataOwnerGeneration');
+    const window2 = await import('@/state/newMakerDraft');
+    ownerGen2.setDataOwnerGeneration(ownerId, 1);
+    window2.setNewMakerDraftOwner(ownerId);
+    expect(window2.applyAppDefaultModelSelection({
+      requestId: 'req-win2-b',
+      expectedRoute: remoteBuiltinOnA,
+      route: remoteBuiltinOnB,
+      deviceName: 'Computer B',
+      ownerStamp,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(window2.readAppDefaultModelRoute(window2.getDraft())).toEqual(remoteBuiltinOnB);
+
+    // Window 1's removal effect still sees stale computer-a missing from selectableDevices (only computer-b is selectable).
+    effect('selected agent computer is no longer selectable', {
+      effectiveAgentDeviceId: staleAgentDeviceInWindow1,
+      selectableDevices: [{ deviceId: 'computer-b' }],
+      selectableDevicesLoaded: true,
+      controlledModelRoute: { catalogHostDeviceId: undefined },
+      isProviderShareAgentDeviceId,
+      localAlternate: null,
+      clearUnavailableRemoteAgentDevice: window1.clearUnavailableRemoteAgentDevice,
+      log: { warn: vi.fn() },
+    })();
+
+    // Window 1 converges to computer-b and does not wipe computer-b from memory or shared localStorage.
+    expect(window1.getDraft().agentDeviceId).toBe('computer-b');
+    expect(window1.getDraft().remoteModelChoice?.deviceId).toBe('computer-b');
+    expect(window1.readAppDefaultModelRoute(window1.getDraft())).toEqual(remoteBuiltinOnB);
+    const persisted = JSON.parse(storeMap.get(`${window1.__STORAGE_KEY}:${encodeURIComponent(ownerId)}`) ?? '{}');
+    expect(persisted.remoteModelChoice?.deviceId).toBe('computer-b');
+
+    // A fresh window loading persisted storage still sees computer-b.
+    // reset-modules: verify persisted storage truth on reload after Window 1's stale effect ran.
+    vi.resetModules();
+    const fresh = await import('@/state/newMakerDraft');
+    fresh.setNewMakerDraftOwner(ownerId);
+    expect(fresh.readAppDefaultModelRoute(fresh.getDraft())).toEqual(remoteBuiltinOnB);
   } finally {
     vi.unstubAllGlobals();
   }

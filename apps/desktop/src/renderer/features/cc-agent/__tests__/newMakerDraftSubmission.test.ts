@@ -233,8 +233,9 @@ async function submit(options: {
   routeTaskEffort?: { key: string; effort: string };
   /** 这台电脑的路由配置里有供应商路由展开出来的路由；草稿没有记着任何路由。 */
   sourceRoutes?: ModelGroupsConfig;
-  /** 用户或工具显式固定到单个来源时的 draft.sourcePinned 标记。 */
+  /** 用户或工具显式固定到单个来源时的 draft 快照或 sourcePinned 标记。 */
   sourcePinned?: boolean;
+  sourcePinnedDraft?: Pick<draftStore.NewMakerDraft, 'sourcePinned' | 'remoteModelChoice' | 'pluginEngine' | 'pluginEngineSourcePinned'>;
   /** 草稿那台电脑的模型目录读到哪一步；默认 ready。 */
   remoteModelListStatus?: 'ready' | 'loading' | 'error';
   rememberedPluginEngineDeviceId?: string;
@@ -426,13 +427,19 @@ async function submit(options: {
     controlledModelRoute: { catalogHostDeviceId: options.catalogHostDeviceId },
     // 没选模型组的用例：发送路径不解析、不写说明、不记绑定。
     activeModelGroup: options.modelGroupRoute && !options.sourceRoutes ? { type: 'route', id: 'r1' } : null,
-    // 草稿直接选着供应商路由成员的模型、没记路由：沿用生产 sourceRoutesImplicit 判据(含 draft.sourcePinned)。
+    // 草稿直接选着供应商路由成员的模型、没记路由：沿用生产 sourceRoutesImplicit + isDraftSourcePinned 判据。
     sourceRoutesImplicit: runInNewContext(sourceRoutesImplicitCode, {
       modelGroupsAllowed: !!options.sourceRoutes && !options.deviceId,
       effectiveRemoteHostId: options.remoteHostId ?? null,
       activePluginModel: options.pluginRoute ? { pluginId: 'router' } : null,
       dlPluginEngine: options.dlPluginEngine ?? null,
-      draft: { sourcePinned: options.sourcePinned ?? false },
+      isDraftSourcePinned: draftStore.isDraftSourcePinned,
+      draft: options.sourcePinnedDraft ?? {
+        sourcePinned: options.sourcePinned ?? false,
+        remoteModelChoice: undefined,
+        pluginEngine: null,
+        pluginEngineSourcePinned: false,
+      },
     }),
     modelGroupsConfig: options.sourceRoutes ?? { routes: [] },
     implicitSourceRouteSelection,
@@ -1305,7 +1312,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
         draftStore.__reloadForTest();
         draftStore.setNewMakerDraftOwner(ownerScope.dataOwnerId);
         const reloaded = draftStore.getDraft();
-        expect(reloaded.sourcePinned).toBe(true);
+        expect(draftStore.isDraftSourcePinned(reloaded)).toBe(true);
+        expect(reloaded.sourcePinned).toBe(false);
         expect(reloaded.modelGroup).toBeNull();
         expect(reloaded.agentDeviceId).toBe('computer-a');
 
@@ -1325,7 +1333,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           entry,
           sourceRoutes,
           modelGroupRoute: routePrefersB,
-          sourcePinned: reloaded.sourcePinned,
+          sourcePinnedDraft: reloaded,
           agentDeviceId: reloaded.agentDeviceId ?? undefined,
           providerId: reloaded.remoteModelChoice?.providerId ?? providerId,
           model: reloaded.remoteModelChoice?.model ?? modelId,
@@ -1340,6 +1348,108 @@ describe('homepage submission to Main admission and first-message handoff', () =
           providerId,
           agentDeviceId: 'computer-a',
         });
+      } finally {
+        draftStore.__resetForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  // Review #14634 P2 (unit): after a tool pins a remote built-in or ACP default and that remote
+  // target is removed after reload, returning to the local Codex model must restore the local
+  // model's original pinned/unpinned flag so both normal send and goal task either resume implicit
+  // provider routing (when originally unpinned) or stay pinned (when originally pinned).
+  it.each([
+    { entry: 'send' as const, remoteKind: 'remote-builtin' as const, localInitiallyPinned: false },
+    { entry: 'goal' as const, remoteKind: 'remote-builtin' as const, localInitiallyPinned: false },
+    { entry: 'send' as const, remoteKind: 'remote-acp' as const, localInitiallyPinned: false },
+    { entry: 'goal' as const, remoteKind: 'remote-acp' as const, localInitiallyPinned: false },
+    { entry: 'send' as const, remoteKind: 'remote-builtin' as const, localInitiallyPinned: true },
+    { entry: 'goal' as const, remoteKind: 'remote-acp' as const, localInitiallyPinned: true },
+  ])(
+    'restores local implicit routing ($entry / $remoteKind / localPinned=$localInitiallyPinned) after removing remote target',
+    async ({ entry, remoteKind, localInitiallyPinned }) => {
+      const storage = new Map<string, string>();
+      vi.stubGlobal('window', { localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      } });
+      const owner = await import('@/contexts/dataOwnerGeneration');
+      const ownerScope = { dataOwnerId: 'restore-pin-owner', ownerGeneration: 33 };
+      owner.setDataOwnerGeneration(ownerScope.dataOwnerId, ownerScope.ownerGeneration);
+      draftStore.__resetForTest();
+      try {
+        draftStore.setNewMakerDraftOwner(ownerScope.dataOwnerId);
+        draftStore.patchVendorPrefs('codex', { model: modelId, providerId });
+        draftStore.switchVendor('codex');
+        draftStore.patchDraft({ sourcePinned: localInitiallyPinned });
+
+        const remoteRoute = remoteKind === 'remote-builtin'
+          ? { harness: 'claude' as const, model: 'claude-sonnet-5', providerId: 'remote-src', effort: 'high', fastMode: false, agentDeviceId: 'computer-a' }
+          : { harness: 'acp' as const, model: 'acp-model-1', providerId: 'acp-plugin:demo:engine', effort: '', fastMode: false, agentDeviceId: 'computer-a' };
+        expect(draftStore.applyAppDefaultModelSelection({
+          requestId: `pin-${entry}-${remoteKind}-${String(localInitiallyPinned)}`,
+          expectedRoute: draftStore.readAppDefaultModelRoute(draftStore.getDraft()),
+          route: remoteRoute,
+          ...(remoteKind === 'remote-builtin' ? { deviceName: 'Computer A' } : {}),
+          ownerStamp: ownerScope,
+          expiresAt: Date.now() + 5000,
+        })).toBe(true);
+
+        draftStore.__reloadForTest();
+        draftStore.setNewMakerDraftOwner(ownerScope.dataOwnerId);
+        if (remoteKind === 'remote-builtin') {
+          expect(draftStore.clearUnavailableRemoteAgentDevice('computer-a')).toBe(true);
+        } else {
+          expect(draftStore.clearUnavailableRemotePluginEngine({
+            deviceId: 'computer-a',
+            providerId: 'acp-plugin:demo:engine',
+            modelId: 'acp-model-1',
+          })).toBe(true);
+        }
+        const restored = draftStore.getDraft();
+        expect(restored.vendor).toBe('codex');
+        expect(draftStore.isDraftSourcePinned(restored)).toBe(localInitiallyPinned);
+
+        const sourceRoutes: ModelGroupsConfig = { routes: [{
+          id: 'src:local-codex', name: modelId, strategy: 'order', parent: { id: 'merged-local', name: 'Merged Local' },
+          candidates: [
+            { agentKind: 'codex', providerId: 'local-b', model: modelId },
+            { agentKind: 'codex', providerId, model: modelId },
+          ],
+        }] };
+        const routePrefersLocalB: ModelGroupResolveResult = {
+          outcome: 'routed', groupName: 'Merged Local', modelName: modelId, sourceName: 'Local B',
+          route: { agentKind: 'codex', model: modelId, providerId: 'local-b' },
+          why: 'order', quota: null, trace: [], decisionId: 'prefer-local-b',
+        };
+        const makeCodexProvider = (id: string) => {
+          const item = provider(id, ['medium']);
+          item.agents = ['codex'];
+          item.models = { ...item.models, codex: item.models.pi };
+          return item;
+        };
+        const codexProviders = [makeCodexProvider(providerId), makeCodexProvider('local-b')];
+        const result = await submit({
+          entry,
+          agentKind: 'codex',
+          sourceRoutes,
+          modelGroupRoute: routePrefersLocalB,
+          sourcePinnedDraft: restored,
+          providerId,
+          model: modelId,
+          providers: codexProviders,
+          backendProviders: codexProviders,
+        });
+        expect(result.errors).toEqual([]);
+        if (localInitiallyPinned) {
+          expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+          expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentKind: 'codex', providerId, model: modelId });
+        } else {
+          expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'src:local-codex' }, expect.anything());
+          expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentKind: 'codex', providerId: 'local-b', model: modelId });
+        }
       } finally {
         draftStore.__resetForTest();
         vi.unstubAllGlobals();
