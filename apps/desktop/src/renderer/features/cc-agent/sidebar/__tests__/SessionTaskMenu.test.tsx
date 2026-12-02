@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   host: vi.fn(),
   rowClick: vi.fn(),
   rename: vi.fn(),
+  pin: vi.fn(),
+  unarchive: vi.fn(),
   account: vi.fn(),
   closeLink: vi.fn(),
   openLink: vi.fn(),
@@ -23,6 +25,7 @@ const state = vi.hoisted(() => ({
   removeDevice: vi.fn(),
   writeClipboard: vi.fn(),
   setMuted: vi.fn(),
+  markRead: vi.fn(async () => {}),
   installed: [] as InstalledGhost[],
   listGhosts: vi.fn(),
   ghostsChanged: vi.fn(),
@@ -37,6 +40,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { removeDevice: state.removeDevice, getDeviceName: () => undefined },
   isRemoteDeviceMarkedDisconnected: () => false,
+  getSessionDeviceId: () => undefined,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner', isAuthenticated: true }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -64,9 +68,9 @@ function Harness({ target = session, blocked = false, snooze = false }: { target
           snoozeAction={snooze ? { snooze: async () => {}, saving: false } : undefined}
           returnFocus={() => trigger.current?.focus()}
           onRename={state.rename}
-          onPin={vi.fn()}
+          onPin={state.pin}
           onArchive={vi.fn()}
-          onUnarchive={vi.fn()}
+          onUnarchive={state.unarchive}
           onDelete={vi.fn()}
           onOpenInNewWindow={vi.fn()}
           move={target.status === 'active' ? slot('move') : null}
@@ -109,12 +113,24 @@ beforeEach(() => {
   state.setMuted.mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: state.writeClipboard } });
   Object.assign(window, {
-    electronAPI: { sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
+    electronAPI: { notificationClearSessionAttention: state.markRead, sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
       ghosts: { listSync: state.listGhosts, onChanged: state.ghostsChanged,
         runtimePlugins: state.runtimePlugins, listControlPointCandidates: state.candidates } },
   });
 });
 afterEach(cleanup);
+
+// Unit: an unavailable plugin page still has native task management, including
+// explicit acknowledgement by Session ID. Its unused Agent entries stay hidden.
+it('marks an archived plugin task read through the native Session receipt', async () => {
+  render(<Harness target={{ ...session, source: 'plugin-page', status: 'archived' }} />);
+  await act(async () => openMenu());
+  expect(labels()).toContain('openInNewWindow');
+  expect(labels()).not.toContain('export');
+  expect(state.markRead).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markRead' }));
+  expect(state.markRead).toHaveBeenCalledExactlyOnceWith('task', 'explicit');
+});
 
 // Unit, production menu/dialog: #9803 added an entry to every local task even
 // without a relevant plugin. A saved selection must remain clearable after uninstall.
@@ -263,6 +279,17 @@ it('keeps restore and delete last for archived tasks and does not expose sharing
   render(<Harness target={{ ...session, status: 'archived' }} />);
   openMenu();
   expect(labels()).toEqual(['rename', 'tags', 'taskPlugins', 'copy', 'export', 'unarchive', 'delete']);
+});
+
+// Unit regression for #13968: an archived pin must be removable without restoring the task.
+it.each([false, true])('respects writeBlocked=%s when unpinning an archived task', (blocked) => {
+  render(<Harness target={{ ...session, status: 'archived', pinnedAt: '2026-09-23' }} blocked={blocked} />);
+  openMenu();
+  const unpin = screen.getByRole('menuitem', { name: 'unpin' });
+  expect(unpin.getAttribute('aria-disabled') === 'true').toBe(blocked);
+  fireEvent.click(unpin);
+  expect(state.pin).toHaveBeenCalledTimes(blocked ? 0 : 1);
+  expect(state.unarchive).not.toHaveBeenCalled();
 });
 
 it('offers guests the task link and leave action without owner controls or separators', () => {
@@ -500,4 +527,52 @@ it('does not reopen custom snooze after remote write access recovers', async () 
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   view.rerender(<Harness target={target} snooze />);
   expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+// Unit regression: overflow-y-auto alone on data-task-menu-scroll computes overflow-x:auto,
+// so -mx-1 DropdownMenuSeparators inside it triggered a 16px transparent horizontal scrollbar
+// below the last scroll item (openInNewWindow) and clipped separator edges.
+// Also verifies active-task shortcut hints appear only when enabled and follow live appShortcuts.
+it('prevents horizontal scrollbar bleed in the scroll region and shows active-task shortcuts', () => {
+  const { rerender } = render(<Harness />);
+  openMenu();
+  const scroller = document.querySelector('[data-task-menu-scroll]') as HTMLElement;
+  expect(scroller).toBeTruthy();
+  expect(scroller.className).toContain('overflow-x-hidden');
+  expect(scroller.className).toContain('-mx-1');
+  expect(scroller.className).toContain('px-1');
+
+  // With showActiveTaskShortcuts enabled, archive & delete receive live default shortcuts
+  // and the tags slot callback receives the edit-task-tags shortcut.
+  const tagsSlot = vi.fn((shortcut: string | undefined) => (
+    <DropdownMenuItem>{shortcut ? `tags:${shortcut}` : 'tags'}</DropdownMenuItem>
+  ));
+  rerender(
+    <MemoryRouter>
+      <DropdownMenu open>
+        <DropdownMenuTrigger>More</DropdownMenuTrigger>
+        <SessionTaskMenu
+          session={session}
+          open
+          writeBlocked={false}
+          showActiveTaskShortcuts
+          archiveShortcutEnabled
+          returnFocus={() => {}}
+          onRename={state.rename}
+          onPin={state.pin}
+          onArchive={vi.fn()}
+          onUnarchive={state.unarchive}
+          onDelete={vi.fn()}
+          onOpenInNewWindow={vi.fn()}
+          move={null}
+          tags={tagsSlot}
+          copy={<DropdownMenuItem>copy</DropdownMenuItem>}
+          exportShare={null}
+        />
+      </DropdownMenu>
+    </MemoryRouter>,
+  );
+  expect(tagsSlot).toHaveBeenCalledWith(expect.stringMatching(/T$/));
+  expect(screen.getByRole('menuitem', { name: 'archived' }).textContent).toMatch(/E$/);
+  expect(screen.getByRole('menuitem', { name: 'delete' }).textContent).toMatch(/⌫|Backspace/);
 });

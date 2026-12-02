@@ -101,6 +101,8 @@ async function writeProjectInfo(
     )
       throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   };
+  const preSend = authorization?.kind === 'host' ? authorization.preSend : undefined;
+  const dispatchGuard: [preSend?: () => void] = preSend ? [preSend] : [];
   assertCurrent();
   const automaticCreation =
     body.create === true && (body.projectKey === 'local:' || !!body.repositoryUrl);
@@ -285,7 +287,7 @@ async function writeProjectInfo(
           'Upload a project image instead of referring to another image',
         );
       if (isProjectImageDraft(icon))
-        icon = await importProjectIcon(icon, projectKey, assertCurrent);
+        icon = await importProjectIcon(icon, projectKey, assertCurrent, ...dispatchGuard);
       assertCurrent();
       const previousAliases = body.create ? await core.listProjectAliases() : [];
       const previousName =
@@ -322,6 +324,7 @@ async function writeProjectInfo(
           await core.upsertProjectAlias(projectKey, changes.name, process.platform, {
             client: getDbClient(),
             assertCurrent,
+            ...(preSend && { preSend }),
           });
           nameWritten = true;
         }
@@ -333,12 +336,13 @@ async function writeProjectInfo(
               Date.now(),
               process.platform,
               getDbClient(),
+              ...dispatchGuard,
             ))
           )
             throwIpcError('INVALID_PARAMS', 'Could not register project directory');
           registered = true;
           assertCurrent();
-          await restoreLocalProjectVisibility(projectKey.slice(6), owner);
+          await restoreLocalProjectVisibility(projectKey.slice(6), owner, assertCurrent);
         }
       } catch (error) {
         assertCurrent();
@@ -346,20 +350,22 @@ async function writeProjectInfo(
           await core.upsertProjectAlias(projectKey, previousName, process.platform, {
             client: getDbClient(),
             assertCurrent,
+            ...(preSend && { preSend }),
           });
-        if (registered && !previouslyRegistered) await removeRecentWorkdir(projectKey.slice(6));
+        if (registered && !previouslyRegistered)
+          await removeRecentWorkdir(projectKey.slice(6), process.platform, ...dispatchGuard);
         if (directoriesWritten)
           await setProjectDirectories(projectKey, previousDirectories, assertCurrent);
         if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
         if ('icon' in changes)
-          await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent).catch(
+          await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent, ...dispatchGuard).catch(
             () => {},
           );
         throw error;
       }
       // Reference cleanup is best effort: a committed profile must not appear to have failed.
       if ('icon' in changes)
-        await releasePreviousProjectImages(projectKey, icon, assertCurrent).catch(() => {});
+        await releasePreviousProjectImages(projectKey, icon, assertCurrent, ...dispatchGuard).catch(() => {});
     },
   );
   assertCurrent();

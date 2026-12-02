@@ -235,6 +235,8 @@ export interface DeviceLinkDeviceView {
   online: boolean;
   busy: boolean;
   remoteControlEnabled: boolean;
+  /** Optional remote desktop switch; absent on older clients/servers. */
+  remoteDesktopEnabled?: boolean;
   /** 本机是否允许主动控制该目标设备(控制端本地偏好)。 */
   controlEnabled: boolean;
   isSelf: boolean;
@@ -271,10 +273,12 @@ export interface DeviceLinkAgentNetPeerRouteView {
   /** 本机对该设备的选路偏好:auto(默认,自动选最快)/ direct / relay。 */
   pathPreference?: DeviceLinkPeerPathPreference;
   /**
-   * 对方那台设备到中转走 UDP 还是 WebSocket(对方经 Agent-Net 控制流告诉本机，2026-11-27)。经中转时拓扑图
-   * 在通往它的线上写这一段;对方是旧版、还没说时不给。
+   * 对方那台设备到中转走 UDP、WebSocket，或经 WebRTC TURN 中继（对方经 Agent-Net 控制流告诉本机）。
+   * 经中转时拓扑图在通往它的线上写这一段；对方是旧版、还没说时不给。
    */
-  peerRelayVia?: 'udp' | 'websocket';
+  peerRelayVia?: 'udp' | 'websocket' | 'webrtc';
+  /** 直连段底层传输协议（例如浏览器直连走 WebRTC DataChannel 时为 `'webrtc'`，缺省按原生 UDP）。 */
+  directTransport?: 'udp' | 'webrtc';
 }
 
 /** 跨账号供应商分享在 Agent-Net 上的纯内存路由快照（不触发建链、探测或发包）。 */

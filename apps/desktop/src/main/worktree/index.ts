@@ -52,6 +52,7 @@ export {
   reconcileWorktreesForDeletedSessions,
 } from './sessionRemovalRecycle';
 export { reconcilePendingSafeDirectoryCleanups } from './WorktreeManager';
+export { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from './multiboxAutoUpdate';
 export { configureWorktreeStoreDbSync } from './worktreeStoreCore.js';
 export {
   getWorktreeRestoreStatus,
@@ -115,11 +116,32 @@ export function registerWorktreeIpc(
     return readWorkspaceClutterSummary(baseRepo);
   });
 
-  ipcMain.handle('worktree:create', (_e, req: CreateWorktreeReq) => {
+  ipcMain.handle('worktree:create', (event, req: CreateWorktreeReq) => {
     const context = getDeviceLinkInvokeContext();
+    let lastEmitAt = 0;
+    let lastPhase: string | undefined;
+    let lastPercent: number | undefined;
+    const onProgress =
+      !isDeviceLinkInvoke() && req?.sessionId
+        ? (progress: import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress) => {
+            if (event.sender.isDestroyed()) return;
+            const now = Date.now();
+            const phaseChanged = progress.phase !== lastPhase;
+            const completed = progress.percent === 100 && lastPercent !== 100;
+            if (!phaseChanged && !completed && now - lastEmitAt < 500) return;
+            lastEmitAt = now;
+            lastPhase = progress.phase;
+            lastPercent = progress.percent;
+            event.sender.send(WORKTREE_PROVISIONING_CHANNELS.CREATE_PROGRESS, {
+              sessionId: req.sessionId,
+              progress,
+            });
+          }
+        : undefined;
     // Experience routing only: mobile/unknown controllers keep using their local ref.
     return WorktreeManager.createWorktree(req, {
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
+      ...(onProgress ? { onProgress } : {}),
     });
   });
 

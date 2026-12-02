@@ -15,6 +15,8 @@ import {
   type CloudSettingsDomain,
 } from '../../../../shared/cloudSettings';
 import { SETTINGS_DISPLAY_LOCALES } from '../../../../shared/settingsReadCatalog';
+import { CLOUD_SETTINGS_LOCALES } from '../../../../shared/settingsEditableCatalog';
+import { languageSettings } from '../../../components/settings/LanguageSection.settings-search';
 import {
   CLOUD_SETTINGS_ALL_SECTIONS,
   CLOUD_SETTINGS_VISIBILITY,
@@ -377,10 +379,15 @@ describe('shared native cloud settings', () => {
       });
       return screen.getAllByRole('option').map((option) => option.textContent);
     };
+    const baseLanguageValues = new Set<string>(CLOUD_SETTINGS_LOCALES);
+    const baseMenus = languageSettings.language.options
+      .filter((option) => baseLanguageValues.has(option.value))
+      .map((option) => option.labelKey);
+    const listedMenus = languageSettings.language.options
+      .filter((option) => !baseLanguageValues.has(option.value))
+      .map((option) => option.labelKey);
     setup();
-    expect(await menu()).toEqual(
-      ['system', 'en', 'zh-CN', 'zh-TW', 'ja', 'ko'].map((l) => `settings.language.options.${l}`),
-    );
+    expect(await menu()).toEqual(baseMenus);
     cleanup();
     setup((client) => {
       const read = client.read;
@@ -397,11 +404,7 @@ describe('shared native cloud settings', () => {
             : s,
         );
     });
-    expect((await menu()).slice(6)).toEqual(
-      ['es', 'fr', 'de', 'pt-PT', 'pt-BR', 'classical'].map(
-        (l) => `settings.language.options.${l}`,
-      ),
-    );
+    expect((await menu()).slice(baseMenus.length)).toEqual(listedMenus);
   });
   // The instance may use a display language outside the cloud wire.
   it('sends an unrepresentable instance language to the cloud desktop', async () => {

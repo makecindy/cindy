@@ -1,30 +1,64 @@
 ---
 id: keyboard-shortcuts
 title: Keyboard shortcuts and accessories
-summary: Settings > Keyboard Shortcuts lists Cindy's default shortcuts and lets you rebind, clear, or reset them; Accessories sets up Work Louder keyboards and Xbox, PlayStation, Switch, or generic game controllers.
+summary: Settings > Keyboard Shortcuts groups Cindy's shortcuts with search, filtering, direct keycap editing, one-click conflict replacement, terminal Ctrl priority, and Accessories setup for Work Louder keyboards and game controllers.
 ---
-Open **Settings > Keyboard Shortcuts** to see and change Cindy's app shortcuts. Below, **Mod** means ⌘ on macOS and Ctrl on Windows / Linux.
+Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live shortcut cheatsheet) to view and customize Cindy's app shortcuts. Below, **Mod** means ⌘ on macOS and Ctrl on Windows / Linux.
 
-**Default shortcuts:**
+**Navigation & Command Palette:**
 
+- **Command palette** — Mod+K (search tasks and commands; type `>` for commands only)
+- **Run command** — Mod+Shift+P (open the command palette in command mode)
 - **New session** — Mod+N
-- **Toggle sidebar** — Mod+B
+- **Search tasks** — Mod+Shift+K (expand and focus sidebar search)
+- **Toggle Task Inbox** — Mod+I
+- **Previous / Next task in list** — Alt+↑ / Alt+↓ (Option on macOS; yields inside code editors)
+- **Next task needing attention** — Mod+U
+- **Previous / Next task (history)** — macOS: ⌘[ / ⌘]; Windows / Linux: Alt+← / Alt+→
+- **Quick switch to visible tasks 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
+- **Keyboard shortcut cheatsheet** — Mod+/
+- **Open settings** — ⌘, (macOS)
+
+**Task Actions:**
+
+- **Archive or complete task** — Mod+E (marks the current task complete in Task Inbox mode, or archives it in the regular task list; both support Undo)
+- **Snooze task** — Mod+Shift+H (opens a keyboard-navigable snooze picker)
+- **Edit task tags** — Mod+T
+- **Delete task** — Mod+Shift+Backspace (always confirms before deleting)
+- Optional (unset by default, bindable in Settings or callable from the Command Palette): **Pin or unpin task**, **Rename task**, **Mute or unmute notifications**, **Continue in new task**, **Copy session link**, **Copy conversation as Markdown**, **Open task in new window**
+
+**Composer & Model:**
+
+- **Focus message composer** — Mod+J
+- **Switch model** — Mod+.
 - **Cycle permission mode** — Shift+Tab (while the message box is focused)
+- Optional (unset by default): **Toggle Plan mode**, **Toggle Fast mode**, **Increase reasoning effort**, **Decrease reasoning effort**
+
+**Workspace & Panels:**
+
+- **Toggle sidebar** — Mod+B
+- **Toggle right sidebar** — Mod+Shift+B
+- **Open terminal** — Ctrl+` (opens or focuses the right-sidebar terminal; works even while the terminal is focused)
+- **Toggle review panel** — Mod+D (yields inside code editors)
+- **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
-- **Open terminal** — Ctrl+` (opens a terminal in the right sidebar, or focuses the existing one)
-- **Find in page** — Mod+F
-- **Search in project** — Mod+Shift+F (while browsing documents)
-- **Zoom in / Zoom out / Reset zoom** — Windows / Linux: Ctrl+= / Ctrl+- / Ctrl+0. On macOS, zoom uses the standard View menu shortcuts and isn't listed here.
-- Built-in browser: **Focus address bar** Mod+L, **Browser back** / **Browser forward** Alt+← / Alt+→ (Option on macOS), **Reload page** Mod+R or F5
+- **Screenshot (Global)** — macOS: ⌃⇧A; Windows / Linux: Alt+Shift+A
+- **Close tab or window** — Mod+W (system default, read-only; closes the active right-panel tab when focused there, otherwise closes the window on macOS)
+- **Zoom in / Zoom out / Reset zoom** — Windows / Linux: Ctrl+= / Ctrl+- / Ctrl+0
+- Optional (unset by default): **Switch split pane**, **Open browser tab**
 
-These also work but aren't shown on the page: Mod+1 … Mod+9 jump to the first nine visible sessions in the sidebar; Mod+S saves the document you're editing; Mod+W closes the active right sidebar tab when focus is there (on macOS it otherwise closes the window); ⌘, opens Settings on macOS.
+**Documents & Built-in Browser:**
 
-**Changing a shortcut:**
+- **Find in page** — Mod+F; **Search in project** — Mod+Shift+F; **Save file** — Mod+S
+- Built-in browser: **Focus address bar** Mod+L, **Browser back / forward** Alt+← / Alt+→, **Reload page** Mod+R or F5
 
-- Click the pencil on a row, press the new key combination, or click **Cancel**. The trash button removes the binding (the row shows **Not set**).
-- Cindy rejects combinations that can't be used, are **Reserved by the operating system**, conflict with another Cindy shortcut (it names which one), or conflict with the voice input shortcut.
-- A changed row gets **Reset to default**; **Reset all to defaults** appears at the top once anything is customized.
-- Other shortcuts live elsewhere: the voice input shortcut is in **Settings > Voice Input** (see the voice input topic), and the send key (**Use ⌘↵ to send**) is under **Settings > General > Message input**.
+**Customizing shortcuts & Terminal compatibility:**
+
+- Click any shortcut badge directly to record a new combination, or click the trash button to clear it (showing **Click to set**).
+- If a new key conflicts with another rebindable Cindy shortcut, an inline bar lets you **Replace binding**, **Record again**, or **Cancel** in one click.
+- Existing custom bindings and voice input shortcuts always take priority; newly added default shortcuts automatically yield rather than overwriting your setup.
+- Under **Terminal & Related Input**, **Let built-in terminal receive Ctrl shortcuts first** is on by default so Shell, Vim, and Tmux keys (Ctrl+B/C/E/K/N/F/R) stay inside the terminal while `Ctrl+`` still toggles the terminal panel.
+- Other shortcuts live in **Settings > Voice Input** and **Settings > General > Message input**.
 
 **Accessories (keyboards and controllers):**
 

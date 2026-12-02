@@ -25,12 +25,16 @@ export const WECHAT_INTERACTION_CONFIRM_TIMEOUT_MS = 30 * 60 * 1_000;
 export function createWechatTurnPermissionPolicy(
   taskId: string,
   options?: {
+    isOwner?: boolean;
     onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   },
 ): TurnPermissionPolicy {
   return {
     origin: { kind: 'im', channel: 'wechat', taskId },
-    autoReviewContext: { requesterAuthority: 'unknown', source: 'direct' },
+    autoReviewContext: {
+      requesterAuthority: options?.isOwner === true ? 'owner' : options?.isOwner === false ? 'guest' : 'unknown',
+      source: 'direct',
+    },
     confirmationSurface: 'channel',
     confirmationTimeoutMs: WECHAT_INTERACTION_CONFIRM_TIMEOUT_MS,
     ...(options?.onInteractionStateChange

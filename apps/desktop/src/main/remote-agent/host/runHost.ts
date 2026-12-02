@@ -124,6 +124,7 @@ import {
   type RemoteAgentControllerTrust,
 } from './guestIsolation';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
+import { createProviderToolResultsInterceptor } from './providerToolResults';
 import { hostSessionIdFor } from './sessionIdentity.js';
 export { hostSessionIdFor } from './sessionIdentity.js';
 
@@ -205,6 +206,8 @@ export interface HostedStartInput {
   guestProvider?: { providerId: string; modelIds: string[]; routeToken: string };
   /** 控制端提供了托管 Skill：Agent 只用这些(Claude Code 的插件目录在影子目录里)，不加载本机的。 */
   controllerManagedSkills?: { claudePluginRoots: string[] };
+  /** 进程内回调：记录本机 Claude Code 子进程实际使用的 CLAUDE_CONFIG_DIR(含多账号 profile)。 */
+  onClaudeConfigDir?: (configDir: string) => void;
 }
 
 /** 一次受邀者任务的出站登记(见 RemoteAgentHostDeps.bindGuestProviderRoute)。 */
@@ -368,6 +371,14 @@ export interface RemoteAgentHostDeps {
   };
 }
 
+/**
+ * Max concurrent + queued direct-guest mutations (`allocate`, `open`, `delegate`, `forget`, etc.)
+ * across all guest peers on this host. Sized for 65–200+ device provider groups during bursty
+ * allocation/reconnect waves while keeping queued memory strictly bounded.
+ */
+export const MAX_DIRECT_GUEST_OPERATIONS = 1024;
+const DIRECT_GUEST_QUEUE_WARN_INTERVAL_MS = 30_000;
+
 /** 受邀者任务交给的组内电脑(组所在电脑视角)。 */
 /** 一轮的用量(`meterRunUsage` 交给 recordGuestUsage / recordOwnerUsage)。 */
 export interface RunUsageRecord {
@@ -495,6 +506,8 @@ interface Run {
   groupProviderId?: string;
   id: string;
   sessionId?: string;
+  /** 恢复已有原生会话时记录的原始会话 id（启动完成前即保护对应历史文件不被淘汰）。 */
+  resumeSessionId?: string;
   controller: string;
   trust: RemoteAgentControllerTrust;
   /** 本机侧任务 id：影子目录按它存放，同一任务多次打开共用。 */
@@ -784,6 +797,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const groupSwitchRounds = new Map<string, { tried: Set<string>; at: number }>();
   /** 影子目录重建按 hostSessionId 串行：同一任务的两次打开不并发争用同一个目录。 */
   const shadowLocks = new Map<string, Promise<unknown>>();
+  /** 受邀者目录按 guestDir 名串行：任务启动与按天淘汰不并发读写或删除同一受邀者目录。 */
+  const guestHomeLocks = new Map<string, Promise<unknown>>();
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
   const limitDeviceOf = (controller: string) => parseProviderSharePeer(controller)?.deviceId ?? controller;
@@ -906,6 +921,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   const directGuestLocks = new Map<string, DirectGuestQueue>();
   let directGuestOperations = 0;
+  let directGuestQueueWarnAt: number | undefined;
+  let directGuestQueueWarnSuppressed = 0;
 
   function drainDirectGuestQueue(queue: DirectGuestQueue): void {
     if (queue.running || !queue.waiting[0]?.ready) return;
@@ -949,7 +966,26 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // Fence even a refused reservation: decoded relay opens bypass this budget.
     queue.allocation = undefined;
     if (dedupe?.kind !== 'revoke') queue.mutationEpoch += 1;
-    if (directGuestOperations >= 256) fail('REMOTE_AGENT_BUSY', 'too many pending shared task operations');
+    if (directGuestOperations >= MAX_DIRECT_GUEST_OPERATIONS) {
+      const at = now();
+      if (directGuestQueueWarnAt !== undefined && at >= directGuestQueueWarnAt
+        && at - directGuestQueueWarnAt < DIRECT_GUEST_QUEUE_WARN_INTERVAL_MS) {
+        directGuestQueueWarnSuppressed += 1;
+      } else {
+        const suppressed = directGuestQueueWarnSuppressed;
+        directGuestQueueWarnAt = at;
+        directGuestQueueWarnSuppressed = 0;
+        deps.log?.warn('remote agent direct guest operation queue is full', {
+          stage: 'queue',
+          reason: 'capacity',
+          activeCount: directGuestOperations,
+          queueCount: directGuestLocks.size,
+          limit: MAX_DIRECT_GUEST_OPERATIONS,
+          suppressed,
+        });
+      }
+      fail('REMOTE_AGENT_BUSY', 'too many pending shared task operations');
+    }
     const owner = deps.captureOwner();
     directGuestOperations += 1;
     let resolve!: (value: unknown) => void;
@@ -1234,6 +1270,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const prev = shadowLocks.get(hostSessionId) ?? Promise.resolve();
     const next = prev.then(fn, fn);
     shadowLocks.set(hostSessionId, next.then(() => undefined, () => undefined));
+    return next;
+  }
+
+  function withGuestHomeLock<T>(guestDirName: string, fn: () => Promise<T>): Promise<T> {
+    const prev = guestHomeLocks.get(guestDirName) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.then(() => undefined, () => undefined);
+    guestHomeLocks.set(guestDirName, tail);
+    void tail.finally(() => {
+      if (guestHomeLocks.get(guestDirName) === tail) guestHomeLocks.delete(guestDirName);
+    });
     return next;
   }
 
@@ -1740,8 +1787,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         await timing.measure('guest-registration', () =>
           recordGuestSession(run.controller, run.relayKey, hostSessionId, [], undefined, undefined, run.id),
         );
-        guestHome = guestHomeFor(guestScopeOf(run.controller, run.relayKey));
-        await fsp.mkdir(guestHome, { recursive: true, mode: 0o700 });
+        const guestScope = guestScopeOf(run.controller, run.relayKey);
+        const targetGuestHome = guestHomeFor(guestScope);
+        await withGuestHomeLock(controllerDir(guestScope), async () => {
+          await fsp.mkdir(targetGuestHome, { recursive: true, mode: 0o700 });
+        });
+        guestHome = targetGuestHome;
       }
       const { shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs, writableDirs, projectText, controllerManagedSkills } = await timing.measure('shadow-workspace', () =>
         withShadowLock(hostSessionId, async () => {
@@ -1760,6 +1811,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       // 虚拟工作区里注定不存在的路径查询由本机直接回答，不再逐条跨设备往返(见 execServerShortcut)。
       const shortcut = payload.virtualWorkspace ? createExecServerShortcut(shortcutLayout) : null;
       execServerStats.shortcutEnabled = shortcut !== null;
+      const claudeConfigDirs = new Set<string>();
+      if (guestHome) claudeConfigDirs.add(guestHome);
+      const toolResultsInterceptor = run.kind === 'claude-code'
+        ? createProviderToolResultsInterceptor({
+            shadowDir,
+            getClaudeConfigDirs: () => [...claudeConfigDirs],
+            isAuthorized: () => !run.closing && deps.isOwnerCurrent(run.owner)
+              && deps.isControllerAuthorized(run.controller) && delegatedRunAllowed(run),
+          })
+        : null;
       const execConns = new Set<string>();
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
@@ -1789,6 +1850,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               }
               const denial = !allowed && typeof model === 'string' ? run.guestRoute?.modelDenial?.(model) : null;
               return { status: 200, headers: [['content-type', 'application/json']], body: Buffer.from(JSON.stringify({ allowed, ...(denial ? { code: denial.code } : {}) })) };
+            }
+            if (toolResultsInterceptor && !signal.aborted) {
+              const localToolResult = await toolResultsInterceptor(request);
+              if (localToolResult) return localToolResult;
             }
             return reverseHttp(run, request, signal);
           },
@@ -1925,6 +1990,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           tunnel: { url: tunnel.url, token: tunnel.token, linkActivity: () => tunnel.linkActivity() },
           mcpServers: payload.mcpServers,
           ...(controllerManagedSkills ? { controllerManagedSkills } : {}),
+          ...(run.kind === 'claude-code'
+            ? {
+                onClaudeConfigDir: (configDir: string) => {
+                  if (configDir) claudeConfigDirs.add(configDir);
+                },
+              }
+            : {}),
           ...(payload.options.localApplication ? { localApplicationStorage: path.join(guestHomeFor(guestScopeOf(run.controller, run.relayKey)),
             'local-applications', payload.options.localApplication.storageKey, run.kind) } : {}),
           ...(run.trust === 'guest' ? { guest: true, ...(guestHome ? { guestHome } : {}), ...(guestProvider ? { guestProvider } : {}) } : {}),
@@ -4310,6 +4382,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!pluginEngine && trust === 'guest' && deps.groupRelay && providerId ? { groupProviderId: providerId } : {}),
           id: request.runId,
           sessionId: payload.sessionId,
+          ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
           authorizedModel: payload.options.model,
           acceptsImageDeliveryReceipts: payload.acceptsImageDeliveryReceipts === true,
           acceptsNativeHistoryBackup: payload.acceptsNativeHistoryBackup === true && trust === 'owner'
@@ -4549,6 +4622,24 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);
     },
+    /** 当前活跃任务占用的受邀者目录名与原生会话 id，供本机 guest-homes 按天清理避开正在使用的记录。 */
+    activeGuestScopes(): { guestDirs: Set<string>; nativeIds: Set<string> } {
+      const guestDirs = new Set<string>();
+      const nativeIds = new Set<string>();
+      for (const run of runs.values()) {
+        if (run.closedAt !== undefined && !startingRuns.has(run)) continue;
+        guestDirs.add(controllerDir(guestScopeOf(run.controller, run.relayKey)));
+        if (typeof run.resumeSessionId === 'string' && run.resumeSessionId) nativeIds.add(run.resumeSessionId);
+        if (typeof run.handle?.id === 'string' && run.handle.id) nativeIds.add(run.handle.id);
+        if (typeof run.handle?.requestSessionId === 'string' && run.handle.requestSessionId) {
+          nativeIds.add(run.handle.requestSessionId);
+        }
+        if (typeof run.sessionId === 'string' && run.sessionId) nativeIds.add(run.sessionId);
+        if (typeof run.hostSessionId === 'string' && run.hostSessionId) nativeIds.add(run.hostSessionId);
+      }
+      return { guestDirs, nativeIds };
+    },
+    withGuestHomeLock,
     /**
      * 正在运行一轮的任务的控制端(每个任务一项)：受邀者读分享目录时据此告诉它自己在本机跑着几个(供应商组的
      * 「N 个任务运行中」)。本机 Agent 的任务现问会话；转给组内电脑的按那台报来的状态。

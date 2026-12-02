@@ -1,15 +1,22 @@
 import { StyleSheet, View } from "react-native";
 import { quotaLevelFromRemaining } from "@cindy/maker-shared/quota-level";
 import { radius, useTheme } from "@/theme";
+import { QUOTA_PIE_SIZE, QuotaLeftPie } from "./QuotaLeftPie";
 
 /** Both pickers draw the real remainder, without a native minimum fill width. */
 export function ModelQuotaBar({
   remaining,
   label,
+  expiringLeft,
   testID,
 }: {
   remaining: number;
   label: string;
+  /**
+   * 混合余额里有额度快过期、还没用完：这几份平均还剩多少(%)。给了就在条的右边画一个小饼图，条让出位置，
+   * 整体仍是原来的宽度(来源页里各行的图标与标题才对得齐)。
+   */
+  expiringLeft?: number;
   testID?: string;
 }) {
   const { colors } = useTheme();
@@ -23,17 +30,24 @@ export function ModelQuotaBar({
         ? colors.quotaBarWarn
         : colors.textSecondary;
 
-  return (
+  const bar = (
     <View
       accessibilityLabel={label}
       accessibilityRole="progressbar"
       accessibilityValue={{ min: 0, max: 100, now }}
-      style={[styles.track, { backgroundColor: colors.surfaceChip }]}
+      style={[styles.track, expiringLeft !== undefined && styles.trackBesidePie, { backgroundColor: colors.surfaceChip }]}
       testID={testID}
     >
       <View
         style={[styles.fill, { width: `${now}%`, backgroundColor: fillColor }]}
       />
+    </View>
+  );
+  if (expiringLeft === undefined) return bar;
+  return (
+    <View style={styles.withPie}>
+      {bar}
+      <QuotaLeftPie percent={expiringLeft} testID={testID ? `${testID}.expiring` : undefined} />
     </View>
   );
 }
@@ -43,6 +57,15 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
     height: 3,
     overflow: "hidden",
+    width: 24,
+  },
+  trackBesidePie: {
+    width: 24 - QUOTA_PIE_SIZE - 2,
+  },
+  withPie: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: 2,
     width: 24,
   },
   fill: {

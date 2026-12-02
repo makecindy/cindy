@@ -33,7 +33,7 @@ vi.mock('../turnRunner', () => ({
   createTurnRunner: () => ({ attachSessionOutput: mocks.attach, noteChannelTurnSource: mocks.note }),
 }));
 vi.mock('../slashCommands', () => ({ createSlashHandlers: () => ({}) }));
-vi.mock('../messageHandler', () => ({ createMessageHandler: () => vi.fn() }));
+vi.mock('../messageHandler', () => ({ createMessageHandler: () => vi.fn(() => () => {}) }));
 vi.mock('../cardActionHandler', () => ({ createCardActionHandler: () => vi.fn() }));
 
 import { createImOrchestrator } from '../orchestrator';
@@ -43,6 +43,11 @@ import {
   publishProviderInitiatedTurn,
   withChannelTurnSource,
 } from '../../../maker-ipc/channelTurnSignal';
+
+import * as control from '../../../maker-ipc/register';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({ sessionControl: control });
 
 for (const channel of ['telegram', 'feishu', 'discord', 'wechat', 'wecom', 'dingtalk'] as const) {
   createImOrchestrator({

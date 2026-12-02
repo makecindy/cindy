@@ -237,6 +237,33 @@ it('discovers Host services through the common validated registry', async () => 
     expect(list).toHaveBeenCalledOnce();
   } finally { await server.close(); }
 });
+
+// Unit: read-only host diagnostics tools stay under category 'cindy' (not in plugin hostTool groups)
+// and support local and remote device queries with strict date/lines validation.
+it('registers read-only host diagnostics tools under cindy category and forwards arguments', async () => {
+  const getPluginRuntimeStatus = vi.fn(async () => ({ ok: true, scope: 'local', plugins: [] }));
+  const readHostLogs = vi.fn(async () => ({ ok: true, scope: 'remote', deviceId: 'mac-mini', entries: [], redacted: true }));
+  const server = createXdtHelperMcpServer(
+    { hostDiagnostics: { getPluginRuntimeStatus, readHostLogs } },
+    { agentKind: 'codex', workingDir: '', sessionId: 's-diag' },
+  );
+  try {
+    expect(server.hostTools.describe('get_plugin_runtime_status')).toMatchObject({ category: 'cindy' });
+    expect(server.hostTools.describe('read_host_logs')).toMatchObject({ category: 'cindy' });
+    expect(parsePayload(await server.hostTools.call('get_plugin_runtime_status', { plugin_id: 'cindy-github' })))
+      .toMatchObject({ ok: true, scope: 'local', plugins: [] });
+    expect(getPluginRuntimeStatus).toHaveBeenCalledWith(
+      { pluginId: 'cindy-github' },
+      expect.objectContaining({ sessionId: 's-diag' }),
+    );
+    expect(parsePayload(await server.hostTools.call('read_host_logs', { device: 'mac-mini', date: '2026-12-01', lines: 50, scope: 'cindy-brain', level: 'warn' })))
+      .toMatchObject({ ok: true, scope: 'remote', deviceId: 'mac-mini', redacted: true });
+    expect(parsePayload(await server.hostTools.call('read_host_logs', { date: '../bad' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(parsePayload(await server.hostTools.call('read_host_logs', { lines: 999 })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  } finally { await server.close(); }
+});
 // Unit: plugin callers have no Session; the new usage entry must use their attested
 // context and reject arbitrary owner/path/refresh parameters before touching host data.
 it('exposes read-only subscription usage to the common validated tool registry', async () => {
@@ -456,6 +483,25 @@ it.each(['fork_session', 'rewind_session'] as const)('routes %s to the existing 
 });
 
 // Unit, real shared handler: ordinary tasks and plugins need the account directory,
+// Fork parity regression: the real tool registry must carry the same request and
+// explicit target to creation/status; missing IDs cannot silently use legacy fork.
+it('carries fork recovery identity and target through the public tool', async () => {
+  const sessionHistory = vi.fn(async () => ({ ok: true as const, sessionId: 'child', forkOutcome: 'history-handoff' as const }));
+  const server = createXdtHelperMcpServer({ sessionHistory }, { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+  const request = { session_id: 'computer::source', message_client_id: 'anchor', request_id: '1262e2db-f2b9-408d-9523-ee4e4d781409',
+    target: { agentKind: 'pi', model: 'chosen', providerId: 'provider', agentDeviceId: null } };
+  expect(parsePayload(await server.hostTools.call('fork_session', request))).toMatchObject({ ok: true,
+    session_id: 'child', fork_outcome: 'history-handoff', request_id: request.request_id });
+  await server.hostTools.call('fork_session', { ...request, check_result: true });
+  expect(sessionHistory).toHaveBeenLastCalledWith({ kind: 'fork', callerSessionId: 'caller', sessionId: request.session_id,
+    messageClientId: 'anchor', requestId: request.request_id, target: request.target, checkResult: true });
+  expect(parsePayload(await server.hostTools.call('fork_session', { ...request, request_id: undefined })))
+    .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  expect(sessionHistory).toHaveBeenCalledTimes(2);
+  await server.close();
+});
+
+// Unit, real shared handler: ordinary tasks and plugins need the account directory,
 // including paused/hidden companions and stored relationships, without a bot identity.
 it('discovers the complete teammate directory through history for task and plugin callers', async () => {
   const listTeammates = vi.fn(async () => ({ ok: true as const, page: { items: [{ id: 'paused', status: 'paused', hiddenAt: 1 }],
@@ -508,7 +554,7 @@ it('exposes GitHub to all harnesses without implicit association', async () => {
       const overview = parsePayload(await client.callTool({ name: 'list_tools', arguments: {} }));
       expect(overview.categories).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'github' })]));
       const tools = parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'github' } }));
-      expect(tools.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'get_pr_status' }), expect.objectContaining({ name: 'manage_session_prs' })]));
+      expect(tools.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'get_pr_status' }), expect.objectContaining({ name: 'manage_session_prs' }), expect.objectContaining({ name: 'find_pr_sessions' })]));
       const result = parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'get_pr_status', args: { pr: { repo: 'o/r', number: 1 } } } }));
       expect(result).toMatchObject({ ok: true, head_sha: 'abc' });
       expect(call).toHaveBeenCalledExactlyOnceWith('current', 'get_pr_status', { pr: { repo: 'o/r', number: 1 } });
@@ -517,6 +563,35 @@ it('exposes GitHub to all harnesses without implicit association', async () => {
       expect(call).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }
   }
+});
+
+// Unit: the real helper registry must serve GitHub reads without a task and
+// require an explicit target for plugin association management. The harness
+// test above always binds a task. One approved plugin context is enough.
+it('lets a plugin read GitHub data and requires an explicit task for association management', async () => {
+  const call = vi.fn(async (_caller: string | undefined, method: string) => ({ ok: true, method }));
+  const server = createXdtHelperMcpServer({ github: { call } }, {
+    agentKind: 'claude-code', workingDir: '',
+    hostCaller: { kind: 'plugin', pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 },
+  });
+  const pr = { repo: 'o/r', number: 1 };
+  try {
+    for (const [tool, args] of [
+      ['get_pr_changes', { pr }],
+      ['get_pr_details', { pr, kind: 'checks' }],
+      ['find_pr_sessions', { pr }],
+    ] as const) {
+      expect(parsePayload(await server.hostTools.call(tool, args))).toMatchObject({ ok: true, method: tool });
+    }
+    call.mockClear();
+    expect(parsePayload(await server.hostTools.call('manage_session_prs', { action: 'list' })))
+      .toMatchObject({ ok: false, errorCode: 'SESSION_REQUIRED' });
+    expect(call).not.toHaveBeenCalled();
+    const args = { action: 'list', session_id: 'target' };
+    expect(parsePayload(await server.hostTools.call('manage_session_prs', args)))
+      .toMatchObject({ ok: true, method: 'manage_session_prs' });
+    expect(call).toHaveBeenLastCalledWith(undefined, 'manage_session_prs', args);
+  } finally { await server.close(); }
 });
 
 function parsePayload(result: unknown): Record<string, unknown> {
@@ -2343,4 +2418,274 @@ it('accepts plugin engine providers for account management but never a secret', 
   expect(change({ action: 'read' }, 'acp-plugin:zcode-plugin:zcode~ab12cd34').success).toBe(true);
   expect(change({ action: 'add', loginKey: 'k1', methodId: 'api-key', secret: 'sk-1' }).success).toBe(false);
   expect(change({ action: 'read' }, 'acp-plugin:zcode-plugin:ZCode').success).toBe(false);
+});
+
+// Unit, agent-user-parity.md: createXdtHelperMcpServer must forward either top-level
+// sessionUrl or history.sessionUrl into send_to_session so Desktop and standalone hosts
+// return clickable links without a follow-up get_task_digest call.
+it('wires sessionUrl from top-level or history deps into send_to_session', async () => {
+  const buildUrl = (key: string) =>
+    key.includes('::')
+      ? `cindy://session/${key.split('::')[1]}?device=${key.split('::')[0]}`
+      : `cindy://session/${key}?device=local-dev`;
+  const sendToSession = vi.fn(async () => ({
+    ok: true as const,
+    targetSessionId: 'created-1',
+    agentKind: 'codex' as const,
+    wakeKind: 'created' as const,
+    targetTitle: 'Created task',
+    targetLastUserSendAt: null,
+  }));
+  const sendToRemoteSession = vi.fn(async () => ({
+    ok: true as const,
+    agentKind: 'codex' as const,
+    wakeKind: 'queued' as const,
+    targetTitle: 'Remote task',
+    targetLastUserSendAt: null,
+  }));
+  const baseCtx = { agentKind: 'codex' as const, workingDir: '/repo', sessionId: 'caller-1' };
+
+  const viaHistory = createXdtHelperMcpServer(
+    {
+      sendToSession,
+      sendToRemoteSession,
+      history: {
+        sessionUrl: buildUrl,
+        listWorkdirs: vi.fn(),
+        listSessions: vi.fn(),
+        getMessages: vi.fn(),
+        searchChatHistory: vi.fn(),
+      },
+    },
+    baseCtx,
+  );
+  const viaTopLevel = createXdtHelperMcpServer(
+    { sendToSession, sendToRemoteSession, sessionUrl: buildUrl },
+    baseCtx,
+  );
+  try {
+    expect(parsePayload(await viaHistory.hostTools.call('send_to_session', { message: 'start' }))).toMatchObject({
+      ok: true,
+      target_session_id: 'created-1',
+      sessionUrl: 'cindy://session/created-1?device=local-dev',
+    });
+    expect(
+      parsePayload(await viaTopLevel.hostTools.call('send_to_session', { target_session_id: 'mac::r1', message: 'ping' })),
+    ).toMatchObject({
+      ok: true,
+      target_session_id: 'mac::r1',
+      target_device_id: 'mac',
+      sessionUrl: 'cindy://session/r1?device=mac',
+    });
+  } finally {
+    await viaHistory.close();
+    await viaTopLevel.close();
+  }
+});
+
+/*
+测试价值
+- 生产入口与可观察结果：createXdtHelperMcpServer + MCP Client (list_tools / call_tool)；验证群消息工具集的渐进发现、单次带 inputSchema 展开、8 个工具参数转发与校验、SSH 远程伙伴可用性及 restricted surface 拦截。
+- Bug／规则依据：docs/product-rules/agent-user-parity.md（工具索引与作用范围说明）与群消息全场景直通需求。
+- 现有覆盖缺口：lizi_xdtHelperMcpServer.test.ts 此前无 groups 类目发现、inline inputSchema 展开、互斥读取参数拒绝及 remoteBotOnly 放行覆盖。
+- 最小失败输入：1) list_tools({category:'groups'}) 未内联 inputSchema 或被 remoteHostId 过滤；2) read_group_messages 同时传 message_ids 与 before_seq；3) resolveSurface='restricted' 仍暴露 groups。
+- tier：unit（内存 MCP transport，无外部进程与磁盘 I/O）
+*/
+describe('cindy_helper groups progressive tools', () => {
+  const SAMPLE_GROUP_ID = '22222222-2222-4222-8222-222222222222';
+  const SAMPLE_MSG_ID = '33333333-3333-4333-8333-333333333333';
+  const SAMPLE_ACTOR_ID = '44444444-4444-4444-8444-444444444444';
+
+  function makeGroupCallbacks() {
+    return {
+      listGroups: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      getGroup: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      searchMessages: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      readMessages: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      listThreads: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      sendMessage: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      replyThread: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      setReaction: vi.fn(async input => ({ ok: true as const, echoed: input })),
+    };
+  }
+
+  it('discovers groups tools with inline schemas, preserves remote companion access, and routes all 8 operations', async () => {
+    const groupChat = makeGroupCallbacks();
+    const ctx: LiziMcpSessionContext = {
+      agentKind: 'codex',
+      workingDir: '/workspace',
+      sessionId: 'session-alpha',
+      remoteHostId: 'ssh-devbox',
+    };
+    const server = createXdtHelperMcpServer(
+      { groupChat, resolveSurface: async () => 'default' },
+      { agentKind: 'codex', workingDir: '/workspace', getSessionContext: () => ctx },
+    );
+    const client = new Client({ name: 'groups-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const searchCatalog = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '群聊消息搜索' } }));
+      expect(searchCatalog).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ key: 'groups.messages' })]),
+      });
+
+      const listed = parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'groups' } })) as {
+        tools: Array<{ name: string; inputSchema?: Record<string, unknown> }>;
+      };
+      expect(listed.tools.map(t => t.name)).toEqual([
+        'list_groups',
+        'get_group',
+        'search_group_messages',
+        'read_group_messages',
+        'list_group_threads',
+        'send_group_message',
+        'reply_group_thread',
+        'set_group_reaction',
+      ]);
+      for (const tool of listed.tools) {
+        expect(tool.inputSchema).toMatchObject({ type: 'object' });
+      }
+
+      const call = async (name: string, args: Record<string, unknown>) =>
+        parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
+
+      expect(await call('list_groups', { query: '产品', include_archived: true })).toMatchObject({
+        ok: true,
+        echoed: { callerSessionId: 'session-alpha', query: '产品', includeArchived: true },
+      });
+      expect(await call('get_group', { group_id: '产品群' })).toMatchObject({
+        ok: true,
+        echoed: { callerSessionId: 'session-alpha', groupId: '产品群' },
+      });
+      expect(
+        await call('search_group_messages', {
+          group_id: 'current',
+          query: '发版 计划',
+          mentions_me: true,
+          scope: 'threads',
+          context_radius: 3,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: 'current',
+          query: '发版 计划',
+          mentionsMe: true,
+          scope: 'threads',
+          contextRadius: 3,
+        },
+      });
+      expect(
+        await call('read_group_messages', {
+          group_id: SAMPLE_GROUP_ID,
+          around_message_id: SAMPLE_MSG_ID,
+          limit: 15,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          aroundMessageId: SAMPLE_MSG_ID,
+          limit: 15,
+        },
+      });
+      expect(await call('list_group_threads', { group_id: SAMPLE_GROUP_ID, before_seq: '42', limit: 10 })).toMatchObject({
+        ok: true,
+        echoed: { callerSessionId: 'session-alpha', groupId: SAMPLE_GROUP_ID, beforeSeq: '42', limit: 10 },
+      });
+      expect(
+        await call('send_group_message', {
+          group_id: SAMPLE_GROUP_ID,
+          text: '已核对完毕',
+          quote_message_id: SAMPLE_MSG_ID,
+          mention_actor_ids: [SAMPLE_ACTOR_ID],
+          idempotency_key: 'idem-send-0001',
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          text: '已核对完毕',
+          quoteMessageId: SAMPLE_MSG_ID,
+          mentionActorIds: [SAMPLE_ACTOR_ID],
+          idempotencyKey: 'idem-send-0001',
+        },
+      });
+      expect(
+        await call('reply_group_thread', {
+          target_message_id: SAMPLE_MSG_ID,
+          text: '新开话题跟进',
+          also_share_to_main: true,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          targetMessageId: SAMPLE_MSG_ID,
+          text: '新开话题跟进',
+          alsoShareToMain: true,
+        },
+      });
+      expect(
+        await call('set_group_reaction', {
+          message_id: SAMPLE_MSG_ID,
+          emoji: '🎉',
+          present: false,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          messageId: SAMPLE_MSG_ID,
+          emoji: '🎉',
+          present: false,
+        },
+      });
+
+      // Conflicting anchor parameters fail fast before reaching callbacks.
+      expect(
+        await call('read_group_messages', {
+          message_ids: [SAMPLE_MSG_ID],
+          before_seq: '10',
+        }),
+      ).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(
+        await call('read_group_messages', {
+          around_message_id: SAMPLE_MSG_ID,
+          around_seq: '10',
+        }),
+      ).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(groupChat.readMessages).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('hides and blocks groups tools when helper surface is restricted', async () => {
+    const groupChat = makeGroupCallbacks();
+    const server = createXdtHelperMcpServer(
+      { groupChat, resolveSurface: async () => 'restricted' },
+      { agentKind: 'claude-code', workingDir: '/workspace', sessionId: 'guest-task' },
+    );
+    const client = new Client({ name: 'groups-restricted', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const listed = parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'groups' } }));
+      expect(listed).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+      const blocked = parsePayload(
+        await client.callTool({ name: 'call_tool', arguments: { name: 'list_groups', args: {} } }),
+      );
+      expect(blocked).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+      expect(groupChat.listGroups).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

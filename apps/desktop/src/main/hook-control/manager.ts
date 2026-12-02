@@ -124,7 +124,7 @@ import {
   isDiscordSnowflake,
   parseDiscordConnectUrl,
 } from './discordDeepLink.js';
-import type { HookTransport, HookTransportOpts, HookTransportStatus } from './transport.js';
+import type { HookIdentityRejection, HookTransport, HookTransportOpts, HookTransportStatus } from './transport.js';
 import {
   discordLaneIdentityOf,
   feishuLaneIdentityOf,
@@ -165,14 +165,19 @@ export interface HookControlManagerDeps {
   isAvailable?: () => boolean;
   /** transport 工厂 —— 生产为 createHookTransport, 测试可注入假实现。 */
   createTransport: (opts: HookTransportOpts) => HookTransport;
+  onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   /** Telegram 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
   getTelegramUrl: () => string;
   /** X (Twitter) 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
   getXUrl: () => string;
   /** 官方飞书 / Lark 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
   getFeishuUrl: () => string;
+  /** Headless CLI owns explicit authorization and the lifetime of an unbound Feishu lane. */
+  explicitFeishuBinding?: boolean;
   /** 官方 Discord 服务端点(telegram-hook-server 的 /discord 路径)；空字符串表示尚未开放。 */
   getDiscordUrl: () => string;
+  /** Headless CLI owns explicit authorization and the lifetime of an unbound Discord lane. */
+  explicitDiscordBinding?: boolean;
   /** 登录 accessToken 源(transport 每次建连实时取; null = 未登录)。 */
   getAuthToken: () => Promise<string | null>;
   /** upgrade 401 后强制刷新一次登录凭证；成功后 transport 立即重连。 */
@@ -331,6 +336,8 @@ export interface HookControlManager {
     teamId?: string | null,
   ): Promise<HookPrefsView>;
   setProviderEnabled(provider: HookProvider, enabled: boolean): void;
+  /** A live, negotiated binding snapshot has superseded the presentation cache. */
+  providerBindingIsCurrent(provider: NeutralHookProvider): boolean;
   providerBindStart(provider: NeutralHookProvider, scopeId?: string): boolean;
   providerBindCancel(provider: NeutralHookProvider): boolean;
   providerBindRevoke(provider: NeutralHookProvider, bindingId?: string): boolean;
@@ -649,10 +656,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     store,
     isAvailable = () => true,
     createTransport,
+    onProviderIdentityRejected,
     getTelegramUrl,
     getXUrl,
     getFeishuUrl,
+    explicitFeishuBinding = false,
     getDiscordUrl,
+    explicitDiscordBinding = false,
     getAuthToken,
     refreshAuthToken,
     deviceInfo,
@@ -1166,6 +1176,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   /** 本线 server 是否已宣告全部必需能力(最近一次成功 welcome 快照)。 */
   function laneCapabilityReady(lane: NeutralProviderLane): boolean {
     return lane.config.requiredFeatures.every((f) => lane.serverFeatures.includes(f));
+  }
+
+  function usesExplicitBinding(provider: NeutralHookProvider): boolean {
+    return (provider === 'feishu' && explicitFeishuBinding) || (provider === 'discord' && explicitDiscordBinding);
   }
 
   function lifecycleAnnouncementEnabled(): boolean {
@@ -1849,6 +1863,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
 
     const current = lane.binding;
+    if (lane.config.provider === 'discord' && explicitDiscordBinding &&
+        current?.state === 'failed' && current.reason === 'connection-changed' && current.attemptId !== null) {
+      // A replacement push can arrive after welcome, ahead of the binding snapshot.
+      // The retained ID only matches this notification; it grants no binding authority.
+      return payload.state === 'none' || (lane.awaitingStateSnapshot &&
+        payload.state === 'awaiting_confirmation' && payload.attemptId === current.attemptId);
+    }
     if (storeMultiBindReady(lane)) {
       if (payload.state === 'confirmed') {
         const completesCurrentAttempt = current?.attemptId != null
@@ -2158,6 +2179,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     // Persist the disabled intent so sync/restart cannot reopen an unlinked lane.
     if (
       (view.state === 'revoked' || view.state === 'superseded' || view.state === 'none')
+      && !usesExplicitBinding(lane.config.provider)
       && !(multiAppReady(lane) && (lane.applications.length > 0 || view.state === 'none' || view.reason === 'app_changed'))
       && !(storeMultiBindReady(lane) && (lane.confirmedBindings.length > 0 || lane.awaitingStateSnapshot))
     ) {
@@ -3204,12 +3226,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     t.dispose();
   }
 
-  function invalidateLaneBindAttempt(lane: NeutralProviderLane): void {
+  function invalidateLaneBindAttempt(lane: NeutralProviderLane, keepAttemptId = false): void {
     clearLaneBindWatchdog(lane);
     lane.openRequestId = null;
     lane.bindRequest = null;
-    if (storeMultiBindReady(lane) && lane.binding !== null && isProviderAttemptState(lane.binding.state)) {
-      lane.binding = { ...lane.binding, state: 'failed', attemptId: null, connectUrl: null,
+    const current = lane.binding;
+    if ((storeMultiBindReady(lane) || (lane.config.provider === 'discord' && explicitDiscordBinding))
+        && current !== null && isProviderAttemptState(current.state)) {
+      const retainedId = keepAttemptId && (current.state === 'pending' || current.state === 'awaiting_confirmation' ||
+        current.reason === 'connection-changed') ? current.attemptId : null;
+      lane.binding = { ...current, state: 'failed', attemptId: retainedId, connectUrl: null,
         bindCode: null, expiresAt: null, reason: 'connection-changed', actions: ['retry'] };
     }
   }
@@ -3350,6 +3376,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       getAuthToken,
       refreshAuthToken,
       buildHello: () => buildHello(lane.config.helloFeatures, false, lane.config.provider),
+      ...(onProviderIdentityRejected && {
+        onIdentityRejected(failure) {
+          if (created !== null && lane.transport === created) onProviderIdentityRejected(provider, failure);
+        },
+      }),
       onMessage: (msg, send) => {
         if (created === null || (lane.transport !== created && accountActive && !disposed)) return;
         handleBusinessMessage(provider, msg, send);
@@ -3394,7 +3425,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || lane.transport !== created) return;
-        if (s !== 'connected' && storeMultiBindReady(lane)) invalidateLaneBindAttempt(lane);
+        const explicitDiscord = provider === 'discord' && explicitDiscordBinding;
+        if (s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord)) {
+          invalidateLaneBindAttempt(lane, explicitDiscord);
+        }
         lane.status = s;
         lane.lastError = err;
         if (s !== 'connected' || !laneCapabilityReady(lane)) {
@@ -3685,6 +3719,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       const lane = neutralLaneFor(provider);
       if (lane === null) return;
+      const explicitBinding = usesExplicitBinding(provider);
       lane.config.setEnabled(enabled);
       if (!enabled) {
         lane.autoBindIntent = false;
@@ -3694,6 +3729,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         const attemptId = lane.binding?.attemptId;
         if (
           attemptId &&
+          !explicitBinding &&
           lane.transport !== null &&
           lane.status === 'connected' &&
           laneCapabilityReady(lane)
@@ -3710,17 +3746,21 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         notifyStatus(toView());
         return;
       }
-      // Cached state is presentation-only until the server's authoritative
-      // snapshot arrives. Always arm explicit enable; a confirmed snapshot
-      // clears the intent, while none starts a fresh one-time bind.
-      lane.autoBindIntent = true;
+      // The desktop toggle arms binding after the authoritative snapshot;
+      // the explicit CLI sends its own start and cancel frames.
+      lane.autoBindIntent = !explicitBinding;
       if (lane.transport === null) {
         startLane(lane);
-      } else if (lane.status === 'connected' && laneCapabilityReady(lane)) {
+      } else if (lane.autoBindIntent && lane.status === 'connected' && laneCapabilityReady(lane)) {
         if (lane.binding?.state === 'confirmed') lane.autoBindIntent = false;
         else if (initiateProviderBind(lane)) lane.autoBindIntent = false;
       }
       notifyStatus(toView());
+    },
+    providerBindingIsCurrent(provider) {
+      const lane = laneByProvider.get(provider);
+      return accountActive && !disposed && lane?.status === 'connected' &&
+        lane.config.isEnabled() && laneCapabilityReady(lane) && !lane.awaitingStateSnapshot;
     },
     providerBindStart(provider, scopeId) {
       const lane = laneByProvider.get(provider);

@@ -7,6 +7,8 @@ import {
   comboToElectronAccelerator,
   createAppShortcutComboFromEvent,
   findAppShortcutConflict,
+  findInteractiveAppShortcutConflict,
+  findYieldedAppShortcutReason,
   formatAppShortcutCombo,
   getAppShortcutDefinition,
   getEffectiveAppShortcuts,
@@ -420,5 +422,131 @@ describe('session history defaults', () => {
     const effective = getEffectiveAppShortcuts({}, 'darwin');
     expect(effective.get('session-history-back')).toEqual([combo('BracketLeft', { meta: true })]);
     expect(effective.get('session-history-forward')).toEqual([combo('BracketRight', { meta: true })]);
+  });
+});
+
+describe('expanded desktop shortcuts & backward compatibility', () => {
+  it('keeps every default combo non-reserved and conflict-free on macOS, Windows, and Linux', () => {
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      const effective = getEffectiveAppShortcuts({}, platform);
+      const seenByScope: Array<{ id: string; scope: string; combo: AppShortcutCombo }> = [];
+      for (const def of APP_SHORTCUT_DEFINITIONS) {
+        if (!isAppShortcutAvailableOnPlatform(def.id, platform)) continue;
+        const combos = effective.get(def.id) ?? [];
+        for (const c of combos) {
+          if (def.rebindable && !def.hiddenInSettings) {
+            if (platform === 'darwin') {
+              expect(isMacReservedShortcut(c), `${def.id} reserved on darwin`).toBe(false);
+            } else if (platform === 'win32') {
+              expect(isWindowsReservedShortcut(c), `${def.id} reserved on win32`).toBe(false);
+            }
+          }
+          const collision = seenByScope.find(
+            (other) =>
+              other.id !== def.id &&
+              appShortcutScopesOverlap(
+                def.scope,
+                getAppShortcutDefinition(other.id as typeof def.id).scope,
+              ) &&
+              appShortcutCombosEqual(other.combo, c),
+          );
+          expect(
+            collision,
+            `${def.id} collides with ${collision?.id} on ${platform}`,
+          ).toBeUndefined();
+          seenByScope.push({ id: def.id, scope: def.scope, combo: c });
+        }
+      }
+    }
+  });
+
+  it('preserves existing legacy default shortcuts including global region-screenshot', () => {
+    expect(getAppShortcutDefinition('region-screenshot').getDefaultCombos('darwin')).toEqual([
+      combo('KeyA', { ctrl: true, shift: true }),
+    ]);
+    expect(getAppShortcutDefinition('region-screenshot').getDefaultCombos('win32')).toEqual([
+      combo('KeyA', { alt: true, shift: true }),
+    ]);
+    expect(getAppShortcutDefinition('new-maker').getDefaultCombos('darwin')).toEqual([
+      combo('KeyN', { meta: true }),
+    ]);
+    expect(getAppShortcutDefinition('toggle-sidebar').getDefaultCombos('darwin')).toEqual([
+      combo('KeyB', { meta: true }),
+    ]);
+    expect(getAppShortcutDefinition('open-terminal').getDefaultCombos('darwin')).toEqual([
+      combo('Backquote', { ctrl: true }),
+    ]);
+    expect(getAppShortcutDefinition('close-tab-or-window').rebindable).toBe(false);
+  });
+
+  it('yields new defaults to existing user overrides and voice shortcuts and reports the reason', () => {
+    const cmdE = combo('KeyE', { meta: true });
+    const cmdK = combo('KeyK', { meta: true });
+    const overrides = { 'toggle-sidebar': cmdE };
+    const effective = getEffectiveAppShortcuts(overrides, 'darwin', [cmdK]);
+    expect(effective.get('toggle-sidebar')).toEqual([cmdE]);
+    expect(effective.get('archive-or-complete-task')).toEqual([]);
+    expect(effective.get('command-palette')).toEqual([]);
+
+    expect(findYieldedAppShortcutReason('archive-or-complete-task', overrides, 'darwin', [cmdK])).toEqual({
+      kind: 'shortcut',
+      ownerId: 'toggle-sidebar',
+    });
+    expect(findYieldedAppShortcutReason('command-palette', overrides, 'darwin', [cmdK])).toEqual({
+      kind: 'voice',
+    });
+  });
+
+  it.each([
+    'toggle-plan-mode',
+    'toggle-fast-mode',
+    'increase-reasoning-effort',
+    'decrease-reasoning-effort',
+  ] as const)('detects the browser address shortcut when rebinding %s', (id) => {
+    const addressBar = combo('KeyL', { meta: true });
+    expect(findInteractiveAppShortcutConflict(id, addressBar, {}, 'darwin')).toBe(
+      'browser-focus-url',
+    );
+    expect(findAppShortcutConflict(id, addressBar, {}, 'darwin')).toBe('browser-focus-url');
+  });
+
+  it('detects interactive conflicts against visible yielding defaults while reserving ⌥⌘D on macOS', () => {
+    const cmdE = combo('KeyE', { meta: true });
+    // Non-interactive conflict allows overriding onto a yielding default (legacy upgrade behavior),
+    // while interactive conflict flags it so Settings UI can offer one-click Replace.
+    expect(findAppShortcutConflict('toggle-sidebar', cmdE, {}, 'darwin')).toBeNull();
+    expect(findInteractiveAppShortcutConflict('toggle-sidebar', cmdE, {}, 'darwin')).toBe(
+      'archive-or-complete-task',
+    );
+    expect(isMacReservedShortcut(combo('KeyD', { meta: true, alt: true }))).toBe(true);
+    expect(formatAppShortcutCombo(combo('Backspace', { meta: true, shift: true }), 'darwin')).toBe(
+      '⇧⌘⌫',
+    );
+  });
+
+  it('uses 2-key defaults for high-frequency actions and yields them to existing overrides', () => {
+    const mac = getEffectiveAppShortcuts({}, 'darwin');
+    const win = getEffectiveAppShortcuts({}, 'win32');
+    const expected: Array<[string, string, string]> = [
+      ['toggle-inbox', '⌘I', 'Ctrl+I'],
+      ['edit-task-tags', '⌘T', 'Ctrl+T'],
+      ['toggle-review-tab', '⌘D', 'Ctrl+D'],
+      ['session-next-attention', '⌘U', 'Ctrl+U'],
+      ['open-model-picker', '⌘.', 'Ctrl+.'],
+    ];
+    for (const [id, macLabel, winLabel] of expected) {
+      const macCombo = mac.get(id as keyof typeof mac extends never ? never : Parameters<typeof getAppShortcutDefinition>[0])?.[0];
+      const winCombo = win.get(id as Parameters<typeof getAppShortcutDefinition>[0])?.[0];
+      expect(macCombo).toBeDefined();
+      expect(winCombo).toBeDefined();
+      expect(formatAppShortcutCombo(macCombo!, 'darwin')).toBe(macLabel);
+      expect(formatAppShortcutCombo(winCombo!, 'win32')).toBe(winLabel);
+    }
+
+    // Existing custom bindings on the newly claimed 2-key combos continue to win on upgrade.
+    const cmdDot = combo('Period', { meta: true });
+    const upgraded = getEffectiveAppShortcuts({ 'toggle-sidebar': cmdDot }, 'darwin');
+    expect(upgraded.get('toggle-sidebar')).toEqual([cmdDot]);
+    expect(upgraded.get('open-model-picker')).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isRemoteDisabledError } from '@cindy/device-link';
 import { useDocumentVisible } from '@/hooks/useWindowVisible';
 
 interface ClockInput {
@@ -81,8 +82,12 @@ export function useTurnElapsed({
           setNow(receivedAt);
           return;
         }
-      } catch {
+      } catch (err) {
         if (cancelled) return;
+        if (isRemoteDisabledError(err)) {
+          setSample(null);
+          return;
+        }
       } finally {
         inFlight = false;
       }

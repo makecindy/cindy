@@ -6,7 +6,7 @@ import {
 } from '@cindy/maker-shared/message-source';
 import i18n from '@/i18n';
 import { isOrcaAutoBridgeBatch } from '@/lib/messageAutomationOrigin';
-import { queueItemVisibleSource, queueItemVisibleText } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, queueItemVisibleSource, queueItemVisibleText } from '@cindy/maker-shared/queue';
 import { UI_ACTION_TRIGGER_PREFIX, type QueuedMessage } from '@/lib/makerChatStore';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { canEditQueuedMessage } from '../../../shared/agentInputQueue';
@@ -86,7 +86,7 @@ export function getPendingQueueRowPresentation(entry: QueuedMessage): PendingQue
   const isMachineGenerated =
     isOrca || isScheduler || isSession || isPlugin || isHookOrigin || isBgcmdOrigin;
   const isSyntheticTrigger = entry.text.startsWith(UI_ACTION_TRIGGER_PREFIX);
-  const isAnswered = isAnsweredAsyncQuestionClientId(entry.clientId);
+  const isHiddenQueueItem = isHiddenPendingQueueClientId(entry.clientId);
   const isContinueTrigger =
     entry.text === CONTINUE_AFTER_APP_EXIT_PROMPT || entry.text === CONTINUE_AFTER_ERROR_PROMPT;
   // 正文选择与来源标签分开:后台命令回注与自动化心跳一样,text 是发给 Agent 的
@@ -135,7 +135,7 @@ export function getPendingQueueRowPresentation(entry: QueuedMessage): PendingQue
     canEdit: canEditQueuedMessage(entry),
     // 协同或其他任务消息可以转为插话:插话不改正文与来源,主进程在接受后结清协同回报。
     // An answer already shown on its question card has no row, so no shortcut may act on it either.
-    canSteer: !isPendingEnqueue && (isOrca || isSession || !isMachineGenerated) && !isSyntheticTrigger && !isAnswered,
+    canSteer: !isPendingEnqueue && (isOrca || isSession || !isMachineGenerated) && !isSyntheticTrigger && !isHiddenQueueItem,
     isSyntheticTrigger,
     syntheticKind: isSyntheticTrigger ? (isContinueTrigger ? 'continue' : 'generic') : null,
   };
