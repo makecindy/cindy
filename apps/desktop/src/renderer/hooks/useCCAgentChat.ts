@@ -575,10 +575,11 @@ export function useCCAgentChat(
 
   const retryLastError = useCallback((confirmedRecoveryClientId?: string) => {
     if (!sessionId) return Promise.resolve();
-    return makerChatStore.retryLastError(sessionId, undefined, {
-      ownerConfirmed: true,
-      ...(confirmedRecoveryClientId ? { confirmedRecoveryClientId } : {}),
-    });
+    return makerChatStore.retryLastError(
+      sessionId,
+      undefined,
+      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+    );
   }, [sessionId]);
 
   const insertSystemCard = useCallback(

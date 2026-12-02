@@ -1384,6 +1384,38 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
   });
 
+  // PR #14854 / r4773000074, unit: model-group switch-and-retry must capture the live
+  // recovery clientId synchronously at click time, before awaiting onSwitch, so a newer
+  // unattended failure arriving mid-switch cannot inherit the owner's click confirmation.
+  // Entry: ErrorBanner. Minimal failing input: getRecoveryClientId changes during onSwitch.
+  it.each([['failed-before-switch'], [null]] as const)(
+    'captures recovery clientId (%s) before awaiting model group switch',
+    async (initialRecoveryId) => {
+      let liveRecoveryId: string | null = initialRecoveryId;
+      const retry = vi.fn();
+      const onSwitch = vi.fn(async () => {
+        liveRecoveryId = 'unattended-during-switch';
+        return true;
+      });
+      render(
+        <ErrorBanner
+          error="usageLimitExceeded"
+          retryText="retry this turn"
+          onRetry={retry}
+          getRecoveryClientId={() => liveRecoveryId}
+          agentKind="cc"
+          usageLimitWait={{ resumeAt: Date.now() + 60 * 60 * 1000 }}
+          onCancelUsageLimitWait={vi.fn()}
+          usageLimitRecovery={{ resetAtMs: null, isAccountUsageLimit: true }}
+          modelGroupSwitch={{ label: 'modelGroups.switchOffer.action', onSwitch }}
+        />,
+      );
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'modelGroups.switchOffer.action' })));
+      expect(onSwitch).toHaveBeenCalledOnce();
+      expect(retry).toHaveBeenCalledExactlyOnceWith('retry this turn', initialRecoveryId);
+    },
+  );
+
   it('offers a confirmed reset at a local ChatGPT limit without retrying the turn', async () => {
     const key = '00000000-0000-4000-8000-000000000001';
     mocks.getCodexRateLimits.mockResolvedValue({

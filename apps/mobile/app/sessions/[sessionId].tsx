@@ -9308,13 +9308,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [cancelQueueEdit, inputProjection.pendingQueue, queueEditing]);
 
-  const retryQueueError = () => {
-    if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
+  const readCurrentRecoveryClientId = useCallback((): string | null => {
     const rec = inputProjection.recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
     const rawRecoveryClientId = rec?.kind === 'active-turn' ? rec.item?.clientId : rec?.kind === 'queue-head' ? rec.clientId : undefined;
-    const confirmedRecoveryClientId = typeof rawRecoveryClientId === 'string' && rawRecoveryClientId.trim().length > 0
+    return typeof rawRecoveryClientId === 'string' && rawRecoveryClientId.trim().length > 0
       ? rawRecoveryClientId.trim()
-      : undefined;
+      : null;
+  }, [inputProjection.recovery]);
+
+  const retryQueueError = (capturedRecoveryClientId?: string | null) => {
+    if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
+    const confirmedRecoveryClientId = (capturedRecoveryClientId !== undefined
+      ? capturedRecoveryClientId
+      : readCurrentRecoveryClientId()) ?? undefined;
     invalidateHistoryRecoveryNavigation();
     void runQueueAction(() => maker.input.retryLastError(
       sessionId,
@@ -10594,6 +10600,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
+    const capturedRecoveryClientId = readCurrentRecoveryClientId();
     const applied = offer.agentKind === 'acp'
       ? await selectComposerPluginEngine({
           providerId: offer.providerId,
@@ -10626,11 +10633,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (source === 'tail') {
       await continueTailBanner();
     } else if (inputProjection.errorRetryText) {
-      retryQueueError();
+      retryQueueError(capturedRecoveryClientId);
     } else if (canContinueError) {
       continueQueueError();
     }
-  }, [currentSession, canConfigureSessionModel, controlBusy, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
+  }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     continueTailBanner, inputProjection.errorRetryText, retryQueueError, canContinueError, continueQueueError]);
   const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => (
     t('models.modelGroups.switchOffer.button', {

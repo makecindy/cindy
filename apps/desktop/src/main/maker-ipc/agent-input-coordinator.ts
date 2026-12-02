@@ -2683,7 +2683,7 @@ export class AgentInputCoordinator {
   async compact(
     sessionId: string,
     createOpts: AgentInputCreateOpts,
-    opts?: { userName?: string; beforeMutation?: () => Promise<void> },
+    opts?: { userName?: string; beforeMutation?: () => Promise<void>; ownerConfirmed?: boolean },
   ): Promise<AgentInputProjection> {
     const state = this.getState(sessionId);
     // 手动 /compact 是用户接管，与 composer 新消息同语义。先撤掉尚未跨过
@@ -2695,7 +2695,10 @@ export class AgentInputCoordinator {
     // 放弃 active-turn retry,让 /compact 在真实 dispatch boundary 空闲时立即执行,
     // 仍忙时则进入 pendingCompacts。queue-head recovery 表示消息从未受理且仍在
     // 队首,不能越过它静默改变顺序,继续保留原阻塞语义。
-    this.abandonActiveTurnRecoveryForUserAction(state, !getDeviceLinkInvokeContext()?.sharedTask);
+    this.abandonActiveTurnRecoveryForUserAction(
+      state,
+      opts?.ownerConfirmed === true && !getDeviceLinkInvokeContext()?.sharedTask,
+    );
     if (state.recovery) {
       log.info('compact ignored while dispatch boundary is busy', { sessionId });
       state.error = 'Cannot compact while the session is busy';

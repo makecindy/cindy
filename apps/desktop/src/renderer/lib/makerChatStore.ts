@@ -18525,13 +18525,10 @@ function retryLastError(
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const preRetryRecoveryClientId = preRetryRecovery?.kind === 'active-turn'
-    ? preRetryRecovery.item.clientId
-    : preRetryRecovery?.kind === 'queue-head'
-      ? preRetryRecovery.clientId
-      : undefined;
   const confirmedRecoveryClientId = opts?.ownerConfirmed === true
-    ? (opts.confirmedRecoveryClientId?.trim() || preRetryRecoveryClientId?.trim() || undefined)
+    && typeof opts.confirmedRecoveryClientId === 'string'
+    && opts.confirmedRecoveryClientId.trim().length > 0
+    ? opts.confirmedRecoveryClientId.trim()
     : undefined;
   const ownerConfirmed = opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId);
   const retryOpts = expected || ownerConfirmed

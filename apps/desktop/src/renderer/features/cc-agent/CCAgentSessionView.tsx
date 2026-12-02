@@ -5854,21 +5854,28 @@ function CCAgentSessionContent({
   // 成功路径已经有更可靠的收敛点:turn 真正跑起来 → store 清掉终止错误 →
   // useSessionRunningStatus 在 running 上升沿把 orphan 的 error 角标 explicit 清掉。
   // 失败路径则天然保留红点,与仍在展示的横幅一致。
-  const handleRetry = useCallback(() => {
-    if (isHistoryRecoveryPending()) return;
+  const getCurrentRecoveryClientId = useCallback((): string | null => {
     const rec = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
-    const confirmedRecoveryClientId = rec?.kind === 'active-turn'
+    const raw = rec?.kind === 'active-turn'
       ? rec.item.clientId
       : rec?.kind === 'queue-head'
         ? rec.clientId
-        : undefined;
+        : null;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+  }, [sessionId]);
+
+  const handleRetry = useCallback((_retryText?: string, capturedRecoveryClientId?: string | null) => {
+    if (isHistoryRecoveryPending()) return;
+    const confirmedRecoveryClientId = (capturedRecoveryClientId !== undefined
+      ? capturedRecoveryClientId
+      : getCurrentRecoveryClientId()) ?? undefined;
     invalidateHistoryRecoveryNavigation();
     void rebuildClaudeSubscriptionSessionBeforeRetry(errorReason)
       .then(() => retryLastError(confirmedRecoveryClientId))
       .catch((error) => {
         log.warn('retryLastError failed', error);
       });
-  }, [errorReason, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
+  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {
     if (!sessionId || !session || !canSwitchToClaudeSubscription) return;
@@ -6790,6 +6797,7 @@ function CCAgentSessionContent({
                 queuedSendRecovery={queueHeadRetry && !remoteDeviceId && Boolean(session?.agentDeviceId
                   && !isProviderShareAgentDeviceId(session.agentDeviceId))}
                 onRetry={handleRetry}
+                getRecoveryClientId={getCurrentRecoveryClientId}
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}
                 usageLimitWait={usageLimitWait}

@@ -21017,6 +21017,8 @@ describe('provider group computer switch hold', () => {
     'new owner input while retry queued',
     'updateQueuedWorkingDir preserves failover eligibility',
     'unattended queue traffic preserves confirmed retry',
+    'automated compact preserves confirmed retry',
+    'owner compact revokes confirmed retry',
   ] as const)('companion manual-retry failover enforces boundary: %s', async scenario => {
     const sid = `companion-manual-boundary-${scenario.replace(/\s+/g, '-')}`;
     const forwardedOrigin = { kind: 'session' as const, senderSessionId: 'sender', displayText: 'forwarded' };
@@ -21275,6 +21277,44 @@ describe('provider group computer switch hold', () => {
       await flush();
       const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(true);
+    } else if (scenario === 'automated compact preserves confirmed retry') {
+      // PR #14854 / r4773000082: automated session_control compact (ownerConfirmed=false)
+      // must NOT strip failover eligibility from an owner-confirmed retry while queued or active.
+      h.coordinator.setInteractionLock(sid, 'compact-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      await h.coordinator.compact(sid, makeItem('compact-auto-queued', '').createOpts, { ownerConfirmed: false });
+      h.coordinator.setInteractionLock(sid, 'compact-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      await h.coordinator.compact(sid, makeItem('compact-auto-active', '').createOpts, { ownerConfirmed: false });
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(true);
+    } else if (scenario === 'owner compact revokes confirmed retry') {
+      // Interactive /compact (ownerConfirmed=true) is an explicit owner takeover and revokes
+      // failover eligibility from an already confirmed retry.
+      h.coordinator.setInteractionLock(sid, 'compact-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      await h.coordinator.compact(sid, makeItem('compact-owner-queued', '').createOpts, { ownerConfirmed: true });
+      h.coordinator.setInteractionLock(sid, 'compact-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     }
     h.coordinator.onSessionClosed(sid);
   });
