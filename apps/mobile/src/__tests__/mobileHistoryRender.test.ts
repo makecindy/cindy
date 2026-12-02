@@ -38,6 +38,41 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
 }
 
 describe('remote history preserves original folding', () => {
+  // Unit #14561: cold projection can prove advancement across identity domains
+  // without keeping or loading activity details, even beyond the previous leaf.
+  it.each(['live work start', 'nonadjacent reply'] as const)(
+    'proves cold history advancement from a %s', async (start) => {
+      const question = row(0, 'user', 'Work');
+      const first = start === 'live work start' ? thought(1) : row(1, 'assistant', 'First reply');
+      const live = { ...first, id: `history-live:${first.clientId}` };
+      const rows = [question, live];
+      const { view, details } = harness(rows, false, true);
+      const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+        raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+      });
+      try {
+        await view.refresh();
+        const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+          readingTail: window([question]).readingTail };
+        expect(saved.readingTail?.clientId).toBe(first.clientId);
+        rows[1] = first;
+        await view.refresh();
+        expect(shouldRestoreMobileReadingPosition(saved, window([question]).readingTail)).toBe(true);
+
+        if (start === 'nonadjacent reply') rows.push(row(2, 'assistant', 'Another reply'));
+        rows.push(call(3));
+        await view.refresh();
+        const current = window([question]).readingTail;
+        expect(current?.storedId).toBe(rows.at(-1)?.id);
+        expect(shouldRestoreMobileReadingPosition(saved, current)).toBe(false);
+        expect(details).not.toHaveBeenCalled();
+      } finally {
+        view.setActive(false);
+      }
+    },
+  );
+
   // Unit #14561: the cold outline lacks the raw work row, but a displayed
   // optimistic user message is still the same reading tail after persistence.
   it('keeps the bookmark when the displayed local user message is confirmed', async () => {

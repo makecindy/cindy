@@ -35,6 +35,9 @@ describe('recent message reading positions', () => {
   });
   it('invalidates saved reading bookmarks when newer tail messages arrived', () => {
     const withTail = { ...position, readingTail: { clientId: 'message-9' } };
+    const bookmark = messageReadingPosition('a', 'task');
+    bookmark.write({ ...withTail, readingTail: { ...withTail.readingTail, hasEarlier: () => true } });
+    expect(bookmark.read()).toEqual(withTail);
     expect(shouldRestoreMobileReadingPosition(withTail, { clientId: 'message-9' })).toBe(true);
     expect(shouldRestoreMobileReadingPosition(withTail, undefined)).toBe(true);
     expect(shouldRestoreMobileReadingPosition(withTail, { clientId: 'message-10' })).toBe(false);

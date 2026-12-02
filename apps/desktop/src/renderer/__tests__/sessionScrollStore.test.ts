@@ -180,6 +180,8 @@ describe('session automatic history load memory', () => {
       isNearBottom: false,
       readingTail: { clientId: 'msg-10' },
     };
+    saveSessionScroll(SESSION_A, { ...historySnapshot, readingTail: { clientId: 'msg-10', hasEarlier: () => true } });
+    expect(readSessionScroll(SESSION_A)?.readingTail).toEqual(historySnapshot.readingTail);
     expect(shouldRestoreSessionScrollSnapshot(historySnapshot, { clientId: 'msg-10' })).toBe(true);
     expect(shouldRestoreSessionScrollSnapshot(historySnapshot, undefined)).toBe(true);
     expect(shouldRestoreSessionScrollSnapshot(historySnapshot, { clientId: 'msg-11' })).toBe(false);

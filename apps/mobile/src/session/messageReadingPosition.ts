@@ -1,4 +1,4 @@
-import { historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
+import { bookmarkHistoryReadingTail, historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { MobileHistoryAnchor } from './messageHistoryAnchor';
 
@@ -31,7 +31,11 @@ export function messageReadingPosition(device: string, session: string) {
   const current = () => capturedOwner === getMobileAuthOwner() && positions.get(key) === entry;
   return {
     read: () => current() ? entry.value : undefined,
-    write: (value: MessageReadingPosition) => { if (current()) entry.value = value; },
+    write: (value: MessageReadingPosition) => {
+      if (!current()) return;
+      const tail = value.readingTail;
+      entry.value = tail?.hasEarlier ? { ...value, readingTail: bookmarkHistoryReadingTail(tail) } : value;
+    },
   };
 }
 

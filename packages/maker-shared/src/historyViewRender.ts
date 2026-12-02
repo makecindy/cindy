@@ -183,7 +183,9 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     }
   }
   if (options.onOrderedOverlayTail) {
-    const tail = rows.findLast(row => !isEphemeral(row));
+    let index = rows.length - 1;
+    while (index >= 0 && isEphemeral(rows[index])) index--;
+    const tail = rows[index];
     if (tail && !seen.has(tail.clientId) && !placeholders.has(tail.clientId)) {
       options.onOrderedOverlayTail(tail);
     }

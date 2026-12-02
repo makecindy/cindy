@@ -13,7 +13,7 @@
  *     按条目相对定位才稳。
  */
 
-import { historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
+import { bookmarkHistoryReadingTail, historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
 
 /** 一个会话的滚动位置快照。 */
 export interface SessionScrollSnapshot {
@@ -73,7 +73,10 @@ export function saveSessionScroll(sessionId: string, snapshot: SessionScrollSnap
   // 字段级更新只会重建自己那份 —— 双面板下深读者的地板丢失,下一拍会裁掉它
   // 仍在渲染的行。地板由 updateRenderWindowFloor 单独维护,这里保留旧值。
   const retainedFloors = snapshot.renderFloorsByView ?? previous?.scroll?.renderFloorsByView;
-  const scroll = retainedFloors ? { ...snapshot, renderFloorsByView: retainedFloors } : snapshot;
+  const readingTail = snapshot.readingTail;
+  const bookmark = readingTail?.hasEarlier
+    ? { ...snapshot, readingTail: bookmarkHistoryReadingTail(readingTail) } : snapshot;
+  const scroll = retainedFloors ? { ...bookmark, renderFloorsByView: retainedFloors } : bookmark;
   store.set(sessionId, { ...previous, scroll });
 }
 

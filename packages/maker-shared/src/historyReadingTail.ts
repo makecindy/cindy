@@ -9,7 +9,15 @@ export interface HistoryReadingTail {
   /** Last known stored identity before the chosen endpoint. */
   precedingStoredId?: string;
   /** Source range, independent of which detail rows are loaded. */
-  range?: { key: string; firstId: string; count: number };
+  range?: { key: string; firstId: string; anchorClientId?: string; count: number };
+  /** Current window only. Bookmarks must not retain the outline. */
+  hasEarlier?: (endpoint: HistoryReadingTail) => boolean;
+}
+
+export function bookmarkHistoryReadingTail(tail: HistoryReadingTail): HistoryReadingTail {
+  if (!tail.hasEarlier) return tail;
+  const { hasEarlier: _currentWindow, ...bookmark } = tail;
+  return bookmark;
 }
 
 type TailRow = Pick<HistoryMessageSource, 'clientId'> & Partial<Pick<HistoryMessageSource, 'id'>>;
@@ -70,8 +78,27 @@ function outlineEndpoint<T extends HistoryMessageSource>(
     ...(end.startsWith('history-live:')
       ? { clientId: end.slice('history-live:'.length), precedingStoredId: summary.lastStoredMessageId }
       : { storedId: end }),
-    range: { key: summary.key, firstId: summary.firstMessageId, count: summary.messageCount },
+    range: { key: summary.key, firstId: summary.firstMessageId, anchorClientId: summary.anchorClientId,
+      count: summary.messageCount },
   };
+}
+
+function outlineContainsEarlier<T extends HistoryMessageSource>(
+  outline: readonly HistoryViewItem<T>[],
+  previous: HistoryReadingTail,
+  includeOutlineEnd: boolean,
+): boolean {
+  let beforeTail = includeOutlineEnd;
+  for (const leaf of outlineFromEnd(outline)) {
+    for (let index = leaf.type === 'messages' ? leaf.messages.length - 1 : 0; index >= 0; index--) {
+      const candidate = outlineEndpoint(leaf, index);
+      if (!candidate) continue;
+      if (beforeTail && (sameIdentity(candidate, previous) === true
+        || (previous.clientId && previous.clientId === candidate.range?.anchorClientId))) return true;
+      beforeTail = true;
+    }
+  }
+  return false;
 }
 
 /** The outline and the rendered overlay supply order, never the device clock. */
@@ -93,17 +120,20 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource, R exte
   const prior = (leaf?.type === 'messages' ? outlineEndpoint(leaf, -2) : undefined)
     ?? outlineEndpoint(leaves?.next().value || undefined);
   const ending = endpoint && prior ? carryOrder(endpoint, prior) : endpoint;
-  if (orderedOverlayTail) {
-    const overlay = rowTail(orderedOverlayTail);
-    return ending ? carryOrder(overlay, ending) : overlay;
-  }
-  if (!ending || !source) return ending ?? source;
+  const overlay = orderedOverlayTail ? rowTail(orderedOverlayTail) : undefined;
+  if (!ending || !outline) return overlay ?? source;
 
-  // A mirror row is useful only if it aliases the endpoint or its raw
-  // predecessor proves an append. Unordered mirror rows cannot displace it.
-  if (sameIdentity(source, ending) === true) return carryOrder(source, ending);
-  if (hasPredecessor(ending, source)) return ending;
-  return hasPredecessor(source, ending) ? carryOrder(source, ending) : ending;
+  // Without displayed overlay order, only an alias or a proven raw append
+  // may refine the endpoint of a confirmed outline.
+  const alias = source && sameIdentity(source, ending) === true ? source : undefined;
+  const append = overlay ?? (source && !alias && !hasPredecessor(ending, source)
+    && hasPredecessor(source, ending) ? source : undefined);
+  const refined = append ?? alias;
+  const current = refined ? carryOrder(refined, ending) : ending;
+  // Keep current-window evidence out of the value shape and bookmark copies.
+  return Object.defineProperty(current, 'hasEarlier', {
+    value: (previous: HistoryReadingTail) => outlineContainsEarlier(outline, previous, append !== undefined),
+  });
 }
 
 /** Only compare endpoints of freshly confirmed windows, never their display times. */
@@ -114,7 +144,12 @@ export function historyReadingTailChanged(previous?: HistoryReadingTail, current
   if (hasPredecessor(current, previous)) return true;
   const before = previous.range;
   const after = current.range;
-  if (before && after && before.key === after.key && before.firstId === after.firstId
-    && after.count !== before.count) return after.count > before.count;
-  return same === false;
+  if (before && after && before.key === after.key && after.count !== before.count) {
+    const liveAnchor = before.anchorClientId && before.anchorClientId === after.anchorClientId
+      ? `history-live:${before.anchorClientId}` : undefined;
+    if (before.firstId === after.firstId || before.firstId === liveAnchor || after.firstId === liveAnchor) {
+      return after.count > before.count;
+    }
+  }
+  return same === false || current.hasEarlier?.(previous) === true;
 }
