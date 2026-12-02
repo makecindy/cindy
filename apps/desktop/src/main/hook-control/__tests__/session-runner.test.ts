@@ -471,7 +471,10 @@ import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInter
 import { createModelRoutingTransform, setClaudeProxySessionIdResolver } from '../../maker-host/anthropic-compat-proxy-host.js';
 import { clearAllSessionRuntimeAxes, setSessionEffort, setSessionFastMode } from '../../maker-host/session-effort-store.js';
 import { registerModelGroupStartBridge } from '../../model-groups/startBridge.js';
+import { readChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture.js';
+
+let mockHookAutoReviewHistory: Array<{ clientId: string; role: string; content: unknown; createdAt?: number; agentMeta: Record<string, unknown> | null }> | null = null;
 
 bindImRuntimeFixture({
   maker: () => fakeMaker as never,
@@ -479,6 +482,7 @@ bindImRuntimeFixture({
   readDefaults: h.readImDefaultSettings,
   listProviders: h.listProviders as never,
   pendingHandoff: { peek: h.peekPendingHandoff, consume: h.consumePendingHandoff },
+  readAutoReviewHistory: async () => mockHookAutoReviewHistory ?? [],
   resolveImageUrl: url => (url.startsWith('cindy-media://') ? cindyMock.resolveSafe(url) : resolveXdtImage(url)).absPath,
   resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
   sessionControl: {
@@ -5464,5 +5468,73 @@ describe('official hook plugin engine (acp) sessions', () => {
         agentDeviceId: 'mini',
       }),
     );
+  });
+
+  // Regression: official Telegram hook turns must persist autoReviewUserText, expose an owner
+  // HookTurnScope with inputClientId for send_to_session handoffs, and restore prior owner history.
+  it('registers owner HookTurnScope, persists autoReviewUserText, and restores owner history for official Telegram hook', async () => {
+    mockHookAutoReviewHistory = [
+      {
+        clientId: 'prev-tg-1',
+        role: 'user',
+        createdAt: 1,
+        content: '帮我给 Ricky 起草飞书消息',
+        agentMeta: { autoReviewUserText: '帮我给 Ricky 起草飞书消息', delivery: 'turn' },
+      },
+    ];
+    let observedScope: ReturnType<typeof readChannelToolScope> = null;
+    let resolvedIntent: unknown;
+    let persistedClientId: string | undefined;
+    try {
+      const session = makeFakeSession('sess-tg-owner');
+      session.send.mockImplementation(async (_msg: unknown, opts?: {
+        beforeProviderStart?: () => Promise<void> | void;
+        onAccepted?: () => Promise<void> | void;
+        resolveAutoReviewUserIntent?: () => Promise<unknown>;
+      }) => {
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        observedScope = readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId });
+        persistedClientId = observedScope?.inputClientId;
+        resolvedIntent = await opts?.resolveAutoReviewUserIntent?.();
+        queueMicrotask(() => {
+          h.eventCbs.get(session.id)?.({ type: 'text', data: { text: '已发送', isFinal: true } });
+          h.eventCbs.get(session.id)?.({ type: 'done', data: null });
+        });
+        return { accepted: true, sessionId: session.id };
+      });
+      fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const outcome = await runner.run(baseReq({
+        sessionId: 'sess-tg-owner',
+        source: { im: 'telegram', userText: '发吧' } as never,
+        userText: '发吧',
+        prompt: '发吧',
+      }));
+
+      expect(outcome.status).toBe('ok');
+      expect(observedScope).toMatchObject({
+        channel: 'hook',
+        hookSource: 'telegram',
+        requesterIsOwner: true,
+        companion: false,
+      });
+      expect(persistedClientId).toBeTruthy();
+      expect(readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId })).toBeNull();
+      expect(h.createMessage).toHaveBeenCalledWith('sess-tg-owner', expect.objectContaining({
+        clientId: persistedClientId,
+        agentMeta: expect.objectContaining({
+          autoReviewUserText: '发吧',
+          delivery: 'turn',
+        }),
+      }));
+      expect(resolvedIntent).toEqual({
+        earlierUserMessages: ['帮我给 Ricky 起草飞书消息'],
+        currentUserMessage: '发吧',
+      });
+    } finally {
+      mockHookAutoReviewHistory = null;
+    }
   });
 });

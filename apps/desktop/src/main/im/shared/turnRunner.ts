@@ -119,6 +119,8 @@ import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-i
 import { readImPluginEngine } from './pluginEngineCatalog';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import { imAutoReviewReferences } from './autoReviewReferences';
+import { buildPersistedUserContent } from '../messagePersistenceCore';
+import { restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
 import { bindingStore } from '../binding';
 import { buildImUserMessage } from './inboundMessage';
 import { buildImChannelNote, type ImChannelNoteSource } from './channelNote';
@@ -1853,6 +1855,7 @@ export function createTurnRunner(
             item.contextSnapshot,
             item.messageOrigin,
           ),
+          ...(item.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
           existingClientId: prePersisted?.clientId,
         });
     await adapter.onUserMessagePersisted?.({
@@ -2186,6 +2189,7 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: 'aborted' };
       }
 
+      const readAutoReviewHistory = runtime.readAutoReviewHistory;
       failureSource = 'session.send';
       const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
@@ -2200,6 +2204,20 @@ export function createTurnRunner(
           rawChannelText: item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
+        ...(item.requesterIsOwner === true && !item.protectedContent && readAutoReviewHistory
+          ? {
+              resolveAutoReviewUserIntent: async () => {
+                const history = await readAutoReviewHistory(rowId).catch(() => []);
+                const prePersisted =
+                  item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+                return restoreAutoReviewUserIntent(history, {
+                  clientId: prePersisted?.clientId ?? '',
+                  content: buildPersistedUserContent(item.text, item.attachments),
+                  authoredText: item.text,
+                });
+              },
+            }
+          : {}),
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
           if (!effectiveTurnPolicy) return;
@@ -4599,6 +4617,7 @@ export function createTurnRunner(
       if (!isStillCurrent()) return;
       // 即将真正发出新一轮 attempt：清除 pending 标志，使新轮若再次过载仍可继续进入退避判断。
       turn.overloadRetryPending = false;
+      const readAutoReviewHistoryForRetry = runtime.readAutoReviewHistory;
       const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
@@ -4609,6 +4628,21 @@ export function createTurnRunner(
           rawChannelText: turn.hadOutput ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
+        ...(item.requesterIsOwner === true && !item.protectedContent && readAutoReviewHistoryForRetry
+          ? {
+              resolveAutoReviewUserIntent: async () => {
+                const history = await readAutoReviewHistoryForRetry(rowId).catch(() => []);
+                if (turn.hadOutput) return restoreAutoReviewUserIntent(history);
+                const prePersisted =
+                  item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+                return restoreAutoReviewUserIntent(history, {
+                  clientId: prePersisted?.clientId ?? '',
+                  content: buildPersistedUserContent(item.text, item.attachments),
+                  authoredText: item.text,
+                });
+              },
+            }
+          : {}),
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
           if (!effectiveTurnPolicy) return;
@@ -5478,6 +5512,7 @@ export function createTurnRunner(
         {},
         args.messageOrigin,
       ),
+      ...(args.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
       ...(args.attachments ? { attachments: args.attachments } : {}),
     });
     if (!persisted) return null;

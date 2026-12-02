@@ -29,7 +29,8 @@
 
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { refineCreatedTaskTitle } from '../maker-ipc/createdTaskTitles.js';
-import { beginChannelToolScope } from '../im/shared/channelToolScope.js';
+import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelToolScope.js';
+import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
 import { randomUUID } from 'node:crypto';
@@ -215,6 +216,18 @@ async function sendHookTurn(
 }
 
 type MainOwnedImChannel = Extract<TurnPermissionOrigin, { kind: 'im' }>['channel'];
+
+function ownerAuthenticatedHookSource(value: string | undefined): HookTurnScope['hookSource'] | null {
+  switch (value) {
+    case 'telegram':
+    case 'feishu':
+    case 'slack':
+    case 'discord':
+      return value;
+    default:
+      return null;
+  }
+}
 
 function mainOwnedChannelOrigin(value: string | undefined): TurnPermissionOrigin | null {
   switch (value) {
@@ -1531,9 +1544,12 @@ export function createMakerHookSessionRunner(
       };
       /** 单次 attempt 结束时的资源回收（过载重试前复用，保留 headlessTurn.closed = false 以便下一轮重新登记）。 */
       let releaseXCompanionScope: (() => void) | undefined;
+      let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
+      let hookUserMessagePersisted = false;
       const releaseAttemptResources = (): void => {
         releaseXCompanionScope?.();
         releaseXCompanionScope = undefined;
+        activeHookTurnScope = undefined;
         headlessTurn.release?.();
         headlessTurn.release = null;
         interactionRouteLease?.release('hook_turn_terminal');
@@ -1881,6 +1897,7 @@ export function createMakerHookSessionRunner(
       const turnChangeAnchorClientId = randomUUID();
       let turnChangeSetStarted = false;
       const trustedChannelOrigin = mainOwnedChannelOrigin(req.source?.im);
+      const ownerHookSource = ownerAuthenticatedHookSource(req.source?.im);
       // Same projection as personal IM: the server-stamped reply target (captured before
       // display bounding) and the attachments actually delivered, never parsed from the prompt.
       const autoReviewReferences = trustedChannelOrigin
@@ -1916,6 +1933,23 @@ export function createMakerHookSessionRunner(
             scope: { channel: 'x', botId: req.companionBotId, companion: true,
               chatId: req.origin.externalKey, laneUserId: req.origin.externalKey,
               chatKind: 'group', requesterIsOwner: true },
+          });
+        } else if (ownerHookSource && session.instanceId && req.origin.externalKey.trim()) {
+          activeHookTurnScope = {
+            channel: 'hook',
+            hookSource: ownerHookSource,
+            botId: req.origin.connectionId,
+            laneUserId: req.origin.externalKey,
+            chatId: req.origin.externalKey,
+            chatKind: req.laneKind === 'group' ? 'group' : 'direct',
+            requesterIsOwner: true,
+            companion: Boolean(req.companionBotId),
+            ...(hookUserMessagePersisted ? { inputClientId: turnChangeAnchorClientId } : {}),
+          };
+          releaseXCompanionScope = beginChannelToolScope({
+            sessionId: session.id,
+            sessionInstanceId: session.instanceId,
+            scope: activeHookTurnScope,
           });
         }
         const routeOrigin: RoutedTurnOrigin =
@@ -2007,6 +2041,7 @@ export function createMakerHookSessionRunner(
             releaseSendLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(session.id);
             assertAccount?.();
           }
+          const readHookAutoReviewHistory = readImRuntimePorts().readAutoReviewHistory;
           const outcome = await sendHookTurn(session, outgoingMessage, req.origin.connectionId, {
             origin,
             planMode: false,
@@ -2021,6 +2056,18 @@ export function createMakerHookSessionRunner(
                     // fall back to the decorated prompt.
                     rawChannelText: userText,
                     ...(autoReviewReferences ? { autoReviewReferences } : {}),
+                  },
+                }
+              : {}),
+            ...(ownerHookSource && readHookAutoReviewHistory
+              ? {
+                  resolveAutoReviewUserIntent: async () => {
+                    const history = await readHookAutoReviewHistory(session.id).catch(() => []);
+                    return restoreAutoReviewUserIntent(history, {
+                      clientId: turnChangeAnchorClientId,
+                      content: userMessageContent,
+                      authoredText: userText,
+                    });
                   },
                 }
               : {}),
@@ -2053,6 +2100,7 @@ export function createMakerHookSessionRunner(
                 content: userMessageContent,
                 agentMeta: {
                   origin,
+                  ...(ownerHookSource ? { autoReviewUserText: userText, delivery: 'turn' as const } : {}),
                   ...(req.source
                     ? {
                         hookSource: {
@@ -2066,6 +2114,8 @@ export function createMakerHookSessionRunner(
                     : {}),
                 },
               });
+              hookUserMessagePersisted = true;
+              if (activeHookTurnScope) activeHookTurnScope.inputClientId = turnChangeAnchorClientId;
               getModelGroupStartBridge()?.dispatched(session.id, turnChangeAnchorClientId);
               await readImRuntimePorts().sessionControl.beginTurnChangeSetAtDispatch(session, turnChangeAnchorClientId);
               turnChangeSetStarted = true;
@@ -2249,6 +2299,7 @@ export function createMakerHookSessionRunner(
                 : { type: 'user', content: retryBaseContent };
               assertAccount?.();
               const retryClientId = randomUUID();
+              const readHookRetryAutoReviewHistory = readImRuntimePorts().readAutoReviewHistory;
               const retryOutcome = await sendHookTurn(session, retryMessage, req.origin.connectionId, {
                 origin,
                 planMode: false,
@@ -2258,6 +2309,19 @@ export function createMakerHookSessionRunner(
                         origin: trustedChannelOrigin,
                         rawChannelText: hadAnyOutput ? CONTINUE_AFTER_ERROR_PROMPT : userText,
                         ...(autoReviewReferences ? { autoReviewReferences } : {}),
+                      },
+                    }
+                  : {}),
+                ...(ownerHookSource && readHookRetryAutoReviewHistory
+                  ? {
+                      resolveAutoReviewUserIntent: async () => {
+                        const history = await readHookRetryAutoReviewHistory(session.id).catch(() => []);
+                        if (hadAnyOutput) return restoreAutoReviewUserIntent(history);
+                        return restoreAutoReviewUserIntent(history, {
+                          clientId: turnChangeAnchorClientId,
+                          content: userMessageContent,
+                          authoredText: userText,
+                        });
                       },
                     }
                   : {}),

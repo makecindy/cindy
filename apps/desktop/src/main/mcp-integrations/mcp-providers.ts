@@ -255,7 +255,7 @@ function readFeishuTurnScope(
     sessionId: session?.sessionId,
     sessionInstanceId: session?.sessionInstanceId,
   });
-  return scope?.channel === 'feishu' ? scope : null;
+  return scope?.channel === 'feishu' && 'im' in scope ? scope : null;
 }
 
 const feishuTransportFor = createFeishuTransportResolver({

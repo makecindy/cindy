@@ -6285,5 +6285,73 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         vi.useRealTimers();
       }
     });
+
+    // Regression: owner IM turns persist autoReviewOwnerTurn and restore prior owner intent
+    // across restarts; guest turns must not inherit owner history or stamp autoReviewOwnerTurn.
+    it.each([true, false])('restores owner Auto Review history and stamps persistence only when requesterIsOwner=%s', async (requesterIsOwner) => {
+      const priorHistory = [
+        {
+          clientId: 'prev-owner-1',
+          role: 'user',
+          createdAt: 1,
+          content: '帮我给 Ricky 发飞书消息',
+          agentMeta: { autoReviewUserText: '帮我给 Ricky 发飞书消息', delivery: 'turn' },
+        },
+      ];
+      const restoreBinding = bindImRuntimeFixture({
+        maker: getMaker,
+        createSession: options => getMaker().createSession(options),
+        sessionControl: control,
+        listProviders: mocks.listProviders,
+        persistUserMessage,
+        readAutoReviewHistory: async () => priorHistory,
+        readGatewayKey: readXdGatewayApiKey,
+        pendingHandoff: { peek: async () => null, consume: () => undefined },
+        resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+      });
+      try {
+        const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+        const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          userMessageId: `msg-auto-review-${String(requesterIsOwner)}`,
+          text: '发吧',
+          attachments: [],
+          requesterIsOwner,
+        });
+        const sendOpts = harness.send.mock.calls[0]?.[1];
+        expect(sendOpts).toBeDefined();
+        if (requesterIsOwner) {
+          expect(vi.mocked(persistUserMessage)).toHaveBeenCalledWith(expect.objectContaining({
+            autoReviewOwnerTurn: true,
+          }));
+          expect(await sendOpts?.resolveAutoReviewUserIntent?.()).toEqual({
+            earlierUserMessages: ['帮我给 Ricky 发飞书消息'],
+            currentUserMessage: '发吧',
+          });
+        } else {
+          expect(vi.mocked(persistUserMessage)).toHaveBeenCalledWith(expect.not.objectContaining({
+            autoReviewOwnerTurn: true,
+          }));
+          expect(sendOpts?.resolveAutoReviewUserIntent).toBeUndefined();
+        }
+        harness.emit({ type: 'done', data: {} });
+        await localRunner.disposeAllSessions();
+      } finally {
+        restoreBinding();
+        bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistUserMessage,
+          readGatewayKey: readXdGatewayApiKey,
+          pendingHandoff: { peek: async () => null, consume: () => undefined },
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
+      }
+    });
   });
 });
