@@ -6096,6 +6096,10 @@ export class PiAgent extends BaseAgent {
         // 嵌入式 runtime 不做启动期联网:关掉 pi 的版本检查与安装遥测
         // (pi.dev/api/latest-version、report-install)。LLM 请求走 provider 通道不受影响。
         PI_OFFLINE: '1',
+        // jiti 把扩展转译缓存写进 join(tmpdir(), "jiti")。系统临时卷带 usrquota 且配额耗尽时
+        // write 返回 EDQUOT,两个内置扩展都加载失败、pi exit 1,任务只显示「回复未完成」(#14505)。
+        // 关掉文件缓存改内存转译:会话启动不再依赖系统临时卷的配额余量(df 仍显示有空间也没用)。
+        JITI_FS_CACHE: '0',
         // 保留稳定 system/tool 前缀的长缓存。不支持的 provider 会忽略该选项；
         // 支持者（如 Anthropic）可避免较长会话在短 TTL 后重新计费。
         PI_CACHE_RETENTION: 'long',

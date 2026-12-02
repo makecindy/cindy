@@ -253,7 +253,9 @@ Cindy 消费 compaction 事件做 UI、usage、digest 投影，并只在本机�
 排队消息。
 Claude Code、Codex 共用同一模型比例，各自适配原生参数。env:`CINDY_PI_API_KEY`、
 `CINDY_PI_SESSION_ID`、`PI_CODING_AGENT_DIR`、`CINDY_PI_PERMISSION_FILE`、`CINDY_PI_MCP_BRIDGE`、
-外部 MCP 专用动态 env、`PI_OFFLINE=1`(关启动期联网)、`NO_PROXY` 兜底 loopback(防全局代理
+外部 MCP 专用动态 env、`PI_OFFLINE=1`(关启动期联网)、`JITI_FS_CACHE=0`(扩展转译改内存,
+不写系统临时卷的 jiti 文件缓存——带 usrquota 的临时卷配额耗尽时 write 返回 EDQUOT,
+两个内置扩展都加载失败、Pi exit 1,#14505)、`NO_PROXY` 兜底 loopback(防全局代理
 打穿本地 proxy 与 MCP bridge)。
 
 桌面本机启动的 Pi（含在该电脑上托管的分享任务）保留显式代理环境。未设置代理变量时，

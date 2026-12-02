@@ -371,6 +371,51 @@ describe("Pi provider-aware model routing", () => {
     await existing.close();
   });
 
+  // #14505: jiti 把扩展转译缓存写进 join(tmpdir(), "jiti")。系统临时卷带 usrquota 且配额耗尽时
+  // write 返回 EDQUOT,两个内置扩展都加载失败、pi exit 1,任务只显示「回复未完成」。
+  // 实测(colima Ubuntu 24.04 + pi 1.5.2 + jiti 2.7.0 + ext4 loop usrquota,真实扩展源码):
+  // 默认组留下两个 0 字节缓存并报 -122;仅加 JITI_FS_CACHE=0 的对照组两扩展均加载并派发首条消息。
+  it("turns off jiti's file cache so a quota-limited system tmpdir cannot fail extension load", async () => {
+    const agent = new PiAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: { endpoint: 'http://127.0.0.1:9' }, binaryPath: path.join(agentHome, 'pi'),
+      logger: noopLogger, resolvePiAgentHome: () => agentHome,
+      resolvePiNativeProviders: async () => ({ providers: [{ id: 'openai-codex', sourceProviderId: 'openai',
+        name: 'OpenAI', baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses' as const,
+        models: [{ id: 'chatgpt/gpt-6-astra' }] }], env: {} }),
+    });
+    const handle = await agent.startSession({ sessionId: 'jiti-fs-cache', workingDir: cwd,
+      model: 'chatgpt/gpt-6-astra', providerId: 'openai' });
+    try {
+      expect(captured.env.JITI_FS_CACHE).toBe('0');
+    } finally { await handle.close(); }
+  });
+
+  it("does not inherit a host JITI_FS_CACHE that would re-enable the quota-bound cache", async () => {
+    const previous = process.env.JITI_FS_CACHE;
+    process.env.JITI_FS_CACHE = '1';
+    try {
+      const agent = new PiAgent({
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:9' }, binaryPath: path.join(agentHome, 'pi'),
+        logger: noopLogger, resolvePiAgentHome: () => agentHome,
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'openai-codex', sourceProviderId: 'openai',
+          name: 'OpenAI', baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses' as const,
+          models: [{ id: 'chatgpt/gpt-6-astra' }] }], env: {} }),
+      });
+      const handle = await agent.startSession({ sessionId: 'jiti-fs-cache-inherited', workingDir: cwd,
+        model: 'chatgpt/gpt-6-astra', providerId: 'openai' });
+      try {
+        expect(captured.env.JITI_FS_CACHE).toBe('0');
+      } finally { await handle.close(); }
+    } finally {
+      if (previous === undefined) delete process.env.JITI_FS_CACHE;
+      else process.env.JITI_FS_CACHE = previous;
+    }
+  });
+
   // Standard: the actual Pi launch passes the host account to auth and both authenticated proxy scopes.
   it('binds the selected subscription account to the root and same-provider child proxy tokens', async () => {
     const account: NativeSubscriptionAccount = { id: 'fixture-b', configDir: '/fixture/.codex-b',
