@@ -152,6 +152,48 @@ describe("DingTalkApiClient", () => {
     ]);
   });
 
+  it("keeps an outbound webhook request alive during an inbound media stop", async () => {
+    const webhookSignal: { current?: AbortSignal } = {};
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url === "https://api.dingtalk.com/v1.0/robot/sessionWebhook") {
+        webhookSignal.current = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("aborted")),
+            { once: true },
+          );
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    const sending = api
+      .sendText(
+        {
+          kind: "direct",
+          id: "owner",
+          sessionWebhook: "https://api.dingtalk.com/v1.0/robot/sessionWebhook",
+          sessionWebhookExpiresAt: null,
+        },
+        "hello",
+      )
+      .catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(fetcher).toHaveBeenCalledWith(
+        "https://api.dingtalk.com/v1.0/robot/sessionWebhook",
+        expect.anything(),
+      ),
+    );
+
+    api.abortActiveMediaRequests();
+
+    expect(webhookSignal.current?.aborted).toBe(false);
+    api.close();
+    await sending;
+  });
+
   it("rejects media download URLs outside the expected service domains", async () => {
     const fetcher = vi
       .fn<typeof fetch>()

@@ -10,7 +10,11 @@ import {
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
 import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
-import { audioVideoMimeOf, classifyInboundAttachment } from "../inboundKind.js";
+import {
+  audioVideoMimeOf,
+  classifyInboundAttachment,
+  type InboundKind,
+} from "../inboundKind.js";
 import type {
   IMAttachment,
   IMCardActionEvent,
@@ -624,7 +628,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   /** 账号边界关闭时立即释放在途下载，不等串行生命周期排到 dispose。 */
   abortInboundDownloads(): void {
     this.abortConnectionDownloads();
-    this.api?.abortActiveRequests();
+    this.api?.abortActiveMediaRequests();
   }
 
   private async stopConnection(resetRetry = true): Promise<void> {
@@ -757,6 +761,13 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const attachments = [];
     const unsupported = [...content.unsupported];
     for (const downloadCode of content.downloadCodes) {
+      if (!this.canStoreImage()) {
+        unsupported.push({
+          type: "picture",
+          label: "图片（当前环境不支持保存）",
+        });
+        continue;
+      }
       const attachment = await this.resolveImage(
         downloadCode,
         connectionVersion,
@@ -833,9 +844,12 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   private async resolveImage(downloadCode: string, connectionVersion: number) {
     if (connectionVersion !== this.connectionVersion) return null;
     const media = this.host.media;
-    if (!media) return null;
+    if (!media?.cacheImage) return null;
+    const cacheImage = media.cacheImage;
     const signal = this.connectionAbort?.signal;
-    const cached = await media.getCachedImage("dingtalk", downloadCode);
+    const cached = await media.getCachedImage("dingtalk", downloadCode, {
+      shouldReuse: () => connectionVersion === this.connectionVersion,
+    });
     if (connectionVersion !== this.connectionVersion) return null;
     if (cached) {
       return imageAttachment(cached.absPath, cached.url, cached.mimeType);
@@ -849,12 +863,15 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       mediaFetcher,
     );
     if (connectionVersion !== this.connectionVersion) return null;
-    const stored = await media.cacheImage({
+    const written = await cacheImage({
       integration: "dingtalk",
       token: downloadCode,
       buffer: downloaded.buffer,
       mimeType: downloaded.mimeType,
+      staging: true,
     });
+    const stored = await this.keepIfCurrent(connectionVersion, written);
+    if (!stored) return null;
     return imageAttachment(
       stored.absPath,
       stored.url,
@@ -863,10 +880,13 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   }
 
   private canStoreInbound(kind: DingTalkInboundKind): boolean {
-    const media = this.host.media;
-    if (kind === "image") return Boolean(media);
-    if (kind === "av") return Boolean(media?.cacheMedia);
+    if (kind === "image") return Boolean(this.host.media);
+    if (kind === "av") return Boolean(this.host.media?.cacheMedia);
     return Boolean(this.host.files);
+  }
+
+  private canStoreImage(): boolean {
+    return Boolean(this.host.media?.cacheImage);
   }
 
   private hasAnyInboundStore(): boolean {
@@ -910,7 +930,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       return { attachment: null };
     const planned =
       file.kind === "video"
-        ? { kind: "av" as const, mimeType: "video/mp4" }
+        ? ({ kind: "av", mimeType: "video/mp4" } satisfies InboundKind)
         : classifyInboundAttachment(undefined, file.fileName);
     const ambiguousFile =
       file.kind === "file" &&
@@ -939,7 +959,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     );
     if (connectionVersion !== this.connectionVersion)
       return { attachment: null };
-    const classified =
+    const classified: InboundKind =
       file.kind === "video"
         ? {
             kind: "av" as const,
@@ -948,6 +968,15 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
               "video/mp4",
           }
         : classifyInboundAttachment(downloaded.mimeType, file.fileName);
+    if (
+      classified.mimeType === "application/octet-stream" &&
+      file.kind !== "video"
+    ) {
+      const plannedMime = classifyInboundAttachment(undefined, file.fileName);
+      if (plannedMime.kind === classified.kind) {
+        classified.mimeType = plannedMime.mimeType;
+      }
+    }
     if (!this.canStoreInbound(classified.kind)) {
       return {
         attachment: null,

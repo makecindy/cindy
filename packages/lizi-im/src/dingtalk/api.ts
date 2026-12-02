@@ -35,6 +35,7 @@ export class DingTalkApiClient {
   private accessToken: AccessTokenCache | null = null;
   private oapiAccessToken: AccessTokenCache | null = null;
   private readonly activeRequests = new Set<AbortController>();
+  private readonly activeMediaRequests = new Set<AbortController>();
   private closed = false;
 
   constructor(
@@ -53,10 +54,16 @@ export class DingTalkApiClient {
     this.activeRequests.clear();
   }
 
+  abortActiveMediaRequests(): void {
+    for (const controller of this.activeMediaRequests) controller.abort();
+    this.activeMediaRequests.clear();
+  }
+
   close(): void {
     this.closed = true;
     this.accessToken = null;
     this.oapiAccessToken = null;
+    this.abortActiveMediaRequests();
     this.abortActiveRequests();
   }
 
@@ -234,6 +241,7 @@ export class DingTalkApiClient {
     if (this.closed) throw new Error("dingtalk API client is closed");
     const controller = new AbortController();
     this.activeRequests.add(controller);
+    this.activeMediaRequests.add(controller);
     const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
     try {
       let currentUrl = new URL(downloadUrl);
@@ -271,13 +279,14 @@ export class DingTalkApiClient {
           await response.body?.cancel();
           throw new Error(`${description} exceeds the size limit`);
         }
+        const buffer = await readBodyLimited(
+          response,
+          maxBytes,
+          `${description} exceeds the size limit`,
+          controller.signal,
+        );
         return {
-          buffer: await readBodyLimited(
-            response,
-            maxBytes,
-            `${description} exceeds the size limit`,
-            controller.signal,
-          ),
+          buffer,
           mimeType:
             response.headers.get("content-type") ?? "application/octet-stream",
         };
@@ -286,6 +295,7 @@ export class DingTalkApiClient {
     } finally {
       clearTimeout(timer);
       this.activeRequests.delete(controller);
+      this.activeMediaRequests.delete(controller);
     }
   }
 

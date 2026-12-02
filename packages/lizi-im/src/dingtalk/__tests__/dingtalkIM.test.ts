@@ -972,6 +972,45 @@ describe("DingTalkIM", () => {
     expect(received).toHaveLength(0);
   });
 
+  it("does not download picture or file attachments without a media store", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "picture-no-store",
+        msgtype: "picture",
+        content: { downloadCode: "download-picture" },
+      }),
+    );
+    client.emit(
+      directMessage({
+        msgId: "file-no-store",
+        msgtype: "file",
+        content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(received[0]?.unsupported).toEqual([
+      { type: "picture", label: "图片（当前环境不支持保存）" },
+    ]);
+    expect(received[1]?.unsupported).toEqual([
+      { type: "file", label: "quote.xlsx（当前环境不支持保存）" },
+    ]);
+  });
+
   it("aborts downloads and discards completed staging when the account boundary closes", async () => {
     const { host, secrets } = makeHost();
     secrets.set("dingtalk-bot-owner-user-id", "owner-1");
