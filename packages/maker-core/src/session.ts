@@ -4149,7 +4149,31 @@ export class Session {
     if (this.terminationStarted || this.status === 'closed' || this.status === 'error') return;
     const unfinishedTurn =
       this.hasUnsettledTurn();
-    this.logger.debug('event loop ended (handle dead), auto-closing session', { unfinishedTurn });
+    let handleDiag: Record<string, string | number | boolean | null> | undefined;
+    try {
+      const rawDiag = this.handle.getCloseDiagnostics?.();
+      if (rawDiag && typeof rawDiag === 'object') {
+        handleDiag = {};
+        for (const [k, v] of Object.entries(rawDiag)) {
+          if (typeof v === 'string') handleDiag[k] = redactSensitiveText(v).slice(0, 128);
+          else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || v === null) handleDiag[k] = v;
+        }
+      }
+    } catch { /* diagnostic collection must never break teardown */ }
+    const loopMeta = {
+      unfinishedTurn,
+      turnGeneration: this.turnGeneration,
+      // Reuse fan-out/watchdog observations; diagnostics add no per-event work.
+      lastEventType: this.lastEventType,
+      lastProductActivityAgoMs: this.lastEventAt > 0 ? Math.max(0, Date.now() - this.lastEventAt) : null,
+      handleTurnRunning: this.isHandleTurnRunning(),
+      ...(handleDiag ? { handle: handleDiag } : {}),
+    };
+    if (unfinishedTurn) {
+      this.logger.warn('event loop ended unexpectedly mid-turn without a terminal event', loopMeta);
+    } else {
+      this.logger.debug('event loop ended (handle dead), auto-closing session', loopMeta);
+    }
     this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();
