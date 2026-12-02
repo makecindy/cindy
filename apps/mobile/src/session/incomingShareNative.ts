@@ -42,11 +42,13 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
     try {
       native.discardSnapshot(snapshot);
     } catch (error) {
-      // The tombstone may already be durable while only the slot write failed.
-      // The bytes are gone once a read no longer returns them.
-      let retained = true;
-      try { retained = native.readSnapshot() === snapshot; } catch { retained = true; }
-      if (retained) throw error;
+      // A tombstone-filtered read cannot prove release: the rejection already
+      // set in this process hides the bytes even when its flush failed, so a
+      // restart could surface the same share again. Only a slot clear that
+      // returns without throwing proves the exact bytes are gone.
+      let released = false;
+      try { native.clearSnapshot(snapshot); released = true; } catch { released = false; }
+      if (!released) throw error;
     }
     rejectedSnapshot = null;
     return;

@@ -70,26 +70,33 @@ it('never acknowledges captured-but-unknown bytes as cleared', () => {
 });
 
 // 测试价值：真实 clearSharedPayloads / discardSharedPayloads；可观察结果是未捕获字节报 ACK_FAILED，
-// 墓碑已生效但槽位写入失败时按已释放处理。
-// Bug／规则依据：快照不在 WeakMap 时静默 return，consume 却当成功，邮箱与原生槽分叉。
+// 墓碑写入失败但槽位本身可证明清空时按已释放处理。
+// Bug／规则依据：快照不在 WeakMap 时静默 return，consume 却当成功，邮箱与原生槽分叉；
+// 且墓碑过滤后的读取会把本进程隐藏快照误当成持久释放，漏掉墓碑写入失败。
 // 缺口：既有用例只验证空槽不清理；最小失败输入：从未读取过的非空 payload 数组。tier：unit。
 // The rejection is written before the slot is cleared, so a failed clear must not
-// read as a failure once the bytes can no longer be returned.
-it('treats a tombstoned snapshot as released when only the slot write fails', () => {
+// read as a failure once the slot itself is proven cleared.
+it('treats a snapshot as released when only the tombstone flush fails but the slot clear succeeds', () => {
   const bytes = '[{"type":"text","value":"cancelled"}]';
   native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   expect(() => discardSharedPayloads(raw)).not.toThrow();
   expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
+  // The tombstone-filtered read hid the bytes, so release is proven by the clear.
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
 
-it('keeps the failure when the same bytes are still readable after a tombstone attempt', () => {
+// A failed tombstone flush keeps in-process rejection state, so a filtered read
+// returning null proves nothing; the failure must survive an unprovable clear.
+it('keeps the failure when neither the tombstone nor the slot clear succeeds', () => {
   const bytes = '[{"type":"text","value":"cancelled"}]';
   native.readSnapshot.mockReturnValue(bytes);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
 
 const root = 'file:///group';
@@ -217,9 +224,12 @@ it('discards the exact captured snapshot through the durable rejection API', () 
   native.readSnapshot.mockReturnValue(snapshot);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
   expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
-  expect(native.clearSnapshot).not.toHaveBeenCalled();
+  // The clear is only a last attempt to prove the bytes gone; it is not a
+  // fallback acknowledgement channel when it fails too.
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
 });
 
 it('fences old text before filtering files that account cleanup deleted', () => {
@@ -229,6 +239,7 @@ it('fences old text before filtering files that account cleanup deleted', () => 
   native.readSnapshot.mockReturnValue(mixed);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('storage unavailable'); });
+  native.clearSnapshot.mockImplementation(() => { throw new Error('storage unavailable'); });
   expect(() => discardSharedPayloads(raw)).toThrow();
   fs.listings.set(root, []);
   native.clearSnapshot.mockReturnValue(false);
