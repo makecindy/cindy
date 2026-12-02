@@ -227,6 +227,8 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 describe("DingTalkIM", () => {
   it.each([
     ["bold formatting", `**${"long text".repeat(401)}**`],
+    ["combined star emphasis", `***${"x".repeat(4000)}***`],
+    ["combined underscore emphasis", `___${"x".repeat(4000)}___`],
     [
       "nested formatting",
       `**${"prefix ".repeat(600)}_italic_ ${"suffix".repeat(20)}**`,
@@ -258,7 +260,15 @@ describe("DingTalkIM", () => {
 
       expect(chunks).toHaveLength(2);
       expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
-      if (text.startsWith("**")) {
+      if (text.startsWith("***") || text.startsWith("___")) {
+        const marker = text.slice(0, 3);
+        for (const chunk of chunks) {
+          expect(chunk.startsWith(marker)).toBe(true);
+          expect(chunk.endsWith(marker)).toBe(true);
+        }
+        expect(chunks.map((chunk) => chunk.slice(3, -3)).join(""))
+          .toBe("x".repeat(4000));
+      } else if (text.startsWith("**")) {
         for (const chunk of chunks) {
           expect((chunk.match(/\*\*/g) ?? []).length % 2).toBe(0);
         }

@@ -1180,7 +1180,10 @@ function findMarkdownChunkSpans(text: string): {
     }
     if (text[index] === "\\" && index > 0) continue;
     let delimiter = "";
-    if (text.startsWith("**", index) || text.startsWith("__", index)) {
+    if (text.startsWith("***", index) || text.startsWith("___", index)) {
+      // Combined strong/emphasis must close and reopen as one complete run.
+      delimiter = text.slice(index, index + 3);
+    } else if (text.startsWith("**", index) || text.startsWith("__", index)) {
       delimiter = text.slice(index, index + 2);
     } else if (
       (text[index] === "*" || text[index] === "_") &&
