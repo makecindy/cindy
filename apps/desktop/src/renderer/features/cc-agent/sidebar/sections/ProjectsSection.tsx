@@ -803,6 +803,8 @@ export function ProjectsSection({
     return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
       onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
       sortBy: filter.sortBy,
+      // 主列表已按单机宿主账本排序;切段必须沿用同一份顺序,
+      // 不能再用查看端的活动序把已落定的宿主自定义序冲掉。
       projectOrder: displayedProjectOrder.projectOrder,
       manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
