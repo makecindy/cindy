@@ -15,14 +15,31 @@ import {
   receiveIncomingShare,
   watchIncomingShareAccount,
 } from '@/session/incomingShare';
-import { markIncomingSharePresented } from '@/session/incomingSharePresented';
+import { forgetIncomingSharePresented, isIncomingShareExpired, markIncomingSharePresented } from '@/session/incomingSharePresented';
 
 const storage = vi.hoisted(() => {
   const values = new Map<string, string>();
   return {
     values,
-    getItem: async (key: string) => values.get(key) ?? null,
-    setItem: async (key: string, value: string) => { values.set(key, value); },
+    getCalls: 0,
+    blockGetAfter: 0,
+    getGate: null as Promise<void> | null,
+    blocked: false,
+    setGate: null as Promise<void> | null,
+    getItem: async (key: string) => {
+      storage.getCalls += 1;
+      if (storage.blockGetAfter && storage.getCalls > storage.blockGetAfter && storage.getGate) {
+        storage.blocked = true;
+        await storage.getGate;
+      }
+      return storage.values.get(key) ?? null;
+    },
+    setItem: async (key: string, value: string) => {
+      const gate = storage.setGate;
+      storage.setGate = null;
+      if (gate) await gate;
+      storage.values.set(key, value);
+    },
   };
 });
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -75,6 +92,11 @@ describe('incoming Share Extension payloads', () => {
     deleteAsync.mockClear();
     convertToJpeg.mockClear();
     storage.values.clear();
+    storage.getCalls = 0;
+    storage.blockGetAfter = 0;
+    storage.getGate = null;
+    storage.blocked = false;
+    storage.setGate = null;
   });
 
   it('keeps a share retryable when the native release fails, then discards it', () => {
@@ -151,6 +173,58 @@ describe('incoming Share Extension payloads', () => {
     await expireStaleIncomingShare(native, 1_000 + week);
     expect(native.discardSharedPayloads).not.toHaveBeenCalled();
     expect(currentIncomingShareBatch()?.id).toBe('claimed-share');
+  });
+
+  // A legacy array has no native invocation ID: its batch ID is content-derived,
+  // so a later share with the same URL would collide with the old presentation.
+  it('never destructively expires a legacy snapshot without a native ID', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const raw = [{ shareType: 'url' as const, value: 'https://share.example/chat-invite/legacy' }];
+    const native = { getSharedPayloads: () => raw, clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
+    receiveIncomingShare(native);
+    await markIncomingSharePresented(incomingShareBatchId(currentIncomingShareBatch()!.payloads), 1_000);
+    await expireStaleIncomingShare(native, 1_000 + week);
+    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
+    expect(currentIncomingShareBatch()).not.toBeNull();
+  });
+
+  // The presentation record read is asynchronous; a destination chosen during
+  // that read must keep the share the user just chose.
+  it('rechecks the chosen destination after the asynchronous expiry read', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const raw = [{ shareType: 'text' as const, value: 'stale but chosen' }];
+    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'chosen-during-read',
+      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
+    receiveIncomingShare(native);
+    await markIncomingSharePresented('chosen-during-read', 1_000);
+    let releaseRead!: () => void;
+    storage.getCalls = 0;
+    storage.blockGetAfter = 1;
+    storage.getGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const expiring = expireStaleIncomingShare(native, 1_000 + week);
+    for (let tick = 0; tick < 50 && !storage.blocked; tick += 1) await Promise.resolve();
+    expect(storage.blocked).toBe(true);
+    selectIncomingShareDestination('chosen-during-read', 'task-a');
+    releaseRead();
+    await expiring;
+    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
+    expect(currentIncomingShareBatch()?.id).toBe('chosen-during-read');
+  });
+
+  // Concurrent marks/forgets used to overwrite each other's record with a stale
+  // read, resurrecting an unclaimed share after a restart.
+  it('serializes concurrent presentation-record updates', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000;
+    await markIncomingSharePresented('forgotten', 1_000);
+    let releaseWrite!: () => void;
+    storage.setGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const forgetting = forgetIncomingSharePresented('forgotten');
+    const marking = markIncomingSharePresented('kept', 2_000);
+    await Promise.resolve();
+    releaseWrite();
+    await Promise.all([forgetting, marking]);
+    expect(await isIncomingShareExpired('kept', 2_000 + week)).toBe(true);
+    expect(await isIncomingShareExpired('forgotten', 2_000 + week)).toBe(false);
   });
 
   it('never interprets file-URL text as an upload or cleanup capability', async () => {

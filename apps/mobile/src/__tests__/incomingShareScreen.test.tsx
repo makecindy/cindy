@@ -191,6 +191,26 @@ it('cancels the pending share from the header action and completes the removal',
   expect(mock.dispatch).toHaveBeenCalledOnce();
 });
 
+// Cancelling removed the current batch and immediately exposed the next queued
+// one; the replayed navigation must not release that next share too.
+it('cancels only the current share while another one is waiting', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [] });
+  const secondAck = vi.fn();
+  stageIncomingShareBatch([{ value: 'https://example.invalid/second', shareType: 'url' } as any], secondAck, 'share-2');
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(async () => {
+    (container.querySelector('[data-testid="incomingShare.cancel"]') as HTMLButtonElement).click();
+    // The next batch re-runs the directory effect; let its async result flush inside act.
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  expect(secondAck).toHaveBeenCalledOnce();
+  expect(mock.acknowledge).not.toHaveBeenCalled();
+  await act(() => { expect(remove()).toBe(true); });
+  expect(mock.dispatch).toHaveBeenCalledOnce();
+  expect(mock.acknowledge).not.toHaveBeenCalled();
+  await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(true); });
+});
+
 // A failed explicit cancel must stay on the picker with a retry instead of
 // dropping the user into the old silent loop.
 it('shows a retryable error when the explicit cancel cannot release the share', async () => {

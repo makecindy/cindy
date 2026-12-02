@@ -338,10 +338,18 @@ export async function expireStaleIncomingShare(native: IncomingShareNative, now 
   if (!await hasPresentedIncomingShares()) return;
   const raw = native.getSharedPayloadsAsync ? await native.getSharedPayloadsAsync() : native.getSharedPayloads();
   if (raw.length === 0) return;
-  const id = native.getSharedPayloadId?.(raw) ?? incomingShareBatchId(resolveNativePayloads(raw));
+  // Legacy arrays and snapshots without a native invocation ID derive the batch
+  // ID from content alone. A newer share of the same content would collide with
+  // the old presentation record, so only durable native IDs may expire.
+  const id = native.getSharedPayloadId?.(raw);
+  if (!id) return;
+  const destinationChosen = () => pendingBatches.some((batch) => batch.id === id && batch.destination);
   // A composer already owns this batch; it is not an ignored chooser entry.
-  if (pendingBatches.some((batch) => batch.id === id && batch.destination)) return;
+  if (destinationChosen()) return;
   if (!await isIncomingShareExpired(id, now)) return;
+  // The record read is asynchronous: the user may have picked a destination in
+  // the meantime, so re-check before discarding the files they just chose.
+  if (destinationChosen()) return;
   discardNativeShare(native, raw);
   void forgetIncomingSharePresented(id);
   dropIncomingShareBatch(id);

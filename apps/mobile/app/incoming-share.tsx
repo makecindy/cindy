@@ -142,10 +142,15 @@ export default function IncomingShareScreen() {
   const files = activeBatch?.payloads.filter(item => item.shareType !== 'text' && item.shareType !== 'url') ?? [];
   const [leaving, setLeaving] = useState(false);
   const [releaseError, setReleaseError] = useState(false);
+  // The explicit cancel already released this screen's batch. A pending removal
+  // may replay after the mailbox surfaces the next queued share, which must not
+  // be released by the same navigation.
+  const cancelReleasedRef = useRef(false);
   useEffect(() => {
     if (focused) {
       handoffBatchIdRef.current = null;
       setHandoffBatchId(null);
+      cancelReleasedRef.current = false;
       setLeaving(false);
       setReleaseError(false);
     }
@@ -167,7 +172,7 @@ export default function IncomingShareScreen() {
   usePreventRemove(!!activeBatch && !leaving, ({ repeat }) => {
     // repeat releases this screen's prevention before replaying the action.
     setLeaving(true);
-    const released = !!handoffBatchIdRef.current || !activeBatch
+    const released = cancelReleasedRef.current || !!handoffBatchIdRef.current || !activeBatch
       || discardIncomingShareBatch(activeBatch.id);
     if (released) { setReleaseError(false); repeat(); return; }
     setLeaving(false);
@@ -179,6 +184,9 @@ export default function IncomingShareScreen() {
   const cancel = () => {
     if (!activeBatch) { back(); return; }
     if (!discardIncomingShareBatch(activeBatch.id)) { setReleaseError(true); return; }
+    // Removing the batch can surface a queued share before navigation replays.
+    // Mark this screen's release so the guard never discards that next share.
+    cancelReleasedRef.current = true;
     setReleaseError(false);
     back();
   };

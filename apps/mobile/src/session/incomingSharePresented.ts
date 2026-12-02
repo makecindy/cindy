@@ -51,27 +51,40 @@ export async function hasPresentedIncomingShares(): Promise<boolean> {
   return Object.keys(await readRecords()).length > 0;
 }
 
-/** Idempotent per share: a later presentation keeps the first sighting. */
-export async function markIncomingSharePresented(id: string, now = Date.now()): Promise<void> {
-  if (!id) return;
-  const records = await readRecords();
-  const existing = records[id];
-  records[id] = { firstSeenAt: existing?.firstSeenAt ?? now, presentedAt: now };
-  const ids = Object.keys(records);
-  if (ids.length > MAX_RECORDS) {
-    ids.sort((left, right) => records[left]!.presentedAt - records[right]!.presentedAt)
-      .slice(0, ids.length - MAX_RECORDS)
-      .forEach((stale) => { delete records[stale]; });
-  }
-  await writeRecords(records);
+/** Serializes every read-modify-write so a concurrent mark/forget cannot
+ * overwrite the other share's record with a stale snapshot. */
+let recordsUpdate: Promise<unknown> = Promise.resolve();
+function updateRecords<T>(update: () => Promise<T>): Promise<T> {
+  const result = recordsUpdate.then(update, update);
+  recordsUpdate = result.catch(() => undefined);
+  return result;
 }
 
-export async function forgetIncomingSharePresented(id: string): Promise<void> {
-  if (!id) return;
-  const records = await readRecords();
-  if (!(id in records)) return;
-  delete records[id];
-  await writeRecords(records);
+/** Idempotent per share: a later presentation keeps the first sighting. */
+export function markIncomingSharePresented(id: string, now = Date.now()): Promise<void> {
+  if (!id) return Promise.resolve();
+  return updateRecords(async () => {
+    const records = await readRecords();
+    const existing = records[id];
+    records[id] = { firstSeenAt: existing?.firstSeenAt ?? now, presentedAt: now };
+    const ids = Object.keys(records);
+    if (ids.length > MAX_RECORDS) {
+      ids.sort((left, right) => records[left]!.presentedAt - records[right]!.presentedAt)
+        .slice(0, ids.length - MAX_RECORDS)
+        .forEach((stale) => { delete records[stale]; });
+    }
+    await writeRecords(records);
+  });
+}
+
+export function forgetIncomingSharePresented(id: string): Promise<void> {
+  if (!id) return Promise.resolve();
+  return updateRecords(async () => {
+    const records = await readRecords();
+    if (!(id in records)) return;
+    delete records[id];
+    await writeRecords(records);
+  });
 }
 
 /** True only for a share the user has already been shown and left unclaimed. */
