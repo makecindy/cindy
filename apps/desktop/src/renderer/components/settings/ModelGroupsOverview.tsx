@@ -396,6 +396,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
     for (const node of [...groups.flatMap((group) => [...group.routes, ...group.sources]), ...accounts]) nodes.set(node.id, node);
     return scopedAccountLeft(hovered, edges, nodes);
   }, [hovered, edges, groups, accounts]);
+  const edgeEnabled = (edge: MapEdge) => !edge.off && enabledNodes.has(edge.from);
   const paths = edges
     .map((edge) => {
       // 接回左边那一列的线(edge.back)：从那一格的右边缘画到引用它的那一格的左边缘。
@@ -412,7 +413,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
         key,
         d: `M${a.r} ${a.y} C${a.r + dx} ${a.y}, ${b.l - dx} ${b.y}, ${b.l} ${b.y}`,
         on,
-        off: edge.off,
+        off: !edgeEnabled(edge),
       };
     })
     .filter((item): item is NonNullable<typeof item> => !!item);
@@ -420,10 +421,10 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   for (const node of groups.flatMap((group) => group.sources)) {
     const at = node.kind === 'via' ? points.get(node.id) : undefined;
     if (!at) continue;
-    const touching = edges.filter((edge) => edge.from === node.id || edge.to === node.id);
     paths.push({
       key: `${node.id}:through`, d: `M${at.l} ${at.y} L${at.r} ${at.y}`,
-      on: !!related && related.nodes.has(node.id), off: touching.every((edge) => edge.from !== node.id || edge.off),
+      on: !!related && related.nodes.has(node.id),
+      off: !edges.some((edge) => edge.from === node.id && edgeEnabled(edge)),
     });
   }
   paths

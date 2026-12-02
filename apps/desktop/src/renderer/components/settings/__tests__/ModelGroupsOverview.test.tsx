@@ -175,7 +175,7 @@ describe('ModelGroupsOverview providers split by account', () => {
 // 最小输入：一条路由三个来源——自己的两台电脑(一台两个账号，另一台登着其中同一个)、别人的分享。与本机同一个登录时连到
 // 本机那一格，由界面夹具 model-groups-overview 覆盖。Tier: unit。
 describe('ModelGroupsOverview accounts on another computer of the user', () => {
-  it('draws the accounts read from own computers, shares one cell for the same login on two of them, and never asks a share', async () => {
+  it('draws the accounts read from own computers, shares one cell for the same login on two of them, and never asks a share', async ({ onTestFinished }) => {
     const SHARE = 'share:11111111-1111-4111-8111-111111111111';
     const claude = (agentDeviceId?: string) => ({ agentKind: 'cc', providerId: 'anthropic', model: 'opus', ...(agentDeviceId ? { agentDeviceId } : {}) }) as const;
     const routed = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [claude('mini'), claude('studio'), claude(SHARE)] }] } as unknown as ModelGroupsConfig;
@@ -197,7 +197,20 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     } });
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
+    // jsdom 没有布局。给每一格独立的纵坐标，从真实 SVG 的两端识别哪两格相连。
+    const rows = new Map<string, number>();
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const id = this.dataset.modelGroupNode;
+      if (id && !rows.has(id)) rows.set(id, rows.size + 1);
+      return new DOMRect(0, id ? rows.get(id)! : 0, 0, 0);
+    });
+    onTestFinished(() => bounds.mockRestore());
     const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+    const lineTo = (from: Element, to: Element) => {
+      const start = from.getBoundingClientRect().top;
+      const end = to.getBoundingClientRect().top;
+      return view.container.querySelector(`svg path[d^="M0 ${start} C"][d$=", 0 ${end}"]`);
+    };
 
     const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
     // 两台电脑上一共三个账号槽位，同一个登录只画一格：两格。
@@ -215,13 +228,19 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     view.rerender(<ModelGroupsOverview config={{ ...routed, routes: [closed] }} onOpenRoute={vi.fn()} />);
     const sourceCells = document.querySelectorAll('[data-model-group-node^="source:"]');
     const mini = [...sourceCells].find((cell) => cell.querySelector('[data-model-group-node-detail]')?.textContent === 'mini')!;
+    const studio = [...sourceCells].find((cell) => cell.querySelector('[data-model-group-node-detail]')?.textContent === 'studio')!;
     const sharedAccount = screen.getByText('same@example.com').closest('button')!;
     expect(mini.getAttribute('aria-label')).toContain('modelGroups.why.off');
     expect(onlyThere?.getAttribute('aria-label')).toContain('modelGroups.why.off');
     expect(sharedAccount.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    // 只关 mini 时，独有账号的进线也要变虚；共用账号从 studio 进来的线仍是实线。
+    expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBe('3 3');
+    expect(lineTo(mini, sharedAccount)?.getAttribute('stroke-dasharray')).toBe('3 3');
+    expect(lineTo(studio, sharedAccount)?.getAttribute('stroke-dasharray')).toBeNull();
     view.rerender(<ModelGroupsOverview config={{ ...routed, routes: [closed, { ...closed, id: 'r2', candidates: [claude('mini')] }] }} onOpenRoute={vi.fn()} />);
     expect(mini.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
   });
 });
 
