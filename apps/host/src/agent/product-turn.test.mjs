@@ -23,6 +23,7 @@ function fakeSession(id) {
 
 function harness() {
   const revoked = [];
+  const restored = [];
   const team = {
     captureWorkerTerminalTurn: (sessionId) => ({
       sessionId,
@@ -31,6 +32,7 @@ function harness() {
       outOfTurnTargetIdentity: { target: sessionId },
     }),
     revokeOutOfTurnWorkerTarget: (sessionId, capture) => { revoked.push({ sessionId, capture }); },
+    restoreOutOfTurnWorkerTarget: (capture) => { restored.push(capture); },
     noteWorkerProductTerminal: () => {},
     handleWorkerTerminalTurn: async () => {},
   };
@@ -39,7 +41,7 @@ function harness() {
     getOrcaTeam: () => team,
     log: { warn: () => {} },
   });
-  return { productTurn, revoked };
+  return { productTurn, revoked, restored };
 }
 
 test('a held Worker terminal revokes the out-of-turn report target its capture registered', () => {

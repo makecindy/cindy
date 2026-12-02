@@ -131,6 +131,10 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         // The assignment still belongs to the failed vendor turn. Rebase only the
         // runtime fence for its status update, not which turn may submit its report.
         team.noteWorkerProductTerminal(original);
+        // This held terminal is the product terminal now: put back the out-of-turn report
+        // target the suppression revoked, or the answer a child agent writes after giving up
+        // is silently lost (as register.ts settleDeferredOrcaWorkerTerminal).
+        team.restoreOutOfTurnWorkerTarget(original);
         void team.handleWorkerTerminalTurn({
           sessionId,
           status: payload.status,
