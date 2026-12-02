@@ -507,9 +507,8 @@ describe('side chat task lifecycle', () => {
   // Unit regression (PR #14606 Codex P2): in dual-pane mode, an initiated archive/delete
   // of a side-chat task triggers an optimistic onSessionRemoved before the RPC finishes.
   // SideChatTaskBoundary must defer to the in-flight dual-pane removal instead of blanking
-  // and popping via goBackGuarded, release its guard on cancel/failure, coordinate external
-  // removal with dual-pane advance, and reset removed state on in-place task switches.
-  it('coordinates side-chat removal boundary with dual-pane advance across optimistic, failed, external, and in-place transitions', () => {
+  // and popping via goBackGuarded, and release its guard on cancellation/failure.
+  it('advances only for local side-chat removals and preserves external dismissal after focus returns', () => {
     let chromeRef!: Parameters<ComponentProps<typeof SessionTaskLayout>['children']>[0];
     const renderLayout = () => act(() => root.render(
       <SessionTaskLayout>{(chrome) => {
@@ -566,27 +565,18 @@ describe('side chat task lifecycle', () => {
     expect(state.back).not.toHaveBeenCalled();
     expect(state.replaceParams).not.toHaveBeenCalled();
 
-    // 3. After all local handles settle, an external removal in dual-pane mode unmounts the
-    //    deleted side-chat editor and advances in place instead of popping with goBackGuarded.
+    state.focused = false;
+    renderLayout();
     remove('host', 'child');
     expect(host.querySelector('[aria-label="Side chat body"]')).toBeNull();
-    expect(state.dismissKeyboard).toHaveBeenCalled();
-    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
-      deviceId: 'host', deviceName: 'Mac', sessionId: 'next-task', sessionEntry: 'taskList',
-    });
     expect(state.back).not.toHaveBeenCalled();
 
-    // 4. External removal with no remaining sidebar tasks falls back to goBackGuarded.
-    state.replaceParams.mockClear();
-    state.back.mockClear();
-    state.route = { deviceId: 'host', sessionId: 'child-2' };
-    bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [] });
+    state.focused = true;
     renderLayout();
-    expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
-    remove('host', 'child-2');
-    expect(host.querySelector('[aria-label="Side chat body"]')).toBeNull();
-    expect(state.replaceParams).not.toHaveBeenCalled();
+    remove('host', 'child');
+    expect(state.dismissKeyboard).toHaveBeenCalledTimes(1);
     expect(state.back).toHaveBeenCalledTimes(1);
+    expect(state.replaceParams).not.toHaveBeenCalled();
   });
 
   it.each([true, false])('only dismisses the last sidebar task if still focused after send handoff (%s)', (focused) => {
@@ -629,9 +619,8 @@ describe('side chat task lifecycle', () => {
   });
 
   it('resets SideChatTaskBoundary removed state when switching tasks in place without remounting', () => {
-    const onRemoved = vi.fn(() => true);
     const renderWithoutKey = (sessionId: string, deviceId = 'host', enabled = true) => act(() => root.render(
-      <SideChatTaskBoundary deviceId={deviceId} sessionId={sessionId} enabled={enabled} onRemoved={onRemoved}>
+      <SideChatTaskBoundary deviceId={deviceId} sessionId={sessionId} enabled={enabled}>
         <textarea aria-label={`Body ${sessionId}`} />
       </SideChatTaskBoundary>,
     ));
@@ -640,19 +629,18 @@ describe('side chat task lifecycle', () => {
     expect(host.querySelector('[aria-label="Body child"]')).not.toBeNull();
     remove('host', 'child');
     expect(host.querySelector('textarea')).toBeNull();
-    expect(onRemoved).toHaveBeenCalledTimes(1);
-    expect(state.back).not.toHaveBeenCalled();
+    expect(state.back).toHaveBeenCalledTimes(1);
 
     // Switching in-place on the same boundary instance immediately clears removed state.
     renderWithoutKey('next');
     expect(host.querySelector('[aria-label="Body next"]')).not.toBeNull();
-    expect(onRemoved).toHaveBeenCalledTimes(1);
+    expect(state.back).toHaveBeenCalledTimes(1);
 
     // Returning to the earlier identity later is also clean and can handle a fresh removal.
     renderWithoutKey('child');
     expect(host.querySelector('[aria-label="Body child"]')).not.toBeNull();
     remove('host', 'child');
     expect(host.querySelector('textarea')).toBeNull();
-    expect(onRemoved).toHaveBeenCalledTimes(2);
+    expect(state.back).toHaveBeenCalledTimes(2);
   });
 });

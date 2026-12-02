@@ -13,7 +13,6 @@ export function SideChatTaskBoundary({
   sessionId,
   enabled,
   isRemovalDeferred,
-  onRemoved,
 }: {
   children: ReactNode;
   deviceId: string;
@@ -21,8 +20,6 @@ export function SideChatTaskBoundary({
   enabled: boolean;
   /** Suppresses boundary dismissal while an initiated dual-pane removal owns the outcome. */
   isRemovalDeferred?: (ownerDeviceId: string, removedSessionId: string) => boolean;
-  /** Optional navigation override (e.g. dual-pane in-place advance). Return true when handled. */
-  onRemoved?: () => boolean;
 }) {
   const router = useRouter();
   const focused = useIsFocused();
@@ -32,8 +29,6 @@ export function SideChatTaskBoundary({
   const returnedIdentity = useRef<string | null>(null);
   const isRemovalDeferredRef = useRef(isRemovalDeferred);
   isRemovalDeferredRef.current = isRemovalDeferred;
-  const onRemovedRef = useRef(onRemoved);
-  onRemovedRef.current = onRemoved;
   useEffect(() => {
     setRemovedIdentity((prev) => (prev === identity ? prev : null));
     if (returnedIdentity.current !== identity) returnedIdentity.current = null;
@@ -51,7 +46,7 @@ export function SideChatTaskBoundary({
     if (!focused || !removed || returnedIdentity.current === identity) return;
     returnedIdentity.current = identity;
     Keyboard.dismiss();
-    if (!onRemovedRef.current?.()) goBackGuarded(router);
+    goBackGuarded(router);
   }, [focused, identity, removed, router]);
   return removed ? null : children;
 }

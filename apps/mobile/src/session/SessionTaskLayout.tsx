@@ -187,10 +187,6 @@ export function SessionTaskLayout({ children }: {
   sessionRemovalBridgeRef.current.prepareAdvance = useCallback((target, options) =>
     prepareSessionRemovalAdvance(target, { onNoNext: dismissRemovedSidebarTask, ...options }),
   [dismissRemovedSidebarTask, prepareSessionRemovalAdvance]);
-  const handleExternalSideChatRemoved = useCallback((): boolean => {
-    const advance = prepareSessionRemovalAdvance(currentSessionIdentityRef.current);
-    return advance ? advance.commit() : false;
-  }, [prepareSessionRemovalAdvance]);
   const runSidebarNavigation = useCallback((action: () => void) => {
     if (!deferSendNavigationRef.current?.(action)) action();
   }, []);
@@ -253,7 +249,7 @@ export function SessionTaskLayout({ children }: {
       }>
       <SideChatTaskBoundary key={JSON.stringify([deviceId, sessionId])} deviceId={deviceId}
         sessionId={sessionId} enabled={session?.source === 'side-chat'}
-        isRemovalDeferred={isLocalRemovalPending} onRemoved={handleExternalSideChatRemoved}>
+        isRemovalDeferred={isLocalRemovalPending}>
         <CindyMakeSessionGate sessionId={sessionId} deviceId={deviceId || undefined} ownsSessionSubscription
           renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
             <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
