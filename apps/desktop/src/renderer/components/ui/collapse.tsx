@@ -35,10 +35,12 @@ interface CollapseProps extends React.HTMLAttributes<HTMLDivElement> {
   open: boolean;
   /** 追加在内层内容容器上的 class(外层 grid 容器用 className)。 */
   innerClassName?: string;
+  /** 等待收起态完成一次绘制，再开始展开动效。 */
+  openAfterPaint?: boolean;
   children: React.ReactNode;
 }
 
-export function Collapse({ open, className, innerClassName, children, ...rest }: CollapseProps) {
+export function Collapse({ open, className, innerClassName, openAfterPaint = false, children, ...rest }: CollapseProps) {
   const reducedMotion = useReducedMotion();
   const [mounted, setMounted] = useState(open);
   const [expanded, setExpanded] = useState(open);
@@ -73,9 +75,9 @@ export function Collapse({ open, className, innerClassName, children, ...rest }:
         setExpanded(true);
         return undefined;
       }
-      // Leave a painted 0fr frame: a single RAF can coalesce with the mount.
       let frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => setExpanded(true));
+        if (openAfterPaint) frame = requestAnimationFrame(() => setExpanded(true));
+        else setExpanded(true);
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -91,7 +93,7 @@ export function Collapse({ open, className, innerClassName, children, ...rest }:
         fallbackTimerRef.current = null;
       }
     };
-  }, [open, reducedMotion]);
+  }, [open, openAfterPaint, reducedMotion]);
 
   if (!mounted) {
     lastOpenChildrenRef.current = null;

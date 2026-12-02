@@ -38,7 +38,7 @@ function ReviewContent({ review, own, moderationStatus }: {
       <span className="break-all">v{review.version}</span>
     </div>
     {moderationStatus ? <div className="mt-2"><PluginReviewModerationStatus status={moderationStatus} /></div> : null}
-    {review.text ? <p dir="auto" className="mt-2 max-w-prose whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-14 leading-6 text-[var(--text-primary)]">{review.text}</p> : null}
+    {review.text ? <p dir="auto" className="mt-2 max-w-prose whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-14 leading-[1.7143] text-[var(--text-primary)]">{review.text}</p> : null}
   </>;
 }
 
@@ -136,7 +136,7 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
           <ReviewContent review={privateReview} own moderationStatus={privateReview.textModerationStatus} />
         </article> : null}
         <div ref={mine} className="plugin-review-motion" data-review-closing={!editing || undefined} data-reduced={reducedMotion || undefined}>
-          <Collapse open={editing && Boolean(editableTarget)} className="plugin-review-collapse" aria-hidden={!editing || undefined} inert={!editing || undefined}>
+          <Collapse open={editing && Boolean(editableTarget)} openAfterPaint className="plugin-review-collapse" aria-hidden={!editing || undefined} inert={!editing || undefined}>
             {editing && editableTarget ? <div className="pb-3">
               <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
                 <h3 className="mb-2 text-14 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.mine')}</h3>

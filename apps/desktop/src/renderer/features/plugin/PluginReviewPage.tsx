@@ -119,7 +119,7 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, c
         return <button key={tab} type="button" role="tab" ref={reviews ? reviewTab : detailTab}
           id={`${id}-${tab}-tab`} aria-controls={`${id}-${tab}-panel`}
           aria-selected={selected} tabIndex={selected ? 0 : -1}
-          className={cn('min-h-10 border-b-2 px-1 text-14 focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]',
+          className={cn('min-h-10 border-b-2 px-1 text-14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             selected ? 'border-[var(--text-primary)] font-medium text-[var(--text-primary)]'
               : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]')}
           onClick={reviews ? openReviews : showDetails}>
@@ -128,11 +128,11 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, c
       })}
     </div>
     <div role="tabpanel" id={`${id}-detail-panel`} aria-labelledby={`${id}-detail-tab`} tabIndex={0} hidden={showingReviews}
-      className="plugin-detail-tab-panel focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus-ring)]">
+      className="plugin-detail-tab-panel focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]">
       {details}
     </div>
     <div role="tabpanel" id={`${id}-reviews-panel`} aria-labelledby={`${id}-reviews-tab`} tabIndex={0} hidden={!showingReviews}
-      className="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus-ring)]">
+      className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]">
       {showingReviews ? <PluginReviewsSection request={{ pluginId }} name={name} installedVersion={installedVersion} onChanged={onChanged} /> : null}
     </div>
   </>;

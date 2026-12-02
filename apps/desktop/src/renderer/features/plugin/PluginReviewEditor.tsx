@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { MyPluginReview, PluginReviewStars } from '@cindy/plugin-protocol';
@@ -9,9 +9,8 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Switch } from '@/components/ui/switch';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
-import { usePluginReviews } from './lib/usePluginReviews';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
+import { pluginReviewKey, usePluginReviews } from './lib/usePluginReviews';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 
 export function PluginReviewStar({ filled, compact = false }: { filled: boolean; compact?: boolean }) {
@@ -35,9 +34,13 @@ interface PluginReviewEditorProps {
   onRatingRow?: (row: HTMLDivElement | null) => void;
 }
 export function PluginReviewEditor(props: PluginReviewEditorProps) {
-  const generation = useOptionalDataOwnerGeneration();
-  const owner = getDataOwnerGeneration();
-  return <PluginReviewEditorForm key={JSON.stringify([owner.dataOwnerId, owner.generation, generation])} {...props} />;
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const targetKey = 'ownerKey' in props.request ? pluginReviewKey(props.request) : null;
+  const binding = useRef({ targetKey, owner });
+  if (binding.current.targetKey !== targetKey) binding.current = { targetKey, owner };
+  // A resolved target belongs to the account that opened the editor.
+  if (targetKey && !isDataOwnerGenerationCurrent(binding.current.owner)) return null;
+  return <PluginReviewEditorForm key={JSON.stringify([owner.dataOwnerId, owner.generation])} {...props} />;
 }
 function PluginReviewEditorForm({ request, name, disabled, onSaved, onRatingRow }: PluginReviewEditorProps) {
   const { t } = useTranslation();

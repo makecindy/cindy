@@ -29,10 +29,17 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 // 生产Collapse入口：评价区首个可见帧直接撑满，单RAF没有留下收起态绘制机会。
 // 既有测试不覆盖首次展开/取消调度。最小输入：closed→open；unit，无真实等待。
 describe('Collapse mount choreography', () => {
+  it('reveals ordinary content on the next frame', () => {
+    const view = render(<Collapse open={false}><button>Retry</button></Collapse>);
+    view.rerender(<Collapse open><button>Retry</button></Collapse>);
+    paintFrame();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
   it('leaves a collapsed paint before revealing newly mounted content', () => {
-    const view = render(<Collapse open={false}><button>Editor</button></Collapse>);
+    const view = render(<Collapse open={false} openAfterPaint><button>Editor</button></Collapse>);
     expect(screen.queryByText('Editor')).toBeNull();
-    view.rerender(<Collapse open><button>Editor</button></Collapse>);
+    view.rerender(<Collapse open openAfterPaint><button>Editor</button></Collapse>);
     expect(screen.queryByRole('button', { name: 'Editor' })).toBeNull();
     paintFrame();
     expect(screen.queryByRole('button', { name: 'Editor' })).toBeNull();
@@ -41,10 +48,10 @@ describe('Collapse mount choreography', () => {
   });
 
   it('cancels a pending reveal when closed and preserves children until exit ends', () => {
-    const view = render(<Collapse open={false}><button>Original</button></Collapse>);
-    view.rerender(<Collapse open><button>Original</button></Collapse>);
+    const view = render(<Collapse open={false} openAfterPaint><button>Original</button></Collapse>);
+    view.rerender(<Collapse open openAfterPaint><button>Original</button></Collapse>);
     paintFrame();
-    view.rerender(<Collapse open={false}><button>Replacement</button></Collapse>);
+    view.rerender(<Collapse open={false} openAfterPaint><button>Replacement</button></Collapse>);
     paintFrame();
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.getByText('Original')).toBeTruthy();

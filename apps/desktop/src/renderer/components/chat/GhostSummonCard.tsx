@@ -195,7 +195,7 @@ function GhostSummonReview({ ghosts, children }: { ghosts: Array<{ name: string;
         </Button>
       </Tip> : null}
     </div>
-    <Collapse open={showPanel} className="plugin-review-motion plugin-review-collapse" data-review-flight={flight?.kind}
+    <Collapse open={showPanel} openAfterPaint className="plugin-review-motion plugin-review-collapse" data-review-flight={flight?.kind}
       data-reduced={reducedMotion || undefined} inert={(!open && Boolean(target)) || undefined}
       aria-hidden={!open || undefined}>
       {showPanel && target ? <div className="mt-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">

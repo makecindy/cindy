@@ -162,6 +162,7 @@ describe('PluginReviewEditor', () => {
     setDataOwnerGeneration('different-owner', ++owner);
     await act(async () => resolve({ review: saved, authorPreview: { label: 'Example User', avatarUrl: null } }));
     expect(screen.queryByDisplayValue('Old review')).toBeNull();
+    expect(myReview).toHaveBeenCalledTimes(2);
     expect(onSaved).not.toHaveBeenCalled();
   });
 });

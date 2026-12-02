@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PluginRatingStatistics, PluginRatingSummary, MyPluginReview, PluginReview, PluginReviewsPage, PluginReviewStars } from '@cindy/plugin-protocol';
 import type { PluginMarketItem, PluginReviewTarget, PluginReviewTargetRequest } from '../../../../shared/pluginMarket';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 
 interface ReviewState {
@@ -67,7 +66,7 @@ export function pluginReviewErrorKey(error: unknown): string {
 
 /** No network: rows consume the authorized list DTO and explicit successful mutations only. */
 export function usePluginRatingStatistics(item: PluginMarketItem | null | undefined): PluginRatingStatistics | undefined {
-  useOptionalDataOwnerGeneration();
+  useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = item?.reviewSource ? pluginReviewKey({ ...item.reviewSource, pluginId: item.pluginId }) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
   const catalog = item?.ratingStatistics;
@@ -86,7 +85,7 @@ export function usePluginReviews(
     includePublic?: boolean; onChanged?: () => void; installedVersion?: string;
   } = {},
 ) {
-  const generation = useOptionalDataOwnerGeneration();
+  const ownerGeneration = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const requestKey = JSON.stringify(request);
   const selectionKey = 'ownerKey' in request ? pluginReviewKey(request) : requestKey;
   const [resolved, setResolved] = useState<{
@@ -109,7 +108,7 @@ export function usePluginReviews(
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
-    const scope = JSON.stringify([selectionKey, owner.dataOwnerId, owner.generation, generation, reload, includePublic]);
+    const scope = JSON.stringify([selectionKey, owner.dataOwnerId, owner.generation, reload, includePublic]);
     const previous = loadedReview.current?.scope === scope ? loadedReview.current : null;
     let active = true;
     // Keep the same target mounted during refresh and retry so the open editor retains its draft.
@@ -143,13 +142,13 @@ export function usePluginReviews(
       finally { if (current()) setLoading(false); }
     })();
     return () => { active = false; };
-  }, [requestKey, selectionKey, generation, reload, includePublic, installedVersion]);
+  }, [requestKey, selectionKey, ownerGeneration, reload, includePublic, installedVersion]);
 
   useEffect(() => {
     setLoadingMore(false);
     setPageError(null);
     return () => { pageFlight.current = null; };
-  }, [key, generation, state.revision]);
+  }, [key, ownerGeneration, state.revision]);
 
   const loadPublic = useCallback(async (next: PluginReviewTarget, cursor: string | null = null) => {
     const owner = getDataOwnerGeneration();
