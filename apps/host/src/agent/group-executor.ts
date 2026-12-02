@@ -110,19 +110,26 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       if (waitingForLane.delete(actor)) noteWork(actor);
     },
   });
+  function stopCardSync() {
+    clearInterval(followingCards);
+    followingCards = undefined;
+  }
   function scheduleCardSync() {
+    if (followingCards || disposed) return;
     try {
-      if (followingCards || !current() || !core.hasFollowedTaskCards()) return;
-      followingCards = setInterval(async () => {
-        try {
-          await core.syncTaskCards();
-          if (current() && !core.hasFollowedTaskCards()) {
-            clearInterval(followingCards); followingCards = undefined;
-          }
-        } catch (error) { report(error, 'task cards', !disposed); }
-      }, LEASE_HEARTBEAT_MS);
-      followingCards.unref();
-    } catch (error) { report(error, 'task cards', !disposed); }
+      if (!core.hasFollowedTaskCards()) return;
+    } catch (error) {
+      // A failed read cannot tell us whether this executor still has cards to follow.
+      report(error, 'task cards', !disposed);
+    }
+    followingCards = setInterval(async () => {
+      try {
+        if (!current()) { stopCardSync(); return; }
+        await core.syncTaskCards();
+        if (!core.hasFollowedTaskCards()) stopCardSync();
+      } catch (error) { report(error, 'task cards', !disposed); }
+    }, LEASE_HEARTBEAT_MS);
+    followingCards.unref();
   }
   function releaseRoom(id: string) {
     roomWatches.get(id)?.();
@@ -421,7 +428,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     dispose() {
       disposed = true;
       stopListening();
-      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); clearInterval(followingCards);
+      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); stopCardSync();
       for (const id of roomWatches.keys()) releaseRoom(id);
       core.dispose();
     },
