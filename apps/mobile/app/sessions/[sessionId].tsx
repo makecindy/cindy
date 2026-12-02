@@ -10386,13 +10386,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
       if (!saved) showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
       else {
-        void maker.getModelGroupSessionBinding(sessionId)
-          .then((raw) => {
-            if (deviceIdRef.current !== deviceAtStart) return;
-            const binding = parseHostModelGroupSessionBinding(raw);
-            if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
-          })
-          .catch(() => undefined);
+        if (typeof maker.getModelGroupSessionBinding === 'function') {
+          void maker.getModelGroupSessionBinding(sessionId)
+            .then((raw) => {
+              if (deviceIdRef.current !== deviceAtStart) return;
+              const binding = parseHostModelGroupSessionBinding(raw);
+              if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
+            })
+            .catch(() => undefined);
+        }
         showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       }
       return saved;

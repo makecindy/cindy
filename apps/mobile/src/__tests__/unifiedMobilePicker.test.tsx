@@ -1935,4 +1935,9 @@ it('routes merged plugin engine picks, stores concrete favorite identities for s
     modelId: 'gemini-4-neon',
   }));
   expect(onAttach).toHaveBeenCalledWith('auto:agy:gemini-4-neon');
+
+  // 合并内置供应商行显式保存与推荐值相同的引擎偏好时，恢复推荐按钮仍可见（按真实成员键检查而非 sroute:）。
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config }));
+  expect(test.view.options.canReset).toBe(true);
 });

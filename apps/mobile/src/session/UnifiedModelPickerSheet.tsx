@@ -111,13 +111,16 @@ function remoteParameterOverride(
   memory: MobileModelMemoryAccessors | undefined,
   entry: UnifiedModelEntry,
   agents: readonly AgentKind[],
+  target?: { providerId: string; modelId: string },
 ): boolean {
   if (!memory) return false;
   return agents.some((agent) => {
     const capability = entry.capabilities[agent];
     if (!capability) return false;
-    const effort = memory.getEffort(agent, entry.providerId, capability.wireModelId);
-    const fast = memory.getFast(agent, entry.providerId, capability.wireModelId);
+    const providerId = target?.providerId ?? entry.providerId;
+    const modelId = target?.modelId ?? capability.wireModelId;
+    const effort = memory.getEffort(agent, providerId, modelId);
+    const fast = memory.getFast(agent, providerId, modelId);
     return (
       (effort !== undefined &&
         (!!memory.clearEffort ||
@@ -1628,35 +1631,45 @@ export function UnifiedModelPickerSheet(
   const resetAgents = row
     ? [...new Set([row.config.agent, recommendedConfig!.agent])]
     : [];
+  const storedLocalResetTarget = row && !row.remoteDevice
+    ? (isMobileSourceRouteProviderId(row.entry.providerId)
+        ? (storedRowIdentity && !storedRowIdentity.agentDeviceId ? storedRowIdentity : null)
+        : { providerId: row.entry.providerId, modelId: row.entry.modelId, agentDeviceId: null })
+    : null;
   const localCanReset =
     !!row &&
     (!sameConfiguration(row.config, recommendedConfig!) ||
-      prefs.value.engines[modelKey(row.entry.providerId, row.entry.modelId)] !==
-        undefined ||
-      resetAgents.some((agent) => {
-        const capability = row.entry.capabilities[agent];
-        if (!capability) return false;
-        const effort = p.modelMemory?.getEffort(
-          agent,
-          row.entry.providerId,
-          capability.wireModelId,
-        );
-        const fast = p.modelMemory?.getFast(
-          agent,
-          row.entry.providerId,
-          capability.wireModelId,
-        );
-        // Session mirrors cannot delete remote preferences. Like Desktop, those
-        // accessors restore values; their default-valued echoes are not overrides.
-        return (
-          (effort !== undefined &&
-            (!!p.modelMemory?.clearEffort ||
-              effort !==
-                (capability.defaultEffort ?? capability.efforts[0] ?? ""))) ||
-          (fast !== undefined && (!!p.modelMemory?.clearFast || fast))
-        );
-      }));
-  // 另一台电脑:推荐值以外的档位 / Fast,或这次打开里改过的引擎,都可以恢复推荐。
+      (storedLocalResetTarget !== null &&
+        (prefs.value.engines[
+          modelKey(storedLocalResetTarget.providerId, storedLocalResetTarget.modelId)
+        ] !== undefined ||
+          resetAgents.some((agent) => {
+            const capability = row.entry.capabilities[agent];
+            if (!capability) return false;
+            const memoryModelId = isMobileSourceRouteProviderId(row.entry.providerId)
+              ? storedLocalResetTarget.modelId
+              : capability.wireModelId;
+            const effort = p.modelMemory?.getEffort(
+              agent,
+              storedLocalResetTarget.providerId,
+              memoryModelId,
+            );
+            const fast = p.modelMemory?.getFast(
+              agent,
+              storedLocalResetTarget.providerId,
+              memoryModelId,
+            );
+            // Session mirrors cannot delete remote preferences. Like Desktop, those
+            // accessors restore values; their default-valued echoes are not overrides.
+            return (
+              (effort !== undefined &&
+                (!!p.modelMemory?.clearEffort ||
+                  effort !==
+                    (capability.defaultEffort ?? capability.efforts[0] ?? ""))) ||
+              (fast !== undefined && (!!p.modelMemory?.clearFast || fast))
+            );
+          }))));
+  // 另一台电脑(含虚拟合并行指向的远程成员):推荐值以外的档位 / Fast,或已保存的远程记忆覆盖,都可以恢复推荐。
   const canReset = row?.remoteDevice
     ? !sameConfiguration(row.config, recommendedConfig!) ||
       remoteParameterOverride(
@@ -1664,7 +1677,15 @@ export function UnifiedModelPickerSheet(
         row.entry,
         resetAgents,
       )
-    : localCanReset;
+    : row && storedRowIdentity?.agentDeviceId
+      ? !sameConfiguration(row.config, recommendedConfig!) ||
+        remoteParameterOverride(
+          rememberRemote ? remoteAgentModelMemoryFor(storedRowIdentity.agentDeviceId) : undefined,
+          row.entry,
+          resetAgents,
+          { providerId: storedRowIdentity.providerId, modelId: storedRowIdentity.modelId },
+        )
+      : localCanReset;
   const pluginEngineFavoriteWireKey = (engine: MobilePluginEngine): string | null => {
     if (!engine.deviceId) return engine.providerId;
     if (isProviderShareAgentDeviceId(engine.deviceId)) {

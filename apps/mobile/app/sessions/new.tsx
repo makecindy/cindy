@@ -5427,16 +5427,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ?? null;
       const goalIsSourceRoute = !activeHostModelGroup && Boolean(goalRouteId);
       const goalCustomRouteTaskEffort = activeHostModelGroup && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
+      const goalSourceEffort = pluginEnginePick?.effort || remoteAgentPick?.effort || draft.effort;
+      const goalSourceFastMode = pluginEnginePick ? false : (remoteAgentPick?.fastMode ?? draft.fastMode);
       const goalKeptModelName = basePillModelSummary;
       const goalModelGroupResult = goalRouteId
         ? await resolveHostModelGroup(maker, goalRouteId, {
             hasImages: false,
             ...(goalCustomRouteTaskEffort
               ? { effort: goalCustomRouteTaskEffort, taskEffort: true as const }
-              : goalIsSourceRoute && (remoteAgentPick?.effort ?? draft.effort)
-                ? { effort: remoteAgentPick?.effort ?? draft.effort }
+              : goalIsSourceRoute && goalSourceEffort
+                ? { effort: goalSourceEffort }
                 : {}),
-            ...(goalIsSourceRoute && (remoteAgentPick?.fastMode ?? draft.fastMode) ? { fastMode: remoteAgentPick?.fastMode ?? draft.fastMode } : {}),
+            ...(goalIsSourceRoute && goalSourceFastMode ? { fastMode: goalSourceFastMode } : {}),
           })
         : null;
       if (goalRouteId && (!isCurrentOwner() || !ensureDeviceAlive())) return;
