@@ -4,6 +4,10 @@ export interface NewTaskSelectionSheetProps {
   workspaceTitle?: string;
   browseLabel?: string;
   directoryInput?: ReactElement;
+  directoryInputValue?: string;
+  directoryInputPlaceholder?: string;
+  onDirectoryInputChange?(value: string): void;
+  onDirectoryInputSubmit?(): void;
   /** Host capability loading for workspace choices; directory reads use loading. */
   workspaceLoading?: boolean;
   busy: boolean;

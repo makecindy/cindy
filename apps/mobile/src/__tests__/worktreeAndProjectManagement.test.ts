@@ -25,6 +25,7 @@ import {
   applyRemoteProjectArchive,
   previewRemoteProjectArchive,
 } from '@/session/projectArchive';
+import { createMobileCheckoutOperationId } from '@/session/useMobileCheckout';
 
 vi.mock('@react-native-async-storage/async-storage', () => {
   const store = new Map<string, string>();
@@ -160,6 +161,43 @@ describe('projectArchive', () => {
     });
   });
 
+  it('bounds concurrent worktree:removal-preview calls to at most 4 in flight', async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const members = Array.from({ length: 10 }, (_, idx) => ({
+      id: `s-${idx}`,
+      blocked: null,
+      hasWorktree: true,
+    }));
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:sessions:project-archive') return members;
+      if (channel === 'worktree:removal-preview') {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        const id = String(args[0]);
+        return { hasWorktree: true, dirty: Number(id.slice(2)) % 2 === 0 };
+      }
+      return { hasWorktree: false, dirty: false };
+    }) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
+
+    const preview = await previewRemoteProjectArchive({
+      invoke,
+      deviceId: 'dev-1',
+      directory: '/repo/app',
+      action: 'archive',
+    });
+
+    expect(preview.ok).toBe(true);
+    if (preview.ok) {
+      expect(preview.summary.eligible).toHaveLength(10);
+      expect(preview.summary.dirtyWorktreeCount).toBe(5);
+    }
+    expect(peakInFlight).toBeLessThanOrEqual(4);
+    expect(peakInFlight).toBeGreaterThan(1);
+  });
+
   it('applies archive sequentially and accounts for updated, skipped, and failed members', async () => {
     const receipts: Record<string, string> = { s1: 'updated', s2: 'running', s3: 'changed' };
     const invoke = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => {
@@ -211,5 +249,34 @@ describe('mobileMakerTransport worktree extensions', () => {
       ['dev-1', 'worktree:restore-status', ['s-1']],
       ['dev-1', 'worktree:restore-for-session', ['s-1']],
     ]);
+  });
+});
+
+describe('createMobileCheckoutOperationId', () => {
+  it('always emits a 36-char lowercase UUID accepted by desktop checkoutHandler across crypto environments', () => {
+    // Regression: React Native Hermes lacks globalThis.crypto.randomUUID (may only expose
+    // getRandomValues or neither); the previous `op-...` fallback failed desktop
+    // checkoutHandler's `/^[a-f0-9-]{36}$/` check.
+    const uuidV4Re = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+    expect(createMobileCheckoutOperationId()).toMatch(/^[a-f0-9-]{36}$/);
+    const originalCrypto = globalThis.crypto;
+    try {
+      vi.stubGlobal('crypto', {
+        getRandomValues: (arr: Uint8Array) => {
+          for (let i = 0; i < arr.length; i += 1) arr[i] = (i * 17 + 5) & 0xff;
+          return arr;
+        },
+      });
+      const hermesId = createMobileCheckoutOperationId();
+      expect(hermesId).toMatch(uuidV4Re);
+      expect(hermesId).toMatch(/^[a-f0-9-]{36}$/);
+
+      vi.stubGlobal('crypto', undefined);
+      const fallbackId = createMobileCheckoutOperationId();
+      expect(fallbackId).toMatch(uuidV4Re);
+      expect(fallbackId).toMatch(/^[a-f0-9-]{36}$/);
+    } finally {
+      vi.stubGlobal('crypto', originalCrypto);
+    }
   });
 });

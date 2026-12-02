@@ -191,6 +191,8 @@ let workerRoles: Array<{ role: string; [key: string]: unknown }> = [
   { role: 'reviewer' }, { role: 'developer' }, { role: 'tester' },
 ];
 // 模拟电脑上的 Worktree / 分支同步 / Checkout / 最近目录状态，用于 --mock 验收。
+let mockWorktreeEnabled = false;
+const mockWorktreeBranchPrefs = new Map<string, { baseRepo: string; sourceBranch: string; revision: number }>();
 let mockCurrentBranch = 'main';
 let mockBranchBehind = 2;
 let mockCheckoutDirtyFiles = [
@@ -408,14 +410,18 @@ export function visualMockDevices(): DeviceView[] {
 const visualProjectNames = new Map<string, string>();
 const visualProjectIcons = new Map<string, string>();
 const visualProjectImages = new Map<string, string>();
+const visualProjectDirectories = new Map<string, readonly { path: string; access: 'read' | 'write' }[]>();
+const VISUAL_MOCK_CREATION_ROOT = '/Users/demo/Projects';
 let visualProjectImageRevision = 0;
 function visualProjectInfo() {
   return {
     aliases: Array.from(visualProjectNames, ([projectKey, alias]) => ({ projectKey, alias })),
     icons: Object.fromEntries(visualProjectIcons),
+    directories: Object.fromEntries(visualProjectDirectories),
+    creationRoot: VISUAL_MOCK_CREATION_ROOT,
     platform: 'darwin',
     settingsSupported: true,
-    settingsVersion: 5,
+    settingsVersion: 7,
     ownerStamp: { dataOwnerId: visualMockUser.id, ownerGeneration: 1 },
   };
 }
@@ -804,26 +810,54 @@ async function visualMockInvoke<T = unknown>(
     case PROJECT_ICON_IMAGE_CHANNEL:
       return (visualProjectImages.get((args[0] as { projectKey: string }).projectKey) ?? null) as T;
     case PROJECT_SETTINGS_SET_CHANNEL: {
-      const request = args[0] as { projectKey: string; field: string; value: string | null | { name?: string; icon?: string | null }; dataOwnerId: string; ownerGeneration: number };
+      const request = args[0] as {
+        create?: boolean;
+        projectKey: string;
+        repositoryUrl?: string;
+        field: string;
+        value: string | null | { name?: string; icon?: string | null; directories?: readonly { path: string; access: 'read' | 'write' }[] };
+        dataOwnerId: string;
+        ownerGeneration: number;
+      };
       if (request.dataOwnerId !== visualMockUser.id || request.ownerGeneration !== 1) throw new Error('Project account changed');
-      const changes = request.field === 'profile' ? request.value as { name?: string; icon?: string | null }
-        : request.field === 'name' ? { name: request.value as string } : { icon: request.value as string | null };
+      const changes = request.field === 'profile'
+        ? request.value as { name?: string; icon?: string | null; directories?: readonly { path: string; access: 'read' | 'write' }[] }
+        : request.field === 'name'
+          ? { name: request.value as string }
+          : { icon: request.value as string | null };
+      let targetKey = request.projectKey;
+      let createdProjectKey: string | undefined;
+      if (request.create) {
+        const explicitDir = targetKey.startsWith('local:') ? targetKey.slice(6).trim() : '';
+        const repoTail = request.repositoryUrl?.trim().replace(/\.git$/i, '').split(/[/:]/).filter(Boolean).at(-1) ?? '';
+        const folderName = (changes.name?.trim() || repoTail || 'Project').replace(/[\\/:*?"<>|]/g, '-');
+        const createdDir = explicitDir || `${VISUAL_MOCK_CREATION_ROOT}/${folderName}`;
+        targetKey = `local:${createdDir}`;
+        createdProjectKey = targetKey;
+        if (!mockRecentWorkdirs.some((row) => row.path === createdDir)) {
+          mockRecentWorkdirs = [{ path: createdDir, lastUsedAt: ISO_NOW, exists: true }, ...mockRecentWorkdirs];
+        }
+      }
       if ('name' in changes) {
         if (typeof changes.name !== 'string' || changes.name.trim().length > 80) throw new Error('Invalid name');
         const name = changes.name.trim();
-        if (name) visualProjectNames.set(request.projectKey, name); else visualProjectNames.delete(request.projectKey);
+        if (name) visualProjectNames.set(targetKey, name); else visualProjectNames.delete(targetKey);
       }
       if ('icon' in changes) {
         if (isProjectImageDraft(changes.icon)) {
-          visualProjectImages.set(request.projectKey, changes.icon);
+          visualProjectImages.set(targetKey, changes.icon);
           // Valid content address; bytes live only in this mock instance.
-          visualProjectIcons.set(request.projectKey, `cindy-media://blobs/${(++visualProjectImageRevision).toString(16).padStart(64, '0')}.png`);
+          visualProjectIcons.set(targetKey, `cindy-media://blobs/${(++visualProjectImageRevision).toString(16).padStart(64, '0')}.png`);
         } else if (changes.icon === null || validProjectIcon(changes.icon)) {
-          if (changes.icon) visualProjectIcons.set(request.projectKey, changes.icon); else visualProjectIcons.delete(request.projectKey);
-          visualProjectImages.delete(request.projectKey);
+          if (changes.icon) visualProjectIcons.set(targetKey, changes.icon); else visualProjectIcons.delete(targetKey);
+          visualProjectImages.delete(targetKey);
         } else throw new Error('Invalid icon');
       }
-      return visualProjectInfo() as T;
+      if ('directories' in changes && Array.isArray(changes.directories)) {
+        if (changes.directories.length) visualProjectDirectories.set(targetKey, changes.directories);
+        else visualProjectDirectories.delete(targetKey);
+      }
+      return { ...visualProjectInfo(), ...(createdProjectKey ? { createdProjectKey } : {}) } as T;
     }
     case 'maker:get-context-usage':
       return UI_MOCK_PI_CONTEXT_USAGE as T;
@@ -1031,10 +1065,22 @@ async function visualMockInvoke<T = unknown>(
       return visualMockScheduleTemplates() as T;
     case 'file-browser:remote-op':
       return handleVisualMockFileBrowser(args[0]) as T;
-    case 'fs:list-dir':
-      return visualMockDirectory() as T;
-    case 'fs:stat-path':
-      return { kind: 'dir', resolvedPath: '/repo/xdt-maker' } satisfies RemotePathStatResult as T;
+    case 'fs:list-dir': {
+      const reqPath = typeof args[0] === 'string'
+        ? args[0]
+        : typeof (args[0] as { path?: unknown } | undefined)?.path === 'string'
+          ? String((args[0] as { path: string }).path)
+          : undefined;
+      return visualMockDirectory(reqPath) as T;
+    }
+    case 'fs:stat-path': {
+      const reqPath = typeof args[0] === 'string'
+        ? args[0]
+        : typeof (args[0] as { path?: unknown } | undefined)?.path === 'string'
+          ? String((args[0] as { path: string }).path)
+          : '/repo/xdt-maker';
+      return { kind: 'dir', resolvedPath: reqPath.trim() || '/repo/xdt-maker' } satisfies RemotePathStatResult as T;
+    }
     case 'text-file:read-preview': {
       const path = String((args[0] as { filePath?: string })?.filePath ?? "");
       const fixture = attachmentPreviewFixture(
@@ -1070,6 +1116,59 @@ async function visualMockInvoke<T = unknown>(
       workerRoles = kind === 'remember' ? [entry, ...rest] : rest;
       return { ok: true } as T;
     }
+    case 'maker:get-new-maker-defaults':
+      return { worktreeEnabled: mockWorktreeEnabled } as T;
+    case 'maker:apply-new-maker-worktree-pref': {
+      const input = (args[0] ?? {}) as { worktreeEnabled?: unknown };
+      if (typeof input.worktreeEnabled === 'boolean') {
+        mockWorktreeEnabled = input.worktreeEnabled;
+      }
+      return undefined as T;
+    }
+    case 'maker:get-new-maker-worktree-branch-pref': {
+      const baseRepo = String((args[0] as { baseRepo?: unknown } | undefined)?.baseRepo ?? '').trim();
+      return (baseRepo ? mockWorktreeBranchPrefs.get(baseRepo) ?? null : null) as T;
+    }
+    case 'maker:apply-new-maker-worktree-branch-pref': {
+      const input = (args[0] ?? {}) as { baseRepo?: unknown; sourceBranch?: unknown };
+      const baseRepo = typeof input.baseRepo === 'string' ? input.baseRepo.trim() : '';
+      const sourceBranch = typeof input.sourceBranch === 'string' ? input.sourceBranch.trim() : '';
+      if (!baseRepo || !sourceBranch) throw new Error('Invalid worktree branch preference');
+      const nextRevision = (mockWorktreeBranchPrefs.get(baseRepo)?.revision ?? 0) + 1;
+      const snapshot = { baseRepo, sourceBranch, revision: nextRevision };
+      mockWorktreeBranchPrefs.set(baseRepo, snapshot);
+      return snapshot as T;
+    }
+    case 'worktree:suggest-name':
+      return { name: 'mock-worktree' } as T;
+    case 'worktree:create': {
+      const req = (args[0] ?? {}) as {
+        sessionId?: string;
+        baseRepo?: string;
+        name?: string;
+        sourceBranch?: string;
+        recoveryKey?: string;
+      };
+      const baseRepo = req.baseRepo?.trim() || `${VISUAL_MOCK_CREATION_ROOT}/orbit-garden-zh`;
+      const name = req.name?.trim() || 'mock-worktree';
+      const sourceBranch = req.sourceBranch?.trim() || mockCurrentBranch;
+      return {
+        ok: true,
+        meta: {
+          sessionId: req.sessionId ?? `mock-wt-${Date.now()}`,
+          name,
+          path: `${baseRepo}/.cindy-worktrees/${name}`,
+          baseRepo,
+          branch: `xdt/${name}`,
+          sourceBranch,
+          createdAt: ISO_NOW,
+          recoveryKey: req.recoveryKey,
+        },
+      } as T;
+    }
+    case 'worktree:discard-precreated':
+    case 'worktree:cancel-precreated':
+      return { discarded: true, branchDeleted: true } as T;
     case 'worktree:detect-cwd': {
       const cwd = String((args[0] as { cwd?: string } | undefined)?.cwd ?? '/Users/demo/Projects/orbit-garden-zh');
       return {
@@ -1132,7 +1231,11 @@ async function visualMockInvoke<T = unknown>(
         branch?: string;
         strategy?: 'carry' | 'stash';
         stashId?: string;
+        operationId?: string;
       };
+      if (req.action !== 'status' && !/^[a-f0-9-]{36}$/.test(String(req.operationId ?? ''))) {
+        throw new Error('INVALID_PARAMS: Invalid operation');
+      }
       const buildStatus = () => ({
         current: mockCurrentBranch,
         head: 'a1b2c3d',
@@ -2077,11 +2180,53 @@ function sharedUiMockFiles(input: unknown): unknown {
   return { ok: false, message: 'Unsupported demo file operation.' };
 }
 
-function visualMockDirectory(): RemoteDirectoryListResult {
+function visualMockDirectory(requestedPath?: string): RemoteDirectoryListResult {
+  const normalized = (requestedPath ?? '').trim().replace(/\/+$/, '');
+  if (normalized === '/repo') {
+    return {
+      resolvedPath: '/repo',
+      parent: '/',
+      entries: [
+        { kind: 'dir', name: 'xdt-maker', path: '/repo/xdt-maker' },
+        { kind: 'dir', name: 'cindy-demo', path: '/repo/cindy-demo' },
+        { kind: 'dir', name: 'design-system', path: '/repo/design-system' },
+      ],
+    };
+  }
+  if (normalized === '/repo/xdt-maker/apps') {
+    return {
+      resolvedPath: '/repo/xdt-maker/apps',
+      parent: '/repo/xdt-maker',
+      entries: [
+        { kind: 'dir', name: 'desktop', path: '/repo/xdt-maker/apps/desktop' },
+        { kind: 'dir', name: 'mobile', path: '/repo/xdt-maker/apps/mobile' },
+      ],
+    };
+  }
+  if (normalized === '/repo/xdt-maker/packages') {
+    return {
+      resolvedPath: '/repo/xdt-maker/packages',
+      parent: '/repo/xdt-maker',
+      entries: [
+        { kind: 'dir', name: 'maker-core', path: '/repo/xdt-maker/packages/maker-core' },
+        { kind: 'dir', name: 'maker-shared', path: '/repo/xdt-maker/packages/maker-shared' },
+      ],
+    };
+  }
+  if (normalized && normalized !== '~' && normalized !== '/repo/xdt-maker') {
+    const slash = normalized.lastIndexOf('/');
+    const parent = slash > 0 ? normalized.slice(0, slash) : slash === 0 && normalized.length > 1 ? '/' : null;
+    return {
+      resolvedPath: normalized,
+      parent,
+      entries: [],
+    };
+  }
   return {
     resolvedPath: '/repo/xdt-maker',
     parent: '/repo',
     entries: [
+      { kind: 'dir', name: '.git', path: '/repo/xdt-maker/.git' },
       { kind: 'dir', name: 'apps', path: '/repo/xdt-maker/apps' },
       { kind: 'dir', name: 'packages', path: '/repo/xdt-maker/packages' },
       { kind: 'file', name: 'README.md', path: '/repo/xdt-maker/README.md' },

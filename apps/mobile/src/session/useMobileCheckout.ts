@@ -70,11 +70,27 @@ export type MobileCheckoutReply = MobileCheckoutResult | { pending: true; operat
 
 type DeviceInvoke = <T = unknown>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
-function nextOperationId(): string {
+/**
+ * Generates a lowercase RFC 4122 v4 UUID accepted by Desktop's
+ * `worktree:checkout` handler (`/^[a-f0-9-]{36}$/`), including on
+ * React Native Hermes where `globalThis.crypto.randomUUID` is unavailable.
+ */
+export function createMobileCheckoutOperationId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
-    return globalThis.crypto.randomUUID();
+    return globalThis.crypto.randomUUID().toLowerCase();
   }
-  return `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function resolveCheckoutErrorCode(error: unknown): 'timeout' | 'changed' | 'git' {
@@ -83,6 +99,45 @@ function resolveCheckoutErrorCode(error: unknown): 'timeout' | 'changed' | 'git'
   if (code === 'DEVICE_LINK_TIMEOUT' || message.includes('checkout:timeout')) return 'timeout';
   if (message.includes('checkout:changed')) return 'changed';
   return 'git';
+}
+
+function isDeterministicCheckoutError(error: unknown): boolean {
+  if (isWorktreeChannelNotAllowedError(error)) return true;
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    code === 'INVALID_PARAMS'
+    || message.includes('INVALID_PARAMS')
+    || message.includes('checkout:changed')
+  );
+}
+
+function normalizeCheckoutBranch(status: MobileCheckoutStatus): string {
+  return status.current === status.head ? 'HEAD' : status.current;
+}
+
+function isHardCheckoutBlock(
+  blocked: MobileCheckoutBlock,
+  status: MobileCheckoutStatus,
+): boolean {
+  if (
+    blocked === 'busy'
+    || blocked === 'operation'
+    || blocked === 'occupied'
+    || blocked === 'missing'
+    || blocked === 'diverged'
+    || blocked === 'git'
+  ) {
+    return true;
+  }
+  if (blocked === 'conflict' && Boolean(status.ignoredCollision)) {
+    return true;
+  }
+  return Boolean(
+    status.blocked
+    && status.blocked !== blocked
+    && isHardCheckoutBlock(status.blocked, status),
+  );
 }
 
 export function formatMobileCheckoutError(
@@ -132,9 +187,11 @@ export function useMobileCheckout(input: {
   deviceId: string;
   baseRepo: string | null;
   supported: boolean;
+  /** Skip automatic status probing when the user is in Worktree mode (never mutates main checkout). */
+  autoRefresh?: boolean;
   onBranchSwitched?: (branch: string) => void;
 }): MobileCheckoutController {
-  const { invoke, deviceId, baseRepo, supported, onBranchSwitched } = input;
+  const { invoke, deviceId, baseRepo, supported, autoRefresh = true, onBranchSwitched } = input;
   const { t } = useTranslation();
   const key = JSON.stringify([deviceId, baseRepo]);
   const currentKey = useRef(key);
@@ -209,7 +266,14 @@ export function useMobileCheckout(input: {
       try {
         const reply = await call({ action: 'status', baseRepo, branch });
         if ('status' in reply && isCurrent() && reqId === serialRef.current) {
-          update({ status: reply.status, error: undefined, errorMessage: undefined });
+          const prevReceipt = stateRef.current.key === key ? stateRef.current.receipt : undefined;
+          const receiptStale = Boolean(prevReceipt && reply.status.current !== prevReceipt.to);
+          update({
+            status: reply.status,
+            error: undefined,
+            errorMessage: undefined,
+            ...(receiptStale ? { receipt: undefined, notice: undefined } : {}),
+          });
           return reply.status;
         }
       } catch (error) {
@@ -220,14 +284,14 @@ export function useMobileCheckout(input: {
       }
       return undefined;
     },
-    [baseRepo, call, deviceId, isCurrent, reportError, supported, update],
+    [baseRepo, call, deviceId, isCurrent, key, reportError, supported, update],
   );
 
   useEffect(() => {
-    if (supported && deviceId && baseRepo) {
+    if (autoRefresh && supported && deviceId && baseRepo) {
       void refresh();
     }
-  }, [baseRepo, deviceId, refresh, supported]);
+  }, [autoRefresh, baseRepo, deviceId, refresh, supported]);
 
   const mutate = useCallback(
     async (req: MobileCheckoutRequest): Promise<MobileCheckoutResult | undefined> => {
@@ -247,20 +311,22 @@ export function useMobileCheckout(input: {
             });
           }
         } catch (error) {
-          for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
-            if (!('operationId' in req)) break;
-            try {
-              const recovered = await call({
-                action: 'result',
-                baseRepo: req.baseRepo,
-                operationId: req.operationId,
-              });
-              if (!('pending' in recovered)) {
-                reply = recovered;
-                break;
+          if (!isDeterministicCheckoutError(error)) {
+            for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+              if (!('operationId' in req)) break;
+              try {
+                const recovered = await call({
+                  action: 'result',
+                  baseRepo: req.baseRepo,
+                  operationId: req.operationId,
+                });
+                if (!('pending' in recovered)) {
+                  reply = recovered;
+                  break;
+                }
+              } catch {
+                // Retry recovering result once more.
               }
-            } catch {
-              // Retry recovering result once more.
             }
           }
           if (!reply || 'pending' in reply) throw error;
@@ -278,7 +344,11 @@ export function useMobileCheckout(input: {
             errorCode = 'undoChanged';
           }
         }
-        update({ status: reply.status, error: errorCode });
+        update({
+          status: reply.status,
+          error: errorCode,
+          ...(errorCode === 'undoChanged' ? { receipt: undefined, notice: undefined } : {}),
+        });
         if (errorCode) {
           reportError(
             errorCode,
@@ -293,7 +363,7 @@ export function useMobileCheckout(input: {
         return reply;
       } catch (error) {
         reportError(resolveCheckoutErrorCode(error));
-        if (isCurrent()) {
+        if (isCurrent() && !isWorktreeChannelNotAllowedError(error)) {
           try {
             const fresh = await call({ action: 'status', baseRepo });
             if ('status' in fresh) update({ status: fresh.status });
@@ -303,15 +373,22 @@ export function useMobileCheckout(input: {
         }
         return undefined;
       } finally {
-        activeRef.current = false;
-        update({ busy: false });
+        if (isCurrent()) {
+          activeRef.current = false;
+          update({ busy: false });
+        }
       }
     },
     [baseRepo, call, isCurrent, reportError, update],
   );
 
   const performSwitch = useCallback(
-    async (branch: string, status: MobileCheckoutStatus, strategy: 'carry' | 'stash') => {
+    async (
+      branch: string,
+      status: MobileCheckoutStatus,
+      strategy: 'carry' | 'stash',
+      opts?: { fromDialog?: boolean },
+    ) => {
       if (!baseRepo) return;
       const reply = await mutate({
         action: 'switch',
@@ -320,13 +397,21 @@ export function useMobileCheckout(input: {
         expected: status.current,
         fingerprint: status.fingerprint,
         strategy,
-        operationId: nextOperationId(),
+        operationId: createMobileCheckoutOperationId(),
       });
       if (!reply) return;
       if (reply.blocked && !reply.receipt) {
-        update({
-          dialog: reply.status.files.length ? { branch, status: reply.status } : undefined,
-        });
+        if (isHardCheckoutBlock(reply.blocked, reply.status) || !reply.status.files.length) {
+          update({ dialog: undefined });
+        } else if (!opts?.fromDialog && reply.blocked === 'changed' && !reply.status.blocked) {
+          update({
+            dialog: { branch, status: reply.status },
+            error: undefined,
+            errorMessage: undefined,
+          });
+        } else {
+          update({ dialog: { branch, status: reply.status } });
+        }
         return;
       }
       const receipt = reply.receipt;
@@ -354,7 +439,7 @@ export function useMobileCheckout(input: {
             : '');
         notice = { message, undoReceiptId: receipt.id };
       } else if (reply.status.current) {
-        onBranchSwitched?.(reply.status.current);
+        onBranchSwitched?.(normalizeCheckoutBranch(reply.status));
       }
       update({ dialog: undefined, receipt, notice });
     },
@@ -378,10 +463,12 @@ export function useMobileCheckout(input: {
           return;
         }
         pickingRef.current = false;
-        await performSwitch(branch, status, 'carry');
+        await performSwitch(branch, status, 'carry', { fromDialog: false });
       } finally {
-        pickingRef.current = false;
-        if (!activeRef.current) update({ busy: false });
+        if (isCurrent()) {
+          pickingRef.current = false;
+          if (!activeRef.current) update({ busy: false });
+        }
       }
     },
     [isCurrent, performSwitch, refresh, reportError, update],
@@ -391,47 +478,47 @@ export function useMobileCheckout(input: {
     async (strategy: 'carry' | 'stash') => {
       const dialog = stateRef.current.key === key ? stateRef.current.dialog : undefined;
       if (!dialog) return;
-      await performSwitch(dialog.branch, dialog.status, strategy);
+      await performSwitch(dialog.branch, dialog.status, strategy, { fromDialog: true });
     },
     [key, performSwitch],
   );
 
   const undo = useCallback(
     async (receiptId: string) => {
-      if (!baseRepo) return;
+      if (!isCurrent() || !baseRepo || pickingRef.current || activeRef.current) return;
       const reply = await mutate({
         action: 'undo',
         baseRepo,
         receiptId,
-        operationId: nextOperationId(),
+        operationId: createMobileCheckoutOperationId(),
       });
       if (!reply) return;
       if (!reply.blocked || reply.undoApplied) {
-        if (reply.status.current) onBranchSwitched?.(reply.status.current);
+        if (reply.status.current) onBranchSwitched?.(normalizeCheckoutBranch(reply.status));
         update({
           receipt: undefined,
           notice: { message: t('session.checkout.undone') },
         });
       }
     },
-    [baseRepo, mutate, onBranchSwitched, t, update],
+    [baseRepo, isCurrent, mutate, onBranchSwitched, t, update],
   );
 
   const restoreStash = useCallback(
     async (stashId: string) => {
       const currentStatus = stateRef.current.key === key ? stateRef.current.status : undefined;
-      if (!baseRepo || !currentStatus) return;
+      if (!isCurrent() || !baseRepo || !currentStatus || pickingRef.current || activeRef.current) return;
       const reply = await mutate({
         action: 'restore',
         baseRepo,
         stashId,
         expected: currentStatus.current,
-        operationId: nextOperationId(),
+        operationId: createMobileCheckoutOperationId(),
       });
       if (!reply || reply.blocked) return;
       update({ notice: { message: t('session.checkout.restored') } });
     },
-    [baseRepo, key, mutate, t, update],
+    [baseRepo, isCurrent, key, mutate, t, update],
   );
 
   const scoped = state.key === key ? state : { key };

@@ -96,6 +96,7 @@ export function useMobileBranchSync(input: {
 
   const requestRef = useRef(0);
   const busyRef = useRef(false);
+  const unsupportedDeviceRef = useRef<string | null>(null);
   const continuationRef = useRef<{ key: string; operationId: string } | undefined>(undefined);
   const doneTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -117,6 +118,10 @@ export function useMobileBranchSync(input: {
 
   const refresh = useCallback(async () => {
     if (!enabled || !deviceId || !baseRepo || !branch || busyRef.current) return;
+    if (unsupportedDeviceRef.current === deviceId) {
+      setSnapshot({ key, unsupported: true });
+      return;
+    }
     const id = ++requestRef.current;
     try {
       const status = (await call(false)) as MobileBranchSyncStatus;
@@ -135,6 +140,7 @@ export function useMobileBranchSync(input: {
     } catch (error) {
       if (currentKey.current !== key || id !== requestRef.current) return;
       if (isWorktreeChannelNotAllowedError(error)) {
+        unsupportedDeviceRef.current = deviceId;
         setSnapshot({ key, unsupported: true });
         return;
       }

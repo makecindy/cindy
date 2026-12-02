@@ -10,6 +10,7 @@ import {
 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { ErrorNotice } from '@/components/ErrorNotice';
 import {
   fontWeight,
   iconSize,
@@ -83,6 +84,12 @@ export function WorktreeCheckoutConflictSheet({
     setSnap('half');
   }, [dialog]);
 
+  useEffect(() => {
+    if (!onUseWorktree && strategy === 'worktree') {
+      setStrategy(dialog?.status.carryAllowed ? 'carry' : 'stash');
+    }
+  }, [dialog?.status.carryAllowed, onUseWorktree, strategy]);
+
   if (!dialog) return null;
 
   const targetBranch = dialog.branch.replace(/^refs\/remotes\//, '');
@@ -94,7 +101,8 @@ export function WorktreeCheckoutConflictSheet({
 
   const handleConfirm = () => {
     if (busy) return;
-    if (strategy === 'worktree' && onUseWorktree) {
+    if (strategy === 'worktree') {
+      if (!onUseWorktree) return;
       onUseWorktree(dialog.branch);
       checkout.usedWorktree();
       return;
@@ -126,6 +134,7 @@ export function WorktreeCheckoutConflictSheet({
         title={t('session.checkout.title', { branch: targetBranch })}
         footer={
           <ContextSheetFooterButton
+            busy={busy}
             disabled={busy}
             label={
               strategy === 'worktree'
@@ -138,6 +147,12 @@ export function WorktreeCheckoutConflictSheet({
         }
       >
         <View style={styles.container}>
+          {checkout.errorMessage ? (
+            <ErrorNotice
+              message={checkout.errorMessage}
+              testID="newSession.checkoutConflictError"
+            />
+          ) : null}
           {/* Dirty files summary + collapsible list */}
           <View style={styles.summaryRow}>
             <Text style={styles.summaryText}>

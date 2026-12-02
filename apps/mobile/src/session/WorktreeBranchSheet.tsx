@@ -17,6 +17,7 @@ import {
 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
+import { ErrorNotice } from '@/components/ErrorNotice';
 import {
   fontWeight,
   iconSize,
@@ -33,17 +34,20 @@ import { SheetModal } from './SheetModal';
 import { SheetSurface } from './SheetSurface';
 import type { ContextSheetSnap } from './contextSheetModel';
 import type { MobileBranchSyncState } from './useMobileBranchSync';
-import type { MobileCheckoutController } from './useMobileCheckout';
+import { formatMobileCheckoutError, type MobileCheckoutController } from './useMobileCheckout';
 
 export interface WorktreeBranchSheetProps {
   visible: boolean;
   onClose: () => void;
+  onClosed?: () => void;
   heights: Record<ContextSheetSnap, number>;
   snap: ContextSheetSnap;
   onSnapChange: (snap: ContextSheetSnap) => void;
   bottomInset: number;
   /** True = selecting source branch for a new worktree; False = switching main repo checkout. */
   worktreeEnabled: boolean;
+  /** Whether the controlled host supports switching the main repository branch via `worktree:checkout`. */
+  supportsCheckout?: boolean;
   activeBranch: string;
   remoteDefaultBranch?: string;
   branches: readonly string[];
@@ -62,14 +66,22 @@ function displayBranchName(branch: string, remoteDefaultBranch?: string): string
   return branch === remoteDefaultBranch ? branch.replace(/^refs\/remotes\//, '') : branch;
 }
 
+function localBranchForOccupiedCheck(branch: string): string {
+  return branch.startsWith('refs/remotes/')
+    ? branch.replace(/^refs\/remotes\/[^/]+\//, '')
+    : branch;
+}
+
 export function WorktreeBranchSheet({
   visible,
   onClose,
+  onClosed,
   heights,
   snap,
   onSnapChange,
   bottomInset,
   worktreeEnabled,
+  supportsCheckout = true,
   activeBranch,
   remoteDefaultBranch,
   branches,
@@ -110,6 +122,10 @@ export function WorktreeBranchSheet({
   );
 
   const checkoutStatus = !worktreeEnabled ? checkout.status : undefined;
+  const occupiedSet = useMemo(
+    () => new Set(checkoutStatus?.occupied ?? []),
+    [checkoutStatus?.occupied],
+  );
   const runningSessions = checkoutStatus?.sessions.filter((s) => s.running) ?? [];
   const checkoutRunningBlocked = checkoutStatus?.blocked === 'busy' && runningSessions.length > 0;
   const checkoutIdleCount =
@@ -118,13 +134,20 @@ export function WorktreeBranchSheet({
       : 0;
   const optionBlocked = !worktreeEnabled
     && (checkoutStatus?.blocked === 'busy' || checkoutStatus?.blocked === 'operation');
+  const checkoutBlockedMessage = !worktreeEnabled
+    && !checkout.errorMessage
+    && !checkoutRunningBlocked
+    && (checkoutStatus?.blocked === 'operation' || checkoutStatus?.blocked === 'busy')
+    ? formatMobileCheckoutError(t, checkoutStatus.blocked, checkoutStatus)
+    : null;
+  const checkoutBannerError = checkout.errorMessage ?? checkoutBlockedMessage;
 
   const handleClose = () => {
     setQuery('');
     onClose();
   };
 
-  const title = worktreeEnabled
+  const title = worktreeEnabled || !supportsCheckout
     ? t('session.new.worktreeSourceBranch')
     : t('session.checkout.switchBranchTitle');
 
@@ -135,6 +158,7 @@ export function WorktreeBranchSheet({
       backdropTestID="newSession.worktreeBranchSheet.backdrop"
       nativePresentation
       onBackdropPress={handleClose}
+      onClosed={onClosed}
       onRequestClose={handleClose}
       visible={visible}
     >
@@ -237,14 +261,12 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Checkout error banner */}
-          {!worktreeEnabled && checkout.errorMessage ? (
-            <View style={styles.noticeCard} testID="newSession.checkoutErrorNotice">
-              <View style={styles.noticeIconWrap}>
-                <AlertTriangle color={colors.warningFg} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-              </View>
-              <Text style={styles.noticeText}>{checkout.errorMessage}</Text>
-            </View>
+          {/* Checkout error / block banner */}
+          {!worktreeEnabled && checkoutBannerError ? (
+            <ErrorNotice
+              message={checkoutBannerError}
+              testID="newSession.checkoutErrorNotice"
+            />
           ) : null}
 
           {/* Checkout saved stashes recovery */}
@@ -280,7 +302,7 @@ export function WorktreeBranchSheet({
           {!worktreeEnabled && checkoutRunningBlocked ? (
             <View style={styles.noticeCard} testID="newSession.checkoutRunningNotice">
               <View style={styles.noticeIconWrap}>
-                <AlertTriangle color={colors.warningFg} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                <AlertTriangle color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
               </View>
               <View style={styles.noticeBody}>
                 <Text style={styles.noticeTitle}>
@@ -307,6 +329,7 @@ export function WorktreeBranchSheet({
                       onUseWorktree();
                       handleClose();
                     }}
+                    hitSlop={6}
                     style={({ pressed }) => [styles.pillButton, styles.inlineAction, pressed && styles.pressed]}
                     testID="newSession.checkoutUseWorktreeButton"
                   >
@@ -397,12 +420,15 @@ export function WorktreeBranchSheet({
                 <View style={styles.group}>
                   <Text style={styles.groupLabel}>{t('session.branchSync.remoteGroup')}</Text>
                   {remoteBranches.map((branch) => {
+                    const label = displayBranchName(branch, remoteDefaultBranch);
                     const selected = branch === activeBranch;
-                    const rowDisabled = Boolean(disabled || checkout.busy || (!selected && optionBlocked));
+                    const occupied = !worktreeEnabled && !selected && occupiedSet.has(localBranchForOccupiedCheck(branch));
+                    const rowDisabled = Boolean(disabled || checkout.busy || (!selected && (optionBlocked || occupied)));
                     return (
                       <BranchOptionRow
                         key={branch}
-                        label={displayBranchName(branch, remoteDefaultBranch)}
+                        label={label}
+                        details={occupied ? t('session.checkout.errors.occupied', { branch: label }) : undefined}
                         selected={selected}
                         disabled={rowDisabled}
                         onPress={() => {
@@ -426,11 +452,13 @@ export function WorktreeBranchSheet({
                   ) : null}
                   {localBranches.map((branch) => {
                     const selected = branch === activeBranch;
-                    const rowDisabled = Boolean(disabled || checkout.busy || (!selected && optionBlocked));
+                    const occupied = !worktreeEnabled && !selected && occupiedSet.has(localBranchForOccupiedCheck(branch));
+                    const rowDisabled = Boolean(disabled || checkout.busy || (!selected && (optionBlocked || occupied)));
                     return (
                       <BranchOptionRow
                         key={branch}
                         label={branch}
+                        details={occupied ? t('session.checkout.errors.occupied', { branch }) : undefined}
                         selected={selected}
                         disabled={rowDisabled}
                         running={selected && checkoutRunningBlocked}
@@ -457,6 +485,7 @@ export function WorktreeBranchSheet({
 
 function BranchOptionRow({
   label,
+  details,
   selected,
   disabled,
   running,
@@ -465,6 +494,7 @@ function BranchOptionRow({
   colors,
 }: {
   label: string;
+  details?: string;
   selected: boolean;
   disabled: boolean;
   running?: boolean;
@@ -475,7 +505,7 @@ function BranchOptionRow({
   const { t } = useTranslation();
   return (
     <Pressable
-      accessibilityLabel={label}
+      accessibilityLabel={[label, details].filter(Boolean).join(', ')}
       accessibilityRole="button"
       accessibilityState={{ selected, disabled: disabled || undefined }}
       disabled={disabled}
@@ -499,6 +529,11 @@ function BranchOptionRow({
             </Text>
           ) : null}
         </View>
+        {details ? (
+          <Text style={styles.branchRowDetails} numberOfLines={2}>
+            {details}
+          </Text>
+        ) : null}
       </View>
       {selected ? (
         <Check color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.medium} />
@@ -756,7 +791,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     branchRowDetails: {
       color: colors.textTertiary,
-      fontSize: typeScale.caption,
+      fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
     },

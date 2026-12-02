@@ -64,9 +64,11 @@ export function WorktreeRestoreBanner({
   const [worktreePath, setWorktreePath] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const generationRef = useRef(0);
+  const restoringRef = useRef(false);
 
   useEffect(() => {
     const generation = ++generationRef.current;
+    restoringRef.current = false;
     setPhase('hidden');
     setFeedback(null);
     if (!online || !hasWorktree || !deviceId || !sessionId) return;
@@ -101,10 +103,14 @@ export function WorktreeRestoreBanner({
 
     return () => {
       cancelled = true;
+      generationRef.current += 1;
+      restoringRef.current = false;
     };
   }, [deviceId, hasWorktree, invoke, online, sessionId]);
 
   const handleRestore = useCallback(async () => {
+    if (restoringRef.current) return;
+    restoringRef.current = true;
     const generation = generationRef.current;
     setPhase('restoring');
     setFeedback(null);
@@ -123,7 +129,9 @@ export function WorktreeRestoreBanner({
         } else {
           setPhase('hidden');
           await clearWorktreeRestoreBannerDismissal(deviceId, sessionId);
-          onRestored?.();
+          if (generation === generationRef.current) {
+            onRestored?.();
+          }
         }
       } else {
         const message = t('session.worktreeRestore.failed', {
@@ -140,6 +148,10 @@ export function WorktreeRestoreBanner({
       });
       setPhase('restorable');
       setFeedback(message);
+    } finally {
+      if (generation === generationRef.current) {
+        restoringRef.current = false;
+      }
     }
   }, [deviceId, invoke, onRestored, sessionId, t]);
 
@@ -163,7 +175,7 @@ export function WorktreeRestoreBanner({
 
   return (
     <View style={styles.box} testID="session.worktreeRestoreBanner">
-      <View style={styles.row}>
+      <View style={styles.header}>
         <View
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
@@ -182,70 +194,70 @@ export function WorktreeRestoreBanner({
               : t('session.worktreeRestore.text', { name })}
           </Text>
           {feedback ? (
-            <Text style={styles.feedback}>
+            <Text accessibilityLiveRegion="polite" style={styles.feedback}>
               {feedback}
             </Text>
           ) : null}
         </View>
-        <View style={styles.actions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              restoring
-                ? t('session.worktreeRestore.restoring')
-                : pending
-                  ? t('session.worktreeRestore.applySnapshotAction')
-                  : t('session.worktreeRestore.restoreAction')
-            }
-            accessibilityState={{ disabled: restoring, busy: restoring }}
-            disabled={restoring}
-            onPress={() => void handleRestore()}
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.restoreButton,
-              restoring && styles.disabled,
-              pressed && !restoring && styles.pressed,
-            ]}
-            testID="session.worktreeRestoreBanner.restore"
-          >
-            {restoring ? (
-              <ActivityIndicator color={colors.textPrimary} size="small" />
-            ) : (
-              <RefreshCw
-                color={colors.textPrimary}
-                size={iconSize.xs}
-                strokeWidth={iconStroke.regular}
-              />
-            )}
-            <Text style={styles.restoreLabel} numberOfLines={1}>
-              {restoring
-                ? t('session.worktreeRestore.restoring')
-                : pending
-                  ? t('session.worktreeRestore.applySnapshotAction')
-                  : t('session.worktreeRestore.restoreAction')}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('session.worktreeRestore.dismissTitle')}
-            accessibilityState={{ disabled: restoring, busy: restoring }}
-            disabled={restoring}
-            onPress={handleDismiss}
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.dismissButton,
-              restoring && styles.disabled,
-              pressed && !restoring && styles.pressed,
-            ]}
-            testID="session.worktreeRestoreBanner.dismiss"
-          >
-            <X
-              color={colors.textTertiary}
-              size={iconSize.sm}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('session.worktreeRestore.dismissTitle')}
+          accessibilityState={{ disabled: restoring }}
+          disabled={restoring}
+          onPress={handleDismiss}
+          hitSlop={8}
+          style={({ pressed }) => [
+            styles.dismissButton,
+            restoring && styles.disabled,
+            pressed && !restoring && styles.pressed,
+          ]}
+          testID="session.worktreeRestoreBanner.dismiss"
+        >
+          <X
+            color={colors.textTertiary}
+            size={iconSize.sm}
+            strokeWidth={iconStroke.regular}
+          />
+        </Pressable>
+      </View>
+      <View style={styles.actions}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            restoring
+              ? t('session.worktreeRestore.restoring')
+              : pending
+                ? t('session.worktreeRestore.applySnapshotAction')
+                : t('session.worktreeRestore.restoreAction')
+          }
+          accessibilityState={{ disabled: restoring, busy: restoring }}
+          disabled={restoring}
+          onPress={() => void handleRestore()}
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.restoreButton,
+            restoring && styles.disabled,
+            pressed && !restoring && styles.pressed,
+          ]}
+          testID="session.worktreeRestoreBanner.restore"
+        >
+          {restoring ? (
+            <ActivityIndicator color={colors.textPrimary} size="small" />
+          ) : (
+            <RefreshCw
+              color={colors.textPrimary}
+              size={iconSize.xs}
               strokeWidth={iconStroke.regular}
             />
-          </Pressable>
-        </View>
+          )}
+          <Text style={styles.restoreLabel} numberOfLines={1}>
+            {restoring
+              ? t('session.worktreeRestore.restoring')
+              : pending
+                ? t('session.worktreeRestore.applySnapshotAction')
+                : t('session.worktreeRestore.restoreAction')}
+          </Text>
+        </Pressable>
       </View>
     </View>
   );
@@ -258,18 +270,20 @@ const makeStyles = (colors: ThemeColors) =>
       width: '100%',
       paddingVertical: spacing.sm + 2,
       paddingHorizontal: spacing.md,
+      gap: spacing.sm,
       borderRadius: radius.container,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border,
       backgroundColor: colors.surfaceElevated,
       overflow: 'hidden',
     },
-    row: {
+    header: {
       flexDirection: 'row',
-      alignItems: 'center',
+      alignItems: 'flex-start',
       gap: spacing.sm,
     },
     iconWrap: {
+      paddingTop: (lineHeight.caption - iconSize.sm) / 2,
       flexShrink: 0,
     },
     body: {
@@ -291,10 +305,9 @@ const makeStyles = (colors: ThemeColors) =>
       fontWeight: fontWeight.regular,
     },
     actions: {
-      flexShrink: 0,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: spacing.xs,
+      paddingLeft: iconSize.sm + spacing.sm,
     },
     restoreButton: {
       flexDirection: 'row',
@@ -316,6 +329,8 @@ const makeStyles = (colors: ThemeColors) =>
     dismissButton: {
       width: 28,
       height: 28,
+      marginTop: -spacing.xs,
+      marginRight: -spacing.xs,
       alignItems: 'center',
       justifyContent: 'center',
     },
