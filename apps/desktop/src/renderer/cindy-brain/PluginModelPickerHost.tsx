@@ -24,7 +24,7 @@ import type {
 } from '../../shared/pluginModelPicker';
 
 /** Per-model choices on a merged provider row (effort, Fast) that the route applies to its pick. */
-type MergedPickContext = { effort?: string; fastMode?: true | 'ultrafast' };
+type MergedPickContext = { effort?: string; fastMode?: true | 'ultrafast'; taskEffort?: boolean };
 
 /** A smart route's current pick as the plugin's route; the concrete fields stay a valid fallback. */
 function routeFromModelGroup(
@@ -69,6 +69,7 @@ export function PluginModelPickerPopover({
     modelCatalogKey(isAcpRoute ? undefined : route?.agentDeviceId),
   );
   const draftEdits = useRef(0);
+  const pendingDraftEdit = useRef<{ sequence: number; edits: number; promise: Promise<boolean> } | null>(null);
   const pickPopoverGroup = async (
     selection: ModelGroupSelection,
     context?: MergedPickContext,
@@ -77,24 +78,45 @@ export function PluginModelPickerPopover({
     const sequence = ++answerSequence.current;
     const edits = draftEdits.current;
     setError(false);
-    let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
-    try {
-      resolved = await resolveModelGroup(
-        selection,
-        context && Object.keys(context).length > 0 ? context : undefined,
-        request.allowRemote ? undefined : { agentDeviceId: null },
-      );
-    } catch {
-      resolved = null;
+    const editOnly = context?.taskEffort !== undefined;
+    const resolveContext = context
+      ? {
+          ...(context.effort ? { effort: context.effort } : {}),
+          ...(context.fastMode ? { fastMode: context.fastMode } : {}),
+          ...(context.taskEffort === true && context.effort ? { taskEffort: true as const } : {}),
+        }
+      : undefined;
+    const run = (async (): Promise<boolean> => {
+      let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
+      try {
+        resolved = await resolveModelGroup(
+          selection,
+          resolveContext && Object.keys(resolveContext).length > 0 ? resolveContext : undefined,
+          request.allowRemote ? undefined : { agentDeviceId: null },
+        );
+      } catch {
+        resolved = null;
+      }
+      if (settled.current || sequence !== answerSequence.current || edits !== draftEdits.current) return false;
+      if (resolved?.outcome !== 'routed') {
+        setError(true);
+        return false;
+      }
+      const next = routeFromModelGroup(resolved, selection.id);
+      update(next);
+      if (editOnly) return true;
+      return answer(next);
+    })();
+    if (editOnly) {
+      const tracked = { sequence, edits, promise: run };
+      pendingDraftEdit.current = tracked;
+      void run.finally(() => {
+        if (pendingDraftEdit.current === tracked) pendingDraftEdit.current = null;
+      });
+    } else {
+      pendingDraftEdit.current = null;
     }
-    if (settled.current || sequence !== answerSequence.current || edits !== draftEdits.current) return false;
-    if (resolved?.outcome !== 'routed') {
-      setError(true);
-      return false;
-    }
-    const next = routeFromModelGroup(resolved, selection.id);
-    update(next);
-    return answer(next);
+    return run;
   };
   const [anchor, setAnchor] = useState<DOMRect>();
   const answerRef = useRef(onAnswer);
@@ -186,6 +208,7 @@ export function PluginModelPickerPopover({
     }
   };
   const update = (value: PluginModelPickerRoute) => {
+    pendingDraftEdit.current = null;
     draftEdits.current += 1;
     draft.current = value;
     setRoute(value);
@@ -217,13 +240,37 @@ export function PluginModelPickerPopover({
       return true;
     },
   });
-  const close = () => {
+  const submitDraftOrCancel = () => {
+    if (settled.current || lock.current) return;
     // Parameter edits apply on dismissal; an untouched picker returns cancellation.
     void answer(
       draft.current && JSON.stringify(draft.current) !== JSON.stringify(request.initial)
         ? draft.current
         : null,
     );
+  };
+  const close = () => {
+    if (settled.current || lock.current) return;
+    const closeSequence = answerSequence.current;
+    const closeEdits = draftEdits.current;
+    const inflight = pendingDraftEdit.current;
+    if (!inflight || inflight.sequence !== closeSequence || inflight.edits !== closeEdits) {
+      submitDraftOrCancel();
+      return;
+    }
+    void (async () => {
+      const applied = await inflight.promise;
+      if (
+        !applied ||
+        settled.current ||
+        lock.current ||
+        answerSequence.current !== closeSequence ||
+        draftEdits.current !== closeEdits + 1
+      ) {
+        return;
+      }
+      submitDraftOrCancel();
+    })();
   };
   if (!anchor) return null;
   return (
@@ -382,7 +429,14 @@ export function PluginModelPickerDialog({
     setResolving(true);
     setError(false);
     const location = request.allowRemote ? undefined : { agentDeviceId: null };
-    const routeContext = context && Object.keys(context).length > 0 ? context : undefined;
+    const resolveContext = context
+      ? {
+          ...(context.effort ? { effort: context.effort } : {}),
+          ...(context.fastMode ? { fastMode: context.fastMode } : {}),
+          ...(context.taskEffort === true && context.effort ? { taskEffort: true as const } : {}),
+        }
+      : undefined;
+    const routeContext = resolveContext && Object.keys(resolveContext).length > 0 ? resolveContext : undefined;
     let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
     try {
       resolved = deviceId

@@ -2167,12 +2167,85 @@ describe('saved user routes', () => {
     const crossWireRow = within(crossWireList).getByRole('option', { name: /Gemini 4 Neon/ });
     expect(crossWireRow.getAttribute('aria-selected')).toBe('true');
     expect(crossWireRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('medium');
-    // 已落地合并 ACP 行从 medium 点「恢复推荐」携带默认档 'high'(不带 taskEffort: true)，既清覆盖又把运行模型切回默认档。
+    // 已落地合并 ACP 行从 medium 点「恢复推荐」携带默认档 'high' 与 taskEffort: false，既清覆盖又把运行模型切回默认档，
+    // 且 one-shot 插件弹窗识别 taskEffort: false 只更新草稿而不提前提交。
     await act(async () => { fireEvent.contextMenu(crossWireRow); });
     const settledResetBtn = within(screen.getByTestId('unified-model-config-flyout')).getByText(/恢复推荐|recommended|unified\.reset/i);
     await act(async () => { fireEvent.click(settledResetBtn); });
-    expect(onPickMerged).toHaveBeenLastCalledWith(pendingSelection, { effort: 'high' });
+    expect(onPickMerged).toHaveBeenLastCalledWith(pendingSelection, { effort: 'high', taskEffort: false });
     crossWireView.unmount();
+
+    // 场景 G：调用方仅提供 onSelectEffort + onSelect（未提供 onResetEffort，如 PluginModelPickerHost 弹窗或草稿面板）时，
+    // 普通插件行与草稿合并插件行点击「恢复推荐」都回退到 onSelectEffort 而不提前触发 onSelect。
+    const standaloneOnSelect = vi.fn();
+    const standaloneOnSelectEffort = vi.fn();
+    const draftAttach = vi.fn();
+    const standaloneResetView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      modelId: '',
+      modelGroups: {
+        config: { routes: [] },
+        active: null,
+        onSelect: vi.fn(),
+        onAttach: draftAttach,
+      },
+      pluginEngines: {
+        engines: [agyLocal],
+        active: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect: standaloneOnSelect,
+        onSelectEffort: standaloneOnSelectEffort,
+      },
+    });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { expanded: false })); });
+    const standaloneList = await screen.findByRole('listbox', { name: '模型列表' });
+    const standaloneRow = within(standaloneList).getByRole('option', { name: /Gemini 4 Neon/ });
+    await act(async () => { fireEvent.contextMenu(standaloneRow); });
+    const standaloneResetBtn = within(screen.getByTestId('unified-model-config-flyout')).getByText(/恢复推荐|recommended|unified\.reset/i);
+    await act(async () => { fireEvent.click(standaloneResetBtn); });
+    expect(standaloneOnSelect).not.toHaveBeenCalled();
+    expect(standaloneOnSelectEffort).toHaveBeenCalledExactlyOnceWith({
+      providerId: agyLocal.providerId,
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    standaloneResetView.unmount();
+
+    const draftOnSelect = vi.fn();
+    const draftOnSelectEffort = vi.fn(() => true);
+    const draftMergedResetView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      modelId: '',
+      onUnifiedSelect: vi.fn(),
+      modelGroups: {
+        config: mergedPluginCfg,
+        active: pendingSelection,
+        onSelect: vi.fn(),
+        onAttach: draftAttach,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyRemote],
+        active: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect: draftOnSelect,
+        onSelectEffort: draftOnSelectEffort,
+      },
+    });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { expanded: false })); });
+    const draftMergedList = await screen.findByRole('listbox', { name: '模型列表' });
+    const draftMergedRow = within(draftMergedList).getByRole('option', { name: /Gemini 4 Neon/ });
+    await act(async () => { fireEvent.contextMenu(draftMergedRow); });
+    const draftMergedResetBtn = within(screen.getByTestId('unified-model-config-flyout')).getByText(/恢复推荐|recommended|unified\.reset/i);
+    await act(async () => { fireEvent.click(draftMergedResetBtn); });
+    expect(draftOnSelect).not.toHaveBeenCalled();
+    expect(draftOnSelectEffort).toHaveBeenCalledExactlyOnceWith({
+      providerId: agyLocal.providerId,
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+      deviceId: undefined,
+    });
+    expect(draftAttach).toHaveBeenCalledWith(pendingSelection);
+    draftMergedResetView.unmount();
 
     // 场景 F：同真实 ACP 成员已切到另一模型(claude-opus-5)，旧 child(src:neon)绑定补丁尚未清掉时，
     // mapSelection 按 child 候选精确校验模型 ID，不把 claude-opus-5 误画为旧 child src:neon。

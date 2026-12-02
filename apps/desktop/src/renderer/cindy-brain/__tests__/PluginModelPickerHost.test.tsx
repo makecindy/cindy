@@ -100,16 +100,28 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
             variant={groupsOnly ? undefined : 'all'}
           />
           {props.modelGroups.onPickMerged ? (
-            <button
-              onClick={() =>
-                void props.modelGroups?.onPickMerged?.(
-                  { type: 'route', id: 'src:openai' },
-                  { effort: 'xhigh', fastMode: 'ultrafast' },
-                )
-              }
-            >
-              Pick merged route
-            </button>
+            <>
+              <button
+                onClick={() =>
+                  void props.modelGroups?.onPickMerged?.(
+                    { type: 'route', id: 'src:openai' },
+                    { effort: 'xhigh', fastMode: 'ultrafast' },
+                  )
+                }
+              >
+                Pick merged route
+              </button>
+              <button
+                onClick={() =>
+                  void props.modelGroups?.onPickMerged?.(
+                    { type: 'route', id: 'src:agy-neon' },
+                    { effort: 'high', taskEffort: false },
+                  )
+                }
+              >
+                Reset merged route effort
+              </button>
+            </>
           ) : null}
         </>
       ) : null}
@@ -616,4 +628,97 @@ it('does not answer with a popover route pick overtaken by a newer choice', asyn
     finishRoute(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max' }));
   });
   expect(resolve).toHaveBeenCalledExactlyOnceWith('request', expect.objectContaining({ model: 'chosen-model' }));
+});
+
+it('keeps merged plugin effort reset in popover draft until dismiss (including slow in-flight resolve)', async () => {
+  let finishResetResolve!: (value: ModelGroupResolveResult) => void;
+  resolveGroup.mockImplementationOnce(
+    () => new Promise((done) => { finishResetResolve = done; }),
+  );
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...popover,
+    initial: {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      fastMode: false,
+      modelGroup: 'src:agy-neon',
+    },
+  }));
+  fireEvent.click(screen.getByText('Reset merged route effort'));
+  expect(resolveGroup).toHaveBeenCalledWith(
+    { type: 'route', id: 'src:agy-neon' },
+    { effort: 'high' },
+    undefined,
+  );
+  expect(resolve).not.toHaveBeenCalled();
+
+  // Normal dismiss while resolveModelGroup is still in flight waits for the draft edit instead of cancelling with null.
+  fireEvent.click(screen.getByText('Dismiss popover'));
+  expect(resolve).not.toHaveBeenCalled();
+
+  await act(async () => {
+    finishResetResolve(routed({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+    }));
+  });
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    providerId: 'acp-plugin:antigravity:agy',
+    model: 'gemini-4-neon',
+    agentKind: 'acp',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'src:agy-neon',
+  }));
+});
+
+it('cancels immediately on Escape and does not let an older close wait clobber a newer group pick', async () => {
+  let finishResetResolve!: (value: ModelGroupResolveResult) => void;
+  let finishGroupResolve!: (value: ModelGroupResolveResult) => void;
+  resolveGroup
+    .mockImplementationOnce(() => new Promise((done) => { finishResetResolve = done; }))
+    .mockImplementationOnce(() => new Promise((done) => { finishGroupResolve = done; }));
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...popover,
+    initial: {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      fastMode: false,
+      modelGroup: 'src:agy-neon',
+    },
+  }));
+  fireEvent.click(screen.getByText('Reset merged route effort'));
+  fireEvent.click(screen.getByText('Dismiss popover'));
+  // Choosing another model group while close() is waiting on the old draft edit must win.
+  fireEvent.click(screen.getByText('PR跟进'));
+  await act(async () => {
+    finishResetResolve(routed({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+    }));
+  });
+  expect(resolve).not.toHaveBeenCalled();
+
+  // Pressing Escape supersedes any in-flight resolution immediately with null.
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
+  await act(async () => {
+    finishGroupResolve(routed({
+      agentKind: 'codex',
+      providerId: 'openai-a',
+      model: 'gpt-6.2-sol',
+      effort: 'high',
+    }));
+  });
+  expect(resolve).toHaveBeenCalledTimes(1);
 });

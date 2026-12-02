@@ -53,7 +53,7 @@ export interface ModelGroupHandlersPorts {
     selection: ModelGroupSelection,
     options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>,
     expectedRaw?: string,
-  ): Promise<boolean | void>;
+  ): Promise<boolean>;
   cancelDeferredRouteChoice?(sessionId: string): Promise<boolean>;
   /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
@@ -208,10 +208,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
               delete mergedChoice.taskEffort;
             }
             const updated = await ports.saveDeferredRouteChoice!(sessionId, selection, mergedChoice, saved.raw);
-            return { deferred: updated !== false };
+            return { deferred: updated === true };
           }
-          await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
-          return { deferred: true as const };
+          const saved = await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
+          return { deferred: saved === true };
         });
       }
       const route = value.route && typeof value.route === 'object' ? value.route as Record<string, unknown> : {};

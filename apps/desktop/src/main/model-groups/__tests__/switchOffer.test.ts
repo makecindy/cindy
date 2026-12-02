@@ -470,6 +470,7 @@ describe('model group session bindings', () => {
       saveDeferredRouteChoice: async (...[id, choice, options]: Parameters<NonNullable<Parameters<typeof createModelGroupHandlers>[0]['saveDeferredRouteChoice']>>) => {
         await store.write(id, { kind: 'route', selection: choice, options });
         first.forget(id);
+        return true;
       },
     } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
     await pickB();

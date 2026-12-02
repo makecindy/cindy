@@ -653,13 +653,13 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       mode: 'pick' | 'effort' | 'reset-effort',
     ) => {
       const explicitEffortEdit = mode === 'effort';
+      const delegate = mode === 'reset-effort'
+        ? (pluginEngines.onResetEffort ?? pluginEngines.onSelectEffort ?? pluginEngines.onSelect)
+        : explicitEffortEdit
+          ? (pluginEngines.onSelectEffort ?? pluginEngines.onSelect)
+          : pluginEngines.onSelect;
       const hit = sourceRoutePluginEngines.hit(selection.providerId, selection.modelId);
       if (!hit) {
-        const delegate = mode === 'reset-effort' && pluginEngines.onResetEffort
-          ? pluginEngines.onResetEffort
-          : explicitEffortEdit && pluginEngines.onSelectEffort
-            ? pluginEngines.onSelectEffort
-            : pluginEngines.onSelect;
         return delegate(selection);
       }
       if (pickMerged) {
@@ -674,7 +674,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
           mode === 'reset-effort'
             ? (isSamePendingChild
                 ? { taskEffort: false }
-                : (selection.effort ? { effort: selection.effort } : {}))
+                : { ...(selection.effort ? { effort: selection.effort } : {}), taskEffort: false as const })
             : selection.effort
               ? {
                   effort: selection.effort,
@@ -683,11 +683,6 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
               : {},
         );
       }
-      const delegate = mode === 'reset-effort' && pluginEngines.onResetEffort
-        ? pluginEngines.onResetEffort
-        : explicitEffortEdit && pluginEngines.onSelectEffort
-          ? pluginEngines.onSelectEffort
-          : pluginEngines.onSelect;
       const applied = delegate({
         ...selection,
         providerId: hit.candidate.providerId,
