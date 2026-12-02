@@ -397,10 +397,12 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     deviceName: nameOf,
     workerStatusProjection(proxySessionId: string, deviceId: string) {
       const workingDir = runtime.workingDir(proxySessionId);
+      const modelIdentity = runtime.modelIdentity(proxySessionId);
       return {
         deviceName: nameOf(deviceId),
         reachable: runtime.isReachable(proxySessionId),
         ...(workingDir ? { workingDir } : {}),
+        ...(modelIdentity ? { modelIdentity } : {}),
       };
     },
 
