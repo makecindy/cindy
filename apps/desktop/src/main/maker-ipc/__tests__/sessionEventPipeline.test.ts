@@ -381,6 +381,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     orcaTeamServiceForEvents: {
       handleWorkerTurnStarted: effects.fn('worker-start'),
       captureWorkerText: vi.fn(),
+      reportOutOfTurnWorkerText: vi.fn(),
       captureWorkerTerminalTurn: vi.fn(() => ({ owner: 'old-turn' })),
       noteWorkerProductTerminal: vi.fn(),
       handleWorkerTerminalTurn: effects.fn('worker-terminal'),
