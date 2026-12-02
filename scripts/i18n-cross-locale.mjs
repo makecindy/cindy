@@ -25,6 +25,9 @@ export const CROSS_LOCALE_KEYS = [
   'cindyMake.history.mergeTaskTitle',
   'cindyMake.history.revertTaskTitle',
   'modelNames',
+  // Persisted hand-off receipts are compared byte-for-byte, so the formatter needs every
+  // historical dialect even when only one language is loaded.
+  'forwardedRequest',
 ];
 
 function collect(node, prefix, out) {

@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "調整",
+    "chooseToAdjust": "調整するモデルを選択",
+    "useModel": "このモデルを使う",
+    "otherModels": "その他のモデル（{{count}}）",
     "title": "モデル",
     "permissionTitle": "権限",
     "searchAccessibility": "モデルを検索",
@@ -142,6 +146,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "このルートではオフ",
+      "unavailable": "未接続、またはこのモデルは今選べません",
+      "limited": "クォータを使い切りました",
+      "tight": "5 時間のクォータがほぼ上限のため、今は使いません",
+      "noVision": "メッセージに画像があり、このソースは画像を扱えません",
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
       "expiring": "クォータの順で先頭",
       "order": "利用できる先頭のソース",
@@ -170,6 +179,7 @@
     "picker": {
       "switched": "「{{name}}」でこのタスクを {{model}} に切り替えました",
       "switchUnavailable": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。",
+      "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",

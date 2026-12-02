@@ -31,6 +31,20 @@ interface LearnInvocationCaptureDeps {
   listSkills(session: LearnInvocationSession): Promise<ListAgentSkillsResult>;
 }
 
+/** Ignore discovery errors scoped solely to unrelated Skill files; fail closed on unscoped, directory, or learn-named errors. */
+function isBlockingSkillDiscoveryError(error: { path?: string }): boolean {
+  const rawPath = error.path?.trim();
+  if (!rawPath) return true;
+  const segments = rawPath.split(/[\\/]+/).filter(Boolean);
+  const fileName = segments.at(-1)?.toLowerCase();
+  if (fileName !== 'skill.md') return true;
+  const parentDir = segments.at(-2)?.toLowerCase();
+  return !parentDir
+    || parentDir === 'learn'
+    || parentDir === 'cindy:learn'
+    || parentDir === 'cindy-cindy%3alearn';
+}
+
 /** Capture the trusted Skill file for this exact persisted and dispatched user turn. */
 export function createCindyLearnInvocationCapture(deps: LearnInvocationCaptureDeps) {
   return async (
@@ -66,7 +80,7 @@ export function createCindyLearnInvocationCapture(deps: LearnInvocationCaptureDe
     if (!learnDescriptor || !deps.isSkillEnabled(learnDescriptor.absolutePath)) return null;
 
     const result = await deps.listSkills(session);
-    if (result.errors?.length || deps.getSession(session.id) !== session) return null;
+    if (result.errors?.some(isBlockingSkillDiscoveryError) || deps.getSession(session.id) !== session) return null;
     // The explicit Cindy alias still selects the attested built-in file;
     // Pi exposes that file under its native skill:learn runtime command.
     const namespacedRuntimeName = session.agentKind === 'pi' ? 'skill:learn' : 'cindy:learn';
@@ -79,14 +93,23 @@ export function createCindyLearnInvocationCapture(deps: LearnInvocationCaptureDe
       result.skills,
       descriptors,
       deps.isSkillEnabled,
-    ).filter((skill) => (skill.name.toLowerCase() === 'learn' || skill.runtimeCommandName === 'cindy:learn')
+    ).filter((skill) => skill.enabled !== false
+      && (skill.name.toLowerCase() === 'learn' || skill.runtimeCommandName === 'cindy:learn')
       && (!/^\/cindy:learn(?:\s|$)/i.test(dispatchedText.trim()) || prefixedSelectsBuiltIn(skill)));
     if (
-      learnCandidates.length !== 1
+      learnCandidates.length === 0
+      || (session.agentKind !== 'codex' && learnCandidates.length !== 1)
       || learnCandidates.some((skill) => skill.builtIn !== true || !skill.path)
     ) return null;
 
-    const resolvedSkillPath = await fs.realpath(learnCandidates[0]!.path!);
+    const resolvedPaths = await Promise.all(
+      learnCandidates.map((skill) => fs.realpath(skill.path!)),
+    );
+    const canonicalPaths = new Set(
+      resolvedPaths.map((resolved) => (process.platform === 'win32' ? resolved.toLowerCase() : resolved)),
+    );
+    if (canonicalPaths.size !== 1) return null;
+    const resolvedSkillPath = resolvedPaths[0]!;
     if (deps.getSession(session.id) !== session) return null;
     return {
       version: 1,

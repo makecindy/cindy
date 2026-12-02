@@ -1,6 +1,10 @@
 import { DEFAULT_LOCALE, type SupportedLocale } from '../../shared/locale.js';
+import { forwardedRequestCopyTable } from '../i18n.js';
 import type { AutoReviewHistoryMessage } from './autoReviewUserIntent.js';
-import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, setForwardedRequestCopyTable, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+
+// This facade also serves the headless Host; both processes already load these catalogs for i18n.
+setForwardedRequestCopyTable(forwardedRequestCopyTable);
 
 export interface RequestInputEvidence {
   clientId: string;
