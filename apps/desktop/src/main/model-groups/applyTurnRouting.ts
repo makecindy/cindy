@@ -12,6 +12,7 @@ import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction
 import type { EngineKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
+  isExpandedModelGroupId,
   modelGroupCandidateKey,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
@@ -222,7 +223,9 @@ export async function runModelGroupBeforeSend(
         },
       });
       options.signal?.throwIfAborted();
-      if (resolved.outcome === 'missing') {
+      // Expanded model routes are rebuilt from live sources. An absent child
+      // says nothing about deletion, so retain the choice and stop this send.
+      if (resolved.outcome === 'missing' && !isExpandedModelGroupId(deferred.selection.id)) {
         if (!await ports.clearDeferredChoice?.(sessionId, stored.raw)) {
           throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
         }

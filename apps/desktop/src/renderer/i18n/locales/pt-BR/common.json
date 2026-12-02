@@ -24962,6 +24962,7 @@
       "deviceTitle": "Roteamento inteligente · {{device}}",
       "switched": "“{{name}}” trocou esta tarefa para {{model}}",
       "switchUnavailable": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "selectedRouteUnavailable": "A rota selecionada não tem fontes disponíveis no momento. A mensagem não foi enviada.",
       "chooseUnavailable": "“{{name}}” não tem agora nenhuma fonte utilizável, então não foi selecionada.",
       "mergedLabel_many": "{{name}} · rota ({{count}} fontes)",
       "mergedLabel_one": "{{name}} · rota ({{count}} fonte)",

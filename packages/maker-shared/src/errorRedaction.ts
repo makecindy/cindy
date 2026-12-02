@@ -592,7 +592,9 @@ export function localizeUnavailableModelGroup(
   try {
     const { name, reasons } = JSON.parse(parsed.fallback.slice(UNAVAILABLE_MODEL_GROUP_PREFIX.length));
     if (typeof name !== 'string' || !Array.isArray(reasons)) return null;
-    const summary = translate('modelGroups.picker.switchUnavailable', { name });
+    const summary = name.trim()
+      ? translate('modelGroups.picker.switchUnavailable', { name })
+      : translate('modelGroups.picker.selectedRouteUnavailable');
     const explanations = reasons.filter(reason => MODEL_GROUP_SKIP_REASONS.has(reason))
       .map(reason => translate(`modelGroups.why.${reason}`));
     return [summary, ...explanations].join(' ');

@@ -180,6 +180,7 @@
     "picker": {
       "switched": "“{{name}}” trocou esta tarefa para {{model}}",
       "switchUnavailable": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "selectedRouteUnavailable": "A rota selecionada não tem fontes disponíveis no momento. A mensagem não foi enviada.",
       "chooseUnavailable": "“{{name}}” não tem agora nenhuma fonte utilizável, então não foi selecionado.",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",

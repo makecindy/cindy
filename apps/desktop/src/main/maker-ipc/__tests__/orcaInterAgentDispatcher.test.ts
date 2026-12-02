@@ -208,6 +208,30 @@ describe('sender-chosen steering into an active turn', () => {
     expect(await h.store.read(h.sessionId)).toBeNull();
   });
 
+  // #14699, unit: a missing expanded route must preserve the original queued
+  // input; staging a different route and manually continuing drains that same ID.
+  it('continues the same queued Orca input after replacing an unavailable expanded route', async () => {
+    const h = await savedRouteHarness();
+    const previous = await h.store.write(h.sessionId, {
+      kind: 'route', selection: { type: 'route', id: 'src:disconnected' }, options: {},
+    });
+    h.resolve.mockResolvedValueOnce({ outcome: 'missing', groupName: '', trace: [] });
+    const queued = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source: 'lead', senderLabel: 'Lead' });
+    expect(queued).toMatchObject({ ok: true, mode: 'queued' });
+    await vi.waitFor(() => expect(h.coordinator.getProjection(h.sessionId).recovery)
+      .toMatchObject({ kind: 'queue-head', clientId: 'client-1' }));
+    expect(h.upstream).not.toHaveBeenCalled();
+    expect((await h.store.read(h.sessionId))?.raw).toBe(previous);
+
+    const selection = { type: 'route', id: 'route-b' } as const;
+    await h.store.write(h.sessionId, { kind: 'route', selection, options: {} }, previous);
+    await h.coordinator.retryLastError(h.sessionId, 'client-1');
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', 'client-1'));
+    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }));
+    expect(h.coordinator.getProjection(h.sessionId).pendingQueue).toHaveLength(0);
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
+
   // The failed typed input can already have a second Orca input waiting behind it
   // on upgrade. Retry the same queue head; both client IDs must drain once on A.
   it('retries a blocked typed input and drains the next Orca message after route deletion', async () => {

@@ -175,6 +175,7 @@
     "picker": {
       "switched": "'{{name}}'에서 이 작업을 {{model}}(으)로 바꿨습니다",
       "switchUnavailable": "'{{name}}'에 지금 이 작업에서 쓸 수 있는 소스가 없습니다. 모델을 바꾸지 않았습니다.",
+      "selectedRouteUnavailable": "선택한 경로에 지금 사용할 수 있는 소스가 없어 메시지를 보내지 않았습니다.",
       "chooseUnavailable": "'{{name}}'에 지금 쓸 수 있는 소스가 없어 선택하지 않았습니다.",
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
