@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BrowserResultCache } from '../../packages/lizi-mcps/src/browser/result-cache.ts';
+import { tsImport } from 'tsx/esm/api';
 import { completeSnapshot, navigationRef } from '../browser-live-snapshot.mjs';
+
+const { BrowserResultCache } = await tsImport('../../packages/lizi-mcps/src/browser/result-cache.ts', import.meta.url);
 
 const step = { role: 'link', name: 'Next', href: '/next' };
 const link = '- link Next [ref=e1]\n  - /url: /next';
