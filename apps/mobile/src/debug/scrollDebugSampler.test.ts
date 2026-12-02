@@ -15,3 +15,20 @@ it('bounds continuous frame logs but always keeps interaction changes and final 
   expect(sample(2, false)).toBe(true);
   expect(createScrollDebugSampler(() => now)(2, false)).toBe(true);
 });
+
+it('throttles passive non-interactive auto-follow scrolling to 1 Hz while keeping active scrolls at 4 Hz', () => {
+  let now = 0;
+  const sample = createScrollDebugSampler(() => now);
+  // Flags = 0b1000 (nearBottom only, no dragging/momentum/readingOlder): passive 1 Hz.
+  let passiveCount = 0;
+  for (now = 0; now < 3000; now += 50) if (sample(0b1000, false)) passiveCount++;
+  expect(passiveCount).toBe(3);
+  // Transitioning into active dragging (bit 0) logs immediately and samples at 4 Hz.
+  now = 3010;
+  expect(sample(0b1001, false)).toBe(true);
+  now = 3260;
+  expect(sample(0b1001, false)).toBe(true);
+  // Final drag sample is always preserved regardless of interval.
+  now = 3270;
+  expect(sample(0b1001, true)).toBe(true);
+});

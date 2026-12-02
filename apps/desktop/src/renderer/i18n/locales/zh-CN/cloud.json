@@ -271,6 +271,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "你的云端 Cindy 数量已达上限，请联系管理员调整。",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "这台云端 Cindy 已转交给他人，不能再唤醒。如需继续使用，请联系管理员。",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "正在复制转交的文件，几分钟后恢复可用。"
+    },
+    "piKernel": {
+      "title": "Pi 版本管理",
+      "selectionInvalid": "选定的 Pi 版本不可用，请安装一个版本来恢复。",
+      "current": "当前版本：{{version}}",
+      "notInstalled": "尚未安装 Pi 版本",
+      "restartRequired": "安装后请重启 Cindy 后台服务。",
+      "refresh": "刷新",
+      "source": "来源",
+      "official": "官方",
+      "upstream": "上游",
+      "version": "版本",
+      "versionPlaceholder": "例如 0.1.2",
+      "install": "安装",
+      "error": "无法读取 Pi 版本管理。",
+      "installFailed": "安装失败。"
     }
   }
 }

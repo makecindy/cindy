@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "설치",
+    "installSourceUnverified": "이 컴퓨터가 이 사용자 지정 마켓의 저장소 정보를 보내지 않아 휴대폰에서 설치할 수 없습니다. 그 컴퓨터에서 Cindy를 업데이트하고 이 마켓을 새로 고친 뒤 Agent가 다시 시도하게 할 수 있습니다. 여기서는 거부만 할 수 있으며, 설치하려면 컴퓨터에서 확인하세요.",
     "mcpComplete": "완료",
     "mcpCancel": "취소",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "{{count}}자 이상 입력하세요.",
       "tooLong": "{{count}}자 이하로 입력하세요."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "건너뜀",
+    "answeredByCollaborator": "다른 멤버가 답변함",
+    "answeredByCollaboratorNamed": "{{name}}님이 답변함",
+    "partiallyAnswered": "일부 답변됨 ({{answered}}/{{total}})",
+    "answerAsFollowUp": "추가 답변",
+    "cancelFollowUp": "취소",
+    "sendFollowUp": "추가 답변 보내기",
+    "followUpDisclaimer": "이 질문은 만료되었습니다. 원래 질문과 함께 새 메시지로 전송되며, Agent가 여전히 유효한지 확인합니다.",
+    "answeredByOwner": "소유자가 답변함",
+    "closeAllAsync": "모두 닫기",
+    "jumpToSourceImages": "관련 이미지 보기",
+    "jumpToSourceContext": "원래 위치로 이동",
+    "followedUpBelow": "아래에서 추가 답변됨",
+    "followUpSending": "추가 답변 전송 중…",
+    "addFollowUp": "추가 보충"
   },
   "kinds": {
     "permission": {
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "컴퓨터에서 설정 입력"
   },
   "inputHandoff": {
+    "refreshVerification": "QR 코드 새로고침",
     "originWarning": {
       "insecure": "이 페이지는 보안 연결을 사용하지 않습니다. 입력한 내용이 다른 사람에게 노출될 수 있습니다.",
       "ip-address": "이 페이지는 도메인 대신 IP 주소를 사용합니다. 예상한 사이트인지 확인하세요.",

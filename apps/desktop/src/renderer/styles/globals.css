@@ -204,7 +204,7 @@
 }
 
 /* 移动端下载卡：只有二维码本身，不加品牌描边、阴影与 3D 倾斜（曾经登记在
-   DESIGN.md §14.4 / §15.7 的旋转折射边已按用户要求撤除）。唯一动效是设备
+   exceptions/motion.md 与 exceptions/brand-surfaces.md 的旋转折射边已按用户要求撤除）。唯一动效是设备
    列表刷新驱动的尺寸补间（132 ↔ 228）。 */
 .mobile-download-qr-card {
   transition:
@@ -747,6 +747,43 @@ html:lang(ko) {
 @keyframes composer-recording-start {
   0%, 100% { transform: scaleY(0.143); }
   45% { transform: scaleY(0.85); }
+}
+
+/* ── Sidebar task list ↔ inbox mode toggle (DESIGN.md §14.4). Both icons stay
+   mounted on HTML wrappers so switching retargets mid-flight on motion tokens. ── */
+.task-mode-toggle [data-mode-icon] {
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    transform var(--motion-fast) var(--motion-ease-in);
+}
+.task-mode-toggle [data-mode-icon='tasks'] {
+  transform: translate(-1.5px, 1.5px) scale(0.66) rotate(-12deg);
+}
+.task-mode-toggle [data-mode-icon='inbox'] {
+  transform: translate(1.5px, -1.5px) scale(0.66) rotate(12deg);
+}
+.task-mode-toggle[data-mode='tasks'] [data-mode-icon='tasks'],
+.task-mode-toggle[data-mode='inbox'] [data-mode-icon='inbox'] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--motion-enter) var(--motion-ease-out) var(--motion-instant),
+    transform var(--motion-enter) var(--motion-ease-out) var(--motion-instant);
+}
+.task-mode-toggle-dot {
+  opacity: 0;
+  transform: scale(0.35);
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    transform var(--motion-fast) var(--motion-ease-in);
+}
+.task-mode-toggle-dot[data-mode-unread='visible'] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--motion-enter) var(--motion-ease-out) var(--motion-instant),
+    transform var(--motion-enter) var(--motion-ease-out) var(--motion-instant);
 }
 
 /* ── Desktop composer send / stop (DESIGN.md §14.4「Desktop composer send / stop」,
@@ -1402,6 +1439,11 @@ body.resizing-pane [data-ghost-webview] {
     animation: none !important;
     will-change: auto;
   }
+
+  .task-mode-toggle [data-mode-icon],
+  .task-mode-toggle-dot {
+    transition: none;
+  }
 }
 
 /* 页面不可见时冻结常驻装饰动画(闸门见 lib/hiddenAnimationGate.ts)。
@@ -1476,7 +1518,7 @@ body.resizing-pane [data-ghost-webview] {
 /* 流式正文分段淡入(§14.4 第五个 sanctioned motion class,2026-08-07):
    每个新词与 inline-code 原子以 --motion-stream-word(500ms,linear)从透明「浮现」。
    匀速放出(streamingReveal.ts)每帧只交出几个词,较长的线性淡入让最新一行形成
-   连续的渐显前沿,而不是逐批闪现(2026-11-25,§14.4 Stream pacing)。高速输出时
+   连续的渐显前沿,而不是逐批闪现(2026-11-25,chat-surfaces.md「Stream pacing」)。高速输出时
    rehypeStreamWordFade 按出字密度写入较短的 --wf-duration(最短 150ms),限制同时
    淡入的段数。词段沿消息级
    连续时间线错峰进入；已见段 remount 时可用负 delay 恢复原动画进度。
@@ -1789,7 +1831,7 @@ body.resizing-pane [data-ghost-webview] {
   font-weight: bold;
 }
 
-/* CINDY dark hljs 整改(D 裁决 2026-07-17,§15.4 双门槛):
+/* CINDY dark hljs 整改(D 裁决 2026-07-17,exceptions/color.md §15.4 双门槛):
    github-dark .hljs-section #1f6feb × CINDY surface-elevated #312F2F = 2.87 <3:1(语法色门槛);
    保持色相(蓝 H212 S84%),仅提亮度 L52%→53.5% → #2573ec × #312F2F = 3.00 ≥3:1。
    -punctuation/-tag dark 无单独选择器,继承 .dark .hljs text #c9d1d9(× #312F2F=8.62 ≥3,无需整改)。
@@ -2300,6 +2342,11 @@ mark.doc-search-mark [class] {
   color: inherit;
 }
 
+/* Keep a lingering Radix wrapper for the display-only quota card from blocking settings navigation. */
+[data-radix-popper-content-wrapper]:has(> [data-smart-routing-quota-tooltip]) {
+  pointer-events: none;
+}
+
 /* Settings search navigation briefly marks the section selected from the
    sidebar. Reuse the existing dual-theme search tokens instead of baking a
    light-only color into the settings surface. */
@@ -2606,6 +2653,11 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
     -webkit-backdrop-filter: blur(4px);
     animation: modal-scrim-in var(--motion-enter) var(--motion-ease-out);
   }
+  .modal-scrim[data-wallpaper-preview='true'] {
+    background-color: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
   .modal-panel.-translate-x-1\/2 {
     animation-name: modal-panel-in-centered;
   }
@@ -2726,8 +2778,12 @@ html[data-wallpaper-active='true'] .wallpaper-composer-fade {
    covering it. CINDY themes only: their text is translucent ink, so the
    contrast floor below holds; other built-in themes use fixed text colors
    calibrated against solid surfaces and keep them. Scoped to page containers, so portaled popovers, menus and
-   dialogs keep their readable surfaces; in-page floating roles and surfaces
-   positioned over other content (absolute / fixed / sticky) stay opaque too.
+   dialogs keep their readable surfaces; in-page floating roles, surfaces
+   positioned over other content (absolute / fixed / sticky), and floating
+   containers opted out via [data-wallpaper-opaque='true'] (used when outer
+   positioning and inner animated surface must live on separate elements — we
+   cannot exclude all `.absolute *` descendants because the composer's bottom
+   overlay is itself `.absolute`) stay opaque too.
    Higher wallpaper visibility raises the opacity to the contrast floor set by
    useWallpaperBackground. Fill only: backdrop-filter would become the
    containing block for the composer's fixed palettes. Keeps base-utility
@@ -2750,6 +2806,7 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 [class~='bg-[var(--settings-theme-card-bg)]'] { --wallpaper-glass-fill: var(--settings-theme-card-bg); }
 [class~='bg-[var(--settings-input-bg)]'] { --wallpaper-glass-fill: var(--settings-input-bg); }
 [class~='bg-[var(--settings-profile-card-bg)]'] { --wallpaper-glass-fill: var(--settings-profile-card-bg); }
+[class~='bg-[var(--search-input-bg)]'] { --wallpaper-glass-fill: var(--search-input-bg); }
 .bg-sidebar-item-active { --wallpaper-glass-fill: hsl(var(--sidebar-item-active)); }
 :where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
   .bg-content-area,
@@ -2766,10 +2823,12 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
   [class~='bg-[var(--settings-theme-card-bg)]'],
   [class~='bg-[var(--settings-input-bg)]'],
   [class~='bg-[var(--settings-profile-card-bg)]'],
+  [class~='bg-[var(--search-input-bg)]'],
   .bg-sidebar-item-active
 ):where(:not(
   .absolute, .fixed, .sticky,
   :has(.hljs, [class^='hljs-']),
+  [data-wallpaper-opaque='true'], [data-wallpaper-opaque='true'] *,
   [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip'],
   :is([role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip']) *
 )) {
@@ -2947,4 +3006,27 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpape
     max(0.9, calc(1 - var(--background-visibility, 0))));
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+}
+
+/* 软件渲染 / GPU 回退模式：移除 CSS backdrop-filter 并回退不透明面板底色，
+   避免 SwiftShader/CPU 光栅化与透明/浮层模糊叠加造成黑块或严重卡顿。 */
+html[data-gpu-fallback='true'] .mcp-app-fullscreen::backdrop,
+html[data-gpu-fallback='true'] .modal-scrim,
+html[data-gpu-fallback='true'] [data-menu-surface],
+html[data-gpu-fallback='true'] .bg-\[var\(--cmd-palette-bg\)\],
+html[data-gpu-fallback='true'] aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-gpu-fallback='true'][data-theme='cindy-light'],
+html[data-gpu-fallback='true'][data-theme='cindy-dark'] {
+  --menu-panel-surface: var(--cmd-palette-bg);
+}
+html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy-dark'])
+  .bg-\[var\(--cmd-palette-bg\)\] {
+  background: var(--cmd-palette-bg);
+}
+html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy-dark'])
+  aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {
+  background: var(--sidebar-bg, var(--surface));
 }

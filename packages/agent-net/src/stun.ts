@@ -14,6 +14,9 @@ import type { ClientRequest } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { isIPv4 } from 'node:net';
 import type { Address } from '@cindy/agent-net-core/node';
+import { isFakeIp, parseDohIpv4, splitHostPort } from './doh.js';
+export { classifyNatMapping, formatTransportDiagnosticsLog } from './types.js';
+export { isFakeIp, parseDohIpv4, splitHostPort } from './doh.js';
 
 const BINDING_REQUEST = 0x0001;
 const BINDING_SUCCESS = 0x0101;
@@ -32,29 +35,6 @@ const inFlightRealLookups = new Map<string, Promise<string | null>>();
 export interface ResolveUdpHostDeps {
   systemLookup?: (host: string) => Promise<string>;
   resolveReal?: (host: string) => Promise<string | null>;
-}
-
-/** 透明代理常用的 Fake-IP 段（RFC 2544：`198.18.0.0/15`）。 */
-export function isFakeIp(address: string): boolean {
-  if (!isIPv4(address)) return false;
-  const first = address.indexOf('.');
-  const second = address.indexOf('.', first + 1);
-  if (Number(address.slice(0, first)) !== 198) return false;
-  const octet = Number(address.slice(first + 1, second));
-  return octet === 18 || octet === 19;
-}
-
-/** 从 DoH JSON 响应（AliDNS / Cloudflare 兼容格式）中取出第一个非 Fake-IP 的 IPv4 A 记录。 */
-export function parseDohIpv4(body: string): string | null {
-  let parsed: { Status?: unknown; Answer?: unknown };
-  try { parsed = JSON.parse(body); } catch { return null; }
-  if (parsed.Status !== 0 || !Array.isArray(parsed.Answer)) return null;
-  for (const record of parsed.Answer) {
-    if (!record || typeof record !== 'object') continue;
-    const { type, data } = record as { type?: unknown; data?: unknown };
-    if (type === 1 && typeof data === 'string' && isIPv4(data) && !isFakeIp(data)) return data;
-  }
-  return null;
 }
 
 function queryOneDoh(
@@ -211,11 +191,6 @@ export class StunClient {
     }
     return null;
   }
-}
-
-export function splitHostPort(server: string): [string, number] {
-  const index = server.lastIndexOf(':');
-  return [server.slice(0, index), Number(server.slice(index + 1))];
 }
 
 function parseMapped(message: Buffer): Address | null {

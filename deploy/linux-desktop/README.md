@@ -31,7 +31,8 @@ python3 deploy/linux-desktop/build-image.py --version X.Y.Z [--cloud-revision N]
   `--cache-repository REGISTRY/REPO` it also imports and exports build cache; use a
   private repository with mutable tags. `--no-cache` ignores existing cache.
 - `--source-arg NAME=URL`: fetch a pinned download from an https mirror.
-  `DEBIAN_SNAPSHOT_URL`, `CHROME_DEB_URL` and `GH_TARBALL_URL` apply to the base,
+  `DEBIAN_SNAPSHOT_URL`, `CHROME_DEB_URL`, `GH_TARBALL_URL` and the developer-tool
+  URLs listed in [the base](runtime-base/README.md) apply to the base,
   `DEBIAN_BUILD_MIRROR`, `PLANK_SOURCE_URL` and `PLANK_DEBIAN_SOURCE_URL` to the
   application build. Checksums, signatures and versions still apply.
 
@@ -65,8 +66,11 @@ would still occupy its layers. `io.cindy.*` labels record commit, versions and r
 | [`runtime-updates/`](runtime-updates/README.md), [`runtime-window-controls/`](runtime-window-controls/README.md), [`runtime-identity/`](runtime-identity/README.md) | Overlays: no desktop updater; main window stays open; no sign-out |
 | [`runtime-support/`](runtime-support/README.md) | Seccomp launcher, health check, keyring check |
 | [`runtime-desktop-xfce/`](runtime-desktop-xfce/README.md) | PID 1 wrapper, Xfce/Plank desktop, seccomp profile |
+| [`runtime-skills/`](runtime-skills/README.md) | Cloud-only agent Skills, written into the home at session start |
 
-Overlays match exact source anchors and fail the build when the source changes.
+Overlays match exact source anchors and fail the build when the source changes. They add
+imports after a module's own imports ([`overlay-imports.mjs`](overlay-imports.mjs)), so
+upstream modules load in the same order as in the desktop build; staging checks this.
 
 ## Runtime contract
 
@@ -100,6 +104,16 @@ managed instance: the wrapper unlocks the keyring and starts Cindy with
 - **Stop**: SIGTERM lets Cindy finish its quit chain for up to 45 s while its display,
   session bus and keyring stay alive. The container exits when Cindy or a desktop
   dependency exits.
+- **User tools**: without root, tools go into the home. `PATH` starts with
+  `~/.local/bin` and mise's shims, in login shells too (`/etc/profile` resets `PATH`;
+  `/etc/profile.d/cindy-user-tools.sh` restores them), and `NPM_CONFIG_PREFIX` is `~/.local`, so
+  `npm install -g`, `uv tool install`, `mise use -g` and single binaries persist across
+  upgrades. The wrapper, the desktop session and the health check run the image's own
+  `node` and `python3` by absolute path; versions installed there do not replace them.
+- **Docker** (optional): the image has the Docker CLI but no daemon. `DOCKER_HOST` names
+  a Docker service for the instance that sees `/home/cindy`, `/var/lib/cindy` and `/tmp`
+  at the same paths. The [agent Skill](runtime-skills/README.md) tells agents that
+  without `DOCKER_HOST` there is no Docker.
 
 ## Local checks
 
@@ -112,6 +126,7 @@ CINDY_TEST_CLIENT_SOURCE="$PWD" CINDY_ACTIVITY_TEST_SOURCE="$PWD" \
 export PYTHONDONTWRITEBYTECODE=1
 python3 -m unittest discover -s deploy/linux-desktop -p 'test_*.py'
 python3 -m unittest discover -s deploy/linux-desktop/runtime-base -p 'test_*.py'
+python3 -m unittest discover -s deploy/linux-desktop/runtime-skills -p 'test_*.py'
 python3 deploy/linux-desktop/runtime-fonts/test_stage_emoji_font.py
 ```
 

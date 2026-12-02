@@ -34,6 +34,8 @@ export type RemoteMessageRole =
   | 'agent_switch';
 
 export interface RemoteSession {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageActivityPhase?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['pluginPageActivityPhase'];
   /** Explicit host project membership; older hosts fall back to workingDir. */
   projectDir?: string | null;
   tags?: import('@cindy/maker-shared').TaskTag[];
@@ -91,6 +93,8 @@ export interface RemoteSession {
    * 内置引擎的展示与切换链路只读 agentSwitchIntent，插件引擎由模型选择器单独呈现。
    */
   pluginEngineSwitchIntent?: import('./pluginEngines').MobilePluginEngineSwitchIntent | null;
+  /** 智能路由持续托管投影(旧电脑缺省，解除托管时为 null)。 */
+  modelGroupBinding?: RemoteSessionModelGroupBinding | null;
   /** 任务来源；null = 已确认是普通任务，缺省 = 来源未知（任务入口须先向电脑核对）。 */
   source?: string | null;
   sideChatPromoted?: true;
@@ -110,6 +114,16 @@ export interface RemoteSession {
     workerLabel: string;
     releasedAt?: number;
   } | null;
+  /** 由另一个任务通过 send_to_session（create 模式）新建时的来源任务元数据。旧端缺省。 */
+  createdBySession?: {
+    kind: 'session';
+    sessionId: string;
+    title?: string;
+    deviceId?: string;
+    deviceName?: string;
+    botId?: string;
+    botName?: string;
+  } | null;
   parentSessionId?: string | null;
   forkedAtMessageId?: string | null;
   pinnedAt?: string | null;
@@ -117,6 +131,8 @@ export interface RemoteSession {
   /** Host-authoritative IM attachment flag returned by `local-db:sessions:get`. */
   imAttached?: boolean;
   snoozedAt?: string | null;
+  /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
+  archivedAt?: string | null;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   createdAt: string;
@@ -141,6 +157,22 @@ export interface RemoteSession {
   pendingLocalCreation?: boolean;
   /** Local retry state for a side chat whose fork has not been acknowledged. */
   sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
+}
+
+export interface RemoteSessionModelGroupBinding {
+  selection: { type: 'route'; id: string };
+  routeName: string;
+  parentId?: string;
+  parentName?: string;
+  isSourceRoute?: true;
+  autoSwitch: boolean;
+  pendingSwitch?: true;
+  /** 用户在本任务内手动调过思考强度；发前/换源时沿用目标档位（不支持时就近钳位）。 */
+  taskEffort?: true;
+  /** 用户手动选定的目标思考强度（多跳换源时按原目标就近钳位）。 */
+  taskEffortLevel?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的思考强度。 */
+  deferredEffort?: string;
 }
 
 export interface RemoteSessionRuntimeProfile {
@@ -313,6 +345,8 @@ export type ContinuationInFlightProjectionCapability = 'unknown' | 'legacy' | 's
 export interface InputProjection {
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
+  unsentInputs?: UnsentInput<QueuedRemoteMessage>[];
+  withdrawnQueueClientIds?: string[];
   /** 当前会话的实时引擎不支持同轮插话（老被控端缺省 = 按支持处理）。 */
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
@@ -361,3 +395,4 @@ export interface PendingInteraction {
   };
   persistId?: string;
 }
+import type { UnsentInput } from '@cindy/device-link';

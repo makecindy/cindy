@@ -2,7 +2,9 @@ import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/provide
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
 import { assertMemberBudget, memberBudgetDenial, memberBudgetAllows } from '../../device-link/providerShareBudgetRuntime.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
-import { readRemoteAgentLimitsState } from './limitsStore.js';
+import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState } from './limitsStore.js';
+import { createGuestHomeRetentionSweeper, type GuestHomeRetentionSweeper } from './guestHomeRetention.js';
+import { effectiveGuestHomeRetentionDays } from '../../../shared/remoteAgentLimits.js';
 /**
  * 远程 Agent 运行服务的被控端接线：把 `maker:remote-agent:v1` 接到本机 Maker 的 Agent。
  * 准入：本机打开了「允许远程控制」且没有撤销该控制端；账号切换后进行中的任务全部结束。
@@ -21,8 +23,9 @@ import {
   isPluginEngineOfferedRemotely,
   isPluginEngineOfferedToGuests,
 } from '../../maker-host/pluginEngineRemoteUse.js';
-import type { Maker, StartSessionOptions } from '@cindy/maker-core';
-import { LOCAL_AGENT_CLIENT } from '@cindy/maker-core';
+import type { Maker } from '@cindy/maker-core';
+import { hostedStartOptions } from './hostedStartOptions.js';
+export { hostedStartOptions } from './hostedStartOptions.js';
 
 import { createLogger } from '../../logger.js';
 import {
@@ -30,11 +33,12 @@ import {
   isDataOwnerBroadcastScopeCurrent,
   type DataOwnerBroadcastScope,
 } from '../../device-link/broadcast-tap.js';
-import { setRemoteAgentHandler } from '../../device-link/dispatch.desktop.js';
+import { revokeProviderShareControllers, setRemoteAgentHandler } from '../../device-link/dispatch.desktop.js';
 import { getSelfDeviceId, remoteBackgroundInvoke } from '../../device-link/index.js';
-import { withProviderShareGuestAccessSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, ownedProviderShareGuestAccess, providerShareGuestAccess, providerShareGuestDenial, verifyProviderShareMemberGeneration } from '../../device-link/providerShareHost.js';
+import { withProviderShareGuestAccessSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, ownedProviderShareGuestAccess, ownedProviderShareGuestDenial, providerShareGuestAccess, verifyProviderShareMemberGeneration } from '../../device-link/providerShareHost.js';
 import { admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations, delegatedProviderShareGuestAccess, delegatedProviderShareLeases, delegatedProviderShareModelAllowed, delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed, delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, releaseUnusedAgentNetStandby, revokeDelegatedProviderShareGuest } from '../../device-link/providerShareDelegatedAccess.js';
 import { agentNetSharingRoute } from '../../device-link/agentNetSharing.js';
+import { hasHostedLinkedProviderShare } from '../../device-link/agentNetLinkedShares.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
 import { checkProviderShareDelegation, clearProviderShareDelegationChecks, grantProviderShareDelegation as requestDelegationGrant, providerShareOwnerKey, providerShareDelegationRetryAt, revokeProviderShareDelegation as requestDelegationRevoke } from '../../device-link/providerShareApi.js';
 import { startProviderShareDelegationRechecks } from '../../device-link/providerShareDelegationChecks.js';
@@ -71,74 +75,30 @@ import { captureGeneratedImageStorage, generatedImageErrorCode, handleGeneratedI
 
 const log = createLogger('remote-agent:host');
 
-/** 对方任务的启动选项 → 本机 Agent 的启动选项(工作目录是影子目录，工具经隧道回到对方)。 */
-export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): StartSessionOptions {
-  const { options, workspace } = input;
-  const client = options.localApplication;
-  if (client && (!input.localApplicationStorage || !input.mcpServers.includes(client.mcpName))) {
-    throw new Error('[REMOTE_AGENT_INVALID] Missing isolated application tools or storage.');
-  }
-  return {
-    ...(client ? { [LOCAL_AGENT_CLIENT]: {
-      url: `${input.tunnel.url.replace(/\/+$/, '')}/mcp/${encodeURIComponent(client.mcpName)}`,
-      token: input.tunnel.token,
-      mcpName: client.mcpName, hostToolsOnly: client.hostToolsOnly,
-      storageDirectory: input.localApplicationStorage,
-    } } : {}),
-    sessionId: input.hostSessionId,
-    workingDir: input.shadowDir,
-    model: options.model,
-    ...(options.providerId !== undefined ? { providerId: options.providerId } : {}),
-    ...(options.effort ? { effort: options.effort as StartSessionOptions['effort'] } : {}),
-    ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
-    ...(options.thinkingEnabled !== undefined ? { thinkingEnabled: options.thinkingEnabled } : {}),
-    ...(options.userPrompt ? { userPrompt: options.userPrompt } : {}),
-    ...(options.botProfilePrompt ? { botProfilePrompt: options.botProfilePrompt } : {}),
-    ...(options.botProfileContextPrompt ? { botProfileContextPrompt: options.botProfileContextPrompt } : {}),
-    ...(options.botUserProfilePrompt ? { botUserProfilePrompt: options.botUserProfilePrompt } : {}),
-    ...(options.makerMemoryEnabled !== undefined ? { makerMemoryEnabled: options.makerMemoryEnabled } : {}),
-    ...(options.makerMemorySwitchOwned ? { makerMemorySwitchOwned: true } : {}),
-    ...(options.makerMemoryScopeKey ? { makerMemoryScopeKey: options.makerMemoryScopeKey } : {}),
-    ...(options.makerMemoryProjectDir ? { makerMemoryProjectDir: options.makerMemoryProjectDir } : {}),
-    // 记忆在对方电脑上：没有快照时也给空快照，本机不读自己的记忆库。
-    ...(options.makerMemoryEnabled ? { makerMemoryIndexSnapshot: options.makerMemoryIndexSnapshot ?? '' } : {}),
-    // 插件同理在对方电脑上：Agent 用对方给的花名册快照(空串表示对方没有可用插件，也要原样传下去)。
-    ...(options.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: options.ghostRosterSnapshot } : {}),
-    ...(options.permissionMode ? { permissionMode: options.permissionMode as StartSessionOptions['permissionMode'] } : {}),
-    ...(options.planMode !== undefined ? { planMode: options.planMode } : {}),
-    ...(options.displayReasoning ? { displayReasoning: options.displayReasoning as StartSessionOptions['displayReasoning'] } : {}),
-    ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
-    ...(options.codexHistoryHasProductPrompt !== undefined ? { codexHistoryHasProductPrompt: options.codexHistoryHasProductPrompt } : {}),
-    ...(options.vendorOptions ? { vendorOptions: { ...options.vendorOptions } } : {}),
-    extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],
-    writableDirs: [...(input.writableDirs ?? workspace.writableDirs)],
-    deviceHosted: {
-      ...workspace,
-      workingDir: input.virtualWorkspace ? input.shadowDir : workspace.workingDir,
-      // 旧协议把控制端真实路径直接交给 Agent；只有虚拟工作区才采用 Agent 主机的路径风格。
-      pathPlatform: input.virtualWorkspace ? process.platform : workspace.platform,
-      extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],
-      writableDirs: [...(input.writableDirs ?? workspace.writableDirs)],
-      // HOME 属于 Agent 主机；不能把控制端的个人目录带入 Agent 上下文。
-      homeDir: undefined,
-      tunnelUrl: input.tunnel.url,
-      tunnelToken: input.tunnel.token,
-      ...(input.tunnel.linkActivity ? { linkActivity: input.tunnel.linkActivity } : {}),
-      mcpServers: [...input.mcpServers],
-      mirrorRoot: input.mirrorRoot,
-      ...(input.personalInstructions ? { personalInstructions: input.personalInstructions } : {}),
-      ...(input.guest ? { guest: true } : {}),
-      ...(input.guest && input.guestHome ? { guestHome: input.guestHome } : {}),
-      ...(input.guest && input.guestProvider
-        ? { guestProvider: { ...input.guestProvider, modelIds: [...input.guestProvider.modelIds] } }
-        : {}),
-      ...(input.controllerManagedSkills
-        ? { controllerManagedSkills: { claudePluginRoots: [...input.controllerManagedSkills.claudePluginRoots] } }
-        : {}),
-    },
-    ...(input.onInvalidResumeSession ? { onInvalidResumeSession: input.onInvalidResumeSession } : {}),
-  };
-}
+/**
+ * In-memory live direct-route cap on the sharing owner (O).
+ * Sized for 65–200+ member provider groups (well below providerShareUsageStore's
+ * MAX_DIRECT_RECEIPT_ROUTES = 20_000) while remaining strictly bounded against OOM/DoS.
+ * Routes stay in memory across idle turns within their 30-minute lease so follow-up
+ * turns reuse `retained`, live policy/settings watchers can revoke active leases on M,
+ * `hasValidDirectSibling` protects sibling G→M pairs, and `direct-status`/`direct-switch`
+ * can observe active routes. Usage receipt verification reads the persisted ledger
+ * (with its 30-minute post-expiry grace window) rather than `directRoutes`.
+ */
+export const MAX_DIRECT_ROUTES = 4096;
+/** Bounded standby-only subset cap (12.5% of MAX_DIRECT_ROUTES) so background standby cannot starve primary allocations. */
+export const MAX_DIRECT_STANDBY_ROUTES = 512;
+/**
+ * Per-executor standby ceiling (25% of executor M's MAX_LEASES = 512).
+ * Guarantees every executor keeps at least 75% (384 leases) of its shared lease table
+ * reserved for primary tasks even in 1–2 machine provider groups.
+ */
+export const MAX_DIRECT_STANDBY_ROUTES_PER_EXECUTOR = 128;
+/** Concurrent in-flight background standby-prepare requests on O. */
+export const MAX_STANDBY_PREPARATIONS = 16;
+const CAPACITY_WARN_INTERVAL_MS = 30_000;
+const MAX_EXPIRED_REVOCATIONS = MAX_DIRECT_ROUTES;
+const EXPIRED_REVOCATION_CONCURRENCY = 4;
 
 let host: RemoteAgentHost | null = null;
 // resetMaker can install a replacement while the previous host is still deleting
@@ -149,6 +109,8 @@ let stopDirectRouteWatch: (() => void) | undefined;
 let stopDirectModelWatch: (() => void) | undefined;
 let stopDirectGroupWatch: (() => void) | undefined;
 let stopDirectSettingsWatch: (() => void) | undefined;
+let stopLimitsRetentionWatch: (() => void) | undefined;
+let guestHomeRetentionSweeper: GuestHomeRetentionSweeper | undefined;
 let directRouteSweep: ReturnType<typeof setInterval> | undefined;
 let stopDelegationChecks: (() => void) | undefined;
 let journalLifetime: AbortController | undefined;
@@ -289,8 +251,19 @@ export function installRemoteAgentHost(options: {
   userDataDir: string;
   /** 这台自己启用中的 Cindy 托管 Skill(与本机任务同一来源)。 */
   managedSkills?: () => Promise<Array<{ command: string; dir: string }>>;
+  /** Optional bounded overrides for direct-route capacity governance (clamped to production ceilings). */
+  directRouteLimits?: {
+    maxRoutes?: number;
+    maxStandbyRoutes?: number;
+    maxStandbyRoutesPerExecutor?: number;
+    maxStandbyPreparations?: number;
+  };
 }): void {
   if (host) return;
+  const maxDirectRoutes = Math.max(1, Math.min(MAX_DIRECT_ROUTES, options.directRouteLimits?.maxRoutes ?? MAX_DIRECT_ROUTES));
+  const maxDirectStandbyRoutes = Math.max(1, Math.min(MAX_DIRECT_STANDBY_ROUTES, options.directRouteLimits?.maxStandbyRoutes ?? MAX_DIRECT_STANDBY_ROUTES));
+  const maxStandbyRoutesPerExecutor = Math.max(1, Math.min(MAX_DIRECT_STANDBY_ROUTES_PER_EXECUTOR, options.directRouteLimits?.maxStandbyRoutesPerExecutor ?? MAX_DIRECT_STANDBY_ROUTES_PER_EXECUTOR));
+  const maxStandbyPreparations = Math.max(1, Math.min(MAX_STANDBY_PREPARATIONS, options.directRouteLimits?.maxStandbyPreparations ?? MAX_STANDBY_PREPARATIONS));
   const lifetime = new AbortController();
   journalLifetime = lifetime;
   const grantProviderShareDelegation: typeof requestDelegationGrant = (input, options) =>
@@ -335,16 +308,22 @@ export function installRemoteAgentHost(options: {
       const deviceId = getSelfDeviceId();
       if (peer?.role !== 'guest' || !deviceId) throw new Error('Provider share executor is unavailable');
       return checkProviderShareDelegation({ shareId: peer.shareId, memberId: peer.memberId,
-        guestDeviceId: peer.deviceId, executorDeviceId: deviceId }, first.lease.generation, { background: true });
+        guestDeviceId: peer.deviceId, executorDeviceId: deviceId }, first.lease.generation,
+        { background: true, ...(first.lease.linkedShareAgentNet ? { linkedShareAgentNet: true } : {}) });
     },
-    invalidate: item => invalidateProviderShareDelegation(item.peer, item.sessionId, item.lease.nonce),
+    invalidate: item => {
+      invalidateProviderShareDelegation(item.peer, item.sessionId, item.lease.nonce);
+      if (!providerShareGuestAccess(item.peer)) {
+        void revokeProviderShareControllers(peer => peer === item.peer, false).catch(() => undefined);
+      }
+    },
   });
   const directRoutes = new Map<string, {
     shareId: string; memberId: string; guestDeviceId: string; executorDeviceId: string;
     providerId: string; groupProviderId: string; memberKey: string; agentKind: string;
     model: string; sessionId: string; expiresAt: number;
     generation: string;
-    load?: GroupRelayLoad; lastStatusAt: number; standbyLimit?: number | null; standbyOnly?: true;
+    load?: GroupRelayLoad; lastStatusAt: number; standbyLimit?: number | null; standbyOnly?: true; linkedShareAgentNet?: true;
   }>();
   // The executor can finish a turn while O's socket is reconnecting. Retry the same
   // receipt ID; O persists recent IDs so an ambiguous acknowledgement is harmless.
@@ -361,7 +340,10 @@ export function installRemoteAgentHost(options: {
     });
   };
   const allocations = new Map<string, Promise<void>>();
+  const reservedDirectRoutes = new Set<string>();
   let standbyPreparations = 0;
+  const standbyInFlightByExecutor = new Map<string, number>();
+  const DIRECT_ALLOCATION_MAX_ATTEMPTS = 3;
   const directTaskContext = (controller: string, sessionId: string) => {
     lifetime.signal.throwIfAborted();
     const peer = parseProviderSharePeer(controller);
@@ -373,7 +355,7 @@ export function installRemoteAgentHost(options: {
     if (!access) {
       // Null also covers an unready snapshot or cleanup fence. Keep the local
       // verdict private and publish only an existing, bounded recovery reason.
-      const denial = providerShareGuestDenial(controller);
+      const denial = ownedProviderShareGuestDenial(controller);
       const refused = denial !== null && [
         'not-guest-peer', 'self-device', 'share-unknown', 'share-on-other-device',
         'member-not-active', 'remote-control-off', 'provider-not-remote',
@@ -447,6 +429,88 @@ export function installRemoteAgentHost(options: {
     at: number; token: string; ownerScope: string; confirmed?: true }>();
   const directSwitchPending = new Map<string, Promise<{ token?: string; generation?: string }>>();
   const directSwitchAttempts = new Map<string, number>();
+  const capacityWarnState = new Map<string, { lastAt: number; suppressed: number }>();
+  const warnCapacity = (bucket: string, message: string, meta: Record<string, unknown>) => {
+    const now = Date.now();
+    const state = capacityWarnState.get(bucket);
+    if (state && now >= state.lastAt && now - state.lastAt < CAPACITY_WARN_INTERVAL_MS) {
+      state.suppressed += 1;
+      return;
+    }
+    const suppressed = state?.suppressed ?? 0;
+    capacityWarnState.set(bucket, { lastAt: now, suppressed: 0 });
+    log.warn(message, { ...meta, suppressed });
+  };
+  type DirectRouteEntry = NonNullable<ReturnType<typeof directRoutes.get>>;
+  const expiredRevocations = new Map<string, DirectRouteEntry>();
+  let drainingExpiredRevocations = 0;
+  const drainExpiredRevocations = () => {
+    if (lifetime.signal.aborted) {
+      expiredRevocations.clear();
+      return;
+    }
+    while (drainingExpiredRevocations < EXPIRED_REVOCATION_CONCURRENCY && expiredRevocations.size > 0) {
+      const first = expiredRevocations.entries().next().value as [string, DirectRouteEntry] | undefined;
+      if (!first) break;
+      const [dedupeKey, route] = first;
+      expiredRevocations.delete(dedupeKey);
+      drainingExpiredRevocations += 1;
+      const { shareId, memberId, guestDeviceId, executorDeviceId, providerId, model, sessionId, generation } = route;
+      void Promise.allSettled([
+        revokeUnusedDirectPair(route),
+        (async () => {
+          await groupRelay.connect(executorDeviceId).invoke([{
+            op: 'delegate', action: 'revoke', shareId, memberId, guestDeviceId, providerId, model, sessionId, generation,
+          }]);
+        })(),
+      ]).finally(() => {
+        drainingExpiredRevocations -= 1;
+        if (lifetime.signal.aborted) {
+          expiredRevocations.clear();
+        } else if (expiredRevocations.size > 0) {
+          queueMicrotask(drainExpiredRevocations);
+        }
+      });
+    }
+  };
+  /**
+   * Enqueue a generation-fenced remote revocation for an evicted expired route.
+   * Frees `directRoutes` capacity synchronously while ensuring that if O's wall clock
+   * jumped ahead of M's monotonic lease, M still receives the revoke without firing
+   * an unbounded concurrent RPC/HTTP storm.
+   */
+  const enqueueExpiredRevocation = (route: DirectRouteEntry) => {
+    if (lifetime.signal.aborted) return;
+    const dedupeKey = JSON.stringify([
+      route.shareId, route.memberId, route.guestDeviceId, route.sessionId, route.executorDeviceId, route.generation,
+    ]);
+    if (expiredRevocations.has(dedupeKey)) return;
+    if (expiredRevocations.size >= MAX_EXPIRED_REVOCATIONS) {
+      const oldest = expiredRevocations.keys().next().value;
+      if (oldest !== undefined) expiredRevocations.delete(oldest);
+    }
+    expiredRevocations.set(dedupeKey, route);
+    queueMicrotask(drainExpiredRevocations);
+  };
+  /**
+   * Synchronously evict expired direct routes from `directRoutes` to reclaim capacity
+   * immediately, while handing their exact generation to the bounded async revocation
+   * queue so forward clock skew on O cannot strand a live lease on M.
+   * Entries with an in-flight allocation/release/switch are skipped so we never race with
+   * `effectiveOld`, `previousReceipt`, or `existingLive` checks.
+   */
+  const purgeExpiredDirectRoutes = (now = Date.now()): number => {
+    let purged = 0;
+    for (const [key, route] of directRoutes) {
+      if (route.expiresAt > now) continue;
+      if (allocations.has(key) || directSwitchPending.has(key)) continue;
+      directRoutes.delete(key);
+      route.load?.release();
+      enqueueExpiredRevocation(route);
+      purged += 1;
+    }
+    return purged;
+  };
   const revokeDirectRoute = (key: string, route: NonNullable<ReturnType<typeof directRoutes.get>>): Promise<void> => {
     directRoutes.delete(key);
     route.load?.release();
@@ -488,7 +552,7 @@ export function installRemoteAgentHost(options: {
     }
   };
   type DirectPairTask = Pick<ProviderShareDirectReceiptRoute,
-    'shareId' | 'memberId' | 'guestDeviceId' | 'executorDeviceId' | 'sessionId' | 'generation'>;
+    'shareId' | 'memberId' | 'guestDeviceId' | 'executorDeviceId' | 'sessionId' | 'generation' | 'linkedShareAgentNet'>;
   const hasValidDirectSibling = (route: DirectPairTask): boolean => {
     const sameGuest = (other: DirectPairTask) => other.shareId === route.shareId
       && other.memberId === route.memberId && other.guestDeviceId === route.guestDeviceId;
@@ -515,6 +579,7 @@ export function installRemoteAgentHost(options: {
     return hasValidDirectSibling(route) ? Promise.resolve() : revokeProviderShareDelegation({
       shareId: route.shareId, memberId: route.memberId, guestDeviceId: route.guestDeviceId,
       executorDeviceId: route.executorDeviceId, generation: route.generation,
+      ...(route.linkedShareAgentNet ? { linkedShareAgentNet: true } : {}),
     });
   };
   /** A new M grant replaces the session lease without closing its run. Restore
@@ -530,13 +595,15 @@ export function installRemoteAgentHost(options: {
     const memberJoinedAt = previous.memberJoinedAt ?? getProviderShareHostLoadedSnapshot()
       ?.find((share) => share.shareId === previous.shareId)?.members.find((member) => member.memberId === previous.memberId)?.joinedAt;
     if (!memberJoinedAt) throw new Error('Previous provider share membership is unavailable');
-    const granted = await grantProviderShareDelegation(delegation, { background: true });
+    const granted = await grantProviderShareDelegation(delegation,
+      { background: true, ...(previous.linkedShareAgentNet ? { linkedShareExecutor: true } : {}) });
     const restored: ProviderShareDirectReceiptRoute = {
       ownerScope: previous.ownerScope, ownerDeviceId: previous.ownerDeviceId, ...delegation, memberJoinedAt,
       sessionId: previous.sessionId, agentKind: previous.agentKind,
       executorProviderId: previous.executorProviderId, providerId: previous.providerId,
       memberKey: previous.memberKey, model: previous.model,
       generation: granted.generation, expiresAt: granted.expiresAt,
+      ...(granted.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
       ...(previous.standbyOnly ? { standbyOnly: true as const } : {}),
     };
     const { invoke } = groupRelay.connect(previous.executorDeviceId);
@@ -563,6 +630,7 @@ export function installRemoteAgentHost(options: {
       await invoke([{ op: 'delegate', action: 'grant', ...delegation,
         providerId: previous.executorProviderId, model: previous.model,
         sessionId: previous.sessionId, generation: granted.generation, cleanupEpoch,
+        ...(granted.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
         ...(fastPolicy ? { fastPolicy } : {}), ...(standby ? { standby } : {}) }]);
       if (!previousDirectRouteAllowed(previous)) throw new Error('Previous provider share route is no longer allowed');
       await usage.commitDirectReceiptRoute(restored);
@@ -604,7 +672,7 @@ export function installRemoteAgentHost(options: {
         executorDeviceId: live.executorDeviceId, executorProviderId: live.providerId,
         providerId: live.groupProviderId, memberKey: live.memberKey, agentKind: live.agentKind,
         model: live.model, sessionId: live.sessionId, generation: live.generation,
-        expiresAt: live.expiresAt });
+        expiresAt: live.expiresAt, ...(live.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}) });
     }
     const revocations: Promise<void>[] = [];
     for (const route of targets) {
@@ -615,6 +683,7 @@ export function installRemoteAgentHost(options: {
           groupProviderId: route.providerId, memberKey: route.memberKey, agentKind: route.agentKind,
           model: route.model, sessionId: route.sessionId, generation: route.generation,
           expiresAt: route.expiresAt, lastStatusAt: Date.now(),
+          ...(route.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
         }));
       } catch (error) {
         log.warn('provider group retired direct route remote revocation failed', {
@@ -653,7 +722,8 @@ export function installRemoteAgentHost(options: {
       if (saved.shareId === delegation.shareId && saved.memberId === delegation.memberId
         && saved.guestDeviceId === delegation.guestDeviceId
         && saved.executorDeviceId === delegation.executorDeviceId) {
-        await revokeProviderShareDelegation({ ...delegation, generation: saved.generation });
+        await revokeProviderShareDelegation({ ...delegation, generation: saved.generation,
+          ...(saved.linkedShareAgentNet ? { linkedShareAgentNet: true } : {}) });
         await usage.markDirectReceiptRouteRevoked(saved);
       }
     }
@@ -701,7 +771,8 @@ export function installRemoteAgentHost(options: {
       executorDeviceId: saved.executorDeviceId, providerId: saved.executorProviderId,
       groupProviderId: saved.providerId, memberKey: saved.memberKey, agentKind: saved.agentKind,
       model: saved.model, sessionId: saved.sessionId, expiresAt: saved.expiresAt,
-      generation: saved.generation, load, standbyOnly: saved.standbyOnly, standbyLimit: saved.standbyLimit, lastStatusAt: Date.now() };
+      generation: saved.generation, load, standbyOnly: saved.standbyOnly, standbyLimit: saved.standbyLimit,
+      linkedShareAgentNet: saved.linkedShareAgentNet, lastStatusAt: Date.now() };
     directRoutes.set(key, route);
     return route;
   };
@@ -985,17 +1056,26 @@ export function installRemoteAgentHost(options: {
       if (receipt.at + 30 * 60_000 <= Date.now()) pendingUsage.delete(id);
       else sendPendingUsage(id);
     }
+    const now = Date.now();
     for (const [key, route] of directRoutes) {
       const access = getProviderShareHostLoadedSnapshot()
         ? providerShareGuestAccess(providerShareGuestPeer(route.shareId, route.memberId, route.guestDeviceId)) : null;
-      if (route.expiresAt <= Date.now() || !liveDirectTargetAllowed(route)
+      const disallowed = !liveDirectTargetAllowed(route)
         || (getProviderShareHostLoadedSnapshot() && (!access || access.providerId !== route.groupProviderId
-          || !remoteModelAccess.allowsDelegatedExecution(route.groupProviderId, route.model, route.memberId)))) {
+          || !remoteModelAccess.allowsDelegatedExecution(route.groupProviderId, route.model, route.memberId)));
+      if (disallowed) {
         revokeDirectRoute(key, route);
-      } else if (Date.now() - route.lastStatusAt > 150_000) route.load?.setRunning(false);
+      } else if (route.expiresAt <= now) {
+        if (!allocations.has(key) && !directSwitchPending.has(key)) {
+          directRoutes.delete(key);
+          route.load?.release();
+          enqueueExpiredRevocation(route);
+        }
+      } else if (now - route.lastStatusAt > 150_000) route.load?.setRunning(false);
     }
   }, 60_000);
   (directRouteSweep as { unref?: () => void }).unref?.();
+  const runsRoot = path.join(options.userDataDir, 'remote-agent');
   host = createRemoteAgentHost({
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
@@ -1245,9 +1325,64 @@ export function installRemoteAgentHost(options: {
         };
         const routeKey = JSON.stringify([controller, request.sessionId]);
         while (allocations.has(routeKey)) await allocations.get(routeKey);
-        if (preparing && (standbyPreparations >= 6 || [...directRoutes.values()].filter(route =>
-          route.standbyOnly && route.expiresAt > Date.now()).length >= 64)) return null;
-        if (preparing) standbyPreparations++;
+        const countStandbyByExecutor = (at: number) => {
+          const counts = new Map<string, number>(standbyInFlightByExecutor);
+          const seenStandbyKeys = new Set<string>();
+          let liveTotal = 0;
+          for (const [key, route] of directRoutes) {
+            if (route.standbyOnly && route.expiresAt > at) {
+              seenStandbyKeys.add(key);
+              liveTotal += 1;
+              counts.set(route.executorDeviceId, (counts.get(route.executorDeviceId) ?? 0) + 1);
+            }
+          }
+          const self = getSelfDeviceId();
+          if (self) {
+            for (const saved of usage.listActiveDirectReceiptRoutes(providerShareOwnerKey())) {
+              if (saved.ownerDeviceId !== self || !saved.standbyOnly || saved.committedAt === undefined || saved.expiresAt <= at) continue;
+              const key = JSON.stringify([providerShareGuestPeer(saved.shareId, saved.memberId, saved.guestDeviceId), saved.sessionId]);
+              if (seenStandbyKeys.has(key)) continue;
+              seenStandbyKeys.add(key);
+              liveTotal += 1;
+              counts.set(saved.executorDeviceId, (counts.get(saved.executorDeviceId) ?? 0) + 1);
+            }
+          }
+          return { total: liveTotal + standbyPreparations, liveTotal, counts };
+        };
+        let reservedRouteSlot = false;
+        const releaseDirectRouteReservation = () => {
+          if (!reservedRouteSlot) return;
+          reservedDirectRoutes.delete(routeKey);
+          reservedRouteSlot = false;
+        };
+        let reservedStandbyExecutor: string | undefined;
+        const releaseStandbyReservation = () => {
+          if (!reservedStandbyExecutor) return;
+          const next = (standbyInFlightByExecutor.get(reservedStandbyExecutor) ?? 0) - 1;
+          if (next > 0) standbyInFlightByExecutor.set(reservedStandbyExecutor, next);
+          else standbyInFlightByExecutor.delete(reservedStandbyExecutor);
+          reservedStandbyExecutor = undefined;
+        };
+        if (preparing) {
+          const now = Date.now();
+          const expiredPurged = purgeExpiredDirectRoutes(now);
+          const { total: standbyCount } = countStandbyByExecutor(now);
+          if (standbyPreparations >= maxStandbyPreparations || standbyCount >= maxDirectStandbyRoutes) {
+            warnCapacity('standby_routes', 'provider group direct standby capacity reached', {
+              stage: 'allocation',
+              reason: 'standby_capacity',
+              op: request.op,
+              activeCount: directRoutes.size,
+              expiredPurged,
+              standbyCount,
+              limit: maxDirectStandbyRoutes,
+              inFlightPreparations: standbyPreparations,
+              inFlightLimit: maxStandbyPreparations,
+            });
+            return null;
+          }
+          standbyPreparations++;
+        }
         let finish!: () => void;
         const turn = new Promise<void>((resolve) => { finish = resolve; });
         allocations.set(routeKey, turn);
@@ -1258,11 +1393,37 @@ export function installRemoteAgentHost(options: {
         if (!remoteModelAccess.allowsDelegatedExecution(access.providerId, request.model, access.memberId)) {
           return unavailable(remoteModelAccess.allows(access.providerId, request.model, access.memberId) ? 'policy' : 'model');
         }
-        if (!directRoutes.has(routeKey) && directRoutes.size >= 512) return unavailable('capacity');
+        if (!directRoutes.has(routeKey)) {
+          if (directRoutes.size + reservedDirectRoutes.size >= maxDirectRoutes) {
+            const now = Date.now();
+            const expiredPurged = purgeExpiredDirectRoutes(now);
+            if (!directRoutes.has(routeKey) && directRoutes.size + reservedDirectRoutes.size >= maxDirectRoutes) {
+              let standbyCount = 0;
+              for (const route of directRoutes.values()) {
+                if (route.standbyOnly && route.expiresAt > now) standbyCount += 1;
+              }
+              warnCapacity('direct_routes', 'provider group direct route table is full', {
+                stage: 'allocation',
+                reason: 'capacity',
+                op: request.op,
+                activeCount: directRoutes.size + reservedDirectRoutes.size,
+                expiredPurged,
+                standbyCount,
+                limit: maxDirectRoutes,
+              });
+              return unavailable('capacity');
+            }
+          }
+          reservedDirectRoutes.add(routeKey);
+          reservedRouteSlot = true;
+        }
         const { identity, location, joinedAt } = directTaskContext(controller, request.sessionId);
         const old = restoreDirectRoute(controller, request.sessionId) ?? undefined;
+        if (directRoutes.has(routeKey)) releaseDirectRouteReservation();
         const group = readProviderGroup(access.providerId);
-        const shareRoute = readDeviceLinkSettings().agentNetEnabled && agentNetSharingRoute('provider-share', peer.shareId);
+        const shareRoute = readDeviceLinkSettings().agentNetEnabled
+          && (agentNetSharingRoute('provider-share', peer.shareId)
+            || (request.linkedShareExecutor === true && hasHostedLinkedProviderShare(peer.shareId)));
         if (preparing && (!shareRoute || !group || location || old)) return null;
         if (old?.standbyOnly) return unavailable('history');
         const canPrepare = (selectedDevice?: string) => !!shareRoute && request.op === 'allocate' && request.prepareStandby
@@ -1279,24 +1440,94 @@ export function installRemoteAgentHost(options: {
           && old.agentKind === request.agentKind && old.model === request.model
           && (!preferred || old.executorDeviceId === preferred)
           && liveDirectTargetAllowed(old);
-        const selected = location ? { agentDeviceId: location.executorDeviceId, providerId: location.executorProviderId,
-          memberKey: location.memberKey, sameAccount: true }
-          : retained ? { agentDeviceId: old.executorDeviceId, providerId: old.providerId,
-          memberKey: old.memberKey, sameAccount: true }
-          : await groupRelay.plan({ kind: request.agentKind, model: request.model,
-            direct: true,
-            providerId: access.providerId,
-            exclude: request.op === 'standby-prepare' ? new Set(group!.members.filter(member =>
-              member.kind !== 'device' || member.agentDeviceId === request.excludeExecutorDeviceId).map(member => member.key))
-            : preferred ? new Set(group!.members.filter((member) => member.kind !== 'device'
-              || member.agentDeviceId !== preferred).map((member) => member.key)) : new Set(), reserve: !preparing });
+        const standbyByExecutor = preparing ? countStandbyByExecutor(Date.now()).counts : undefined;
+        if (preparing) {
+          const hasStandbyHeadroom = group!.members.some(member => member.kind === 'device' && !member.paused
+            && member.agentDeviceId !== null
+            && member.agentDeviceId !== request.excludeExecutorDeviceId
+            && (standbyByExecutor!.get(member.agentDeviceId) ?? 0) < maxStandbyRoutesPerExecutor);
+          if (!hasStandbyHeadroom) {
+            warnCapacity('standby_executor_routes', 'provider group executor standby headroom reached', {
+              stage: 'allocation',
+              reason: 'standby_executor_capacity',
+              op: request.op,
+              activeCount: directRoutes.size,
+              standbyCount: [...standbyByExecutor!.values()].reduce((sum, count) => sum + count, 0),
+              perExecutorLimit: maxStandbyRoutesPerExecutor,
+            });
+            return null;
+          }
+        }
+        const canFallbackExecutor = !location && !retained && !preferred && !!group && group.autoSwitch !== false;
+        const baseExclude = request.op === 'standby-prepare'
+          ? new Set(group!.members.filter(member =>
+              member.kind !== 'device' || member.agentDeviceId === request.excludeExecutorDeviceId
+              || (member.agentDeviceId !== null && (standbyByExecutor!.get(member.agentDeviceId) ?? 0) >= maxStandbyRoutesPerExecutor)).map(member => member.key))
+          : preferred
+            ? new Set(group!.members.filter((member) => member.kind !== 'device'
+              || member.agentDeviceId !== preferred).map((member) => member.key))
+            : new Set<string>();
+        const attemptedFailedDevices = new Set<string>();
+        const failedMemberKeys = () => {
+          const currentGroup = readProviderGroup(access.providerId) ?? group;
+          return currentGroup
+            ? currentGroup.members
+              .filter((member) => member.kind === 'device' && !!member.agentDeviceId
+                && attemptedFailedDevices.has(member.agentDeviceId))
+              .map((member) => member.key)
+            : [];
+        };
+        const maxAttempts = canFallbackExecutor ? DIRECT_ALLOCATION_MAX_ATTEMPTS : 1;
+        const planSelected = async () => {
+          if (location) {
+            return { agentDeviceId: location.executorDeviceId, providerId: location.executorProviderId,
+              memberKey: location.memberKey, sameAccount: true as const };
+          }
+          if (retained) {
+            return { agentDeviceId: old.executorDeviceId, providerId: old.providerId,
+              memberKey: old.memberKey, sameAccount: true as const };
+          }
+          const exclude = new Set([...baseExclude, ...failedMemberKeys()]);
+          return groupRelay.plan({ kind: request.agentKind, model: request.model,
+            direct: true, providerId: access.providerId, exclude, reserve: !preparing });
+        };
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const selected = await planSelected();
         if (!selected || !('sameAccount' in selected) || !selected.sameAccount
-          || (preferred && selected.agentDeviceId !== preferred)) {
+          || (preferred && selected.agentDeviceId !== preferred)
+          || attemptedFailedDevices.has(selected.agentDeviceId)) {
           if (selected && 'load' in selected) selected.load?.release();
+          if (attempt > 1) return null;
           if (!preferred && canPrepare()) return { canPrepareStandby: true as const };
           return unavailable('history');
         }
+        if (preparing) {
+          const currentStandby = countStandbyByExecutor(Date.now()).counts;
+          if ((currentStandby.get(selected.agentDeviceId) ?? 0) >= maxStandbyRoutesPerExecutor) {
+            warnCapacity('standby_executor_routes', 'provider group executor standby headroom reached', {
+              stage: 'allocation',
+              reason: 'standby_executor_capacity',
+              op: request.op,
+              activeCount: directRoutes.size,
+              standbyCount: [...currentStandby.values()].reduce((sum, count) => sum + count, 0),
+              perExecutorLimit: maxStandbyRoutesPerExecutor,
+            });
+            return null;
+          }
+          reservedStandbyExecutor = selected.agentDeviceId;
+          standbyInFlightByExecutor.set(
+            reservedStandbyExecutor,
+            (standbyInFlightByExecutor.get(reservedStandbyExecutor) ?? 0) + 1,
+          );
+        }
         let recoveryStage: SharedTaskRecoveryStage = 'capability';
+        const allocationProgress: {
+          step: 'caps' | 'cleanup' | 'server-grant' | 'server-verify'
+            | 'journal-register' | 'fast-policy' | 'bind-fast-policy' | 'delegate-grant'
+            | 'journal-commit' | 'finalize';
+          hadPreviousReceipt: boolean;
+          rollbackRateLimited: boolean;
+        } = { step: 'caps', hadPreviousReceipt: false, rollbackRateLimited: false };
         try {
           const assertCurrent = (generation = location?.generation) => {
             const current = directTaskContext(controller, request.sessionId);
@@ -1315,6 +1546,7 @@ export function installRemoteAgentHost(options: {
           };
           const { invoke } = groupRelay.connect(selected.agentDeviceId);
           const caps = await RemoteAgentRunClient.caps(invoke);
+          allocationProgress.step = 'cleanup';
           assertCurrent();
           if (!caps.directGuestExecution || !caps.guestRelay || (preparing && !caps.directGuestStandby)) {
             if (!requestedExecutor && 'load' in selected) selected.load?.release();
@@ -1347,13 +1579,19 @@ export function installRemoteAgentHost(options: {
               && saved.sessionId === request.sessionId && saved.executorDeviceId === selected.agentDeviceId
               && saved.generation === effectiveOld.generation && saved.committedAt !== undefined)
             : undefined;
+          allocationProgress.hadPreviousReceipt = Boolean(previousReceipt);
           // The executor checks this server grant before installing a local
           // guest lease. Never lengthen its lease ahead of server confirmation.
           const canUseStandby = (error: unknown) => shareRoute && request.op === 'allocate' && request.prepareStandby && !old && !preferred
             && (isTemporaryProviderMetadataFailure(error) || error instanceof TypeError
               || error instanceof Error && error.message === 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+          const allowLinkedExecutor = request.linkedShareExecutor === true && caps.linkedShareExecutor === true;
+          allocationProgress.step = 'server-grant';
           let granted;
-          try { granted = await grantProviderShareDelegation(delegation); }
+          try {
+            granted = await grantProviderShareDelegation(delegation,
+              allowLinkedExecutor ? { linkedShareExecutor: true } : undefined);
+          }
           catch (error) {
             if (!canUseStandby(error)) throw error;
             assertCurrent();
@@ -1371,10 +1609,12 @@ export function installRemoteAgentHost(options: {
             executorProviderId: selected.providerId,
             providerId: access.providerId, memberKey: selected.memberKey,
             model: request.model, generation: granted.generation, expiresAt: granted.expiresAt,
+            ...(granted.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
             ...(preparing ? { standbyOnly: true as const } : {}), standbyLimit,
           };
           let memberGrantAttempted = false;
           try {
+            allocationProgress.step = 'server-verify';
             try { await verifyProviderShareMemberGeneration({ ...delegation, joinedAt }); }
             catch (error) {
               if (!canUseStandby(error)) throw error;
@@ -1385,24 +1625,33 @@ export function installRemoteAgentHost(options: {
               return { standbyRetry: true as const };
             }
             assertCurrent();
+            allocationProgress.step = 'journal-register';
             // Persist a provisional route before M can execute. A crash before
             // commit leaves recovery enough information to revoke M's lease.
             const cleanupEpoch = await usage.registerDirectReceiptRoute(receiptRoute);
             // Modern M authenticates O once for both the lease and speed policy.
             // Old M retains its original prebinding handshake.
+            allocationProgress.step = 'fast-policy';
             const fastPolicy = caps.subscriptionFastPolicyCache ? await groupFastPolicyForGrant(access.providerId) : undefined;
-            if (!caps.subscriptionFastPolicyCache) await bindGroupFastPolicy({ group: access.providerId, deviceId: selected.agentDeviceId,
-              sessionId: request.sessionId,
-              providerShareGuest: { shareId: peer.shareId, memberId: peer.memberId, guestDeviceId: peer.deviceId } });
+            if (!caps.subscriptionFastPolicyCache) {
+              allocationProgress.step = 'bind-fast-policy';
+              await bindGroupFastPolicy({ group: access.providerId, deviceId: selected.agentDeviceId,
+                sessionId: request.sessionId,
+                providerShareGuest: { shareId: peer.shareId, memberId: peer.memberId, guestDeviceId: peer.deviceId } });
+            }
             assertCurrent();
             if (preparing && !standby) throw new Error('Shared standby provider is no longer available');
+            allocationProgress.step = 'delegate-grant';
             memberGrantAttempted = true;
             await invoke([{ op: 'delegate', action: 'grant', shareId: peer.shareId,
               memberId: peer.memberId, guestDeviceId: peer.deviceId, providerId: selected.providerId,
               model: request.model, sessionId: request.sessionId, generation: granted.generation, cleanupEpoch,
+              ...(granted.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
               ...(fastPolicy ? { fastPolicy } : {}), ...(standby ? { standby } : {}) }]);
+            allocationProgress.step = 'journal-commit';
             assertCurrent();
             await usage.commitDirectReceiptRoute(receiptRoute);
+            allocationProgress.step = 'finalize';
             assertCurrent(preparing ? undefined : receiptRoute.generation);
             assertCommittedDirectRoute(receiptRoute);
             if (effectiveOld && !effectiveRetained) {
@@ -1417,7 +1666,11 @@ export function installRemoteAgentHost(options: {
               agentKind: request.agentKind, model: request.model, sessionId: request.sessionId,
               expiresAt: granted.expiresAt, generation: granted.generation,
               load, standbyLimit, standbyOnly: receiptRoute.standbyOnly,
+              ...(granted.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
               lastStatusAt: effectiveRetained ? effectiveOld!.lastStatusAt : Date.now() });
+            // The committed route is now counted in directRoutes; release in-flight reservations.
+            releaseDirectRouteReservation();
+            releaseStandbyReservation();
             const standbyCurrent = standby && standbyLimit === standbyLimitFor(access.providerId, selected.memberKey,
               selected.agentDeviceId, selected.providerId);
             if (standby && !standbyCurrent) {
@@ -1426,7 +1679,9 @@ export function installRemoteAgentHost(options: {
             if (previousReceipt) await retireDirectReceiptRoutes([previousReceipt]);
             assertCurrent(preparing ? undefined : receiptRoute.generation);
             assertCommittedDirectRoute(receiptRoute);
-            return { deviceId: selected.agentDeviceId, generation: granted.generation, ...(standbyCurrent ? { standby: true as const } : {}),
+            return { deviceId: selected.agentDeviceId, generation: granted.generation,
+              ...(granted.linkedShareAgentNet ? { linkedShareExecutor: true as const } : {}),
+              ...(standbyCurrent ? { standby: true as const } : {}),
               ...(canPrepare(selected.agentDeviceId) ? { canPrepareStandby: true as const } : {}),
               leaseDurationMs: Math.min(30 * 60_000, Math.max(0, Math.floor(granted.expiresAt - Date.now()))) };
           } catch (error) {
@@ -1440,6 +1695,7 @@ export function installRemoteAgentHost(options: {
                 const restored = await restorePreviousDirectGrant(previousReceipt);
                 if (effectiveOld && directRoutes.get(routeKey) === effectiveOld) directRoutes.set(routeKey, {
                   ...effectiveOld, generation: restored.generation, expiresAt: restored.expiresAt, standbyLimit: restored.standbyLimit,
+                  linkedShareAgentNet: restored.linkedShareAgentNet,
                 });
                 await retireDirectReceiptRoutes([previousReceipt, receiptRoute]);
                 previousRestored = true;
@@ -1466,6 +1722,10 @@ export function installRemoteAgentHost(options: {
                 model: request.model, sessionId: request.sessionId, generation: granted.generation }]),
               revokeUnusedDirectPair(receiptRoute),
             ]);
+            if (revoked.some((result) => result.status === 'rejected'
+              && sharedTaskFailureReason(result.reason) === 'rate')) {
+              allocationProgress.rollbackRateLimited = true;
+            }
             if (revoked.every((result) => result.status === 'fulfilled')) {
               if (memberGrantAttempted && previousReceipt && previousDirectRouteAllowed(previousReceipt)) {
                 // g2 could have missed M entirely. Keep the provisional marker
@@ -1495,13 +1755,54 @@ export function installRemoteAgentHost(options: {
           });
         } catch (error) {
           if ('load' in selected) selected.load?.release();
-          log.warn('provider group direct allocation failed', { error: String(error) });
+          releaseStandbyReservation();
+          log.warn('provider group direct allocation failed', {
+            op: request.op,
+            stage: allocationProgress.step,
+            executorDeviceId: selected.agentDeviceId,
+            pinned: Boolean(preferred),
+            attempt,
+            error: String(error),
+          });
+          const isExecutorFailure = (() => {
+            if (allocationProgress.hadPreviousReceipt || allocationProgress.rollbackRateLimited) return false;
+            if (allocationProgress.step !== 'caps'
+              && allocationProgress.step !== 'bind-fast-policy'
+              && allocationProgress.step !== 'delegate-grant') {
+              return false;
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            if (sharedTaskRecoveryReason(message) || /\[REMOTE_AGENT_INVALID\]/.test(message)) return false;
+            const reason = sharedTaskFailureReason(error);
+            if (reason === 'rate' || reason === 'denied' || reason === 'policy' || reason === 'model'
+              || reason === 'budget' || reason === 'history' || reason === 'authorization') {
+              return false;
+            }
+            if (allocationProgress.step === 'bind-fast-policy') {
+              // `bindGroupFastPolicy` prepares owner-local storage before contacting M.
+              // Only retry when the failure carries a remote/transport error marker.
+              const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+              return /^\[(?:REMOTE_AGENT_[A-Z_]+|DEVICE_OFFLINE|TIMEOUT|INVOKE_TIMEOUT|DEVICE_UNRESPONSIVE|NOT_CONNECTED|LINK_NOT_OPEN|LINK_CLOSED|PEER_RESET)\]/.test(message)
+                || (typeof code === 'string' && [
+                  'DEVICE_OFFLINE', 'TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE',
+                  'NOT_CONNECTED', 'LINK_NOT_OPEN', 'LINK_CLOSED', 'PEER_RESET',
+                ].includes(code));
+            }
+            return true;
+          })();
+          if (canFallbackExecutor && isExecutorFailure
+            && readProviderGroup(access.providerId)?.autoSwitch !== false) {
+            attemptedFailedDevices.add(selected.agentDeviceId);
+            if (attempt < maxAttempts) continue;
+          }
           if (requestedExecutor) {
             if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
             throw sharedTaskRecoveryError(recoveryStage, sharedTaskFailureReason(error), error);
           }
           return null;
         }
+        }
+        return null;
         } catch (error) {
           if (requestedExecutor) {
             if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
@@ -1509,6 +1810,8 @@ export function installRemoteAgentHost(options: {
           }
           throw error;
         } finally {
+          releaseDirectRouteReservation();
+          releaseStandbyReservation();
           if (preparing) standbyPreparations--;
           if (allocations.get(routeKey) === turn) allocations.delete(routeKey);
           finish();
@@ -1564,17 +1867,73 @@ export function installRemoteAgentHost(options: {
       },
       switch(controller, request) {
         const key = JSON.stringify([controller, request.sessionId]);
-        const current = restoreDirectRoute(controller, request.sessionId);
+        const resolveSwitchTarget = () => {
+          const live = restoreDirectRoute(controller, request.sessionId);
+          if (live && live.expiresAt > Date.now()) {
+            return {
+              kind: 'live' as const,
+              route: live,
+              shareId: live.shareId,
+              memberId: live.memberId,
+              guestDeviceId: live.guestDeviceId,
+              executorDeviceId: live.executorDeviceId,
+              providerId: live.providerId,
+              groupProviderId: live.groupProviderId,
+              memberKey: live.memberKey,
+              agentKind: live.agentKind,
+              model: live.model,
+              generation: live.generation,
+            };
+          }
+          let ctx: ReturnType<typeof directTaskContext>;
+          try { ctx = directTaskContext(controller, request.sessionId); }
+          catch { return null; }
+          const loc = ctx.location;
+          if (!loc || loc.standbyOnly) return null;
+          const existingLive = directRoutes.get(key);
+          if (existingLive && (existingLive.expiresAt > Date.now()
+            || existingLive.generation !== loc.generation
+            || existingLive.executorDeviceId !== loc.executorDeviceId)) return null;
+          const sameTaskRoutes = usage.listActiveDirectReceiptRoutes(ctx.identity.ownerScope)
+            .filter((route) => route.ownerDeviceId === ctx.identity.ownerDeviceId
+              && route.shareId === ctx.identity.shareId && route.memberId === ctx.identity.memberId
+              && route.guestDeviceId === ctx.identity.guestDeviceId && route.sessionId === request.sessionId)
+            .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+          const committedRoutes = sameTaskRoutes.filter((route) => route.committedAt !== undefined);
+          if (committedRoutes.length && committedRoutes.at(-1)?.generation !== loc.generation) return null;
+          if (sameTaskRoutes.some((route) => route.committedAt === undefined
+            && route.executorDeviceId !== loc.executorDeviceId)) return null;
+          return {
+            kind: 'historical' as const,
+            ownerScope: ctx.identity.ownerScope,
+            ownerDeviceId: ctx.identity.ownerDeviceId,
+            joinedAt: ctx.joinedAt,
+            existingLive,
+            shareId: loc.shareId,
+            memberId: loc.memberId,
+            guestDeviceId: loc.guestDeviceId,
+            executorDeviceId: loc.executorDeviceId,
+            providerId: loc.executorProviderId,
+            groupProviderId: loc.providerId,
+            memberKey: loc.memberKey,
+            agentKind: loc.agentKind,
+            model: loc.model,
+            generation: loc.generation,
+          };
+        };
+        const current = resolveSwitchTarget();
         if (request.generation !== undefined && current?.generation !== request.generation) return Promise.resolve({});
         const pending = directSwitchPending.get(key);
         if (pending) return pending;
         if (allocations.has(key)) return Promise.resolve({});
         const previous = directSwitchIssued.get(key);
-        if (current && previous?.generation === current.generation && Date.now() - previous.at < 2 * 60_000
-          && ownedProviderShareGuestAccess(controller) && current.expiresAt > Date.now()
+        if (current && previous?.generation === current.generation && previous.ownerScope === providerShareOwnerKey()
+          && Date.now() - previous.at < 2 * 60_000
+          && ownedProviderShareGuestAccess(controller)?.providerId === current.groupProviderId
+          && isRemoteProviderInvocationAllowed(current.groupProviderId)
           && remoteModelAccess.allowsDelegatedExecution(current.groupProviderId, current.model, current.memberId)
           && readProviderGroup(current.groupProviderId)?.autoSwitch === true
-          && liveDirectTargetAllowed(current)) {
+          && (current.kind === 'historical' || liveDirectTargetAllowed(current.route))) {
           return Promise.resolve({ token: previous.token, generation: current.generation });
         }
         const lastAttempt = directSwitchAttempts.get(key) ?? 0;
@@ -1586,26 +1945,43 @@ export function installRemoteAgentHost(options: {
         if (directSwitchAttempts.size > 512) directSwitchAttempts.delete(directSwitchAttempts.keys().next().value!);
         const work = (async (): Promise<{ token?: string; generation?: string }> => {
           const peer = parseProviderSharePeer(controller);
-          const route = directRoutes.get(key);
-          if (peer?.role !== 'guest' || !route || route.expiresAt <= Date.now()
-            || route.shareId !== peer.shareId || route.memberId !== peer.memberId
-            || route.guestDeviceId !== peer.deviceId) return {};
+          const target = resolveSwitchTarget();
+          if (peer?.role !== 'guest' || !target
+            || (request.generation !== undefined && target.generation !== request.generation)
+            || target.shareId !== peer.shareId || target.memberId !== peer.memberId
+            || target.guestDeviceId !== peer.deviceId) return {};
           const valid = () => {
-            const live = directRoutes.get(key);
+            if (allocations.has(key)) return false;
             const access = ownedProviderShareGuestAccess(controller);
-            const group = readProviderGroup(route.groupProviderId);
-            return live === route && (request.generation === undefined || live.generation === request.generation)
-              && route.expiresAt > Date.now()
-              && access?.providerId === route.groupProviderId
-              && isRemoteProviderInvocationAllowed(route.groupProviderId)
-              && remoteModelAccess.allowsDelegatedExecution(route.groupProviderId, route.model, route.memberId)
-              && group?.autoSwitch === true
-              && liveDirectTargetAllowed(route);
+            const group = readProviderGroup(target.groupProviderId);
+            if (access?.providerId !== target.groupProviderId
+              || !isRemoteProviderInvocationAllowed(target.groupProviderId)
+              || !remoteModelAccess.allowsDelegatedExecution(target.groupProviderId, target.model, target.memberId)
+              || group?.autoSwitch !== true) return false;
+            if (target.kind === 'live') {
+              const live = directRoutes.get(key);
+              return live === target.route
+                && (request.generation === undefined || live.generation === request.generation)
+                && target.route.expiresAt > Date.now()
+                && liveDirectTargetAllowed(target.route);
+            }
+            const nowTarget = resolveSwitchTarget();
+            return nowTarget?.kind === 'historical'
+              && nowTarget.ownerScope === target.ownerScope
+              && nowTarget.ownerDeviceId === target.ownerDeviceId
+              && nowTarget.joinedAt === target.joinedAt
+              && nowTarget.existingLive === target.existingLive
+              && nowTarget.generation === target.generation
+              && nowTarget.executorDeviceId === target.executorDeviceId
+              && nowTarget.groupProviderId === target.groupProviderId
+              && nowTarget.model === target.model
+              && nowTarget.memberId === target.memberId;
           };
           if (!valid()) return {};
           const issued = directSwitchIssued.get(key);
-          if (issued?.generation === route.generation && Date.now() - issued.at < 2 * 60_000) {
-            return { token: issued.token, generation: route.generation };
+          if (issued?.generation === target.generation && issued.ownerScope === providerShareOwnerKey()
+            && Date.now() - issued.at < 2 * 60_000) {
+            return { token: issued.token, generation: target.generation };
           }
           for (const [id, item] of directSwitchIssued) {
             if (Date.now() - item.at >= (item.confirmed ? 10 : 2) * 60_000) directSwitchIssued.delete(id);
@@ -1613,55 +1989,58 @@ export function installRemoteAgentHost(options: {
           if (directSwitchIssued.size >= 512) return {};
           // The guest's error is only a request to move its own task. It never
           // cools an executor or changes group health without an owner-side signal.
-          const group = readProviderGroup(route.groupProviderId);
-          const exclude = new Set(group?.members.filter((member) => member.kind === 'device'
-            && member.agentDeviceId === route.executorDeviceId).map((member) => member.key) ?? [route.memberKey]);
+          const group = readProviderGroup(target.groupProviderId);
+          const matchedKeys = group?.members.filter((member) => member.kind === 'device'
+            && member.agentDeviceId === target.executorDeviceId).map((member) => member.key) ?? [];
+          const exclude = new Set(matchedKeys.length > 0 ? matchedKeys : [target.memberKey]);
           // O may inspect its own M, but never expose the private account view to G.
           // A blocked bound account plus a real replacement admission allows one
           // fresh, isolated handoff on M. It never resumes the old account's ID.
+          // Historical (expired-lease) restores failed before opening on M, so
+          // always move off M instead of probing M for a same-machine account swap.
           let canChangeAccount = false;
-          if (route.providerId === 'openai' || route.providerId === 'anthropic') {
+          if (target.kind === 'live' && (target.providerId === 'openai' || target.providerId === 'anthropic')) {
             let timer: ReturnType<typeof setTimeout> | undefined;
             try {
               const reply = await Promise.race([
-                remoteBackgroundInvoke(route.executorDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
-                  action: 'session', providerId: route.providerId,
-                  sessionId: hostSessionIdFor(controller, request.sessionId), model: route.model,
+                remoteBackgroundInvoke(target.executorDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
+                  action: 'session', providerId: target.providerId,
+                  sessionId: hostSessionIdFor(controller, request.sessionId), model: target.model,
                 }]),
                 new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 2000); }),
               ]);
-              const view = reply?.ok ? parseSubscriptionSessionAccountView(reply.result, route.providerId) : null;
+              const view = reply?.ok ? parseSubscriptionSessionAccountView(reply.result, target.providerId) : null;
               canChangeAccount = view?.state === 'bound' && view.account.blocked === true
                 && view.account.switchAvailable === true;
             } catch { /* Old/unreachable M: keep the established machine-switch path. */ }
             finally { if (timer) clearTimeout(timer); }
           }
           if (!valid()) return {};
-          const plan = (avoid: ReadonlySet<string>) => groupRelay.plan({ kind: route.agentKind as 'claude-code' | 'codex' | 'pi',
-            model: route.model, providerId: route.groupProviderId,
+          const plan = (avoid: ReadonlySet<string>) => groupRelay.plan({ kind: target.agentKind as 'claude-code' | 'codex' | 'pi',
+            model: target.model, providerId: target.groupProviderId,
             exclude: avoid, reshareKey: reshareKeyForGuest(controller) }).catch(() => null);
           let next = await plan(canChangeAccount ? new Set() : exclude);
           if (canChangeAccount) {
             if (!valid()) return {};
-            if (next?.kind === 'member' && next.agentDeviceId === route.executorDeviceId) {
+            if (next?.kind === 'member' && next.agentDeviceId === target.executorDeviceId) {
               const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude, true);
               if (token) {
-                directSwitchIssued.set(key, { generation: route.generation,
-                  executorDeviceId: route.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });
-                return { token, generation: route.generation };
+                directSwitchIssued.set(key, { generation: target.generation,
+                  executorDeviceId: target.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });
+                return { token, generation: target.generation };
               }
               next = await plan(exclude);
             }
           }
           const canMove = next?.kind === 'member' || (next?.kind === 'local'
-            && options.getMaker().listAvailableAgents().includes(route.agentKind as 'claude-code' | 'codex' | 'pi'));
+            && options.getMaker().listAvailableAgents().includes(target.agentKind as 'claude-code' | 'codex' | 'pi'));
           if (!valid() || !next || !canMove || (next.kind === 'member' && exclude.has(next.memberKey))) return {};
           const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId,
             exclude);
           if (!token) return {};
-          directSwitchIssued.set(key, { generation: route.generation,
-            executorDeviceId: route.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });
-          return { token, generation: route.generation };
+          directSwitchIssued.set(key, { generation: target.generation,
+            executorDeviceId: target.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });
+          return { token, generation: target.generation };
         })().finally(() => { directSwitchPending.delete(key); });
         directSwitchPending.set(key, work);
         return work;
@@ -1690,23 +2069,29 @@ export function installRemoteAgentHost(options: {
               && route.guestDeviceId === delegation.guestDeviceId && route.sessionId === sessionId);
           const routes = sameTaskRoutes
             .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+          const committedRoutes = routes.filter((route) => route.committedAt !== undefined);
+          const uncommittedOtherExecutor = routes.some((route) => route.committedAt === undefined
+            && route.executorDeviceId !== issued.executorDeviceId);
           const live = directRoutes.get(key);
           const location = directTaskContext(controller, sessionId).location;
           if ((live && (live.generation !== issued.generation
               || live.executorDeviceId !== issued.executorDeviceId))
-            || (sameTaskRoutes.length && sameTaskRoutes.at(-1)?.generation !== issued.generation)
+            || (committedRoutes.length && committedRoutes.at(-1)?.generation !== issued.generation)
+            || uncommittedOtherExecutor
             || (location && location.generation !== issued.generation)
             || providerShareOwnerKey() !== ownerScope || getSelfDeviceId() !== ownerDeviceId) {
             throw new Error('Provider share direct assignment changed during switch');
           }
-          if (!live && !location && !routes.length) return issued.confirmed === true;
+          if (!live && !location && !committedRoutes.length) return issued.confirmed === true;
           // Disk is the restart boundary. A failed write leaves the token and
           // live route intact, so this open fails and can retry with the token.
-          for (const route of routes) await usage.markDirectReceiptRouteRevoked(route);
+          // Uncommitted provisional routes on the old executor stay queued for
+          // reconcileDirectJournal to finish revoking once that executor is reachable.
+          for (const route of committedRoutes) await usage.markDirectReceiptRouteRevoked(route);
           if (location && !await usage.markDirectTaskRelayed(location, issued.generation)) {
             throw new Error('Provider share direct assignment changed during switch');
           }
-          void revokeRetiredDirectReceiptRoutes(key, routes);
+          void revokeRetiredDirectReceiptRoutes(key, committedRoutes);
           // A lost open response or local placement write must be able to
           // retry the same handoff after this direct route has been retired.
           directSwitchIssued.set(key, { ...issued, confirmed: true });
@@ -1734,10 +2119,23 @@ export function installRemoteAgentHost(options: {
       sync: handleProviderShareReshare, allows: providerShareReshareAllows },
     captureOwner: captureDataOwnerBroadcastScope,
     isOwnerCurrent: (owner) => isDataOwnerBroadcastScopeCurrent(owner as DataOwnerBroadcastScope),
-    runsRoot: path.join(options.userDataDir, 'remote-agent'),
+    runsRoot,
     log,
   });
   const current = host;
+  guestHomeRetentionSweeper = createGuestHomeRetentionSweeper({
+    runsRoot,
+    readLimits: () => readRemoteAgentLimitsState().value,
+    activeGuestScopes: () => current.activeGuestScopes(),
+    withGuestHomeLock: (guestDirName, fn) => current.withGuestHomeLock(guestDirName, fn),
+    log,
+  });
+  stopLimitsRetentionWatch = onRemoteAgentLimitsChanged(() => {
+    if (host !== current) return;
+    if (effectiveGuestHomeRetentionDays(readRemoteAgentLimitsState().value) !== null) {
+      void guestHomeRetentionSweeper?.trigger();
+    }
+  });
   const purgeMemberControllers = createProviderShareMemberPurger({
     userDataDir: options.userDataDir, usage, current,
     ownerScope: providerShareOwnerKey, ownerDeviceId: getSelfDeviceId,
@@ -1792,6 +2190,10 @@ export function disposeRemoteAgentHost(): void {
   stopDirectGroupWatch = undefined;
   stopDirectSettingsWatch?.();
   stopDirectSettingsWatch = undefined;
+  stopLimitsRetentionWatch?.();
+  stopLimitsRetentionWatch = undefined;
+  guestHomeRetentionSweeper?.dispose();
+  guestHomeRetentionSweeper = undefined;
   stopFastPolicySync?.();
   stopFastPolicySync = undefined;
   setRemoteAgentHandler(null);

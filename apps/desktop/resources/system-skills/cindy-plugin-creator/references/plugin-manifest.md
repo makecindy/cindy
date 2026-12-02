@@ -75,7 +75,11 @@ Desktop 信任来源已经完成的版本选择，不再按 `minCindyVersion` �
 
 `mcpApps.ui` 声明页面资源与工具可见性，完整写法见[§4.23](plugin-interactive-pages.md)。
 
-`agent.hostTools: string[]` 声明插件直接调用的宿主工具组：`history`、`control`、`handoff`、`settings`、`scheduler`、`terminal`、`files`、`storage`、`browser`、`computer`、`ssh`、`docs`、`discovery`、`usage`（只读本机订阅配额，以及本机/同账号已授权电脑的已记录用量、供应商组状态和可见成员信息）。安装/更新确认整体授予该版本的全部已知声明能力，不另存分项批准；未知组保留但当前宿主不支持。UI 与 Node 均使用 `cindy.host.call`，详见[宿主工具调用](plugin-host-tools.md)。
+`agent.hostTools: string[]` 声明插件直接调用的宿主工具组，包括 `history`、`control`、`handoff`、`settings`、`scheduler`、`terminal`、`files`、`storage`、`browser`、`computer`、`ssh`、`docs`、`discovery`、`usage` 和 `github`。
+`usage` 只读本机订阅配额，以及本机和同账号已授权电脑的已记录用量、供应商组状态和可见成员信息。
+`github` 在 Desktop 读取 GitHub PR，并查询或管理本机和同账号电脑的任务关联。
+安装/更新确认整体授予该版本的全部已知声明能力，不另存分项批准。未知组会被保留，是否支持取决于执行宿主。
+UI 与随包 Node 工作进程均使用 `cindy.host.call`，详见[宿主工具调用](plugin-host-tools.md)。
 
 可选 `mcpApps.host` 声明具名视图、原生位置、命令、补全与附件处理提供者、普通设置字段和宿主能力，见[插件界面扩展](plugin-host-ui.md)。
 已安装版本批准有效且插件已启用时，宿主支持的声明直接生效；未知扩展保留为数据，不另存 Host UI 分项批准。
@@ -275,6 +279,7 @@ Host 能力字段。v2 的 `slots` 只用于存量包兼容，新插件不得再
   "idleTimeoutSeconds": 120,           // 可选:按需档空闲关闭时间,30–3600;resident 禁写
   "entries": ["node/build.cjs"],       // 可选 ≤4 条:额外工作进程入口(每入口一个独立进程,调用时用 entry 指名,见 §4.12.1;不能与 entry / 浏览器沙箱 entry / 彼此重复)
   "childSpawn": true,                  // 可选:worker 可请宿主代启申报入口的原样 stdio 子进程(见 §4.12.4;详情页单列一行)
+  "inheritEnv": true,                  // 可选:全量继承宿主已有环境,可能含密钥;默认关闭,安装与扩权更新时披露(见 §4.12)
   "secretBindings": [{                 // 可选 1–4 条:safeStorage 持久化凭证按方法临时注入 Worker
     "key": "mail_code",                // 插件内唯一,小写字母开头,1–32 位小写/数字/下划线;禁用宿主保留键(见 §2.1)
     "label": "邮箱授权码",             // 详情页与设置页展示名
@@ -438,6 +443,20 @@ UI 保留。检查、字段绑定、保存状态和恢复都在主机
 `media_request` 要走现有安装或更新审批。使用此能力时通过
 `minCindyVersion` 声明已验证的最低版本；运行时仍须处理旧版不支持响应，不能把权限拒绝
 或账号失效当成不支持而绕过。
+
+### Agent 可操作的插件设置
+
+用 `agentSettings` 显式声明 Agent 可以发现的设置。每项通过 `key` 标识，`scope` 为 `device` 或 `account`，`readTool` 和可选的 `updateTool` 引用清单中已声明的工具。
+
+```json
+{
+  "agentSettings": [
+    { "key": "digest", "scope": "device", "readTool": "read_digest", "updateTool": "update_digest" }
+  ]
+}
+```
+
+读取工具接收 `{ key }`，返回 `{ value, revision }`。只读设置可省略版本。更新工具接收 `{ key, value, revision }`，与设置页复用保存路径，在同一事务中核对版本、修改指定项，并返回 `{ ok: true, value, revision }`，其中值和新版本必须来自本次提交。版本冲突返回 `{ ok: false, errorCode: "SETTING_REVISION_CHANGED" }`。设置值使用 JSON，密码、令牌与连接凭证沿用受保护的连接流程。
 
 ### GitHub Release updates for locally installed plugins
 

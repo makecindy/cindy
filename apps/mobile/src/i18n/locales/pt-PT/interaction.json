@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "Instalar",
+    "installSourceUnverified": "Este computador não indicou o repositório deste mercado personalizado, por isso não é possível instalar a partir do telemóvel. Pode atualizar a Cindy nesse computador, atualizar este mercado e pedir ao Agent para tentar novamente; aqui só pode recusar. Para instalar, confirme no computador.",
     "mcpComplete": "Concluído",
     "mcpCancel": "Cancelar",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "Introduza pelo menos {{count}} caracteres.",
       "tooLong": "Introduza no máximo {{count}} caracteres."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Ignorada",
+    "answeredByCollaborator": "Respondido por outro membro",
+    "answeredByCollaboratorNamed": "Respondido por {{name}}",
+    "partiallyAnswered": "Parcialmente respondido ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Responder agora",
+    "cancelFollowUp": "Cancelar",
+    "sendFollowUp": "Enviar resposta",
+    "followUpDisclaimer": "Esta pergunta expirou. A sua resposta será enviada como uma nova mensagem com a pergunta original para que o Agent verifique se ainda se aplica.",
+    "answeredByOwner": "Respondido pelo proprietário",
+    "closeAllAsync": "Fechar tudo",
+    "jumpToSourceImages": "Ver imagens relacionadas",
+    "jumpToSourceContext": "Ir para a pergunta original",
+    "followedUpBelow": "Respondido abaixo",
+    "followUpSending": "A enviar resposta…",
+    "addFollowUp": "Complementar"
   },
   "kinds": {
     "permission": {
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "Introduzir uma definição no seu computador"
   },
   "inputHandoff": {
+    "refreshVerification": "Atualizar código QR",
     "originWarning": {
       "insecure": "Esta página não usa uma ligação segura. O que introduzir pode ser lido por terceiros.",
       "ip-address": "Esta página usa um endereço IP em vez de um domínio. Certifique-se de que é o site esperado.",

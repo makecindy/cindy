@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 流式正文匀速放出的回归（DESIGN.md §14.4 Stream pacing）。
+ * 流式正文匀速放出的回归（docs/design-rules/chat-surfaces.md「Stream pacing」）。
  *
  * 测试价值
  * - 生产入口与可观察结果：StreamingRevealBuffer（放出算法）与真实 MarkdownRenderer

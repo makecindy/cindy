@@ -1,33 +1,30 @@
-import es from '../renderer/i18n/locales/es/common.json';
-import fr from '../renderer/i18n/locales/fr/common.json';
-import de from '../renderer/i18n/locales/de/common.json';
-import ptPT from '../renderer/i18n/locales/pt-PT/common.json';
-import ptBR from '../renderer/i18n/locales/pt-BR/common.json';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type SupportedLocale } from './locale.js';
-import en from '../renderer/i18n/locales/en/common.json';
-import zhCN from '../renderer/i18n/locales/zh-CN/common.json';
-import zhTW from '../renderer/i18n/locales/zh-TW/common.json';
-import ja from '../renderer/i18n/locales/ja/common.json';
-import ko from '../renderer/i18n/locales/ko/common.json';
-import zhHantLzh from '../renderer/i18n/locales/zh-Hant-x-lzh/common.json';
-import zhHansLzh from '../renderer/i18n/locales/zh-Hans-x-lzh/common.json';
 export { verifiedOwnerRequestText } from '@cindy/maker-shared/auto-review-intent';
 
-// Keep every historical dialect readable: persisted receipts are verified byte-for-byte.
-const FORWARDED_REQUEST_COPY = {
-  'es': es.forwardedRequest,
-  'fr': fr.forwardedRequest,
-  'de': de.forwardedRequest,
-  'pt-PT': ptPT.forwardedRequest,
-  'pt-BR': ptBR.forwardedRequest,
-  en: en.forwardedRequest,
-  'zh-CN': zhCN.forwardedRequest,
-  'zh-TW': zhTW.forwardedRequest,
-  ja: ja.forwardedRequest,
-  ko: ko.forwardedRequest,
-  'zh-Hant-x-lzh': zhHantLzh.forwardedRequest,
-  'zh-Hans-x-lzh': zhHansLzh.forwardedRequest,
-} satisfies Record<SupportedLocale, typeof en.forwardedRequest>;
+/** The four localized strings a forwarded-request receipt is built from. */
+export interface ForwardedRequestCopy {
+  sourcePresent: string;
+  sourceMissing: string;
+  userPrefix: string;
+  agentPrefix: string;
+}
+
+/** Keep every historical dialect readable: persisted receipts are verified byte-for-byte. */
+export type ForwardedRequestCopyTable = Record<SupportedLocale, ForwardedRequestCopy>;
+
+// Importing the 13 catalogs here typed every one of their ~19k keys into every consumer of this
+// widely shared module (Desktop main typecheck OOM, 2026-11-30). The host that owns the catalogs
+// installs the four strings instead; until it does, formatting refuses to guess.
+let installedCopyTable: ForwardedRequestCopyTable | null = null;
+
+export function setForwardedRequestCopyTable(table: ForwardedRequestCopyTable): void {
+  installedCopyTable = table;
+}
+
+function copyTable(): ForwardedRequestCopyTable {
+  if (!installedCopyTable) throw new Error('forwarded-request copy table is not installed');
+  return installedCopyTable;
+}
 
 /** Host-owned source evidence. It describes authorship, never execution permission. */
 export interface ForwardedRequestSource {
@@ -88,7 +85,7 @@ export function formatForwardedRequest(source: ForwardedRequestSource, supplemen
 }
 
 function formatReceiptDialect(source: ForwardedRequestSource, supplement: string, locale: SupportedLocale): string {
-  const copy = FORWARDED_REQUEST_COPY[locale];
+  const copy = copyTable()[locale];
   return [
     source.userText === null ? copy.sourceMissing : copy.sourcePresent,
     `${copy.userPrefix}${JSON.stringify(source.userText ?? '')}`,
@@ -103,7 +100,7 @@ export function matchesForwardedRequest(source: ForwardedRequestSource, body: st
   const lines = body.split('\n');
   if (lines.length !== 3) return false;
   return SUPPORTED_LOCALES.some(locale => {
-    const prefix = FORWARDED_REQUEST_COPY[locale].agentPrefix;
+    const prefix = copyTable()[locale].agentPrefix;
     // Pre-localization hosts used a lowercase Chinese prefix. Keep their exact bodies valid.
     const legacyPrefix = locale === 'zh-CN' ? 'agent补充：' : null;
     const matchedPrefix = lines[2].startsWith(prefix) ? prefix
@@ -119,7 +116,7 @@ export function matchesForwardedRequest(source: ForwardedRequestSource, body: st
       const legacySource = source.userText === null
         ? '[来源] 未找到可核验的用户原话。'
         : '[来源] 用户原话由宿主从已接收的输入原样保留。';
-      return [legacySource, `${FORWARDED_REQUEST_COPY['zh-CN'].userPrefix}${JSON.stringify(source.userText ?? '')}`,
+      return [legacySource, `${copyTable()['zh-CN'].userPrefix}${JSON.stringify(source.userText ?? '')}`,
         `${legacyPrefix}${JSON.stringify(supplement)}`].join('\n') === body;
     } catch { return false; }
   });

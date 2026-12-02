@@ -20,7 +20,10 @@ import { installSessionTurnObserver } from '../sessionTurnObserver.js';
 
 type Observer = { beforeProviderStart: (turnGeneration: number) => Promise<void>; onDispatching?: () => void };
 
-function setup(fields: { remoteHostId?: string | null; agentDeviceId?: string | null }) {
+function setup(
+  fields: { remoteHostId?: string | null; agentDeviceId?: string | null },
+  healStaleProviderRoute: (sessionId: string, model: string, providerId: string) => Promise<boolean> = async () => false,
+) {
   let observer: Observer | null = null;
   const session = {
     id: 's1',
@@ -37,6 +40,7 @@ function setup(fields: { remoteHostId?: string | null; agentDeviceId?: string | 
   const deps = {
     beforeLocalProviderStart: vi.fn(async () => undefined),
     silentStopTurnLeaseGate: { supersede: vi.fn(), schedule: vi.fn(), supersedeOwnedBy: vi.fn() },
+    healStaleExplicitProviderRoute: vi.fn(healStaleProviderRoute),
     sessionTurnLeaseTracker: { markTurnStarted: vi.fn(async () => undefined), markTurnEnded: vi.fn(async () => undefined) },
     providerTurnLeaseId: (instanceId: string, generation: number) => `${instanceId}:${generation}`,
     log: { debug: vi.fn() },
@@ -68,6 +72,26 @@ describe('installSessionTurnObserver provider precheck', () => {
     expect(() => dispatch()).toThrow('permission changed');
   });
 
+  it('heals a stale builtin provider binding before resuming the turn', async () => {
+    h.verdict
+      .mockResolvedValueOnce({ kind: 'reroute', providerId: 'opencode-go', reason: 'stale-explicit-provider' })
+      .mockResolvedValueOnce({ kind: 'pass' });
+    const heal = vi.fn(async () => true);
+    const { deps, start } = setup({}, heal);
+    await expect(start()).resolves.toBeUndefined();
+    expect(heal).toHaveBeenCalledWith('s1', 'some-model', 'opencode-go');
+    expect(h.verdict).toHaveBeenCalledTimes(2);
+    expect(deps.sessionTurnLeaseTracker.markTurnStarted).toHaveBeenCalledWith('s1', 'i1:1');
+  });
+
+  it('rejects a stale builtin provider binding when the safe reroute cannot be written', async () => {
+    h.verdict.mockResolvedValue({ kind: 'reroute', providerId: 'opencode-go', reason: 'stale-explicit-provider' });
+    const { deps, start } = setup({});
+    await expect(start()).rejects.toMatchObject({ message: expect.stringContaining('magpie-2e446a11') });
+    expect(deps.healStaleExplicitProviderRoute).toHaveBeenCalledWith('s1', 'some-model', 'opencode-go');
+    expect(deps.sessionTurnLeaseTracker.markTurnStarted).not.toHaveBeenCalled();
+  });
+
   it('still rejects a local session whose explicit source is gone from this computer', async () => {
     const { deps, start } = setup({});
     await expect(start()).rejects.toMatchObject({ message: expect.stringContaining('magpie-2e446a11') });
@@ -97,6 +121,19 @@ describe('installSessionTurnObserver provider precheck', () => {
     h.verdict.mockResolvedValue({ kind: 'reroute', providerId: 'paid', reason: 'payment-required' });
     const rerouted = setup({ agentDeviceId: 'device-2' });
     await expect(rerouted.start()).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+
+  // BYOK v3 (docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md): a task already bound to a
+  // supplier model that the upstream has since locked is stopped at send with apply-upstream wording,
+  // not the payment wording, before any turn starts.
+  it('stops a send to a supplier model that requires an upstream application', async () => {
+    h.verdict.mockResolvedValue({ kind: 'reject', reason: 'upstream-application-required' });
+    const rejected = setup({});
+    await expect(rejected.start()).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+      message: expect.stringContaining('apply for access'),
+    });
+    expect(rejected.deps.sessionTurnLeaseTracker.markTurnStarted).not.toHaveBeenCalled();
   });
 
   it('lets a shared-provider run send even when this account marks the model requires_payment', async () => {

@@ -17,7 +17,11 @@ import { ClaudeCodeAgent } from '@cindy/maker-core/agents/claude-code';
 import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { Maker, PiAgent } from '@cindy/maker-core';
-import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
+import { scanPiCustomizations } from '@cindy/maker-core/customization-scanner';
+import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
+import { installPluginEnginesCore } from '../../../desktop/src/main/maker-host/acpHostCore.js';
+import { builtinAgentKindOrNull } from '../../../desktop/src/main/maker-host/engineKind.js';
+import { createPluginEngineSkillLister } from '../../../desktop/src/main/maker-host/pluginEngineSkills.js';
 
 import { hasClaudeNativeLogin } from '../../../desktop/src/main/maker-host/claude-native-auth.ts';
 import { peekClaudeCliLoginStatus } from '../../../desktop/src/main/maker-host/claude-native-cli-status.js';
@@ -28,7 +32,7 @@ import { getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from '../out
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import { removeLegacyCodexAuthAlias } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
 import { codexSharedAuthLinkUnavailableReason } from '../../../desktop/src/shared/codexAuthReason.js';
-import { commitHostCodexDisconnectBoundary, detachSuppressedLegacyCodexHardlink, readHostCodexInvalidation, readHostCodexRecoveryRequirement } from './codex-invalidation.js';
+import { commitHostCodexDisconnectBoundary, detachSuppressedLegacyCodexHardlink, readHostCodexDisconnectReason, readHostCodexInvalidation, readHostCodexRecoveryRequirement } from './codex-invalidation.js';
 import { createHostCodexSystemLogin, detectHostCodexCredentialScope, resolveHostSystemCodexAuthPath } from './codex-system-login.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, isAnthropicWireModel } from '../../../desktop/src/main/maker-host/claude-gateway-config.js';
 import { createPiAuthAdapter } from '../../../desktop/src/main/maker-host/pi-auth.js';
@@ -41,8 +45,9 @@ import { createHostPiNativeProviders } from './pi-native-providers.js';
 import type { HostSharedGlobalSkills } from './shared-global-skills.js';
 import { spawnHostPiSubagentRunner } from './pi-subagent-runner.js';
 import { createHostPiPackages } from './pi-packages.js';
+import { createHostPiKernelManager } from './pi-kernel.js';
 import { deriveAvailableModels, refreshCatalogDerivedModels, resolveModelContextProviderId, resolvePiGatewayDescriptorProviderId, resolvePiRuntimeModelDescriptor } from '../../../desktop/src/main/maker-host/catalog-to-descriptors.js';
-import { DESKTOP_CAPABILITY_ROUTING_POLICY } from '../../../desktop/src/main/maker-host/capability-routing.js';
+import { DESKTOP_CAPABILITY_ROUTING_POLICY, withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.js';
 import { createCodexCapabilityRouting } from '../../../desktop/src/main/maker-host/codexCapabilityRouting.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { createClaudeModelResolvers, createCodexModelResolvers, createPiModelResolvers } from '../../../desktop/src/main/maker-host/engineModelResolvers.js';
@@ -58,14 +63,16 @@ import type { createHostCodexRuntime } from './codex-runtime.js';
 import type { createHostClaudeProxyRuntime } from './claude-proxy-runtime.js';
 import { createHostModelContext } from './model-context.js';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.js';
+import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
-import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import type { createHostSessionReader } from './companion-assembly.js';
+import { assertHostTaskExecutionSupported } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
-import { captureKnownFileBefore, noteOpaqueTurnChange } from '../../../desktop/src/main/turn-change-set/store.js';
+import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
 import { readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -104,6 +111,9 @@ export interface HostAgentGraphOptions {
   piBinaryPath?: string;
   makerMemory?: MakerMemoryManager;
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
+  companion?: ReturnType<typeof createHostCompanionStart>;
+  orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
+  readSessionForRun?: ReturnType<typeof createHostSessionReader>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
   isSessionInTurn?: (id: string) => boolean;
   /** The window's MCP duplicate choices for Claude (mcp-duplicate-choices.ts), as the desktop constructor. */
@@ -120,6 +130,8 @@ export interface HostAgentGraphOptions {
   getManagedSkills?: AgentDeps['getManagedSkills'];
   /** Directory holding the bundled harnesses, including `ripgrep-bin`. Defaults to the Host layout. */
   harnessRoot?: string;
+  /** Host application version reported to plugin ACP engines during initialize. */
+  appVersion?: string;
   /** The account gateway's rejected-key report (model-access.ts), for the one-shot review requests. */
   reportGatewayKeyRejected?: (key: string) => void;
   /** The account realm (main.ts), as the desktop's getActiveAuthRealm for the Codex token reader. */
@@ -131,6 +143,12 @@ export interface HostAgentGraphOptions {
   /** Shared global Skill preparation (agent/shared-global-skills.ts, release table row 25): before
    * each Claude CLI start (the desktop's Claude getAuthEnv) and before local Pi (piNativeProviders). */
   sharedGlobalSkills?: Pick<HostSharedGlobalSkills, 'ensureSharedGlobalSkills' | 'beforeClaudeLaunch'> | null;
+  /** Expands a Smart Routing auxiliary ref (`route:<id>`) into local catalog pins. */
+  expandRouteRef?: (routeId: string) => string[];
+  /** Resolves a Smart Routing Claude subagent route (`route:<id>`) into local CC candidate pairs. */
+  subagentRouteMembers?: (routeId: string) => readonly { providerId: string; model: string }[];
+  /** CDN base used by Host Pi kernel management; kept separate from the model gateway. */
+  piKernelOfficialBaseUrl?: string;
 }
 
 /** The desktop's Claude getAuthEnv opens with the shared Skill preparation; the Host adapter keeps its own body. */
@@ -507,10 +525,10 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         // The desktop's codexRecoveryRequiredErrorState.
         if (recovery) return { authenticated: false, errorReason: recovery.reason, credentialScope: recovery.credentialScope };
         if (opts?.credentialMode === 'oauth-bearer') {
-          // As the desktop's oauth-bearer readState: the local file's own reason, else the
-          // shared-link reason when the system login is signed in but unreachable, else no_oauth.
           const local = native ?? await readCodexLocalAuthState(codexHome);
-          return { authenticated: false, errorReason: (local.authenticated ? undefined : local.errorReason) ?? sharedLinkReason ?? 'no_oauth' };
+          const localReason = local.authenticated ? undefined
+            : local.errorReason ?? readHostCodexDisconnectReason(codexHome, systemAuthPath);
+          return { authenticated: false, errorReason: localReason ?? sharedLinkReason ?? 'no_oauth' };
         }
         return { authenticated: false, errorReason: native?.errorReason ?? sharedLinkReason ?? 'oauth_not_bound' };
       }
@@ -601,6 +619,42 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
   return adapter;
 }
 
+export function createHostMakerLifecycleHooks(
+  startOptions: ReturnType<typeof createHostStartOptions>,
+  options: Pick<HostAgentGraphOptions, 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun'>,
+) {
+  return explicitPorts<MakerDeps['lifecycleHooks']>({
+    beforeTurn: applyProjectDirectoriesForTurn,
+    prepareStartOptions: async (id, opts) => {
+      const row = await options.readSessionForRun?.(id, { allowInactive: true });
+      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady || row.groupReady);
+      await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
+      await startOptions.prepareStartOptions(id, opts);
+    },
+    onBeforeStart: startOptions.onBeforeStart,
+    onStartFailed: startOptions.onStartFailed,
+    onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
+    // Codex product prompt delivery, persisted on the task row as on the desktop.
+    getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
+    onCodexProductPromptDelivery: async ({ sessionId, historyHasProductPrompt }) => {
+      await writeCodexHistoryHasProductPrompt(sessionId, historyHasProductPrompt);
+    },
+    onClose: async (id, startOptionsSnapshot, close) => {
+      await startOptions.onClose(id, startOptionsSnapshot);
+      options.claudeProxy?.closeSession(id);
+      try { await options.codexRuntime?.closeSession(id); }
+      finally { await options.onSessionClose?.(id, close); }
+    },
+    onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
+      await options.companion?.started(id);
+      await options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+    } : undefined,
+    // Lets onClose skip what a transient rebuild must keep (temporary attachments, the worktree pool);
+    // the Host's onClose has none of those (it clears pricing and releases the lease, which the desktop
+    // also does on every close), and those rebuilds still close with the reason runtime-refresh.
+    isTransientCloseRequest: undefined,
+  });
+}
 
 export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const mcpProviders = options.mcpProviders ?? [];
@@ -624,7 +678,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const autoReview = createHostAutoReview({
     userDataDir: options.userDataDir, getMaker: () => maker, gateway: options.gateway,
     reportGatewayKeyRejected: options.reportGatewayKeyRejected, providerConfig: config,
-    bridge: () => options.codexRuntime?.subscriptions.bridge ?? null, logger: LOGGER,
+    bridge: () => options.codexRuntime?.subscriptions.bridge ?? null,
+    expandRouteRef: options.expandRouteRef,
+    logger: LOGGER,
   });
   const piAuth = bindAuthOwner(createPiAuthAdapter({
     subscriptionAccountKind,
@@ -647,7 +703,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   });
   // The desktop start hook's steps that apply to a task the Host runs (start-options.ts).
   const startOptions = createHostStartOptions({
-    modelContext, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
+    modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,
     // Engines read these lists at start; refresh them against the catalog just applied.
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
@@ -672,6 +728,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     userDataPath: () => options.userDataDir,
     ripgrepCandidates: key => [path.join(harnessRoot, 'ripgrep-bin', key)],
     codexBinaryPath: () => codexBinaryPath,
+    ...(options.subagentRouteMembers ? { subagentRouteMembers: options.subagentRouteMembers } : {}),
   });
   // Without an account gateway the Host keeps the endpoint unset, as before.
   const hostEndpoint = (() => options.gateway?.endpoint || undefined) as () => string;
@@ -699,6 +756,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     // As the desktop's getPluginRegistry(): the owner's registry, read at each check.
     createDesktopInputShellGuardHooks(() => createPluginRegistry().isEnabled('computer'), LOGGER),
   );
+  const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
   const agent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
     ...PORTS_ONLY_CODEX_READS,
     ...PORTS_ONLY_PI_READS,
@@ -727,8 +785,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       readGatewayKey: () => options.gateway?.credential ?? null,
       listProviderViews: () => config.publicViews(Boolean(options.gateway?.credential)),
     }),
-    // Skills the user disabled in Cindy, from the profile's activation preferences.
-    getDisabledSkillPaths: readDisabledSkillPaths,
+    // Skills the user disabled in Cindy, plus host-suppressed desktop-driver Skills.
+    getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
     // The native recovery topic is only published by the Desktop assembly.
     nativeRecoveryObserver: undefined,
     getGhostRosterPrompt: options.getGhostRosterPrompt,
@@ -790,7 +848,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           readAuthRealm: () => options.readAuthRealm?.() ?? null,
         }),
         ...codexModelResolvers,
-        getDisabledSkillPaths: readDisabledSkillPaths,
+        getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
         getManagedSkills: options.getManagedSkills,
         // A getter, as on the desktop: evaluated after the MCP bridge is prepared.
         get capabilityRouting() { return codexCapabilityRouting.capabilityRouting(); },
@@ -849,8 +907,13 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   // profile; the Pi bridge writes the file and the runtime reads it back.
   const piNativeCompatOverrides = createPiNativeCompatOverridesStore({ app: { getPath: () => options.userDataDir } });
   // As the desktop (pi-host.ts, maker-host/index.ts): Pi packages from this profile's pi-package-home.
+  const piKernel = createHostPiKernelManager(options.userDataDir, {
+    officialBaseUrl: options.piKernelOfficialBaseUrl,
+    current: () => options.piBinaryPath,
+  });
   const piPackages = createHostPiPackages({ userDataDir: options.userDataDir, piBinaryPath: options.piBinaryPath ?? null });
   const piNativeProviders = createHostPiNativeProviders({
+    getCatalog: () => modelContext.getRoutingCatalog(),
     userDataDir: options.userDataDir, piBinaryPath: options.piBinaryPath ?? null, endpoint: engineEndpoint,
     claudeProxy, providerConfig: config,
     ensureSharedGlobalSkills: () => options.sharedGlobalSkills?.ensureSharedGlobalSkills() ?? Promise.resolve(),
@@ -998,36 +1061,39 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     storage: options.storage,
     // Starting the agent on another computer of the account (B5): the Host refuses device tasks at entry.
     startDeviceAgentSession: undefined,
-    lifecycleHooks: explicitPorts<MakerDeps['lifecycleHooks']>({
-      beforeTurn: applyProjectDirectoriesForTurn,
-      prepareStartOptions: startOptions.prepareStartOptions,
-      onBeforeStart: startOptions.onBeforeStart,
-      onStartFailed: startOptions.onStartFailed,
-      onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
-      // Codex product prompt delivery, persisted on the task row as on the desktop.
-      getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
-      onCodexProductPromptDelivery: async ({ sessionId, historyHasProductPrompt }) => {
-        await writeCodexHistoryHasProductPrompt(sessionId, historyHasProductPrompt);
-      },
-      onClose: async (id, startOptionsSnapshot, close) => {
-        await startOptions.onClose(id, startOptionsSnapshot);
-        options.claudeProxy?.closeSession(id);
-        try { await options.codexRuntime?.closeSession(id); }
-        finally { await options.onSessionClose?.(id, close); }
-      },
-      // The desktop marks Orca MCP hydration and Orca workers and settles a teammate's runtime snapshot
-      // here; the Host runs neither (send-preflight).
-      onStartSucceeded: undefined,
-      // Lets onClose skip what a transient rebuild must keep (temporary attachments, the worktree pool);
-      // the Host's onClose has none of those (it clears pricing and releases the lease, which the desktop
-      // also does on every close), and those rebuilds still close with the reason runtime-refresh.
-      isTransientCloseRequest: undefined,
-    }),
+    lifecycleHooks: createHostMakerLifecycleHooks(startOptions, options),
     logger: LOGGER,
     // Pi and Codex sessions read the tool-loop reviewer from Maker, as on the desktop.
     toolLoopReviewer: autoReview.toolLoopReviewer,
     makerMemory: options.makerMemory,
   }));
+  // Plugin-provided ACP engines (docs/plans/acp-plugin-bridge.md): registered only once an
+  // enabled, approved plugin provides a harness; built-in engines stay untouched either way.
+  const listPluginEngineSkills = createPluginEngineSkillLister({
+    listManagedSkills: () => options.getManagedSkills?.() ?? Promise.resolve([]),
+    // SkillHub discovery isolation is M2 (release table section 4), matching Claude/Codex/Pi above;
+    // once M2 adds Host's isolated customization scanner, wire it here too.
+    scanCustomizations: (_engine, scanOpts) => scanPiCustomizations(scanOpts),
+    readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+  });
+  const disposePluginEngines = installPluginEnginesCore({
+    maker,
+    logger: LOGGER,
+    appVersion: options.appVersion ?? hostRuntimeLayout().version,
+    mcpProviders,
+    makerMemory: options.makerMemory,
+    turnChangeCapture: {
+      beforeKnownFileWrite: captureKnownFileBefore,
+      recordKnownFilePreimage,
+      noteOpaqueWrite: noteOpaqueTurnChange,
+    },
+    getGhostRosterPrompt: options.getGhostRosterPrompt,
+    listSessionSkills: listPluginEngineSkills,
+    preparePiExtraSpawnConfig: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
+    reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
+    getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
+    getMcpToolApprovalEvidence: undefined,
+  });
   // As the desktop (register.ts): when the loopback proxy sees Claude's native Auto classifier
   // fail, the task stays on Auto and its later approvals go to the Cindy reviewer above.
   // The latest graph owns the process-wide listener.
@@ -1057,14 +1123,19 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   // verified window of a route, as in Desktop; the learned Pi cache
   // compatibility of this profile; and the Codex runtime's native history.
   const contextRecovery = {
-    resolveVerifiedWindow: (agentKind: string, modelId: string, providerId: string | null | undefined) =>
-      startOptions.resolveConfiguredContextWindow(getActiveCatalog(), dbToMakerAgentKind(agentKind), providerId, modelId, undefined, 'required'),
+    resolveVerifiedWindow: (agentKind: string, modelId: string, providerId: string | null | undefined) => {
+      const builtin = builtinAgentKindOrNull((agentKind === 'cc' ? 'claude-code' : agentKind) as EngineKind);
+      if (!builtin) return null;
+      return startOptions.resolveConfiguredContextWindow(getActiveCatalog(), builtin, providerId, modelId, undefined, 'required');
+    },
     async resolveHandoffWindow(sessionId: string, route: {
       agentKind: string; model: string; providerId: string | null; agentDeviceId?: string | null;
     }) {
       if (route.agentDeviceId) return null;
+      const builtin = builtinAgentKindOrNull((route.agentKind === 'cc' ? 'claude-code' : route.agentKind) as EngineKind);
+      if (!builtin) return null;
       return startOptions.resolveConfiguredContextWindow(
-        getActiveCatalog(), dbToMakerAgentKind(route.agentKind), route.providerId, route.model,
+        getActiveCatalog(), builtin, route.providerId, route.model,
         await startOptions.readStoredSessionContextWindowBudget(sessionId), 'required',
       );
     },
@@ -1081,8 +1152,12 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     readStoredSessionContextWindowBudget: startOptions.readStoredSessionContextWindowBudget,
     contextWindowBudgetChangesEffectiveWindow: startOptions.contextWindowBudgetChangesEffectiveWindow,
   };
-  return { maker, agent, codex, pi, gatewayRestart, capabilitiesByAgent, instances: agents, autoReview, piPackages,
-    contextRecovery, modelWindow,
+  const hasEngine = (kind: EngineKind): boolean => {
+    if (kind !== 'acp') return Boolean(agents[kind]);
+    try { maker.getCapabilities('acp'); return true; } catch { return false; }
+  };
+  return { maker, agent, codex, pi, gatewayRestart, capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
+    contextRecovery, modelWindow, disposePluginEngines, hasEngine,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     agents: Object.keys(agents) as AgentKind[] };
 }

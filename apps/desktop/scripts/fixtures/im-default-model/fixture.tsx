@@ -59,6 +59,7 @@ void mountPage({
       deviceLink: {
         listDevices: async () => ({ devices: [] }),
         onPresenceChanged: subscription('presence'),
+        onStatusChanged: subscription('status'),
         onControlTargetChanged: subscription('controlTarget'),
       },
       maker: {

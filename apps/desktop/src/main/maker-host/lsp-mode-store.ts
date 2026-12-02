@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { desktopMakerLogger } from './logger-adapter.js';
-import { createOverrideSettingsFile } from './override-settings-file.js';
+import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './settings-inspection.js';
 
 const log = desktopMakerLogger.child('lsp-mode-store');
@@ -96,3 +96,6 @@ const cloudStore = createOverrideSettingsFile<LspModeSettings>({
 });
 cloudStore.onChanged(() => { cached = null; });
 export function getLspSettingsStore() { return cloudStore; }
+
+/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
+export const lspModePortableSettings = portableOverrideSettings(cloudStore);

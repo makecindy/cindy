@@ -1,3 +1,8 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import * as ownerContext from '../../ownerContext';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -90,6 +95,88 @@ const validParams = {
   providerId: null,
 };
 
+// Unit, double-Desktop restart reproduction: existing relocation tests keep one registry
+// alive. Exercise the registered pick/query handlers and send-time apply with a new
+// registry reading the same owner file. A second choice replaces the first across restart.
+it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
+  'restores only the last remote picker choice after restart (%s)',
+  async (change) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-model-choice-'));
+    let owner = 'owner-1';
+    const getOwner = vi.spyOn(ownerContext, 'activeDataOwnerId').mockImplementation(() => owner);
+    const getPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((name) => path.join(root, owner, name!));
+    const store = testModelChoiceStore(() => owner);
+    const registry = () => createPendingAgentSwitchRegistry(store);
+    const row = makeRow({ agentKind: 'pi', model: 'model-a', providerId: 'a', agentDeviceId: 'computer-b', sdkSessionId: null });
+    let remoteGrant = true;
+    // An old directory still lists B while the authoritative host grant is revoked.
+    const probe = vi.fn(async (_device: string, _agent: string, _model: string, _provider: string | null, options?: { live: true }) => {
+      if (options?.live && !remoteGrant) throw new Error('remote access revoked');
+    });
+    const current = () => {
+      const pendingSwitches = registry();
+      const { deps } = makeDeps({
+        pendingSwitches, getSessionRow: async () => row,
+        assertAgentDeviceRouteUsable: probe,
+        selectSameAgentModel: async (sessionId, intent, apply) => {
+          if (apply) {
+            row.model = intent.model;
+            row.providerId = intent.providerId ?? null;
+          } else {
+            await pendingSwitches.set(sessionId, {
+              ...intent, targetAgentDeviceId: row.agentDeviceId!, rememberRemoteSelection: true,
+            });
+          }
+          return { deferred: !apply };
+        },
+      });
+      const ipc = new IpcHarness();
+      registerMakerSessionAgentSwitchHandler(ipc, deps);
+      return { ipc, deps, pendingSwitches };
+    };
+    const pick = (ipc: IpcHarness, deviceId: string, model: string, provider: string) =>
+      ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, row.id, 'pi', model, provider, undefined, undefined, { agentDeviceId: deviceId });
+    const read = (ipc: IpcHarness) => ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, row.id);
+    try {
+      const first = current();
+      await pick(first.ipc, 'computer-b', 'model-b1', 'b');
+      const deviceId = change === 'another-computer' ? 'computer-c' : 'computer-b';
+      await pick(first.ipc, deviceId, 'model-b2', 'b');
+      if (change === 'canceled') await first.pendingSwitches.clear(row.id);
+
+      owner = 'owner-2';
+      expect(await read(first.ipc)).toBeNull();
+      owner = 'owner-1';
+      const restarted = current();
+      expect(row.model).toBe('model-a');
+      if (change === 'canceled') {
+        expect(await read(restarted.ipc)).toBeNull();
+        return;
+      }
+      expect(await read(restarted.ipc)).toMatchObject({ model: 'model-b2', providerId: 'b', agentDeviceId: deviceId });
+      remoteGrant = false;
+      await expect(applyPendingAgentSwitchIfIdle(restarted.deps, row.id)).rejects.toThrow('remote access revoked');
+      expect(row.model).toBe('model-a');
+      expect(restarted.deps.closeSession).not.toHaveBeenCalled();
+      expect(restarted.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+      expect(restarted.deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+      remoteGrant = true;
+      await applyPendingAgentSwitchIfIdle(restarted.deps, row.id);
+      expect(probe).toHaveBeenLastCalledWith(deviceId, 'pi', 'model-b2', 'b', { live: true });
+      if (change === 'another-computer') {
+        expect(restarted.deps.applyAgentSwitchToDb).toHaveBeenCalledOnce();
+      } else {
+        expect(row.model).toBe('model-b2');
+      }
+      expect(await read(current().ipc)).toBeNull();
+    } finally {
+      getOwner.mockRestore();
+      getPath.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 describe('manual SWITCH_SESSION_AGENT takeover', () => {
   // Unit, PR #12422: the registered IPC handler must retire a reconnect before
   // it can run while the picker waits on the send lock. Existing validation
@@ -177,6 +264,102 @@ it.each([
   expect(boundary).toMatchObject({ fromProviderId: 'openai-sub-aaaaaaaa', toProviderId: 'openai-sub-bbbbbbbb', resumed: false });
   expect(boundary).not.toHaveProperty('toAgentDeviceId');
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
+});
+
+// PR #13634 review, unit: a Smart Routing account source can move a task to another account of the
+// same provider with engine, model and computer unchanged. The old same-engine no-op kept the native
+// session owned by the old account. Exercise the real transaction: it must close that session, never
+// reuse a parked one, and bind the new account after the route commits but before the fresh start.
+it('rebuilds a same-engine route when Smart Routing moves the task to another local account', async () => {
+  let row = makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', agentDeviceId: null });
+  const order: string[] = [];
+  const { deps, calls } = makeDeps({
+    getSessionRow: vi.fn(async () => ({ ...row })),
+    findParkedEngineSession: vi.fn(async () => ({ sdkSessionId: 'old-account-history', watermarkCreatedAt: 1, watermarkRowid: 1 })),
+    applyAgentSwitchToDb: vi.fn(async (_id, patch) => { order.push('db'); row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+    bootstrapSwitchedSession: vi.fn(async () => { order.push('bootstrap'); }),
+  });
+  const commit = vi.fn(async () => { order.push('bind-account'); });
+  const result = await performSessionAgentSwitch(deps, {
+    ...validParams, model: 'gpt-5.5', providerId: 'openai', applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, commit },
+  });
+  expect(result).toMatchObject({ switched: true, engineReady: true });
+  expect(calls[0]).toBe('close');
+  expect(deps.findParkedEngineSession).not.toHaveBeenCalled();
+  expect(row).toMatchObject({ providerId: 'openai', model: 'gpt-5.5', sdkSessionId: null });
+  expect(order).toEqual(['db', 'bind-account', 'bootstrap']);
+  expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
+});
+
+// Unit, PR #14279: the local Worker switch uses an async admission guard. The existing
+// successful handoff only covers a caller that stays authorized while reading history.
+it('leaves the old runtime and account binding intact if handoff admission expires during history read', async () => {
+  let authorized = true;
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' })),
+    listMessagesForHandoff: vi.fn(async () => {
+      authorized = false;
+      return [{ role: 'user', content: '继续', createdAt: 1 }];
+    }),
+  });
+  const expired = new Error('Worker control expired');
+  const commit = vi.fn(async () => {});
+
+  await expect(performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, commit },
+    beforeMutation: async () => {
+      if (!authorized) throw expired;
+    },
+  })).rejects.toBe(expired);
+  expect(deps.closeSession).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
+// Unit, PR #14279: an explicit account handoff replaces the next-send choice only when it
+// commits. The existing handoff tests had no older picker intent or durable choice to overwrite it.
+it.each(['landed', 'commit-rejected'] as const)('settles an older Worker model choice after an account handoff (%s)', async (outcome) => {
+  const store = testModelChoiceStore(() => 'owner');
+  const pendingSwitches = createPendingAgentSwitchRegistry(store);
+  const olderChoice: PendingAgentSwitchIntent = {
+    targetAgentKind: 'pi',
+    targetAgentDeviceId: 'other-computer',
+    model: 'old-target',
+    providerId: 'old-provider',
+    rememberRemoteSelection: true,
+  };
+  await pendingSwitches.set('s1', olderChoice);
+  const expected = (await store.read('s1'))!.raw;
+  const binding = { selection: { type: 'route' as const, id: 'new-group' }, pickedKey: 'new-candidate' };
+  const commitError = new Error('runtime write failed');
+  const { deps } = makeDeps({
+    pendingSwitches,
+    getSessionRow: async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' }),
+    applyAgentSwitchToDb: async (id, _patch, choice) => {
+      if (outcome === 'commit-rejected') throw commitError;
+      if (choice) store.land(id, choice);
+    },
+  });
+  const switching = performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    supersedePendingSelection: true,
+    modelChoiceCommit: { expected, binding },
+    localSubscriptionAccount: { changes: true, commit: async () => {} },
+  });
+  if (outcome === 'commit-rejected') {
+    await expect(switching).rejects.toBe(commitError);
+    expect(pendingSwitches.get('s1')).toBe(olderChoice);
+    expect((await store.read('s1'))?.raw).toBe(expected);
+    return;
+  }
+
+  await expect(switching).resolves.toMatchObject({ switched: true });
+  expect(pendingSwitches.get('s1')).toBeUndefined();
+  await pendingSwitches.restore!('s1');
+  expect(pendingSwitches.get('s1')).toBeUndefined();
+  expect(await store.read('s1')).toMatchObject({ choice: { kind: 'applied', binding } });
 });
 
 it('rejects an unavailable same-device connection before closing or changing the source', async () => {
@@ -858,6 +1041,59 @@ describe('same-engine selection at send', () => {
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.row()).toMatchObject({ model: 'b', providerId: 'B' });
     expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  // #6509 (unit): 非 Pi 引擎的窗口校验失败同样不能把同一条意图无限重放。
+  it('holds a rejected non-Pi selection after a window mismatch and lets the next pick land', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B',
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('confirmed context window 200000 cannot be verified for model "a"'),
+      { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    // 第二次发送不再重放同一条注定失败的意图，但仍保留可操作的原因。
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'b', providerId: 'B' });
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.row()).toMatchObject({ model: 'b', providerId: 'B' });
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  // #6509 (unit): 模型暂时不在目录里是可自愈的；目录恢复后同一条意图应自动落地。
+  it('keeps a plain INVALID_PARAMS selection retryable until the model returns', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B' });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('model "a" is unavailable from provider "B"'),
+      { code: 'INVALID_PARAMS' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', 'INVALID_PARAMS');
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledTimes(2);
+    expect(h.row()).toMatchObject({ model: 'a', providerId: 'B' });
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  // #6509 (unit): 系统/自动化登记的意图不是用户选择，确定性失败后不能继续拖死后续发送。
+  it.each([
+    { label: 'agent', code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' as const, overrides: { runtimeSource: 'agent' as const } },
+    { label: 'config-staged', code: 'MODEL_SELECTION_UNAVAILABLE' as const, overrides: { configStaged: true as const } },
+  ])('drops a $label deterministic failure ($code) instead of blocking later sends', async ({ code, overrides }) => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B', ...overrides,
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { code }));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', code);
+    expect(h.pending.get('s1')).toBeUndefined();
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledTimes(1);
   });
 
   it('does not apply before a running turn settles, or when send has been canceled', async () => {
@@ -1603,7 +1839,9 @@ describe('deferred switch (turn running)', () => {
     expect(calls).toEqual([]);
   });
 
-  it('applyPendingAgentSwitchIfIdle:执行失败吞掉不抛(不阻塞发送),pending 保留供下次重试', async () => {
+  // Unit regression: preserve Dash's ordinary fail-continue policy, while the
+  // public intent must report the failed preparation and its real cause.
+  it('applyPendingAgentSwitchIfIdle:执行失败继续发送，公开失败原因并保留目标供重试', async () => {
     const { deps, store } = makeDepsWithPending({
       applyAgentSwitchToDb: vi.fn(async () => {
         throw new Error('db locked');
@@ -1612,7 +1850,46 @@ describe('deferred switch (turn running)', () => {
     store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null });
     await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).resolves.toBeUndefined();
     expect(store.has('s1')).toBe(true);
+    expect(store.get('s1')).toMatchObject({ preparation: 'failed', preparationError: 'db locked' });
     expect(deps.log.warn).toHaveBeenCalled();
+  });
+
+  // Production apply, unit: an unresolved catalog read must expose preparation,
+  // time out without late close/commit, and leave a newer selection untouched.
+  // Existing failures were immediate and never exercised a late read result.
+  it('times out read-only preparation and ignores its late result after re-selection', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const read = new Promise<string | undefined>(resolve => { release = () => resolve(undefined); });
+    const { deps, store } = makeDepsWithPending({ assertModelRouteUsable: vi.fn(() => read),
+      onPendingSwitchChanged: vi.fn() });
+    store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' });
+    try {
+      const applying = applyPendingAgentSwitchIfIdle(deps, 's1');
+      expect(store.get('s1')?.preparation).toBe('preparing');
+      await vi.advanceTimersByTimeAsync(120_000);
+      await applying;
+      expect(store.get('s1')).toMatchObject({ preparation: 'failed', preparationError: expect.stringContaining('timed out') });
+      const newer = { targetAgentKind: 'pi' as const, model: 'newer', providerId: 'xd' };
+      store.set('s1', newer);
+      release();
+      await read;
+      expect(store.get('s1')).toBe(newer);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    } finally { release(); vi.useRealTimers(); }
+  });
+
+  it('Stop cancels read-only preparation without starting or committing a switch', async () => {
+    const controller = new AbortController();
+    const { deps, store } = makeDepsWithPending({ assertModelRouteUsable: vi.fn(() => new Promise<string | undefined>(() => {})) });
+    store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' });
+    const applying = applyPendingAgentSwitchIfIdle(deps, 's1', { signal: controller.signal });
+    controller.abort(new Error('Stopped by user'));
+    await expect(applying).rejects.toThrow('Stopped by user');
+    expect(store.get('s1')?.preparation).toBeUndefined();
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
   it('applyPendingAgentSwitchIfIdle:同 session 并发调用复用同一 in-flight,只执行一次切换', async () => {
@@ -1651,7 +1928,7 @@ describe('deferred switch (turn running)', () => {
     });
     store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null });
 
-    await applyPendingAgentSwitchIfIdle(deps, 's1', { signal: controller.signal });
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1', { signal: controller.signal })).rejects.toThrow();
 
     expect(calls).toEqual(['close', 'db', 'provider', 'boundary', 'pending']);
     expect(store.has('s1')).toBe(false);
@@ -2771,7 +3048,7 @@ describe('换到供应商组那一项：由组选一台能用的电脑(provider-
       's1',
       expect.objectContaining({ model: 'claude-opus-5-5', providerId: 'xd' }),
       true,
-      undefined,
+      expect.any(Function),
       undefined,
     );
     expect(row.model).toBe('claude-opus-5-5');
@@ -2912,5 +3189,46 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     await expect(relocateForFreshStart(noModel.deps, { sessionId: 's1', agentDeviceId: 'studio', providerId: 'xd' }))
       .rejects.toBeTruthy();
     expect(noModel.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  });
+
+  // Value: performSessionAgentSwitch persists sanitized routeChangeAttribution onto the
+  // agent_switch boundary JSON and records runtime lastRouteChange at the commit point.
+  // Gap: prior switch tests did not assert attribution persistence or live runtime recording.
+  // Minimal input: staged agent switch with attribution landed on next send; tier: unit.
+  it('persists routeChangeAttribution on agent_switch boundary and records runtime lastRouteChange', async () => {
+    const { clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot } = await import('../sessionRuntimeControl.js');
+    clearSessionRuntimeControlState('s1');
+    const pending = createPendingAgentSwitchRegistry();
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null })),
+      assertAgentDeviceRouteUsable: vi.fn(async () => null),
+    });
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.6',
+      providerId: 'openai',
+      agentDeviceId: 'mac-studio',
+      runtimeSource: 'agent',
+      routeChangeAttribution: { by: 'model-group', reason: 'provider_safety_refusal' },
+    });
+    // Staging must not record committed lastRouteChange yet.
+    expect(getSessionRuntimeControlSnapshot('s1').lastRouteChange).toBeNull();
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary.attribution).toMatchObject({
+      by: 'model-group',
+      reason: 'provider_safety_refusal',
+      at: expect.any(String),
+    });
+    expect(getSessionRuntimeControlSnapshot('s1').lastRouteChange).toMatchObject({
+      by: 'model-group',
+      reason: 'provider_safety_refusal',
+      from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+      to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'mac-studio' },
+    });
+    clearSessionRuntimeControlState('s1');
   });
 });

@@ -208,6 +208,7 @@ export interface XdGatewayModelInfo {
   currency?: 'USD' | 'CNY';
   id: string;
   availability?: 'available' | 'requires_payment';
+  silentSwitch?: boolean;
   /** Gateway 原生 mode(issue #882,权威分类字段;缺省时下游按 id 正则兜底)。 */
   mode?: string;
   /** AIGateway 折扣比例(0..1),折后价 = 原价 × (1 - costDiscount)。 */
@@ -241,6 +242,13 @@ export interface XdGatewayModelInfo {
   modalities?: { input: string[]; output: string[] };
   /** per-tab 能力覆盖。 */
   perAgent?: Partial<Record<AgentKind, XdGatewayAgentOverride>>;
+}
+
+export function isXdGatewaySilentSwitchTarget(model: XdGatewayModelInfo, agent: AgentKind): boolean {
+  const runtime = model.perAgent?.[agent];
+  return model.silentSwitch === true && model.availability === 'available' && model.defaultEnabled !== false &&
+    model.agents?.length === 1 && model.agents[0] === agent &&
+    Boolean(runtime?.wireProtocol) && runtime?.defaultEnabled !== false;
 }
 
 /**
@@ -572,12 +580,20 @@ let revision = 0;
 
 /** Electron 相关副作用由 desktop host 注入，本模块继续保持纯状态容器。 */
 let changedListener: ((nextRevision: number) => void) | null = null;
+const catalogListeners = new Set<(nextRevision: number) => void>();
 
 function markChanged(): void {
   merged = null;
   effectiveRegistryMetaIndex = null;
   revision += 1;
   changedListener?.(revision);
+  for (const listener of catalogListeners) {
+    try {
+      listener(revision);
+    } catch {
+      /* Observers must not break catalog publication. */
+    }
+  }
 }
 
 /** additions-only:静态同 id first-wins；Codex 投影可显式要求按 sortOrder 稳定重排。 */
@@ -1610,6 +1626,9 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         const merged: CatalogModel = {
           ...gatewayDisplayPricing(gm),
           id: gm.id,
+          ...(xdGatewayModelsAuthoritative && isXdGatewaySilentSwitchTarget(gm, agent)
+            ? { silentSwitch: true }
+            : {}),
           discoveredMetadata: { ...pickModelMetadata(gm), ...pickModelMetadata(ov) },
           ...(nativeApi !== undefined ? { nativeApi } : {}),
           ...(gm.availability ? { availability: gm.availability } : {}),
@@ -2064,6 +2083,44 @@ export function getActiveCatalog(): Catalog {
   return merged;
 }
 
+/**
+ * 同步返回当前官方基础目录（服务端/OSS 下发快照或内置 `BUNDLED_CATALOG` 兜底），
+ * 严格排除用户自定义供应商、本地 override 与企业 BYOK，专供产品用量统计公开白名单使用。
+ */
+export function getBaseOfficialCatalog(): Catalog {
+  return base ?? BUNDLED_CATALOG;
+}
+
+/**
+ * 返回当前自定义连接中已通过 Magpie `magpie_label` 协议发现的模型映射（小写模型 ID → 去重小写 `owned_by`）。
+ * 仅在本地将 Magpie 不透明别名收敛为闭合公开模型家族枚举，绝不直接上报原始值。
+ */
+export function getMagpieDiscoveredProviderIds(
+  providerId?: string | null,
+): ReadonlyMap<string, readonly string[]> {
+  const byModel = new Map<string, Set<string>>();
+  for (const provider of custom) {
+    if (providerId && provider.id !== providerId) continue;
+    for (const list of Object.values(provider.models ?? {})) {
+      for (const model of list ?? []) {
+        if (model.discoveredSource?.kind !== 'magpie') continue;
+        const key = model.id.trim().toLowerCase();
+        const owner = model.discoveredSource.providerId.trim().toLowerCase();
+        if (!key || !owner) continue;
+        let owners = byModel.get(key);
+        if (!owners) {
+          owners = new Set<string>();
+          byModel.set(key, owners);
+        }
+        owners.add(owner);
+      }
+    }
+  }
+  const result = new Map<string, readonly string[]>();
+  for (const [key, owners] of byModel) result.set(key, [...owners]);
+  return result;
+}
+
 let pooledCodexProjection: { revision: number; catalogs: WeakMap<readonly CatalogModel[], Catalog> } | undefined;
 
 /** Reuse the normal metadata/bridge/override pipeline without mutating default-account discovery. */
@@ -2486,7 +2543,15 @@ export function getXdGatewayModelAccessSnapshot(): {
 
 /** 新一轮 `/models` 未完成或失败后撤销负向证明，但保留 LKG 供 UI 展示。 */
 export function markXdGatewayModelAccessUnknown(): void {
+  if (!xdGatewayModelsAuthoritative) return;
   xdGatewayModelsAuthoritative = false;
+  // Keep the last model list, but withdraw any preview the send path can no longer honor.
+  if (xdGatewayModels.some(model => {
+    const agent = model.agents?.[0];
+    return agent !== undefined && isXdGatewaySilentSwitchTarget(model, agent);
+  })) {
+    markChanged();
+  }
 }
 
 /** 返回当前 active catalog 的单调递增修订号。 */
@@ -2502,6 +2567,15 @@ export function setActiveCatalogChangedListener(
   listener: ((nextRevision: number) => void) | null,
 ): void {
   changedListener = listener;
+}
+
+export function onActiveCatalogChanged(
+  listener: (nextRevision: number) => void,
+): () => void {
+  catalogListeners.add(listener);
+  return () => {
+    catalogListeners.delete(listener);
+  };
 }
 
 /**

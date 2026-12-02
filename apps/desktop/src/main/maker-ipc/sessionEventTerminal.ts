@@ -40,7 +40,7 @@ import {
   isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
 import { isTerminalTurnErrorEvent, type SessionListActivityTracker } from './sessionTurnActivityTracker.js';
-import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import {
@@ -54,6 +54,7 @@ import { withGhostAssistantHookModel } from '../cindy-brain/subscriptionGateway.
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionDeliveryResult } from './sessionEventDelivery.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
+import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import {
   captureProductTurnFailureOwner,
   type ProductTurnFailureOwner,
@@ -287,7 +288,10 @@ export function finishSessionTerminalEvent(
       outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
       resultText: workerTerminalFinalText,
       resultMessageClientId: turnAssistantPersistId,
-      ...(isTerminalTurnErrorEvent(event) ? { failureCode: botGroupRuntimeFailureCode(event.data) } : {}),
+      ...(isTerminalTurnErrorEvent(event) ? {
+        failureCode: botGroupRuntimeFailureCode(event.data),
+        failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+      } : {}),
     } : null;
     const autoResumeSuppressesPersist = isSessionErrorSuppressed(
       deps.agentInputCoordinatorHolder,
@@ -431,6 +435,7 @@ export function finishSessionTerminalEvent(
           deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal(session.id, {
             sessionId: session.id, activeInputClientId: groupLaneInputClientId,
             outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
           });
         }
       }
@@ -495,14 +500,23 @@ export function finishSessionTerminalEvent(
       if (
         event.turnScope !== 'background' && event.turnOrigin?.kind !== 'goal'
       ) {
-        deps.sessionListActivityTracker.end(session.id, {
-          identity: event.sessionTurnGeneration === undefined ? undefined
-            : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`,
-          hold: autoResumeSuppressesPersist || recoveryOwnsUnsuccessfulBoundary ||
-            deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) ||
-            deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) ||
-            (event.type === 'done' && (event.data as { silentStop?: boolean } | null)?.silentStop === true),
-        });
+        if (
+          event.type === 'done' &&
+          !isTerminalTurnErrorEvent(event) &&
+          isSilencedSchedulerTurn(event.turnOrigin)
+        ) {
+          // 静默调度轮正常结束不推进列表活动时间；清掉可能已由 status(false) 排队的 statusOnly 兜底。
+          deps.sessionListActivityTracker.deleteSession(session.id);
+        } else {
+          deps.sessionListActivityTracker.end(session.id, {
+            identity: event.sessionTurnGeneration === undefined ? undefined
+              : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`,
+            hold: autoResumeSuppressesPersist || recoveryOwnsUnsuccessfulBoundary ||
+              deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) ||
+              deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) ||
+              (event.type === 'done' && (event.data as { silentStop?: boolean } | null)?.silentStop === true),
+          });
+        }
       }
       // 逻辑 turn 结束:跨段存活的计划行引用到此回收(continuation boundary
       // 上必须保留,否则最终 done 找不到计划行 → 无章无失败印记 → 胶囊永久

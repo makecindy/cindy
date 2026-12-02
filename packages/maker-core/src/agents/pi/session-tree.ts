@@ -1,4 +1,4 @@
-import { PI_DECODED_BODY_LIMIT_400 } from './upstream-status.js';
+import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
 import { PI_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type {
@@ -181,13 +181,20 @@ export function piRetryBranch(data: unknown, entryId: string): {
   parentId: string | null; requestTooLarge: boolean;
 } | null {
   const tree = normalizePiSessionTree(data);
-  const index = tree.activePathIds.indexOf(entryId);
-  // A rollover/fork can replace the native window before the host dispatches.
-  if (index < 0) return null;
   const entries = rawNodeMap(data);
-  const entry = entries.get(entryId);
-  if (entry?.type !== 'message' || recordOf(entry.message)?.role !== 'user') return null;
-  const tail = tree.activePathIds.slice(index + 1).map(id => entries.get(id));
+  return piRetryActiveBranch(tree.activePathIds.map(id => entries.get(id)!), entryId, PI_NATIVE_SUBAGENT_CALL_ENTRY, PI_REQUEST_BODY_LIMIT_400);
+}
+
+// Also embedded in the Pi bridge. Inspect references to native branch entries
+// in place so no message or tool result is serialized into the RPC response.
+export function piRetryActiveBranch(
+  branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string, bodyLimit400: RegExp,
+): { parentId: string | null; requestTooLarge: boolean } | null {
+  const index = branch.findIndex(entry => entry.id === entryId);
+  if (index < 0) return null;
+  const entry = branch[index];
+  if (entry?.type !== 'message' || (entry.message as UnknownRecord | null)?.role !== 'user') return null;
+  const tail = branch.slice(index + 1).filter(item => item.type !== 'custom' || item.customType !== hiddenCustomType);
   if (!tail.length) return null;
   let requestTooLarge = false;
   let hasFailedResponse = false;
@@ -200,14 +207,14 @@ export function piRetryBranch(data: unknown, entryId: string): {
     // and navigating before it restores the original target. A content replacement
     // is session state and must still block retry.
     if (item?.type === 'context_edit' && item.replacement === null) continue;
-    const message = recordOf(item?.message);
+    const message = item?.message as UnknownRecord | undefined;
     if (item?.type !== 'message' || message?.role !== 'assistant' ||
         message.stopReason !== 'error' || !Array.isArray(message.content) || message.content.length !== 0) {
       throw new Error('Pi retry would discard output or session state');
     }
     hasFailedResponse = true;
     const error = typeof message.errorMessage === 'string' ? message.errorMessage : '';
-    requestTooLarge ||= PI_DECODED_BODY_LIMIT_400.test(error)
+    requestTooLarge ||= bodyLimit400.test(error)
       || /(?:\b413\b|Failed to buffer the request body:\s*length limit exceeded|BadRequest\.TooLarge|Exceeded limit on max bytes to request body)/i.test(error);
   }
   if (!hasFailedResponse) throw new Error('Pi retry has no failed response');
