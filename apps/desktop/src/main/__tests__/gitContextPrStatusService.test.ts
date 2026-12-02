@@ -2177,4 +2177,68 @@ describe('PR follow watch', () => {
     resolveScoped(remote({ state: 'closed', merged: true }));
     expect(await coldScoped.warmed).toMatchObject({ result: { ok: false, reason: 'no-token' }, changed: false });
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：PrFollowWatch.observe 收到 GitHub PR 状态更新时，决定是否经 runNow 唤醒跟进任务。
+  // - Bug／规则依据：docs/dev-rules/server-channel-review.md（40 项 CI 跑动期间每分钟 pending 递减与草稿 PR CI 变动触发高频全量快照风暴）。
+  // - 现有覆盖缺口：既有测试仅验证单次 pending 1 -> passed 1 完结触发，未覆盖运行中 pending 递减静默、失败新增/全完/合并态变化即时唤醒、以及草稿态 CI 静默与转正/评论唤醒边界。
+  // - 最小失败输入：同 head 上 pending 从 40→39→38 的运行中计数跳动，及 draft 状态下 checks 计数变化。
+  // - tier：unit（纯内存 PrFollowWatch，无 I/O 或真实等待）。
+  it('suppresses mid-flight CI count ticks and draft CI churn while waking immediately on failures, completion, mergeState, or draft exit', async () => {
+    const url = 'https://github.com/makecindy/cindy/pull/85';
+    const tasks = (['ci', 'review', 'any'] as const).map((change) =>
+      schedule(change, url, { manual: true, preRunHook: undefined, prTrigger: { url, change } }),
+    );
+    const runNow = vi.fn(async (_id: string) => null);
+    let now = 0;
+    const watch = new PrFollowWatch({
+      listActive: async () => tasks,
+      runNow,
+      inflight: () => 0,
+      autoRunAllowed: () => true,
+      hasCapacity: () => true,
+      now: () => now,
+    });
+    const observe = async (patch: Record<string, unknown>) => {
+      now += 120_000;
+      runNow.mockClear();
+      watch.observe(Q, {
+        ok: true,
+        status: 'open',
+        headSha: 'h1',
+        mergeState: 'BLOCKED',
+        conflicts: false,
+        unresolvedCount: 0,
+        reviewDecision: 'REVIEW_REQUIRED',
+        checks: { total: 40, failed: 0, passed: 0, pending: 40, skipped: 0 },
+        ...patch,
+      } as never);
+      await new Promise((resolve) => setImmediate(resolve));
+      return runNow.mock.calls.map(([id]) => id);
+    };
+
+    // Baseline establishes initial state without waking.
+    expect(await observe({})).toEqual([]);
+    // Mid-flight CI count ticks (pending 40 -> 39 -> 10) stay quiet.
+    expect(await observe({ checks: { total: 40, failed: 0, passed: 1, pending: 39, skipped: 0 } })).toEqual([]);
+    expect(await observe({ checks: { total: 40, failed: 0, passed: 30, pending: 10, skipped: 0 } })).toEqual([]);
+    // New check failure while other jobs remain pending wakes immediately.
+    expect(await observe({ checks: { total: 40, failed: 1, passed: 30, pending: 9, skipped: 0 } })).toEqual(['ci', 'any']);
+    // Subsequent passing ticks while failure count stays 1 and pending > 0 stay quiet.
+    expect(await observe({ checks: { total: 40, failed: 1, passed: 35, pending: 4, skipped: 0 } })).toEqual([]);
+    // All remaining checks finishing (pending: 4 -> 0) wakes immediately.
+    expect(await observe({ checks: { total: 40, failed: 1, passed: 39, pending: 0, skipped: 0 } })).toEqual(['ci', 'any']);
+    // Starting a rerun (pending: 0 -> 1 with same failed count) stays quiet until result lands.
+    expect(await observe({ checks: { total: 40, failed: 1, passed: 38, pending: 1, skipped: 0 } })).toEqual([]);
+    // Rerun clears the failure (failed: 1 -> 0) -> wakes immediately even if another check is pending.
+    expect(await observe({ checks: { total: 40, failed: 0, passed: 38, pending: 2, skipped: 0 } })).toEqual(['ci', 'any']);
+    // Required checks passing flips mergeState BLOCKED -> CLEAN while optional check still pending -> wakes immediately.
+    expect(await observe({ mergeState: 'CLEAN', checks: { total: 40, failed: 0, passed: 39, pending: 1, skipped: 0 } })).toEqual(['ci', 'any']);
+
+    // Draft PR: CI and mergeState churn stay quiet; review/thread changes and leaving draft wake immediately.
+    expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'BLOCKED', checks: { total: 2, failed: 0, passed: 0, pending: 2, skipped: 0 } })).toEqual(['ci', 'any']);
+    expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual([]);
+    expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['review', 'any']);
+    expect(await observe({ status: 'open', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['any']);
+  });
 });
