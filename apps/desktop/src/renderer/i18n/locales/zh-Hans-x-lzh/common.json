@@ -5748,7 +5748,45 @@
       "title": "应答动效",
       "label": "字渐现",
       "hint": "应答中之新文字渐次显现。阖则径显；系统打开减少动态效果时不启。",
-      "toggleAria": "切换应答文字渐显之效"
+      "toggleAria": "切换应答文字渐显之效",
+      "runningIndicator": {
+        "label": "状态动画",
+        "hint": "应答之际，输入框上方状态旁之动画，随当前步骤易其动作；系统打开减少动态效果时示静态之画。",
+        "aria": "择状态动画",
+        "options": {
+          "sparkle": "闪光",
+          "orb": "光球",
+          "cat": "像素猫"
+        }
+      },
+      "sparkleColor": {
+        "label": "闪光之色",
+        "presets": {
+          "orange": "暖橙",
+          "crimson": "绯红",
+          "ocean": "海洋",
+          "aurora": "极光",
+          "violet": "紫罗兰",
+          "silver": "银白"
+        }
+      },
+      "orbColor": {
+        "label": "光球之色",
+        "presets": {
+          "crimson": "绯红",
+          "aurora": "极光",
+          "ocean": "海洋",
+          "sunset": "日落",
+          "mint": "薄荷",
+          "silver": "银白"
+        }
+      },
+      "colorPicker": {
+        "hue": "色相",
+        "hex": "色值",
+        "custom": "自定之色",
+        "customSelected": "自定之色：{{color}}"
+      }
     },
     "personalization": {
       "title": "个性",
@@ -9241,7 +9279,9 @@
         "originLocalFolder": "此机卷匣",
         "originSourceChanged": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。唯信上列之仓库，方可续之。",
         "sourceChangedIsolated": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。",
-        "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。"
+        "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。",
+        "runningEngineTasksWarning": "目下有 {{count}} 桩差事正用此法器之引擎。更新将重启引擎并中断诸差事。",
+        "confirmUpdateRunningEngine": "中断差事并更新"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9791,12 +9831,12 @@
         "cancel": "罢"
       },
       "library": {
-        "title": "久藏之库",
+        "title": "法器储藏",
         "loading": "方读库之信息…",
         "loadFailed": "库之信息读取未成",
         "refresh": "重整",
         "locationLabel": "存放之处",
-        "locationDefault": "Cindy 所管之处(系统数据目录)",
+        "locationDefault": "Cindy 默置之处",
         "locationCustomPrefix": "自拟：",
         "usageLabel": "所占",
         "filesUnit": "卷",
@@ -9823,7 +9863,7 @@
         "cloudWarningTitle": "云端同步目录之警",
         "cloudWarningProceed": "仍用此处",
         "cloudWarningToast": "已用云端同步目录；数据库文件或因同步遭改写，宜速易其处",
-        "deleteData": "删作品数据…",
+        "deleteData": "删所储之数据…",
         "deleteBusy": "方删…",
         "deleteConfirmTitle": "删此法器之全部作品数据乎？",
         "deleteConfirmDescription": "此与卸除法器为两事。删之则数据移入回收站，留存 30 天，期满彻底清除；卸除或重纳法器，皆不影响此等数据。",
@@ -12867,6 +12907,7 @@
         "allHint": "仅真人",
         "label": "点名同伴",
         "allBots": "诸同伴",
+        "groupBuddyTag": "群中同伴",
         "allBotsHint": "仅同伴"
       },
       "composer": {
@@ -15857,7 +15898,11 @@
     "worktreeCreatingOverlay": {
       "heading": "方建 worktree · 输入已停",
       "subtitle": "目标分支 {{branch}} · 毕则自解",
-      "elapsed": "已候 {{duration}}"
+      "elapsed": "已候 {{duration}}",
+      "progressCloningFiles": "方复制 {{count}} 个文件",
+      "progressCloning": "方复制文件",
+      "progressCheckout": "方检出文件",
+      "progressRefreshingIndex": "方更新索引"
     },
     "worktree": {
       "detecting": "方察环境…",

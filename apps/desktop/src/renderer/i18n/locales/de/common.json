@@ -5826,7 +5826,45 @@
       "title": "Antwortanimation",
       "label": "Text einblenden",
       "hint": "Wenn aktiviert, wird neuer Antworttext sanft eingeblendet, andernfalls erscheint er sofort. Dieser Effekt bleibt deaktiviert, wenn dein System Bewegungen reduziert.",
-      "toggleAria": "Sanftes Einblenden von Antworttext umschalten"
+      "toggleAria": "Sanftes Einblenden von Antworttext umschalten",
+      "runningIndicator": {
+        "label": "Statusanimation",
+        "hint": "Die Animation neben dem Status über dem Eingabefeld, während Cindy antwortet. Sie wechselt mit jedem Schritt. Wenn dein System Bewegungen reduziert, wird ein Standbild angezeigt.",
+        "aria": "Statusanimation auswählen",
+        "options": {
+          "sparkle": "Funkeln",
+          "orb": "Kugel",
+          "cat": "Pixelkatze"
+        }
+      },
+      "sparkleColor": {
+        "label": "Farbe des Funkelns",
+        "presets": {
+          "orange": "Warmes Orange",
+          "crimson": "Karmesin",
+          "ocean": "Ozean",
+          "aurora": "Polarlicht",
+          "violet": "Violett",
+          "silver": "Silber"
+        }
+      },
+      "orbColor": {
+        "label": "Farbe der Kugel",
+        "presets": {
+          "crimson": "Karmesin",
+          "aurora": "Polarlicht",
+          "ocean": "Ozean",
+          "sunset": "Sonnenuntergang",
+          "mint": "Minze",
+          "silver": "Silber"
+        }
+      },
+      "colorPicker": {
+        "hue": "Farbton",
+        "hex": "Hex-Farbwert",
+        "custom": "Eigene Farbe",
+        "customSelected": "Eigene Farbe: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9284,7 +9322,9 @@
         "originLocalFolder": "Lokaler Ordner",
         "originSourceChanged": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut. Fahre nur fort, wenn du dem oben angezeigten Repository vertraust.",
         "sourceChangedIsolated": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut.",
-        "marketSourceChanged": "Dieses Update wechselt zur Version aus dem Plugin-Marktplatz. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut."
+        "marketSourceChanged": "Dieses Update wechselt zur Version aus dem Plugin-Marktplatz. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut.",
+        "runningEngineTasksWarning": "Aktive Aufgaben mit dieser Plugin-Engine: {{count}}. Beim Aktualisieren wird die Engine neu gestartet und diese Aufgaben werden unterbrochen.",
+        "confirmUpdateRunningEngine": "Unterbrechen und aktualisieren"
       },
       "trust": {
         "official": "Offizielles Cindy-Plugin",
@@ -9849,12 +9889,12 @@
         "cancel": "Abbrechen"
       },
       "library": {
-        "title": "Dauerhafte Bibliothek",
+        "title": "Plugin-Speicher",
         "loading": "Bibliotheksinfos werden geladen…",
         "loadFailed": "Bibliotheksinfos konnten nicht geladen werden",
         "refresh": "Aktualisieren",
         "locationLabel": "Speicherort",
-        "locationDefault": "Von Cindy verwalteter Speicherort (Systemdatenordner)",
+        "locationDefault": "Cindy-Standardspeicherort",
         "locationCustomPrefix": "Benutzerdefiniert:",
         "usageLabel": "Nutzung",
         "filesUnit": "Dateien",
@@ -9881,7 +9921,7 @@
         "cloudWarningTitle": "Hinweis zu cloud-synchronisierten Ordnern",
         "cloudWarningProceed": "Diesen Speicherort trotzdem verwenden",
         "cloudWarningToast": "Ein cloud-synchronisierter Ordner wird verwendet. Die Synchronisierung kann Datenbankdateien beschädigen. Erwäge, den Speicherort bald zu ändern.",
-        "deleteData": "Arbeitsdaten löschen…",
+        "deleteData": "Gespeicherte Daten löschen…",
         "deleteBusy": "Wird gelöscht…",
         "deleteConfirmTitle": "Alle Arbeitsdaten dieses Plugins löschen?",
         "deleteConfirmDescription": "Dies ist unabhängig von der Deinstallation des Plugins. Gelöschte Daten werden in einen Papierkorbordner verschoben, 30 Tage aufbewahrt und anschließend endgültig gelöscht. Eine Deinstallation oder Neuinstallation des Plugins hat keinen Einfluss auf diese Daten.",
@@ -12917,6 +12957,7 @@
         "allHint": "Nur Personen",
         "label": "Freund erwähnen",
         "allBots": "Alle Freunde",
+        "groupBuddyTag": "Gruppenfreund",
         "allBotsHint": "Nur Freunde"
       },
       "composer": {
@@ -15916,7 +15957,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Worktree wird erstellt · Eingabe deaktiviert",
       "subtitle": "Zielbranch {{branch}} · wird automatisch freigegeben",
-      "elapsed": "Wartet seit {{duration}}"
+      "elapsed": "Wartet seit {{duration}}",
+      "progressCloningFiles": "{{count}} Dateien werden geklont",
+      "progressCloning": "Dateien werden geklont",
+      "progressCheckout": "Checkout wird ausgeführt",
+      "progressRefreshingIndex": "Index wird aktualisiert"
     },
     "worktree": {
       "detecting": "Umgebung wird erkannt…",

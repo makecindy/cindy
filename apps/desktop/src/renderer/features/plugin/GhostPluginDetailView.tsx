@@ -154,6 +154,8 @@ interface GhostPluginDetailViewProps {
 }
 
 const DETAIL_SURFACE_CLASS =
+  'border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]';
+const TOOL_SURFACE_CLASS =
   'border border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]';
 const DETAIL_SURFACE_INTERACTIVE_CLASS =
   'transition-[background-color,border-color,transform] duration-150 hover:border-[var(--border-default)] hover:bg-[color-mix(in_srgb,var(--surface-elevated)_96%,var(--surface))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] active:scale-[0.99]';
@@ -702,7 +704,6 @@ export function GhostPluginDetailView({
         ) : null}
 
         {!remote ? <GhostAccountReuseSection key={`${detail.id}:${ghostInstallApprovalToken(ghost?.approval)}`} ghostId={detail.id} enabled={enabled} declared={accountReuseDeclared} /> : null}
-        {!remote ? <GhostLibrarySection ghostId={detail.id} enabled={libraryDeclared} /> : null}
         {!remote ? (
           <GhostHandoffFilesSection
             ghostId={detail.id}
@@ -714,6 +715,7 @@ export function GhostPluginDetailView({
 
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
+          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
             marketItem={marketItem}
@@ -883,7 +885,7 @@ export function ToolDescriptionChip({ tool }: { tool: Pick<GhostToolDecl, 'name'
           type="button"
           aria-label={t('settings.ghosts.detail.openTool', { name: tool.name })}
           className={cn(
-            DETAIL_SURFACE_CLASS,
+            TOOL_SURFACE_CLASS,
             DETAIL_SURFACE_INTERACTIVE_CLASS,
             'inline-flex h-8 max-w-full items-center rounded-full px-3 text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
           )}
@@ -895,7 +897,7 @@ export function ToolDescriptionChip({ tool }: { tool: Pick<GhostToolDecl, 'name'
         align="start"
         sideOffset={8}
         className={cn(
-          DETAIL_SURFACE_CLASS,
+          TOOL_SURFACE_CLASS,
           'w-[320px] rounded-xl p-4 text-[var(--text-primary)] shadow-[shadow:var(--shadow-menu)] data-[state=open]:animate-none data-[state=closed]:animate-none',
         )}
       >

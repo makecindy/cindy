@@ -87,7 +87,7 @@ export function PluginManagementConfirmation(
           prominent && unavailable && styles.unavailable]}
       >
         <Text style={[styles.label, styles.buttonLabel, prominent && styles.primaryText]}>
-          {t("plugins.management." + (kind === "reviewed" ? "review" : kind))}
+          {(kind === "allow" ? info?.allowLabel : undefined) ?? t("plugins.management." + (kind === "reviewed" ? "review" : kind))}
         </Text>
       </Pressable>
     );
