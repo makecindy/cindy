@@ -25,6 +25,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
+import { stageMacOwnerPromptBundle } from './forge-owner-prompt';
 import {
   swiftTargetTriple,
   swiftTargetTriplesForForgeArch,
@@ -2344,6 +2345,13 @@ const config: ForgeConfig = {
           console.log(`[forge:postPackage] staged ${noticeName} + restricted component disclosure`);
           signPackagedExes(buildPath);
           applyMacPackagedDisplayName(buildPath, opts.platform);
+          for (const bundle of stageMacOwnerPromptBundle({
+            buildPath,
+            sourceRoot: __dirname,
+            platform: opts.platform,
+          })) {
+            console.log(`[forge:postPackage] staged ${bundle}`);
+          }
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
           installMacDesktopWidgetsExtension(buildPath, opts.platform, opts.arch);
