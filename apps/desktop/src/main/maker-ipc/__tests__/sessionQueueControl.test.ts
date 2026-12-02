@@ -189,6 +189,29 @@ describe('session queue control service', () => {
     expect(steerQueuedMessage).toHaveBeenCalledOnce();
   });
 
+  // 重启后尚未打开的任务在内存里没有队列：不先装载就清除，会报成功却什么都没清，
+  // 快照一装载旧停点又回来（插件能解尚未打开的任务）。
+  it('loads the target queue before clearing its stop point', async () => {
+    let restored = false;
+    const releaseQueueHold = vi.fn(() => {
+      if (!restored) throw new Error('queue is not in memory yet');
+    });
+    const service = createSessionQueueControlService({
+      getSnapshot: vi.fn(async () => {
+        restored = true;
+        return { pendingQueue: [{ ...queued(), held: true as const }], consumingClientIds: [] };
+      }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+      releaseQueueHold,
+    });
+
+    await expect(service.releaseHold({ sessionId: 's' })).resolves.toEqual({ ok: true, released: true });
+    expect(restored).toBe(true);
+    expect(releaseQueueHold).toHaveBeenCalledWith('s');
+  });
+
   it('sets and clears the stop point through the same authorize boundary', async () => {
     let item = queued();
     const holdQueuedMessage = vi.fn(() => {

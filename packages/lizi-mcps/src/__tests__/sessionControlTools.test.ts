@@ -170,6 +170,19 @@ describe('cindy_helper session control tools', () => {
     });
   });
 
+  // 同一个 local:: 地址能挂停点就必须能解：停点工具共用相邻工具的归一化，
+  // 不要求调用方在解除时改写成裸 id。
+  it('releases a stop point addressed with the same local:: id used to set it', async () => {
+    const { deps, registry } = setup();
+    expect(parse(await registry.call('release_session_queue_hold', { session_id: 'local::target-local' })))
+      .toMatchObject({ ok: true, session_id: 'target-local', held: false });
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith({
+      callerSessionId: 'caller-session', targetSessionId: 'target-local',
+    });
+    expect(parse(await registry.call('release_session_queue_hold', { session_id: 'local::a::b' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  });
+
   it('allows an attested plugin to steer an explicit target without a caller task', async () => {
     const { deps, registry } = setup({ sessionId: undefined });
     deps.getSessionContext = () => ({ agentKind: 'codex', workingDir: '', hostCaller: { kind: 'plugin', pluginId: 'p', dataOwnerId: 'owner', ownerGeneration: 1 } });

@@ -271,6 +271,9 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       sessionId: string;
       beforeMutation?: () => Promise<void>;
     }): Promise<SessionQueueHoldReleaseResult> {
+      // 先按真实队列判:重启后还没装载的队列在内存里是空的,直接清会报成功却
+      // 什么都没清,快照一装载旧停点又回来(插件能解尚未打开的任务)。
+      await deps.getSnapshot(params.sessionId);
       await params.beforeMutation?.();
       deps.releaseQueueHold(params.sessionId);
       return { ok: true, released: true };

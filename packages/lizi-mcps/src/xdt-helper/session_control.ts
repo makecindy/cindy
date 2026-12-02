@@ -485,6 +485,8 @@ export function registerReleaseSessionQueueHoldTool(
       session_id: z.string().min(1).describe('要解除停点的 session id。'),
     },
     handler: async ({ session_id }) => {
+      const normalized = normalizeControlSessionId(session_id);
+      if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
       // 插件没有自己的队列：与 hold/插话/排序 一致，插件可操作它正在服务的队列，
       // 权限由宿主复核；只有既无 session 也无插件身份的调用才拒绝。
       const callerSessionId = requireCallerSession(deps);
@@ -493,10 +495,10 @@ export function registerReleaseSessionQueueHoldTool(
       }
       const result = await deps.releaseQueueHold({
         callerSessionId: callerSessionId ?? undefined,
-        targetSessionId: session_id,
+        targetSessionId: normalized.sessionId,
       });
       if (!result.ok) return mapControlFailure(result);
-      return okPayload({ session_id, held: false });
+      return okPayload({ session_id: normalized.sessionId, held: false });
     },
   });
 }

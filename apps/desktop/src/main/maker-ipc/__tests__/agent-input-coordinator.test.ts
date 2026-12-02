@@ -21256,6 +21256,32 @@ describe('queue message hold (stop point)', () => {
     expect(queuedIds(h, sid)).toEqual(['a', 'b', 'c']);
   });
 
+  // 停点不是正文编辑：自动回报经过挂起再恢复仍要能自动发送，凭证与
+  // 只挂在对象上的恢复标记都不能因为一次 hold 而作废。
+  it('keeps an automatic report delivery credential across hold and release', async () => {
+    const h = createHarness();
+    const sid = 'hold-report-credential';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('report-1', '[From Orca Worker (worker_id: w1)]\n回报', {
+      origin: { kind: 'orca', senderLabel: 'Worker', senderSessionId: 'worker-1' },
+      orcaReportDelivery: { workerId: 'worker-1' },
+    }));
+    await flush();
+
+    h.coordinator.hold(sid, 'report-1');
+    expect(heldIds(h, sid)).toEqual(['report-1']);
+    const held = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    expect(held.orcaReportDelivery).toMatchObject({ workerId: 'worker-1' });
+    expect(held).not.toHaveProperty('orcaReportDeliveryFence');
+
+    h.coordinator.releaseHold(sid);
+    expect(heldIds(h, sid)).toEqual([]);
+    const released = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    expect(released.orcaReportDelivery).toMatchObject({ workerId: 'worker-1' });
+    expect(released).not.toHaveProperty('orcaReportDeliveryFence');
+  });
+
   // 自动合批只保留首条字段：把停点条目合进去会抹掉停点，被挂起的回报也会提前发出去。
   it('does not coalesce a stop point into the head auto-bridge batch', async () => {
     const h = createHarness();
@@ -21470,9 +21496,9 @@ describe('queue message hold (stop point)', () => {
     const held = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
     h.coordinator.releaseHold(sid);
     const released = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
-    // 只有被挂起的那条换成新对象,恢复后它仍然记得自己来自快照。
-    expect(held).not.toBe(before);
-    expect(released).not.toBe(held);
+    // 停点只翻转标记，不重建条目对象：对象上记的恢复 provenance 原样保留。
+    expect(held).toBe(before);
+    expect(released).toBe(before);
 
     // 恢复出来的队列原本是暂停的,点「继续」后才真正派发。
     h.coordinator.resume(sid);
@@ -21491,10 +21517,10 @@ describe('queue message hold (stop point)', () => {
     h.coordinator.hold(sid, 'b');
     const rowsAfter = h.coordinator.getQueueControlSnapshot(sid).pendingQueue;
 
-    // 未变化的行保持对象身份:恢复标记、去重窗口等按对象记账的状态都不会被冲掉。
+    // 原地翻转停点：每一行都保持对象身份，按对象记账的恢复标记、去重窗口不会被冲掉。
     expect(rowsAfter[0]).toBe(rowsBefore[0]);
     expect(rowsAfter[2]).toBe(rowsBefore[2]);
-    expect(rowsAfter[1]).not.toBe(rowsBefore[1]);
+    expect(rowsAfter[1]).toBe(rowsBefore[1]);
   });
 
   it('moves the stop point without recreating the adopting row', async () => {

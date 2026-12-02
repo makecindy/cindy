@@ -3997,12 +3997,13 @@ export class AgentInputCoordinator {
     if (!target || target.held === true || !this.acceptsQueueHold(state, clientId)) {
       return this.getProjection(sessionId);
     }
-    // 只替换真正变化的条目:其余条目保持对象身份,恢复快照的 provenance
-    // (restoredQueueItems)不会因为一次 hold 而丢;被替换的那条显式迁移标记。
-    state.pendingQueue = this.mapQueueRows(state.pendingQueue, (item) => {
-      if (item.clientId !== clientId) return item.held === true ? this.withoutHold(item) : item;
-      return this.preserveRestoredQueueProvenance(item, { ...this.withoutHold(item), held: true });
-    });
+    // 停点只动派发闸门,不是正文编辑:原地翻转标记,条目对象身份不变,所以
+    // 挂在对象上的恢复标记(restoredOrcaReports / restoredQueueItems)与 Orca
+    // 回报凭证都继续有效 —— 走编辑通道会把自动回报降级成「重启需人工」。
+    for (const item of state.pendingQueue) {
+      if (item.clientId === clientId) item.held = true;
+      else if (item.held === true) delete item.held;
+    }
     this.emit(sessionId);
     // 停点后移会放开原来被挡住的条目: 空闲会话必须当场重试派发,
     // 否则它们要等到下一次发送 / 恢复才动。新停点在队首时闸门会照常挡住。
@@ -4015,25 +4016,17 @@ export class AgentInputCoordinator {
   releaseHold(sessionId: string): AgentInputProjection {
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw');
     const state = this.getState(sessionId);
-    if (!state.pendingQueue.some((item) => item.held === true)) {
-      return this.getProjection(sessionId);
+    let cleared = false;
+    for (const item of state.pendingQueue) {
+      if (item.held !== true) continue;
+      delete item.held;
+      cleared = true;
     }
-    state.pendingQueue = this.mapQueueRows(state.pendingQueue, (item) =>
-      item.held === true
-        ? this.preserveRestoredQueueProvenance(item, this.withoutHold(item))
-        : item,
-    );
+    if (!cleared) return this.getProjection(sessionId);
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'hold-released');
     this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'hold-released');
     return this.getProjection(sessionId);
-  }
-
-  /** 代价最小的去 held:未挂起的条目原样返回,避免无意义地丢对象身份。 */
-  private withoutHold(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
-    if (item.held !== true) return item;
-    const { held: _held, ...rest } = item;
-    return rest;
   }
 
   /**
