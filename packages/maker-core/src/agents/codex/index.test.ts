@@ -1942,7 +1942,7 @@ function installFakeHost(
     userAgent?: string;
     codexHome?: string;
     activeThreadIds?: string[];
-    nativeRequestCatalogPath?: string;
+    nativeRequestCatalog?: ReturnType<AppServerHost['getNativeRequestCatalog']>;
     buildSessionMcpConfig?: (sessionInstanceId?: string) => Record<string, unknown>;
   } = {},
 ) {
@@ -1998,7 +1998,7 @@ function installFakeHost(
     return { release: vi.fn() };
   });
   const unsubscribeThread = vi.fn(async () => {});
-  const getNativeRequestCatalogPath = vi.fn(() => opts.nativeRequestCatalogPath);
+  const getNativeRequestCatalog = vi.fn(() => opts.nativeRequestCatalog ?? { kind: 'unconfirmed' });
   const hasThreadSubscription = vi.fn((threadId: string) =>
     opts.activeThreadIds?.includes(threadId) === true,
   );
@@ -2066,7 +2066,7 @@ function installFakeHost(
     request,
     subscribeThread,
     unsubscribeThread,
-    getNativeRequestCatalogPath,
+    getNativeRequestCatalog,
     hasThreadSubscription,
     captureThreadResumeOwnership: vi.fn((threadId: string) => () => !hasThreadSubscription(threadId)),
     isCodexProxyActive,
@@ -7688,7 +7688,7 @@ describe('hosted Codex native runtime confirmation', () => {
     installFakeHost(agent, (method) => method === Method.ThreadStart ? {
       thread: { id: 'start-thread-id' }, model: 'fixture-wire-model', modelProvider: 'openai',
       cwd: '/repo', reasoningEffort: 'high', serviceTier: 'ultrafast',
-    } : undefined, { codexHome: '/repo/route-home' });
+    } : undefined, { codexHome: '/repo/route-home', nativeRequestCatalog: { kind: 'default' } });
     const handle = await agent.startSession({
       workingDir: '/repo', model: 'fixture-model', effort: 'high', fastMode: 'ultrafast',
       confirmHostedRuntimeSelection: true,
@@ -7728,7 +7728,8 @@ describe('hosted Codex native runtime confirmation', () => {
       return {};
     }, {
       codexHome: '/repo/route-home',
-      nativeRequestCatalogPath: result === 'unbound catalog' ? undefined : '/repo/pinned-catalog.json',
+      nativeRequestCatalog: result === 'unbound catalog'
+        ? { kind: 'unconfirmed' } : { kind: 'pinned', catalogPath: '/repo/pinned-catalog.json', extraArgs: [] },
     });
     const handle = await agent.startSession({ workingDir: '/repo', model: 'gpt-5.4', effort: 'high', fastMode: false, confirmHostedRuntimeSelection: true });
     try {

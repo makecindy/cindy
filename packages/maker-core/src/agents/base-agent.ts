@@ -756,6 +756,11 @@ export interface PiSubagentRunnerLaunchRequest {
   env: NodeJS.ProcessEnv;
 }
 
+export type CodexNativeRequestCatalog =
+  | { kind: 'default' }
+  | { kind: 'pinned'; catalogPath: string; extraArgs: string[] }
+  | { kind: 'unconfirmed' };
+
 export interface AgentDeps {
   /** Opaque companion credential identity, freshly resolved at startup. No values enter the harness. */
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
@@ -1100,7 +1105,7 @@ export interface AgentDeps {
   /** Pin a configured model catalog in the native app-server startup arguments. */
   prepareCodexNativeRequestCatalog?: (
     codexHome: string, extraArgs: string[],
-  ) => Promise<{ catalogPath: string; extraArgs: string[] } | undefined>;
+  ) => Promise<CodexNativeRequestCatalog>;
 
   /** Local evidence from the concrete Codex app-server's execution catalog. */
   supportsCodexNativeRequestTier?: (route: {

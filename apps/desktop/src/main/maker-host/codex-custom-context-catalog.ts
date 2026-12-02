@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import type { AgentDeps } from '@cindy/maker-core';
 import { parseCodexConfigToml as parseToml } from './codex-config-toml.js';
 // Unmodified Apache-2.0 OpenAI Codex rust-v0.153.0 models-manager/prompt.md.
 // This is the native unknown-model prompt, never a GPT-specific template.
@@ -68,46 +69,50 @@ export function nativeCodexFallbackModel(slug: string, instructions = nativeFall
   };
 }
 
-async function readConfiguredCodexCatalogPath(codexHome: string): Promise<string | undefined> {
+async function readConfiguredCodexCatalogPath(codexHome: string): Promise<unknown> {
   let config: Record<string, unknown> = {};
   try { config = parseToml(await fs.readFile(path.join(codexHome, 'config.toml'), 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (typeof config.profile === 'string') {
     config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, config.profile + '.config.toml'), 'utf8')) };
   }
-  return typeof config.model_catalog_json === 'string' ? path.resolve(codexHome, config.model_catalog_json) : undefined;
+  return config.model_catalog_json;
 }
 
 /** Respect a configured native catalog, then current native discovery, then the binary. */
 export async function readNativeCodexCatalog(binaryPath: string, codexHome: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
   const configured = await readConfiguredCodexCatalogPath(codexHome);
-  if (configured) return parseCodexModelCatalog(await fs.readFile(configured, 'utf8'));
+  if (typeof configured === 'string') {
+    return parseCodexModelCatalog(await fs.readFile(path.resolve(codexHome, configured), 'utf8'));
+  }
   try { return normalizeNativeCatalog(parseCodexModelCatalog(await fs.readFile(path.join(codexHome, 'models_cache.json'), 'utf8'))); }
   catch { return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes)); }
 }
 
 /** Freeze configured catalog bytes before the native process creates its model manager. */
-export async function prepareCodexNativeRequestCatalog(codexHome: string, extraArgs: string[]): Promise<{
-  catalogPath: string;
-  extraArgs: string[];
-} | undefined> {
+export const prepareCodexNativeRequestCatalog: NonNullable<AgentDeps['prepareCodexNativeRequestCatalog']> = async (
+  codexHome, extraArgs,
+) => {
   try {
     // Cindy's catalog flags use -c with one TOML assignment. A CLI override
     // wins over config.toml, including the catalogs generated for custom routes.
     const override = extraArgs.findLast((arg, i) => (extraArgs[i - 1] === '-c' || extraArgs[i - 1] === '--config')
       && /^model_catalog_json\s*=/.test(arg));
     const configured = override ? parseToml(override).model_catalog_json : await readConfiguredCodexCatalogPath(codexHome);
-    if (typeof configured !== 'string' || !path.isAbsolute(configured)) return undefined;
-    const content = await fs.readFile(configured, 'utf8');
+    if (!override && configured === undefined) return { kind: 'default' };
+    if (typeof configured !== 'string' || !configured.trim() || (override && !path.isAbsolute(configured))) {
+      return { kind: 'unconfirmed' };
+    }
+    const content = await fs.readFile(path.resolve(codexHome, configured), 'utf8');
     parseCodexModelCatalog(content);
     const catalogPath = await persistCatalog(codexHome, content);
-    return { catalogPath, extraArgs: [...extraArgs, ...buildCodexModelCatalogSpawnArgs(catalogPath)] };
+    return { kind: 'pinned', catalogPath, extraArgs: [...extraArgs, ...buildCodexModelCatalogSpawnArgs(catalogPath)] };
   } catch {
     // Keep native startup responsible for ordinary config diagnostics. With no
     // pinned version, a custom catalog cannot confirm a remote Fast receipt.
-    return undefined;
+    return { kind: 'unconfirmed' };
   }
-}
+};
 
 /** Codex filters outgoing Responses tiers against the native model's service_tiers. */
 export async function supportsCodexNativeRequestTier(options: {

@@ -3574,12 +3574,11 @@ assertRouteCurrent();
         };
       }
     }
-    const nativeCatalog = !remoteHostId && !nativeStorageOnly
-      && (!hostPurpose || hostPurpose === 'custom-context')
-      && env.CODEX_HOME && this.deps.prepareCodexNativeRequestCatalog
-      ? await this.deps.prepareCodexNativeRequestCatalog(env.CODEX_HOME, extraArgs)
+    const prepareCatalog = this.deps.prepareCodexNativeRequestCatalog;
+    const prepareNativeRequestCatalog = !remoteHostId && !nativeStorageOnly
+      && (!hostPurpose || hostPurpose === 'custom-context') && env.CODEX_HOME && prepareCatalog
+      ? () => prepareCatalog(env.CODEX_HOME, extraArgs)
       : undefined;
-    if (nativeCatalog) extraArgs = nativeCatalog.extraArgs;
     if (baseExtraArgs.length > 0) {
       this.deps.logger.info('Codex plugin runtime disabled for local app-server', {
         plugins: false,
@@ -3602,7 +3601,7 @@ assertRouteCurrent();
     // 改由 desktop 侧在 session start 前置完成 (remote-ssh/codex-remote-mcp.ts):
     // 往远端 config.toml 写 mcp_servers 段, daemon 经 SSH remote-forward 直连
     // 本机 HTTP bridge, tool call 按 params._meta.threadId 路由(与本地一致)。
-    let createTransport: (modelProvider?: string) => import('./app-server/transport.js').Transport;
+    let createTransport: (modelProvider?: string, catalogArgs?: string[]) => import('./app-server/transport.js').Transport;
     if (remoteHostId) {
       if (!this.deps.getRemoteCodexTransport) {
         throw new Error(
@@ -3613,12 +3612,12 @@ assertRouteCurrent();
       createTransport = () => provider(remoteHostId);
     } else {
       const binaryPath = this.deps.binaryPath;
-      createTransport = (modelProvider) => createStdioTransport({
+      createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         binaryPath,
         env,
         extraArgs: modelProvider
-          ? [...extraArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
-          : extraArgs,
+          ? [...catalogArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
+          : catalogArgs,
         // 必须把注销函数交回 transport：进程退出后登记要随之移除，
         // 退出回收（codex-tool-tree-reaper）据此认领 PID，残留登记遇 PID 复用会误杀。
         onProcessSpawned: (pid, child) => this.deps.registerLocalCodexAppServerProcess?.({
@@ -3633,7 +3632,7 @@ assertRouteCurrent();
 
     const host = new AppServerHost({
       createTransport,
-      nativeRequestCatalogPath: nativeCatalog?.catalogPath,
+      prepareNativeRequestCatalog,
       supportsModelProviderSelection: codexProxyActive && !remoteHostId,
       defaultModelProviderId,
       externalAuth,
@@ -7972,7 +7971,9 @@ assertRouteCurrent();
       if (!sessionCodexHome || !readTier) return false;
       const checkedThread = threadId;
       const checkedWriter = host.writerCandidate;
-      const pinnedCatalogPath = host.getNativeRequestCatalogPath();
+      const catalog = host.getNativeRequestCatalog();
+      if (catalog.kind === 'unconfirmed') return false;
+      const pinnedCatalogPath = catalog.kind === 'pinned' ? catalog.catalogPath : undefined;
       try {
         // config/read only reads this local app-server's effective configuration.
         // model/list can refresh the live supplier catalog, so never use it here.
