@@ -2690,6 +2690,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -5883,7 +5884,45 @@
       "title": "Animation des réponses",
       "label": "Apparition progressive du texte",
       "hint": "Activé, le texte des nouvelles réponses apparaît en fondu ; désactivé, il s'affiche immédiatement. Cet effet reste désactivé lorsque votre système réduit les animations.",
-      "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses"
+      "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses",
+      "runningIndicator": {
+        "label": "Animation d'état",
+        "hint": "L'animation à côté de l'état, au-dessus de la zone de saisie, pendant que Cindy répond. Elle change à chaque étape. Une image fixe s'affiche lorsque votre système réduit les animations.",
+        "aria": "Choisir l'animation d'état",
+        "options": {
+          "sparkle": "Étincelle",
+          "orb": "Orbe",
+          "cat": "Chat pixel"
+        }
+      },
+      "sparkleColor": {
+        "label": "Couleur de l'étincelle",
+        "presets": {
+          "orange": "Orange chaud",
+          "crimson": "Cramoisi",
+          "ocean": "Océan",
+          "aurora": "Aurore",
+          "violet": "Violet",
+          "silver": "Argent"
+        }
+      },
+      "orbColor": {
+        "label": "Couleur de l'orbe",
+        "presets": {
+          "crimson": "Cramoisi",
+          "aurora": "Aurore",
+          "ocean": "Océan",
+          "sunset": "Coucher de soleil",
+          "mint": "Menthe",
+          "silver": "Argent"
+        }
+      },
+      "colorPicker": {
+        "hue": "Teinte",
+        "hex": "Code couleur",
+        "custom": "Couleur personnalisée",
+        "customSelected": "Couleur personnalisée : {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9360,7 +9399,9 @@
         "originLocalFolder": "Dossier local",
         "originSourceChanged": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour. Continuez uniquement si vous faites confiance au dépôt indiqué ci-dessus.",
         "sourceChangedIsolated": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour.",
-        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour."
+        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour.",
+        "runningEngineTasksWarning": "Tâches actives utilisant le moteur de ce plugin : {{count}}. La mise à jour redémarre le moteur et interrompt ces tâches.",
+        "confirmUpdateRunningEngine": "Interrompre et mettre à jour"
       },
       "trust": {
         "official": "Plugin Cindy officiel",
@@ -9926,12 +9967,12 @@
         "cancel": "Annuler"
       },
       "library": {
-        "title": "Bibliothèque persistante",
+        "title": "Stockage du module",
         "loading": "Chargement des informations de la bibliothèque…",
         "loadFailed": "Échec du chargement des informations de la bibliothèque",
         "refresh": "Actualiser",
         "locationLabel": "Emplacement de stockage",
-        "locationDefault": "Emplacement géré par Cindy (dossier de données du système)",
+        "locationDefault": "Emplacement par défaut de Cindy",
         "locationCustomPrefix": "Personnalisé :",
         "usageLabel": "Espace utilisé",
         "filesUnit": "fichiers",
@@ -9958,7 +9999,7 @@
         "cloudWarningTitle": "Rappel : dossier synchronisé dans le cloud",
         "cloudWarningProceed": "Utiliser cet emplacement quand même",
         "cloudWarningToast": "Un dossier synchronisé dans le cloud est utilisé ; la synchronisation peut corrompre les fichiers de base de données. Envisagez de changer rapidement d'emplacement.",
-        "deleteData": "Supprimer les données de travail…",
+        "deleteData": "Supprimer les données stockées…",
         "deleteBusy": "Suppression…",
         "deleteConfirmTitle": "Supprimer toutes les données de travail de ce plugin ?",
         "deleteConfirmDescription": "Cette opération est distincte de la désinstallation du plugin. Les données supprimées sont déplacées vers un dossier corbeille et conservées 30 jours, puis supprimées définitivement. Désinstaller ou réinstaller le plugin n'affecte pas ces données.",
@@ -12979,6 +13020,7 @@
         "allHint": "Personnes uniquement",
         "label": "Mentionner un ami",
         "allBots": "Tous les amis",
+        "groupBuddyTag": "Ami du groupe",
         "allBotsHint": "Amis uniquement"
       },
       "composer": {
@@ -16005,7 +16047,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Création du worktree · saisie désactivée",
       "subtitle": "Branche cible {{branch}} · déverrouillage automatique",
-      "elapsed": "En attente depuis {{duration}}"
+      "elapsed": "En attente depuis {{duration}}",
+      "progressCloningFiles": "Clonage de {{count}} fichiers",
+      "progressCloning": "Clonage des fichiers",
+      "progressCheckout": "Extraction des fichiers",
+      "progressRefreshingIndex": "Actualisation de l'index"
     },
     "worktree": {
       "detecting": "Détection de l'environnement…",
@@ -24961,6 +25007,7 @@
       "deviceTitle": "Routage intelligent · {{device}}",
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : elle n’a pas été choisie.",
       "mergedLabel_many": "{{name}} · route ({{count}} sources)",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",

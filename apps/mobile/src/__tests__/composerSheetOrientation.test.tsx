@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { ComposerSheet } from '../session/ComposerSheet.ios';
 import { CompanionSheet } from '../session/CompanionSheet.ios';
 import { FormSheet } from '../session/FormSheet.ios';
+import { hasActiveNativeModal } from '../session/nativeModalPresentation';
+import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
 import { ScrollView as RNScrollView } from 'react-native';
 import { onGeometryChange, presentationDetents } from '@expo/ui/swift-ui/modifiers';
 const state = vi.hoisted(() => ({ width: 402, height: 874, sheet: null as any, formScreen: null as any, formStack: null as any }));
@@ -252,4 +254,71 @@ it.each([false, true])('applies requested edit mode to the native container (pla
     render(false);
     expect(modifiers()).toContainEqual({ environment: { key: 'editMode', value: 'inactive' } });
   } finally { act(() => root.unmount()); }
+});
+
+// Unit regression: ComposerSheet and FormSheet must keep the shared native modal
+// registry active from visible=true through native onDismiss/onFinishTransitioning
+// so the floating task drawer cannot present on top of a dismissing UIKit sheet.
+it('tracks ComposerSheet and FormSheet through dismissal completion and records lifecycle logs', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+  const onClose = vi.fn();
+  const onClosed = vi.fn();
+  try {
+    act(() => root.render(
+      <ComposerSheet visible title="" nativeContent testID="session.modelSheet" onClose={onClose} onClosed={onClosed}>
+        <span>Models</span>
+      </ComposerSheet>,
+    ));
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => state.sheet.onIsPresentedChange(false));
+    expect(onClose).toHaveBeenCalledOnce();
+    act(() => root.render(
+      <ComposerSheet visible={false} title="" nativeContent testID="session.modelSheet" onClose={onClose} onClosed={onClosed}>
+        <span>Models</span>
+      </ComposerSheet>,
+    ));
+    // Still active during iOS UIKit sheet dismiss animation until onDismiss fires.
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => state.sheet.onDismiss());
+    expect(onClosed).toHaveBeenCalledOnce();
+    expect(hasActiveNativeModal()).toBe(false);
+
+    // FormSheet follows the same native lifecycle through onFinishTransitioning.
+    const formClosed = vi.fn();
+    const renderForm = (visible: boolean) => act(() => root.render(
+      <FormSheet visible={visible} title="Project" testID="session.projectSettings" onClose={vi.fn()} onClosed={formClosed}
+        leadingAction={{ label: 'Close', onPress: vi.fn(), testID: 'close' }}
+        trailingAction={{ label: 'Save', onPress: vi.fn(), testID: 'save' }}>
+        <span>Fields</span>
+      </FormSheet>,
+    ));
+    renderForm(true);
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => state.formScreen.onAppear());
+    renderForm(false);
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => state.formStack.onFinishTransitioning());
+    expect(formClosed).toHaveBeenCalledOnce();
+    expect(hasActiveNativeModal()).toBe(false);
+
+    const phases = logs
+      .filter(entry => entry.scope === 'lifecycle' && entry.args[0] === 'native sheet presentation')
+      .map(entry => `${(entry.args[1] as { name?: string })?.name}:${(entry.args[1] as { phase?: string })?.phase}`);
+    expect(phases).toEqual([
+      'session.modelSheet:present',
+      'session.modelSheet:close-requested',
+      'session.modelSheet:dismissing',
+      'session.modelSheet:dismissed',
+      'session.projectSettings:present',
+      'session.projectSettings:shown',
+      'session.projectSettings:dismissing',
+      'session.projectSettings:dismissed',
+    ]);
+  } finally {
+    setMobileDebugSink(undefined);
+    act(() => root.unmount());
+  }
 });

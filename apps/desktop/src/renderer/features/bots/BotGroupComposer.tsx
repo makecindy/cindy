@@ -117,14 +117,6 @@ import {
 } from './botGroupThreadReplies';
 import { GroupMaskIndicator } from './GroupMaskControls';
 import { useGroupMaskControls } from './groupMaskPresentation';
-import {
-  mergeBotGroupMentionRecency,
-  type BotGroupMentionRecency,
-} from '@cindy/maker-shared/botGroupPresentation';
-import {
-  recordBotGroupMentionedTargets,
-  useBotGroupMentionRecency,
-} from './botGroupMentionRecency';
 import { useBotGroupMentionPicker } from './useBotGroupMentionPicker';
 import { useBotGroupVoiceInput } from './useBotGroupVoiceInput';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
@@ -215,7 +207,6 @@ export function BotGroupComposer({
   divisionSteps = false,
   allowMentionAll = true,
   allowMentionAllBots = false,
-  recentMentionedAt,
   attachments: attachmentState = NO_ATTACHMENTS,
   attachmentScope = '',
   dragOver = false,
@@ -249,8 +240,6 @@ export function BotGroupComposer({
   divisionSteps?: boolean;
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
-  /** Optional message-derived recency seed for the `@` picker, merged with local persisted recency. */
-  recentMentionedAt?: BotGroupMentionRecency | null;
   attachments?: BotGroupComposerAttachments;
   /** Scope for writing annotated images before send (see botGroupAttachmentScope). */
   attachmentScope?: string;
@@ -330,11 +319,6 @@ export function BotGroupComposer({
   // The registered outbox handle survives renders; consult current ownership,
   // including previews that have not yet been committed into textRef.
   const ownsVoiceDraft = voice.ownsDraft;
-  const persistedMentionRecency = useBotGroupMentionRecency(groupId);
-  const effectiveMentionRecency = useMemo(
-    () => mergeBotGroupMentionRecency(persistedMentionRecency, recentMentionedAt),
-    [persistedMentionRecency, recentMentionedAt],
-  );
   // Same @ picker in the group and in a 话题; the 话题 also resolves the server's aliases.
   const mention = useBotGroupMentionPicker({
     text,
@@ -352,7 +336,6 @@ export function BotGroupComposer({
     allLabels: thread ? threadAllLabels : undefined,
     allowMentionAll,
     allowMentionAllBots,
-    recentMentionedAt: effectiveMentionRecency,
   });
   useImperativeHandle(ref, () => ({ mentionReplyAuthor: mention.mentionReplyAuthor }));
   const attachmentsRef = useRef(attachmentState.attachments);
@@ -492,7 +475,6 @@ export function BotGroupComposer({
       });
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
       if (!result.ok) { fail(chatErrorKey(result.errorCode)); return; }
-      if (mentions.botIds.length > 0) recordBotGroupMentionedTargets(groupId, mentions.botIds);
       // A file added by an earlier asynchronous picker while sending stays in the next draft.
       const sentFiles = new Map(files.map(file => [file.id, file]));
       const keepFile = (file: AttachedFile) => {

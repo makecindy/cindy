@@ -1,0 +1,303 @@
+/**
+ * overloadAutoRetry.test.ts
+ * ---------------------------------------------------------------------------
+ * 依据：docs/product-rules/model-groups.md §4.1 & §4.5；真实事故任务
+ * 3c17ebbf-105c-46bd-a94f-7c045074a512（Telegram 渠道单号 BYOK 过载未切智能路由）。
+ * 覆盖缺口：验证官方 Hook / 个人 IM 共用的过载分类、普通 vs 智能路由恢复决策矩阵、
+ * 全局自动续跑开关覆盖语义、以及 send 锁外 `createChannelModelGroupOverloadFallback`
+ * 的终态排空等待与租约回收。
+ * Tier: unit。
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { setMainLocale } from '../../../i18n.desktop';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import {
+  CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+  CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
+  CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+  decideChannelOverloadRecovery,
+  formatChannelOverloadSwitchNotice,
+  isChannelOverloadError,
+  isChannelOverloadRetryable,
+} from '../overloadAutoRetry';
+import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
+
+describe('overloadAutoRetry decision matrix', () => {
+  let unbind: (() => void) | null = null;
+
+  afterEach(() => {
+    unbind?.();
+    unbind = null;
+    setMainLocale('en');
+  });
+
+  it.each([
+    ['upstream-overload reason', { reason: UPSTREAM_OVERLOAD_REASON, message: 'busy' }, undefined, true],
+    ['acp-overloaded reason in data', { reason: 'acp-overloaded', message: 'busy' }, undefined, true],
+    ['acp-overloaded reason arg', { message: 'busy' }, 'acp-overloaded', true],
+    ['codex serverOverloaded', { codexErrorInfo: 'serverOverloaded', message: 'at capacity' }, undefined, true],
+    ['HTTP 529 status', { errorStatus: 529, message: 'Overloaded' }, undefined, true],
+    ['at capacity text', { message: 'Selected model is at capacity. Please try a different model.' }, undefined, true],
+    ['display-only uppercase UPSTREAM_OVERLOADED', { reason: 'UPSTREAM_OVERLOADED', message: 'at capacity' }, 'UPSTREAM_OVERLOADED', false],
+    ['usage limit is not overload', { reason: 'acp-usage-limit', message: 'quota exceeded' }, 'acp-usage-limit', false],
+  ])('classifies %s -> %s', (_label, data, reason, expected) => {
+    expect(isChannelOverloadError(data, reason)).toBe(expected);
+  });
+
+  it('respects interruptedTurnsResume=false for non-group tasks but still recovers Smart Routing tasks (model-groups.md §4.5)', () => {
+    unbind = bindImRuntimeFixture({
+      interruptedTurnsResume: () => false,
+    });
+    const err = { reason: UPSTREAM_OVERLOAD_REASON, message: 'Selected model is at capacity.' };
+
+    expect(isChannelOverloadRetryable(err)).toBe(false);
+    expect(
+      decideChannelOverloadRecovery({
+        errorData: err,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: true,
+        modelGroupAutoSwitch: false,
+      }),
+    ).toEqual({ action: 'stop' });
+
+    expect(isChannelOverloadRetryable(err, undefined, { modelGroupAutoSwitch: true })).toBe(true);
+    expect(
+      decideChannelOverloadRecovery({
+        errorData: err,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: true,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+      }),
+    ).toEqual({
+      action: 'switch-model-group',
+      delayMs: 0,
+      maxTotalAttempts: CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
+    });
+  });
+
+  it('never retries or switches on display-only UPSTREAM_OVERLOADED even for Smart Routing tasks', () => {
+    expect(
+      decideChannelOverloadRecovery({
+        errorData: { reason: 'UPSTREAM_OVERLOADED', message: 'at capacity' },
+        errorReason: 'UPSTREAM_OVERLOADED',
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: true,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+      }),
+    ).toEqual({ action: 'stop' });
+  });
+
+  it('switches immediately at 0ms for single-account Smart Routing when zero-output in-turn retries are exhausted', () => {
+    const err = { reason: UPSTREAM_OVERLOAD_REASON, message: 'Selected model is at capacity.' };
+    // Non-group single account stops immediately to avoid amplifying overload on the same key.
+    expect(
+      decideChannelOverloadRecovery({
+        errorData: err,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: true,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      }),
+    ).toEqual({ action: 'stop' });
+
+    // Smart Routing switches immediately (0ms) instead of stopping or retrying the dead single key.
+    expect(
+      decideChannelOverloadRecovery({
+        errorData: err,
+        sameSourceAttempt: 0,
+        totalAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: true,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+      }),
+    ).toEqual({
+      action: 'switch-model-group',
+      delayMs: 0,
+      maxTotalAttempts: CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
+    });
+  });
+
+  it('retries same source twice for Smart Routing before switching at 0ms, and enforces total attempt cap', () => {
+    const err = { reason: UPSTREAM_OVERLOAD_REASON, message: 'Overloaded' };
+    const d1 = decideChannelOverloadRecovery({
+      errorData: err,
+      sameSourceAttempt: 0,
+      totalAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: true,
+    });
+    expect(d1).toEqual({
+      action: 'retry-same-source',
+      attempt: 1,
+      maxAttempts: 2,
+      delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+    });
+
+    const d2 = decideChannelOverloadRecovery({
+      errorData: err,
+      sameSourceAttempt: 1,
+      totalAttempt: 1,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      random: () => 0.5,
+    });
+    expect(d2).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2 });
+
+    const d3 = decideChannelOverloadRecovery({
+      errorData: err,
+      sameSourceAttempt: 2,
+      totalAttempt: 2,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    });
+    expect(d3).toEqual({
+      action: 'switch-model-group',
+      delayMs: 0,
+      maxTotalAttempts: CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
+    });
+
+    // Hard episode cap stops runaway switching loops.
+    expect(
+      decideChannelOverloadRecovery({
+        errorData: err,
+        sameSourceAttempt: 0,
+        totalAttempt: CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+      }),
+    ).toEqual({ action: 'stop' });
+
+    // Non-group still gets full 4 retries.
+    expect(
+      decideChannelOverloadRecovery({
+        errorData: err,
+        sameSourceAttempt: CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS - 1,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        random: () => 0.5,
+      }),
+    ).toMatchObject({ action: 'retry-same-source', attempt: 4, maxAttempts: 4 });
+  });
+
+  it('formats Smart Routing overload switch notice with shared 12-locale key', () => {
+    setMainLocale('zh-CN');
+    expect(
+      formatChannelOverloadSwitchNotice({
+        from: 'gpt-6.2-astra · OpenAI-Codex',
+        to: 'claude-opus-5-5 · Claude',
+      }),
+    ).toBe('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续');
+  });
+});
+
+describe('createChannelModelGroupOverloadFallback', () => {
+  it('forwards retryClientId/hasImages, cleans pending rebuild lease, and waits through brief drain grace', async () => {
+    const fakeSession = { id: 'sess-1' };
+    const rebuilds = new Map<typeof fakeSession, number>([[fakeSession, 1]]);
+    let busyChecks = 0;
+    const maybeApply = vi.fn(async () => ({
+      session: fakeSession,
+      outcome: 'switched' as const,
+      sourceSwitch: { from: 'gpt-6.2-astra · OpenAI', to: 'claude-opus-5-5 · Claude' },
+    }));
+    const runFallback = createChannelModelGroupOverloadFallback<typeof fakeSession>({
+      canUseModelGroupOverloadFallback: async () => true,
+      isSessionBusy: () => {
+        busyChecks += 1;
+        return busyChecks < 3;
+      },
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: rebuilds,
+      log: { warn: vi.fn() },
+      settleTimeoutMs: 50,
+      settlePollMs: 1,
+    });
+
+    const result = await runFallback('sess-1', {
+      hasImages: true,
+      retryClientId: 'user-msg-1',
+    });
+
+    expect(result).toEqual({
+      outcome: 'switched',
+      sourceSwitch: { from: 'gpt-6.2-astra · OpenAI', to: 'claude-opus-5-5 · Claude' },
+    });
+    expect(maybeApply).toHaveBeenCalledWith(
+      'sess-1',
+      1,
+      expect.any(Number),
+      true,
+      expect.any(Function),
+      {
+        retrySameSource: false,
+        accountUnavailable: false,
+        hasImages: true,
+        retryClientId: 'user-msg-1',
+      },
+      'overload',
+    );
+    expect(rebuilds.has(fakeSession)).toBe(false);
+  });
+
+  it('returns failed without calling fallback when session stays busy past settle budget (avoids poisoning candidates)', async () => {
+    const maybeApply = vi.fn();
+    const warn = vi.fn();
+    const runFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => true,
+      isSessionBusy: () => true,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      log: { warn },
+      settleTimeoutMs: 10,
+      settlePollMs: 2,
+    });
+
+    const result = await runFallback('sess-busy', { hasImages: false });
+    expect(result).toEqual({ outcome: 'failed' });
+    expect(maybeApply).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts with superseded when isCurrent becomes false during drain wait', async () => {
+    let current = true;
+    const maybeApply = vi.fn();
+    const runFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => true,
+      isSessionBusy: () => {
+        current = false;
+        return true;
+      },
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      log: { warn: vi.fn() },
+      settleTimeoutMs: 50,
+      settlePollMs: 1,
+    });
+
+    const result = await runFallback('sess-cancel', {
+      hasImages: false,
+      isCurrent: () => current,
+    });
+    expect(result).toEqual({ outcome: 'superseded' });
+    expect(maybeApply).not.toHaveBeenCalled();
+  });
+});

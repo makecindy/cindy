@@ -666,6 +666,8 @@
       "saveA11y": "デバイス名を保存"
     },
     "renameSession": {
+      "aiAction": "AI で名前を変更",
+      "aiGenerate": "AI で生成",
       "title": "セッションの名前を変更",
       "placeholder": "セッションのタイトル",
       "savingA11y": "セッションのタイトルを保存中",
