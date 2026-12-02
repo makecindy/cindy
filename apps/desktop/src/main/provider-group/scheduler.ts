@@ -15,6 +15,12 @@ export interface SchedulableMember {
   running: number;
   /** Account-level comparison only. `running` still enforces the physical member limit. */
   selectionRunning?: number;
+  /**
+   * 成员上已感知的空闲驻留负载（如尚未释放的空闲受邀者中转会话数）。
+   * 仅在 `expiring` 策略下多个候选的运行数平局时作为次级排序依据（越少越先接新任务）；
+   * 绝不参与 `limit` 满载判定，也不影响其他显式策略。
+   */
+  residentLoad?: number;
   /** One turn per currently eligible account. Omitted on single-account/old peers. */
   roundSlots?: number;
   /** 实际并发上限(effectiveConcurrencyLimit)；不限制为 Infinity。 */
@@ -56,6 +62,12 @@ export interface PickOptions {
    * 其他调用方不传，只在全部读不到时才都留下。
    */
   keepUnknownQuota?: boolean;
+  /**
+   * 「快作废的先用」在多名候选运行数与驻留负载均平局时，是否按 `lastPicked` 向后轮转（绕回开头）。
+   * 供应商组跨电脑分配开启，避免等价可用机器在 `running === 0` 时持续压向列表首位（宿主机）；
+   * 未开启时保持列表顺序。
+   */
+  rotateTies?: boolean;
 }
 
 /** 按权重选一次对计数的改动：参与的成员各加自己的权重，选中的减去总权重。 */
@@ -154,8 +166,9 @@ export function pickRouteMember(
     }
     case 'expiring':
     default:
-      // 已经收窄到最急的那几个：其中正在运行任务最少的先用，同时开的几个任务不全压到一个成员上。
-      return { key: leastBusy(open).key };
+      // 已经收窄到最急的那几个：先选正在运行任务最少的；运行数平局时优先选驻留负载更低的，
+      // 仍平局且开启平局轮转时从 lastPicked 之后循环分散，避免等价机器持续压向列表首位。
+      return { key: leastBusy(open, members, lastIndex, options.rotateTies === true).key };
   }
 }
 
@@ -209,9 +222,45 @@ export function routeMembersFull(
   return eligible.length > 0 && eligible.every((m) => m.running >= m.limit);
 }
 
-/** 正在运行最少的一个；相同时按列表顺序。 */
-function leastBusy(members: readonly SchedulableMember[]): SchedulableMember {
-  return members.reduce((best, m) => ((m.selectionRunning ?? m.running) < (best.selectionRunning ?? best.running) ? m : best));
+function activeLoadOf(member: SchedulableMember): number {
+  const value = member.selectionRunning ?? member.running;
+  return Number.isFinite(value) ? value : Number.POSITIVE_INFINITY;
+}
+
+function residentOf(member: SchedulableMember): number {
+  return typeof member.residentLoad === 'number' && Number.isFinite(member.residentLoad) && member.residentLoad > 0
+    ? member.residentLoad
+    : 0;
+}
+
+/**
+ * 正在运行最少的一个；运行数平局时优先选驻留负载更低的；仍平局时，开启 `rotateTies` 且存在
+ * `lastIndex` 时从上一次选中之后向后轮转（绕回开头），否则按列表顺序。
+ */
+function leastBusy(
+  open: readonly SchedulableMember[],
+  allMembers: readonly SchedulableMember[],
+  lastIndex: number,
+  rotateTies: boolean,
+): SchedulableMember {
+  let minRunning = Number.POSITIVE_INFINITY;
+  for (const m of open) {
+    const load = activeLoadOf(m);
+    if (load < minRunning) minRunning = load;
+  }
+  const leastRunning = open.filter((m) => activeLoadOf(m) === minRunning);
+
+  let minResident = Number.POSITIVE_INFINITY;
+  for (const m of leastRunning) {
+    const res = residentOf(m);
+    if (res < minResident) minResident = res;
+  }
+  const tied = leastRunning.filter((m) => residentOf(m) === minResident);
+
+  if (rotateTies && lastIndex >= 0 && tied.length > 1) {
+    return tied.find((m) => allMembers.indexOf(m) > lastIndex) ?? tied[0];
+  }
+  return tied[0];
 }
 
 function costOf(member: SchedulableMember): number {
