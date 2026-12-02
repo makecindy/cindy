@@ -522,6 +522,42 @@ describe('UserMessageEditBox — 未落库消息(isPendingPersist)等待接力',
     expect(sendBtn.disabled).toBe(false);
   });
 
+  it('未落库等待期间 sessionId 从草稿键切到真实会话 ID:落库后用真实 sessionId 提交修改文本', async () => {
+    const { props, textarea, sendBtn, rerender } = renderBox({
+      sessionId: 'draft-key-1',
+      messageClientId: 'msg-deferred-1',
+      isPendingPersist: true,
+      sessionRunning: false,
+    });
+    fireEvent.change(textarea, { target: { value: 'edited during creation' } });
+    fireEvent.click(sendBtn);
+    expect(commitMock).not.toHaveBeenCalled();
+
+    // 创建完成后 sessionId 切到真实子会话 ID,消息仍在落库中
+    rerender(createElement(UserMessageEditBox, {
+      ...props,
+      sessionId: 'real-child-session-1',
+      isPendingPersist: true,
+      sessionRunning: false,
+    }));
+    expect(commitMock).not.toHaveBeenCalled();
+
+    // 复用同一 clientId 落库完成 → 自动用真实 sessionId 接力提交
+    rerender(createElement(UserMessageEditBox, {
+      ...props,
+      sessionId: 'real-child-session-1',
+      isPendingPersist: false,
+      sessionRunning: false,
+    }));
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    expect(commitMock.mock.calls[0][0]).toMatchObject({
+      sessionId: 'real-child-session-1',
+      clientId: 'msg-deferred-1',
+      text: 'edited during creation',
+    });
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+  });
+
   it('提交抛 EDIT_MESSAGE_NOT_PERSISTED 时报 editPendingPersist 而非 editNotLast', async () => {
     commitMock.mockRejectedValueOnce(new ApiError('EDIT_MESSAGE_NOT_PERSISTED', 0, 'not persisted'));
     const { props, sendBtn } = renderBox();
