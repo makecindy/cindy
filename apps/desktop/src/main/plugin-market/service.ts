@@ -1019,9 +1019,11 @@ function isDeterministicLocalIconReadFailure(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP';
 }
 
-/** A compatibility-filtered catalog can return an older release. Never replace
- * newer installed bytes during background maintenance; explicit installs retain
- * their existing behavior, as do same-version repairs and non-SemVer releases. */
+/** A compatibility-filtered or rolled-back catalog can return an older release.
+ * Never project a same-route downgrade as an available update or overwrite an
+ * approved install on the same route with an older SemVer release; explicit
+ * source replacements (`conflict` / custom `sourceSwitch`), unapproved receipt
+ * recoveries, same-version repairs, and non-SemVer releases retain their flow. */
 function isPluginDowngrade(version: string, installed: InstalledGhost | null | undefined): boolean {
   return Boolean(installed && compareCindyVersions(version, installed.manifest.version) === -1);
 }
@@ -1685,6 +1687,7 @@ export class PluginMarketService {
   ): boolean {
     const ghost = binding.ghost;
     return plugin.defaultInstall === true && binding.installState === 'installed' && binding.matchesUpdateRoute &&
+      !isPluginDowngrade(plugin.currentRelease.version, ghost) &&
       ghost?.approval.state === 'approved' && ghost.uiCapabilityApproved !== true &&
       pluginHasToolUi(ghost.manifest) && isGhostAvailableForActiveSession(plugin.ghostId) &&
       getGhostManager().readApprovedInstallOriginStrict(installedGhostPhysicalRelId(ghost)) !== 'agent-forge' &&
@@ -3292,6 +3295,14 @@ export class PluginMarketService {
         // 与同一路由下实际来源变化都算。它同时决定确认内容（按首装展示完整权限并提示数据隔离）、授予范围与运行时归档；
         // 提交锁内的判定必须与它一致，否则拒绝。
         const replacesSource = Boolean(existing && (!matchesSelectedRoute || sourceSwitch));
+        if (
+          existing &&
+          !replacesSource &&
+          existing.approval.state === 'approved' &&
+          isPluginDowngrade(plugin.version, existing)
+        ) {
+          throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
+        }
         const assertCustomApprovalStateUnchanged = (installedNow: InstalledGhost | null): void => {
           if (!installedNow) return;
           if (options.expectedInstalledApproval === undefined) {
@@ -3427,6 +3438,14 @@ export class PluginMarketService {
             }
             if (current && !reviewInstalledIdentity && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin manifest is unreadable');
+            }
+            if (
+              current &&
+              !replacesSource &&
+              current.approval.state === 'approved' &&
+              isPluginDowngrade(plugin.version, current)
+            ) {
+              throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
             }
             // raw manifest 摘要不含 Host receipt；内容未变但批准态变化也必须拒绝。
             assertCustomApprovalStateUnchanged(current ?? null);
@@ -3773,7 +3792,7 @@ export class PluginMarketService {
       ? 'conflict'
       : !matchesUpdateRoute
         ? 'not-installed'
-        : record?.releaseId === releaseId && !sourceSwitch
+        : !sourceSwitch && (record?.releaseId === releaseId || isPluginDowngrade(plugin.version, ghost))
           ? 'installed'
           : 'update-available';
     return withInstallSnapshot({
@@ -3933,6 +3952,14 @@ export class PluginMarketService {
       !seededBuiltinYieldsToRelease(plugin, existing, currentRecord)
     ) {
       throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
+    }
+    if (
+      existing &&
+      sourceReplacementMode === 'preserve-existing-source' &&
+      existing.approval.state === 'approved' &&
+      isPluginDowngrade(plugin.currentRelease.version, existing)
+    ) {
+      throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
     }
     // 更新必须用发起时的 receipt token 绑定当前受体；首装没有既有 token。
     if (existing) {
@@ -4137,6 +4164,14 @@ export class PluginMarketService {
         !seededBuiltinYieldsToRelease(plugin, installedNow, currentRecordNow)
       ) {
         throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
+      }
+      if (
+        installedNow &&
+        options.sourceReplacementMode === 'preserve-existing-source' &&
+        installedNow.approval.state === 'approved' &&
+        isPluginDowngrade(plugin.currentRelease.version, installedNow)
+      ) {
+        throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
       }
       if (installedNow) {
         if (options.expectedInstalledApproval === undefined) {
@@ -4426,9 +4461,11 @@ export class PluginMarketService {
       ? 'conflict'
       : !matchesUpdateRoute
         ? 'not-installed'
-        : record?.releaseId === plugin.currentRelease.id && !needsSourceRecovery && !seedYield
+        : isPluginDowngrade(plugin.currentRelease.version, ghost)
           ? 'installed'
-          : 'update-available';
+          : record?.releaseId === plugin.currentRelease.id && !needsSourceRecovery && !seedYield
+            ? 'installed'
+            : 'update-available';
     const projectedTarget = matchesUpdateRoute && !hasDeliveryNamespace(target) &&
       target.scope !== 'organization' && ghost && hasDeliveryNamespace(ghost) && ghost.namespace === null
       ? { ...target, namespace: null }
