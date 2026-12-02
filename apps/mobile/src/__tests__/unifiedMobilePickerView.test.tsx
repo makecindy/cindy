@@ -57,6 +57,7 @@ vi.mock('lucide-react-native', () => ({
 vi.mock('react-native-svg', () => ({
   default: ({ children, ...props }: any) => createElement('svg', props, children),
   Path: (props: any) => createElement('path', props),
+  Circle: (props: any) => createElement('circle', props),
 }));
 vi.mock('@expo/ui/swift-ui', async () => {
   const { useRef } = await import('react');
@@ -66,6 +67,10 @@ vi.mock('@expo/ui/swift-ui', async () => {
   }, children);
   return {
     ...Object.fromEntries(['Form', 'BottomSheet', 'Group', 'ZStack', 'Image', 'Spacer', 'HStack', 'Picker', 'ProgressView', 'RNHostView', 'VStack', 'Text', 'TextField', 'Toggle'].map(key => [key, Container])),
+    Menu: ({ label, children, testID, modifiers }: any) => createElement('div', {
+      'data-testid': testID,
+      'aria-label': modifiers?.find((m: any) => m.accessibilityLabel)?.accessibilityLabel,
+    }, label, children),
     Button: ({ children, onPress, modifiers }: any) => createElement('button', {onClick:onPress, 'aria-label':modifiers?.find((m:any)=>m.accessibilityLabel)?.accessibilityLabel}, children),
     useNativeState: (initial: string) => useRef({ value: initial, get() { return this.value; }, set(value: string) { this.value = value; } }).current,
   };
@@ -74,15 +79,24 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({...Object.fromEntries(
   ['id', 'containerRelativeFrame', 'onGeometryChange'].map(key => [key, (value: any) => ({ [key]: value })]),
 ), ...Object.fromEntries(
   ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit'].map(key => [key, (value: any) => ({ [key]: value })]),
-), shapes:{rectangle:()=>({}), roundedRectangle:(value: any)=>value}}));
+), shapes:{rectangle:()=>({}), capsule:()=>({}), roundedRectangle:(value: any)=>value}}));
 vi.mock('@expo/ui', () => ({Host:({children}:any)=>children}));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
 vi.mock('@/session/ComposerNativeSection', () => ({ ComposerNativeSection: ({ children, title, header }: any) => createElement('div', null, header ?? title, children) }));
 vi.mock('@/session/ComposerNativeRow', () => ({
-  ComposerNativeRow: ({ leading, title, subtitleContent, subtitle, testID, onPress }: any) =>
-    createElement('div', { 'data-testid': testID, onClick: onPress }, leading, title, subtitleContent ?? subtitle),
+  ComposerNativeRow: ({ leading, title, subtitleContent, subtitle, quickMenu, testID, onPress }: any) =>
+    createElement('div', { 'data-testid': testID, onClick: onPress }, leading, title, subtitleContent ?? subtitle, quickMenu),
 }));
-vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: ({ children }: any) => children, NativeSwitch: () => null, usesNativePullDownMenu: () => true }));
+// 贴着控件弹出的菜单：记下每个菜单此刻的选项和回调(按 testID)，用例直接触发某一项；画出来的仍只有触发控件本身。
+const nativeMenus = vi.hoisted(() => ({ byId: new Map<string, { actions: any[]; onAction(id: string): void }>() }));
+vi.mock('@/platform/chrome', () => ({
+  NativePullDownMenu: ({ children, actions, onAction, testID }: any) => {
+    if (testID) nativeMenus.byId.set(testID, { actions, onAction });
+    return children;
+  },
+  NativeSwitch: () => null,
+  usesNativePullDownMenu: () => true,
+}));
 vi.mock('@/components/MobileAgentMark', () => ({ MobileAgentMark: () => null }));
 // 远程标记由 mark 自己按 remote 画(字形不缩放不移位),桩里只留一个可数的记号。
 vi.mock('@/session/MobileProviderMark', () => {
@@ -242,6 +256,47 @@ it.each([
   expect(host.querySelector(`[data-testid="${listId}"]`)).toBe(list);
   expect(list.scrollTop).toBe(960);
   expect(list.closest('[aria-hidden="true"]')).toBeNull();
+});
+
+// 规则：docs/product-rules/model-selector-unified.md §1.2「行尾强度标」(手机，2026-12-01)。Android 的行尾按钮：能调的行多一枚
+// 按钮，菜单里分「推理强度」「速度」两段、标出当前档与推荐档；点一项只回调改配置，不选中这一行。不能调的行没有按钮。
+it('offers effort and speed in a menu at the row end on Android without selecting the row', async () => {
+  nativeMenus.byId.clear();
+  const row = (key: string) => ({
+    key, entry: { displayName: key, capabilities: { codex: { efforts: ['medium', 'high'] } } },
+    config: { agent: 'codex', providerId: 'p', modelId: key, effort: 'medium', fast: false },
+    effortLabel: 'models.options.effortLevels.medium', subtitle: 'Provider · models.options.effortLevels.medium', providerMark: {},
+  });
+  const onSelect = vi.fn();
+  const onChange = vi.fn();
+  await act(async () => root.render(createElement(UnifiedModelPickerView, {
+    visible: true, testID: 'modelSheet', title: 'Models', query: '', filter: 'all',
+    filters: [{ id: 'all', label: 'All' }], groups: [{ key: 'provider', title: 'Provider', rows: [row('adjustable'), row('fixed')] }],
+    onClose: vi.fn(), onSelect, onOptions: vi.fn(), busy: false,
+    quick: {
+      optionsOf: (item: any) => (item.key === 'adjustable'
+        ? { efforts: ['medium', 'high'], recommendedEffort: 'medium', speeds: ['standard', 'fast'] } : null),
+      onChange,
+    },
+  } as any)));
+  expect(nativeMenus.byId.has('modelSheet.model.fixed.quickMenu')).toBe(false);
+  const menu = nativeMenus.byId.get('modelSheet.model.adjustable.quickMenu')!;
+  expect(menu.actions.map((group: any) => [group.id, group.displayInline, group.subactions.map((item: any) => [item.id, item.state, item.subtitle])])).toEqual([
+    ['effort', true, [['effort:medium', 'on', 'models.unified.recommended'], ['effort:high', 'off', undefined]]],
+    ['speed', true, [['speed:standard', 'on', undefined], ['speed:fast', 'off', undefined]]],
+  ]);
+  await act(async () => menu.onAction('effort:high'));
+  await act(async () => menu.onAction('speed:fast'));
+  await act(async () => menu.onAction('speed:ultrafast'));
+  expect(onChange.mock.calls.map(([item, config]) => [item.key, config.effort, config.fast])).toEqual([
+    ['adjustable', 'high', false], ['adjustable', 'medium', true],
+  ]);
+  expect(onSelect).not.toHaveBeenCalled();
+  // 行尾的胶囊已经写着档位：这一行的说明不再重复它(只剩来源)，引擎小标仍跟在名字后面；不能调的那一行照旧。
+  const text = (key: string) => host.querySelector(`[data-testid="modelSheet.model.${key}"]`)?.textContent ?? '';
+  expect(host.querySelector('[data-testid="modelSheet.model.adjustable.quick"]')?.textContent).toBe('models.options.effortLevels.medium');
+  expect(text('adjustable')).not.toContain('models.options.effortLevels.medium');
+  expect(text('fixed')).toContain('models.options.effortLevels.medium');
 });
 
 // Unit, 2026-11-18 decision. Each platform must render the reason supplied
@@ -521,6 +576,30 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
+// 2026-12-02 用户裁决：双端选中的自定义智能路由行尾带统一思考强度胶囊（仅思考强度），且自动视图隐藏冗余分组标题。
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'renders trailing quick effort control on selected custom route row on %s', async (_platform, Component) => {
+    const onEffortChange = vi.fn();
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'model-groups', groups: [], filters: [],
+      modelGroups: {
+        rows: [{ id: 'expert', title: 'Expert', subtitle: '2 sources · Auto', selected: true }],
+        onSelect: vi.fn(),
+        quickEffort: {
+          efforts: ['low', 'medium', 'high', 'xhigh'],
+          effort: 'high',
+          effortLabel: 'High',
+          recommendedEffort: 'xhigh',
+          hint: 'Only adjusts this task',
+          onChange: onEffortChange,
+        },
+      },
+    } as any)));
+    expect(host.querySelector('[data-testid="picker.modelGroup.expert.quick"]')).toBeTruthy();
+    expect(host.textContent).toContain('High');
+  },
+);
+
 // Cloud status gap 7 / unit: a confirmed missing model-groups endpoint keeps
 // the section and its explanation visible on each model picker view.
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
@@ -716,5 +795,49 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     expect(favBtn).toBeTruthy();
     await act(async () => (favBtn as HTMLElement).click());
     expect(onFavorite).toHaveBeenCalledOnce();
+  },
+);
+
+// 2026-12-01：「推荐」等非供应商分组标题承载单一来源配额时，百分比前带来源名；供应商分组标题不重复。
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'prefixes section quota with sourceName on non-provider headers on %s', async (_platform, Component) => {
+    const row = {
+      key: 'opus',
+      entry: { displayName: 'Opus 4.7', capabilities: { codex: { efforts: [] } } },
+      config: { agent: 'codex' },
+      subtitle: 'Anthropic',
+      providerMark: {},
+    };
+    await act(async () => root.render(createElement(Component, {
+      visible: true,
+      testID: 'picker',
+      title: 'Models',
+      query: '',
+      filter: 'all',
+      filters: [{ id: 'all', label: 'All' }],
+      groups: [
+        {
+          key: 'recommended',
+          title: '推荐',
+          quota: { remaining: 41, summary: '41%', level: 'normal', sourceName: 'Anthropic' },
+          rows: [row],
+        },
+        {
+          key: 'openai',
+          title: 'OpenAI',
+          quota: { remaining: 82, summary: '82%', level: 'normal' },
+          rows: [{ ...row, key: 'gpt', entry: { displayName: 'GPT-5.4', capabilities: { codex: { efforts: [] } } }, subtitle: 'OpenAI' }],
+        },
+      ],
+    } as any)));
+    const recBtn = host.querySelector('[data-testid="picker.group.recommended.quota"]')
+      ?? [...host.querySelectorAll('button')].find((node) => node.getAttribute('aria-label')?.includes('Anthropic · 41%'));
+    expect(recBtn?.textContent).toContain('Anthropic');
+    expect(recBtn?.textContent).toContain('41%');
+    expect(recBtn?.getAttribute('aria-label')).toContain('Anthropic · 41%');
+    const openaiBtn = host.querySelector('[data-testid="picker.group.openai.quota"]')
+      ?? [...host.querySelectorAll('button')].find((node) => node.getAttribute('aria-label') === '82%');
+    expect(openaiBtn?.textContent).toContain('82%');
+    expect(openaiBtn?.textContent).not.toContain('OpenAI');
   },
 );

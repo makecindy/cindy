@@ -42,6 +42,7 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   holdReleases: [] as ReturnType<typeof vi.fn>[],
   endWork: vi.fn(),
+  createSpeakerGate: vi.fn(async () => undefined),
   startPhoneAudio: vi.fn(),
   actors: [
     {
@@ -157,7 +158,7 @@ vi.mock('@/session/mobileRealtimeAudio', () => ({
   startMobileVoiceCallAudio: h.startPhoneAudio,
 }));
 vi.mock('@/session/mobileSpeakerFilter', () => ({
-  createMobileSpeakerGate: vi.fn(async () => undefined),
+  createMobileSpeakerGate: h.createSpeakerGate,
 }));
 vi.mock('@/notifications/backgroundWork', () => ({
   beginBackgroundWork: async () => ({ budgetMs: 25_000, end: h.endWork }),
@@ -266,7 +267,7 @@ afterEach(() => {
 });
 
 describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () => {
-  it('cancels a Watch dial while its profile lookup is in flight and ignores stale cancels on the next call', async () => {
+  it.each(['hangup', 'timeout'] as const)('settles a pending Watch dial on %s and ignores late work', async (outcome) => {
     const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
     const profile = { id: 'cindy', status: 'active', canonicalSessionId: 'sess-cindy' };
     const lookup = Promise.withResolvers<typeof profile>();
@@ -293,10 +294,19 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     await vi.waitFor(() => expect(stalled).toBe(true));
     expect(watch.getState().callId).toBeNull();
     await act(async () => {
-      watch.endCall();
-      lookup.resolve(profile);
+      if (outcome === 'hangup') {
+        watch.endCall();
+      } else {
+        await vi.advanceTimersByTimeAsync(25_000);
+      }
     });
-    expect(watch.getState().phase).toBe('idle');
+    const expectedPhase = outcome === 'timeout' ? 'error' : 'idle';
+    expect(watch.getState().phase).toBe(expectedPhase);
+    expect(watch.getState().error).toBe(outcome === 'timeout' ? 'connection' : null);
+    expect(h.endWork).toHaveBeenCalledTimes(1);
+
+    await act(async () => { lookup.resolve(profile); });
+    expect(watch.getState().phase).toBe(expectedPhase);
     expect(mobileVoiceCallStore.getState().target).toBeNull();
     expect(lastStartedCallId()).toBe('');
 
@@ -308,6 +318,43 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(watch.getState().phase).toBe('listening');
     expect(watch.getState().callId).toBe(lastStartedCallId());
     commands.remove();
+    watch.dispose();
+  });
+
+  it.each(['handshake', 'audio setup'] as const)('ends the owned phone and Desktop call when the Watch dial expires during %s', async (stage) => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const handshake = Promise.withResolvers<unknown>();
+    const audioSetup = Promise.withResolvers<undefined>();
+    const invoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((deviceId, channel, args, options) => {
+      if (stage === 'handshake' && channel === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start') {
+        return handshake.promise;
+      }
+      return invoke(deviceId, channel, args, options);
+    });
+    if (stage === 'audio setup') h.createSpeakerGate.mockReturnValueOnce(audioSetup.promise);
+    render(<><MobileVoiceCallHost /><WatchVoiceBridge nativeModule={bus.phoneNativeModule} /></>);
+    const watch = new SimulatedAppleWatchVoiceClient(bus);
+    await vi.waitFor(() => expect(watch.getState().selectedCompanionId).toBe('cindy'));
+    await act(async () => { watch.startCall({ audioMode: 'watch_audio' }); });
+    await vi.waitFor(() => expect(lastStartedCallId()).not.toBe(''));
+    if (stage === 'audio setup') {
+      await vi.waitFor(() => expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('microphone'));
+    }
+    const callId = lastStartedCallId();
+    expect(mobileVoiceCallStore.getState().target?.origin).toBe('watch');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+    expect(watch.getState()).toMatchObject({ phase: 'error', error: 'connection' });
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+    expect(h.invoke).toHaveBeenCalledWith('pc', DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId }], expect.anything());
+
+    await act(async () => {
+      handshake.resolve({ callId, inputGeneration: 1, modelName: 'Cindy Realtime', voice: 'alloy' });
+      audioSetup.resolve(undefined);
+    });
+    expect(watch.getState()).toMatchObject({ phase: 'error', callId: null });
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
     watch.dispose();
   });
 

@@ -27,7 +27,6 @@ struct WatchRootView: View {
   @Environment(\.isLuminanceReduced) private var isLuminanceReduced
   @State private var showCompanions = false
   @State private var showSettings = false
-  @State private var selectedSession: WatchSessionItem?
 
   var body: some View {
     NavigationStack {
@@ -101,8 +100,7 @@ struct WatchRootView: View {
           Section("Recent Sessions") {
             ForEach(controller.sessions) { session in
               Button {
-                selectedSession = session
-                controller.openSession(deviceId: session.deviceId, sessionId: session.id)
+                controller.showSession(session)
               } label: {
                 WatchSessionRowView(session: session)
               }
@@ -131,7 +129,7 @@ struct WatchRootView: View {
           }
         }
       }
-      .navigationDestination(item: $selectedSession) { session in
+      .navigationDestination(item: $controller.selectedSession) { session in
         WatchSessionDetailView(controller: controller, session: session)
       }
       .sheet(isPresented: $controller.showCallScreen) {
@@ -235,6 +233,7 @@ struct WatchSessionDetailView: View {
 
   var body: some View {
     let detail = controller.activeSessionDetail?.sessionId == session.id
+      && controller.activeSessionDetail?.deviceId == session.deviceId
       ? controller.activeSessionDetail
       : nil
     ScrollView {

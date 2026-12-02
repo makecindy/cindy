@@ -96,13 +96,6 @@ struct WatchVoiceSettingsModel: Equatable {
   let error: String?
 }
 
-enum WatchDeepLinkTarget: Equatable {
-  case talk
-  case newSession
-  case approvals
-  case session(String)
-}
-
 /// Main-actor coordinator for the watchOS Companion App (V2):
 /// - Manages dual transport: iPhone WatchConnectivity (`phoneCompanion`) when nearby,
 ///   and automatic standalone Wi-Fi/Cellular Device-Link WebSocket (`standaloneDirect`)
@@ -117,7 +110,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   @Published private(set) var selectedCompanionId: String = ""
   @Published private(set) var activeCompanionName: String = "Cindy"
   @Published private(set) var activeHostName: String = ""
-  @Published private(set) var sessions: [WatchSessionItem] = []
+  @Published private(set) var sessions: [WatchSessionItem] = [] {
+    didSet { openPendingSessionDeepLink() }
+  }
   @Published private(set) var activeSessionDetail: WatchSessionDetailModel?
   @Published private(set) var approvals: [CindyWatchApprovalCardModel] = []
   @Published private(set) var submittingApprovalIds: Set<String> = []
@@ -134,7 +129,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   @Published private(set) var isCreatingSession: Bool = false
   @Published private(set) var isLoadingSettings: Bool = false
   @Published var preferredAudioMode: CindyWatchAudioMode = .watchAudio
-  @Published var activeDeepLink: WatchDeepLinkTarget?
+  @Published var selectedSession: WatchSessionItem?
   @Published var showCallScreen: Bool = false
   @Published var showApprovalSheet: Bool = false
 
@@ -146,6 +141,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   )
   private let standaloneRelay = WatchStandaloneRelayClient()
 
+  private var pendingSessionDeepLinkId: String?
   private var negotiatedCodec: CindyWatchAudioCodec = .imaAdpcm
   private var inputGeneration: UInt32 = 0
   private var watchStartRequestId: String?
@@ -369,7 +365,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     let host = (url.host ?? "").lowercased()
     switch host {
     case "talk":
-      activeDeepLink = .talk
+      pendingSessionDeepLinkId = nil
       showCallScreen = true
       if !snapshot.phase.isLive {
         if snapshot.phase == .paused {
@@ -379,24 +375,37 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         }
       }
     case "new-session":
-      activeDeepLink = .newSession
+      pendingSessionDeepLinkId = nil
       createSession()
     case "approvals":
-      activeDeepLink = .approvals
+      pendingSessionDeepLinkId = nil
       if !approvals.isEmpty {
         showApprovalSheet = true
       }
     case "session":
       let sessionId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-      if !sessionId.isEmpty {
-        activeDeepLink = .session(sessionId)
-        if let matched = sessions.first(where: { $0.id == sessionId }) {
-          openSession(deviceId: matched.deviceId, sessionId: matched.id)
-        }
+      guard !sessionId.isEmpty else { return }
+      if let matched = sessions.first(where: { $0.id == sessionId }) {
+        pendingSessionDeepLinkId = nil
+        showSession(matched)
+      } else {
+        pendingSessionDeepLinkId = sessionId
       }
     default:
       break
     }
+  }
+
+  func showSession(_ session: WatchSessionItem) {
+    pendingSessionDeepLinkId = nil
+    selectedSession = session
+    openSession(deviceId: session.deviceId, sessionId: session.id)
+  }
+
+  private func openPendingSessionDeepLink() {
+    guard core.canSendCommands, let sessionId = pendingSessionDeepLinkId,
+          let session = sessions.first(where: { $0.id == sessionId }) else { return }
+    showSession(session)
   }
 
   func updateWristState(sceneActive: Bool, luminanceReduced: Bool) {
