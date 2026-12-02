@@ -8,7 +8,7 @@ import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppre
 import { getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { getSessionProvider, hasSessionProvider, normalizeSessionProviderId, setSessionProvider } from '../maker-host/session-provider-store.js';
 import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
-import { resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
+import { resolveDeviceHandoffWindow, resolveRemoteProviderRoute, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import {
@@ -32,6 +32,7 @@ type AgentDeviceRuntimeSelectionPorts = Pick<SessionRuntimeSelectionPorts,
   readUsableAgentDeviceCatalog: ReadAgentDeviceCatalog;
   resolveHandoffWindow: typeof resolveDesktopHandoffWindow;
   verifyExecutionRouteOnApply?: boolean;
+  startSelectedDeviceRuntime?: (sessionId: string, profile: SessionRuntimeProfile, assertCurrent: () => void) => Promise<void>;
 };
 
 /**
@@ -48,6 +49,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       isSessionInTurn, contextOverflowRolloverHolder, resolveHandoffWindow,
       persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
       broadcastSessionPatched, broadcastSessionRuntimeProjection, log, verifyExecutionRouteOnApply,
+      startSelectedDeviceRuntime,
     } = bind();
     const {
       sessionId, model, providerId, atomicSelection, internalOptions, runtimeStatus,
@@ -62,16 +64,16 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     await agentSwitchPending.restore?.(sessionId);
     assertRuntimeOwnerCurrent();
     const pendingSelection = agentSwitchPending.get(sessionId);
-    const targetProviderId =
+    let targetProviderId =
       typeof providerId === 'string' || providerId === null
         ? (normalizeSessionProviderId(providerId) ?? null)
         : internalOptions.source === 'user' && pendingSelection?.sameAgentSelection
           ? (pendingSelection.providerId ?? null)
           : currentProviderId;
-    const targetEffort = atomicSelection
+    let targetEffort = atomicSelection
       ? atomicSelection.effort
       : ((runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort']);
-    const targetFastMode = atomicSelection?.fastMode ?? runtimeStatus.fastMode;
+    let targetFastMode = atomicSelection?.fastMode ?? runtimeStatus.fastMode;
     const agentKind = dbToMakerAgentKind(runtimeStatus.agentKind as 'cc' | 'codex' | 'pi');
     if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend) {
       assertRuntimeOwnerCurrent();
@@ -227,6 +229,18 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       );
       if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
       assertRuntimeOwnerCurrent();
+      if (startSelectedDeviceRuntime) {
+        const route = resolveRemoteProviderRoute({
+          agentDeviceId: recheckExecutor, agentKind, model, providerId: targetProviderId,
+        }, catalog);
+        const axes = resolveSessionRuntimeAxes({
+          model: route.model, effort: targetEffort, fastMode: targetFastMode, effortExplicit: true, fastExplicit: true,
+        });
+        if (!axes.ok) throwIpcError('INVALID_PARAMS', `The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}`);
+        targetProviderId = route.provider.id;
+        targetEffort = axes.effort;
+        targetFastMode = axes.fastMode;
+      }
       targetContextWindow = resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, model, targetProviderId) ?? undefined;
     }
     let live = maker.getSession(sessionId);
@@ -286,7 +300,35 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       // Cold Pi verification can attach a runtime; use that handle for setModel.
       if (verifyWindowOnSend && !rebuiltForWindow) live = maker.getSession(sessionId);
     }
-    if (live && !rebuiltForWindow) {
+    if (startSelectedDeviceRuntime) {
+      const assertCanApply = () => {
+        assertRuntimeOwnerCurrent();
+        assertSharedTaskCurrent.admit();
+      };
+      const runtimeAxes = { effort: targetEffort, fastMode: targetFastMode };
+      const rebuild = !live || rebuiltForWindow || await live.requiresModelSwitchRebuild(model, {
+        providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes,
+      });
+      await internalOptions.beforeMutation?.();
+      assertCanApply();
+      if (rebuild) {
+        if (live && !rebuiltForWindow) {
+          await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
+        }
+        assertCanApply();
+        await startSelectedDeviceRuntime(sessionId, {
+          agentKind, model, providerId: targetProviderId, agentDeviceId: runtimeStatus.agentDeviceId, ...runtimeAxes,
+        }, assertCanApply);
+      } else if (live) {
+        try {
+          await live.setModel(model, { providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes,
+            ...(targetEffort ? { effort: targetEffort } : {}) });
+        } catch (error) {
+          await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(live, 'runtime-refresh'));
+          throw error;
+        }
+      }
+    } else if (live && !rebuiltForWindow) {
       // 那台的 Agent 认为需要换进程(跨来源等)时关掉本次连接，下一次发送按新路由重新启动
       // 并接上原来的对话；否则直接在那台的会话里切换。
       const axisOnly = internalOptions.routeExplicit === false &&
@@ -313,17 +355,16 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         }
       }
     }
-    // A cold runtime can reach persistence without setModel or a window rebuild.
     assertRuntimeOwnerCurrent();
     assertSharedTaskCurrent.admit();
     setSessionProvider(sessionId, targetProviderId);
-    if (atomicSelection) {
+    if (atomicSelection || startSelectedDeviceRuntime) {
       setSessionEffort(sessionId, targetEffort);
       setSessionFastMode(sessionId, targetFastMode);
     }
     const patch: Record<string, unknown> = { model, providerId: targetProviderId };
-    if (atomicSelection) {
-      if (targetEffort !== null) patch.effort = targetEffort;
+    if (atomicSelection || startSelectedDeviceRuntime) {
+      if (startSelectedDeviceRuntime || targetEffort !== null) patch.effort = targetEffort;
       patch.fastMode = targetFastMode;
     }
     await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit

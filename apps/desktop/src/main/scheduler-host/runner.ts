@@ -424,8 +424,9 @@ export interface MakerScheduleRunnerDeps {
    */
   resolveModelSelection?: (
     selection: ScheduledModelSelection,
-    location?: { agentDeviceId: string },
+    location?: { agentDeviceId: string; validateAxes?: true },
   ) => Promise<ScheduledModelSelection>;
+  validateRemoteScheduleAxes?: true;
   /** Apply Pi's route and context-window transaction while the send lock is held. */
   applyPiModelSelectionUnderLock?: (
     sessionId: string,
@@ -755,7 +756,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (schedule.executionMode === 'script' || !agentKind || !schedule.model?.trim()) return;
     const routeKeys = ['executionMode', 'targetSessionId', 'agentKind', 'agentDeviceId', 'modelAgentDeviceId',
       'modelAgentKind', 'model', 'providerId'] as const;
-    if (previous && routeKeys.every(key => schedule[key] === previous[key])) return;
+    const explicitLocation = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
+    const axesChanged = this.deps.validateRemoteScheduleAxes && explicitLocation && previous &&
+      (schedule.effort !== previous.effort || schedule.fastMode !== previous.fastMode);
+    if (previous && routeKeys.every(key => schedule[key] === previous[key]) && !axesChanged) return;
     if (agentKind === 'acp') {
       // 插件引擎在保存时就确认本机或目标电脑此刻提供它(停用 / 卸载 / 不可用 / 离线都明确拒绝)。
       const target = schedule.targetSessionId
@@ -791,12 +795,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : schedule.modelAgentDeviceId || null;
     if (!this.deps.resolveModelSelection) throw new Error('Scheduled model selection is not available');
     try {
-      await this.deps.resolveModelSelection({
+      const selection: ScheduledModelSelection = {
         agentKind, agentDeviceId,
         model: schedule.model, providerId: schedule.providerId?.trim() || null,
         effort: (schedule.effort as Effort | undefined) ?? null,
         fastMode: schedule.fastMode ?? false,
-      });
+      };
+      if (agentDeviceId && this.deps.validateRemoteScheduleAxes) {
+        await this.deps.resolveModelSelection(selection, { agentDeviceId, validateAxes: true });
+      } else {
+        await this.deps.resolveModelSelection(selection);
+      }
     } catch (error) {
       // Keep the original failure (including offline/permission errors) visible;
       // missing location is not evidence that a model was removed everywhere.

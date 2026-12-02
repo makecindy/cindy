@@ -2293,7 +2293,7 @@ export class Session {
 
   async setModel(
     model: string,
-    opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
+    opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1],
   ): Promise<void> {
     if (!this.capabilities.switchModel.supported) {
       throw new NotSupportedError('switchModel', this.capabilities.switchModel);
@@ -2313,7 +2313,7 @@ export class Session {
 
   async requiresModelSwitchRebuild(
     model: string,
-    opts?: { providerId?: string | null },
+    opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1],
   ): Promise<boolean> {
     return await this.handle.requiresModelSwitchRebuild?.(model, opts) ?? false;
   }

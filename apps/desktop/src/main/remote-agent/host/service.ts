@@ -1173,7 +1173,7 @@ export function installRemoteAgentHost(options: {
             context,
           );
         }
-        return resolveSharedProviderId(views, allowed, kind, model, providerId);
+        return resolveSharedProviderId(views, allowed, kind, model, providerId, context);
       },
       isAllowed: (providerId, controller, model, sessionId) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;

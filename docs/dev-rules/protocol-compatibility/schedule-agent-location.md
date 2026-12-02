@@ -25,3 +25,9 @@
 离线、撤权、资料被桌面占用或旧执行端由相应入口报告失败，保留计划里的位置。打开、发送与结果处理
 沿用远程 Agent 的单次派发和回执语义，故障仅影响当前任务，不重建共用链路。官方与自建中继继续转发
 原有加密载荷。
+
+已生成的云端任务切换运行设置时，Host 先确认执行端 `caps.runtimeSelectionAdmission`。
+已有句柄的 `requiresModelSwitchRebuild`／`setModel` 参数可携带 `remoteRuntimeAxes`（`effort`、
+`fastMode`）。需要重建或冷启动时，同一组设置随现有 `open` 选项传递，`requireRuntimeSelection`
+要求执行端按当前授权目录裁决。执行端接受后才把新的模型、来源和设置提交为任务的有效配置。
+旧执行端可继续按旧设置运行，用户发起的新切换会提示更新。协议沿用现有通道和错误回执，自建中转透明转发。

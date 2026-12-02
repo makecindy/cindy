@@ -41,18 +41,20 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
     return { invoke, assertAccess };
   }
 
-  async function readAvailableAgents(deviceId: string, device: Awaited<ReturnType<typeof readDevice>>) {
+  async function readAvailableAgents(deviceId: string, device: Awaited<ReturnType<typeof readDevice>>, runtimeSelection = false) {
     const caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(deviceId, device.invoke));
     device.assertAccess();
     if (caps.virtualWorkspace !== true) throwIpcError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the Agent computer');
+    if (runtimeSelection && caps.runtimeSelectionAdmission !== true)
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the Agent computer before changing this task’s runtime settings');
     return caps.agents.filter(agent => agent.available).map(agent => agent.kind);
   }
 
   return {
     captureAccess: (deviceId: string) => link().captureRemoteAgentAccess(deviceId),
-    async readRuntimeCatalog(deviceId: string, agentKind: AgentKind, model: string, providerId: string | null) {
+    async readRuntimeCatalog(deviceId: string, agentKind: AgentKind, model: string, providerId: string | null, runtimeSelection = false) {
       const device = await readDevice(deviceId);
-      const available = await readAvailableAgents(deviceId, device);
+      const available = await readAvailableAgents(deviceId, device, runtimeSelection);
       if (!available.includes(agentKind)) throwIpcError('UNSUPPORTED_CAPABILITY', 'The Agent is unavailable on the execution computer');
       const { invoke, assertAccess } = device;
       const catalog = await readDeviceProviderCatalog(invoke, deviceId, { live: true });

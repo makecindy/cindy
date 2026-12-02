@@ -2136,7 +2136,13 @@ export interface LocalAgentClient {
 export const TASK_SYSTEM_PROMPT = Symbol('cindy.task-system-prompt');
 export interface HostSessionSkill { name: string; description: string; path: string; filePath: string; pluginRoot: string }
 
+export interface RemoteRuntimeAxes {
+  effort: Effort | null;
+  fastMode: boolean | 'ultrafast';
+}
+
 export interface StartSessionOptions {
+  requireRemoteRuntimeSelection?: true;
   /** Host-owned task instructions, appended after the native fixed prompt. */
   readonly [TASK_SYSTEM_PROMPT]?: string;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
@@ -2937,6 +2943,7 @@ export interface AgentSessionHandle {
     opts?: {
       providerId?: string | null;
       effort?: Effort;
+      remoteRuntimeAxes?: RemoteRuntimeAxes;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限
@@ -2960,7 +2967,7 @@ export interface AgentSessionHandle {
    */
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes },
   ): boolean | Promise<boolean>;
 
   /** 运行时切换 effort */

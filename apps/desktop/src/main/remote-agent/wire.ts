@@ -247,6 +247,7 @@ export function managedSkillPluginLayout(command: string): { root: string; dir: 
 }
 
 export interface RemoteAgentOpenPayload {
+  requireRuntimeSelection?: true;
   /** Controller can acknowledge durable image delivery; absent on legacy controllers. */
   acceptsImageDeliveryReceipts?: boolean;
   acceptsNativeHistoryBackup?: boolean;
@@ -453,6 +454,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
   });
   return {
     sessionId,
+    ...(value.requireRuntimeSelection === true ? { requireRuntimeSelection: true } : {}),
     ...(value.acceptsImageDeliveryReceipts === true ? { acceptsImageDeliveryReceipts: true } : {}),
     ...(value.acceptsNativeHistoryBackup === true ? { acceptsNativeHistoryBackup: true } : {}),
     ...(value.acceptsAttachmentPreservation === true ? { acceptsAttachmentPreservation: true } : {}),

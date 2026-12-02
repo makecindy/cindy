@@ -33,6 +33,7 @@ import {
 import { createAgentDeviceRuntimeSelection } from '../../../desktop/src/main/maker-ipc/agentDeviceRuntimeSelection.js';
 import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { isScheduledDeviceAgentTask } from './send-preflight.js';
+import { storedSessionOptions } from './input-queue.mjs';
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 import {
   createCanApplyAutomaticRuntimeSelection,
@@ -588,7 +589,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }), sessionId, patch, options);
   function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
     if (!deps.agentLocation) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
-    return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId);
+    return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, true);
   }
   async function assertAgentDeviceRouteUsable(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
     const catalog = await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId);
@@ -605,6 +606,35 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       ? assertAgentDeviceRouteUsable(route.agentDeviceId, route.agentKind, route.model, route.providerId) : null,
     persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
     broadcastSessionPatched, broadcastSessionRuntimeProjection, log: deps.log, verifyExecutionRouteOnApply: true,
+    async startSelectedDeviceRuntime(sessionId, profile, assertCurrent) {
+      const row = await getSessionRowSnapshot(sessionId);
+      assertCurrent();
+      if (!row || row.status !== 'active' && row.status !== 'archived' ||
+          row.agentDeviceId !== profile.agentDeviceId || !row.workingDir) {
+        throwIpcError('PRECONDITION_FAILED', 'The task changed before the execution computer accepted the runtime settings');
+      }
+      const opts = {
+        ...storedSessionOptions(row), id: sessionId, ...profile,
+        effort: profile.effort ?? undefined, requireRemoteRuntimeSelection: true,
+      };
+      const prior = { providerId: getSessionProvider(sessionId), effort: getSessionEffort(sessionId), fastMode: getSessionFastMode(sessionId) };
+      const sameOwner = captureRouteOwner();
+      const runtime = maker();
+      try {
+        await deps.inputQueue.startPorts().bootstrapSession(opts, assertCurrent, true,
+          deps.inputQueue.profileRouteStartupSignal());
+        assertCurrent();
+      } catch (error) {
+        const started = runtime.getSession(sessionId);
+        if (started) await withRehydrateCloseSuppressed(sessionId, () => runtime.closeSessionIfCurrent(started, 'runtime-refresh'));
+        if (sameOwner()) {
+          setSessionProvider(sessionId, prior.providerId);
+          restoreEffort(sessionId, prior.effort);
+          restoreFastMode(sessionId, prior.fastMode);
+        }
+        throw error;
+      }
+    },
   }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
     maker: maker(),

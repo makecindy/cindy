@@ -1020,7 +1020,8 @@ export function createTurnExecutor(deps) {
           : deps.getMaker().createSession({ ...opts }, signal));
         deps.assertCurrent();
         turn?.check();
-        await persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride);
+        if (opts.requireRemoteRuntimeSelection) assertAccess?.();
+        else await persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride);
         if (typeof opts.modelGroupStartToken === 'string' && opts.modelGroupStartToken) {
           deps.onModelGroupSessionAttached?.(opts.id, opts.modelGroupStartToken);
         }

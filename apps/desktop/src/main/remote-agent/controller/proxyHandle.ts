@@ -578,18 +578,25 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     requestGracefulStop: async () => {
       await callIfLive('requestGracefulStop');
     },
-    setModel: async (model: string, opts?: { providerId?: string | null; effort?: Effort }) => {
-      if (!await callIfLive('setModel', model, opts)) {
+    setModel: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1]) => {
+      const applied = await callIfLive('setModel', model, opts);
+      if (opts?.remoteRuntimeAxes) {
+        if (!applied) {
+          throw new Error('[REMOTE_AGENT_EXPIRED] The execution computer released the task before accepting the runtime settings.');
+        }
+        if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
+        deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
+      } else if (!applied) {
         state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
       }
       deps.onModel?.(model, opts);
     },
     // 已让出名额时下一次连回本来就是带新模型的冷启动接回，不用另外重建。
-    requiresModelSwitchRebuild: async (model: string, opts?: { providerId?: string | null }) => {
+    requiresModelSwitchRebuild: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1]) => {
       const end = link.begin();
       try {
         const live = await link.live();
-        return live ? (await live.call('requiresModelSwitchRebuild', [model, opts])) === true : false;
+        return live ? (await live.call('requiresModelSwitchRebuild', [model, opts])) === true : Boolean(opts?.remoteRuntimeAxes);
       } finally {
         end();
       }

@@ -17,6 +17,8 @@ import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../d
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
+import { resolveRemoteProviderRoute } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
@@ -149,11 +151,22 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     const message = scheduleUnavailableMessage(schedule, !!ports.agentLocation);
     if (message) throwIpcError('INVALID_PARAMS', message);
   }
-  async function resolveModelSelection(selection: ScheduledModelSelection, location?: { agentDeviceId: string }) {
+  async function resolveModelSelection(selection: ScheduledModelSelection, location?: { agentDeviceId: string; validateAxes?: true }) {
     const { agentKind, model, providerId } = selection;
     if (agentKind === 'acp') return unsupported('plugin engines');
     const agentDeviceId = selection.agentDeviceId === undefined ? location?.agentDeviceId : selection.agentDeviceId;
     if (agentDeviceId && !ports.agentLocation) return unsupported('agent location');
+    if (agentDeviceId && location?.validateAxes) {
+      const route = { agentDeviceId, agentKind, model, providerId };
+      const catalog = await ports.agentLocation!.readRuntimeCatalog(agentDeviceId, agentKind, model, providerId);
+      const current = resolveRemoteProviderRoute(route, catalog);
+      const axes = resolveSessionRuntimeAxes({
+        model: current.model, effort: selection.effort, fastMode: selection.fastMode,
+        effortExplicit: true, fastExplicit: true,
+      });
+      if (!axes.ok) throwIpcError('INVALID_PARAMS', `The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}`);
+      return { ...selection, agentDeviceId, providerId: current.provider.id, effort: axes.effort, fastMode: axes.fastMode };
+    }
     const views = agentDeviceId
       ? [await ports.agentLocation!.readProvider({ agentDeviceId, agentKind, model, providerId })]
       : await listProvidersForFire();
@@ -276,6 +289,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             await deps.beforeDispatchUserTurn?.(id, signal);
           },
           resolveModelSelection,
+          validateRemoteScheduleAxes: true,
           async isAgentOnOtherDevice(sessionId) {
             const row = await getSessionRowSnapshot(sessionId);
             assertOwner();
