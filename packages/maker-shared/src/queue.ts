@@ -22,7 +22,13 @@ export function mapVisibleQueueTargetIndex(
   visibleTargetIndex: number,
 ): number {
   if (visibleTargetIndex < 0) return 0;
-  if (visibleTargetIndex >= visibleQueue.length) return fullQueue.length;
+  if (visibleTargetIndex >= visibleQueue.length) {
+    const lastVisibleId = visibleQueue[visibleQueue.length - 1]?.clientId;
+    const lastRawIndex = lastVisibleId
+      ? fullQueue.findIndex((item) => item.clientId === lastVisibleId)
+      : -1;
+    return lastRawIndex >= 0 ? lastRawIndex + 1 : fullQueue.length;
+  }
   const anchorId = visibleQueue[visibleTargetIndex]?.clientId;
   const rawIndex = anchorId ? fullQueue.findIndex((item) => item.clientId === anchorId) : -1;
   return rawIndex >= 0 ? rawIndex : fullQueue.length;

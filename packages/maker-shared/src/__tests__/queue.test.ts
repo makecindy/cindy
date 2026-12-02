@@ -432,16 +432,19 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(mapVisibleQueueTargetIndex([h1], [], 0)).toBe(1);
     expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 0)).toBe(1);
     expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 2)).toBe(3);
+    expect(mapVisibleQueueTargetIndex([a, b, h3], [a, b], 2)).toBe(2);
 
     // End-to-end check against pre-removal insertion semantics across [H1, A, H2, B, H3, C].
-    const applyVisibleMove = (full: { clientId: string }[], id: string, visibleTarget: number) => {
+    const applyVisibleMoveRaw = (full: { clientId: string }[], id: string, visibleTarget: number) => {
       const visible = full.filter((item) => !isHiddenPendingQueueClientId(item.clientId));
       const rawTarget = mapVisibleQueueTargetIndex(full, visible, visibleTarget);
       const from = full.findIndex((item) => item.clientId === id);
       const next = full.filter((item) => item.clientId !== id);
       next.splice(rawTarget > from ? rawTarget - 1 : rawTarget, 0, full[from]);
-      return next.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).map((item) => item.clientId);
+      return next.map((item) => item.clientId);
     };
+    const applyVisibleMove = (full: { clientId: string }[], id: string, visibleTarget: number) =>
+      applyVisibleMoveRaw(full, id, visibleTarget).filter((id) => !isHiddenPendingQueueClientId(id));
     const full = [h1, a, h2, b, h3, c];
     expect(applyVisibleMove(full, 'a', 2)).toEqual(['b', 'a', 'c']);
     expect(applyVisibleMove(full, 'a', 3)).toEqual(['b', 'c', 'a']);
@@ -449,6 +452,8 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(applyVisibleMove(full, 'b', 3)).toEqual(['a', 'c', 'b']);
     expect(applyVisibleMove(full, 'c', 0)).toEqual(['c', 'a', 'b']);
     expect(applyVisibleMove(full, 'c', 1)).toEqual(['a', 'c', 'b']);
+    // Trailing hidden wakeup stays after the visible tail when moving a visible row to the end.
+    expect(applyVisibleMoveRaw([a, b, h3], 'a', 2)).toEqual(['b', 'a', h3.clientId]);
   });
 
   it('excludes hidden entries from buildQueuePanelSummary counts', () => {
