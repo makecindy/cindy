@@ -15983,7 +15983,6 @@
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",
-      "queuedWaiting": "Queued · waiting {{minutes}}m",
       "editingInComposer": "Editing in the input box below…",
       "moveUp": "Move earlier",
       "moveDown": "Move later",

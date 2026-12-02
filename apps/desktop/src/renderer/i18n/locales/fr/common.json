@@ -16111,7 +16111,6 @@
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
       "queued": "En file d'attente",
-      "queuedWaiting": "En file d’attente · {{minutes}} min",
       "editingInComposer": "Modification dans la zone de saisie ci-dessous…",
       "moveUp": "Avancer",
       "moveDown": "Reculer",

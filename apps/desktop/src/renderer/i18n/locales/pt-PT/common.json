@@ -16111,7 +16111,6 @@
       "waitingForDevice": "Por enviar · Será enviada quando o outro computador voltar a ligar-se",
       "stopping": "A parar",
       "queued": "Em fila",
-      "queuedWaiting": "Em fila · a aguardar {{minutes}} min",
       "editingInComposer": "A editar na caixa de entrada abaixo…",
       "moveUp": "Mover para antes",
       "moveDown": "Mover para depois",

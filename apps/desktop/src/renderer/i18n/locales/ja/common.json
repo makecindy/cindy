@@ -15926,7 +15926,6 @@
       "waitingForDevice": "未送信 · もう一方のコンピュータが再接続したら送信します",
       "stopping": "停止処理中",
       "queued": "順番待ち",
-      "queuedWaiting": "順番待ち · {{minutes}} 分待機中",
       "editingInComposer": "下の入力欄で編集中…",
       "moveUp": "1つ前へ",
       "moveDown": "1つ後ろへ",

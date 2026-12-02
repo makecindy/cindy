@@ -3,7 +3,7 @@ import { act, fireEvent, render } from '@testing-library/react';
 import { createElement, type PropsWithChildren } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
-import { PendingQueueBubble, queuedWaitingMinutes } from '@/components/chat/PendingQueueBubble';
+import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { PendingQueuePanel } from '@/components/new-chat/PendingQueuePanel';
 import { appendPendingQueueItems } from '@/components/chat/pendingQueueItems';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -494,54 +494,6 @@ describe('pending queue timeline', () => {
     const result = appendPendingQueueItems([delivered], [first, second], [first]);
     expect(result).toEqual([delivered, pending[1]]);
     expect(result[0]).toBe(delivered);
-  });
-});
-
-// Unit: queued messages waiting >= 5 minutes must surface their wait duration in warning tone
-// while keeping the stable queued aria-label and suppressing stale >24h timestamps.
-describe('PendingQueueBubble long-wait indicator', () => {
-  it('computes waiting minutes only within the 5m..24h window', () => {
-    const now = Date.parse('2026-12-02T16:30:00.000Z');
-    expect(queuedWaitingMinutes(now - 4 * 60_000, now)).toBeNull();
-    expect(queuedWaitingMinutes(now - 5 * 60_000, now)).toBe(5);
-    expect(queuedWaitingMinutes(now - 50 * 60_000, now)).toBe(50);
-    expect(queuedWaitingMinutes(now - 25 * 60 * 60_000, now)).toBeNull();
-    expect(queuedWaitingMinutes(0, now)).toBeNull();
-    expect(queuedWaitingMinutes(Number.NaN, now)).toBeNull();
-  });
-
-  it('renders the waiting duration in warning tone for a message queued for 12 minutes', () => {
-    const twelveMinutesAgo = new Date(Date.now() - 12 * 60_000).toISOString();
-    const entry = queuedMessage({
-      chatMessage: { ...queuedMessage().chatMessage, createdAt: twelveMinutesAgo },
-    });
-    const rendered = render(
-      createElement(
-        MemoryRouter,
-        null,
-        createElement(
-          ConfirmDialogProvider,
-          null,
-          createElement(PendingQueueBubble, {
-            pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
-            entry,
-            index: 0,
-            count: 1,
-            editingClientId: null,
-            steeringClientIds: [],
-            editLocks: [],
-            interactionLocks: [],
-            onEdit: () => {},
-            onRemove: () => {},
-            onMove: () => {},
-          }),
-        ),
-      ),
-    );
-    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') });
-    expect(trigger.textContent).toContain('12');
-    expect(trigger.className).toContain('text-[var(--warning-fg)]');
-    rendered.unmount();
   });
 });
 
