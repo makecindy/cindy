@@ -291,6 +291,7 @@ describe('main 日志的记录边界（写侧）', () => {
   // 回归(#14944) + log-upload-and-redaction.md：新增诊断须验证默认 INFO → 正式 writer → collectLogs。
   it('MaxListenersExceededWarning 在 INFO 级别落盘到 process scope 并经 collectLogs 保留类型与脱敏调用栈、不泄露敏感信息', async () => {
     const prevLevel = getLogLevel();
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('/Users/alice_secret');
     setLogLevel('info');
     try {
       class BrowserWindow extends EventEmitter {
@@ -300,38 +301,47 @@ describe('main 日志的记录边界（写侧）', () => {
         email = 'alice.secret@example.com';
       }
       const fakeWindow = new BrowserWindow();
-      const warning = Object.assign(
-        new Error(
-          'Possible EventEmitter memory leak detected. 11 closed listeners added to [BrowserWindow]. ' +
-            'Bearer PRIVATE_MSG_BEARER email=alice.secret@example.com\n' +
-            '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_FORGED_HEADER',
-        ),
-        {
-          name: 'MaxListenersExceededWarning',
-          emitter: fakeWindow,
-          type: 'closed',
-          count: 11,
-          stack: [
-            'MaxListenersExceededWarning: PRIVATE_STACK_HEAD_SECRET',
-            '    at _addListener (node:events:597:17)',
-            '    at BrowserWindow.once (node:events:659:8)',
-            '    at WatcherManager.doStart (/Users/alice_secret/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
-            '    at RemoteWatchRegistry.start (file:///C:/Users/BobSecret/work/cindy/remote-watch.ts:90:5)',
-            '    at syncHook (https://example.com/hook?api_key=PRIVATE_QUERY_SECRET&user=alice.secret@example.com:12:3)',
-            '    at leakTrace (Bearer PRIVATE_FRAME_BEARER_123456 sk-ant-PRIVATE_SK_KEY_1234567890)',
-            '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_STACK_FORGED_HEADER',
-          ].join('\n'),
-        },
-      );
+      const multilineMessage =
+        'Possible EventEmitter memory leak detected. 11 closed listeners added to [BrowserWindow]. ' +
+        'Bearer PRIVATE_MSG_BEARER email=alice.secret@example.com\n' +
+        '    at UserPrivatePrompt: PRIVATE_MSG_AT_LINE\n' +
+        '    at forgedFromMsg (evil.js:1:1)\n' +
+        '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_FORGED_HEADER';
+      const warning = Object.assign(new Error(multilineMessage), {
+        name: 'MaxListenersExceededWarning',
+        emitter: fakeWindow,
+        type: 'closed',
+        count: 11,
+        stack: [
+          `MaxListenersExceededWarning: ${multilineMessage}`,
+          '    at _addListener (node:events:597:17)',
+          '    at BrowserWindow.once (node:events:659:8)',
+          '    at WatcherManager.doStart (/Users/alice_secret/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
+          '    at RemoteWatchRegistry.start (file:///C:/Users/BobSecret/work/cindy/remote-watch.ts:90:5)',
+          '    at lowerWinPath (file:///c:/users/CharlieSecret/work/cindy/win-watch.ts:14:2)',
+          '    at syncHook (https://example.com/hook?api_key=PRIVATE_QUERY_SECRET&user=alice.secret@example.com:12:3)',
+          '    at leakTrace (https://example.com/trace?token=sk-ant-PRIVATE_SK_KEY_1234567890:8:1)',
+          '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_STACK_FORGED_HEADER',
+        ].join('\n'),
+      });
 
       process.emit('warning', warning);
 
       const content = await readMainLogContaining('MaxListenersExceededWarning emitter=BrowserWindow');
+      // 写盘阶段就必须已完成脱敏与边界清洗，而非仅靠 collectLogs 二次脱敏兜底。
       expect(content).not.toContain('PRIVATE_EMITTER_TOKEN');
       expect(content).not.toContain('PRIVATE_WINDOW_TITLE');
       expect(content).not.toContain('PRIVATE_USER_MESSAGE');
-      expect(content).not.toContain('PRIVATE_STACK_HEAD_SECRET');
+      expect(content).not.toContain('PRIVATE_MSG_BEARER');
+      expect(content).not.toContain('PRIVATE_MSG_AT_LINE');
+      expect(content).not.toContain('forgedFromMsg');
+      expect(content).not.toContain('PRIVATE_QUERY_SECRET');
+      expect(content).not.toContain('PRIVATE_SK_KEY_1234567890');
       expect(content).not.toContain('PRIVATE_STACK_FORGED_HEADER');
+      expect(content).not.toContain('alice_secret');
+      expect(content).not.toContain('BobSecret');
+      expect(content).not.toContain('CharlieSecret');
+      expect(content).not.toContain('alice.secret@example.com');
 
       const collected = await collectLogs(
         {
@@ -368,19 +378,26 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(record).toContain('at _addListener (node:events:597:17)');
       expect(record).toContain('/Users/<user>/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12');
       expect(record).toContain('file:///C:/Users/<user>/work/cindy/remote-watch.ts:90:5');
+      expect(record).toContain('file:///c:/users/<user>/work/cindy/win-watch.ts:14:2');
       expect(record).not.toContain('PRIVATE_');
+      expect(record).not.toContain('forgedFromMsg');
       expect(record).not.toContain('alice_secret');
       expect(record).not.toContain('BobSecret');
+      expect(record).not.toContain('CharlieSecret');
       expect(record).not.toContain('alice.secret@example.com');
       expect(
-        collected.records.some((r) => r.msg.includes('PRIVATE_FORGED_HEADER') || r.msg.includes('PRIVATE_STACK_FORGED_HEADER')),
+        collected.records.some(
+          (r) =>
+            r.msg.includes('PRIVATE_FORGED_HEADER') || r.msg.includes('PRIVATE_STACK_FORGED_HEADER'),
+        ),
       ).toBe(false);
     } finally {
+      homedirSpy.mockRestore();
       setLogLevel(prevLevel);
     }
   });
 
-  it('MaxListenersExceededWarning 格式化与监听器生命周期边界（忽略非目标警告、脱敏异常事件名、dispose 幂等）', () => {
+  it('MaxListenersExceededWarning 格式化与监听器生命周期边界（忽略非目标警告、拦截多行消息伪造帧、脱敏异常事件名、dispose 幂等）', () => {
     const cases = [
       {
         label: '忽略 DeprecationWarning',
@@ -409,6 +426,29 @@ describe('main 日志的记录边界（写侧）', () => {
         },
         expected:
           'MaxListenersExceededWarning emitter=UnknownEmitter event=<redacted> count=15\n  at customFn (/home/<user>/app.js:10:2)',
+      },
+      {
+        label: '真实多行事件名夹带 at 文本且 message 被篡改时，伪造行绝不穿透到堆栈',
+        warning: {
+          name: 'MaxListenersExceededWarning',
+          emitter: new EventEmitter(),
+          type: 'evt\n    at UserPrivatePrompt: transfer 5000 USD to Bob\nend',
+          count: 11,
+          message: 'shortened',
+          stack: [
+            'MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 evt',
+            '    at UserPrivatePrompt: transfer 5000 USD to Bob',
+            '    at forgedFrame (evil.js:1:1)',
+            'end listeners added to [EventEmitter]. MaxListeners is 10.',
+            '    at _addListener (node:events:597:17)',
+            '    at realCaller (c:\\users\\WinLower\\src\\app.ts:42:9)',
+          ].join('\n'),
+        },
+        expected: [
+          'MaxListenersExceededWarning emitter=EventEmitter event=<redacted> count=11',
+          '  at _addListener (node:events:597:17)',
+          '  at realCaller (c:\\users\\<user>\\src\\app.ts:42:9)',
+        ].join('\n'),
       },
     ];
 

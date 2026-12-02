@@ -101,12 +101,7 @@ export class RemoteWatchRegistry {
     };
     const entry: RegistryEntry = { hostId, workdir, offEvent, offReconnect, offClosed };
     this.entries.set(k, entry);
-
-    if (window.isDestroyed()) {
-      closedDetached = true;
-    } else {
-      window.once('closed', onWindowClosed);
-    }
+    window.once('closed', onWindowClosed);
 
     try {
       await this.mgr.request(hostId, 'watchStart', watchOpts);

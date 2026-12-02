@@ -39,7 +39,9 @@ const SENSITIVE_EVENT_KEYWORD_RE =
   /(?:password|passwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|bearer)/i;
 const EMITTER_FROM_MESSAGE_RE = /added to \[([^\]]+)\]/;
 const COUNT_FROM_MESSAGE_RE = /\b(\d+)\s+\S+\s+listeners added to \[/;
-const WIN_POSIX_HOME_SEGMENT_RE = /([A-Za-z]:\/Users\/)([^/\\\s:*?"<>|]+)/g;
+const WIN_HOME_SEGMENT_RE = /([A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/])([^/\\\s:*?"<>|]+)/g;
+const V8_STACK_FRAME_RE =
+  /^\s+at\s+(?:async\s+)?(?:\S[\s\S]*?\s+\((?:.+:\d+:\d+|native|<anonymous>|eval at [\s\S]+)\)|(?:.+:\d+:\d+|native|<anonymous>))$/;
 
 const MAX_STACK_FRAMES = 12;
 const MAX_FRAME_LENGTH = 240;
@@ -114,23 +116,61 @@ function extractListenerCount(warning: MaxListenersWarningLike): number | null {
 function sanitizeStackFrame(rawLine: string, homeDir?: string): string {
   // 去掉控制字符并规整为单行，防止伪造换行/记录头。
   const compact = rawLine.replace(/[\r\t]+/g, ' ').trim();
-  const redacted = redact(compact, homeDir).replace(WIN_POSIX_HOME_SEGMENT_RE, '$1<user>');
+  const redacted = redact(compact, homeDir).replace(WIN_HOME_SEGMENT_RE, '$1<user>');
   const bounded =
     redacted.length > MAX_FRAME_LENGTH ? `${redacted.slice(0, MAX_FRAME_LENGTH)}...` : redacted;
   return `  ${bounded}`;
 }
 
+function stripWarningHeaderFromStack(
+  normalizedStack: string,
+  warning: MaxListenersWarningLike,
+): string {
+  const name = typeof warning.name === 'string' ? warning.name : '';
+  const message =
+    typeof warning.message === 'string' ? warning.message.replace(/\r\n/g, '\n') : '';
+
+  let rest = normalizedStack;
+  if (name && message) {
+    const fullHeader = `${name}: ${message}`;
+    if (rest.startsWith(fullHeader)) {
+      rest = rest.slice(fullHeader.length);
+    }
+  } else if (message && rest.startsWith(message)) {
+    rest = rest.slice(message.length);
+  } else if (name && rest.startsWith(`${name}\n`)) {
+    rest = rest.slice(name.length);
+  }
+
+  // 若剥离后恰好停在行中，跳到下一行起点。
+  if (rest.length > 0 && !rest.startsWith('\n')) {
+    const nl = rest.indexOf('\n');
+    rest = nl === -1 ? '' : rest.slice(nl + 1);
+  }
+  return rest;
+}
+
 function extractSanitizedStackFrames(warning: MaxListenersWarningLike, homeDir?: string): string[] {
   if (typeof warning.stack !== 'string' || !warning.stack) return [];
-  const frames: string[] = [];
-  for (const line of warning.stack.split(/\r?\n/)) {
-    const trimmed = line.trimStart();
-    // 只取 V8 堆栈帧行，绝不透传首行（Error name + message，可能含敏感文本）。
-    if (!trimmed.startsWith('at ')) continue;
-    frames.push(sanitizeStackFrame(trimmed, homeDir));
-    if (frames.length >= MAX_STACK_FRAMES) break;
+  const normalizedStack = warning.stack.replace(/\r\n/g, '\n');
+  const body = stripWarningHeaderFromStack(normalizedStack, warning);
+  if (!body) return [];
+
+  // 纵深防御：先按 V8 帧位置语法过滤，再仅保留最后一个连续真实帧块。
+  // 即使 warning.message 在生成 stack 后被删改，夹在多行 message 中的任意
+  // "    at ..." 文本也不会穿透到堆栈输出。
+  let currentBlock: string[] = [];
+  let lastBlock: string[] = [];
+  for (const line of body.split('\n')) {
+    if (V8_STACK_FRAME_RE.test(line)) {
+      currentBlock.push(line);
+      lastBlock = currentBlock;
+    } else if (currentBlock.length > 0) {
+      currentBlock = [];
+    }
   }
-  return frames;
+
+  return lastBlock.slice(0, MAX_STACK_FRAMES).map((frame) => sanitizeStackFrame(frame, homeDir));
 }
 
 /**
