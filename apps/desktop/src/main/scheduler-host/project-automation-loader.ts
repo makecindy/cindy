@@ -601,10 +601,15 @@ export class ProjectAutomationLoader {
     for (const row of projectSchedules) await add(row.workingDir);
 
     const projectSessions = await this.deps.getDb()
-      .select({ workingDir: sessions.workingDir })
+      .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir })
       .from(sessions)
       .where(isNotNull(sessions.workingDir));
-    for (const row of projectSessions) await add(row.workingDir);
+    for (const row of projectSessions) {
+      await add(row.workingDir);
+      // Tasks may execute in managed worktrees while their base project remains
+      // the ordinary project directory. Keep that project discoverable for import.
+      await add(row.projectDir);
+    }
 
     return [...found.values()];
   }
