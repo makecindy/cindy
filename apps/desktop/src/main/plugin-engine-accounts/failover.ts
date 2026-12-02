@@ -15,6 +15,7 @@
  */
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import type { RemoteSubscriptionInvoke } from '../subscription-accounts/runtime.js';
 import { parsePluginEngineProviderId, pluginEngineProviderId } from './ids.js';
 import {
@@ -167,6 +168,9 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
   if (!local) return false;
   const task = taskAccount(sessionId, row);
   if (!row || !task) return false;
+  // The route owns fallback for its flattened account sources, including when auto-switch is off.
+  if (await readModelGroupRoutedAccount(sessionId, task.routeProviderId)) return false;
+  assertOwner();
   const pool = effectivePluginEnginePool(task.engineKey);
   const account = pool.accounts.find(entry => entry.id === task.accountId);
   if (account && !account.paused) {
@@ -211,6 +215,7 @@ export async function canSwitchPluginEngineTaskAccount(
   if (!local) return false;
   const task = taskAccount(sessionId, row);
   if (!task || !readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model)) return false;
+  if (await readModelGroupRoutedAccount(sessionId, task.routeProviderId)) return false;
   return canSwitchPluginEngineAccount(task.providerId, sessionId, task.model, {
     nativeSessionId: row?.sdkSessionId ?? undefined,
     accountId: task.accountId,

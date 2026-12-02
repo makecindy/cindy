@@ -136,7 +136,7 @@ import {
   type RunModelGroupBeforeSendPorts,
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
-import { peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { markModelGroupSessionTaskEffort, peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { explicitPorts } from './explicit-ports.ts';
 
 interface HostPendingSwitchOptions {
@@ -1092,7 +1092,17 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       );
     },
     /** The desktop's set-effort (an effort change of a task, live or staged into a pending pick). */
-    setEffort: (sessionId: unknown, effort: unknown) => setSessionEffort(sessionId, effort),
+    setEffort: async (sessionId: unknown, effort: unknown, options?: unknown) => {
+      const result = await setSessionEffort(sessionId, effort);
+      if (
+        typeof sessionId === 'string' && typeof effort === 'string'
+        && options && typeof options === 'object'
+        && (options as { taskChoice?: unknown }).taskChoice === true
+      ) {
+        markModelGroupSessionTaskEffort(sessionId, effort);
+      }
+      return result;
+    },
     /** The desktop's set-fast-mode. */
     setFastMode: (sessionId: unknown, requestedSpeed: unknown) => setSessionFastMode(sessionId, requestedSpeed),
     /** The desktop's set-thinking-enabled. */
