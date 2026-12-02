@@ -1216,7 +1216,8 @@ describe('findPendingForkOrigin 来源标记重建', () => {
  *   ——重启后还能不能拿回待发的跨引擎交接、交接的消费位落在哪一行（用户看不到上下文丢失）。
  * - Bug／规则依据：issue #12182 的位置提示行(只说明这一轮跑在哪，不带交接正文)排在真正
  *   带交接的边界行之上时，不能挡住待发的交接，也不能被误标成已消费。
- * - 现有覆盖缺口：既有用例都是单条边界行，没有「位置提示行压在新边界行之上」的组合。
+ * - 现有覆盖缺口：既有用例都是单条边界行，没有「位置提示行压在新边界行之上」的组合，
+ *   也没有「空重置标记压在新边界行之上」的组合。
  * - 最小失败输入：一条带交接的旧边界行 + 一条更新的、不带交接正文的位置提示行。
  * - tier：unit（内存 SQLite + 既有 IPC 绑定，不起进程）。
  * - 实测耗时：4 秒（pnpm --dir apps/desktop exec vitest run 该文件）。
@@ -1284,6 +1285,26 @@ describe('findPendingAgentHandoff 持久消费位', () => {
     insertBoundary(sqlite, { handoff: 'HANDOFF', consumed: false }, 1_000, 'sw-carrier');
     insertBoundary(sqlite, { handoff: '', consumed: false, switchReason: 'start-failed' }, 2_000, 'sw-notice');
     await expect(findPendingAgentHandoff('s1')).resolves.toBe('HANDOFF');
+  });
+
+  // 回退到第一条用户消息后写的空重置标记(context_rebuild,交接正文为空)是终止旧交接的
+  // 标记：它上面的旧交接已经随回退作废。查 pending 必须在这里停住,不能越过它把用户
+  // 已撤回的内容重新送回模型。
+  it('空的回退重置标记终止旧交接,不会被越过', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    insertBoundary(sqlite, { handoff: 'HANDOFF', consumed: false }, 1_000, 'sw-carrier');
+    sqlite
+      .prepare(
+        `
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES ('ctx', 'ctx', 's1', 'context_rebuild', ?, NULL, NULL, 'cc', 2000, 2000)
+    `,
+      )
+      .run(JSON.stringify({ handoff: '', consumed: false, reason: 'message-deletion' }));
+    await expect(findPendingAgentHandoff('s1')).resolves.toBeNull();
   });
 
   it('restores a hidden context rebuild marker after app restart', async () => {

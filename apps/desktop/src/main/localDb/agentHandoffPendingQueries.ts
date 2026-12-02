@@ -32,7 +32,11 @@ interface HandoffBoundaryRow {
  *
  * 位置提示行(供应商组换机后那一台没启动成功时补的「这一轮实际跑在哪」)只说明去向,
  * 不带交接正文。它要是被当成最新边界行,待发的交接就被它挡住:查不到 pending 就等于
- * 跨引擎上下文在重启后丢掉。所以这里越过这类行,往回找最近一条真正带交接的行。
+ * 跨引擎上下文在重启后丢掉。所以这里越过这类行(switchReason='start-failed'),往回找
+ * 最近一条真正带交接的行。
+ *
+ * 别的空交接边界不越过:消息删除/回退后写的空重置标记就是用它终止旧交接的,越过它
+ * 会把用户已经撤回的内容重新送回模型。
  *
  * content 是 JSON,没法在 SQL 里按字段过滤:边界行数量 = 切换次数,天然很小,取有界
  * 条数在 JS 里扫(与 findParkedEngineSession 同口径)。老行解析失败时仍按今天的口径
@@ -75,10 +79,16 @@ async function findLatestHandoffBoundary(sessionId: string): Promise<HandoffBoun
     } catch {
       return null;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const content = parsed as Record<string, unknown>;
     const handoff = content.handoff;
-    if (typeof handoff !== 'string' || handoff.length === 0) continue;
+    if (typeof handoff !== 'string' || handoff.length === 0) {
+      // 只有位置提示行(供应商组换机失败后补的「这一轮实际跑在哪」)才越过:它不带交接
+      // 正文,不该把待发的交接挡住。别的空交接边界(消息删除/回退后写的空重置标记)按
+      // 老口径终止查找——越过它会把用户已经撤回的内容重新送回模型。
+      if (content.switchReason === 'start-failed') continue;
+      return null;
+    }
     return {
       rowid: row.rowid,
       clientId: row.clientId,
