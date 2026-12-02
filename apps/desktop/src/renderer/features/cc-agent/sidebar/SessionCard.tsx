@@ -56,6 +56,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import {
   DropdownMenu,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -255,9 +256,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     ? (session.deviceLinkConnectionStatus ?? 'connected')
     : null;
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
-  const tagMenu = (
+  const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
       session={session}
+      shortcut={shortcut}
       onMore={() => {
         setTagEditorOpen(true);
         setMenuPos(null);
@@ -622,9 +624,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   // 单项「复制任务链接」:直接复制 cindy://session/<id> 深链。原「复制会话 ID」
   // 二级菜单(深度链接 / 仅 ID / Agent)已按产品决策收敛为这一项;不自带分隔线,
   // 分组由各使用点决定,避免菜单被切得过碎。
-  const copySessionIdSubmenu = (
+  const renderCopySessionIdSubmenu = (copyShortcut: string | undefined) => (
     <DropdownMenuItem onSelect={() => void handleCopyDeepLinkSelect()} className={MENU_ITEM_CLASS}>
       {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
+      {copyShortcut ? <DropdownMenuShortcut aria-hidden>{copyShortcut}</DropdownMenuShortcut> : null}
     </DropdownMenuItem>
   );
   // Orca lead 可导出(整个协同随包);Worker 不进 sidebar,双保险仍排除。
@@ -1324,7 +1327,9 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             onArchive={handleArchiveSelect} onUnarchive={handleUnarchiveSelect} onDelete={handleDeleteSelect}
             onOpenInNewWindow={handleOpenInNewWindowSelect}
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
-            move={moveToProjectSubmenu} tags={tagMenu} copy={copySessionIdSubmenu} exportShare={exportShareMenuItem}
+            showActiveTaskShortcuts={isActive}
+            archiveShortcutEnabled={!inboxMode}
+            move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>
       )}

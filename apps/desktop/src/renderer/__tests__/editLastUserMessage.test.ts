@@ -451,6 +451,39 @@ describe('fetchLatestUserMessageClientIdViaDb', () => {
     listMock.mockResolvedValueOnce([tool('b1', 10)]); // 不足一页 → 到底了
     await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBeNull();
   });
+
+  // 测试价值：验证重试/自动续跑/异步提问回复/子代理内部 user 行排在最后一条可见用户消息之后时，
+  // 编辑重发不会误报 EDIT_NOT_LAST_MESSAGE；此前仅过滤 role==='user'，会把隐藏 [UI_ACTION_TRIGGER]
+  // 续跑行当成「更新的消息」；生产入口 fetchLatestUserMessageClientIdViaDb；
+  // 最小失败输入为可见 user 之后紧跟隐藏续跑/自动续跑/提问回复/子代理 user 行；tier: unit。
+  it.each([
+    ['[UI_ACTION_TRIGGER] plain text', { id: 'row-syn', clientId: 'syn-1', role: 'user', createdAt: 300, content: '[UI_ACTION_TRIGGER] Continue.' }],
+    ['[UI_ACTION_TRIGGER] object content', { id: 'row-syn-obj', clientId: 'syn-2', role: 'user', createdAt: 300, content: { text: '[UI_ACTION_TRIGGER] Continue.' } }],
+    ['[UI_ACTION_TRIGGER] JSON string', { id: 'row-syn-json', clientId: 'syn-3', role: 'user', createdAt: 300, content: JSON.stringify({ text: '[UI_ACTION_TRIGGER] Continue.' }) }],
+    ['silent-stop autoResume row', { id: 'row-auto', clientId: 'auto-1', role: 'user', createdAt: 300, content: '继续', agentMeta: { autoResume: true } }],
+    ['answered async question row', { id: 'row-qa', clientId: 'question-reply:answered:q1', role: 'user', createdAt: 300, content: 'answer' }],
+    ['subagent internal user row', { id: 'row-sub', clientId: 'sub-1', role: 'user', createdAt: 300, content: 'sub prompt', agentMeta: { parentUuid: 'toolu_01ABCDEF' } }],
+  ] as const)('跳过隐藏的 %s，仍返回最后一条真实可见 user 消息', async (_label, hiddenRow) => {
+    listMock.mockResolvedValueOnce([hiddenRow, user('u-visible', 200)]);
+    await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBe('u-visible');
+  });
+
+  it('最新一页只有隐藏续跑 user 行时继续向老页翻页，并仍能识别更新的真实可见 user 行', async () => {
+    const hiddenPage = Array.from({ length: 50 }, (_, i) => ({
+      id: `row-h${i}`,
+      clientId: `syn-${i}`,
+      role: 'user',
+      createdAt: 1000 - i,
+      content: { text: '[UI_ACTION_TRIGGER] Continue.' },
+    }));
+    const olderPage = [
+      user('u-visible-newer', 890),
+      user('u-visible-older', 880),
+    ];
+    listMock.mockResolvedValueOnce(hiddenPage).mockResolvedValueOnce(olderPage);
+    await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBe('u-visible-newer');
+    expect(listMock.mock.calls[1][1]).toMatchObject({ before: 'row-h49' });
+  });
 });
 
 describe('commitEditAndResendWithRunningRetry', () => {

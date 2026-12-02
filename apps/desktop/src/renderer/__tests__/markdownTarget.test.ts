@@ -44,15 +44,24 @@ describe('splitLocalLineSuffix', () => {
     });
   });
 
-  // 行号锚点回归(桌面端对齐移动端 #13617 / #13623):模型常写 `[x](/abs/a.md#L25-L36)`,
-  // 旧逻辑把 `#L25-L36` 当成文件名一部分,点击提示「无法找到或访问文件」。
-  // 生产入口：splitLocalLineSuffix / classifyMarkdownLinkTarget 返回的 href 与 line 决定点击时
-  // 查找哪个文件、跳到哪一行。最小失败输入：'/repo/SKILL.md#L25-L36'。tier：unit(纯函数)。
+  // 行号锚点回归(桌面端对齐移动端 #13617 / #13623 / #14560):模型与编辑器会写出
+  // `#L25-L36`、`#L25-36`、`#L25C5`、`#L25:5`、`#L25C5-L36C10`,旧逻辑把列号或省略第二个 L
+  // 的锚点留在路径里,导致 stat ENOENT 无法预览。
+  // 生产入口：splitLocalLineSuffix / classifyMarkdownLinkTarget 返回的 href、line 与 column
+  // 决定点击时查找哪个文件、跳到哪一行。最小失败输入：'file:///C:/repo/server.ts#L2699C5'。tier：unit(纯函数)。
   it.each([
     ['apps/desktop/src/App.tsx#L42', { href: 'apps/desktop/src/App.tsx', line: 42 }],
     ['/repo/.claude/skills/x/SKILL.md#L25-L36', { href: '/repo/.claude/skills/x/SKILL.md', line: 25 }],
+    ['file:///C:/repo/server.ts#L90-150', { href: 'file:///C:/repo/server.ts', line: 90 }],
+    ['file:///C:/repo/server.ts#L2699C5', { href: 'file:///C:/repo/server.ts', line: 2699, column: 5 }],
+    ['file:///C:/repo/server.ts#L2699:5', { href: 'file:///C:/repo/server.ts', line: 2699, column: 5 }],
+    ['file:///C:/repo/server.ts#L90C5-L150C20', { href: 'file:///C:/repo/server.ts', line: 90, column: 5 }],
+    ['file:///C:/repo/server.ts#L90C5-90C20', { href: 'file:///C:/repo/server.ts', line: 90, column: 5 }],
     ['file:///repo/a.ts#L3', { href: 'file:///repo/a.ts', line: 3 }],
     ['/repo/a.ts#L36-L25', { href: '/repo/a.ts#L36-L25' }],
+    ['/repo/a.ts#L36-25', { href: '/repo/a.ts#L36-25' }],
+    ['/repo/a.ts#L12C10-L12C5', { href: '/repo/a.ts#L12C10-L12C5' }],
+    ['/repo/a.ts#L12:5-L10:1', { href: '/repo/a.ts#L12:5-L10:1' }],
     ['/repo/a.md#section', { href: '/repo/a.md#section' }],
   ])('parses GitHub-style line anchor %s', (input, expected) => {
     expect(splitLocalLineSuffix(input)).toEqual(expected);
@@ -60,6 +69,7 @@ describe('splitLocalLineSuffix', () => {
 
   it('keeps # literal when fragments are disallowed', () => {
     expect(splitLocalLineSuffix('/repo/a.md#L3', false)).toEqual({ href: '/repo/a.md#L3' });
+    expect(splitLocalLineSuffix('/repo/a.md#L3C5', false)).toEqual({ href: '/repo/a.md#L3C5' });
   });
 });
 
