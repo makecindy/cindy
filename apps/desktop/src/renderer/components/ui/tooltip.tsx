@@ -187,6 +187,8 @@ export interface TipProps {
   resetHoverOnControlChange?: boolean;
   /** 自定义 Content 样式(覆盖默认宽度等) */
   contentClassName?: string;
+  /** Let a containing surface handle Escape while this Tip is the topmost layer. */
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
 }
 
 // 注意:不写出 React.HTMLAttributes 的具体类型,因为外层 Trigger(Popover/Dropdown 等)
@@ -205,6 +207,7 @@ export const Tip = React.forwardRef<unknown, TipProps>(function Tip(props, forwa
     onOpenChange,
     resetHoverOnControlChange = false,
     contentClassName,
+    onEscapeKeyDown,
     ...rest
   } = props;
   const { onFocus: callerOnFocus, ...triggerProps } = rest as React.HTMLAttributes<HTMLElement>;
@@ -267,6 +270,7 @@ export const Tip = React.forwardRef<unknown, TipProps>(function Tip(props, forwa
           side={side}
           variant={mono ? 'mono' : 'sans'}
           className={contentClassName}
+          onEscapeKeyDown={onEscapeKeyDown}
         >
           {text}
         </TooltipContent>

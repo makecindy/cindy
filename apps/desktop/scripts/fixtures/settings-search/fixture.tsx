@@ -4,6 +4,7 @@ import { ctx, mountPage, subscription, forbid } from '../../ui-page/harness';
 import { WallpaperSettingsProvider } from '../../../src/renderer/hooks/useWallpaperSettings';
 import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../../src/shared/subagentModelSettings';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
+import { VOICE_LOCAL_ASR_MODEL_TOTAL_BYTES } from '../../../src/shared/voiceLocalAsr';
 import { DEFAULT_APPEARANCE_SETTINGS } from '../../../src/shared/appearanceSettings';
 
 const read = <T,>(value: T) => async () => value;
@@ -107,9 +108,14 @@ void mountPage({
     voiceInput: {
       getDataSnapshot: () => ({ settings: voiceSettings, dictionaryEntries: [], history: [], usageStats: {} }),
       getHistory: () => [], setGlobalShortcut: read({ ok: true }),
+      localAsr: {
+        getStatus: read({ supported: true, modelState: 'missing', downloadedBytes: 0, totalBytes: VOICE_LOCAL_ASR_MODEL_TOTAL_BYTES }),
+        onStatusChanged: subscription('local-asr-status'),
+      },
       speakerFilter: { getStatus: read({ supported: true, modelState: 'missing', downloadedBytes: 0, totalBytes: 28925018, enrolled: false }), onStatusChanged: subscription('speaker-status') },
       getSystemPermissions: read({ microphone: { ok: true }, accessibility: { ok: true } }),
       onDataChanged: subscription('voice-data'),
+      onEvent: subscription('voice'),
       getSystemPermissionsCached: () => ({ microphone: { ok: true }, accessibility: { ok: true } }),
       getModelSelection: read({
         selection: { serviceMode: 'byok', asrProvider: ctx.data.customAsr ? 'custom-realtime-asr' : '', refinerProvider: '',

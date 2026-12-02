@@ -65,7 +65,7 @@ pnpm restart:desktop:remote -- --shared
 失败时把 `code` / `message` 交给用户。若有 `next=` 且用户没有点名必须共享，
 可以执行那条 next 命令重试。不要给启动命令接会吞退出码的管道。
 
-Agent 没有 TTY 时，dev 会在新开的 Terminal（macOS）／cmd（Windows）窗口里运行。macOS 上
+Agent 没有交互式人类终端时（无 TTY、或 `TERM=dumb` / 带 `ANTIGRAVITY_AGENT`、`CLAUDECODE`、`CODEX_CI`、`CODEX_THREAD_ID`、`CINDY_GHOST_ID` 等 Agent 伪终端标记，且未传 `--reuse-terminal`），dev 会在新开的 Terminal（macOS）／cmd（Windows）窗口里运行，确保 `restart:desktop:remote` 打印 `DESKTOP_DEV_VERDICT=ready` 后自己退出、不把开发版进程挂在 Agent 任务树下。macOS 上
 该窗口的输出同时写入当前 checkout 的 `apps/desktop/logs/dev-terminal.log`（每次启动覆盖，
 只保留前 8MB，足够覆盖启动过程；之后的运行日志看按天轮转的 `main-*.log`），窗口关掉后仍可查；启动失败时命令会直接打印日志末尾，verdict 带 `log=` 指向该文件。
 排查启动失败先读这份日志，不要靠反复重启猜原因。
@@ -286,6 +286,15 @@ localStorage 按 **origin + userData 目录** 分家——dev 的 renderer 从
 
 要验证上报链路本身时，手动设 `XDT_TAPDB_DEV=1` 放行（严格等于 `1`，其它值一律视为关）。
 **这会把 dev 数据打进线上 app，用完即撤，不要写进任何脚本或 `.env`。**
+
+### 企业 SSO 与公司模型 Token 用量
+
+桌面端直接用企业 SSO 登录后，根据当前企业成员的 `/api/me` 策略和本机「使用统计」
+开关记录新产生的非 Gateway 模型用量。公司已开启、成员参与且本机开关允许时，日汇总
+进入企业上报队列。员工关闭开关会停止采集并清除本机待发用量。开关文件暂不可读时暂停
+采集和上传，恢复后重新核对企业策略。如果有待同步的撤回请求，客户端仍会验证当前企业成员
+并补送撤回。员工主动修改开关时会修复已知字段的错误类型，保留有效的个人同意和其他设置。
+TapDB 等个人产品统计仍要求本机已有隐私同意记录。
 
 ## 何时需要重启
 
@@ -585,6 +594,12 @@ node apps/desktop/scripts/check-windows-remote-desktop-runtime.mjs
 侧栏开关归聊天区所有，点击展开、再次点击收起；展开后仍留在聊天区原来的角上
 （macOS 顶栏右端、Windows 内容区入口）。侧栏自己的顶栏末端显示 × 关闭按钮；
 关闭仅收起侧栏，不关闭页签。分离和最大化入口仍属于侧栏，沿用现有主题与多语言文案。
+
+侧栏最大化默认是临时聚焦，换任务或重启后回到普通宽度；插件页签（任务页与全局页）例外：
+用户亲手最大化过的插件，其页签再成为侧栏当前页签时自动最大化，亲手还原（含 Esc）即忘掉。
+折叠侧栏、离开聊天页、弹出到独立窗口等自动退出不改这份记忆。记忆按插件实例存在全局页签的
+放置记忆里，「恢复默认位置」和卸载一并清掉；内置页签不参与。实现见
+`apps/desktop/src/renderer/components/layout/useRememberedPluginMaximize.ts`。
 
 新增 IPC 只允许 Cindy 自有顶层应用窗口操作自身，不进入 device-link 白名单；SSH 或
 远程任务仍调整当前查看端窗口，手机没有对应的原生窗口行为。

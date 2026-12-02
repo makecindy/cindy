@@ -188,8 +188,8 @@ describe('bot group remote resources', () => {
   it('passes the edited revision to the server and adds just one visible companion', async () => {
     service.getGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, revision: 5 }) });
     await remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
-      actionId: 'update', resourceRef: ref('g1'), input: { name: 'New', expectedRevision: 5, allowMentionAllBots: false, allowMemberInvites: true } });
-    expect(service.updateGroup).toHaveBeenCalledWith({ groupId: 'g1', name: 'New', expectedRevision: 5, allowMentionAllBots: false, allowMemberInvites: true });
+      actionId: 'update', resourceRef: ref('g1'), input: { name: 'New', expectedRevision: 5, allowMentionAllBots: false, allowMemberMentionAll: false, allowMemberInvites: true } });
+    expect(service.updateGroup).toHaveBeenCalledWith({ groupId: 'g1', name: 'New', expectedRevision: 5, allowMentionAllBots: false, allowMemberMentionAll: false, allowMemberInvites: true });
     await remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
       actionId: 'add-member', resourceRef: ref('g1'), input: { botId: 'abu', expectedRevision: 5 } });
     expect(service.setMembers).toHaveBeenCalledWith({ groupId: 'g1', botIds: ['abu'], addOnly: true });
@@ -284,13 +284,14 @@ describe('bot group remote resources', () => {
     expect(JSON.stringify(listed)).not.toContain('/Users/me/site');
   });
 
-  it('previews the same plan states as the desktop sidebar', () => {
+  it('previews paused plan states like the desktop sidebar and keeps the latest message while executing', () => {
     const running = summary({
       openPlan: { id: 'p1', status: 'running', currentStep: 1, stepCount: 3, currentBotName: '阿布', currentStepStatus: 'running' },
     });
-    expect(botGroupRemotePreview(running)).toMatchObject({ translations: { 'zh-CN': '分工 2/3 · 阿布正在做' } });
-    expect(botGroupRemoteItem(summary({ speakingBotIds: ['abu'] })).display.generation).toEqual({ phase: 'processing', startedAt: null });
-    expect(botGroupRemotePreview(summary({ planningBotId: 'mimi' }))).toMatchObject({ translations: { 'zh-CN': '咪咪正在安排…' } });
+    expect(botGroupRemotePreview(running)).toMatchObject({ translations: { 'zh-CN': '阿布：写好了' } });
+    expect(botGroupRemoteItem(summary({ speakingBotIds: ['abu'] })).display.generation).toBeUndefined();
+    expect(botGroupRemoteItem(summary({ speakingBotIds: ['abu'] })).display.teammateActivity?.phase).not.toBe('running');
+    expect(botGroupRemotePreview(summary({ planningBotId: 'mimi' }))).toMatchObject({ translations: { 'zh-CN': '阿布：写好了' } });
     const waiting = summary({
       openPlan: { id: 'p1', status: 'waiting', currentStep: 0, stepCount: 3, currentBotName: '咪咪', currentStepStatus: 'failed' },
     });
@@ -302,7 +303,7 @@ describe('bot group remote resources', () => {
 
   // Unit: server-backed groups proxied to mobile must not emit `generation` or running plan
   // previews when only another user's Cindy or companion is active.
-  it('omits remote running state when only another user’s agent is speaking in a server group', () => {
+  it('omits remote running state for own and peer executions in a server group', () => {
     const members = [
       { botId: 'cindy', actorKind: 'bot' as const, assistant: true, isOwned: false, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const },
       { botId: 'mimi', actorKind: 'bot' as const, isOwned: true, name: '咪咪', avatar: '', avatarColor: 'blue', status: 'active' as const },
@@ -333,8 +334,9 @@ describe('bot group remote resources', () => {
       ] },
     });
     const ownItem = botGroupRemoteItem(ownActive);
-    expect(ownItem.display.generation).toEqual({ phase: 'processing', startedAt: null });
-    expect(ownItem.display.teammateActivity).toEqual({ phase: 'running' });
+    expect(ownItem.display.generation).toBeUndefined();
+    expect(ownItem.display.teammateActivity).toEqual({ phase: 'completed' });
+    expect(ownItem.display.preview).toEqual(peerItem.display.preview);
   });
 
   it('localizes join previews for every phone language without an author prefix', () => {
@@ -345,6 +347,7 @@ describe('bot group remote resources', () => {
       ja: 'Taylorさんがグループに参加しました', ko: 'Taylor 님이 그룹에 참여했습니다',
       es: 'Taylor se unió al grupo', fr: 'Taylor a rejoint le groupe', de: 'Taylor ist der Gruppe beigetreten',
       'pt-PT': 'Taylor juntou-se ao grupo', 'pt-BR': 'Taylor se juntou ao grupo',
+      id: 'Taylor bergabung ke grup',
       'zh-Hant-x-lzh': 'Taylor入群議',
       'zh-Hans-x-lzh': 'Taylor入群议',
     } });
@@ -363,6 +366,17 @@ describe('bot group remote resources', () => {
     expect(share({ authorKind: 'bot' })).toMatchObject({ fallback: '小满 shared a thread reply', translations: { 'zh-CN': '小满 贴回了一条话题回复' } });
     expect(share({ authorKind: 'user', isSelf: false })).toMatchObject({ translations: { 'zh-CN': '小满 贴回了一条话题回复' } });
     expect(share({ authorKind: 'user', isSelf: true })).toMatchObject({ fallback: 'You shared a thread reply', translations: { 'zh-CN': '你贴回了一条话题回复' } });
+  });
+
+  // Rule: bot-group-chat.md「群里显示什么」第 2 条. Before 2026-12-01 a phone reading through this computer
+  // saw another person's message and its own with no speaker at all, and a task card as a bare title.
+  it('always names who spoke for the phone, and reads a task card as 「[任务] 标题」', () => {
+    const line = (lastMessage: Record<string, unknown>) => botGroupRemotePreview(summary({ openPlan: null,
+      lastMessage: { createdAt: 50, preview: '周五前能合吗', ...lastMessage } as never }));
+    expect(line({ authorKind: 'user', authorName: '小满', isSelf: false })).toMatchObject({ fallback: '小满: 周五前能合吗', translations: { 'zh-CN': '小满：周五前能合吗' } });
+    expect(line({ authorKind: 'user', authorName: '我', isSelf: true })).toMatchObject({ fallback: 'You: 周五前能合吗', translations: { 'zh-CN': '你：周五前能合吗', ja: 'あなた: 周五前能合吗' } });
+    expect(line({ authorKind: 'bot', authorName: '阿布', preview: '修登录', task: true }))
+      .toMatchObject({ fallback: '阿布: [Task] 修登录', translations: { 'zh-CN': '阿布：[任务] 修登录', 'zh-TW': '阿布：[任務] 修登录' } });
   });
 
   it('sends the chat only to controllers that understand it, without host paths', async () => {
@@ -456,6 +470,19 @@ describe('bot group remote resources', () => {
     await remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
       actionId: 'assistantDevice', resourceRef: ref('g1'), input: { deviceId: 'second' } });
     expect(service.chatServer.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'assistantDevice', deviceId: 'second' } });
+
+    // The phone's card may only end a request this computer listed as the account's own wait for a computer.
+    const waiting = detail({ serverBacked: true, assistantComputers: [{ id: 'second', name: 'Windows' }],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }] });
+    service.getGroup.mockResolvedValueOnce({ ok: true, group: waiting });
+    await remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      actionId: 'cancelAssistantDeviceWait', resourceRef: ref('g1'), input: { executionId: 'e1' } });
+    expect(service.chatServer.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'cancelAssistantDeviceWait', executionId: 'e1' } });
+    service.getGroup.mockResolvedValueOnce({ ok: true, group: waiting });
+    service.chatServer.manage.mockClear();
+    await expect(remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      actionId: 'cancelAssistantDeviceWait', resourceRef: ref('g1'), input: { executionId: 'someone-else' } })).rejects.toThrow();
+    expect(service.chatServer.manage).not.toHaveBeenCalled();
 
     service.getGroup.mockResolvedValueOnce({ ok: true, group: detail({ serverBacked: true, supportsNotificationSettings: true, notificationMode: 'all' }) });
     await remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,

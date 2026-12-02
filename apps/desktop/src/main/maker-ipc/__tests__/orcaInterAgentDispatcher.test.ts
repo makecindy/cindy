@@ -30,7 +30,7 @@ vi.mock('../../logger.js', () => ({
 }));
 
 interface TestSessionMeta {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   workDir: string;
   model: string;
 }
@@ -410,13 +410,14 @@ describe('sender-chosen steering into an active turn', () => {
     expect(JSON.parse(result.content[0]!.text)).toMatchObject(mode === 'complete'
       ? { status: 'done', result: 'Lead reply after restart' } : { status: 'idle', result: '' });
   });
-  function setup(outcome: 'steered' | 'queued' | 'not-attempted' | 'rejected' = 'steered') {
+  function setup(outcome: 'steered' | 'queued' | 'not-attempted' | 'rejected' = 'steered',
+    needsRefresh?: () => boolean) {
     const live = { ...createLiveSession(async () => ({ accepted: true })),
       isTurnRunning: vi.fn(() => true), getTurnGeneration: vi.fn(() => 7),
       capabilities: { sameTurnSteer: { supported: true } }, remoteHostId: null as string | null };
     const steer = vi.fn<NonNullable<OrcaInterAgentDispatcherDeps<TestSessionMeta>['steerControlInput']>>(async () => outcome);
     const lock = vi.fn(async (_id: string, task: () => Promise<unknown>) => task());
-    const h = createHarness({ getLiveSession: () => live, steerControlInput: steer,
+    const h = createHarness({ getLiveSession: () => live, steerControlInput: steer, needsOrcaRuntimeRefresh: needsRefresh,
       withSendToSessionLock: lock as OrcaInterAgentDispatcherDeps<TestSessionMeta>['withSendToSessionLock'],
       shouldQueueNewTurn: () => true,
       resolveWorkerSenderLabel: async () => 'reviewer',
@@ -424,6 +425,21 @@ describe('sender-chosen steering into an active turn', () => {
     });
     return { ...h, live, steer, lock };
   }
+
+  // Unit: a worker requesting same-turn delivery must not cross an unhydrated
+  // Lead boundary, including when promotion races asynchronous preparation.
+  it.each(['already promoted', 'promoted during preparation'])(
+    'durably queues a report without steering when the Lead is %s', async (when) => {
+      let first = when === 'promoted during preparation';
+      const h = setup('steered', () => { if (first) { first = false; return false; } return true; });
+      await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(steerReport))
+        .resolves.toMatchObject({ ok: true, mode: 'queued', clientId: 'client-1' });
+      expect(h.steer).not.toHaveBeenCalled();
+      expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledExactlyOnceWith('target-session', expect.objectContaining({
+        clientId: 'client-1', durableDelivery: true, orcaReportDelivery: { workerId: 'worker-1' },
+      }), expect.any(Function));
+    },
+  );
   // Unit regression: no-live reports used to bootstrap before retaining the
   // message, and a queued ACK could precede persistence. Exercise the dispatcher.
   it('retains a cold Lead report and waits for its queue receipt before acknowledging', async () => {
@@ -863,6 +879,22 @@ describe('Orca lead/worker dispatcher', () => {
     expect(h.liveSession.send).toHaveBeenCalledTimes(1);
   });
 
+  // ACP harness §4, unit: a report reaching a live but unhydrated ACP Lead
+  // must be explicitly rejected before delivery if the bridge startup fails.
+  it('does not deliver a Worker report to a stale ACP runtime after hydration fails', async () => {
+    const stale = createLiveSession(async () => ({ accepted: true }), 'acp');
+    const h = createHarness({
+      getLiveSession: () => stale,
+      hydrateOrcaSessionIfNeeded: async () => { throw new Error('Cindy collaboration tools unavailable'); },
+    });
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: stale.id, rawContent: 'Review finished', source: 'worker',
+      senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'hydrate-failure-test' },
+    });
+    expect(result).toMatchObject({ ok: false, dispatchOutcome: { code: 'SEND_FAILED', message: 'Cindy collaboration tools unavailable' } });
+    expect(stale.send).not.toHaveBeenCalled();
+  });
+
   it('serializes concurrent live prepare/send on the per-session lock', async () => {
     let releaseFirst!: () => void;
     const firstGate = new Promise<void>((resolve) => {
@@ -1172,6 +1204,64 @@ describe('Orca lead/worker dispatcher', () => {
     );
     expect(accepted).toHaveBeenCalledTimes(2);
     expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('tags direct Worker createOpts before registering recovery receipt and skips aborted turns', async () => {
+    const order: string[] = [];
+    const taggedOpts = new WeakSet<object>();
+    const controller = new AbortController();
+    const rememberDirectWorkerInput = vi.fn(
+      (_runtime: object, _generation: number, _item: AgentInputQueuedMessage, _signal: AbortSignal) => {
+        order.push('remember');
+        return () => {};
+      },
+    );
+    const tagDirectWorkerCreateOpts = vi.fn(
+      async (_sid: string, opts: AgentInputQueuedMessage['createOpts']) => {
+        order.push('tag');
+        taggedOpts.add(opts);
+      },
+    );
+    const liveSession = createLiveSession(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    Object.assign(liveSession, { getTurnGeneration: () => 1 });
+    const h = createHarness({
+      getLiveSession: vi.fn(() => liveSession),
+      directWorkerRecovery: {
+        getInputAbortSignal: () => controller.signal,
+        tagDirectWorkerCreateOpts,
+        rememberDirectWorkerInput,
+      },
+    });
+
+    const dispatched = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Run with smart routing',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'direct-tag-test' },
+    });
+    expect(dispatched).toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(order).toEqual(['tag', 'remember']);
+    expect(tagDirectWorkerCreateOpts).toHaveBeenCalledTimes(1);
+    expect(rememberDirectWorkerInput).toHaveBeenCalledTimes(1);
+    expect(taggedOpts.has(rememberDirectWorkerInput.mock.calls[0]![2].createOpts)).toBe(true);
+
+    // If the turn is aborted while tagging awaits, do not register a stale direct receipt.
+    rememberDirectWorkerInput.mockClear();
+    tagDirectWorkerCreateOpts.mockImplementationOnce(async () => {
+      controller.abort();
+    });
+    await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Aborted during tag',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'direct-tag-abort-test' },
+    });
+    expect(rememberDirectWorkerInput).not.toHaveBeenCalled();
   });
 
   it('rolls back a resumed accepted race before queueing and accepts it again on drain', async () => {

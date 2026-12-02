@@ -2,6 +2,7 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { openLinuxDesktopInput } from './linuxInputHost';
 import type { LinuxDesktopInput } from './linuxX11Input';
 import { app, screen } from 'electron';
+import { linuxX11Modes } from './linuxX11Modes';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -14,7 +15,7 @@ import type {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { HumanDesktopInput } from './inputOwnership';
-import { resolveLinuxInputBinary, isX11Desktop, x11InputGeometry } from './linuxInput';
+import { resolveLinuxInputBinary, isX11Desktop, x11InputGeometry, x11PhysicalBounds } from './linuxInput';
 import { GNOME_DISPLAY } from './gnomeDesktop';
 import { readLinuxUnlockState } from './linuxCredentials';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
@@ -490,7 +491,14 @@ export class DesktopInputHost {
         }
         flush();
         const chars = Array.from(event.text);
-        for (let i = 0, chunk = this.x11Geometry ? 64 : 256; i < chars.length; i += chunk) {
+        // Preflight the whole logical text on the SAME serialized helper pipe.
+        // A refusal rejects this write chain before any per-character command.
+        if (this.x11Geometry && chars.length)
+          this.write([{ kind: 'text-check', text: event.text }], this.activity!.begin([]));
+        // X11 may need two 2 s client fences (preflight + key consumption).
+        // One code point per ACK stays below both the 6 s native watchdog and
+        // the 10 s parent ACK deadline even for a consistently slow receiver.
+        for (let i = 0, chunk = this.x11Geometry ? 1 : 256; i < chars.length; i += chunk) {
           pending = [{ kind: 'text', text: chars.slice(i, i + chunk).join('') }];
           flush();
         }
@@ -545,7 +553,10 @@ export class DesktopInputHost {
     const connection = this.windows;
     const linuxX11 = this.linuxX11;
     const bytes = Buffer.byteLength(line);
-    if (this.queuedBytes + bytes > 32_768 || (!linuxX11 && !connection && (!child || child.stdin.destroyed))) {
+    // Per-character X11 ACKs add JSON framing to a valid 4096-code-point paste.
+    // Bound that queue too, without rejecting one legal paste for its framing.
+    const queueLimit = this.x11Geometry ? 262_144 : 32_768;
+    if (this.queuedBytes + bytes > queueLimit || (!linuxX11 && !connection && (!child || child.stdin.destroyed))) {
       batch?.complete();
       this.onFailure();
       return Promise.resolve(false);
@@ -711,11 +722,26 @@ export async function isEditableDesktopPoint(displayId: string, x: number, y: nu
   }
 }
 
+/** RandR works in X11 pixels; Electron bounds are scaled (e.g. 1920x1080 for a
+ * 3840x2160 output at 200%). Mixed scale factors cannot be mapped. */
+function x11ModeBounds(displays: Parameters<typeof x11PhysicalBounds>[0], displayId: string) {
+  try {
+    return x11PhysicalBounds(displays, displayId);
+  } catch {
+    throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+  }
+}
+
 /** Native mode IDs come only from this computer's current display enumeration. */
 export async function readDesktopDisplayModes(
   displayId: string,
 ): Promise<RemoteDesktopDisplayMode[]> {
-  if (process.platform === 'linux') return readLinuxDisplayModes(displayId);
+  if (process.platform === 'linux') {
+    const displays = screen.getAllDisplays();
+    if (isX11Desktop() && displays.some(({ id }) => String(id) === displayId))
+      return linuxX11Modes.read(x11ModeBounds(displays, displayId));
+    return readLinuxDisplayModes(displayId);
+  }
   if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId))
     throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
   const { stdout } = await exec(await resolveBinary(), ['--display-modes', displayId], {
@@ -751,8 +777,12 @@ export async function setDesktopDisplayMode(
   if (changingResolution) throw new Error('DESKTOP_DISPLAY_BUSY');
   changingResolution = true;
   try {
-    if (process.platform === 'linux')
-      return await setLinuxDisplayMode(displayId, modeId, beforeChange);
+    if (process.platform === 'linux') {
+      const displays = screen.getAllDisplays();
+      return await (isX11Desktop() && displays.some(({ id }) => String(id) === displayId)
+        ? linuxX11Modes.set(x11ModeBounds(displays, displayId), modeId, beforeChange)
+        : setLinuxDisplayMode(displayId, modeId, beforeChange));
+    }
     if (
       process.platform !== 'darwin' ||
       !/^[0-9]{1,10}$/.test(displayId) ||

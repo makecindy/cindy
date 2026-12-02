@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isCanonicalBase64 } from '@cindy/maker-shared';
 import { ComposerDragTickets, DRAG_TICKET_METHOD, DRAG_TICKETS_INVALIDATED, invalidDragTicket } from './composerDrag.js';
 import { VIEW_STATE_KEY, VIEW_STATE_METHOD, VIEW_STATE_CAPABILITY, ViewStateWriter, viewStateError, viewStateSnapshot, type ViewStateStorage } from './viewState.js';
 import { createLogger } from '../logger.js';
@@ -119,7 +120,7 @@ async function readResourceBytes(result: unknown, uri: string): Promise<{ bytes:
   if (typeof item.blob === 'string') {
     if (Buffer.byteLength(item.blob, 'base64') > MCP_APP_COMPOSER_ATTACHMENT_MAX_BYTES)
       throw new Error('MCP_APP_COMPOSER_ATTACHMENT_TOO_LARGE');
-    if (item.blob.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(item.blob))
+    if (!isCanonicalBase64(item.blob))
       throw new Error('MCP_APP_COMPOSER_ATTACHMENT_INVALID_RESOURCE');
     try {
       const decoded = Buffer.from(item.blob, 'base64');
@@ -191,6 +192,8 @@ export interface McpAppModelContext {
 
 /** Main-owned authority for a declared resource opened independently of a tool. */
 export interface McpAppResourceBinding {
+  pluginSession?: true;
+  readyWhen?: McpAppDocument['readyWhen'];
   /** Main-owned plugin config; legacy tool-card servers remain in their registry. */
   config?: AppServerConfig;
   id: string;
@@ -336,6 +339,7 @@ interface View {
   unlisten: (() => void)[];
   stopContext?: () => void;
   links: Map<string, { url: string; claim: () => void; resolve: (success: boolean) => void }>;
+  parseCindyLink?: (url: string) => string | undefined;
   composerDrag?: ComposerDragTickets;
   composerAttachmentResources: Set<string>;
   composerAttachmentInFlight: boolean;
@@ -366,7 +370,7 @@ export class McpAppsHost {
   private readonly cancelledOpens = new Map<string, { owner: object; until: number }>();
   private readonly connections = new Map<
     string,
-    { owner: object; connection: AppConnection; retired?: boolean }
+    { owner: object; connection: AppConnection; retired?: boolean; revoking?: Promise<void> }
   >();
   private readonly contexts = new Map<
     string,
@@ -471,8 +475,9 @@ export class McpAppsHost {
     binding: McpAppResourceBinding,
     hostContext: McpUiHostContext,
     openId?: string,
+    resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, binding.id, hostContext, openId, binding);
+    return this.openSource(caller, sessionId, binding.id, hostContext, openId, binding, resolveSdkRef);
   }
 
   private async openSource(
@@ -649,6 +654,8 @@ export class McpAppsHost {
         csp: policy.header,
         policy: policy.csp,
         prefersBorder: resource.meta.prefersBorder !== false,
+        ...(resourceBinding?.pluginSession && resourceBinding.readyWhen === 'document-load'
+          ? { readyWhen: resourceBinding.readyWhen } : {}),
       };
       // Use bytes already held by the viewer before optional SDK bytes compete
       // with the page budget. The resolver is local, never part of hostContext.
@@ -1028,6 +1035,7 @@ export class McpAppsHost {
           try {
             const result = await withPluginPageTicket({ instance: config.plugin.instance,
               revision: config.plugin.revision, sessionId, clientId, tool: target.name, assertCurrent,
+              ...(resourceBinding?.pluginSession ? { pluginSession: true } : {}),
               ...(typeof token === 'string' || typeof token === 'number' ? { onProgress: progress.update } : {}),
             }, invoke);
             const projected = view.files ? await view.files.project(result) : result;
@@ -1274,7 +1282,7 @@ export class McpAppsHost {
         };
         bridge.onopenlink = async (params) => {
           await assertCurrent();
-          const url = safeAppLink(params.url);
+          const url = (config.plugin && view.parseCindyLink?.(params.url)) || safeAppLink(params.url);
           if (view.links.size >= 4) throw new Error('MCP_APP_LINK_LIMIT');
           const id = randomUUID();
           const success = await new Promise<boolean>((resolve) => {
@@ -1669,6 +1677,10 @@ export class McpAppsHost {
     if (view.initialized) view.bridge.setHostContext(view.context);
   }
 
+  allowCindyLinks(caller: string, sessionId: string | null, viewId: string, parse: (url: string) => string | undefined): void {
+    this.ownedView(caller, sessionId, viewId).parseCindyLink = parse;
+  }
+
   async authorizeLink(
     caller: string,
     sessionId: string | null,
@@ -1896,6 +1908,13 @@ export class McpAppsHost {
     };
   }
 
+  hasActivePluginViews(instance: string): boolean {
+    for (const view of this.views.values()) {
+      if (view.connection.config.plugin?.instance === instance) return true;
+    }
+    return false;
+  }
+
   async revokePluginConnections(instance?: string): Promise<void> {
     // A disabled service has already left the registry, but its process may
     // still be stopping. Keep uninstall/account cleanup bound to owned clients.
@@ -1908,10 +1927,19 @@ export class McpAppsHost {
 
   async revokePluginServers(ids: ReadonlySet<string>): Promise<void> {
     pagePermissionGrants.clearServers(ids);
-    const closing: Promise<unknown>[] = [];
-    for (const [id, view] of this.views) if (ids.has(view.serverId)) closing.push(this.disposeView(id, view, 'MCP_PLUGIN_UNAVAILABLE'));
-    for (const [id, entry] of this.connections) if (ids.has(entry.connection.config.id)) {
-      closing.push(entry.connection.close().then(() => { this.connections.delete(id); }));
+    const closing: Promise<void>[] = [];
+    for (const [id, entry] of this.connections) {
+      if (!ids.has(entry.connection.config.id)) continue;
+      if (!entry.revoking) {
+        const views = [...this.views].filter(([, view]) => view.connection === entry.connection);
+        // Keep the registry and explicit stop on the same cleanup until both
+        // the connection and its Views are gone.
+        entry.revoking = Promise.all([
+          ...views.map(([viewId, view]) => this.disposeView(viewId, view, 'MCP_PLUGIN_UNAVAILABLE')),
+          entry.connection.close(),
+        ]).then(() => { this.connections.delete(id); }).finally(() => { delete entry.revoking; });
+      }
+      closing.push(entry.revoking);
     }
     // Package replacement must observe a failed stop; allSettled would let an
     // old process keep executing files while the installation is replaced.

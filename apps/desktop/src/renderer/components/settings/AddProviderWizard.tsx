@@ -70,8 +70,15 @@ import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdi
 import type { DetectedProviderDraft } from '../../../shared/providerDetection';
 import { hasGlmFlashDiscovery, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { SpeechModelChoices } from './SpeechModelChoices';
-import { isRealtimeModel } from '../../../shared/speechProviderSetup';
-import { isSpeechModel, SPEECH_API_PRESETS, speechReferenceModels, speechSetupTarget, withSpeechApiPresets } from '../../../shared/speechProviderSetup';
+import {
+  isRealtimeModel,
+  isSpeechModel,
+  realtimeReferenceModels,
+  SPEECH_API_PRESETS,
+  speechReferenceModels,
+  speechSetupTarget,
+  withSpeechApiPresets,
+} from '../../../shared/speechProviderSetup';
 
 import {
   isOpenRouterModelsUrl,
@@ -429,6 +436,7 @@ export function AddProviderWizard({
         speechReference?: boolean;
         manualSpeech?: boolean;
         realtime?: boolean;
+        realtimeReference?: boolean;
         agents: AgentKind[];
         /** 列模型端点上报的上下文窗口,**按 agent 分槽**(同一 id 双端可不同,如
          *  cc=1M / codex=272K);完成创建时按所属 runtime 取值,作为供应商事实单独保存。 */
@@ -1066,10 +1074,19 @@ export function AddProviderWizard({
       if (entry?.kind === 'preset' && entry.speechOnly) {
         for (const value of initial.values()) value.checked = false;
       }
-      for (const model of speechReferenceModels(presetRuntimeBaseUrl(preset, speechTarget.agent, presetBaseUrls))) {
+      const targetBaseUrl = presetRuntimeBaseUrl(preset, speechTarget.agent, presetBaseUrls);
+      for (const model of speechReferenceModels(targetBaseUrl)) {
         if (initial.has(model.id)) continue;
         initial.set(model.id, { name: model.name, checked: model.defaultEnabled !== false,
           recommended: model.defaultEnabled !== false, agents: [speechTarget.agent], speechReference: true });
+      }
+      // Surface known official conversational realtime models (e.g. OpenAI gpt-realtime-2/mini,
+      // Bailian qwen-audio-3.1-realtime) for 1-click opt-in when live discovery does not return
+      // realtime models; superseded whenever the endpoint returns live realtime models.
+      for (const model of realtimeReferenceModels(targetBaseUrl)) {
+        if (initial.has(model.id)) continue;
+        initial.set(model.id, { name: model.name, checked: false,
+          recommended: false, agents: [speechTarget.agent], realtimeReference: true });
       }
     }
     if (detected) {
@@ -1267,7 +1284,7 @@ export function AddProviderWizard({
               m.discoveredSource || m.discoverySnapshotId || m.opaqueModelId ||
               existing.discoveredSources?.[agent] || existing.discoverySnapshotIds?.[agent] ||
               m.discoveredCost || existing.discoveredCosts?.[agent] ||
-              m.discoveredMetadata || existing.speechReference
+              m.discoveredMetadata || existing.speechReference || existing.realtimeReference
             ) {
               const nextDiscoveredCosts = { ...existing.discoveredCosts };
               if (m.discoveredCost) nextDiscoveredCosts[agent] = m.discoveredCost;
@@ -1276,8 +1293,10 @@ export function AddProviderWizard({
               next.set(m.id, {
                 ...existing,
                 speechReference: false,
-                // An explicit non-speech response revokes an offline TTS suggestion.
-                ...(existing.speechReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'audio_speech'
+                realtimeReference: false,
+                // An explicit non-speech / non-realtime response revokes an offline suggestion.
+                ...((existing.speechReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'audio_speech') ||
+                (existing.realtimeReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'realtime')
                   ? { checked: false, recommended: false } : {}),
                 name: m.name,
                 discoveredSources: { ...existing.discoveredSources, [agent]: m.discoveredSource },
@@ -1325,6 +1344,16 @@ export function AddProviderWizard({
               ...(candidate?.interfaceId ? { interfaceIds: { [agent]: candidate.interfaceId } } : {}),
             });
           }
+        }
+      }
+      // When live discovery returns any realtime model(s), those confirmed IDs supersede
+      // offline realtimeReference suggestions (PR #6768/#6660: show only supported IDs).
+      const hasLiveRealtime = results.some(
+        (result) => result.ok && result.models.some((m) => isRealtimeModel(m, modelRegistry)),
+      );
+      if (hasLiveRealtime) {
+        for (const [id, entry] of next) {
+          if (entry.realtimeReference) next.delete(id);
         }
       }
       return next;
@@ -1411,7 +1440,7 @@ export function AddProviderWizard({
     if (savingRef.current || !sel || sel.kind !== 'preset') return;
     const preset = sel.preset;
     const selected = [...picks.entries()]
-      .filter(([, value]) => !value.speechReference || value.checked)
+      .filter(([, value]) => (!value.speechReference && !value.realtimeReference) || value.checked)
       .map(([id, v]) => ({
         id,
         checked: v.checked,
@@ -1585,6 +1614,14 @@ export function AddProviderWizard({
       isRealtimeModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent] }, modelRegistry)));
   const realtimeIds = new Set(realtimePicks.map(([id]) => id));
   const generalPicks = [...picks.entries()].filter(([id]) => !speechIds.has(id) && !realtimeIds.has(id));
+  const setAllGeneralPicks = (checked: boolean) => setPicks(previous => {
+    const next = new Map(previous);
+    for (const [id] of generalPicks) {
+      const value = next.get(id);
+      if (value && value.checked !== checked) next.set(id, { ...value, checked });
+    }
+    return next;
+  });
   const togglePick = (id: string) => setPicks(previous => {
     const next = new Map(previous); const value = next.get(id);
     if (value) next.set(id, { ...value, checked: !value.checked });
@@ -2226,7 +2263,7 @@ export function AddProviderWizard({
                   {(speechTarget?.service === 'openai' || speechTarget?.service === 'bailian' || realtimePicks.length > 0) && <SpeechModelChoices
                     mode="realtime"
                     sessionConfirmed={glmPreset}
-                    choices={realtimePicks.map(([id, value]) => ({ id, ...value, manual: value.realtime }))}
+                    choices={realtimePicks.map(([id, value]) => ({ id, ...value, reference: value.realtimeReference, manual: value.realtime }))}
                     onToggle={togglePick}
                     onAdd={glmPreset ? undefined : id => {
                       const agent = speechTarget?.agent ?? realtimePicks[0]?.[1].agents[0];
@@ -2235,7 +2272,7 @@ export function AddProviderWizard({
                         if (previous.has(id) && !realtimeIds.has(id)) return previous;
                         const next = new Map(previous), old = next.get(id);
                         next.set(id, { ...old, name: old?.name ?? id, checked: true, recommended: false,
-                          agents: old?.agents ?? [agent], realtime: true });
+                          agents: old?.agents ?? [agent], realtimeReference: false, realtime: true });
                         return next;
                       });
                     }} />}
@@ -2245,26 +2282,24 @@ export function AddProviderWizard({
                       className="flex flex-col overflow-hidden rounded-xl border"
                       style={{ borderColor: 'var(--border-default)' }}
                     >
-                      {generalPicks.map(([id, v], i) => (
+                      <div className="flex items-center gap-3 px-3.5 py-2.5">
+                        <Button data-settings-search-action="Select all ordinary models in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(true)}>
+                          {t('settings.providers.custom.fetch.selectAll')}
+                        </Button>
+                        <Button data-settings-search-action="Clear all ordinary model selections in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(false)}>
+                          {t('settings.providers.custom.fetch.clearAll')}
+                        </Button>
+                      </div>
+                      {generalPicks.map(([id, v]) => (
                         <label
                           key={id}
-                          className={cn(
-                            'flex cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]',
-                            i > 0 && 'border-t',
-                          )}
+                          className="flex cursor-pointer items-center gap-2.5 border-t px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]"
                           style={{ borderColor: 'var(--border-default)' }}
                         >
                           <Checkbox
                             data-settings-search-action="Choose whether this discovered model is added to the new provider"
                             checked={v.checked}
-                            onChange={() =>
-                              setPicks((prev) => {
-                                const next = new Map(prev);
-                                const cur = next.get(id);
-                                if (cur) next.set(id, { ...cur, checked: !cur.checked });
-                                return next;
-                              })
-                            }
+                            onChange={() => togglePick(id)}
                           />
                           <span
                             className="min-w-0 flex-1 truncate text-13"

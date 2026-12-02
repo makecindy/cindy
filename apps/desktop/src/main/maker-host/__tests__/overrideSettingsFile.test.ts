@@ -23,7 +23,7 @@ function createTempStore(
     logLoadedValue?: boolean;
     logReadErrorDetails?: boolean;
     maxBytes?: number;
-    preserveUnreadableFile?: boolean;
+    preserveUnreadableFile?: boolean | 'until-write';
     scopeKey?: () => string;
     validateOverrides?: (raw: Record<string, unknown>) => void;
   } = {},
@@ -549,6 +549,146 @@ describe('createOverrideSettingsFile', () => {
       fs.rmSync(first.dir, { recursive: true, force: true });
     }
   });
+
+  // Unit: real atomic writers. Previously updateAtomic/writePatchAtomic invalidated
+  // unconditionally inside the lock (forcing readFileSync + "settings loaded" on every
+  // call) and writePatch rewrote unchanged/empty overrides to disk.
+  it('reuses unchanged cache inside atomic locks, skips no-op writes, and still reloads external updates', async () => {
+    const first = createTempStore();
+    const second = createTempStore({ dir: first.dir, file: first.file });
+    const listener = vi.fn();
+    const unsubscribe = first.store.onChanged(listener);
+    const readFile = vi.spyOn(fs, 'readFileSync');
+    const writeFile = vi.spyOn(fs, 'writeFileSync');
+    try {
+      await first.store.updateAtomic(() => ({ limit: 8 }));
+      expect(listener).toHaveBeenCalledTimes(1);
+      first.log.info.mockClear();
+      listener.mockClear();
+      readFile.mockClear();
+      writeFile.mockClear();
+
+      // Returning null or an unchanged/empty patch with unchanged disk identity must not reload or rewrite.
+      expect(await first.store.updateAtomic(() => null)).toMatchObject({ limit: 8 });
+      expect(await first.store.updateAtomic(() => ({}))).toMatchObject({ limit: 8 });
+      expect(await first.store.updateAtomic(() => ({ limit: 8 }))).toMatchObject({ limit: 8 });
+      await first.store.writePatchAtomic({ limit: 8 });
+      expect(readFile.mock.calls.filter(([target]) => target === first.file)).toEqual([]);
+      expect(writeFile.mock.calls.filter(([target]) => target === `${first.file}.tmp`)).toEqual([]);
+      expect(first.log.info).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+
+      // Another instance's atomic replacement changes file identity and must still be observed under lock.
+      await second.store.writePatchAtomic({ enabled: false });
+      const updated = await first.store.updateAtomic(({ value }) => ({ limit: value.limit + 1 }));
+      expect(updated).toMatchObject({ enabled: false, limit: 9 });
+      expect(JSON.parse(fs.readFileSync(first.file, 'utf-8'))).toEqual({ enabled: false, limit: 9 });
+      expect(first.log.info).toHaveBeenCalledWith(
+        'test settings loaded',
+        expect.objectContaining({ path: first.file, isCustomized: true }),
+      );
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+      readFile.mockRestore();
+      writeFile.mockRestore();
+      fs.rmSync(first.dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review P1: revoking read permission on an already-cached file must invalidate
+  // the cache inside atomic locks so preserveUnreadableFile refuses to overwrite it.
+  it('invalidates cached state and refuses atomic writes when read permission is revoked', async () => {
+    const { dir, file, store } = createTempStore(undefined, { preserveUnreadableFile: true });
+    let chmodApplied = false;
+    try {
+      await store.writePatchAtomic({ limit: 8 });
+      const before = fs.readFileSync(file, 'utf-8');
+
+      // Capability probe: on non-root POSIX, chmod 000 genuinely blocks reads without changing mtime/size.
+      let realChmodBlocksRead = false;
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(file, 0o000);
+          chmodApplied = true;
+          try {
+            fs.readFileSync(file, 'utf-8');
+          } catch {
+            realChmodBlocksRead = true;
+          }
+        } catch {
+          realChmodBlocksRead = false;
+        }
+      }
+
+      if (realChmodBlocksRead) {
+        await expect(store.updateAtomic(() => ({ limit: 9 }))).rejects.toThrow(/unreadable/);
+        await expect(store.writePatchAtomic({ limit: 9 })).rejects.toThrow(/unreadable/);
+        fs.chmodSync(file, 0o600);
+        chmodApplied = false;
+        expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+      } else {
+        if (chmodApplied) {
+          fs.chmodSync(file, 0o600);
+          chmodApplied = false;
+        }
+        // Cross-platform fallback (Windows / root): simulate revoked read permission via accessSync + readFileSync EACCES.
+        const origAccess = fs.accessSync.bind(fs);
+        const origRead = fs.readFileSync.bind(fs);
+        const eacces = () => Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        const accessSpy = vi.spyOn(fs, 'accessSync').mockImplementation((target, mode) => {
+          if (target === file) throw eacces();
+          return origAccess(target, mode);
+        });
+        const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+          if (target === file) throw eacces();
+          return origRead(target, opts as never);
+        }) as typeof fs.readFileSync);
+        try {
+          await expect(store.updateAtomic(() => ({ limit: 9 }))).rejects.toThrow(/unreadable/);
+          await expect(store.writePatchAtomic({ limit: 9 })).rejects.toThrow(/unreadable/);
+        } finally {
+          accessSpy.mockRestore();
+          readSpy.mockRestore();
+        }
+        expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+      }
+    } finally {
+      if (chmodApplied) {
+        try { fs.chmodSync(file, 0o600); } catch { /* ignore */ }
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Regression: sortObjectKeys used `{}` so adding/modifying an own '__proto__' key
+  // was invisible to isEqual() and writePatch() skipped persisting it.
+  it('persists changes to own __proto__ keys instead of treating them as no-op writes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-override-proto-'));
+    const file = path.join(dir, 'proto.json');
+    const store = createOverrideSettingsFile<{ rows: Record<string, number> }>({
+      filePath: () => file,
+      defaults: { rows: {} },
+      normalize: (raw) => {
+        const rows = raw && typeof raw === 'object' ? (raw as { rows?: Record<string, number> }).rows : undefined;
+        return { rows: rows && typeof rows === 'object' ? rows : {} };
+      },
+      log: { info: vi.fn(), warn: vi.fn() },
+      label: 'proto',
+    });
+    try {
+      await store.updateAtomic(() => ({ rows: { other: 1 } }));
+      await store.updateAtomic(({ value }) => ({
+        rows: { ...value.rows, ['__proto__']: 2 },
+      }));
+      const persisted = JSON.parse(fs.readFileSync(file, 'utf-8')) as { rows: Record<string, number> };
+      expect(Object.hasOwn(persisted.rows, '__proto__')).toBe(true);
+      expect(persisted.rows['__proto__']).toBe(2);
+      expect(persisted.rows.other).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 /**
@@ -585,9 +725,9 @@ describe('the process-wide default for unreadable settings files', () => {
     }
   });
 
-  it('set: a store without its own option keeps the file, refuses writes, and reset still removes it', async () => {
+  it.each([undefined, 'until-write'] as const)('Host preserves unreadable files and refuses ordinary writes (desktop mode: %s)', async preserveUnreadableFile => {
     setPreserveUnreadableSettingsFilesByDefault(true);
-    const { dir, file, store } = createTempStore();
+    const { dir, file, store } = createTempStore(undefined, { preserveUnreadableFile });
     try {
       fs.writeFileSync(file, malformed, 'utf-8');
       expect(store.read()).toEqual(DEFAULTS);

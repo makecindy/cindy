@@ -102,6 +102,21 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(await fs.promises.readFile(file, 'utf8')).toBe(bytes);
   });
 
+  it.each([true, 'invalid', false, undefined])('never infers change-check consent from an old receipt: %j', async fact => {
+    await store.write(createSetupReceipt());
+    const file = path.join(stateRoot, 'hello.json');
+    const raw = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    raw.checksCapabilityApproved = fact;
+    await fs.promises.writeFile(file, JSON.stringify(raw));
+    const loaded = store.readForRecovery('hello');
+    expect(loaded.state).toBe('approved');
+    if (loaded.state === 'approved') {
+      expect(loaded.receipt.checksCapabilityApproved).toBe(fact === true ? true : undefined);
+      await store.write(loaded.receipt);
+      expect(await store.readAsync('hello')).toMatchObject({ state: 'approved', receipt: loaded.receipt });
+    }
+  });
+
   // Unit: main removed Harness grants. Existing optional-UI tests never load a
   // receipt written by that older Host. A legacy unknown Harness fact must not
   // revoke the plugin or grant UI; read/write must retain identity and setup.
@@ -181,6 +196,27 @@ describe('GhostInstallReceiptStore cleanup', () => {
       skillContentSha256: {},
     });
   }
+
+  // Regression: disabling through Host used to await a fresh snapshot worker before
+  // publishing the receipt, outlasting the remote operation poll. Unit: the receipt
+  // store is the production write entry; existing cleanup cases did not cover disable.
+  // Minimal input: one declared Skill and an unavailable worker. Disabled writes must
+  // commit without it; re-enabling must still verify/rebuild the approved snapshot.
+  it('commits a disabled receipt without snapshot work and still verifies re-enabling', async () => {
+    const base = createSetupReceipt();
+    const receipt = createGhostInstallReceipt({ ...base,
+      manifest: { ...base.manifest, skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo' }] } },
+      skillContentSha256: { 'skills/demo': 'a'.repeat(64) },
+    });
+    const mutate = vi.fn(async () => { throw new Error('snapshot worker unavailable'); });
+    const receipts = new GhostInstallReceiptStore(() => stateRoot, mutate);
+    await receipts.write({ ...receipt, enabled: false }, { requireSkillSnapshot: false });
+    expect(receipts.read('hello')).toMatchObject({ state: 'approved', receipt: { enabled: false } });
+    expect(mutate).not.toHaveBeenCalled();
+    await expect(receipts.write(receipt)).rejects.toThrow('snapshot worker unavailable');
+    expect(receipts.read('hello')).toMatchObject({ state: 'approved', receipt: { enabled: false } });
+    expect(mutate).toHaveBeenCalledOnce();
+  });
 
   // Unit, #9801 scope reduction: every Host approval lookup reopens the receipt,
   // including two lookups in one synchronous segment and queued revocation.

@@ -47,6 +47,9 @@ describe('remote agent installer', () => {
           expect(args).toContain(PINNED_CODEX_RELEASE_VERSION);
           const result = spawnSync(bash, ['-s', '--', ...args], {
             cwd: root, encoding: 'utf8',
+            // Hook timers cannot interrupt spawnSync. Bound each of the two
+            // real calls below the existing 60s setup budget, including cold start.
+            timeout: 20_000, killSignal: 'SIGKILL', windowsHide: true,
             input: 'export HOME="$PWD"\ncurl() { return 1; }\nwget() { return 1; }\n' + opts.input,
           });
           expect(result.error).toBeUndefined();
@@ -66,21 +69,11 @@ describe('remote agent installer', () => {
     const shell = resolvePosixShell('bash');
     if (!shell) throw new Error('Git Bash is required for the remote bootstrap tests');
     bash = shell;
-    // Git Bash's first launch on a cold Windows runner can exceed the 5s test
-    // budget. Initialize it once in fixture setup (the default 10s hook budget),
-    // keeping all syntax and behavior assertions under their normal timeout.
-    const result = spawnSync(bash, ['--noprofile', '--norc', '-c', ':'], {
-      encoding: 'utf8', timeout: 8_000, windowsHide: true,
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    // A shared Windows runner pays a one-off cost the first time the bootstrap
-    // script really runs: the awk/sha256sum helpers it shells out to are
-    // scanned on first use (~5s). That used to land inside the first case
-    // (observed 6692ms vs ~1s for the two following cases) and blow the 5s
-    // budget. Warm the same path once on a throwaway fixture so the cost
-    // belongs to setup, not to an assertion: every readiness case then stays
-    // inside the default test budget and no timeout has to be widened.
+    // The real probe + bootstrap initialize Bash and its helpers together.
+    // A separate no-op launch added no behavior coverage, but its independent
+    // 8s deadline aborted all 18 tests on Windows (run 46780707739).
+    // Keep cold-start work in this existing setup budget; each test retains
+    // its normal timeout and real script assertions.
     await runReadinessScenario(false, PINNED_CODEX_RELEASE_VERSION);
   }, 60_000);
 
@@ -200,6 +193,12 @@ describe('remote agent installer', () => {
     const { probe, install, outputs } = await runReadinessScenario(complete, version);
     expect(probe.installed).toBe(ready);
     expect(install.ready).toBe(ready);
+    if (complete && !ready) {
+      // A runnable stale release needs an upgrade, not binary-failure diagnostics.
+      expect(outputs[1]).toContain(`version codex-cli ${version} does not match managed pin`);
+      expect(outputs[1]).not.toContain('[verify-fail file]');
+      expect(outputs[1]).not.toContain('[verify-fail head]');
+    }
     if (!ready) expect(outputs[1]).toContain('INSTALL_START codex-package');
     else expect(outputs[1]).not.toContain('INSTALL_START');
   });

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, useLayoutEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { classifyAskUserCard } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
+import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
@@ -18,6 +20,8 @@ import { _clearRemotePathVerdictCache } from '@/session/remotePathVerdict';
 import { i18n } from '@/i18n';
 import { AskCardAuthContext } from '@/session/askCardAuth';
 import { darkColors, lightColors } from '@/theme/tokens';
+
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 
 // Markdown rendering/native media are exercised by the simulator; these tests cover decisions.
 vi.mock('@/session/MessageRenderer', () => ({ MarkdownBody: ({ text }: { text: string }) => <span>{text}</span> }));
@@ -84,7 +88,7 @@ vi.mock('@/components/AppText', async () => {
 });
 vi.mock('lucide-react-native', async () => {
   const { createElement } = await import('react');
-  return { Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
+  return { ArrowUpRight: () => null, Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
     Maximize2: () => null, Minimize2: () => null, Minus: () => null, Mic: ({ color }: { color: string }) => createElement('span', { 'data-mic-color': color }), Square: ({ color }: { color: string }) => createElement('span', { 'data-stop-color': color }), Pencil: () => null, Plus: () => null };
 });
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -1021,6 +1025,140 @@ it('keeps plugin update decisions outside the scrollable permission details', as
   }
 });
 
+// Maintainer review 04:44 #2 (#12684): an Agent-initiated first install reaches the phone as a task card. The plugin
+// management sheet's "no repository" block did not apply there; the card must use the Host's source identity too.
+describe('plugin first-install task card and its source', () => {
+  const source = { kind: 'git', repository: 'github.com/acme/market', sourceId: 'SourceA_0123456789abcd' };
+  const card = (input: Record<string, unknown>) => ({ kind: 'permission', requestId, toolName: 'cindy.plugin.install',
+    description: 'Install Runner\nPermission detail', input: { ghost_id: 'runner', version: '1', ...input } });
+  const render = async (input: Record<string, unknown>) => act(async () => root.render(<InteractionPanel deviceId="d1" sessionId="s1"
+    pinPermissionActions interactions={[{ request: card(input) }]} onError={onError} />));
+  it.each([
+    ['an older Host card without an origin', { operation: 'install' }],
+    ['a custom-market card without a source', { operation: 'install', origin: 'custom-market' }],
+    ['a custom-market card with a malformed source', { operation: 'install', origin: 'custom-market', source: { kind: 'git', repository: 'https://u:p@github.com/a/b', sourceId: 'x' } }],
+  ])('keeps only Reject for %s and says to confirm on the computer', async (_name, input) => {
+    await render(input);
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).not.toBeNull();
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.denyButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'deny' }));
+  });
+  // Android re-check of d81200da: after expanding, the button still said "Details". It now says what a tap does.
+  it.each([false, true])('labels the install details button by what a tap does (companion=%s)', async (companion) => {
+    remoteSessionStore.setPendingInteractions('s1', [{ request: card({ operation: 'install', origin: 'market' }) }]);
+    await act(async () => root.render(<Harness companion={companion} />));
+    const button = () => host.querySelector('[data-testid="interaction.permission.installDetailsButton"]')!;
+    expect(button().textContent).toBe('interaction.companion.details');
+    await click('interaction.permission.installDetailsButton');
+    expect(button().textContent).toBe('interaction.panel.collapse');
+    await click('interaction.permission.installDetailsButton');
+    expect(button().textContent).toBe('interaction.companion.details');
+  });
+  // Maintainer review 05:55 #1: the expanded details handed the whole input to the generic previews (the companion
+  // card serializes it), so a valid source's sourceId and a malformed source's credential URL appeared.
+  it.each([false, true])('never shows the raw source fields in the expanded details (companion=%s)', async (companion) => {
+    for (const shown of [source, { kind: 'git', repository: 'https://ghp_secret@github.com/acme/market', sourceId: 'x' }]) {
+      remoteSessionStore.setPendingInteractions('s1', [{ request: card({ operation: 'install', origin: 'custom-market', source: shown }) }]);
+      await act(async () => root.render(<Harness companion={companion} />));
+      await click('interaction.permission.installDetailsButton');
+      const details = host.querySelector<HTMLButtonElement>('[data-testid="interaction.permission.detailsButton"]');
+      if (details) await act(async () => details.click());
+      expect(host.textContent).toContain('runner');
+      for (const raw of ['SourceA_0123456789abcd', 'ghp_secret', 'sourceId', '"source"']) expect(host.textContent).not.toContain(raw);
+      await act(async () => root.render(<></>));
+    }
+  });
+  // Maintainer review 05:55 #3: an update card that is explicitly from a custom market but carries no source is not
+  // allowed here either. Its first press still opens the details; the decision itself stays unavailable.
+  it('keeps only Reject for a custom-market update card without a source', async () => {
+    await render({ operation: 'update', origin: 'custom-market' });
+    await click('interaction.permission.allowOnceButton'); // Opens the update details.
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).not.toBeNull();
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.denyButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'deny' }));
+  });
+  // Contract V2.4b: an update card from another source than the installed version says so without opening details.
+  it('says on a custom-market update card when the source differs from the installed version', async () => {
+    await render({ operation: 'update', origin: 'custom-market', source, originSourceChanged: true });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.originSourceChanged');
+    // Only `true` counts.
+    await render({ operation: 'update', origin: 'custom-market', source, originSourceChanged: 'yes' });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')).toBeNull();
+  });
+  // Maintainer review 08:15 #2: verify with a Host-built card, not a hand-made field. This is byte for byte the
+  // input asserted for buildGhostInstallConsentInteraction in apps/desktop/src/main/cindy-brain/__tests__/
+  // ghostInstallConsentInteraction.test.ts ("marks a custom-market update confirmed for a source change in the task
+  // card input", SOURCE_SWITCH_CARD_INPUT_SAMPLE); the phone cannot import Desktop test code. A source switch is confirmed
+  // like a first install (contract V2.4b), so the card's operation is 'install'.
+  const hostSourceSwitchCardInput = JSON.parse('{"ghost_id":"weather-chip","version":"2.0.0","operation":"install","origin":"custom-market","source":{"kind":"git","repository":"github.com/acme/plugins","ref":"main","sourceId":"AbCdEfGhIjKlMnOpQrStUv"},"originSourceChanged":true}');
+  it.each([false, true])('shows the source change of a Host-built source-switch card without opening details (companion=%s)', async (companion) => {
+    remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'permission', requestId, toolName: 'cindy.plugin.install',
+      description: 'Update Weather 2.0.0\nPermission detail', input: hostSourceSwitchCardInput } }]);
+    await act(async () => root.render(<Harness companion={companion} />));
+    // Collapsed: no details opened.
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.originSourceChanged');
+    expect(host.querySelector('[data-testid="interaction.permission.installRepository"]')?.textContent)
+      .toBe('plugins.notice.consentSource.repositoryRef');
+    expect(host.textContent).not.toContain('AbCdEfGhIjKlMnOpQrStUv');
+    // It names its source, so it is not treated as a card without one: Allow works.
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'allow' }));
+  });
+  // Contract V2.4b (#12731 00b3c1a6): a replacement with the plugin market's version is marked by originSourceChanged
+  // alone (origin 'market', no source); the card shows the computer's sentence for it and stays allowable. A
+  // custom-market switch card without a valid source stays rejectable only, with no switch sentence.
+  it('picks the source switch sentence on the card the way the computer does', async () => {
+    await render({ operation: 'install', origin: 'market', originSourceChanged: true });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.marketSourceChanged');
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'allow' }));
+    // A custom-market switch card without a valid source names no repository: the sentence without it, and only Reject.
+    await render({ operation: 'install', origin: 'custom-market', originSourceChanged: true });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.sourceChangedIsolated');
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).not.toBeNull();
+    // A local-folder source: the sentence without a repository too (#12731 e2fbe72a); it has a source, so Allow stays.
+    await render({ operation: 'install', origin: 'custom-market', originSourceChanged: true, source: { kind: 'local', sourceId: 'SourceB_0123456789abcd' } });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.sourceChangedIsolated');
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+  });
+  it('shows the repository of a custom-market card and allows it', async () => {
+    await render({ operation: 'install', origin: 'custom-market', source });
+    expect(host.querySelector('[data-testid="interaction.permission.installRepository"]')?.textContent)
+      .toBe('plugins.notice.consentSource.repository');
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'allow' }));
+  });
+  it.each([
+    ['an official market card', { operation: 'install', origin: 'market' }],
+    ['an older Host update card', { operation: 'update' }],
+  ])('still allows %s', async (_name, input) => {
+    await render(input);
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.allowOnceButton');
+    // An update first opens its details; a first install allows directly.
+    if (input.operation === 'update') await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'allow' }));
+  });
+});
+
 // #8706 unit: both actual confirmation layouts must use the safe quota translation.
 it.each([false, true])('shows quota guidance while retaining confirmation (companion=%s)', async companion => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
@@ -1317,4 +1455,377 @@ it('preserves selected choices and custom text as a withdrawn supplement', async
   expect(readAskUserDraft(requestId)?.customInput).toBe('A\nMore detail');
   expect(resolveInteraction).not.toHaveBeenCalled();
   expect(asyncReply.input.enqueue).not.toHaveBeenCalled();
+});
+
+// Regression: returning to a long task with multiple pending questions and a 4-question card
+// requires random-access queue/step switching without premature submit and lightweight jump to source images.
+// Entry: real InteractionPanel + remoteSessionStore; tier: unit.
+it('renders pending overview chips, random-access step pills without premature submit, and source image jump', async () => {
+  const onJumpToMessage = vi.fn();
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-multi-4',
+        delivery: 'async',
+        questions: [
+          {
+            id: 'q1',
+            header: 'Cover',
+            question: 'Pick cover',
+            options: [
+              {
+                label: 'A',
+                preview: 'ASCII A',
+              },
+              { label: 'B' },
+            ],
+          },
+          { id: 'q2', header: 'Tone', question: 'Pick tone', options: [{ label: 'Warm' }] },
+          { id: 'q3', header: 'Size', question: 'Pick size', options: [{ label: 'Large' }] },
+          { id: 'q4', header: 'Export', question: 'Pick export', options: [{ label: 'PNG' }] },
+        ],
+      },
+    },
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-second',
+        delivery: 'async',
+        questions: [{ question: 'Second pending?', options: [{ label: 'Yes' }] }],
+      },
+    },
+  ]);
+
+  function NavHarness() {
+    const interactions = useSessionPendingInteractions('s1');
+    const [activeId, setActiveId] = useState<string | null>(null);
+    return (
+      <InteractionPanel
+        activeRequestId={activeId}
+        deviceId="d1"
+        getSourceContextTarget={(item) =>
+          item.request.requestId === 'ask-multi-4' ? { clientId: 'msg-source-img', kind: 'image' } : null
+        }
+        interactions={interactions}
+        onActiveRequestIdChange={setActiveId}
+        onError={onError}
+        onJumpToMessage={onJumpToMessage}
+        sessionId="s1"
+      />
+    );
+  }
+
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<NavHarness />));
+
+  // Overview chip strip exposes both pending questions and switches directly to the second.
+  expect(host.querySelector('[data-testid="interaction.queueOverview"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="interaction.queueOverview.closeAll"]')).not.toBeNull();
+  await click('interaction.queueOverview.item.1');
+  expect(host.textContent).toContain('Second pending?');
+  await click('interaction.queueOverview.item.0');
+  expect(host.textContent).toContain('Pick cover');
+  expect(host.textContent).toContain('ASCII A');
+
+  // Tapping source jump soft-link locates the source image message without resolving the card.
+  await click('interaction.ask.sourceJump');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-source-img');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+
+  // Jumping straight to Q4 and answering must NOT submit early while Q1-Q3 are unanswered.
+  await click('interaction.ask.step.3');
+  expect(host.textContent).toContain('Pick export');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  // Wraps to first unanswered question (Q1).
+  expect(host.textContent).toContain('Pick cover');
+
+  // Complete Q1, explicitly skip Q2, complete Q3 -> submits with skippedKeys.
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.textContent).toContain('Pick tone');
+  await click('interaction.ask.skipButton');
+  expect(host.textContent).toContain('Pick size');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-multi-4', {
+    kind: 'ask_user_question',
+    answers: { q4: 'PNG', q1: 'A', q2: '', q3: 'Large' },
+    skippedKeys: ['q2'],
+  });
+});
+
+// Regression: unstarted async cards and multi-card queues need direct Close / Close all (dismissed {}),
+// and history cards must expose follow-up status jump badges and source image links.
+// Entry: InteractionPanel + AskUserHistoryCard; tier: unit.
+it('supports unstarted async close, close-all overview, and history card follow-up/source jump', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-close-1',
+        delivery: 'async',
+        questions: [{ question: 'First async?', options: [{ label: 'A' }] }],
+      },
+    },
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-close-2',
+        delivery: 'async',
+        questions: [{ question: 'Second async?', options: [{ label: 'B' }] }],
+      },
+    },
+  ]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+
+  // Unstarted single async card exposes Close and dismisses with empty answers {}.
+  await click('interaction.ask.closeButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-1', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+
+  // Queue two fresh async cards and test Close all from the multi-card overview header.
+  resolveInteraction.mockClear();
+  await act(async () => {
+    remoteSessionStore.setPendingInteractions('s1', [
+      {
+        request: {
+          kind: 'ask_user_question',
+          requestId: 'ask-close-3',
+          delivery: 'async',
+          questions: [{ question: 'Third async?', options: [{ label: 'A' }] }],
+        },
+      },
+      {
+        request: {
+          kind: 'ask_user_question',
+          requestId: 'ask-close-4',
+          delivery: 'async',
+          questions: [{ question: 'Fourth async?', options: [{ label: 'B' }] }],
+        },
+      },
+    ]);
+  });
+  await click('interaction.queueOverview.closeAll');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-3', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-4', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+
+  // AskUserHistoryCard surfaces clickable follow-up badge, quiet addFollowUp label, and source image link.
+  const onJumpToMessage = vi.fn();
+  const historyQuestions = [{ id: 'q1', question: 'Which photo?' }];
+  await act(async () =>
+    root.render(
+      <AskUserHistoryCard
+        classification={classifyAskUserCard({
+          status: 'expired',
+          questions: historyQuestions,
+          answers: {},
+        })}
+        followUpEntry={{ status: 'sent', clientId: 'msg-fu-1' }}
+        onFollowUp={vi.fn(async () => true)}
+        onJumpToMessage={onJumpToMessage}
+        requestId="ask-hist-1"
+        sourceContextTarget={{ clientId: 'msg-img-1', kind: 'image' }}
+      />,
+    ),
+  );
+  await click('message.askUserCard.followUpStatusBadge');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-fu-1');
+  await click('message.askUserCard.sourceJump');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-img-1');
+  expect(host.querySelector('[data-testid="message.askUserCard.followUpToggle"]')?.textContent).toBe(
+    'interaction.panel.addFollowUp',
+  );
+});
+
+// Regression (PR #14278 Codex review): bulk close-all must verify terminal status for a withdrawn
+// retainedDraft (accepted: false + host ask_user row cancelled) and clean it up locally without
+// failing or aborting the remaining queued async questions.
+// Entry: remoteSessionStore + InteractionPanel close-all; tier: unit.
+it('closes withdrawn retained drafts alongside live async questions during Close all', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      persistId: 'row-withdrawn',
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-withdrawn-1',
+        delivery: 'async',
+        questions: [{ question: 'Withdrawn first?' }],
+      },
+    },
+    {
+      persistId: 'row-live',
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-live-2',
+        delivery: 'async',
+        questions: [{ question: 'Live second?', options: [{ label: 'Yes' }] }],
+      },
+    },
+  ]);
+
+  await act(async () => root.render(<Harness />));
+  // Start editing the first question so remoteSessionStore retains it when withdrawn.
+  await type('interaction.ask.textInput', 'Half typed');
+  await act(async () =>
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'ask-withdrawn-1',
+      reason: 'question_withdrawn',
+      withdrawalReason: 'Resolved from logs',
+    }),
+  );
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toHaveLength(2);
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')[0].retainedDraft).toBe(true);
+
+  resolveInteraction.mockImplementation(async (id: string) =>
+    id === 'ask-withdrawn-1' ? { accepted: false } : { accepted: true },
+  );
+  asyncReply.aroundMessagesByClientId.mockResolvedValue([
+    {
+      clientId: 'row-withdrawn',
+      role: 'ask_user',
+      content: { requestId: 'ask-withdrawn-1', status: 'cancelled', withdrawalReason: 'Resolved from logs' },
+    },
+  ]);
+
+  await click('interaction.queueOverview.closeAll');
+  expect(onError).toHaveBeenLastCalledWith(null);
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-withdrawn-1', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-live-2', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toHaveLength(0);
+  expect(readAskUserDraft('ask-withdrawn-1')).toBeNull();
+});
+
+// Regression (PR #14278 Codex review, Mobile symmetric half): clearing a confirmed multi-select
+// or free-text answer before jumping steps or pressing Previous must clear answers/confirmedKeys
+// (never persisting empty "[]" or keeping stale confirmation).
+// Entry: InteractionPanel AskUserQuestionForm; tier: unit.
+it('clears stale answers and confirmation on Mobile when clearing multi-select or free-text before switching', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-mobile-clear',
+        delivery: 'async',
+        questions: [
+          {
+            id: 'q1',
+            header: 'Modes',
+            question: 'Pick modes',
+            multiSelect: true,
+            options: [{ label: 'Fast' }, { label: 'Safe' }],
+          },
+          {
+            id: 'q2',
+            header: 'Note',
+            question: 'Enter note',
+          },
+        ],
+      },
+    },
+  ]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+
+  // Confirm Q1 ("Fast") -> advances to Q2.
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.textContent).toContain('Enter note');
+
+  // Jump back to Q1, uncheck "Fast", jump to Q2 without confirming.
+  await click('interaction.ask.step.0');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.step.1');
+  expect(host.textContent).toContain('Enter note');
+  expect(readAskUserDraft('ask-mobile-clear')?.answers.q1).toBeUndefined();
+
+  // Submitting Q2 must NOT submit cleared Q1 ("Fast" or "[]"); it wraps back to Q1.
+  await type('interaction.ask.textInput', 'first note');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Pick modes');
+
+  // Jump to Q2, clear free-text, press Previous -> Q2 confirmation is cleared too.
+  await click('interaction.ask.step.1');
+  await type('interaction.ask.textInput', '');
+  await click('interaction.ask.previousButton');
+  expect(host.textContent).toContain('Pick modes');
+  expect(readAskUserDraft('ask-mobile-clear')?.answers.q2).toBeUndefined();
+
+  // Confirm Q1 ("Safe") -> advances to Q2 instead of submitting stale "first note".
+  await click('interaction.ask.option.2');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Enter note');
+
+  // Enter final Q2 and submit -> emits only fresh confirmed answers.
+  await type('interaction.ask.textInput', 'final note');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-mobile-clear', {
+    kind: 'ask_user_question',
+    answers: { q1: JSON.stringify(['Safe']), q2: 'final note' },
+  });
+});
+
+// Regression (ask-user layout polish): unlabeled multi-question step pills stay compact (numeric/check)
+// instead of duplicating the full question sentence, and badge-less history cards place the follow-up
+// toggle inline with the first question row rather than an empty header row.
+// Entry: InteractionPanel + AskUserHistoryCard; tier: unit.
+it('renders compact step badges for unlabeled questions and inlines follow-up toggle when history card has no badges', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-compact-steps',
+        delivery: 'async',
+        questions: [
+          { id: 'u1', question: 'First long question without header?', options: [{ label: 'Yes' }] },
+          { id: 'u2', question: 'Second long question without header?', options: [{ label: 'No' }] },
+        ],
+      },
+    },
+  ]);
+  await act(async () => root.render(<Harness />));
+
+  expect(host.querySelector('[data-testid="interaction.ask.step.0"]')?.textContent).toBe('1');
+  expect(host.querySelector('[data-testid="interaction.ask.step.1"]')?.textContent).toBe('2');
+
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.querySelector('[data-testid="interaction.ask.step.0"]')?.textContent).toBe('✓');
+  expect(host.querySelector('[data-testid="interaction.ask.step.1"]')?.textContent).toBe('2');
+
+  await act(async () =>
+    root.render(
+      <AskUserHistoryCard
+        classification={classifyAskUserCard({
+          status: 'expired',
+          questions: [{ id: 'h1', question: 'Keep draft?' }],
+          answers: {},
+        })}
+        onFollowUp={vi.fn(async () => true)}
+        requestId="ask-inline-toggle"
+      />,
+    ),
+  );
+  const firstItem = host.querySelector('[data-testid="message.askUserCard.item.0"]');
+  expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
 });

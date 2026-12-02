@@ -1,5 +1,6 @@
 import type { BotGroupMessageView, BotGroupQuoteView } from '@cindy/maker-shared/botGroupChat';
 import type { DurableOutboxRecord, DurableOutboxStore } from '@/session/durableOutbox';
+import { recordMobileBotGroupMentionedTargets } from '@/session/botGroupMentionRecency';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { chatAccessLost, chatRejection, chatThreadMetadata, type ChatSendInput, type createChatServerClient } from './chatServerClient';
 import { cacheChatMessages, peekChatMessages } from './chatMessageCache';
@@ -152,7 +153,13 @@ export function createChatOutboxDelivery(deps: {
         if (!receipt || typeof receipt.id !== 'string' || !receipt.id) throw new Error('INVALID_CHAT_RECEIPT');
         // Keep the receipt until a durable history page contains the actual message.
         // This closes the restart gap between POST success and the next history read.
+        const original = row.chat!.input;
         await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
+        const actorId = original.mentionRecencyActorId;
+        if (actorId) {
+          const targets = original.conversationKind === 'direct' ? original.mentions.botIds.filter(id => id !== actorId) : original.mentions.botIds;
+          recordMobileBotGroupMentionedTargets(actorId, room, targets);
+        }
       } catch (error) {
         if (!current(row) || !deps.current()) return;
         const status = (error as { status?: number })?.status;
@@ -160,7 +167,7 @@ export function createChatOutboxDelivery(deps: {
           ? chatAccessLost(error) ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
           : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
         const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-          || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED'].includes(message);
+          || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN'].includes(message);
         blocked.add(room);
         try {
           await store.update(row, { state: refused ? 'failed' : 'queued', error: message,

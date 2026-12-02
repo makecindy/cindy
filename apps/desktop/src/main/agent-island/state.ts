@@ -14,10 +14,11 @@ import {
   type InteractionRequest,
 } from '@cindy/maker-core';
 import { DEFAULT_TOOL_ROW_WORDING, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
+import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion';
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../shared/liveTaskPriority';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 
@@ -212,6 +213,8 @@ interface AgentIslandSessionState {
    */
   sourceDeviceId: string | null;
   sourceCompletionToken?: string;
+  /** Remote task hidden by this window's active left-sidebar rules (running & question still surface). */
+  sidebarHidden?: boolean;
   /** Display-only chat projection; never written into the activity/relay state. */
   companionChat?: { unread: boolean; token: string };
 }
@@ -284,6 +287,12 @@ export interface AgentIslandState {
    * session 条目：条目会随岛面 TTL 被裁剪后重建，塞进去会丢。
    */
   displaySuppressedSessionIds: Set<string>;
+  /**
+   * 左侧任务栏隐藏/筛选规则排除的本机任务：运行中与提问仍可上岛，等待查看（completed）
+   * 与等待处理（error / 非提问交互）不上岛面、Live Activity、菜单栏与提示音。
+   * 同样不动 `state.sessions`、侧栏实时活动、远端镜像与手机计数。
+   */
+  sidebarHiddenSessionIds: Set<string>;
 }
 
 export interface AgentIslandRemoteUnreadTerminal {
@@ -347,6 +356,7 @@ export function createAgentIslandState(): AgentIslandState {
     toolWording: DEFAULT_TOOL_ROW_WORDING,
     remoteUnreadTerminals: new Map(),
     displaySuppressedSessionIds: new Set(),
+    sidebarHiddenSessionIds: new Set(),
   };
 }
 
@@ -381,8 +391,9 @@ export function resetAgentIslandState(state: AgentIslandState): void {
   state.compactCurrentUntil = fresh.compactCurrentUntil;
   state.strings = fresh.strings;
   state.remoteUnreadTerminals = fresh.remoteUnreadTerminals;
-  // 展示面抑制(静音)跟着账号/数据源一起重置:publish() 会从同步索引重新对齐。
+  // 展示面抑制(静音 / 侧栏规则)跟着账号/数据源一起重置:publish() 会重新对齐。
   state.displaySuppressedSessionIds = fresh.displaySuppressedSessionIds;
+  state.sidebarHiddenSessionIds = fresh.sidebarHiddenSessionIds;
   // toolWording 是注入的配置(非会话状态),reset 时保留,避免退回默认中文表。
 }
 
@@ -577,7 +588,7 @@ export function applyAgentIslandUserPrompt(
   now: number,
 ): boolean {
   const text = normalizeActivityText(prompt);
-  if (!text) return false;
+  if (!text || isSyntheticTriggerText(text)) return false;
   const session = getOrCreateSession(state, meta, now);
   applyMeta(session, meta);
   markSessionRunning(state, session, now);
@@ -630,8 +641,8 @@ function restoreSessionScopedReveal(
   session: AgentIslandSessionState,
   now: number,
 ): void {
-  // 静音任务的卡不该重新活过来（展示面才有的概念，活动快照不受影响）。
-  if (state.displaySuppressedSessionIds.has(session.sessionId)) return;
+  // 静音或受侧栏规则抑制的卡不该重新活过来（展示面才有的概念，活动快照不受影响）。
+  if (isSessionDisplaySuppressed(state, session)) return;
   const sessionId = session.sessionId;
   const wantsActive = session.revealUntil != null
     && session.revealUntil > now
@@ -958,7 +969,9 @@ export function applyAgentIslandInteractionRequest(
   session.errorUntil = null;
   session.visibleInteractionSuppressedUntil = null;
   session.interactionRevealDismissed = false;
-  deferActiveTransientReveal(state, 'queued');
+  if (!isSessionDisplaySuppressed(state, session)) {
+    deferActiveTransientReveal(state, 'queued');
+  }
   requestAttentionReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
   syncVisibleInteractionSuppression(state, now);
   replaceAgentIslandCard(session, now);
@@ -1279,6 +1292,8 @@ export function syncAgentIslandDeviceSessions(
     // 同一 id 已是本机任务时以本机事件流为准。
     if (existing && existing.sourceDeviceId === null) continue;
     const previous = existing ? existing.phase : null;
+    const wasSidebarHidden = existing?.sidebarHidden === true;
+    const wasSuppressed = existing ? isSessionDisplaySuppressed(state, existing) : false;
     const session = existing ?? getOrCreateSession(state, { sessionId: input.sessionId }, now);
     if (!existing) {
       session.sourceDeviceId = input.deviceId;
@@ -1288,6 +1303,17 @@ export function syncAgentIslandDeviceSessions(
     if (applyDeviceSessionMeta(session, input, resolveCompanion(input))) result.changed = true;
     const waitingForCompletionNotification = session.pendingDeviceCompletionNotification === true;
     const transition = applyDeviceSessionPhase(state, session, input, previous, now);
+    if (
+      existing
+      && wasSidebarHidden
+      && session.sidebarHidden !== true
+      && wasSuppressed
+      && !isSessionDisplaySuppressed(state, session)
+      && previous === input.phase
+    ) {
+      // Un-hiding in the sidebar brings back an existing unread/waiting task silently.
+      result.baselineSessionIds.push(input.sessionId);
+    }
     if (input.phase === 'completed') {
       const observedCompletion = transition.event === 'done' || waitingForCompletionNotification;
       session.pendingDeviceCompletionNotification = input.completionNotification === 'pending' && observedCompletion;
@@ -1320,17 +1346,20 @@ function applyDeviceSessionMeta(
     ? companion.groupName ?? null
     : projectNameForSession(input);
   const projectName = [project, input.deviceName].filter(Boolean).join(' · ') || null;
-  const agentKind = dbToMakerAgentKind(input.agentKind);
+  const agentKind = dbToMakerEngineKind(input.agentKind);
+  const sidebarHidden = input.sidebarHidden === true;
   const changed = session.title !== input.title
     || session.sourceCompletionToken !== input.completionToken
     || session.companion !== companion
     || session.projectName !== projectName
-    || session.agentKind !== agentKind;
+    || session.agentKind !== agentKind
+    || (session.sidebarHidden === true) !== sidebarHidden;
   session.title = input.title;
   session.sourceCompletionToken = input.completionToken;
   session.companion = companion;
   session.projectName = projectName;
   session.agentKind = agentKind;
+  session.sidebarHidden = sidebarHidden || undefined;
   return changed;
 }
 
@@ -1362,14 +1391,19 @@ function applyDeviceSessionPhase(
     }
     case 'needs-interaction': {
       const entering = previous !== 'needs-interaction';
+      const previousInteractionKind = session.interactionKind;
+      const previousDetail = session.detail;
       if (entering) {
         clearDeviceSessionInteraction(session);
         markSessionRunning(state, session, now);
         session.pendingInteractionIds.add(DEVICE_SESSION_INTERACTION_ID);
         session.phase = 'needs-interaction';
+        session.interactionKind = input.interactionKind;
         touchSessionActivity(session, now);
         if (previous !== null) {
-          deferActiveTransientReveal(state, 'queued');
+          if (!isSessionDisplaySuppressed(state, session)) {
+            deferActiveTransientReveal(state, 'queued');
+          }
           requestAttentionReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
         } else {
           // 首次出现时已在等待:按「已收起」挂进列表,不自动展开交互卡。
@@ -1377,11 +1411,22 @@ function applyDeviceSessionPhase(
         }
       }
       const changed = entering
-        || session.interactionKind !== input.interactionKind
-        || session.detail !== input.detail;
+        || previousInteractionKind !== input.interactionKind
+        || previousDetail !== input.detail;
       session.interactionKind = input.interactionKind;
       session.detail = input.detail;
       session.detailSource = 'interaction';
+      if (
+        !entering
+        && previousInteractionKind !== input.interactionKind
+        && input.interactionKind === 'ask_user_question'
+        && !isSessionDisplaySuppressed(state, session)
+      ) {
+        session.interactionRevealDismissed = false;
+        deferActiveTransientReveal(state, 'queued');
+        requestAttentionReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
+        syncVisibleInteractionSuppression(state, now);
+      }
       if (entering) syncVisibleInteractionSuppression(state, now);
       return { changed, event: entering && previous !== null ? 'needs-reply' : null };
     }
@@ -1722,7 +1767,8 @@ export function buildLocalAgentIslandTaskOverview(
   now: number,
   companionChats: readonly AgentIslandCompanionChatProjection[] = [],
 ): AgentIslandSessionSnapshot[] {
-  return visibleOverviewSessions(state, now, companionChats)
+  // Desktop 侧栏筛选/隐藏是本机视图偏好，不能影响手机灵动岛收到的本机任务计数。
+  return visibleOverviewSessions(state, now, companionChats, { applySidebarVisibility: false })
     .filter((session) => session.sourceDeviceId === null && !session.groupChat)
     .map(toSnapshot);
 }
@@ -1731,11 +1777,13 @@ function visibleOverviewSessions(
   state: AgentIslandState,
   now: number,
   companionChats: readonly AgentIslandCompanionChatProjection[],
+  options: { applySidebarVisibility?: boolean } = {},
 ): AgentIslandSessionState[] {
   return projectCompanionChats(state, companionChats)
     .filter((session) => shouldDisplaySession(
       state, session, now,
       isPointerInsideIsland(state) || state.hoverExpanded || isCollapsePending(state, now),
+      options,
     ))
     .sort((a, b) => compareSessionsForDisplay(state, a, b, now));
 }
@@ -2114,9 +2162,9 @@ function enqueueTransientReveal(
 ): void {
   if (state.subtleReminders) dwellMs = AGENT_ISLAND_SUBTLE_REMINDER_MS;
   session.queuedRevealDwellMs = dwellMs;
-  // 静音任务的完成 / 错误卡不揭示：它不该在岛面上出现，也不该带提示音。
-  // 活动快照与未读账本另路，静音不影响。
-  if (state.displaySuppressedSessionIds.has(session.sessionId)) {
+  // 静音或受侧栏规则抑制的完成 / 错误卡不揭示：它不该在岛面上出现，也不该带提示音。
+  // 活动快照与未读账本另路，不影响事件摄取。
+  if (isSessionDisplaySuppressed(state, session)) {
     session.revealUntil = null;
     session.deferredReveal = false;
     session.deferredRevealReason = null;
@@ -2175,7 +2223,7 @@ function promoteNextTransientReveal(
     if (!nextSessionId) continue;
     const next = state.sessions.get(nextSessionId);
     if (!next || !isSessionVisible(next, now)) continue;
-    if (state.displaySuppressedSessionIds.has(next.sessionId)) continue;
+    if (isSessionDisplaySuppressed(state, next)) continue;
     if (shouldSmartSuppressSession(state, next)) {
       deferSessionReveal(state, next, 'visible-session');
       continue;
@@ -2195,11 +2243,11 @@ function promoteNextTransientReveal(
 function getActiveTransientSession(state: AgentIslandState, now: number): AgentIslandSessionState | null {
   const activeSessionId = state.activeTransientSessionId;
   if (!activeSessionId) return null;
-  // 静音任务即使被排成 active transient 也不上展示面：否则它会绕开
-  // shouldDisplaySession 的过滤被 prepend 回列表（完成/错误卡 + 提示音）。
-  if (state.displaySuppressedSessionIds.has(activeSessionId)) return null;
   const active = state.sessions.get(activeSessionId);
   if (!active?.revealUntil || active.revealUntil <= now) return null;
+  // 静音或受侧栏规则抑制的任务即使被排成 active transient 也不上展示面：否则它会绕开
+  // shouldDisplaySession 的过滤被 prepend 回列表（完成/错误卡 + 提示音）。
+  if (isSessionDisplaySuppressed(state, active)) return null;
   return active;
 }
 
@@ -2296,10 +2344,10 @@ function hasActiveBlockingReveal(state: AgentIslandState, now: number): boolean 
 function getActiveBlockingReveal(state: AgentIslandState, now: number): AgentIslandSessionState | null {
   return Array.from(state.sessions.values())
     .filter((session) => isBlockingSession(session) && !isBlockingRevealSuppressed(state, session))
-    // 静音任务不上岛面，也不能占着「当前阻塞卡」的位：否则这里会选中它，随后
+    // 静音或受侧栏规则抑制的任务不上岛面，也不能占着「当前阻塞卡」的位：否则这里会选中它，随后
     // dismissPublishedBlockingReveal 发现 id 与真实展示卡不一致而拒绝 dismiss，
     // 用户点岛外只收起 hover，确认卡一直展开。和 hasBlockingSession 同一集合。
-    .filter((session) => !state.displaySuppressedSessionIds.has(session.sessionId))
+    .filter((session) => !isSessionDisplaySuppressed(state, session))
     .sort((a, b) => compareSessionsForDisplay(state, a, b, now))[0] ?? null;
 }
 
@@ -2357,9 +2405,9 @@ function shouldSmartSuppressSession(state: AgentIslandState, session: AgentIslan
 function hasBlockingSession(state: AgentIslandState, now: number): boolean {
   for (const session of state.sessions.values()) {
     if (!isBlockingSession(session)) continue;
-    // 静音任务不占阻塞态仲裁:它本来就不上岛面,也不该挡住其它任务的卡片提升
-    // 与悬停展开。和 shouldDisplaySession 用同一个抑制集合。
-    if (state.displaySuppressedSessionIds.has(session.sessionId)) continue;
+    // 静音或受侧栏规则抑制的任务不占阻塞态仲裁:它本来就不上岛面,也不该挡住其它任务的卡片提升
+    // 与悬停展开。和 shouldDisplaySession 用同一个抑制判定。
+    if (isSessionDisplaySuppressed(state, session)) continue;
     if (isBlockingRevealInactive(state, session, now)) continue;
     return true;
   }
@@ -3000,21 +3048,54 @@ function isIslandRelevantEvent(event: AgentEvent): boolean {
     || event.type === 'error';
 }
 
+function isQuestionInteractionSession(session: AgentIslandSessionState): boolean {
+  if (session.phase !== 'needs-interaction') return false;
+  if (session.interactionKind === 'ask_user_question') return true;
+  for (const kind of session.pendingInteractionKinds.values()) {
+    if (kind === 'ask_user_question') return true;
+  }
+  return false;
+}
+
+function isSidebarHiddenAllowedOnIsland(session: AgentIslandSessionState): boolean {
+  // 左侧栏隐藏/筛选排除的任务：运行中与提问允许上岛，等待查看（completed）与等待处理（error / 非提问交互）不上岛。
+  if (session.phase === 'running' && session.pendingInteractionIds.size === 0) return true;
+  return isQuestionInteractionSession(session);
+}
+
+function isSessionSidebarHidden(state: AgentIslandState, session: AgentIslandSessionState): boolean {
+  if (session.groupChat || session.companionChat) return false;
+  return session.sourceDeviceId !== null
+    ? session.sidebarHidden === true
+    : state.sidebarHiddenSessionIds.has(session.sessionId);
+}
+
+function isSessionDisplaySuppressed(
+  state: AgentIslandState,
+  session: AgentIslandSessionState,
+  options: { applySidebarVisibility?: boolean } = {},
+): boolean {
+  if (state.displaySuppressedSessionIds.has(session.sessionId)) return true;
+  if (options.applySidebarVisibility === false) return false;
+  return isSessionSidebarHidden(state, session) && !isSidebarHiddenAllowedOnIsland(session);
+}
+
 function shouldDisplaySession(
   state: AgentIslandState,
   session: AgentIslandSessionState,
   now: number,
   preserveExpiredTransient = false,
+  options: { applySidebarVisibility?: boolean } = {},
 ): boolean {
-  // 「消息免打扰」只从展示面排除:任务仍在岛面以外的所有面(侧栏实时活动、等待
-  // 交互态、远端活动镜像)照常可见,所以这里是过滤而不是把条目从 state 里删掉。
-  if (state.displaySuppressedSessionIds.has(session.sessionId)) return false;
+  // 「消息免打扰」与侧栏显示规则只从展示面排除:任务仍在岛面以外的所有面(侧栏实时活动、
+  // 等待交互态、远端活动镜像)照常可见,所以这里是过滤而不是把条目从 state 里删掉。
+  if (isSessionDisplaySuppressed(state, session, options)) return false;
   return isSessionVisible(session, now, preserveExpiredTransient)
     && !isVisibleInteractionSuppressed(state, session, now);
 }
 
 /**
- * 标记某个任务的岛面展示是否被抑制(当前只用于「消息免打扰」)。返回是否有变化。
+ * 标记某个任务的岛面展示是否被抑制(当前只用于「消息免打扰」/ Worker 策略)。返回是否有变化。
  * 抑制只影响 displayState 与提示音,不动 state.sessions。
  */
 export function setAgentIslandSessionDisplaySuppressed(
@@ -3027,6 +3108,32 @@ export function setAgentIslandSessionDisplaySuppressed(
   if (suppressed) state.displaySuppressedSessionIds.add(sessionId);
   else state.displaySuppressedSessionIds.delete(sessionId);
   return true;
+}
+
+/**
+ * 标记某个本机任务是否被左侧任务栏显示规则隐藏。只影响展示面（运行中与提问仍可上岛），
+ * 不动 `state.sessions` 与活动快照。
+ */
+export function setAgentIslandSessionSidebarHidden(
+  state: AgentIslandState,
+  sessionId: string,
+  hidden: boolean,
+): boolean {
+  const had = state.sidebarHiddenSessionIds.has(sessionId);
+  if (had === hidden) return false;
+  if (hidden) state.sidebarHiddenSessionIds.add(sessionId);
+  else state.sidebarHiddenSessionIds.delete(sessionId);
+  return true;
+}
+
+/** 供 service 在切换免打扰 / 侧栏隐藏时判断某个会话在展示面上是否处于被抑制态。 */
+export function isAgentIslandSessionDisplaySuppressed(
+  state: AgentIslandState,
+  sessionId: string,
+): boolean {
+  const session = state.sessions.get(sessionId);
+  if (!session) return state.displaySuppressedSessionIds.has(sessionId);
+  return isSessionDisplaySuppressed(state, session);
 }
 
 function isUnreadTerminalLedger(

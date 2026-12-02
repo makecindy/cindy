@@ -6,6 +6,7 @@ import { normalizeGiftCardCode } from '../shared/giftCard.js';
  * URL 形态(scheme 单点在 shared/deepLinkSchemes.ts:生成一律主 scheme cindy://,
  * 解析主 + 历史 scheme 都认——存量消息里的 xdt-maker:// 老链接不能死):
  *   cindy://chat-invite/<token>            —— 打开群邀请，自动预览后由用户确认加入;
+ *   cindy://public-group/<address>         —— 打开群的公开地址，同样先预览、由用户确认加入;
  *                                             口令残缺时只回报「链接无效」,不带链接内容
  *   cindy://gift/<code>                     —— 礼品卡兑换码:打开计费页的兑换弹窗并预填;
  *                                             兑换码等同于可领取的余额,不进日志
@@ -84,6 +85,8 @@ export type DeepLinkPayload =
   | { type: 'chat-invite'; token: string }
   /** 点开的群邀请链接口令残缺或被改动：不带任何链接内容，只让 Renderer 明确告知。 */
   | { type: 'chat-invite-malformed' }
+  /** 群自己的公开地址（`<shareBaseUrl>/g/<address>` 的拉起形式），与群邀请共用同一确认弹窗。 */
+  | { type: 'public-group'; address: string }
   | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
   /** 供应商分享链接：原样交给 Renderer 的申请弹窗，由主进程命令再解析与核对区域。 */
   | { type: 'provider-share-join'; link: string }
@@ -136,7 +139,12 @@ export type DeepLinkPayload =
    */
   | { type: 'focus' }
   /** Device-bound settings navigation from chat or an authenticated controller. */
-  | { type: 'settings-navigation'; target: SettingsNavigationTarget };
+  | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+  /**
+   * 「设置 → 模型供应商」里某个插件引擎的页面。只由 main 在插件页面的请求通过校验后发出
+   * (cindy-brain 的 /harnesses/open-settings)，没有对应的 cindy:// 链接，外部无法构造。
+   */
+  | { type: 'plugin-engine-settings'; engineKey: string };
 
 /**
  * 解析 cindy:// / xdt-maker:// URL 为 typed payload(两种 scheme 都认,
@@ -174,6 +182,10 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (rest.startsWith('chat-invite/')) {
     const token = rest.slice('chat-invite/'.length);
     return /^[A-Za-z0-9_-]{43}$/.test(token) ? { type: 'chat-invite', token } : { type: 'chat-invite-malformed' };
+  }
+  if (rest.startsWith('public-group/')) {
+    const address = rest.slice('public-group/'.length);
+    return /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(address) ? { type: 'public-group', address } : { type: 'chat-invite-malformed' };
   }
   if (rest.startsWith('gift/')) {
     let raw = rest.slice('gift/'.length).replace(/[/?#].*$/, '');
@@ -386,7 +398,7 @@ let pendingDeepLink: DeepLinkPayload | null = null;
 // existing ability to survive login without binding to the signed-out owner.
 let pendingDeepLinkOwner: DataOwnerBroadcastScope | undefined;
 // Invitation targets must survive unrelated navigation and login focus callbacks.
-const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' }>> = [];
+const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' | 'public-group' }>> = [];
 let mainWindowRef: BrowserWindow | null = null;
 
 export function setDeepLinkMainWindow(win: BrowserWindow | null): void {
@@ -523,9 +535,20 @@ export function sendWindowDeepLink(
 }
 
 /** Queue a validated navigation request; this never changes a setting. */
-export function openMainWindowSettingsNavigation(target: SettingsNavigationTarget): void {
+export function openMainWindowSettingsNavigation(target: SettingsNavigationTarget, owner?: DataOwnerBroadcastScope): void {
   if (!parseSettingsNavigationTarget(target)) throw new Error('Invalid settings target');
-  dispatchDeepLink({ type: 'settings-navigation', target });
+  dispatchDeepLink({ type: 'settings-navigation', target }, true, owner);
+}
+
+/**
+ * 在主窗口打开某个插件引擎的供应商设置页；没有可用的主窗口时返回 false，不排队等下次启动。
+ * engineKey 由调用方从引擎注册表取得，这里不接受来自插件或 renderer 的任意字符串。
+ */
+export function openMainWindowPluginEngineSettings(engineKey: string): boolean {
+  const win = mainWindowRef;
+  if (!win || win.isDestroyed() || win.webContents.isLoading()) return false;
+  dispatchDeepLink({ type: 'plugin-engine-settings', engineKey });
+  return true;
 }
 
 /**
@@ -601,9 +624,10 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
   }
   const win = mainWindowRef;
   const windowReady = win && !win.isDestroyed() && win.webContents && !win.webContents.isLoading();
-  if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed') {
+  if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
-      && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && invitation.token === payload.token)))) {
+      && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
+        || (invitation.type === 'public-group' && payload.type === 'public-group' && invitation.address === payload.address)))) {
       pendingChatInvitations.push(payload);
     }
     if (shouldFocus) focusMainWindow();
@@ -699,7 +723,7 @@ export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string):
   for (let i = argv.length - 1; i >= 0; i -= 1) {
     const arg = argv[i];
     const prefix = typeof arg === 'string' ? matchDeepLinkPrefix(arg) : null;
-    if (arg !== deepLink && !(prefix && /^(chat-invite\/|provider\/|provider-share\/|shared-task\/|shared-session\?)/.test(arg.slice(prefix.length)))) continue;
+    if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|shared-task\/|shared-session\?)/.test(arg.slice(prefix.length)))) continue;
     argv[i] = `${DEEP_LINK_PRIMARY_SCHEME}://consumed`;
   }
 }

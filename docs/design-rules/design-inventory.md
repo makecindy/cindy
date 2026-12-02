@@ -11,7 +11,7 @@
 
 可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 `pnpm design:inventory:report`，输出到 `tmp/design-inventory-report.md`；要看某次提交时的数字，在该提交上重跑。
 
-登记 surface 数：62。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
+登记 surface 数：63。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
 
 | ID | 平台 | 标题 | 生产入口 |
 | --- | --- | --- | --- |
@@ -58,7 +58,8 @@
 | `desktop.window.voice-dictionary-toast` | desktop | 语音词典 Toast 窗 | `?view=voice-input-dictionary-toast` → main-entry.tsx → VoiceInputDictionaryToast |
 | `desktop.window.voice-overlay` | desktop | 语音输入浮窗 | `?view=voice-input-overlay` → main-entry.tsx → VoiceInputOverlay |
 | `mobile.account-deletion` | mobile | 账号注销 | app/account-deletion.tsx |
-| `mobile.auth` | mobile | 登录与添加账号 | app/(auth)/login.tsx / app/add-account.tsx |
+| `mobile.auth` | mobile | 登录与添加账号；扫码登录（App 内扫码） | app/(auth)/login.tsx / app/add-account.tsx / app/qr-scan.tsx |
+| `mobile.automations` | mobile | 多电脑自动化管理 | app/automations/index.tsx / app/automations/[deviceId].tsx |
 | `mobile.chat.incoming-share` | mobile | 外部分享内容预览与任务、伙伴目标选择 | app/incoming-share.tsx |
 | `mobile.chat.new` | mobile | 新建任务 | app/sessions/new.tsx |
 | `mobile.chat.session` | mobile | 任务内容与输入 | app/sessions/[sessionId].tsx |
@@ -139,6 +140,8 @@
 | apps/mobile/app/(auth)/login.tsx | LoginRoute | `mobile.auth` |
 | apps/mobile/app/account-deletion.tsx | AccountDeletionScreen | `mobile.account-deletion` |
 | apps/mobile/app/add-account.tsx | AddAccountScreen | `mobile.auth` |
+| apps/mobile/app/automations/[deviceId].tsx | DeviceAutomationsRoute | `mobile.automations` |
+| apps/mobile/app/automations/index.tsx | AutomationsRoute | `mobile.automations` |
 | apps/mobile/app/companions/cloud/[actorId].tsx | CloudCompanionRoute | `mobile.companions.cloud` |
 | apps/mobile/app/companions/direct/[threadId].tsx | CompanionDirectMessages | `mobile.companions.direct` |
 | apps/mobile/app/companions/groups/[groupId].tsx | BotGroupChatRoute | `mobile.companions.groups` |
@@ -154,6 +157,7 @@
 | apps/mobile/app/mail-preview.tsx | MailPreviewScreen | `mobile.mail` |
 | apps/mobile/app/plugins.tsx | @/plugins/PluginsScreen | `mobile.plugins` |
 | apps/mobile/app/provider-share.tsx | ProviderShareLinkScreen | `mobile.chat.sharing` |
+| apps/mobile/app/qr-scan.tsx | QrScanScreen | `mobile.auth` |
 | apps/mobile/app/relay-join.tsx | RelayJoinScreen | `mobile.relay-join` |
 | apps/mobile/app/resources/[collectionId]/[resourceId].tsx | RemoteResourceResolverScreen | `mobile.resources` |
 | apps/mobile/app/resources/[collectionId].tsx | RemoteCollectionScreen | `mobile.resources` |
@@ -176,7 +180,6 @@
 | --- | --- |
 | apps/mobile/app/+native-intent.ts | native intent routing; no screen |
 | apps/mobile/app/_layout.tsx | layout; visible mounted feedback is a separate overlay surface |
-| apps/mobile/app/automations/[deviceId].tsx | legacy automation link redirect; no screen |
 | apps/mobile/app/group-execution-preview.tsx | MOBILE_VISUAL_MOCK_ENABLED group execution fixture; not production UI |
 | apps/mobile/app/listperf.tsx | __DEV__ list performance harness; not production UI |
 | apps/mobile/app/plugin-management-preview.tsx | gated plugin settings visual fixture; not production UI |
@@ -212,7 +215,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `desktop.auth.login` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | DESIGN.md §16 登录链路 | 既有登录品牌保护；本批无全局按钮/主题变更 | 真实隔离窗口走过登录→本地模式；没有验证 Apple/Google/企业账号登录 |
 | `desktop.bots` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | 当前 #4283 伙伴设置与聊天路径；操作集合由原业务决定 | 核标准/伙伴精简消息与授权相邻回归；实际远程伙伴/跨账号联调待定，不以样本标整页完成；#6768（2026-10-22）区分朗读候选可见性与已保存选择，保留当前隐藏选择的展示和调用，其余隐藏候选不展示；不改变停用/账号准入，双主题五语言单页证据随 PR 提供 |
 | `desktop.chat.files` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | 文件页聊天 rail 继承本批呈现；文件扫描与 watcher 不变 | 核真实文件路由与窄栏；整页不标迁移，文件新鲜度/焦点继续用既有回归保护 |
-| `desktop.chat.new-draft` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | DESIGN.md §15.15 创建页内容位 | 保持既有 ChatInput 与新建布局，本批改动在后续消息与授权 | 真实本地新建入口正常；完整聊天与授权分别验收，不把创建页标 migrated |
+| `desktop.chat.new-draft` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | new-task-home.md §15.15 创建页内容位 | 保持既有 ChatInput 与新建布局，本批改动在后续消息与授权 | 真实本地新建入口正常；完整聊天与授权分别验收，不把创建页标 migrated |
 | `desktop.chat.orca-workflow` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | 复用 CCAgentSessionView 的聊天组件，Orca 编排不变 | 共用呈现与紧凑宽度有受控验证；实际多 Agent 调度未发起，实测待定 |
 | `desktop.chat.scheduled` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | 调度列表自身无本批样式变更；生成任务使用标准聊天 | 核列表路由及生成任务对标准聊天的消费；未触发真实计划执行，实测待定 |
 | `desktop.chat.session` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | pilot | DESIGN §10 status/diff/消息卡语义族；§5 workflow-status-cell / system-category-square | chatChrome / activityRowChrome、原消息组件与 Diff Worker | 真实本地路由 + 固定历史与受控流式；09-11 用户整体视觉验收通过，DS-9 已于 09-12 合并；DS-10 接成熟保护样本；不改消息与媒体业务 |
@@ -231,7 +234,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `desktop.overlay.toast` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
 | `desktop.plugins.app-main` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
 | `desktop.plugins.installed` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
-| `desktop.settings` | kirozeng（DS-6 与用量图表跟进） | pilot | DESIGN.md §10 语义豁免色族消费者；外部主题导入保护 token（资源用量类别色在独立窗）；DESIGN.md §5 登记成员 `usage-heatmap-day` / `usage-token-bar` | DS-4 / DS-4b 已落地；DS-6 两张表单与指定普通确认已随 #4135 合入，用户测试版手动审核通过；DS-8 数值同源 | DS-6 工程与真实测试版审核已交付，G2/公开附件/平台待项按证据复查；focus、ivory/elevated 见治理 §10。旧 alias 与 slot 按作用域生效，禁止仅因同值删除局部配色；DS-6/8/9 按实际消费者分批核对跨 surface alias，confirm-dialog 归 DS-6；用量图表形状与密度已随 #4064 恢复；DS-11 补 36px 任意日期入口，与图表共用 day 筛选（最终视觉验收另记）；09-08 蓝色热力图描边、多色柱图七日强调与微弹裁决见 [组件规范](./usage-history-charts.md)，此前移除的日期入口由 DS-11 用户授权重新补足；图表优化 #4076 已合入；DS-11 等价日期输入已实施，平台与用户验收仍须独立记录，不提前标记 migrated；DS-6 SC/G2/公开附件/平台待项见 [本批证据](../design-evidence/2026-09-08/ds6-forms.md)，不把局部通过当完整设置页 migrated；#6768（2026-10-22）补普通厂商空目录/发现失败时的通用型号手填回退，语音分组说明保持原位置；新增回归与双主题五语言单页证据随 PR 提供 |
+| `desktop.settings` | kirozeng（DS-6 与用量图表跟进） | pilot | exceptions/color.md 语义豁免色族消费者；外部主题导入保护 token（资源用量类别色在独立窗）；DESIGN.md §5 登记成员 `usage-heatmap-day` / `usage-token-bar` | DS-4 / DS-4b 已落地；DS-6 两张表单与指定普通确认已随 #4135 合入，用户测试版手动审核通过；DS-8 数值同源 | DS-6 工程与真实测试版审核已交付，G2/公开附件/平台待项按证据复查；focus、ivory/elevated 见治理 §10。旧 alias 与 slot 按作用域生效，禁止仅因同值删除局部配色；DS-6/8/9 按实际消费者分批核对跨 surface alias，confirm-dialog 归 DS-6；用量图表形状与密度已随 #4064 恢复；DS-11 补 36px 任意日期入口，与图表共用 day 筛选（最终视觉验收另记）；09-08 蓝色热力图描边、多色柱图七日强调与微弹裁决见 [组件规范](./usage-history-charts.md)，此前移除的日期入口由 DS-11 用户授权重新补足；图表优化 #4076 已合入；DS-11 等价日期输入已实施，平台与用户验收仍须独立记录，不提前标记 migrated；DS-6 SC/G2/公开附件/平台待项见 [本批证据](../design-evidence/2026-09-08/ds6-forms.md)，不把局部通过当完整设置页 migrated；#6768（2026-10-22）补普通厂商空目录/发现失败时的通用型号手填回退，语音分组说明保持原位置；新增回归与双主题五语言单页证据随 PR 提供 |
 | `desktop.shell.main-layout` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | DESIGN.md §15 CINDY 皮肤族（侧栏 vibrancy / 选中 pill）；外部主题导入保护 token；DESIGN.md §5 登记成员 `workflow-status-cell`（background-tasks 面板详情） | 保持布局树与主题；聊天区域继承本批共用呈现 | 真实本地主窗口、侧栏与聊天可用；其它皮肤/平台待用户实看 |
 | `desktop.skillhub.local` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | SkillhubDiffPanel 继承 DiffView 排版，文件比较和发布逻辑不变 | 同一 DiffView 的真实 Worker/长行/大字号验证；Skill Hub 真实网络长反馈未联调 |
 | `desktop.skillhub.market` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | SkillhubDiffPanel 复用 DiffView，列表/网络逻辑不变 | 真实 Diff 组件验证不等于市场流程完成；真实远端联调按 DS-10 平台清单继续安排 |
@@ -251,6 +254,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `desktop.window.voice-overlay` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
 | `mobile.account-deletion` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.auth` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
+| `mobile.automations` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.chat.incoming-share` | Chris / Codex（PR #6582） | legacy | — | iOS 外部分享目标选择新入口；沿用 Mobile 主题与 Typography，未声明整体设计系统迁移 | 2026-10-20 系统模拟器实测；发布前补充真机与专用目标发送验收 |
 | `mobile.chat.new` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.chat.session` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
@@ -286,6 +290,6 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 
 伙伴语音操作条：`CompanionVoiceToolbar.tsx` 复用原通话控制器，输入框保留草稿并锁定，操作条与详情预留布局空间；窄窗换行，Light/Dark 语义 token，退出及后台任务边界见 `docs/product-rules/companion-voice-mode.md`。
 
-伙伴输入框双按钮（2026-10-22，用户确认原型）：`ChatInput` / `SendButton` 在空输入时显示听写与语音对话；推荐输入出现时仍保留语音入口，采纳推荐为正文或输入正文、添加附件／浏览器评论后同槽位切换为发送（2026-10-29 用户裁决）；30px 固定命中区，250ms 图标缩放与淡切，Light/Dark 语义 token，减弱动效即时切换。保留停止、排队、待发内容编辑和听写发送。规范见 `DESIGN.md §14.4`，验证入口 `ui:check --page companion-composer`；截图证据随 #6768 发布，不等同真实 ASR/TTS 验收。
+伙伴输入框双按钮（2026-10-22，用户确认原型）：`ChatInput` / `SendButton` 在空输入时显示听写与语音对话；推荐输入出现时仍保留语音入口，采纳推荐为正文或输入正文、添加附件／浏览器评论后同槽位切换为发送（2026-10-29 用户裁决）；30px 固定命中区，250ms 图标缩放与淡切，Light/Dark 语义 token，减弱动效即时切换。保留停止、排队、待发内容编辑和听写发送。规范见 [composer.md](./composer.md#composer-motion)「Composer motion」，验证入口 `ui:check --page companion-composer`；截图证据随 #6768 发布，不等同真实 ASR/TTS 验收。
 
 语音型号管理（2026-10-23，#6768 评审修复）：`desktop.settings` 的 TTS 行复用显示开关与未显示分区，支持重新选回首次未勾选的目录型号；Main 的可用性投影复用伙伴朗读目录资格。北京 Token Plan 独立推荐 Qwen-Audio，两个添加入口同源。沿用 `DESIGN.md §4` 标准控件、`§5` 点击目标与 `§10` 双主题语义 token；双主题单页证据随 PR 提供，不等同真实套餐合成验收。

@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { buildMobileDeviceName } from '@/device-link/mobileDeviceIdentity';
 import { buildMobileSettingsOverview, relayStatusTone } from '@/settings/mobileSettings';
+import { normalizeAgentNetReportedName } from '@cindy/device-link';
 
 // 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
@@ -94,6 +95,12 @@ describe('mobile settings overview', () => {
   it('keeps the device-link hello name and settings device name on one source', () => {
     expect(buildMobileDeviceName({ constantsDeviceName: ' Carol iPhone ', platform: 'ios' })).toBe('Carol iPhone');
     expect(buildMobileDeviceName({ constantsDeviceName: '   ', platform: 'android' })).toBe('Cindy android');
+  });
+
+  it('normalizes long and unsafe mobile Agent-Net hello names', () => {
+    expect(normalizeAgentNetReportedName('x'.repeat(100), 'Cindy android')).toHaveLength(64);
+    expect(normalizeAgentNetReportedName('\u0000\u001f', 'Cindy android')).toBe('Cindy android');
+    expect(normalizeAgentNetReportedName('👩‍💻'.repeat(40), 'Cindy android')).toBe('👩‍💻'.repeat(12));
   });
 
   it('projects an account header plus about and debug sections for the settings screen', () => {
@@ -258,7 +265,8 @@ describe('mobile settings overview', () => {
     expect(dictionaryEffectIndex).toBeGreaterThan(-1);
     expect(hydrateIndex).toBeGreaterThan(dictionaryEffectIndex);
     expect(source).toContain('[desktopDevices, refreshVoiceDictionary]');
-    expect(source).toContain('[desktopDevices, invoke]');
+    expect(source).toContain('[invoke, onlineDesktops]');
+    expect(source).toContain('hydrateAllCachedMobileVoiceDictionaries()');
     expect(source).not.toContain('[desktopDevices, deviceLink]');
     expect(source).toContain('subscribeMobileVoiceDictionaryCache(() => {');
   });

@@ -12,14 +12,91 @@ export default {
     narrow: { about: 'Development details at phone width', viewport: { width: 360, height: 900 } },
     authoring: { about: 'Choose the exact local or market instance before submission', viewport: { width: 360, height: 900 } },
     market: { about: 'Market details do not offer in-place file updates' },
+    'mixed-install': { about: 'Full install dialog with permissions across categories', viewport: { width: 560, height: 760 } },
+    'prompt-install': { about: 'Inline action install consent with readable permissions', viewport: { width: 440, height: 620 } },
+    'prompt-update': { about: 'Inline action update with distinct added and removed permissions', viewport: { width: 440, height: 620 } },
+    'mcp-app-permissions': { about: 'MCP Apps grouped in permissions for an installed inline-action plugin', viewport: { width: 760, height: 820 } },
     permissions: { about: 'Explicit auto-tool and native-host permission rows', viewport: { width: 360, height: 900 } },
     'host-tools': { about: 'Installed Host tool declarations without supplementary approval' },
     'remote-source': { about: 'Remote plugin provenance without a misleading local detail link', viewport: { width: 360, height: 240 } },
     'host-tool-permissions': { about: 'Install consent for the five Host tool groups', viewport: { width: 360, height: 900 } },
   },
   async check(page, ui) {
+    if (ui.case === 'mcp-app-permissions') {
+      const record = page.getByRole('region', { name: await ui.t('settings.ghosts.detail.recordTitle'), exact: true });
+      const permissions = record.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') });
+      if (!await permissions.locator('..').evaluate(details => details.open)) await permissions.click();
+      const draft = record.getByText(await ui.t('settings.ghosts.perm.hostUi.capabilities.draft'), { exact: true });
+      await draft.waitFor({ state: 'visible' });
+      const row = draft.locator('..');
+      assert.equal(await row.getByText(await ui.t('settings.ghosts.perm.uiHost'), { exact: true }).count(), 1);
+      assert.equal(await page.getByText('read_prompt', { exact: true }).count(), 0);
+      await permissions.scrollIntoViewIfNeeded();
+      await ui.capture('permissions');
+      return;
+    }
     if (ui.case === 'remote-source') {
       assert.equal(await page.getByRole('button').count(), 0);
+      return;
+    }
+    if (ui.case === 'mixed-install') {
+      const dialog = page.getByRole('alertdialog');
+      assert.equal(await dialog.getByRole('heading', { name: await ui.t('settings.ghosts.installConsent.purposeTitle'), exact: true }).count(), 1);
+      const risks = dialog.getByRole('heading', { name: await ui.t('settings.ghosts.installConsent.risksTitle'), exact: true }).locator('..');
+      assert.equal(await risks.getByText(await ui.t('settings.ghosts.installConsent.riskConsequences.userFiles'), { exact: true }).count(), 1);
+      assert.equal(await risks.getByRole('listitem').count(), 1);
+      assert.equal(await dialog.getByRole('button', { name: await ui.t('settings.ghosts.installConsent.confirmInstall'), exact: true }).isVisible(), true);
+      const permissions = dialog.getByText(await ui.t('settings.ghosts.detail.permissionsTitle'), { exact: true });
+      assert.equal(await permissions.locator('..').getAttribute('open'), null);
+      await ui.capture('summary');
+      const riskToggle = risks.getByRole('button', { name: await ui.t('settings.ghosts.installConsent.risksTitle'), exact: true });
+      assert.equal(await riskToggle.getAttribute('aria-expanded'), 'true');
+      await riskToggle.press('Space');
+      assert.equal(await riskToggle.getAttribute('aria-expanded'), 'false');
+      assert.equal(await risks.getByRole('listitem').count(), 0);
+      await ui.capture('risks-collapsed');
+      await riskToggle.press('Enter');
+      assert.equal(await riskToggle.getAttribute('aria-expanded'), 'true');
+      assert.equal(await risks.getByRole('listitem').count(), 1);
+      await permissions.click();
+      for (const key of ['deviceAndFiles', 'accountsAndNetwork', 'tasksAndModels', 'codeAndBackground', 'interfaceAndNotifications']) {
+        assert.equal(await dialog.getByRole('heading', { name: await ui.t('settings.ghosts.installConsent.permissionGroups.' + key), exact: true }).count(), 1);
+      }
+      return;
+    }
+    if (ui.case === 'prompt-install' || ui.case === 'prompt-update') {
+      if (ui.case === 'prompt-update') {
+        const overview = page.getByRole('heading', { name: await ui.t('settings.ghosts.contribution.releaseNotes'), exact: true }).locator('..');
+        assert.equal(await overview.getByText(await ui.t('settings.ghosts.installConsent.changedSummary'), { exact: true }).count(), 1);
+        assert.equal(await overview.getByText(/api\.example\.test/).count(), 1);
+        if (ui.locale.startsWith('zh')) assert.match(await overview.locator('dd').first().innerText(), /、/);
+        const risks = page.getByRole('heading', { name: await ui.t('settings.ghosts.installConsent.risksTitle'), exact: true }).locator('..');
+        const changed = risks.getByRole('heading', { name: await ui.t('settings.ghosts.installConsent.changedRisks'), exact: true }).locator('..');
+        assert.equal(await changed.getByText(await ui.t('settings.ghosts.installConsent.riskOutcomes.localProgram'), { exact: true }).count(), 1);
+        assert.equal(await changed.getByText(await ui.t('settings.ghosts.installConsent.riskConsequences.residentProgramAdded'), { exact: true }).count(), 1);
+        assert.equal(await risks.getByRole('heading', { name: await ui.t('settings.ghosts.installConsent.retainedRisks'), exact: true }).count(), 0);
+        const riskToggle = risks.getByRole('button', { name: await ui.t('settings.ghosts.installConsent.risksTitle'), exact: true });
+        await riskToggle.click();
+        assert.equal(await risks.getByRole('listitem').count(), 0);
+        await riskToggle.click();
+        assert.equal(await risks.getByRole('listitem').count(), 1);
+      } else {
+        assert.equal(await page.getByRole('heading', { name: await ui.t('settings.ghosts.installConsent.risksTitle'), exact: true }).count(), 0);
+      }
+      await ui.capture('overview');
+      await page.getByText(await ui.t('settings.ghosts.detail.permissionsTitle'), { exact: true }).click();
+      assert.equal(await page.getByText(await ui.t('settings.ghosts.perm.hostUi.capabilities.draft'), { exact: true }).count(), 1);
+      assert.equal(await page.getByText(await ui.t('settings.ghosts.perm.mcpUi'), { exact: true }).count(), 0);
+      const details = page.locator('details details').filter({ hasText: 'read_prompt' });
+      assert.equal(await details.count(), 1);
+      assert.equal(await details.getAttribute('open'), null);
+      if (ui.case === 'prompt-update') {
+        const removed = page.getByRole('heading', { name: await ui.t('settings.ghosts.installConsent.removedTitle'), exact: true }).locator('..');
+        assert.equal(await removed.getByText(/api\.example\.test/).count(), 1);
+      }
+      await ui.capture('summary');
+      await details.locator('summary').click();
+      assert.notEqual(await details.getAttribute('open'), null);
       return;
     }
     if (ui.case === 'permissions' || ui.case === 'host-tool-permissions') return;

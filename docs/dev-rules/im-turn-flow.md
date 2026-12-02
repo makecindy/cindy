@@ -36,6 +36,10 @@ Telegram、Discord、钉钉和官方 hook 共用调度器，Telegram 长轮询�
 设置页共用 `ImConnectionRecovery.tsx` 的错误提示、重连按钮和已保存凭据恢复行，避免各渠道
 重复维护文案、加载状态和错误详情展示。
 
+桌面和 Node Host 的官方 hook 在收到 welcome 后立即更新连接状态。连续短连继续累积退避，直到
+某条连接自首个 welcome 起稳定满 30 秒，或收到解析成功的任务、查询、消息等业务帧。
+心跳、重复 welcome 和初始绑定／偏好快照不清除退避。判断以单条连接为范围，不新增定时器或出站请求。
+
 机器人未单独选择模型时，空的模型配置表示自动选择意图。个人渠道、官方 hook 与设置页均经
 `shared/imAutomaticModel.ts` 复用普通新任务的默认组合与目录回退规则，不读取输入框的最近选择。
 解析结果包含来源、引擎、模型和思考强度，只用于执行和展示，不写回 override。自动模式的
@@ -92,17 +96,34 @@ Telegram、Discord、钉钉和官方 hook 共用调度器，Telegram 长轮询�
   名字跟随侧栏、含没有任务的项目、不含已移除的）；`/ctr` 另带不在任何项目里的对话任务目录。
   `/project` 在个人 Telegram 与个人飞书可用；用它切进项目的会话，启动时的托管目录归一与分组补写
   （`im/index.ts`、`feishu/legacySessionBackfill.ts`）都不得把它改回去。
-- **个人飞书机器人的按群设置**（2026-11-23）：设置页「飞书 / Lark 机器人 → 群聊」可给机器人所在的群单独
-  选项目、模型（含推理强度、来源、执行位置）与权限，存在 `owners/<账号>/feishu-group-settings.json`
-  （`im/feishu/groupSettingsStore.ts`），群主线与话题共用，伙伴连接不读。新任务（含群里 `/new`）的取值
+- **个人机器人的「群聊」总表**（2026-11-23 飞书；2026-11-24 主人裁决推广到 Telegram、Discord、钉钉、企业微信）：
+  设置子页「群聊」（Discord「频道」）可给机器人所在的群单独选项目、模型（含推理强度、来源、执行位置）与权限，
+  以及「群成员也能提问」。存在 `owners/<账号>/<渠道>-chat-settings.json`（飞书沿用 `feishu-group-settings.json`，
+  同一形状不搬文件；`im/shared/chatSettingsStore.ts`），群主线与话题共用，伙伴连接与交给伙伴回复时不读。
+  编排器用 `withImChatOverrides`（`im/shared/chatOverrides.ts`）统一接上按群的项目与模型，群 lane → 群 ID 见
+  `chatLanes.ts`；名单来源（飞书 / Discord 接口、Telegram / 钉钉 / 企业微信的群消息窗口、本机任务记录）在
+  `chatSourcesWiring.ts` 按平台登记。新任务（含群里 `/new`）的取值
   顺序（用户裁决）：模型——群单独设的 > 群绑定项目在上面「项目与模型」里的那一行（与插件同一个解析
   `resolveSharedImProjectConfig`）> 渠道「新对话配置」，只有没绑项目的群才用「新对话配置」；权限——
   群单独设的 > 绑定项目那一行（没填按完全访问，同插件）> 渠道「群聊新建任务权限档」。群工作目录只在新建与
   `/new` 时生效。选「对话」后，`/new` 会将该群任务移回托管对话目录；「跟随默认」也只在任务确实位于绑定项目目录时才按那一行切换，
-  还在对话目录里的旧任务仍跟随渠道。项目名表与解析经端口取用（`im/feishu/groupOverrides.ts`，由
+  还在对话目录里的旧任务仍跟随渠道。没单独选项目的群跟随机器人自己的「项目」。飞书之外的平台没有「群聊新建
+  任务权限档」，没设的群跟随机器人自己的权限档。私聊（2026-11-30 主人裁决）在同一份文件里共用一条
+  `IM_CHAT_DM_KEY`（`chatLanes.ts` 的 `imChatSettingsKeyOfLane`），取值顺序同群；没单独选项目时私聊的工作目录照旧
+  （`imChatWorkingDir` 返回 undefined），渠道自己的权限钩子（访客收紧）优先于私聊设置。群成员准入与群名单仍用
+  `imChatIdOfLane`，不把私聊当群。项目名表与解析经端口取用（`im/shared/imProjectPorts.ts`，由
   `groupProjectPortsWiring.ts` 在 bootstrap 接上），不直接引用 hook-control，避免循环依赖。设置页把群
   改成完全访问、换项目或恢复继承会让群里新任务的权限变宽时先确认；在个人飞书里用 `/model` 只改当前任务，不写回
   「项目与模型」。
+- **个人机器人的平台项目与回复对象**（2026-11-24）：设置子页给每个个人渠道（Telegram、飞书、企业微信、钉钉、Discord、
+  微信）存一个项目与一个回复对象（`owners/<账号>/` 下的原子 JSON，`im/shared/personalChannelStore.ts`）。
+  编排器只在 Cindy 自己回复时（`companionBotId` 不是固定字符串）用 `withPersonalChannelProject` 包一层命名空间：
+  新任务目录与默认配置的顺序是 lane 自己的覆盖 > lane 项目（飞书群）> 平台项目 > 渠道「新对话配置」，
+  `channelDefaultRouteSync.followOf` 按同一顺序判断跟随哪一份。平台项目经 `im/shared/imProjectPorts.ts`
+  取「项目与模型」那一行（权限未填按完全访问，同插件），项目已从侧栏移除时回到渠道默认。
+  回复对象换成伙伴时，适配器的 `isCompanion()` 实时返回真，lane 钩子全部让位给伙伴；切换由
+  `switchPersonalBotReplyTarget` 先停传输、写归属、再起来，避免同一条消息落到两边。
+  官方机器人的回复对象记在 hook-control 账号状态，派发时按主人轮次进隐藏专线 `im:<provider>:official:<sha256>`。
 
 ## 1. 入口账本
 
@@ -195,10 +216,13 @@ Telegram、Discord、钉钉和官方 hook 共用调度器，Telegram 长轮询�
    入站租约存在时始终以租约为准。伙伴渠道专线上的 scheduler 轮次不因「静默运行」压下渠道终稿。每个可绑定渠道的 `channelNoteSourceFor` 都要在 `[渠道说明]`
    末尾给 `toolsHint` 点名本轮可用的渠道工具（Telegram：`TELEGRAM_TOOLS_HINT`；飞书：`feishuToolsHint`），
    Agent 不该靠摸瞎试工具才知道自己在哪个渠道；新增可绑定渠道时四件事一起补——渠道说明提示、
-   `channelToolScopeFor` 作用域、轮次内直通工具、以及该渠道工具在**三个 Harness** 的挂载门禁
+   `channelToolScopeFor` 作用域、轮次内直通工具、以及该渠道工具在**内置三个 Harness** 的挂载门禁
    （`shared/botImConnection.ts` 的 `hasImChannelVendorOptions`：专线带 `<channel>ChatId`，伙伴主任务带
    `cindyBotImChannels` 标记；Codex / Pi 的共享 bridge 用空 ctx 建清单，provider `isEnabled` 必须在空
-   workdir 快照放行，再由 `codexEnvironment.buildSessionMcpConfig` / `piEnvironment` 逐会话收可见性）。
+   workdir 快照放行，再由 `codexEnvironment.buildSessionMcpConfig` / `piEnvironment` 逐会话收可见性）；
+   插件执行引擎（`acp`）任务接管 IM 时按执行电脑目录准入与读权限档，带逐轮审批策略的轮次严格要求引擎声明
+   `_meta.permissionGate`，未声明一律 fail-closed（见[ACP 插件执行引擎](acp-plugin-harness.md)与
+   [IM 权限确认](../product-rules/im-permission-confirmation.md)）。
    渠道工具租约还被 `botSkillService` 复用来判定专线上「是不是主人触发的轮次」；没有 `channelToolScopeFor`
    的可绑定渠道靠 `LaneTurnScope` 兜住这一判定，否则主人在专线上也只能只读技能。
    `onAccepted` 成功落库后把本轮输入的 `clientId` 绑定到同一租约；事件持久化在租约释放前
@@ -388,6 +412,9 @@ iMessage 伙伴连接可通过当前账号目录的 `imessage/steering.json` 为
 - 项目与模型只读共用那一份（§0），不等并入、不吃服务端便签；Discord 没有 `/model` 卡，不是偏好镜像渠道。
 - 关联只靠一次性关联码（私信或 `/bind`），设置页把它排在动作行之前；`connectUrl` 只是添加应用，
   本机不自动打开。协议约定见 [`protocol-compatibility/official-discord-channel.md`](protocol-compatibility/official-discord-channel.md)。
+- Node Host 复用同一条官方 lane 和 dispatcher，在本机交互终端用 `cindy-host discord official connect`
+  显示添加应用链接和关联码。遇到替换确认即取消这次授权。只有已绑定或正在本机授权时才连接，
+  解绑只接受当前连接确认的绑定 ID。操作与复验步骤见 [Host 验收](../host/discord-official-acceptance.md)。
 
 ### 官方 X 的伙伴路由
 
@@ -402,6 +429,10 @@ Dispatcher 只接受宿主解析的专线 ID 和精确工作目录，忽略入�
 个人 Discord bot 在私聊之外支持白名单内的服务器文字频道与其中已存在的文字 thread。要点（实现见
 `packages/lizi-im/src/discord/{lane,gateway,inbound,index}.ts` 与 `apps/desktop/src/main/im/discord/**`）：
 
+- **一个机器人只在一处启用**。Discord Gateway 可把同一条来信交给使用同一机器人凭据的多个连接，各端会分别执行，
+  可能重复回复。换到云端前，在原桌面的「设置 → IM 机器人 → Discord」卡片中点「解绑」并确认断开后，再在云端执行
+  `cindy-host discord connect <Discord 用户 ID>`。换回桌面时，先在云端执行 `cindy-host discord remove`，
+  核对 `discord list` 返回未配置，再在桌面连接。关闭设置页不会停接收。见[云端个人 Discord 验收](../host/discord-personal-acceptance.md)。
 - **召唤**：网关只多请求标准 `GuildMessages` intent，不请求 `MessageContent`。只有直接 @ 机器人的消息会被处理
   （@everyone / 角色提及不算）；机器人、webhook、系统消息一律忽略。未 @ 消息不触发模型、不后台收集；被 @ 时才用当前连接按同 lane 读取一页最近历史与精确引用。
   REST 正文受应用 MESSAGE_CONTENT 和频道 ViewChannel / ReadMessageHistory 限制，与 Gateway Identify 的 intents 独立；不为 REST 给旧连接追加特权 intent。
@@ -415,9 +446,22 @@ Dispatcher 只接受宿主解析的专线 ID 和精确工作目录，忽略入�
   的条目保留，再次开启仍是零选择，只有完全没有记录的服务器才是首次开启。`normalizeDiscordChannelAccess`（lane.ts）统一规范化，
   不信任 UI；旧版本只认 `channels`，读到新配置只会少开、不会多开。thread 随父频道准入、独立上下文。设置页读取到的白名单版本
   不是 2（`accessVersion`，更旧的电脑）时整段拒绝编辑并提示升级。配置读是实时的：撤销 / 关闭后进行中的下载丢弃、出站拒绝、旧卡片失效。
-- **个人 bot 成员准入暂不开放**：传输层支持 `allowMembers`（有测试），个人 bot 的桌面 store 读写一律丢弃它。原因：个人 bot 没有对非主人
-  轮次的硬性读 / 检索 / MCP 边界（Auto 审阅对 guest 的口径是「可做范围内读取」，`forceConfirmToolCall` 只管破坏性与不透明写）。
-  开放成员需要伙伴 chat-only lane（`isChatOnlyGroupLane`）那类真正的工具 / 目录 / 记忆边界。
+- **个人 bot 成员准入**（2026-11-24 主人裁决「照微信插件原样开」，取代此前的「暂不开放」）：白名单文件仍丢弃
+  `allowMembers`；成员是否能召唤改由「群聊」总表按频道决定，传输层经 `admitMember` 现读（白名单开着的频道里才放行）。
+  已知取舍：个人 bot 对非主人轮次仍没有硬性的读 / 检索 / MCP 边界（Auto 审阅对 guest 的口径是「可做范围内读取」，
+  `forceConfirmToolCall` 只管破坏性与不透明写），群成员可能让它读到频道所在项目里的文件；主人知情后选择不另加读取
+  边界。护栏见下一条。
+- **「群成员也能提问」的护栏**（各平台个人 bot 同一份，`im/shared/guestGate.ts`）：只在 Cindy 自己回复时生效；
+  传输层放行（飞书 `guests` 函数、企业微信 / Discord `admitMember`；Telegram 已批准的群与钉钉群本来就放行）后，
+  `messageHandler` 先过门：没勾的群不回答；主人不在群里说话时成员连续问满 10 次（第 10 次仍回答）就暂停并在群里
+  说一次，主人在群里 @ 机器人或在设置里点「恢复」清零（暂停写在设置里，重启不丢）。`turnRunner` 的
+  `personalGuests`：成员轮次的渠道策略不因完全访问被跳过（最高临时 Auto），没挂策略的成员轮次拒绝，不进主人 `/ctr`
+  接管的桌面任务，每个任务最多排队 5 条成员提问。命令门只认主人；企业微信的文字确认只认主人。渠道说明对群里非主人
+  写「不是主人」。Telegram 的「群成员也能提问」就是传输层的群准入（主人邀请自动批准、别人拉的群在私聊卡里批准；
+  设置页勾选 = 批准、取消 = 拒绝，`TelegramIM.setGroupApproval`），不另存一份，免得批准后成员仍被挡住（2026-11-24
+  用户实测）。钉钉升级前就回答群成员：第一次见到机器人时把它在本机用过的群记为勾选（`seeded`），之后新群默认不勾；
+  飞书 / Discord / 企业微信默认不勾。准入记录、批准卡令牌与邀请人都存在各自那份 Cindy 里：两份 Cindy 同时接收
+  同一个机器人时，各自只收到一部分更新，会出现「无法确认原邀请人」、重复的批准卡、点了提示「已失效」。
 - **隔离**：每个 lane 独立托管目录 `discord-{appId}-g-{guild}-{channel}[-{thread}]`（`ensureWorkingDir(botContextId, userId?)`），
   与私聊目录并列；目录隔离不等于文件权限隔离。群历史检索只给本 lane（`access: 'lane'`），不跨 lane / 私聊。
   `adapter.blocksLocalTaskAccess` 让 `/ctr /exctr /session /project` 及 `control:*` / `project:*` 卡片在 lane 里不执行。
@@ -432,7 +476,7 @@ Dispatcher 只接受宿主解析的专线 ID 和精确工作目录，忽略入�
 ## Discord 上下文、工具与文本终稿恢复（2026-11-10）
 
 - 频道入站在附件规范化前捕获本次授权代次，并将同一进程内租约传到上下文、工具作用域与 provider 启动边界。撤权再授权不能复活旧消息；只有租约仍有效的历史读取失败才可降级为原文。归档公开 thread 的 `list_threads` 返回 `nextBefore`，下一页将其作为 `before` 传入（归档时间戳，不是消息/线程 ID）；没有后续页时返回 null。
-- 宿主只掌握已配置 bot 的凭证、身份、白名单、逐轮租约与出站边界；不增加 Token 配置、任意 REST、插件权限旁路或业务流程。`cindy_discord` 在三个 Harness 保持稳定注册，普通账号任务在执行时核实真实任务与账号后使用个人 bot；公开频道/thread 只给当前 lane，伙伴必须有触发轮的 transport，租约释放后不回退个人 bot。成员仍按原 allowMembers 与权限档，不新增本机任务/项目接管能力。
+- 宿主只掌握已配置 bot 的凭证、身份、白名单、逐轮租约与出站边界；不增加 Token 配置、任意 REST、插件权限旁路或业务流程。桌面的 `cindy_discord` 在三个 Harness 保持稳定注册，普通账号任务在执行时核实真实任务与账号后使用个人 bot；公开频道/thread 只给当前 lane，伙伴必须有触发轮的 transport，租约释放后不回退个人 bot。成员仍按原 allowMembers 与权限档，不新增本机任务/项目接管能力。Host 的普通 Discord 轮次沿共用编排自动回复，但未装配 `cindy_discord`，因此渠道说明和逐轮工具作用域均不声明该能力。
 - `status` / `list_tools` 发现连接与范围；`call_tool` 提供缓存频道/已知 thread、公开归档 thread 分页、历史、单条、服务器搜索、发送/回复、自己的表情与消息编辑/撤回、受授权本机文件发送。缓存清单/归档列表不冒充完整私有 thread 清单；私有 thread 仍要求平台可见与成员身份。聚合调用按次使用任务原权限流程，发现授权不成为后续发送授权；修改/撤回自己消息仍要求主人轮次。
 - 历史只在触发时读取同 lane 的最近一页，落入既有 `hook_group_messages` 窗口，受理后提交 `hook_group_context_cursors`。provider 按稳定账号、连接、bot/主人隔离，lane 独立；进程/adapter 重建从同一持久游标恢复，内存缓存另按当前账号代次隔离。未 @ 不启动模型，也不后台扫描全服。
 - 官方 [消息接口](https://docs.discord.com/developers/resources/message) 现已提供 Search Guild Messages；锁定的 discord.js 14.27 没有高级搜索 helper，薄适配使用同一 SDK 的固定 REST 端点与限流队列，始终限定 channel_id 并再次过滤原生 channel_id。`202/code=110000` 返回 `DISCORD_SEARCH_INDEXING` 与 retryAfter，不轮询；`429` 与权限错误结构化报告。MESSAGE_CONTENT 的 [HTTP 与 Gateway 边界](https://docs.discord.com/developers/events/gateway#http-restrictions) 分别检查，不把缺正文误报为完整历史。
