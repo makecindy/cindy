@@ -209,9 +209,10 @@ export interface AgentSwitchBoundaryContent {
   toAgentDeviceName?: string | null;
   /**
    * 只在供应商组换电脑、且原因要告诉用户时出现：`quota-rebalance` = 用户确认为了先用那台的配额换过去
-   * (原电脑没出问题，provider-groups.md §6.2「任务进行中换号」)。旧端忽略，照常显示「Agent 已改到 X 上运行」。
+   * (原电脑没出问题，provider-groups.md §6.2「任务进行中换号」)；`start-failed` = 换过去的那台没能启动
+   * Agent，组自动换到下一台，这一轮实际跑在别处(issue #12182)。旧端忽略，照常显示「Agent 已改到 X 上运行」。
    */
-  switchReason?: 'quota-rebalance';
+  switchReason?: 'quota-rebalance' | 'start-failed';
   /** Distinguishes native relocation from a lossy fallback; absent on old boundaries. */
   nativeHistory?: 'restored' | 'fallback';
   /**
@@ -955,6 +956,66 @@ export async function relocateForFreshStart(
     });
     deps.setPendingHandoff(sessionId, full.handoff, handoffGeneration);
   } } : {}) };
+}
+
+/**
+ * 供应商组按配额把任务换到另一台电脑后，那台没能启动 Agent：组自动换到下一台再试。
+ * 不带 resume id 重新启动时没有交接，也就没有分隔条，界面上仍停在换机前那台，
+ * 而这一轮其实跑在别处(issue #12182)。这里在**这一轮真的跑起来之后**补一条只说明去向的
+ * 分隔条：没起来的那台 → 真正跑的那台。不重做交接，也不提前写「已在运行」。
+ */
+export async function insertStartFailureHint(
+  deps: Pick<
+    MakerSessionAgentSwitchHandlerDeps,
+    'insertBoundaryMessage' | 'describeAgentDevice' | 'log'
+  >,
+  params: {
+    sessionId: string;
+    agentKind: EngineKind;
+    model: string | null;
+    /** 没启动成功的那台(换机前的位置)。 */
+    from: { agentDeviceId: string | null; providerId: string | null };
+    /** 真正跑起这一轮的那台。 */
+    to: { agentDeviceId: string | null; providerId: string | null };
+  },
+): Promise<void> {
+  const { sessionId, from, to } = params;
+  // 没换位置就没有要说明的换机；同位置不写分隔条。
+  if (!sessionId || from.agentDeviceId === to.agentDeviceId) return;
+  const dbKind = makerToDbEngineKind(params.agentKind);
+  const content: AgentSwitchBoundaryContent = {
+    fromAgentKind: dbKind,
+    toAgentKind: dbKind,
+    fromModel: params.model,
+    toModel: params.model,
+    fromProviderId: from.providerId,
+    toProviderId: to.providerId,
+    // 那一台从没起起来：没有原生会话可停泊(空快照 = 无绑定)。
+    fromSdkSessionId: null,
+    // 只说明去向，不带交接正文(不为了显示提示再做一次交接)。
+    handoff: '',
+    resumed: false,
+    consumed: false,
+    fromAgentDeviceId: from.agentDeviceId,
+    toAgentDeviceId: to.agentDeviceId,
+    fromAgentDeviceName: deps.describeAgentDevice?.(from.agentDeviceId) ?? null,
+    toAgentDeviceName: deps.describeAgentDevice?.(to.agentDeviceId) ?? null,
+    switchReason: 'start-failed',
+    attribution: {
+      at: new Date().toISOString(),
+      by: 'provider-group',
+      reason: 'start-failed',
+    },
+  };
+  try {
+    await deps.insertBoundaryMessage(sessionId, content);
+  } catch (err) {
+    // 分隔条缺失只是外观问题：这一轮已经在新位置跑起来了，不能因此让任务失败。
+    deps.log.warn('provider group: start-failure hint insert failed (degraded)', {
+      sessionId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 async function switchCompanionRecall(

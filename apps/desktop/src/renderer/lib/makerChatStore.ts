@@ -21969,7 +21969,10 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             ? { toAgentDeviceId: c.toAgentDeviceId } : {}),
           ...(typeof c.toAgentDeviceName === 'string'
             ? { toAgentDeviceName: c.toAgentDeviceName } : {}),
-          ...(c.switchReason === 'quota-rebalance' ? { switchReason: c.switchReason } : {}),
+          ...(typeof c.fromAgentDeviceName === 'string'
+            ? { fromAgentDeviceName: c.fromAgentDeviceName } : {}),
+          ...(c.switchReason === 'quota-rebalance' || c.switchReason === 'start-failed'
+            ? { switchReason: c.switchReason } : {}),
         },
       };
     }

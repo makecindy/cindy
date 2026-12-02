@@ -9,6 +9,7 @@ import {
   applyPendingAgentSwitchIfIdle,
   applySetModelThenCancelAgentSwitchIntent,
   createPendingAgentSwitchRegistry,
+  insertStartFailureHint,
   performSessionAgentSwitch,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
@@ -3230,5 +3231,77 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
       to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'mac-studio' },
     });
     clearSessionRuntimeControlState('s1');
+  });
+});
+
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：insertStartFailureHint——供应商组换机后那一台没启动成功、
+ *   组自动换到下一台时，对话里补一条只说明去向的分隔条（用户看到「已改到 X 上运行 ·
+ *   Y 没能启动」，界面的位置与底部用量归属一致）。
+ * - Bug／规则依据：issue #12182（对话里仍显示「已改到 B 上运行」，而这一轮实际跑在 A）。
+ * - 现有覆盖缺口：relocateForFreshStart 只覆盖带 resume id 的路径（它自己写分隔条）；
+ *   不带 resume id 重新启动的路径一条分隔条都不写，界面停在换机前那台。
+ * - 最小失败输入：'studio' 启动失败后换到 'mini' 跑起这一轮（from/to 设备不同）。
+ * - tier：unit（生产入口是纯函数 + 注入依赖，不碰数据库与进程）。
+ * - 实测耗时：4 秒（pnpm --dir apps/desktop exec vitest run 该文件）。
+ */
+describe('insertStartFailureHint (startup failure moved the round to another computer)', () => {
+  it('records the computer that failed to start and the one that ran', async () => {
+    const { deps } = makeDeps({
+      describeAgentDevice: vi.fn((id: string | null) => (id ? `PC ${id}` : null)),
+    });
+    await insertStartFailureHint(deps, {
+      sessionId: 's1',
+      agentKind: 'claude-code',
+      model: 'claude-fable-5',
+      from: { agentDeviceId: 'studio', providerId: 'anthropic-1' },
+      to: { agentDeviceId: 'mini', providerId: 'anthropic-2' },
+    });
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary).toMatchObject({
+      fromAgentKind: 'cc',
+      toAgentKind: 'cc',
+      fromProviderId: 'anthropic-1',
+      toProviderId: 'anthropic-2',
+      fromAgentDeviceId: 'studio',
+      toAgentDeviceId: 'mini',
+      fromAgentDeviceName: 'PC studio',
+      toAgentDeviceName: 'PC mini',
+      switchReason: 'start-failed',
+      resumed: false,
+    });
+    // 只是去向说明：不重做交接，那台也没起起来所以没有原生会话可停泊。
+    expect(boundary.handoff).toBe('');
+    expect(boundary.fromSdkSessionId).toBeNull();
+    expect(boundary.attribution).toMatchObject({ by: 'provider-group', reason: 'start-failed' });
+  });
+
+  it('writes nothing when the round stayed on the same computer', async () => {
+    const { deps } = makeDeps();
+    await insertStartFailureHint(deps, {
+      sessionId: 's1',
+      agentKind: 'claude-code',
+      model: 'claude-fable-5',
+      from: { agentDeviceId: 'studio', providerId: 'anthropic-1' },
+      to: { agentDeviceId: 'studio', providerId: 'anthropic-1' },
+    });
+    expect(deps.insertBoundaryMessage).not.toHaveBeenCalled();
+  });
+
+  it('degrades instead of failing the task when the divider row cannot be written', async () => {
+    const { deps } = makeDeps({
+      insertBoundaryMessage: vi.fn(async () => {
+        throw new Error('disk full');
+      }),
+    });
+    await expect(insertStartFailureHint(deps, {
+      sessionId: 's1',
+      agentKind: 'claude-code',
+      model: 'claude-fable-5',
+      from: { agentDeviceId: 'studio', providerId: 'anthropic-1' },
+      to: { agentDeviceId: 'mini', providerId: 'anthropic-2' },
+    })).resolves.toBeUndefined();
+    expect(deps.log.warn).toHaveBeenCalled();
   });
 });
