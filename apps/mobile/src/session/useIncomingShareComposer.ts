@@ -54,7 +54,9 @@ export function useIncomingShareComposer(options: {
       try {
         claimed = consumeIncomingShareBatch(batch.id);
       } catch {
-        target.onError(translate('composer.attachments.tryAgain'));
+        // Name the failed step and the recovery the user can perform: this
+        // screen's own focus change is the retry, there is no inline action.
+        target.onError(translate('composer.upload.shareReceiveFailed'));
         return;
       }
     }
