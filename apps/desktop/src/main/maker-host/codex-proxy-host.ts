@@ -28,7 +28,7 @@ import {
   type RoutingDescriptor,
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
-import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
+import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, PI_PROVIDER_HISTORY_PREFIX, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { normalizeProviderRequest, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
@@ -270,24 +270,39 @@ function isFullCodexWebSocketReplay(body: unknown): boolean {
 }
 
 /**
- * Drop cross-provider `reasoning` items that lack OpenAI's verifiable `encrypted_content`
- * on self-contained `CODEX_OAUTH_UPSTREAM` WebSocket replays (no `previous_response_id`).
- *
- * Native OpenAI subscription threads attach non-empty `encrypted_content` to every
- * reasoning item. When a thread forked from another provider (e.g. `cindy_gateway` / GLM)
- * replays summary-only reasoning items (`encrypted_content: null`) over WebSocket, the
- * initial full replay succeeds and is persisted, then Rustponses rejects the very next
- * incremental continuation (`previous_response_id`) with HTTP 400
- * `unsupported_persisted_item_context` ("unverifiable hidden reasoning state").
+ * A self-contained subscription replay cannot resolve reasoning by an unsaved
+ * ID. It also cannot read the Pi bridge's provider-scoped history envelope.
+ * Preserve native ciphertext and all server-linked continuations.
  */
-function stripUnverifiableWebSocketReasoning(body: unknown): Record<string, unknown> | null {
-  if (!isPlainObject(body) || body.previous_response_id || !Array.isArray(body.input)) return null;
-  const input = body.input.filter((item) => !(
-    isPlainObject(item)
-    && item.type === 'reasoning'
-    && (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0)
-  ));
-  return input.length === body.input.length ? null : { ...body, input };
+function stripIncompatibleOAuthReasoning(body: unknown): Record<string, unknown> | null {
+  if (
+    !isPlainObject(body) || !Array.isArray(body.input)
+    || body.previous_response_id != null || body.conversation != null
+  ) return null;
+
+  const incompatible = (item: unknown): item is Record<string, unknown> => (
+    isPlainObject(item) && item.type === 'reasoning'
+    && (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0
+      || item.encrypted_content.startsWith(PI_PROVIDER_HISTORY_PREFIX))
+  );
+  if (!body.input.some(incompatible)) return null;
+
+  const removedIds = new Set<string>();
+  const input = body.input.filter((item) => {
+    if (!incompatible(item)) return true;
+    if (typeof item.id === 'string') removedIds.add(item.id);
+    return false;
+  });
+  // A retained item with the same ID still owns its references.
+  for (const item of input) {
+    if (isPlainObject(item) && item.type !== 'item_reference' && typeof item.id === 'string') {
+      removedIds.delete(item.id);
+    }
+  }
+  return { ...body, input: input.filter((item) => !(
+    isPlainObject(item) && item.type === 'item_reference' && typeof item.id === 'string'
+    && removedIds.has(item.id)
+  )) };
 }
 
 export function shouldCompactCodexWebSocketFrame(message: Buffer, limitBytes = CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES): boolean {
@@ -4246,7 +4261,12 @@ async function createCodexProxyHandle(
     }
     : modelRoute;
   const frozenReasoning = createCustomProviderReasoningTransform(frozenCustomProviderRoutes);
-  const lateReplayRequests = new WeakSet<Readonly<Record<string, string>>>();
+  const replayProjection = new WeakMap<Readonly<Record<string, string>>, { deferred: boolean; openAiSubscription: boolean }>();
+  const projectResponsesReplay: RequestTransform = (body, ctx) => {
+    const compatible = replayProjection.get(ctx.headers)?.openAiSubscription
+      && isPlainObject(body) && body.store === false ? stripIncompatibleOAuthReasoning(body) : null;
+    return normalizeReplayCallIds(compatible ?? body, ctx) ?? compatible;
+  };
   // Bind the diagnostic to the resolved upstream request, before the response
   // can race a session provider change or follow a namespaced child route.
   const localCustomResponses = new WeakSet<Readonly<Record<string, string>>>();
@@ -4289,15 +4309,18 @@ async function createCodexProxyHandle(
         }
       }
       const rewrite = decision?.transformRequestBody;
-      if (decision && rewrite && !decision.localHandler && isResponsesReplayPath(ctx.url)) {
-        lateReplayRequests.add(ctx.headers);
-        decision = { ...decision, transformRequestBody: async (raw, transformCtx) => {
-          const rewritten = await rewrite(raw, transformCtx);
-          let parsed: unknown;
-          try { parsed = JSON.parse(rewritten.body.toString('utf8')); } catch { return rewritten; }
-          const normalized = normalizeReplayCallIds(parsed, transformCtx);
-          return normalized ? { ...rewritten, body: Buffer.from(JSON.stringify(normalized)) } : rewritten;
-        } };
+      if (decision && !decision.localHandler && isResponsesReplayPath(ctx.url)) {
+        const openAiSubscription = ctx.method === 'POST' && decision.upstreamOverride === CODEX_OAUTH_UPSTREAM;
+        if (rewrite || openAiSubscription) replayProjection.set(ctx.headers, { deferred: !!rewrite, openAiSubscription });
+        if (rewrite) {
+          decision = { ...decision, transformRequestBody: async (raw, transformCtx) => {
+            const rewritten = await rewrite(raw, transformCtx);
+            let parsed: unknown;
+            try { parsed = JSON.parse(rewritten.body.toString('utf8')); } catch { return rewritten; }
+            const normalized = projectResponsesReplay(parsed, transformCtx);
+            return normalized ? { ...rewritten, body: Buffer.from(JSON.stringify(normalized)) } : rewritten;
+          } };
+        }
       }
       if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
         return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
@@ -4415,7 +4438,7 @@ async function createCodexProxyHandle(
         );
       }
       return reconciled;
-    }, { errorMode: 'reject-request' as const }), (body, ctx) => lateReplayRequests.has(ctx.headers) ? null : normalizeReplayCallIds(body, ctx)),
+    }, { errorMode: 'reject-request' as const }), (body, ctx) => replayProjection.get(ctx.headers)?.deferred ? null : projectResponsesReplay(body, ctx)),
     routeOpaqueRequestBody: (ctx) => isCodexCustomProviderNamespacePath(ctx.url),
     bypassRequestTransforms: (_body, ctx) => {
       const path = parseCodexCustomProviderPath(ctx.url);
@@ -4453,7 +4476,7 @@ async function createCodexProxyHandle(
           upstreamCapacityByThread.delete(wsThreadId);
           const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
           const restricted = restrictSubscriptionRequest(body, context.sessionId ?? guestSessionId, context.providerId ?? guestProviderId ?? 'openai');
-          const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
+          const sanitizedReasoning = stripIncompatibleOAuthReasoning(restricted ?? body) ?? restricted;
           const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
           const request = next ? Buffer.from(JSON.stringify(next)) : message;
           const fullReplay = isFullCodexWebSocketReplay(body);
