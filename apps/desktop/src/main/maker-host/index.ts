@@ -3116,11 +3116,11 @@ export function getMaker(): Maker {
  * 按 auth 事件请求一次 Codex 模型补拉(幂等 + 并发去重 + 失败封顶,见 coordinator 注释)。
  * maker 未构造时是 no-op —— 它的补拉会在构造时自己跑第一轮。
  */
-export async function requestCodexModelBackfill(): Promise<void> {
+export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
   const coordinator = _codexModelBackfill;
   if (!coordinator) return;
   try {
-    const outcome = await coordinator.request();
+    const outcome = await coordinator.request(options);
     desktopMakerLogger.debug('codex model backfill request settled', { outcome });
   } catch (err) {
     // coordinator 内部已吞异常并转成 outcome;这里只兜住理论上的意外,绝不让 auth 收口抛穿。

@@ -79,8 +79,9 @@ export interface CodexModelBackfillCoordinator {
   /**
    * 评估并(必要时)执行一次补拉。并发调用复用同一次在途拉取——补拉会 spawn
    * codex app-server,几个 auth 事件同时到达时绝不能各起一个。
+   * 登录已将实时清单写入目录时，复用该结果，空目录仍可补拉。
    */
-  request(): Promise<CodexBackfillOutcome>;
+  request(options?: { liveModelsApplied?: boolean }): Promise<CodexBackfillOutcome>;
   /**
    * 作废当前这一代:清失败计数,并让**已在途**的那次拉取不再写回目录。
    * **只在 auth 边界真的变了时调**(登录 / 登出 / 换账号 / 凭证失效):新边界下
@@ -125,7 +126,8 @@ export function createCodexModelBackfillCoordinator(
   let liveAppliedInGeneration = false;
 
   return {
-    request(): Promise<CodexBackfillOutcome> {
+    request({ liveModelsApplied = false } = {}): Promise<CodexBackfillOutcome> {
+      if (liveModelsApplied) liveAppliedInGeneration = true;
       if (liveAttempts >= maxLiveAttempts) return Promise.resolve('skipped-exhausted');
       if (inflight) return inflight;
       const startedAt = generation;
@@ -135,7 +137,13 @@ export function createCodexModelBackfillCoordinator(
       const flight = maybeBackfillCodexModels({
         ...deps,
         ...(isModelListStale
-          ? { isModelListStale: async () => !liveAppliedInGeneration && (await isModelListStale()) }
+          ? {
+              isModelListStale: async () => {
+                if (liveAppliedInGeneration) return false;
+                const stale = await isModelListStale();
+                return stale && generation === startedAt && !liveAppliedInGeneration;
+              },
+            }
           : {}),
         onApplied: () => {
           if (generation !== startedAt) {

@@ -152,6 +152,44 @@ describe('createCodexModelBackfillCoordinator', () => {
     expect(refreshLive).toHaveBeenCalledTimes(2);
   });
 
+  // PR #14946 review: 登录先于补拉拿到实时清单，磁盘仍旧。已有用例只覆盖补拉自己拿到清单。
+  // Unit：经 coordinator.request 验证实际补拉结果，已有模型时省掉一次 model/list，空目录时仍补拉。
+  it.each([
+    { hasModels: true, outcome: 'skipped-has-models', requests: 0 },
+    { hasModels: false, outcome: 'applied', requests: 1 },
+  ])('登录已拿到实时清单，目录有模型为 $hasModels 时返回 $outcome', async ({
+    hasModels, outcome, requests,
+  }) => {
+    const refreshLive = vi.fn(async () => true);
+    const coordinator = createCodexModelBackfillCoordinator(
+      makeDeps({ hasCodexModels: () => hasModels, isModelListStale: async () => true, refreshLive }),
+    );
+
+    await expect(coordinator.request({ liveModelsApplied: true })).resolves.toBe(outcome);
+    expect(refreshLive).toHaveBeenCalledTimes(requests);
+  });
+
+  it('读缓存期间登录已拿到清单时，合并后的请求跳过补拉', async () => {
+    let finishCacheRead!: (stale: boolean) => void;
+    const cacheRead = new Promise<boolean>((resolve) => { finishCacheRead = resolve; });
+    const isModelListStale = vi.fn(() => cacheRead);
+    const refreshLive = vi.fn(async () => true);
+    const coordinator = createCodexModelBackfillCoordinator(
+      makeDeps({ hasCodexModels: () => true, isModelListStale, refreshLive }),
+    );
+
+    const startup = coordinator.request();
+    await Promise.resolve();
+    expect(isModelListStale).toHaveBeenCalledOnce();
+    const login = coordinator.request({ liveModelsApplied: true });
+    finishCacheRead(true);
+
+    await expect(Promise.all([startup, login])).resolves.toEqual([
+      'skipped-has-models', 'skipped-has-models',
+    ]);
+    expect(refreshLive).not.toHaveBeenCalled();
+  });
+
   it('并发请求合并成一次拉取,不各起一个 app-server', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
