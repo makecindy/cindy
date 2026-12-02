@@ -12602,7 +12602,7 @@
       "pinFailed": "Não foi possível alterar a fixação do amigo.",
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
-      "viewIcons": "Ícones",
+      "viewIcons": "Avatares",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -22961,7 +22961,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24932,7 +24934,7 @@
       },
       "order": {
         "title": "Em ordem",
-        "hint": "Só passa para a próxima fonte quando a de cima não pode ser usada."
+        "hint": "Usa sempre a primeira fonte primeiro; passa para a próxima só quando não pode ser usada e volta assim que ela se recuperar."
       },
       "rotate": {
         "title": "Em rodízio",
@@ -24943,7 +24945,7 @@
         "hint": "Usa primeiro as assinaturas com cota disponível, sem custo adicional; o restante segue do menor para o maior preço de tabela, e as fontes sem preço ficam por último."
       },
       "drain": {
-        "title": "Usar até esgotar",
+        "title": "Usar uma até esgotar",
         "hint": "Continua usando a última fonte até ela ficar sem cota ou indisponível e só então passa para a próxima; não volta quando as anteriores se recuperam."
       },
       "headroom": {
@@ -24951,8 +24953,8 @@
         "hint": "Usa a fonte com a maior proporção de cota restante (a cota semanal, se houver); fontes sem cota legível ficam por último."
       },
       "weighted": {
-        "title": "Por peso",
-        "hint": "Distribui as novas tarefas entre as fontes na proporção dos pesos, de forma intercalada; fontes indisponíveis ficam de fora desta vez."
+        "title": "Dividir por proporção",
+        "hint": "Distribui novas tarefas de forma intercalada conforme a proporção de cada fonte; fontes indisponíveis ficam de fora desta vez."
       }
     },
     "picker": {
@@ -24969,7 +24971,11 @@
       "quotaOf": "Cota: {{name}}",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
-      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual."
+      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
+      "autoTab": "Auto",
+      "routeDefault": "Padrão da rota",
+      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
+      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
@@ -24992,7 +24998,7 @@
       "drainNext": "A fonte anterior se esgotou ou ficou indisponível, então passou para esta",
       "headroom": "Mais cota restante",
       "headroomQuota": "Restam {{left}}% da cota, mais do que em qualquer outra fonte",
-      "weighted": "É a vez dela pelo peso",
+      "weighted": "É a vez dela pela proporção",
       "noVision": "A mensagem tem imagens e esta fonte não consegue vê-las",
       "exceptionImage": "A mensagem tem imagens, então só foram consideradas as fontes que conseguem vê-las",
       "exceptionImageFallback": "A mensagem tem imagens, mas nenhuma fonte consegue vê-las, então escolheu como de costume",
@@ -25034,7 +25040,7 @@
       "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
-      "weightHint": "Com “Por peso”, um peso maior recebe mais tarefas novas. 1–1000.",
+      "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que ela pode usar",
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",

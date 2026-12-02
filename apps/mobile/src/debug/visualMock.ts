@@ -1,4 +1,14 @@
 import { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL, type MobileUsageWidgetSnapshotResult } from '@cindy/maker-shared/device-link-contract';
+import {
+  visualPickerAccountPool,
+  visualPickerClaudeUsage,
+  visualPickerModelGroups,
+  visualPickerPluginEngines,
+  visualPickerPluginEngineUsage,
+  visualPickerProviders,
+  visualPickerRouteResolve,
+  visualPickerSessionOverlay,
+} from './modelPickerVisualFixture';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
 import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
@@ -858,8 +868,25 @@ async function visualMockInvoke<T = unknown>(
       ] as T;
     case 'maker:get-capabilities':
       return visualMockCapabilities() as T;
+    // 示例电脑上三种引擎都装着：选择器里列出各家供应商的模型(否则只看得到 Claude Code 那几家)。
+    case 'maker:list-available-agents':
+      return ['claude-code', 'codex', 'pi'] as T;
     case 'maker:provider:list':
-      return { providers: [] } as T;
+      return { providers: visualPickerProviders() } as T;
+    case 'model-groups:get':
+      return visualPickerModelGroups() as T;
+    case 'model-groups:resolve':
+      return visualPickerRouteResolve() as T;
+    case 'maker:list-plugin-engines':
+      return visualPickerPluginEngines() as T;
+    case 'maker:get-plugin-engine-usage':
+      return visualPickerPluginEngineUsage() as T;
+    case 'maker:subscription-accounts': {
+      const command = args[0] as { action?: string; providerId?: string } | undefined;
+      return (command?.action === 'read' && command.providerId ? visualPickerAccountPool(command.providerId) : {}) as T;
+    }
+    case 'maker:usage:claude-subscription':
+      return visualPickerClaudeUsage() as T;
     case 'maker:api-key:present':
       return { present: true } as T;
     case 'maker:usage:model-pricing':
@@ -1208,6 +1235,7 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
     updatedAt: iso(row.updatedAt),
     preview: row.preview,
     _count: { messages: row.messageCount },
+    ...visualPickerSessionOverlay(row.id),
     ...(row.id === 'visual-prompt-recommendation' ? { lastTurnEndedAt: row.updatedAt } : {}),
   };
 }

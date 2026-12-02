@@ -3484,13 +3484,16 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       });
       const h = setupSession(async () => ({ accepted: true }));
       await runDefaultTurn();
-      h.emit({ type: 'text', data: { text: '```cindy-ui\n{"version":1,"seq":1', isFinal: false } });
+      // Pending opening fence split across deltas must not flash ```cindy to the channel.
+      h.emit({ type: 'text', data: { text: '```cindy', isFinal: false } });
       await waitForAssertion(() => expect(replace).toHaveBeenCalledWith(''));
+      h.emit({ type: 'text', data: { text: '-ui\n{"version":1,"seq":1', isFinal: false } });
+      await waitForAssertion(() => expect(replace).toHaveBeenLastCalledWith(''));
       h.emit({ type: 'text', data: { text: rich, isFinal: true } });
       await waitForAssertion(() => expect(replace).toHaveBeenLastCalledWith('### Readable answer'));
       h.emit({ type: 'done', data: {} });
       await waitForAssertion(() => expect(finalize).toHaveBeenCalledWith('### Readable answer'));
-      expect(JSON.stringify(replace.mock.calls)).not.toContain('cindy-ui');
+      expect(JSON.stringify(replace.mock.calls)).not.toContain('cindy');
     });
 
     it('keeps a machine-local image path out of live card updates', async () => {

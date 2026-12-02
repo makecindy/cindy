@@ -21,9 +21,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "en": {
@@ -48,9 +50,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "es": {
@@ -75,9 +79,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "fr": {
@@ -129,9 +135,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "ja": {
@@ -156,9 +164,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "ko": {
@@ -183,9 +193,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "pt-BR": {
@@ -210,9 +222,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "pt-PT": {
@@ -237,9 +251,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "zh-CN": {
@@ -264,9 +280,11 @@
     "modelNames.manufacturers.moonshot": "月之暗面",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "阿里巴巴",
+    "modelNames.manufacturers.stepfun": "阶跃星辰",
     "modelNames.manufacturers.tencent": "腾讯",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "小米",
     "modelNames.manufacturers.zai": "智谱"
   },
   "zh-Hans-x-lzh": {
@@ -291,9 +309,11 @@
     "modelNames.manufacturers.moonshot": "月之暗面",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "阿里巴巴",
+    "modelNames.manufacturers.stepfun": "阶跃星辰",
     "modelNames.manufacturers.tencent": "腾讯",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "小米",
     "modelNames.manufacturers.zai": "智谱"
   },
   "zh-Hant-x-lzh": {
@@ -318,9 +338,11 @@
     "modelNames.manufacturers.moonshot": "月之暗面",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "阿里巴巴",
+    "modelNames.manufacturers.stepfun": "階躍星辰",
     "modelNames.manufacturers.tencent": "騰訊",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "小米",
     "modelNames.manufacturers.zai": "智譜"
   },
   "zh-TW": {
@@ -345,9 +367,11 @@
     "modelNames.manufacturers.moonshot": "月之暗面",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "阿里巴巴",
+    "modelNames.manufacturers.stepfun": "階躍星辰",
     "modelNames.manufacturers.tencent": "騰訊",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "小米",
     "modelNames.manufacturers.zai": "智譜"
   }
 }

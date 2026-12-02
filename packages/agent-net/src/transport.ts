@@ -724,7 +724,15 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
   // Install admission listeners before any DNS/STUN wait. Relay RPC never waits for a UDP response.
-  endpoint.on('connection', (connection: Connection) => options.onIncoming(channelFor(connection)));
+  endpoint.on('connection', (connection: Connection) => {
+    // accept() has authenticated the initiation, but the peer has not yet
+    // confirmed this handshake. Simultaneous opens can still merge into the
+    // opposite dial, leaving this inbound connection unconfirmed forever.
+    // Install stream readers now, but only offer the route once the core has
+    // received authenticated transport data, as NativeTransport already does.
+    const channel = channelFor(connection);
+    connection.once('established', () => options.onIncoming(channel));
+  });
   const dial: CoreDial = { ...(udp ? { udp: endpoint.address() } : {}), ...(relay ? { relayId: relay.deviceId } : {}) };
 
   const networkRebindCooldownMs = options.udpRebindCooldownMs ?? DEFAULT_NETWORK_REBIND_COOLDOWN_MS;

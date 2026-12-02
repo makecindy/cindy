@@ -17,6 +17,8 @@ import {
   type StartSessionOptions,
 } from '@cindy/maker-core';
 
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { parsePluginEngineProviderId } from './ids.js';
 import { readPluginEngineBinding, writePluginEngineBindings } from './store.js';
 import {
@@ -95,13 +97,20 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
           const ref = parsePluginEngineProviderId(options.providerId);
-          if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return target.startSession(options);
+          if (!ref) return target.startSession(options);
+          const pooled = pluginEngineHasAccountPool(ref.engineKey);
+          const owner = activeOwnerScopeKey();
+          const routedAccountId = options.sessionId
+            ? await readModelGroupRoutedAccount(options.sessionId, ref.providerId) : undefined;
+          if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
+            throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
+          if (!pooled && !routedAccountId) return target.startSession(options);
           const keys = [
             options.sessionId ? `task:${options.sessionId}` : '',
             options.resumeSessionId ? `native:${options.resumeSessionId}` : '',
           ].filter(Boolean);
           // A conversation from before the engine had accounts lives in the agent's original login.
-          if (options.resumeSessionId && !keys.some(key => readPluginEngineBinding(ref.engineKey, key))) {
+          if (!routedAccountId && options.resumeSessionId && !keys.some(key => readPluginEngineBinding(ref.engineKey, key))) {
             try {
               await writePluginEngineBindings(ref.engineKey, keys, 'default', ref.providerId);
             } catch (error) {
@@ -117,6 +126,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             try {
               lease = await acquirePluginEngineAccount(ref.providerId, options.model, keys, {
                 resuming: !!options.resumeSessionId,
+                routedAccountId,
                 ...(tried.size ? { exclude: tried } : {}),
               });
             } catch (error) {
