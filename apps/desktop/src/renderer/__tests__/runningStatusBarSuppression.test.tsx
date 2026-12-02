@@ -2,11 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ts from 'typescript';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
+import { useInViewport } from '@/hooks/useInViewport';
 import { RunningTokenCount } from '@/features/cc-agent/RunningTokenCount';
 import {
   RunningTokenRatePopover,
@@ -54,6 +55,7 @@ const deps = {
   useState,
   useTranslation: () => ({ t: (key: string) => key }),
   useReducedMotion: vi.fn(() => true),
+  useInViewport,
   // 默认闪光样式:这里的用例只关心文案、计数与隐藏时序,与可选动画无关。
   useRunningIndicatorPreference: () => ({ style: 'sparkle', setStyle: () => {} }),
   RunningIndicator: ({ reducedMotion }: { reducedMotion: boolean }) => <i data-indicator-still={String(reducedMotion)} />,
@@ -122,6 +124,32 @@ it('keeps the running icon still while the session view is not visible', () => {
   rerender(<RunningStatusBar {...props} viewVisible={false} />);
   expect(still()).toBe('true');
   expect(textClass()).not.toContain('status-bar-shimmer');
+});
+
+// 面板撑满等入口没有上报 viewVisible:状态栏自己落在视口外(IntersectionObserver)时也要停。
+it('keeps the running icon still when the status row leaves the viewport', () => {
+  deps.useReducedMotion.mockReturnValue(false);
+  let report: (entries: Array<{ isIntersecting: boolean }>) => void = () => {};
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: typeof report) { report = cb; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const props = {
+      visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+      outputTokens: 0, generationDurationMs: 0,
+    };
+    const { container } = render(<RunningStatusBar {...props} />);
+    const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+    expect(still()).toBe('false');
+    act(() => report([{ isIntersecting: false }]));
+    expect(still()).toBe('true');
+    act(() => report([{ isIntersecting: true }]));
+    expect(still()).toBe('false');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 // Unit, DESIGN.md §14.4 and #11299: interrupt an active shimmer with another

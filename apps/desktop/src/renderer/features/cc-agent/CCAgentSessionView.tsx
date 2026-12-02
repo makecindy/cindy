@@ -198,6 +198,7 @@ import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
 import { InteractionPromptHost } from '@/components/interaction-portal';
 import { BrandLoadingMark } from '@/components/branding/BrandLoadingMark';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
+import { useInViewport } from '@/hooks/useInViewport';
 import {
   MessageStream,
   RENDER_WINDOW_INITIAL_ITEMS,
@@ -8053,7 +8054,7 @@ export function RunningStatusBar({
   centeredSlot,
   composerHeaderRef,
   suppressContent = false,
-  viewVisible = true,
+  viewVisible: viewVisibleProp = true,
   sessionKey = null,
   clockDeviceId = null,
   clockOnline = true,
@@ -8124,7 +8125,7 @@ export function RunningStatusBar({
   composerHeaderRef?: Ref<HTMLDivElement>;
   /** 交互卡接管 composer 时立即隐藏旧运行文案/token，只保留折叠呼吸灯。 */
   suppressContent?: boolean;
-  /** 会话视图实际可见性(rail 收起时组件仍挂载但不可见):不可见时图标停在静态帧,不逐帧绘制。 */
+  /** 会话视图是否可见(rail 收起等入口);面板撑满等没上报的隐藏,由状态栏自己的视口检测兜住。 */
   viewVisible?: boolean;
   /** 会话身份：速度历史按它做进程内缓存，切任务再切回图表不清零。 */
   sessionKey?: string | null;
@@ -8167,6 +8168,10 @@ export function RunningStatusBar({
     }
   }, [visible]);
 
+  // 不可见(rail 收起、面板撑满、被 0 宽容器裁掉)时图标和文字动画一并停:既看入口上报,也看自己是否真在视口。
+  const [rowEl, setRowEl] = useState<HTMLDivElement | null>(null);
+  const inViewport = useInViewport(rowEl);
+  const viewVisible = viewVisibleProp && inViewport;
   const isHidden = suppressContent || (!showContent && !visible);
   const elapsed = useTurnElapsed({
     sessionId: sessionKey,
@@ -8329,6 +8334,7 @@ export function RunningStatusBar({
 
   return (
     <div
+      ref={setRowEl}
       data-composer-status-row
       className={cn(
         'group/composer-status mx-auto grid select-none grid-cols-[minmax(0,1fr)_auto] items-center',
