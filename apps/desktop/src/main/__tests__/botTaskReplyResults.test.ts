@@ -6,7 +6,7 @@ const logInfo = vi.hoisted(() => vi.fn());
 vi.mock('../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
 }));
-import { readTaskResultsForReply } from '../botTaskReplyResults';
+import { findLatestCompletionWakeInCurrentRound, readTaskResultsForReply } from '../botTaskReplyResults';
 import type { DbClient } from '../localDb/client/DbClient';
 import { BOT_DELEGATION_CLIENT_ID as ids, type BotCollaborationMeta } from '../../shared/botCollaboration';
 let sqlite: Database.Database;
@@ -175,6 +175,40 @@ it('keeps only the wake that arrived after a zero-text failure', async () => {
   receipt('a'); row('err', 'error', 'Turn failed');
   receipt('b'); row('final', 'assistant', 'Both ready');
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
+});
+
+// 后台轮次的终态错误不是前台轮次的边界：它落在唤醒与前台回复之间时，不能把前台空闲
+// 唤醒的恢复截断（否则结果卡又挂不上）。归属由落库时写进 content.turnScope 保留。
+it('keeps the wake when a background turn error lands between the wake and the reply', async () => {
+  receipt(); row('bg-err', 'error', { message: 'Background turn failed', turnScope: 'background' });
+  row('final', 'assistant', 'Both reports are ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card()]);
+});
+
+// 反面：前台终态错误仍然是边界，区分只针对后台轮次。
+it('still cuts the wake at a foreground turn error', async () => {
+  receipt(); row('fg-err', 'error', { message: 'Turn failed' });
+  row('final', 'assistant', 'Later answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+// 「本轮已结束」印记只能盖当前轮消费掉的那条唤醒：上一轮的旧唤醒不是本轮消费掉的，
+// 盖错印记等于替下一轮的恢复提前切断（Codex P1）。
+it('finds only the completion wake of the current round', async () => {
+  receipt('old'); row('old-final', 'assistant', 'First answer', { turnCompleted: true });
+  receipt('new');
+  expect(await findLatestCompletionWakeInCurrentRound('chat', db)).toEqual([ids.completionRun('new', 1)]);
+  row('new-final', 'assistant', 'Second answer', { turnCompleted: true });
+  expect(await findLatestCompletionWakeInCurrentRound('chat', db)).toEqual([]);
+});
+
+// 反向限量读贴着 (session_id, created_at) 索引：兼容唤醒很多时不会线性扫全部完成唤醒行。
+it('reads the current round through the (session_id, created_at) index', async () => {
+  receipt(); row('final', 'assistant', 'Both reports are ready');
+  await findLatestCompletionWakeInCurrentRound('chat', db);
+  const plan = recoveryPlan.join('\n');
+  expect(plan).toMatch(/SEARCH input USING INDEX idx_messages_session_created/);
+  expect(plan).not.toMatch(/uniq_messages_session_client/);
 });
 
 // 成功 done 却没产出 assistant 正文的一轮：既没有 turnCompleted 印记，也没有 error 行。

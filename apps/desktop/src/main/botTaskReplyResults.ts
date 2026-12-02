@@ -13,6 +13,27 @@ function toResultInputs(inputClientIds: readonly string[]): ResultInput[] {
 }
 
 /**
+ * 轮次边界的判定条件。恢复查询与「本轮最近一条完成唤醒」查询共用同一份口径，
+ * 两处不能各写一份 —— 边界口径一变，结果卡的归属就会在两条路径上不一致。
+ *
+ * - 普通 user 行：新一轮的人工提问。完成唤醒行本身不算边界（它是这一轮唯一的落库
+ *   痕迹），除非盖了「本轮已结束」印记。
+ * - 终态 error 行：没产出任何 assistant 文本就失败的一轮只落一条 error 行（没有
+ *   turnCompleted 印记）。**后台轮次的终态错误不是前台边界** —— 它落库时带
+ *   content.turnScope='background'，算进边界会把前台空闲唤醒的恢复提前截断，结果卡
+ *   又挂不上。
+ * - 带 turnCompleted 印记的助手行：已 seal 的回复，或 turnCompleted:false 的失败轮次。
+ */
+const COMPLETION_ROUND_BOUNDARY_CONDITIONS = `((b.role = 'user'
+            AND (b.client_id NOT GLOB 'bot-delegation-completion:*'
+              OR json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.botCompletionRoundEnded') = 1))
+          OR (b.role = 'error'
+            AND json_extract(CASE WHEN json_valid(b.content) THEN b.content ELSE '{}' END, '$.turnScope') IS NULL)
+          OR (b.role = 'assistant'
+            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
+            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.failedSamplingAttempt') IS NULL))`;
+
+/**
  * 伙伴空闲时的完成唤醒直发，绕过 AgentInputCoordinator，没有登记 activeTurn，输入
  * 快照必然为空。改从持久化行恢复本轮的 completion 输入：canonical 伙伴会话里
  * role='user' 且 client_id 形如 bot-delegation-completion:<delegationId>[:<run>] 的行。
@@ -41,13 +62,7 @@ async function recoverCompletionInputIds(
       WHERE b.session_id = ? AND b.rewind_at IS NULL
         AND b.created_at <= ?
         AND NOT (b.created_at = ? AND b.rowid >= ?)
-        AND ((b.role = 'user'
-            AND (b.client_id NOT GLOB 'bot-delegation-completion:*'
-              OR json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.botCompletionRoundEnded') = 1))
-          OR b.role = 'error'
-          OR (b.role = 'assistant'
-            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
-            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.failedSamplingAttempt') IS NULL))
+        AND ${COMPLETION_ROUND_BOUNDARY_CONDITIONS}
       ORDER BY b.created_at DESC, b.rowid DESC
       LIMIT 1
     )
@@ -69,6 +84,47 @@ async function recoverCompletionInputIds(
     reply.createdAt, reply.createdAt, reply.rowid,
     clearedAt, clearedAt,
   ]);
+  return rows.map(row => row.clientId);
+}
+
+/**
+ * 本轮里最近的一条完成唤醒行（伙伴空闲时的完成唤醒直发就是它）。
+ *
+ * 只看**当前轮**：从最近一条轮次边界往后找。反过来（从会话末尾往前找任意一条完成
+ * 唤醒）会把上一轮的旧唤醒当成本轮消费掉的那一条，给一条与本轮无关的唤醒盖上「本轮
+ * 已结束」印记 —— 印记本身是恢复查询的边界，盖错会让下一轮的恢复提前截断，本来该
+ * 挂上结果卡的那一轮反而挂不上。空快照的普通直发轮（不是完成唤醒）也因此不再误盖。
+ *
+ * 边界化的反向限量读把扫描范围收在本轮内：会话里兼容唤醒很多时，不会每遇到一个纯
+ * tool / 空回复轮就线性扫一遍全部完成唤醒行。
+ */
+export async function findLatestCompletionWakeInCurrentRound(
+  sessionId: string,
+  db: Pick<DbClient, 'query'>,
+  now: number = Date.now(),
+): Promise<string[]> {
+  const rows = await db.query<{ clientId: string }>(`
+    WITH boundary AS (
+      SELECT b.created_at AS createdAt, b.rowid AS rowid
+      FROM messages b
+      WHERE b.session_id = ? AND b.rewind_at IS NULL
+        AND b.created_at <= ?
+        AND ${COMPLETION_ROUND_BOUNDARY_CONDITIONS}
+      ORDER BY b.created_at DESC, b.rowid DESC
+      LIMIT 1
+    )
+    SELECT input.client_id AS clientId
+    FROM messages input
+    LEFT JOIN boundary ON 1 = 1
+    WHERE input.session_id = ? AND input.role = 'user' AND input.rewind_at IS NULL
+      AND input.created_at >= COALESCE((SELECT createdAt FROM boundary), 0)
+      AND input.created_at <= ?
+      AND (boundary.rowid IS NULL OR input.created_at > boundary.createdAt
+        OR (input.created_at = boundary.createdAt AND input.rowid > boundary.rowid))
+      AND input.client_id GLOB 'bot-delegation-completion:*'
+    ORDER BY input.created_at DESC, input.rowid DESC
+    LIMIT 1
+  `, [sessionId, now, sessionId, now]);
   return rows.map(row => row.clientId);
 }
 

@@ -427,6 +427,8 @@ export function finishSessionTerminalEvent(
           } | null,
           eventAgentMeta,
           persistId,
+          // 后台轮次的终态错误不是前台轮次的边界，落库时保留归属（#5270）。
+          event.turnScope === 'background' ? 'background' : 'turn',
         );
       }
     } else if (persistId) {

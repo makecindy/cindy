@@ -19,7 +19,16 @@ vi.mock('../assistantSamplingSettlement.js', () => ({ assistantSamplingSettlemen
     entry.sessionId === sessionId && entry.file.startsWith(`${ownerScopeState.scope.ownerScopeKey}/`)); },
   acknowledge(entry: PendingSamplingSettlement) { settlements.entries.delete(entry.file); },
 } }));
-vi.mock('../botTaskReplyResults.js', () => ({ readTaskResultsForReply: vi.fn(async () => []) }));
+vi.mock('../botTaskReplyResults.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../botTaskReplyResults.js')>();
+  return {
+    readTaskResultsForReply: vi.fn(async () => []),
+    // 保留真实实现（走测试里的 db 桩）：回退查找的口径由 botTaskReplyResults 的用例钉住。
+    findLatestCompletionWakeInCurrentRound: vi.fn(
+      (sessionId: string, db: { query: typeof dbQuery }) => actual.findLatestCompletionWakeInCurrentRound(sessionId, db),
+    ),
+  };
+});
 import { readTaskResultsForReply } from '../botTaskReplyResults.js';
 /**
  * messagePersistBroadcaster.test.ts
@@ -4238,13 +4247,23 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     );
   });
 
-  // 伙伴空闲时的直发没有输入快照：取会话里最近一条完成唤醒行当这一轮消费掉的那条。
+  // 伙伴空闲时的直发没有输入快照：取**当前轮**里最近的一条完成唤醒行当这一轮消费掉的那条。
   it('没有输入快照时给最近一条完成唤醒行盖轮次边界印记', async () => {
     dbQuery.mockResolvedValueOnce([{ clientId: 'bot-delegation-completion:latest' }]);
     await markCompletionWakeRoundEnded(SESSION, []);
     expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:latest', {
       botCompletionRoundEnded: true,
     });
+  });
+
+  // 回退查找必须按**当前轮**收敛：从会话末尾往前找任意一条完成唤醒会把上一轮的旧
+  // 唤醒当成本轮消费掉的，给它盖印记就等于替下一轮的恢复提前切断（Codex P1）。
+  it('回退查找按当前轮收敛，当前轮没有完成唤醒就不盖印记', async () => {
+    dbQuery.mockResolvedValueOnce([]);
+    await markCompletionWakeRoundEnded(SESSION, []);
+    const sql = String(dbQuery.mock.calls.at(-1)?.[0] ?? '');
+    expect(sql).toContain('WITH boundary AS');
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
   });
 
   // undefined = 后台轮次，没有前台输入快照。旧的后台工作恰好收尾时不能替前台写边界，
@@ -4350,6 +4369,25 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       { sessionId: SESSION, persistId },
       undefined,
     );
+  });
+
+  // 后台轮次的终态错误不是前台轮次的边界：落库时保留归属，恢复查询据此只把前台终态
+  // 算作轮次边界，否则迟到的后台错误会截断前台空闲唤醒的恢复（#5270 Codex P1）。
+  it('后台轮次的终态错误行保留 turnScope 归属', async () => {
+    onTurnErrorEvent(SESSION, { message: '后台任务失败' }, null, undefined, 'background');
+    await flushWrites();
+    const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
+    expect((bodyArg as { content: unknown }).content).toMatchObject({
+      message: '后台任务失败',
+      turnScope: 'background',
+    });
+  });
+
+  it('前台终态错误行不带 turnScope 标记', async () => {
+    onTurnErrorEvent(SESSION, { message: '任务失败' });
+    await flushWrites();
+    const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
+    expect((bodyArg as { content: unknown }).content).not.toHaveProperty('turnScope');
   });
 
   it('message 为空 → 不落库也不发脏信号', async () => {
