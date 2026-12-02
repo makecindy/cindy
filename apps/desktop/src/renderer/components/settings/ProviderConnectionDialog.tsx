@@ -889,9 +889,12 @@ export function ProviderConnectionDialog({
     DialogAgentKind, Partial<Record<DialogAgentKind, boolean>> | null
   >>>({});
   const keySyncTargetsFor = useCallback((source: DialogAgentKind) => {
+    const savedSource = initial?.runtimes[source];
     if (!editing || authMode !== 'apiKey' || initial?.auth?.native ||
-      !keyHydrationReady || keyHydrationFailed[source] || !initial?.runtimes[source] ||
+      !keyHydrationReady || keyHydrationFailed[source] || !savedSource ||
       !rt[source].baseUrl.trim() || !rt[source].apiKey.trim() ||
+      rt[source].baseUrl.trim() !== savedSource.baseUrl.trim() ||
+      rt[source].modelsUrl.trim() !== (savedSource.modelsUrl ?? '').trim() ||
       rt[source].apiKey.trim() === loadedKeyRef.current[source].trim()) return [];
     return VISIBLE_AGENTS.filter(agent => {
       const saved = initial.runtimes[agent];

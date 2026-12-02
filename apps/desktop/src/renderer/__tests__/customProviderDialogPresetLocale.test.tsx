@@ -651,6 +651,30 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect(keys).toEqual({});
   });
 
+  // PR #14952 P1: changing a source URL could copy its new credential to the
+  // old target endpoint. The removed-source case above only covers empty URLs.
+  it.each(['before', 'after'] as const)('saves only the source key when its URL changes %s the key edit', async (order) => {
+    await open();
+    const changeSourceUrl = () => fireEvent.change(screen.getByLabelText('settings.providers.custom.fields.baseUrl'), {
+      target: { value: 'https://other.fixture.example/anthropic' },
+    });
+    if (order === 'before') changeSourceUrl();
+    fireEvent.change(keyInput(), { target: { value: 'fake-other-endpoint-key' } });
+    if (order === 'after') {
+      expect(within(screen.getByRole('group', { name: scopeLabel })).getByRole('checkbox', {
+        name: /settings.providers.custom.protocol.codex/,
+      })).toHaveProperty('checked', true);
+      changeSourceUrl();
+    }
+    const scope = screen.queryByRole('group', { name: scopeLabel });
+    save();
+    const [config, keys] = await saved();
+    expect(keys).toEqual({ 'claude-code': 'fake-other-endpoint-key' });
+    expect(scope).toBeNull();
+    expect(config.runtimes['claude-code']?.baseUrl).toBe('https://other.fixture.example/anthropic');
+    expect(config.runtimes.codex).toMatchObject(initial.runtimes.codex!);
+  });
+
   it('releases a stale source claim when another source takes the target after a revert', async () => {
     vi.mocked(readCustomProviderKey).mockResolvedValue('fake-shared-key');
     render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
