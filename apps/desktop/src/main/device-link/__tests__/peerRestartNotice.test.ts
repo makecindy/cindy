@@ -39,10 +39,18 @@ describe('peerRestartNotice', () => {
 
     tracker.noteRecovered('dev-host');
 
+    // Link recovery wakes waiters and stops `isRestarting` waits immediately, while
+    // retaining `wasRecentlyRestarted` until a valid authorized poll/caps clears it.
     expect(tracker.isRestarting(hostPeer)).toBe(false);
     expect(tracker.isRestarting('share:share-2')).toBe(false);
+    expect(tracker.wasRecentlyRestarted(hostPeer)).toBe(true);
+    expect(tracker.wasRecentlyRestarted('share:share-2')).toBe(true);
     expect(wakePeer).toHaveBeenCalledOnce();
     expect(wakeShare).toHaveBeenCalledOnce();
+
+    tracker.noteAuthorized(hostPeer);
+    expect(tracker.wasRecentlyRestarted(hostPeer)).toBe(false);
+    expect(tracker.wasRecentlyRestarted('share:share-2')).toBe(false);
 
     offPeer();
     offShare();
@@ -59,11 +67,13 @@ describe('peerRestartNotice', () => {
 
     tracker.noteTerminallyClosed('dev-a');
     expect(tracker.isRestarting('dev-a')).toBe(false);
+    expect(tracker.wasRecentlyRestarted('dev-a')).toBe(false);
     expect(wake).not.toHaveBeenCalled();
 
     tracker.noteRestarting('dev-b');
     tracker.reset();
     expect(tracker.isRestarting('dev-b')).toBe(false);
+    expect(tracker.wasRecentlyRestarted('dev-b')).toBe(false);
     tracker.noteRecovered('dev-a');
     expect(wake).not.toHaveBeenCalled();
   });

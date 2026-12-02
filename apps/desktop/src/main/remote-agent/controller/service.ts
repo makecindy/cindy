@@ -43,7 +43,7 @@ import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTa
 import { findReceivedShare, findReceivedShareForExecution, parseProviderShareAgentDeviceId, providerShareAccessEpoch,
   onProviderShareReceivedChanged } from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
-import { getRemoteLinkCloseEpoch, isPeerDeliveringBusinessTraffic, isPeerRestarting, onPeerRestartRecovered, onRemoteLinkClosed } from '../../device-link/index.js';
+import { getRemoteLinkCloseEpoch, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
 import { credentialGrantFor } from '../executor/credentialGrants';
 import type { ExecutorCaptureHooks } from '../executor/executor';
@@ -197,8 +197,9 @@ export function remoteAgentPollerFor(
       log,
       Date.now,
       () => isPeerDeliveringBusinessTraffic(deviceId),
-      () => isPeerRestarting(deviceId),
+      () => wasPeerRecentlyRestarted(deviceId),
       (listener) => onPeerRestartRecovered(deviceId, listener),
+      () => notePeerRestartAuthorized(deviceId),
     );
     byDevice.set(deviceId, poller);
   }

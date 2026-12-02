@@ -136,7 +136,15 @@ export function createRemoteStartupRestartRecovery(
             const stillCurrent = states.get(sessionId);
             // If reset() ran while awaiting eligibility, do not dispatch a stale retry.
             if (!stillCurrent || stillCurrent.used !== attempt) return;
-            await deps.retry(sessionId, token);
+            const outcome = await deps.retry(sessionId, token);
+            if (outcome === 'no-progress') {
+              // e.g., user reordered the failed item away from queue head while waiting:
+              // clear the pending auto-resume strip so the queue never stalls indefinitely.
+              if (states.get(sessionId)?.used === attempt) states.delete(sessionId);
+              deps.abandon(sessionId, message, token);
+            } else if (outcome === 'superseded') {
+              if (states.get(sessionId)?.used === attempt) states.delete(sessionId);
+            }
           })
           .catch((error: unknown) => {
             deps.log?.warn('remote startup restart recovery retry failed', {

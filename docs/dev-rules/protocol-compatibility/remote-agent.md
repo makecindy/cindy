@@ -9,8 +9,9 @@
 （Device-Link 与 Agent-Net 均只沿已有活动会话发送，不广播、不建新连接；无活跃控制端时零发包、零关闭开销）。
 
 控制端新增内存有界跟踪器 `PeerRestartNoticeTracker`（2 分钟 TTL、256 条 LRU，账号切换／断链即重置；将作用域分享对端
-`providerShareHostPeer(shareId, deviceId)` 同时映射到 `share:<shareId>`；对端重新上线或建链时立即清除并唤醒等待方，
-遇到 `revoked`／`toggle-off`／`user` 等终态关闭仅清除不唤醒）。
+`providerShareHostPeer(shareId, deviceId)` 同时映射到 `share:<shareId>`；对端重新上线或建链时立即清除「正在重启等待」态并唤醒等待方，
+同时保留重启后授权恢复资格 `wasRecentlyRestarted` 直到首次有效 `poll`／`caps` 成功或 TTL 到期才清除，
+遇到 `revoked`／`toggle-off`／`user` 等终态关闭则立刻全清且不唤醒）。
 
 会话投影的可选 `AutoResumeInfo` 追加可选布尔字段 `providerRestarting?: true`：有明确重启通知时桌面端在低调状态条
 与输入栏展示“供应商正在重启，等待恢复并自动重试（attempt/total）”，不阻塞任务、不弹出“无法在原电脑上恢复任务”切机弹窗。

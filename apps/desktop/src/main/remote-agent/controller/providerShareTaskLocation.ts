@@ -1,7 +1,7 @@
 import { allocateShareAvailability, lookupShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
 import { parseProviderSharePeer, providerShareHostPeer, type RemoteAgentKind } from '@cindy/device-link';
 
-import { getRemoteLinkCloseEpoch, isPeerRestarting, onPeerRestartRecovered, openRemoteLink, remoteBackgroundInvoke } from '../../device-link/index.js';
+import { getRemoteLinkCloseEpoch, isPeerRestarting, notePeerRestartAuthorized, onPeerRestartRecovered, openRemoteLink, remoteBackgroundInvoke, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isCrossRegionProviderShareTarget, renewCrossRegionProviderShareLink } from '../../device-link/providerShareCrossRegion.js';
 import { parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuest.js';
 import { RemoteAgentRunClient, remoteAgentInvoker } from './runClient.js';
@@ -212,6 +212,7 @@ export async function authorizeSharedTaskExecutor(
         signal,
         targetProbeOptions,
       );
+      notePeerRestartAuthorized(target);
     } finally {
       releaseProbe();
     }
@@ -264,6 +265,7 @@ export async function authorizeSharedTaskHistory(
       if (!caps.directGuestExecution || !caps.agents.some(agent => agent.kind === agentKind && agent.available)) {
         throw sharedTaskRecoveryError('capability', 'unsupported');
       }
+      notePeerRestartAuthorized(retained.target);
       return { target: retained.target, direct: true, reused: true, availability: retained.availability, standby: retained.standby,
         directStatusBatch: retained.directStatusBatch, generation: retained.generation,
         leaseDeadline: retained.leaseDeadline, wallDeadline: retained.wallDeadline,
@@ -278,8 +280,8 @@ export async function authorizeSharedTaskHistory(
       // retained.current() rejects it; explicit denials and offline propagate.
       const code = (error as { code?: unknown })?.code;
       const peer = parseProviderSharePeer(retained.target);
-      const restartReauthorizeCodes = isPeerRestarting(retained.target)
-        ? ['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN', 'DEVICE_OFFLINE', 'LINK_CLOSED', 'PEER_RESET', 'NOT_CONNECTED', 'AGENT_NET_SOCKET_CLOSED', 'AGENT_NET_SESSION_CLOSED', 'NATIVE_CONNECTION_CLOSED']
+      const restartReauthorizeCodes = wasPeerRecentlyRestarted(retained.target)
+        ? ['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN', 'ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_UNAVAILABLE', 'DEVICE_OFFLINE', 'LINK_CLOSED', 'PEER_RESET', 'NOT_CONNECTED', 'AGENT_NET_SOCKET_CLOSED', 'AGENT_NET_SESSION_CLOSED', 'NATIVE_CONNECTION_CLOSED']
         : ['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN'];
       if (!retained.current() || !peer || peer.role !== 'host'
         || !restartReauthorizeCodes.includes(String(code))) {

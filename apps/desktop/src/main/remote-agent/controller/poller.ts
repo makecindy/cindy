@@ -131,6 +131,7 @@ export class RemoteAgentPoller {
     private readonly isPeerDelivering?: () => boolean,
     private readonly isPeerRestarting?: () => boolean,
     private readonly onPeerRecovered?: (listener: () => void) => () => void,
+    private readonly onPollSucceeded?: () => void,
   ) {}
 
   /** 开始拉取一个任务(游标从 0 开始)。 */
@@ -250,6 +251,7 @@ export class RemoteAgentPoller {
       this.unreachableSince = null;
       this.congestedSince = null;
       this.attempt = 0;
+      this.onPollSucceeded?.();
       const delivered = this.apply(wanted, result);
       if (!delivered && this.now() - startedAt < EMPTY_FAST_MS) this.emptyFastStreak += 1;
       else this.emptyFastStreak = 0;

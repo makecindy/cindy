@@ -2924,9 +2924,22 @@ export function onRemoteLinkClosed(deviceId: string, listener: () => void): () =
   };
 }
 
-/** True when `deviceId` (or any host peer under `share:<shareId>`) recently sent `link-close('shutdown')`. */
+/** True while `deviceId` (or any host peer under `share:<shareId>`) is still down after `link-close('shutdown')`. */
 export function isPeerRestarting(deviceId: string): boolean {
   return peerRestartTracker.isRestarting(deviceId);
+}
+
+/**
+ * True while an unexpired restart notice exists for `deviceId`, including just
+ * after link reconnect before a valid authorized poll/caps confirms grants are back.
+ */
+export function wasPeerRecentlyRestarted(deviceId: string): boolean {
+  return peerRestartTracker.wasRecentlyRestarted(deviceId);
+}
+
+/** Clear remaining post-restart grant-recovery grace once an authorized poll/caps succeeds. */
+export function notePeerRestartAuthorized(deviceId: string): void {
+  peerRestartTracker.noteAuthorized(deviceId);
 }
 
 /** Subscribe to an immediate wakeup when a restarting peer comes back online or re-accepts a link. */

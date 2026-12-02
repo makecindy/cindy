@@ -131,4 +131,42 @@ describe('remoteStartupRestartRecovery', () => {
     expect(retry).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  // Unit: when a user reorders the failed item away from queue head while waiting,
+  // `autoRetryLastError` returns `no-progress` leaving `autoResumePending` set;
+  // recovery must abandon the pending takeover instead of stalling forever.
+  // When `superseded` is returned, state is cleared without double-abandoning.
+  it('abandons cleanly on no-progress retry outcome and clears state on superseded', async () => {
+    vi.useFakeTimers();
+    const retry = vi.fn()
+      .mockResolvedValueOnce('no-progress')
+      .mockResolvedValueOnce('superseded');
+    const abandon = vi.fn();
+    const recovery = createRemoteStartupRestartRecovery({
+      getRemoteAgentDeviceId: () => 'share:s1',
+      isPeerRestarting: () => false,
+      onPeerRecovered: () => () => {},
+      isEligible: async () => true,
+      retry,
+      abandon,
+      delayMs: () => 500,
+    });
+
+    const first = recovery.schedule('sess-reorder', 'LAZY_CREATE_FAILED: [DEVICE_OFFLINE]');
+    expect(first).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(abandon).toHaveBeenCalledExactlyOnceWith(
+      'sess-reorder',
+      'LAZY_CREATE_FAILED: [DEVICE_OFFLINE]',
+      first!.sessionTotal,
+    );
+
+    const second = recovery.schedule('sess-superseded', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    expect(second).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(abandon).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

@@ -95,6 +95,8 @@ vi.mock('../../device-link/index.js', () => ({
   getRemoteLinkCloseEpoch: (peer: string) => historyCloseEpoch(peer),
   isPeerDeliveringBusinessTraffic: vi.fn(() => false),
   isPeerRestarting: vi.fn(() => false),
+  wasPeerRecentlyRestarted: vi.fn(() => false),
+  notePeerRestartAuthorized: vi.fn(),
   onPeerRestartRecovered: vi.fn(() => () => {}),
   onRemoteLinkClosed: (peer: string, listener: () => void) => {
     const notify = (closedPeer: string) => { if (closedPeer === peer) listener(); };

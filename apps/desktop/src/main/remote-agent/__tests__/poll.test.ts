@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 
 import { REMOTE_AGENT_MAX_POLL_RUNS, REMOTE_AGENT_READ_MAX_BYTES, REMOTE_AGENT_READ_WAIT_MS, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPeerRestartNoticeTracker } from '../../device-link/peerRestartNotice.js';
 
 import {
   REMOTE_AGENT_CONGESTED_GIVE_UP_MS,
@@ -885,14 +886,23 @@ describe('link errors', () => {
     expect(seenInOnData).toEqual([false, false]);
   });
 
-  // Unit: when a restarting direct-share executor loses its in-memory grant and rejects
-  // the very first poll with ACCESS_REVOKED (before any DEVICE_OFFLINE was observed),
-  // a live peer-restart notice lets the poller enter authorization recovery and wake
-  // immediately when the peer comes back online instead of fatally terminating the run.
-  it('recovers authorization on fast-restart ACCESS_REVOKED when peerRestarting is true and wakes immediately on recovery', async () => {
+  // Unit: when a restarting direct-share executor reconnects before the first poll
+  // (`noteRecovered` already cleared `isRestarting` and woke waiters), its new process
+  // has lost the in-memory grant and rejects the first poll with ACCESS_REVOKED.
+  // Because `wasRecentlyRestarted` remains true until a valid poll succeeds, the poller
+  // still enters authorization recovery, wakes immediately on recovery, and clears the
+  // grace once the poll succeeds.
+  it('recovers authorization on fast-restart ACCESS_REVOKED even after noteRecovered and clears grace on poll success', async () => {
     vi.useFakeTimers();
     const clock = 1_000;
-    let wakeCb: (() => void) | null = null;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const peerId = 'exec-fast-restart';
+    tracker.noteRestarting(peerId);
+    // Simulate link re-accepted BEFORE the first poll hits the new process:
+    tracker.noteRecovered(peerId);
+    expect(tracker.isRestarting(peerId)).toBe(false);
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(true);
+
     let reauthorized = false;
     const sink = collector(randomUUID());
     const recoverAuthorization = vi.fn(async () => {
@@ -907,22 +917,20 @@ describe('link errors', () => {
       undefined,
       () => clock,
       undefined,
-      () => true,
-      (cb) => {
-        wakeCb = cb;
-        return () => { if (wakeCb === cb) wakeCb = null; };
-      },
+      () => tracker.wasRecentlyRestarted(peerId),
+      (cb) => tracker.onRecovered(peerId, cb),
+      () => tracker.noteAuthorized(peerId),
     );
     poller.register(sink.run);
     await vi.advanceTimersByTimeAsync(0);
     expect(sink.lost).toBeNull();
     expect(recoverAuthorization).toHaveBeenCalledOnce();
-    // Instant wakeup breaks out of backoff timer immediately.
-    expect(wakeCb).toBeTypeOf('function');
-    wakeCb!();
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(true);
+    // Instant wakeup breaks out of backoff timer immediately and clears grace on poll success.
+    tracker.noteRecovered(peerId);
     await vi.advanceTimersByTimeAsync(0);
     expect(sink.lost?.reason).toBe('missing');
     expect(poller.size).toBe(0);
-    expect(wakeCb).toBeNull();
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(false);
   });
 });

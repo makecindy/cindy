@@ -19,17 +19,29 @@ export const MAX_TRACKED_RESTARTING_PEERS = 256;
 
 interface RestartEntry {
   expiresAt: number;
+  /**
+   * True once the peer has come back online or re-accepted a link.
+   * Separating `recovered` from deletion lets waiters wake immediately (and stops
+   * `beforeSend` from blocking healthy sends) while keeping post-restart grant
+   * recovery (`wasRecentlyRestarted`) eligible until a valid poll/caps succeeds
+   * or the TTL / terminal close clears it.
+   */
+  recovered: boolean;
 }
 
 export interface PeerRestartNoticeTracker {
   /** Record that a peer initiated a graceful shutdown (likely restarting). */
   noteRestarting(peerId: string, aliases?: readonly string[]): void;
-  /** Clear restart state and immediately wake any listeners waiting on this peer. */
+  /** Mark peer as back online and immediately wake any listeners waiting on it (keeps `wasRecentlyRestarted` until authorized or TTL). */
   noteRecovered(peerId: string, aliases?: readonly string[]): void;
+  /** Clear remaining post-restart grant-recovery grace once an authorized poll/caps succeeds. */
+  noteAuthorized(peerId: string, aliases?: readonly string[]): void;
   /** Clear restart state on intentional/terminal close (revoked, toggle-off, user, share paused/removed). */
   noteTerminallyClosed(peerId: string, aliases?: readonly string[]): void;
-  /** True when an unexpired graceful-shutdown notice exists for this peer or share route. */
+  /** True while the peer is still down/restarting (unexpired shutdown notice and not yet reconnected). */
   isRestarting(key: string): boolean;
+  /** True while an unexpired restart notice exists (including just after reconnect, before authorized poll/caps succeeds). */
+  wasRecentlyRestarted(key: string): boolean;
   /** Subscribe to an immediate wakeup when `key` comes back online. Returns unsubscribe. */
   onRecovered(key: string, listener: () => void): () => void;
   /** Reset all state and listeners on link teardown / account switch. */
@@ -72,12 +84,62 @@ export function createPeerRestartNoticeTracker(options?: {
   const setRestartingKey = (key: string, expiresAt: number): void => {
     // Refresh insertion order for LRU eviction.
     restarting.delete(key);
-    restarting.set(key, { expiresAt });
+    restarting.set(key, { expiresAt, recovered: false });
     while (restarting.size > maxEntries) {
       const oldest = restarting.keys().next().value;
       if (oldest === undefined) break;
       restarting.delete(oldest);
     }
+  };
+
+  const markRecoveredKey = (key: string, current: number): void => {
+    const entry = restarting.get(key);
+    if (!entry) return;
+    if (entry.expiresAt <= current) {
+      restarting.delete(key);
+      return;
+    }
+    entry.recovered = true;
+  };
+
+  const deleteKeyAndSharePeers = (key: string): void => {
+    restarting.delete(key);
+    if (key.startsWith('share:')) {
+      const shareId = key.slice('share:'.length);
+      for (const existing of [...restarting.keys()]) {
+        const parsed = parseProviderSharePeer(existing);
+        if (parsed?.role === 'host' && parsed.shareId === shareId) {
+          restarting.delete(existing);
+        }
+      }
+    }
+  };
+
+  const hasEntry = (key: string, includeRecovered: boolean): boolean => {
+    if (!key) return false;
+    const current = now();
+    const entry = restarting.get(key);
+    if (entry) {
+      if (entry.expiresAt <= current) {
+        restarting.delete(key);
+      } else if (includeRecovered || !entry.recovered) {
+        return true;
+      }
+    }
+    // For `share:<shareId>`, also check if any scoped host peer for that share matches.
+    if (key.startsWith('share:')) {
+      const shareId = key.slice('share:'.length);
+      for (const [existing, existingEntry] of restarting) {
+        if (existingEntry.expiresAt <= current) {
+          restarting.delete(existing);
+          continue;
+        }
+        if (!includeRecovered && existingEntry.recovered) continue;
+        const parsed = parseProviderSharePeer(existing);
+        if (parsed?.role === 'host' && parsed.shareId === shareId) return true;
+      }
+    }
+    return false;
   };
 
   const fireRecoveredKey = (key: string): void => {
@@ -103,12 +165,13 @@ export function createPeerRestartNoticeTracker(options?: {
     },
 
     noteRecovered(peerId, aliases) {
+      const current = now();
       const keys = keysForPeer(peerId, aliases);
       for (const key of keys) {
-        restarting.delete(key);
+        markRecoveredKey(key, current);
         fireRecoveredKey(key);
       }
-      // If a raw deviceId recovered, also clear/wake any scoped share-host peer
+      // If a raw deviceId recovered, also mark/wake any scoped share-host peer
       // whose underlying host deviceId matches, plus its `share:<shareId>` alias.
       if (peerId && !parseProviderSharePeer(peerId) && !peerId.startsWith('share:')) {
         const extraKeys = new Set<string>();
@@ -127,49 +190,30 @@ export function createPeerRestartNoticeTracker(options?: {
           }
         }
         for (const key of extraKeys) {
-          restarting.delete(key);
+          markRecoveredKey(key, current);
           fireRecoveredKey(key);
         }
       }
     },
 
+    noteAuthorized(peerId, aliases) {
+      for (const key of keysForPeer(peerId, aliases)) {
+        deleteKeyAndSharePeers(key);
+      }
+    },
+
     noteTerminallyClosed(peerId, aliases) {
-      const keys = keysForPeer(peerId, aliases);
-      for (const key of keys) {
-        restarting.delete(key);
-        if (key.startsWith('share:')) {
-          const shareId = key.slice('share:'.length);
-          for (const existing of [...restarting.keys()]) {
-            const parsed = parseProviderSharePeer(existing);
-            if (parsed?.role === 'host' && parsed.shareId === shareId) {
-              restarting.delete(existing);
-            }
-          }
-        }
+      for (const key of keysForPeer(peerId, aliases)) {
+        deleteKeyAndSharePeers(key);
       }
     },
 
     isRestarting(key) {
-      if (!key) return false;
-      const current = now();
-      const entry = restarting.get(key);
-      if (entry) {
-        if (entry.expiresAt > current) return true;
-        restarting.delete(key);
-      }
-      // For `share:<shareId>`, also check if any scoped host peer for that share is restarting.
-      if (key.startsWith('share:')) {
-        const shareId = key.slice('share:'.length);
-        for (const [existing, existingEntry] of restarting) {
-          if (existingEntry.expiresAt <= current) {
-            restarting.delete(existing);
-            continue;
-          }
-          const parsed = parseProviderSharePeer(existing);
-          if (parsed?.role === 'host' && parsed.shareId === shareId) return true;
-        }
-      }
-      return false;
+      return hasEntry(key, false);
+    },
+
+    wasRecentlyRestarted(key) {
+      return hasEntry(key, true);
     },
 
     onRecovered(key, listener) {
