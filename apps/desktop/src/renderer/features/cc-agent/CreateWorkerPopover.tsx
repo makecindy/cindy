@@ -421,7 +421,8 @@ export function CreateWorkerPopover({
   const taskHostCaps = leadDeviceId ? hostCaps.capabilities : activeCaps;
   const supportsWorkerPermissionModeSelection =
     !leadDeviceId || taskHostCaps?.supportsOrcaWorkerPermissionMode === true;
-  const leadDefaultsFullAccess = leadFullAccess && supportsWorkerPermissionModeSelection;
+  const leadDefaultsFullAccess = leadFullAccess && supportsWorkerPermissionModeSelection
+    && (!leadDeviceId || permissionState?.followsLeadPermissionDefault === true);
   const followingPermission = !permissionChosen && (
     leadDefaultsFullAccess ||
     permissionState?.override === null ||
@@ -1289,13 +1290,6 @@ export function CreateWorkerPopover({
       }
     }
     setIsSubmitting(true);
-    // 远控旧版电脑可能不识别「完全访问 Lead 默认完全访问」；当对端存在显式 auto 覆盖或能力未知时，
-    // 随创建请求显式传 bypassPermissions 兜底，但本地/角色记忆仍按跟随默认处理、不覆盖用户旧偏好。
-    const sendRemoteLeadFullAccess =
-      !!leadDeviceId &&
-      leadDefaultsFullAccess &&
-      followingPermission &&
-      permissionState?.override !== null;
     if (activePluginEngine) {
       // 插件引擎 Worker：支持本机、其他电脑与分享；不用内置模型目录、来源与 Fast；内置模型的记忆不改。
       try {
@@ -1309,12 +1303,8 @@ export function CreateWorkerPopover({
           initialTask: submittedTask,
           ...(supportsWorkerPermissionModeSelection && !followingPermission
             ? { workerPermissionMode: effectivePermission }
-            : sendRemoteLeadFullAccess
-              ? { workerPermissionMode: 'bypassPermissions' as const }
-              : {}),
-          ...(followingPermission && !sendRemoteLeadFullAccess
-            ? { followsWorkerPermissionDefault: true as const }
             : {}),
+          ...(followingPermission ? { followsWorkerPermissionDefault: true as const } : {}),
           ...(executionDevice
             ? {
                 executionDeviceId: executionDevice.deviceId,
@@ -1445,10 +1435,8 @@ export function CreateWorkerPopover({
         initialTask: submittedTask,
         ...(supportsWorkerPermissionModeSelection && !followingPermission
           ? { workerPermissionMode: effectivePermission }
-          : sendRemoteLeadFullAccess
-            ? { workerPermissionMode: 'bypassPermissions' as const }
-            : {}),
-        ...(followingPermission && !sendRemoteLeadFullAccess ? { followsWorkerPermissionDefault: true as const } : {}),
+          : {}),
+        ...(followingPermission ? { followsWorkerPermissionDefault: true as const } : {}),
         ...(executionDevice
           ? {
               executionDeviceId: executionDevice.deviceId,
@@ -1490,8 +1478,6 @@ export function CreateWorkerPopover({
     routeEffortMetaFor,
     effectivePermission,
     followingPermission,
-    leadDefaultsFullAccess,
-    permissionState?.override,
     supportsWorkerPermissionModeSelection,
     executionDevice,
     remoteDirMode,

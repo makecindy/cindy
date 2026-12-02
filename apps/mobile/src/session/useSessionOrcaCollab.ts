@@ -441,7 +441,8 @@ export function useOrcaWorkerForm(params: {
   const [restoringPermission, setRestoringPermission] = useState(false);
   const resettingPermission = useRef(false);
   const permissionState = permissionPreference?.scope === permissionScope ? permissionPreference.value : null;
-  const leadFullAccess = isFullAccessLeadPermissionMode(params.leadPermissionMode);
+  const leadFullAccess = isFullAccessLeadPermissionMode(params.leadPermissionMode)
+    && permissionState?.followsLeadPermissionDefault === true;
   const leadFullAccessRef = useRef(leadFullAccess);
   leadFullAccessRef.current = leadFullAccess;
   const displayedForm = useMemo(() => {
@@ -451,9 +452,6 @@ export function useOrcaWorkerForm(params: {
         ...form,
         permissionMode: 'bypassPermissions' as const,
         followPermissionDefault: true,
-        // 远控旧电脑可能不识别「完全访问 Lead 默认完全访问」：对端有显式 auto 覆盖或无偏好能力时，
-        // 仅在创建请求里显式传 bypassPermissions，同时保持 followPermissionDefault=true 不覆写记忆。
-        explicitWirePermissionMode: permissionState?.override === null ? undefined : ('bypassPermissions' as const),
       };
     }
     if (!permissionState) return form;
@@ -463,7 +461,6 @@ export function useOrcaWorkerForm(params: {
       ...form,
       permissionMode: override === null ? permissionState.defaultMode : rememberedRoleMode ?? override,
       followPermissionDefault: override === null,
-      explicitWirePermissionMode: undefined,
     };
   }, [form, leadFullAccess, permissionChosen, permissionState, roleEntries]);
 
@@ -963,7 +960,6 @@ export function useOrcaWorkerForm(params: {
       ...current,
       permissionMode: mode,
       followPermissionDefault: false,
-      explicitWirePermissionMode: undefined,
     }));
   }, []);
   const restoreDefaultPermission = async () => {

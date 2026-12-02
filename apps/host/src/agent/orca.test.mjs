@@ -698,12 +698,12 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const preferencePath = path.join(profile, 'orca-worker-creation.json');
   const resetPreference = { kind: 'reset', confirmedFullAccess: true };
   assert.deepEqual(await call(phone, preferenceChannel), {
-    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: 'bypassPermissions',
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, followsLeadPermissionDefault: true, override: 'bypassPermissions',
   });
   const preferenceGuest = await open('guest', []);
   assert.equal((await preferenceGuest.invoke(preferenceChannel, resetPreference)).error?.code, 'ACCESS_REVOKED');
   assert.deepEqual(await call(phone, preferenceChannel, { kind: 'reset', confirmedFullAccess: false }), {
-    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: null,
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, followsLeadPermissionDefault: true, override: null,
   });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
   assert.equal((await fromAgent(runtime.mcp, 'unattended', 'start_team', { worker_permission_mode: 'auto' })).ok, true);
@@ -725,7 +725,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   await until(() => !runtime.input.isTurnRunning(fullWorker.worker_session_id));
   assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, 'full-lead')).ok, true);
   assert.deepEqual(await call(desktop, preferenceChannel, resetPreference), {
-    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: null,
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, followsLeadPermissionDefault: true, override: null,
   });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
@@ -833,7 +833,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   await until(() => sql.prepare('SELECT count(*) AS count FROM messages WHERE client_id = ?').get(reportClientId).count === 1);
   assert.equal(runtime.maker.getSession('lead').sent.length, 1);
   assert.equal(runtime.maker.getSession('lead').options.vendorOptions.orcaRole, 'lead');
-  assert.deepEqual(await call(phone, preferenceChannel), { defaultMode: 'bypassPermissions', override: null, canSkipFullAccessConfirmation: true });
+  assert.deepEqual(await call(phone, preferenceChannel), { defaultMode: 'bypassPermissions', override: null, canSkipFullAccessConfirmation: true, followsLeadPermissionDefault: true });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
   // Real registry calls remain readable while a desktop holds the profile.

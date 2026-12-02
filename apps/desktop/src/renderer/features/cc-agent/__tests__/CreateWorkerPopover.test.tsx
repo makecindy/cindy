@@ -1280,9 +1280,7 @@ describe('CreateWorkerPopover', () => {
     expect(saved.workerPermissionOverrideByOwner?.[ownerKey]).toBe('auto');
   });
 
-  // 生产入口：CreateWorkerPopover（远控 + 插件引擎）；依据：完全访问 Lead 远控旧端兼容与插件引擎交集提交一致；
-  // 缺口：此前无远控 Full access Lead 覆盖 auto 与插件引擎不支持 auto 时提交档位测试（unit/jsdom）。
-  it('sends Full access for a remote Full access Lead with Auto override and aligns plugin engine submission to its supported mode', async () => {
+  it.each([true, false])('does not submit implicit Full access to a remote host (inherits Lead: %s)', async (followsLeadPermissionDefault) => {
     setDataOwnerGeneration('worker-owner');
     onTestFinished(() => setDataOwnerGeneration(null));
     mocks.capabilitiesByAgent['claude-code'] = {
@@ -1291,7 +1289,7 @@ describe('CreateWorkerPopover', () => {
     };
     const invoke = vi.fn(async (_device: string, channel: string, _args?: unknown[]) => {
       if (channel === 'maker:worker-permission-preference') {
-        return { defaultMode: 'bypassPermissions', override: 'auto' };
+        return { defaultMode: 'bypassPermissions', override: 'auto', ...(followsLeadPermissionDefault ? { followsLeadPermissionDefault: true } : {}) };
       }
       if (channel === 'maker:worker-roles:get') {
         return {
@@ -1322,10 +1320,17 @@ describe('CreateWorkerPopover', () => {
     );
 
     const selector = screen.getByTestId('permission-selector');
-    await waitFor(() => expect(selector.getAttribute('data-mode')).toBe('bypassPermissions'));
+    await waitFor(() => expect(selector.getAttribute('data-mode')).toBe(followsLeadPermissionDefault ? 'bypassPermissions' : 'auto'));
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
-    expect(onCreate.mock.calls[0]?.[0]).toMatchObject({ workerPermissionMode: 'bypassPermissions' });
+    const submitted = onCreate.mock.calls[0]?.[0];
+    if (!followsLeadPermissionDefault) {
+      expect(submitted).toMatchObject({ workerPermissionMode: 'auto' });
+      unmount();
+      return;
+    }
+    expect(submitted).toMatchObject({ followsWorkerPermissionDefault: true });
+    expect(submitted).not.toHaveProperty('workerPermissionMode');
     const roleWrites = invoke.mock.calls.filter(([, ch]) => ch === 'maker:worker-roles:apply');
     for (const [, , args] of roleWrites) {
       const mutation = (args as Array<{ permission?: string }> | undefined)?.[0];

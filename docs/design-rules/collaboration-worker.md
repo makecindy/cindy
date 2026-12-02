@@ -47,7 +47,9 @@ adds an agent switch between the role row and the first-task box (see Fallbacks 
 - **Default Worker permission.** When the Lead task (or new-task draft) is in Full access, the
   dialog defaults the Worker to Full access regardless of any saved Auto override or role memory,
   without overwriting that saved Auto preference for non-Full-access tasks; the user can still
-  switch to Auto for the current Worker. Otherwise, the permission menu shows the task computer’s
+  switch to Auto for the current Worker. Remote controllers use this default only if the task
+  computer supports inheriting the Lead’s permission; older computers keep their existing default.
+  Otherwise, the permission menu shows the task computer’s
   default mode and offers “Restore default” when an explicit choice can be cleared. Returning to
   Full access uses the shared Full access confirmation. The same option appears in the phone’s
   permission menu when the task computer supports it. When the phone is clearing an existing

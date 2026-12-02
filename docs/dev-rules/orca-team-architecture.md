@@ -192,6 +192,7 @@ Worker 权限默认优先遵循**完全访问 Lead**：当 Lead 本身处于完�
 - MCP `start_team` 可显式指定 `worker_permission_mode`；省略时若 Lead 已是完全访问则默认 `bypassPermissions`，否则沿用当前偏好。非完全访问 Lead 显式从 `auto` 升级到 `bypassPermissions` 时，Main 必须在写入偏好或创建 Team 前等待宿主持有的用户确认，不能只依赖 MCP 审批、tool 描述或 prompt；取消／超时不得产生副作用。确认通过后才更新 main 镜像，并通知 renderer 回写同一份 localStorage。已由用户保存为 `bypassPermissions` 时，后续沿用不重复确认；Lead 本身已是完全访问时，传 `bypassPermissions` 仅作用于当前 Team、不弹出重复确认也不改写全局 `auto` 偏好。
 - `create_worker` / `create_workers` 省略权限参数：若当前 Team 由 `start_team` 显式指定过模式则沿用该模式，否则完全访问 Lead 默认 `bypassPermissions`、其余 Lead 读取当前偏好；不修改已经创建的 Worker。插件托管任务仍受宿主 `override` 约束保持 `auto`。
 - device-link 新控制端只有在被控端 capabilities 明确声明支持 Worker 权限选择时才允许开启协同；已有旧版远程 Team 继续兼容旧创建行为，不宣称或回写该端不支持的偏好。
+- 桌面远控和移动端只在被控端的 `maker:worker-permission-preference` 回包声明 `followsLeadPermissionDefault: true` 时展示继承的完全访问，提交时省略权限参数，由被控端解析。旧端不声明时保持原有权限偏好和角色记忆，不用显式「完全访问」模拟继承，避免覆盖被控端的全局偏好。复用既有读取和创建请求，不增 IPC 次数、轮询或中转字段。
 
 工具注册是全局可见 + handler 拒绝：
 

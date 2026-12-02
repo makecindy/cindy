@@ -1513,7 +1513,7 @@ it('creates a Worker with the selected shared plugin even when the Lead uses ano
 // 生产入口：useOrcaWorkerForm + buildOrcaEnableOptions；依据：完全访问 Lead 下开协同默认完全访问；
 // 缺口：此前用例未覆盖 leadPermissionMode='bypassPermissions' 且被控端存在 auto 覆盖与角色 auto 记忆的组合；
 // 最小失败输入：被控端返回 override='auto' 与角色 permission='auto'，Lead 为 bypassPermissions（unit）。
-it('defaults a Full access Lead to Full access even when the computer saved Auto, without overwriting role memory', async () => {
+it.each([true, false])('does not submit implicit Full access to a remote host (inherits Lead: %s)', async (followsLeadPermissionDefault) => {
   const applyWorkerRoles = vi.fn(async () => ({ ok: true }));
   const maker = {
     ...fakeMaker(),
@@ -1535,7 +1535,10 @@ it('defaults a Full access Lead to Full access even when the computer saved Auto
         },
       }),
       applyWorkerRoles,
-      workerPermissionPreference: async () => ({ defaultMode: 'bypassPermissions', override: 'auto' }),
+      workerPermissionPreference: async () => ({
+        defaultMode: 'bypassPermissions', override: 'auto',
+        ...(followsLeadPermissionDefault ? { followsLeadPermissionDefault: true } : {}),
+      }),
     },
   } as unknown as MobileMakerTransport;
 
@@ -1552,13 +1555,18 @@ it('defaults a Full access Lead to Full access even when the computer saved Auto
   }
 
   await act(async () => { root.render(<Host />); await flush(); });
-  expect(latest!.form.permissionMode).toBe('bypassPermissions');
-  expect(latest!.form.followPermissionDefault).toBe(true);
+  const expectedMode = followsLeadPermissionDefault ? 'bypassPermissions' : 'auto';
+  expect(latest!.form.permissionMode).toBe(expectedMode);
+  expect(latest!.form.followPermissionDefault).toBe(followsLeadPermissionDefault);
 
   // 切换到记过 auto 的角色仍保持默认完全访问。
   act(() => { latest!.selectRole('developer'); });
-  expect(latest!.form.permissionMode).toBe('bypassPermissions');
-  expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerPermissionMode: 'bypassPermissions' });
+  expect(latest!.form.permissionMode).toBe(expectedMode);
+  if (!followsLeadPermissionDefault) {
+    expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerPermissionMode: 'auto' });
+    return;
+  }
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
 
   // 提交记忆不覆盖角色权限；用户显式改选 auto 仍生效。
   await act(async () => { latest!.remember(latest!.submission); await flush(); });

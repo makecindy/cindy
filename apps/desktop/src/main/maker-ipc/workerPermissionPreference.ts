@@ -19,7 +19,7 @@ export function assertWorkerPermissionReset(
 }
 
 export function describeWorkerPermissionPreference(override: OrcaWorkerPermissionMode | null) {
-  return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override, canSkipFullAccessConfirmation: true as const };
+  return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override, canSkipFullAccessConfirmation: true as const, followsLeadPermissionDefault: true as const };
 }
 
 export type WorkerPermissionResetResult = 'applied' | 'unconfirmed' | 'timed-out';
