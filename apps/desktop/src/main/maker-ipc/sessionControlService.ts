@@ -70,6 +70,7 @@ export interface SessionRuntimeRouteSource {
   providerDeviceName: string | null;
   accountId?: string | null;
   managedBy?: 'model-group' | 'provider-group' | null;
+  modelGroup?: { id: string; name: string } | null;
 }
 
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
@@ -95,6 +96,7 @@ export type SessionRuntimeSetResult =
       effectiveProfile: SessionRuntimeProfile;
       pendingMutation: SessionRuntimePendingProjection | null;
       permissionMode?: PermissionMode;
+      modelGroup?: string;
     }
   | Failure<'NOT_FOUND' | 'CONFLICT' | 'INVALID_ARGS' | 'ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INTERNAL'>;
 
@@ -162,6 +164,7 @@ export interface SessionControlServiceDeps {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
+      modelGroup?: string;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
@@ -527,6 +530,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        modelGroup?: string;
         providerId?: string | null;
         effort?: Effort | null;
         fastMode?: boolean | 'ultrafast';

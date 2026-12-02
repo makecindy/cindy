@@ -66,8 +66,8 @@ export interface SetWorkerRuntimeDeps {
 const DESCRIPTION =
   '给你团队里已开始的 Worker 换模型供应电脑（provider_device_id）、引擎(agent)、模型、来源、推理强度或 Fast，与用户在该 Worker 任务的模型面板里重新选择效果相同；' +
   '对话、工作目录与未提交改动都保留。Worker 撞用量上限、模型不可用或要换另一台电脑上的供应额度时用它，不要归档重建。' +
-  '先用 list_available_models 确认 locations[].agent_device_id、model、provider_id 或 model_groups[].id。提供 agent 时必须同时给 model；' +
-  '传 model_group 可直接按模型组选路并保持该 Worker 由模型组持续托管（不能与 agent / model / provider_id / provider_device_id 同传，可搭配 effort / fast）；' +
+  '先用 list_available_models 确认 custom_routes[].id（用户自建自定义路由，排在最前）、merged_provider_routes[].id、locations[].agent_device_id、model 或 provider_id。提供 agent 时必须同时给 model；' +
+  '当用户说「把 Worker 换成专家/苦工/某某路由」时，优先传 model_group: custom_routes[].id 直接按路由选路并保持该 Worker 由路由持续托管（不能与 agent / model / provider_id / provider_device_id 同传，可搭配 effort / fast）；' +
   '单独传 provider_device_id（或兼容别名 agent_device_id）可保持当前引擎与模型、只切换供应电脑（"local" 表示本机）；' +
   '选择在下一条 send_to_worker 时生效(effective_boundary=next_send)，宿主先换到新路线再启动 Worker；' +
   'Worker 已有待生效的选择时，省略 agent 与 provider_device_id 即修改那次选择(未给的字段沿用它)，否则省略它们的调整在 Worker 当前轮结束后生效。' +
@@ -115,7 +115,7 @@ export function registerSetWorkerRuntimeTool(
         .min(1)
         .max(128)
         .optional()
-        .describe('智能路由 / 模型组 id(取 list_available_models 的 model_groups[].id)；切换并绑定持续托管，不能与 agent / model / provider_id / provider_device_id 同传。'),
+        .describe('自定义路由 / 模型组 id(取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id)；切换并绑定持续托管，不能与 agent / model / provider_id / provider_device_id 同传。'),
       effort: z.enum(EFFORT_VALUES).optional().describe('推理强度；省略表示保持。'),
       fast: z.union([z.boolean(), z.literal('ultrafast')]).optional()
         .describe('false=标准，true=快速，ultrafast=超快(仅支持该档位的 Codex 模型)；省略表示保持。'),

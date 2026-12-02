@@ -167,6 +167,7 @@ async function makeHarness(opts?: {
   getSessionProject?: SchedulerMcpDeps['getSessionProject'];
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   webhookManagement?: SchedulerMcpDeps['webhookManagement'];
+  listModels?: SchedulerMcpDeps['listModels'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
   const storage = new InMemoryStorage();
@@ -185,6 +186,7 @@ async function makeHarness(opts?: {
     getSessionProject: opts?.getSessionProject,
     provisionDedicatedSession: opts?.provisionDedicatedSession,
     webhookManagement: opts?.webhookManagement,
+    listModels: opts?.listModels,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -2615,6 +2617,58 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
         expect(env.ok).toBe(false);
         if (!env.ok) expect(env.code).toBe('INVALID_PARAMS');
       }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  // 2026-12-02 回归：schedule_list_models 必须把 customRoutes 与 selectionGuidance 排在普通具体模型之前，并单独返回 mergedProviderRoutes。
+  it('surfaces customRoutes before concrete models in schedule_list_models', async () => {
+    const h = await makeHarness({
+      listModels: async () => ({
+        ok: true as const,
+        agentDeviceId: null,
+        customRoutes: [
+          {
+            id: 'worker-pool',
+            name: '苦工',
+            note: '批量改写、跑单测、日常杂活',
+            models: ['GPT-5.4 Mini'],
+            strategy: 'expiring',
+            sources: 2,
+            available: true,
+          },
+        ],
+        mergedProviderRoutes: [
+          { id: 'auto:openai::gpt-5.4', name: 'GPT-5.4', parentName: 'OpenAI', strategy: 'expiring', sources: 2 },
+        ],
+        codex: [{ id: 'gpt-5.4', label: 'GPT-5.4', providers: [{ id: 'openai', name: 'OpenAI' }] }],
+      }),
+    });
+    try {
+      const res = await h.hostTools.call('schedule_list_models', {});
+      const env = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(env.ok).toBe(true);
+      if (!env.ok) throw new Error('expected ok');
+      const data = env.data as Record<string, unknown>;
+      const keys = Object.keys(data);
+      expect(keys.indexOf('customRoutes')).toBeGreaterThan(-1);
+      expect(keys.indexOf('customRoutes')).toBeLessThan(keys.indexOf('codex'));
+      expect(keys.indexOf('selectionGuidance')).toBeLessThan(keys.indexOf('codex'));
+      expect(data.customRoutes).toEqual([
+        {
+          id: 'worker-pool',
+          name: '苦工',
+          note: '批量改写、跑单测、日常杂活',
+          models: ['GPT-5.4 Mini'],
+          strategy: 'expiring',
+          sources: 2,
+          available: true,
+        },
+      ]);
+      expect(data.mergedProviderRoutes).toEqual([
+        { id: 'auto:openai::gpt-5.4', name: 'GPT-5.4', parentName: 'OpenAI', strategy: 'expiring', sources: 2 },
+      ]);
     } finally {
       await h.cleanup();
     }

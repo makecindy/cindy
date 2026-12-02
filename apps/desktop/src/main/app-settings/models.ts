@@ -7,6 +7,9 @@ import { parseMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import { getMediaGuide, fetchMediaInvocationGuide, localMediaGuides, resetExecutableMediaModelCache, supportsMediaCapability } from '../model-access/mediaModels.js';
 import { providerMediaGuideScope, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
 import { mediaGuideModel } from '../cindy-brain/customMediaConnection.js';
+import { sanitizeModelGroupNote } from '../../shared/modelGroups.js';
+import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
+import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, writeModelGroupsConfig } from '../model-groups/store.js';
 import { fullModelCatalog, projectModelCatalog } from './modelCatalogProjection.js';
 
 type Actions = ReturnType<typeof registerProviderHandlers>;
@@ -56,6 +59,38 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
   };
   if (input.operation === 'connection') return { scope: 'local', ...await manageProviderConnection(input.change, api.connections, guard,
     (name, endpoints) => requestSecret(name, endpoints, { signal, deadline })) };
+  if (input.operation === 'customRoutes') {
+    const { change } = input;
+    const catalog = await api.list(false);
+    await guard();
+    if (change.action === 'list') {
+      const discovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), { providers: catalog.providers });
+      return { scope: 'local', routes: discovery.customRoutes };
+    }
+    const config = readModelGroupsConfig();
+    const userRoutes = config.routes.filter((route) => !route.parent);
+    const targetRoute = userRoutes.find((route) => route.id === change.routeId);
+    if (!targetRoute) {
+      return {
+        ok: false,
+        errorCode: 'ROUTE_NOT_FOUND',
+        message: `找不到自定义路由 "${change.routeId}"。请先用 action="list" 查看现有自定义路由。`,
+      };
+    }
+    const nextNote = sanitizeModelGroupNote(change.note);
+    const updatedRoutes = userRoutes.map((route) => {
+      if (route.id !== change.routeId) return route;
+      const { note: _previous, ...rest } = route;
+      void _previous;
+      return nextNote ? { ...rest, note: nextNote } : rest;
+    });
+    await guard();
+    const saved = writeModelGroupsConfig({ ...config, routes: updatedRoutes }, MODEL_GROUPS_KEPT_FIELDS);
+    api.broadcastChanged?.();
+    const updatedSummary = buildAiModelGroupDiscovery(saved, { providers: catalog.providers })
+      .customRoutes.find((item) => item.id === change.routeId);
+    return { scope: 'local', updated: true, route: updatedSummary ?? null };
+  }
   if (input.operation === 'mediaGuide') {
     const { change } = input;
     if (input.target.providerId === 'xd') {

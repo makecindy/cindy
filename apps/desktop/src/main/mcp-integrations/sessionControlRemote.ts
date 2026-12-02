@@ -191,6 +191,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       assertActionSync?: () => void;
       requireTaskAction?: boolean;
       requirePluginCaller?: boolean;
+      requireSessionControlModelGroup?: boolean;
       read?: boolean;
     } = {},
   ): Promise<{ ok: true; plainRequestBody: boolean } | Failure> {
@@ -221,6 +222,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       }
       const capability = support.result as {
         sessionControlVersion?: unknown;
+        sessionControlModelGroup?: unknown;
         taskActionVersion?: unknown;
         plainRequestBody?: unknown;
         pluginCaller?: unknown;
@@ -230,6 +232,13 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           ok: false,
           errorCode: 'REMOTE_UNSUPPORTED',
           message: '目标电脑的版本不支持跨电脑运行控制与队列管理，请更新目标电脑。',
+        };
+      }
+      if (options.requireSessionControlModelGroup && capability.sessionControlModelGroup !== 1) {
+        return {
+          ok: false,
+          errorCode: 'REMOTE_UNSUPPORTED',
+          message: '目标电脑的版本不支持通过自定义路由 / 模型组切换运行设置，请更新目标电脑。',
         };
       }
       if (options.requireTaskAction && capability.taskActionVersion !== 1) {
@@ -337,6 +346,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     unknownKind?: 'steer' | 'mutation';
     requirePluginCaller?: boolean;
     requireTaskAction?: boolean;
+    requireSessionControlModelGroup?: boolean;
     allowPartialInternalData?: boolean;
     buildPayload(plainRequestBody: boolean, assertCurrent: () => void): Promise<
       | { ok: true; wire: Record<string, unknown>; receiptId?: string; releaseOnSuccess?: boolean }
@@ -361,6 +371,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       assertActionSync,
       requireTaskAction: params.requireTaskAction,
       requirePluginCaller: params.requirePluginCaller,
+      requireSessionControlModelGroup: params.requireSessionControlModelGroup,
     });
     if (!probe.ok) return probe;
 
@@ -527,6 +538,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        modelGroup?: string;
         providerId?: string | null;
         effort?: Effort;
         fastMode?: boolean | 'ultrafast';
@@ -541,9 +553,11 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         effectiveProfile: NonNullable<SessionRuntimeSnapshot['effectiveProfile']>;
         pendingMutation: SessionRuntimeSnapshot['pendingMutation'];
         permissionMode?: PermissionMode;
+        modelGroup?: string;
       }>({
         deviceId: params.deviceId,
         sessionId: params.sessionId,
+        requireSessionControlModelGroup: Boolean(params.patch.modelGroup),
         allowPartialInternalData: true,
         buildPayload: async () => ({
           ok: true,
@@ -570,6 +584,9 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
                 pendingMutation: (raw.pendingMutation ?? null) as SessionRuntimeSnapshot['pendingMutation'],
                 ...(typeof raw.permissionMode === 'string'
                   ? { permissionMode: raw.permissionMode as PermissionMode }
+                  : {}),
+                ...(typeof raw.modelGroup === 'string' && raw.modelGroup
+                  ? { modelGroup: raw.modelGroup }
                   : {}),
               }
             : null,

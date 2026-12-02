@@ -1,0 +1,193 @@
+/**
+ * 2026-12-02 回归：验证 AI 模型发现层（aiDiscovery）严格区分自定义路由与合并供应商路由、
+ * 过滤隐藏路由、脱敏展示模型简称（绝不泄露供应商名/邮箱/账号/设备名）、展开合并来源并计算可用性。
+ */
+import type { ProviderView } from '@cindy/model-providers';
+import { describe, expect, it } from 'vitest';
+
+import type { ModelGroupsConfig } from '../../../shared/modelGroups';
+import { buildAiModelGroupDiscovery } from '../aiDiscovery';
+
+describe('buildAiModelGroupDiscovery', () => {
+  const config: ModelGroupsConfig = {
+    routes: [
+      {
+        id: 'expert',
+        name: '专家',
+        note: '复杂架构设计、疑难排障',
+        strategy: 'expiring',
+        effort: 'high',
+        candidates: [
+          {
+            agentKind: 'cc',
+            providerId: 'anthropic~acct_secret_email@corp.com',
+            model: 'claude-opus-4-6',
+          },
+          {
+            agentKind: 'codex',
+            providerId: 'openai-personal',
+            model: 'gpt-5.4',
+            agentDeviceId: 'mac-studio-secret',
+          },
+          {
+            agentKind: 'cc',
+            providerId: 'anthropic-disabled',
+            model: 'claude-sonnet-4-6',
+            off: true,
+          },
+        ],
+      },
+      {
+        id: 'hidden-route',
+        name: '隐藏路由',
+        note: '不该被 AI 发现',
+        hidden: true,
+        strategy: 'order',
+        candidates: [{ agentKind: 'codex', providerId: 'openai-personal', model: 'gpt-5.4' }],
+      },
+      {
+        id: 'offline-custom',
+        name: '已断连路由',
+        strategy: 'order',
+        candidates: [{ agentKind: 'codex', providerId: 'disconnected-provider', model: 'gpt-5.4-mini' }],
+      },
+      {
+        id: 'auto:anthropic::claude-opus-4-6',
+        name: 'Claude Opus 4.6',
+        parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-4-6' },
+        strategy: 'expiring',
+        candidates: [
+          { agentKind: 'cc', providerId: 'anthropic~acct_secret_email@corp.com', model: 'claude-opus-4-6' },
+        ],
+      },
+    ],
+    sourceRoutes: [
+      {
+        id: 'auto:anthropic',
+        name: 'Anthropic',
+        strategy: 'expiring',
+        sources: [{ agentKind: 'cc', providerId: 'anthropic~acct_secret_email@corp.com' }],
+      },
+    ],
+  };
+
+  const providers = [
+    {
+      id: 'anthropic~acct_secret_email@corp.com',
+      name: 'Dash Work Subscription (dash@corp.com)',
+      connected: true,
+      models: {
+        'claude-code': [{ id: 'claude-opus-4-6', name: 'Claude Opus 4.6', disabled: false }],
+      },
+    },
+    {
+      id: 'openai-personal',
+      name: 'OpenAI Personal',
+      connected: true,
+      models: {
+        codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', disabled: false }],
+      },
+    },
+    {
+      id: 'disconnected-provider',
+      name: 'Disconnected',
+      connected: false,
+      models: {
+        codex: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', disabled: false }],
+      },
+    },
+  ] as unknown as ProviderView[];
+
+  it('separates custom routes from merged provider routes, omits hidden routes, and strips sensitive metadata', () => {
+    const result = buildAiModelGroupDiscovery(config, { providers });
+
+    expect(result.customRoutes).toEqual([
+      {
+        id: 'expert',
+        name: '专家',
+        note: '复杂架构设计、疑难排障',
+        models: ['Opus 4.6', 'gpt-5.4'],
+        effort: 'high',
+        strategy: 'expiring',
+        sources: 2,
+        available: true,
+      },
+      {
+        id: 'offline-custom',
+        name: '已断连路由',
+        models: ['GPT-5.4 Mini'],
+        strategy: 'order',
+        sources: 1,
+        available: false,
+      },
+    ]);
+
+    expect(result.mergedProviderRoutes).toEqual([
+      {
+        id: 'auto:anthropic::claude-opus-4-6',
+        name: 'Claude Opus 4.6',
+        parentName: 'Anthropic',
+        strategy: 'expiring',
+        sources: 1,
+      },
+    ]);
+
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('dash@corp.com');
+    expect(serialized).not.toContain('Dash Work Subscription');
+    expect(serialized).not.toContain('acct_secret_email');
+    expect(serialized).not.toContain('mac-studio-secret');
+    expect(serialized).not.toContain('hidden-route');
+    expect(serialized).not.toContain('claude-sonnet-4-6');
+  });
+
+  it('recognizes plugin engine candidates and computes availability from pluginEngines catalog', () => {
+    const pluginConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'agy-fast',
+          name: '苦工',
+          note: '日常脚本和整理',
+          strategy: 'order',
+          candidates: [
+            { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-flash' },
+          ],
+        },
+      ],
+    };
+
+    const availableResult = buildAiModelGroupDiscovery(pluginConfig, {
+      pluginEngines: [
+        {
+          providerId: 'acp-plugin:agy:agy',
+          name: 'Antigravity',
+          available: true,
+          models: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }],
+        },
+      ],
+    });
+    expect(availableResult.customRoutes).toEqual([
+      {
+        id: 'agy-fast',
+        name: '苦工',
+        note: '日常脚本和整理',
+        models: ['Gemini 3 Flash'],
+        strategy: 'order',
+        sources: 1,
+        available: true,
+      },
+    ]);
+
+    const unavailableResult = buildAiModelGroupDiscovery(pluginConfig, {
+      pluginEngines: [
+        {
+          providerId: 'acp-plugin:agy:agy',
+          name: 'Antigravity',
+          available: false,
+          models: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }],
+        },
+      ],
+    });
+    expect(unavailableResult.customRoutes[0]?.available).toBe(false);
+  });
+});

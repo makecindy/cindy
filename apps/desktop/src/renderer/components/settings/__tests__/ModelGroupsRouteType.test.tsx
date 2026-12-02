@@ -135,7 +135,7 @@ function openSourceRoute(id: string) {
 }
 
 describe('ModelGroupsSection route type selector', () => {
-  it('places the route type radio cards at the top of a model route and removes redundant copy', async () => {
+  it('places the route type radio cards at the top of an empty model route, puts inline rename in header, and removes redundant copy', async () => {
     h.config = {
       routes: [{ id: 'r-empty', name: 'New route', strategy: 'expiring', candidates: [] }],
     };
@@ -144,9 +144,11 @@ describe('ModelGroupsSection route type selector', () => {
 
     const detail = await screen.findByTestId('model-group-route-detail');
     const radioGroup = within(detail).getByRole('radiogroup', { name: 'modelGroups.settings.routeType' });
-    const nameInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
-    // 路由类型必须位于基本设置（名字）之前。
-    expect(Boolean(radioGroup.compareDocumentPosition(nameInput) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const noteInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.note' });
+    // 空路由的路由类型单选卡必须位于基本设置（用途说明）之前，且顶栏支持内联改名、不再重复放名字行。
+    expect(Boolean(radioGroup.compareDocumentPosition(noteInput) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(within(detail).getByRole('button', { name: 'modelGroups.settings.name' })).toBeTruthy();
+    expect(within(detail).queryByRole('combobox', { name: 'modelGroups.settings.routeType' })).toBeNull();
 
     const modelRadio = within(radioGroup).getByRole('radio', { name: /modelGroups\.settings\.routeTypeModel/ });
     const providerRadio = within(radioGroup).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ });
@@ -202,7 +204,8 @@ describe('ModelGroupsSection route type selector', () => {
     expect(checkedProviderRadio.getAttribute('aria-checked')).toBe('true');
   });
 
-  it('asks for confirmation before switching a model route that already has sources', async () => {
+  it('collapses route type cards into header select when sources exist and asks for confirmation before switching', async () => {
+    Element.prototype.scrollIntoView ??= () => undefined;
     h.config = {
       routes: [{
         id: 'r-filled',
@@ -216,20 +219,28 @@ describe('ModelGroupsSection route type selector', () => {
     openUserRoute('r-filled');
 
     const detail = await screen.findByTestId('model-group-route-detail');
+    // 已有来源的编辑态收起顶部双选大卡片，改在页头右侧展示紧凑类型下拉。
+    expect(within(detail).queryByRole('radiogroup', { name: 'modelGroups.settings.routeType' })).toBeNull();
     // 按权重时仍保留权重说明。
     expect(within(detail).getByText('modelGroups.settings.weightHint')).toBeTruthy();
 
+    const pickProviderType = async () => {
+      fireEvent.click(within(detail).getByRole('combobox', { name: 'modelGroups.settings.routeType' }));
+      fireEvent.click((await screen.findAllByRole('option')).find((option) => option.textContent?.includes('modelGroups.settings.routeTypeProvider'))!);
+    };
+
     // 取消切换：不保存，候选保留。
     h.confirm.mockResolvedValueOnce(false);
-    fireEvent.click(within(detail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ }));
+    await pickProviderType();
     await waitFor(() => expect(h.confirm).toHaveBeenCalledTimes(1));
     expect(h.saveCalls).toBe(0);
     expect(h.config.routes[0]!.candidates).toHaveLength(1);
 
-    // 确认切换：清空候选、保留名字与选法、不带 effort，并切换到供应商路由详情页。
+    // 确认切换：清空候选、保留名字与选法、不带 effort，并切换到供应商路由详情页（空态重新展开双选卡）。
     h.confirm.mockResolvedValueOnce(true);
-    fireEvent.click(within(detail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ }));
-    await screen.findByTestId('model-groups-source-route');
+    await pickProviderType();
+    const sourceDetail = await screen.findByTestId('model-groups-source-route');
+    expect(within(sourceDetail).getByRole('radiogroup', { name: 'modelGroups.settings.routeType' })).toBeTruthy();
     expect(h.confirm).toHaveBeenCalledTimes(2);
     expect(h.config.routes).toEqual([]);
     expect(h.config.sourceRoutes).toEqual([{
@@ -264,35 +275,45 @@ describe('ModelGroupsSection route type selector', () => {
     await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.effort).toBeUndefined());
   });
 
-  it('switches a user provider route back to a model route via keyboard arrow and confirmation', async () => {
+  it('switches an empty user provider route back to a model route via keyboard arrow, and a filled one via header select with confirmation', async () => {
+    Element.prototype.scrollIntoView ??= () => undefined;
     h.config = {
       routes: [],
-      sourceRoutes: [{
-        id: 'sr-1',
-        name: 'Providers',
-        strategy: 'rotate',
-        sources: [{ providerId: 'openai' }],
-      }],
+      sourceRoutes: [
+        { id: 'sr-empty', name: 'Empty Providers', strategy: 'rotate', sources: [] },
+        { id: 'sr-1', name: 'Providers', strategy: 'rotate', sources: [{ providerId: 'openai' }] },
+      ],
     };
     render(<ModelGroupsSection />);
-    openSourceRoute('sr-1');
+    openSourceRoute('sr-empty');
 
-    const sourceDetail = await screen.findByTestId('model-groups-source-route');
-    const providerRadio = within(sourceDetail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ });
+    const emptySourceDetail = await screen.findByTestId('model-groups-source-route');
+    const providerRadio = within(emptySourceDetail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ });
     providerRadio.focus();
     fireEvent.keyDown(providerRadio, { key: 'ArrowLeft' });
 
     const modelDetail = await screen.findByTestId('model-group-route-detail');
     const modelRadio = within(modelDetail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeModel/ });
     expect(document.activeElement).toBe(modelRadio);
+    expect(h.confirm).not.toHaveBeenCalled();
+
+    // 返回列表再打开已有来源的供应商路由：通过页头下拉切换并弹确认。
+    fireEvent.click(within(modelDetail).getByRole('button', { name: 'modelGroups.settings.back' }));
+    openSourceRoute('sr-1');
+    const filledDetail = await screen.findByTestId('model-groups-source-route');
+    expect(within(filledDetail).queryByRole('radiogroup', { name: 'modelGroups.settings.routeType' })).toBeNull();
+    fireEvent.click(within(filledDetail).getByRole('combobox', { name: 'modelGroups.settings.routeType' }));
+    fireEvent.click((await screen.findAllByRole('option')).find((option) => option.textContent?.includes('modelGroups.settings.routeTypeModel'))!);
+
+    await screen.findByTestId('model-group-route-detail');
     expect(h.confirm).toHaveBeenCalledTimes(1);
     expect(h.config.sourceRoutes).toEqual([]);
-    expect(h.config.routes).toEqual([{
+    expect(h.config.routes.find((r) => r.id === 'sr-1')).toEqual({
       id: 'sr-1',
       name: 'Providers',
       strategy: 'rotate',
       candidates: [],
-    }]);
+    });
   });
 
   it('asks before removing a source whose save completes after clicking switch', async () => {

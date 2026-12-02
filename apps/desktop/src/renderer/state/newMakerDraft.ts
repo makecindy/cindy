@@ -1289,6 +1289,7 @@ export function switchVendor(next: MakerVendor, options?: { remoteFollow?: boole
 export function appDefaultModelRouteForDraft(draft: NewMakerDraft): BotModelRoute | undefined {
   const prefs = draft.lastByVendor[draft.vendor];
   if (prefs.modelSelectionPending) return undefined;
+  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   return {
     ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
     harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
@@ -1296,6 +1297,7 @@ export function appDefaultModelRouteForDraft(draft: NewMakerDraft): BotModelRout
     model: prefs.model,
     effort: prefs.effort ?? '',
     fastMode: draft.fastModeByModel[prefs.model] ?? false,
+    ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
   };
 }
 
@@ -1348,16 +1350,20 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
   const stored = readStoredDraftRecord();
   const base = stored ? sanitize(stored) : currentDraft;
   const prefs = base.lastByVendor[base.vendor];
+  const localModelGroup = base.modelGroup?.type === 'route' && !base.modelGroup.deviceId ? base.modelGroup.id : undefined;
   const current: BotModelRoute | null = prefs.model && !prefs.modelSelectionPending ? {
     harness: base.vendor === 'cc' || base.vendor === 'orca' ? 'claude' : base.vendor,
     model: prefs.model, providerId: prefs.providerId ?? null, effort: prefs.effort ?? '',
     fastMode: (base.fastModeByModel[prefs.model] ?? false),
+    ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
   } : null;
   if (!sameModelRoute(current, selection.expectedRoute) && !sameModelRoute(current, selection.route)) return false;
   const route = selection.route;
   const vendor = route.harness === 'claude' ? 'cc' : route.harness;
+  const nextModelGroup: ModelGroupSelection | null = route.modelGroup ? { type: 'route', id: route.modelGroup } : null;
   const next: NewMakerDraft = { ...base, vendor,
     remoteModelChoice: undefined, agentDeviceId: null, agentDeviceName: null,
+    modelGroup: nextModelGroup, pluginEngine: null, pluginModel: null, sourcePinned: false,
     defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
     modelChosenByVendor: { ...base.modelChosenByVendor, [vendor]: true },
     lastByVendor: { ...base.lastByVendor, [vendor]: { ...base.lastByVendor[vendor],
@@ -1370,6 +1376,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
   } catch { return false; }
   unpersistedProviderDeletions.delete(vendor);
   currentDraft = { ...mergeStoredTuple(defaultTuplePreferenceOf(next)), vendor,
+    modelGroup: nextModelGroup, pluginEngine: null, pluginModel: null, sourcePinned: false,
     effortByModel: next.effortByModel, fastModeByModel: next.fastModeByModel };
   preferenceSyncFallback = null;
   emit();

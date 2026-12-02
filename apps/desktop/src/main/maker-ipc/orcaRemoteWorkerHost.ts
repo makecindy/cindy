@@ -51,6 +51,9 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
       keptModelName: request.model ?? '',
     }) : null;
     assertOwner();
+    if (request.modelGroup && !group?.route && !request.model) {
+      fail('PROVIDER_ROUTE_UNAVAILABLE', `Model group "${request.modelGroup}" has no available route on this computer.`);
+    }
     if (group?.route) {
       const route = group.route;
       request = {
@@ -58,8 +61,8 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         agentKind: route.agentKind === 'cc' ? 'claude-code' : route.agentKind,
         providerId: route.providerId,
         model: route.model,
-        effort: route.effort,
-        fastMode: false,
+        effort: request.effort ?? route.effort,
+        fastMode: route.agentKind === 'acp' ? false : (request.fastMode ?? route.fastMode ?? false),
         agentDeviceId: route.agentDeviceId,
       };
     }

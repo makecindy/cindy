@@ -2357,3 +2357,64 @@ it('wires sessionUrl from top-level or history deps into send_to_session', async
     await viaTopLevel.close();
   }
 });
+
+// 2026-12-02 回归：manage_custom_routes 在本机 settings 分类与控制索引中可被自然语言发现并读写自定义路由 note，
+// 远端任务（remoteHostId）中不可用且不暴露给控制索引。
+it('discovers and calls manage_custom_routes locally and hides it from remote tasks', async () => {
+  const manageAppModels = vi.fn(async (req: unknown) => ({ ok: true as const, received: req }));
+  let remoteHostId: string | undefined;
+  const server = createXdtHelperMcpServer(
+    { modelSettings: { call: manageAppModels }, resolveSurface: async () => 'default' },
+    {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'local-task',
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', sessionId: 'local-task', remoteHostId }),
+    },
+  );
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'custom-routes-tool-test', version: '0.0.0' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const queryResult = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '自定义路由 备注' } }));
+    expect(queryResult.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'models.custom-routes', availability: 'available' }),
+    ]));
+
+    const listed = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'list' } } },
+    }));
+    expect(listed).toMatchObject({ ok: true, received: { operation: 'customRoutes', change: { action: 'list' } } });
+
+    const setRes = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'setNote', routeId: 'expert', note: '复杂架构设计' } } },
+    }));
+    expect(setRes).toMatchObject({
+      ok: true,
+      received: { operation: 'customRoutes', change: { action: 'setNote', routeId: 'expert', note: '复杂架构设计' } },
+    });
+
+    const missingId = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'setNote', note: '缺 ID' } } },
+    }));
+    expect(missingId).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+    remoteHostId = 'ssh-box';
+    const remoteQuery = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '自定义路由 备注' } }));
+    expect(remoteQuery.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'models.custom-routes', availability: 'requires_local_task' }),
+    ]));
+    const remoteCall = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'list' } } },
+    }));
+    expect(remoteCall).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+    expect(manageAppModels).toHaveBeenCalledTimes(2);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

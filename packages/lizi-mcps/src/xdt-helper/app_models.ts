@@ -84,13 +84,22 @@ export const appProviderChange = z.discriminatedUnion('action', [
       label: z.string().trim().min(1).max(64).nullable().optional(),
     }) }),
 ]);
+export const customRouteChange = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('list') }),
+  z.strictObject({
+    action: z.literal('setNote'),
+    routeId: z.string().trim().min(1).max(64).describe('自定义路由 ID，取 action="list" 或 list_available_models.custom_routes[].id'),
+    note: z.string().max(300).nullable().describe('用途说明（最多 300 字）；传 null 或空字符串清空备注。'),
+  }),
+]);
 export type AppModelsRequest =
   | { operation: 'mediaGuide'; target: z.infer<typeof target>; change: z.infer<typeof mediaGuideChange> }
   | { operation: 'connection'; change: z.infer<typeof providerConnectionChange> }
   | { operation: 'list'; providerId?: string; agent?: z.infer<typeof agent>; query?: string; offset?: number; limit?: number; catalog?: 'full' }
   | { operation: 'get'; target: z.infer<typeof target> }
   | { operation: 'set'; target: z.infer<typeof target>; change: z.infer<typeof appModelConfiguration> }
-  | { operation: 'provider'; change: z.infer<typeof appProviderChange>; catalog?: 'full' };
+  | { operation: 'provider'; change: z.infer<typeof appProviderChange>; catalog?: 'full' }
+  | { operation: 'customRoutes'; change: z.infer<typeof customRouteChange> };
 export interface AppModelsCallbacks {
   call(input: AppModelsRequest & { callerSessionId: string }, signal?: AbortSignal): Promise<Record<string, unknown>>;
 }
@@ -134,4 +143,7 @@ export function registerAppModelsTools(registry: XdtHelperToolRegistry, callback
   registry.register({ name: 'configure_model_connection', category: 'settings',
     description: '直接配置这台电脑的 API 模型连接，无需 Computer Use。presets 查看模板；create 使用 presetId 或显式 runtimes（模型可先为空），返回新连接 ID；read 查看连接。API key 只由主人通过 Cindy 安全输入卡交给宿主，禁止在参数、对话或文件中传密钥；不同端点分别填写。none 仅用于免密本机服务。setKey 更换指定引擎密钥；setRuntime 设置一个引擎的端点、协议与型号，变更端点时重新安全输入密钥，保留其它引擎；remove 删除该连接及专属凭证，不删历史。refreshModels 获取并合并型号、保留用户覆盖；setModels 设置型号名单；test 经保存路线发最小推理请求，可能计费。保存、目录发现、推理验证分别报告。需要重载且 Codex 正忙时返回 confirmationRequired，不写入；主人同意中断后可从 Claude Code/Pi 使用 interruptCodex=true，不能中断调用工具的 Codex 自己。不支持 SSH；手机可经原有加密代输入卡填写密钥。',
     inputShape: { change: providerConnectionChange }, handler: (input, signal) => invoke({ operation: 'connection', ...input }, signal) });
+  registry.register({ name: 'manage_custom_routes', category: 'settings',
+    description: '查看本机用户自建的自定义路由（含用途说明 note、策略、推理强度与模型列表），或修改/清空某条自定义路由的用途说明（setNote）。当用户要求查看自定义路由或给某条路由（如「专家」「苦工」）设置/更新/清空用途备注时使用；不修改路由的来源或选法，也不影响自动合成的合并供应商路由。切换当前任务、Worker、默认模型或伙伴模型请分别用 set_session_runtime / create_worker / set_worker_runtime / set_app_default_model / update_teammate_profile。',
+    inputShape: { change: customRouteChange }, handler: input => invoke({ operation: 'customRoutes', ...input }) });
 }

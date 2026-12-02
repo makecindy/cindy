@@ -24,9 +24,10 @@ import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/plu
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
-import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
+import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import type { OrcaWorkerApprovalContext } from '../../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
 import type { HostOrca } from './orca.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
@@ -243,22 +244,26 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
             ...(result.agentDeviceId !== undefined ? { agentDeviceId: result.agentDeviceId } : {}),
             ...(result.locations ? { locations: result.locations } : {}),
             ...(result.pluginEngineCatalogUnavailable ? { pluginEngineCatalogUnavailable: true as const } : {}),
-            pluginEngines: result.pluginEngines ?? [] };
+            pluginEngines: result.pluginEngines ?? [],
+            ...(result.customRoutes?.length ? { customRoutes: result.customRoutes } : {}),
+            ...(result.mergedProviderRoutes?.length ? { mergedProviderRoutes: result.mergedProviderRoutes } : {}),
+            ...(result.modelGroups?.length ? { modelGroups: result.modelGroups } : {}) };
           return { ok: true as const, ...result };
         }
         const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
-        const context = buildLocalProviderRoutingContext(await ports.readProviderViews());
+        const views = await ports.readProviderViews();
+        const context = buildLocalProviderRoutingContext(views);
+        const pluginEngines = pluginEngineDescriptors();
         await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
-        const modelGroups = readModelGroupsConfigForSelected().routes.map((route) => ({
-          id: route.id,
-          name: route.name,
-          strategy: route.strategy,
-          sources: route.candidates.filter((candidate) => !candidate.off).length,
-        }));
+        const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+          providers: views,
+          pluginEngines,
+        });
         return {
           ok: true as const, agentDeviceId: null,
-          ...((!agent || agent === 'acp') ? { pluginEngines: pluginEngineDescriptors() } : {}),
-          ...(modelGroups.length > 0 ? { modelGroups } : {}),
+          ...((!agent || agent === 'acp') ? { pluginEngines } : {}),
+          ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+          ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
           ...Object.fromEntries(kinds.map(kind => [kind === 'claude-code' ? 'claude_code' : kind,
             localAvailableModels(ports.getMaker().getCapabilities(kind).availableModels,
               context.availability[kind], context.resolveDefaultProviderIdForModel, kind)])),

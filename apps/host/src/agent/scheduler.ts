@@ -18,6 +18,9 @@ import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
+import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
+import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
@@ -424,12 +427,18 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'This Host schedules tasks on itself.' };
     }
     getScheduler();
-    if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [] };
     const assertOwner = captureScheduledOwnerGuard();
     const views = await ports.listProviders();
     assertOwner();
     assertActive();
-    return { ok: true, agentDeviceId: null, ...deviceAvailableModelCatalog(views, ports.agents(), agent) };
+    await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+    const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), { providers: views });
+    const routesPayload = {
+      ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+      ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
+    };
+    if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [], ...routesPayload };
+    return { ok: true, agentDeviceId: null, ...deviceAvailableModelCatalog(views, ports.agents(), agent), ...routesPayload };
   };
 
   const hookScript = {

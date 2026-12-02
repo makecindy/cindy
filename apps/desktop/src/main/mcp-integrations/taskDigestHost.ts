@@ -56,6 +56,7 @@ interface RuntimeLike {
     kind?: unknown;
     providerDeviceId?: unknown;
     providerDeviceName?: unknown;
+    modelGroup?: { id?: unknown; name?: unknown } | null;
   };
   lastRouteChange?: unknown;
 }
@@ -135,6 +136,15 @@ function routeFromProfile(
           : describeAgentDevice
             ? describeAgentDevice(rawDeviceId)
             : undefined;
+  const rawModelGroup = routeSource?.modelGroup;
+  const modelGroup = rawModelGroup
+    && typeof rawModelGroup === 'object'
+    && typeof rawModelGroup.id === 'string'
+    && rawModelGroup.id.trim()
+    && typeof rawModelGroup.name === 'string'
+    && rawModelGroup.name.trim()
+    ? { id: rawModelGroup.id.trim(), name: rawModelGroup.name.trim() }
+    : undefined;
   return {
     harness: kind === 'codex' || kind === 'pi' || kind === 'acp' ? kind : 'claude-code',
     model: profile.model,
@@ -148,6 +158,7 @@ function routeFromProfile(
           ...(providerDeviceName !== undefined ? { provider_device_name: providerDeviceName } : {}),
         }
       : {}),
+    ...(modelGroup ? { model_group: modelGroup } : {}),
   };
 }
 

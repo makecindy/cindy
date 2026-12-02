@@ -67,7 +67,7 @@ import {
 } from './ModelGroupsAutoRoutes';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -302,6 +302,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
       const effort = modelGroupUniformEffort(route);
       return effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : '';
     })(),
+    route.note ? route.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 
   const openRoute = (id: string) => {
@@ -558,26 +559,54 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
       if (await save((latest) => ({ ...latest, routes: latest.routes.filter((item) => item.id !== route.id) }))) back();
     };
     const full = route.candidates.length >= MODEL_GROUP_LIMITS.candidates;
+    const hasSources = route.candidates.length > 0;
     detail = (
       <SettingsPageScope>
         <section className="flex min-w-0 flex-col" data-testid="model-group-route-detail">
           <SettingsPageHeader
-            title={route.name}
+            title={
+              <EditableRouteTitle
+                key={route.id}
+                value={route.name}
+                label={t('modelGroups.settings.name')}
+                hint={t('modelGroups.settings.nameHint')}
+                onCommit={(name) => updateRoute(route.id, (current) => ({ ...current, name }))}
+              />
+            }
+            action={hasSources ? (
+              <RouteTypeSelect
+                value="model"
+                disabled={switchingKind}
+                onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
+              />
+            ) : undefined}
             onBack={back}
             backLabel={t('modelGroups.settings.back')}
             backProps={{ 'data-settings-search-action': 'Return from a route to the model groups list' }}
           />
           <div className="mt-6 flex min-w-0 flex-col gap-9">
-            <RouteTypeSection
-              value="model"
-              disabled={switchingKind}
-              focusSelected={view.kind === 'route' && view.focusType}
-              onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
-            />
+            {!hasSources && (
+              <RouteTypeSection
+                value="model"
+                disabled={switchingKind}
+                focusSelected={view.kind === 'route' && view.focusType}
+                onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
+              />
+            )}
             <SettingsSection>
               <SettingsCard>
-                <RouteNameRow key={route.id} value={route.name} label={t('modelGroups.settings.name')} hint={t('modelGroups.settings.nameHint')}
-                  onCommit={(name) => updateRoute(route.id, (current) => ({ ...current, name }))} />
+                <RouteNoteRow
+                  key={`note:${route.id}`}
+                  value={route.note ?? ''}
+                  label={t('modelGroups.settings.note')}
+                  hint={t('modelGroups.settings.noteHint')}
+                  placeholder={t('modelGroups.settings.notePlaceholder')}
+                  onCommit={(note) => updateRoute(route.id, (current) => {
+                    const { note: _previous, ...rest } = current;
+                    void _previous;
+                    return note ? { ...rest, note } : rest;
+                  })}
+                />
                 <SettingsRow
                   title={t('modelGroups.settings.pick')}
                   hint={t(`modelGroups.strategy.${route.strategy}.hint`)}

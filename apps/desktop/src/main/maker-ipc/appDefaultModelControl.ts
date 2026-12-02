@@ -7,11 +7,17 @@ import { listPluginEngineViews } from './pluginEnginesIpc.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { sameModelRoute, type AppDefaultModelSelection } from '../../shared/appDefaultModelSelection.js';
+import { findModelGroupRoute } from '../../shared/modelGroups.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getMakerIfReady } from '../maker-host/index.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import { getNewMakerModelTuning, getSelectedNewMakerRoute, subscribeNewMakerDefaults } from '../maker-host/newMakerDefaultsCache.js';
+import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
+import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
+
+export const APP_DEFAULT_MODEL_GROUP_ID_PREFIX = 'model-group:';
+const CUSTOM_ROUTE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /** A narrow bridge to the existing renderer-owned default, never a second settings file. */
 let dispatchSelection: ((selection: AppDefaultModelSelection) => void) | null = null;
@@ -99,9 +105,94 @@ async function readSelection() {
   return { owner, assertOwner, current, available, inputs };
 }
 
-export async function inspectAppDefaultModel() {
-  const { current, available } = await readSelection();
-  return { current, available };
+type CustomRouteAppModelChoice = {
+  id: string;
+  kind: 'custom_route';
+  name: string;
+  note?: string;
+  models: string[];
+  strategy: string;
+  route: BotModelRoute;
+  efforts: string[];
+  supportsFastMode: boolean;
+  supportsUltrafastMode: boolean;
+  teammateOnly?: true;
+};
+
+async function customRouteModelChoices(
+  providers: readonly ProviderView[],
+  assertOwner: () => void,
+): Promise<CustomRouteAppModelChoice[]> {
+  let config;
+  try {
+    config = readModelGroupsConfig();
+  } catch {
+    return [];
+  }
+  const discovery = buildAiModelGroupDiscovery(config, { providers });
+  if (discovery.customRoutes.length === 0) return [];
+  const results = await Promise.all(discovery.customRoutes.map(async (summary): Promise<CustomRouteAppModelChoice | null> => {
+    let preview: BotModelRoute | null = null;
+    if (previewTaskModelGroup) {
+      preview = await previewTaskModelGroup(summary.id).catch(() => null);
+      assertOwner();
+      if (!preview) return null;
+    } else {
+      const route = config.routes.find((item) => item.id === summary.id && !item.parent);
+      const first = route?.candidates.find((c) => !c.off && c.agentKind !== 'acp');
+      if (!first) return null;
+      preview = {
+        harness: first.agentKind === 'cc' ? 'claude' : first.agentKind === 'codex' ? 'codex' : 'pi',
+        providerId: first.providerId,
+        model: first.model,
+        effort: first.effort ?? route?.effort ?? '',
+        fastMode: false,
+      };
+    }
+    const route: BotModelRoute = {
+      harness: preview.harness,
+      providerId: preview.providerId,
+      model: preview.model,
+      effort: preview.effort,
+      fastMode: preview.fastMode,
+      modelGroup: summary.id,
+    };
+    return {
+      id: `${APP_DEFAULT_MODEL_GROUP_ID_PREFIX}${summary.id}`,
+      kind: 'custom_route',
+      name: summary.name,
+      ...(summary.note ? { note: summary.note } : {}),
+      models: summary.models,
+      strategy: summary.strategy,
+      route,
+      efforts: [...CUSTOM_ROUTE_EFFORTS],
+      supportsFastMode: false,
+      supportsUltrafastMode: false,
+      ...(route.harness === 'acp' ? { teammateOnly: true as const } : {}),
+    };
+  }));
+  return results.filter((entry): entry is CustomRouteAppModelChoice => entry !== null);
+}
+
+function enrichCurrentWithModelGroupName<T extends ModelRoute | null>(current: T): (T extends null ? null : T & { modelGroupName?: string }) {
+  if (!current || !current.modelGroup) return current as never;
+  try {
+    const matched = findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: current.modelGroup });
+    if (matched?.name) return { ...current, modelGroupName: matched.name } as never;
+  } catch {}
+  return current as never;
+}
+
+export async function inspectAppDefaultModel(options?: { includeCustomRoutes?: boolean }) {
+  const { current, available, inputs, assertOwner } = await readSelection();
+  if (!options?.includeCustomRoutes) return { current, available };
+  const customChoices = (await customRouteModelChoices(inputs.providers, assertOwner))
+    .filter((entry): entry is CustomRouteAppModelChoice & { route: ModelRoute } => !entry.teammateOnly && entry.route.harness !== 'acp');
+  assertOwner();
+  return {
+    current: enrichCurrentWithModelGroupName(current),
+    available: [...customChoices, ...available],
+  };
 }
 
 /**
@@ -129,10 +220,15 @@ export function teammatePluginEngineModelChoices(engines: ReturnType<typeof list
     });
 }
 
-/** Model choices for a teammate's own chain: the application's choices plus this computer's plugin engines. */
+/** Model choices for a teammate's own chain: custom routes first, then concrete built-in choices and this computer's plugin engines. */
 export async function inspectTeammateModelChoices() {
-  const { current, available } = await inspectAppDefaultModel();
-  return { current, available: [...available, ...teammatePluginEngineModelChoices()] };
+  const { current, available, inputs, assertOwner } = await readSelection();
+  const customChoices = await customRouteModelChoices(inputs.providers, assertOwner);
+  assertOwner();
+  return {
+    current: enrichCurrentWithModelGroupName(current),
+    available: [...customChoices, ...available, ...teammatePluginEngineModelChoices()],
+  };
 }
 
 export interface TaskModelSelection {
@@ -251,12 +347,34 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
   await assertCaller();
   const state = await readSelection();
   await assertCaller();
-  const choice = state.available.find(item => item.id === id);
+  let choice: {
+    id: string;
+    route: ModelRoute;
+    efforts: string[];
+    supportsFastMode: boolean;
+    supportsUltrafastMode: boolean;
+    name?: string;
+  } | undefined = state.available.find(item => item.id === id);
+  if (!choice && id.startsWith(APP_DEFAULT_MODEL_GROUP_ID_PREFIX)) {
+    const custom = (await customRouteModelChoices(state.inputs.providers, state.assertOwner))
+      .find((item) => item.id === id && !item.teammateOnly && item.route.harness !== 'acp');
+    await assertCaller();
+    if (custom && custom.route.harness !== 'acp') {
+      choice = {
+        id: custom.id,
+        route: custom.route,
+        efforts: custom.efforts,
+        supportsFastMode: custom.supportsFastMode,
+        supportsUltrafastMode: custom.supportsUltrafastMode,
+        name: custom.name,
+      };
+    }
+  }
   if (!choice || (effort !== undefined && effort !== '' && !choice.efforts.some(value => value === effort)))
     throw new Error('该模型或思考档不可用，请重新查询已启用模型');
   if (fastMode && (!choice.supportsFastMode || (fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))
     throw new Error('该模型不支持所选 Fast 档位，请重新查询');
-  const route = { ...choice.route, ...(effort !== undefined ? { effort } : {}), ...(fastMode !== undefined ? { fastMode } : {}) };
+  const route: ModelRoute = { ...choice.route, ...(effort !== undefined ? { effort } : {}), ...(fastMode !== undefined ? { fastMode } : {}) };
   if (!dispatchSelection) throw new Error('客户端默认模型设置入口尚未就绪');
   state.assertOwner();
   await assertCaller();
@@ -281,5 +399,5 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
   await assertCaller();
   const current = getSelectedNewMakerRoute(state.owner);
   if (!sameModelRoute(current, route)) throw new Error('默认模型已被其他操作改变，请重新查询');
-  return { current: route };
+  return { current: choice.name ? { ...route, modelGroupName: choice.name } : route };
 }

@@ -54,6 +54,7 @@ export const CONTROL_CATALOG: readonly Control[] = [
   setting('models.subagents', 'models', '子代理模型', '子代理模型与 Codex 智能调配。', 'subagent-models', ['subagent', '子代理', '智能调配']),
   setting('models.auxiliary', 'models', '辅助模型', '辅助模型优先与备用。', 'auxiliary-models', ['auxiliary', '辅助模型']),
   helper('models.configuration', 'models', '模型与供应商配置', '本机 API 连接、媒体能力声明与调用 Guide、安全密钥输入、型号发现；型号参数、供应商启停及 Claude/Codex 多订阅账号。', ['list_model_providers', 'get_model_configuration', 'set_model_configuration', 'configure_model_provider', 'configure_model_connection', 'manage_media_guide'], ['model', 'provider', '模型', '供应商', '媒体', '图片', '视频', 'guide', '上下文', '压缩', '价格', '订阅', '账号', 'Claude', 'Codex', '负载均衡']),
+  helper('models.custom-routes', 'models', '自定义路由与用途备注', '查看本机用户自建的自定义路由及用途说明，或修改/清空某条路由的用途备注（不影响来源与选法）。', ['manage_custom_routes'], ['自定义路由', '智能路由', '模型组', '路由备注', '用途说明', 'custom route', 'model group', 'route note'], '把当前任务、Worker、新任务默认模型或伙伴模型切到某条自定义路由时，请先查 list_available_models 或 get_app_default_model，再调用 set_session_runtime / create_worker / set_worker_runtime / set_app_default_model / update_teammate_profile。'),
   helper('models.provider-state', 'models', '供应商用量与供应组状态', '原样读取已记录用量、截断范围、组成员状态与已知额度；筛选和汇总由调用方处理。device 可指定同账号已授权电脑，缺省为本机；插件需声明 usage 组。', ['get_provider_usage_history', 'get_provider_group'], ['供应组', '用量', '额度', '成员用量', 'usage', 'quota', 'provider group']),
   helper('models.default', 'models', '默认模型', '普通任务的新任务默认选择；伙伴调用时依其原默认模型语义。', ['get_app_default_model', 'set_app_default_model'], ['default model', '默认模型'], '单个伙伴覆盖请查 teammates.profile；不要把新任务默认和伙伴默认混为同一设置。'),
   helper('teammates.profile', 'teammates', '当前伙伴资料与模型', '修改当前调用任务绑定的伙伴资料和模型链。', ['get_teammate_state', 'update_teammate_profile', 'configure_teammate_voice', 'configure_teammate_imessage_group'], ['teammate', 'companion', 'bot', '伙伴', '人设', '伙伴模型', '伙伴默认模型', '语音', '音色', 'iMessage', '消息平台', '接管群'], '仅绑定该伙伴的任务可用；不是任意 botId 管理接口。使用 expectedVersion；运行中切模遵循原安全边界。'),
@@ -184,7 +185,7 @@ export function createControlReader(deps: Deps) {
     return { name, description: tool.description, ...(detail ? { inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)) } : {}) };
   }
   async function toolsFor(control: Control, detail: boolean, allowed: ReadonlySet<string>) {
-    if (deps.local?.() === false && (control.section || control.key === 'models.configuration' || control.key === 'runtimes.pi' || control.key === 'appearance.themes'))
+    if (deps.local?.() === false && (control.section || control.key === 'models.configuration' || control.key === 'models.custom-routes' || control.key === 'runtimes.pi' || control.key === 'appearance.themes'))
       return { tools: [] as ToolInfo[], reason: 'requires_local_task' };
     if (!control.server) return { tools: [] as ToolInfo[], reason: 'not_exposed' };
     if (control.server === 'cindy_helper') {

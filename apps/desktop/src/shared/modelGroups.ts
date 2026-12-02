@@ -295,6 +295,8 @@ export type ModelGroupException =
 export interface ModelGroupRoute {
   id: string;
   name: string;
+  /** 用户写的用途说明（仅自定义路由）：让用户和 AI 在选模型时知道这条路由适合干什么。 */
+  note?: string;
   strategy: ModelGroupStrategy;
   candidates: ModelGroupCandidate[];
   exceptions?: ModelGroupException[];
@@ -450,7 +452,19 @@ export const MODEL_GROUP_HIDDEN_AUTO_LIMIT = 128;
 /** 一条供应商路由下最多记多少个模型的显示／不显示。 */
 export const MODEL_GROUP_MODEL_SHOWN_LIMIT = 256;
 
-export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, id: 64, field: 256, effort: 32, weight: 1000 } as const;
+export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, note: 300, id: 64, field: 256, effort: 32, weight: 1000 } as const;
+
+/** 清理自定义路由的用途说明：保留换行、去除其他控制字符、去首尾空白并限长 300 字符；空字符串视为未设置。 */
+export function sanitizeModelGroupNote(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, MODEL_GROUP_LIMITS.note)
+    .trim();
+  return cleaned || undefined;
+}
 
 /** 草稿与选择器里选中的那一项。旧版的 type: 'mode' 读取时按没有选处理。 */
 export interface ModelGroupSelection {
@@ -816,8 +830,9 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
   const parent = parentRaw
     ? { id: text(parentRaw.id, MODEL_GROUP_LIMITS.id), name: text(parentRaw.name, MODEL_GROUP_LIMITS.name), ...(parentModel ? { model: parentModel } : {}) }
     : null;
+  const note = !parent ? sanitizeModelGroupNote(value.note) : undefined;
   return {
-    id, name, strategy, candidates, ...(exceptions.length > 0 ? { exceptions } : {}), ...(effort ? { effort } : {}),
+    id, name, ...(note ? { note } : {}), strategy, candidates, ...(exceptions.length > 0 ? { exceptions } : {}), ...(effort ? { effort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
     ...(parent?.id && parent.name ? { parent } : {}),
     ...(parent?.id && value.hidden === true ? { hidden: true as const } : {}),

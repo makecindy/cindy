@@ -182,6 +182,7 @@ B 上的 Worker 是一条普通任务，`sessions.orca_remote_lead`(migration 01
   `supportsModelGroup`，再次确认支持才把组 ID 随已有 `open` 请求交给运行设备。组 ID 由任务运行
   电脑解析，凭据停留在宿主进程。未提供组 ID 时沿用原创建路径。旧宿主和旧执行设备继续支持具体
   模型，选组后若发现设备降级则停在创建之前。沿用原有同账号授权、幂等 ID 和中转载荷外壳。
+  - **2026-12-02 补充**：`maker:orca:remote-worker:models` 回包追加可选只读字段 `customRoutes`、`mergedProviderRoutes` 与 `modelGroups`（仅含脱敏后的模型简称与自定义路由说明，不含供应商连接名、邮箱、账号 ID 或设备 ID），供 `list_available_models(execution_device_id)` 同层优先展示执行电脑的自定义路由；旧执行端省略这些字段时自动兼容退化，旧 Lead 忽略新增字段。Agent 侧 `create_worker` / `create_workers` 现已放开 `execution_device_id` + `model_group` 组合：Lead 在线上传递非 `acp` 占位 `agentKind` 以兼容既有 `open` 解析器，执行端在 `modelGroup` 不可解析且无具体模型时 fail-closed 返回 `PROVIDER_ROUTE_UNAVAILABLE`，并在调用方显式指定 `effort` / `fastMode` 时优先保留调用方设置。不新增 channel 或中转帧，自建中转无需升级。
 
 - **A 驱动 B 的其余通道**全部是已有同账号 channel：`maker:input:enqueue`(按 `clientId` 幂等，
   `durableDelivery`)、`maker:input:get-projection`(投递回执)、`maker:list-active`、`local-db:sessions:get`、

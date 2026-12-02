@@ -1,5 +1,7 @@
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, hasTaskActionAuthorization } from './taskActionAuthorization.js';
 import { inspectTeammateModelChoices, changeAppDefaultModel } from './appDefaultModelControl.js';
+import { findModelGroupRoute } from '../../shared/modelGroups.js';
+import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import path from 'node:path';
 import { hostname } from 'node:os';
 import { realpath } from 'node:fs/promises';
@@ -356,7 +358,15 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
       try {
         const ctx = await context(input.callerSessionId);
         const explicit = readExplicitBotModelChain(ctx.config);
-        const candidates = await readEffectiveBotModelChain(ctx.config);
+        const rawCandidates = await readEffectiveBotModelChain(ctx.config);
+        const candidates = rawCandidates.map((candidate) => {
+          if (!candidate.modelGroup) return candidate;
+          let modelGroupName: string | undefined;
+          try {
+            modelGroupName = findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: candidate.modelGroup })?.name;
+          } catch {}
+          return modelGroupName ? { ...candidate, modelGroupName } : candidate;
+        });
         const privateConversation = ctx.canonicalSessionId === input.callerSessionId && !ctx.remoteHostId;
         const conversations: BotControlState['conversations'] = {
           scope: 'local',

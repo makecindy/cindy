@@ -72,7 +72,7 @@ import {
 import type { RouteStrategy } from '../../../shared/routeStrategy';
 import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
-import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -736,12 +736,28 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
     next.splice(to, 0, item!);
     return next;
   });
+  const hasSources = route.sources.length > 0;
   return (
     <SettingsPageScope>
       <div data-testid="model-groups-source-route" data-source-route={route.id} className="flex min-w-0 flex-col">
         <SettingsPageHeader
-          title={route.name}
+          title={route.auto ? route.name : (
+            <EditableRouteTitle
+              key={route.id}
+              value={route.name}
+              label={t('modelGroups.settings.name')}
+              hint={t('modelGroups.settings.nameHint')}
+              onCommit={(name) => patchOwn((current) => ({ ...current, name }))}
+            />
+          )}
           description={route.auto && !route.hidden ? t('modelGroups.sources.note') : undefined}
+          action={!route.auto && onSwitchToModel && hasSources ? (
+            <RouteTypeSelect
+              value="provider"
+              disabled={switchingKind}
+              onSelect={(next, fromKeyboard) => { if (next === 'model') onSwitchToModel(fromKeyboard); }}
+            />
+          ) : undefined}
           onBack={onBack}
           backLabel={t('modelGroups.settings.back')}
         />
@@ -758,7 +774,7 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
           </SettingsSection>
         )}
         {(!route.auto || !route.hidden) && <div className="mt-6 flex min-w-0 flex-col gap-9">
-          {!route.auto && onSwitchToModel && (
+          {!route.auto && onSwitchToModel && !hasSources && (
             <RouteTypeSection
               value="provider"
               disabled={switchingKind}
@@ -768,10 +784,6 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
           )}
           <SettingsSection>
             <SettingsCard>
-              {!route.auto && (
-                <RouteNameRow key={route.id} value={route.name} label={t('modelGroups.settings.name')} hint={t('modelGroups.settings.nameHint')}
-                  onCommit={(name) => patchOwn((current) => ({ ...current, name }))} />
-              )}
               <SettingsRow
                 title={t('modelGroups.settings.pick')}
                 hint={t(`modelGroups.strategy.${route.strategy}.hint`)}

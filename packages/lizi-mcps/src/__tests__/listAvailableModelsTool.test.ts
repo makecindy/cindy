@@ -182,4 +182,65 @@ describe('list_available_models tool', () => {
       model_groups: [{ id: 'frontline', name: '前沿', strategy: 'order', sources: 3 }],
     });
   });
+
+  // 2026-12-02 回归：custom_routes 与 selection_guidance 必须排在普通具体模型之前，且与 merged_provider_routes 清晰分离。
+  // 生产入口：registerListAvailableModelsTool；最小输入：同时含 customRoutes、mergedProviderRoutes 与 codex 的宿主回包；tier: unit。
+  it('surfaces custom_routes and selection_guidance before concrete models and separates merged_provider_routes', async () => {
+    const listAvailableModels = vi.fn().mockResolvedValue({
+      ok: true as const,
+      agentDeviceId: null,
+      customRoutes: [
+        {
+          id: 'expert',
+          name: '专家',
+          note: '复杂架构与疑难排障',
+          models: ['Claude Opus 4.6', 'GPT-5.4'],
+          effort: 'high',
+          strategy: 'expiring',
+          sources: 2,
+          available: true,
+        },
+      ],
+      mergedProviderRoutes: [
+        {
+          id: 'auto:anthropic::claude-opus-4-6',
+          name: 'Claude Opus 4.6',
+          parentName: 'Anthropic',
+          strategy: 'expiring',
+          sources: 2,
+        },
+      ],
+      codex: [{ id: 'gpt-5.4', label: 'GPT-5.4', providers: [{ id: 'openai', name: 'OpenAI' }] }],
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerListAvailableModelsTool(registry, { listAvailableModels });
+
+    const payload = parse(await registry.call('list_available_models', {}));
+    const keys = Object.keys(payload);
+    expect(keys.indexOf('custom_routes')).toBeGreaterThan(-1);
+    expect(keys.indexOf('custom_routes')).toBeLessThan(keys.indexOf('codex'));
+    expect(keys.indexOf('selection_guidance')).toBeLessThan(keys.indexOf('codex'));
+    expect(payload.custom_routes).toEqual([
+      {
+        id: 'expert',
+        name: '专家',
+        note: '复杂架构与疑难排障',
+        models: ['Claude Opus 4.6', 'GPT-5.4'],
+        effort: 'high',
+        strategy: 'expiring',
+        sources: 2,
+        available: true,
+      },
+    ]);
+    expect(payload.merged_provider_routes).toEqual([
+      {
+        id: 'auto:anthropic::claude-opus-4-6',
+        name: 'Claude Opus 4.6',
+        parent_name: 'Anthropic',
+        strategy: 'expiring',
+        sources: 2,
+      },
+    ]);
+    expect(payload.model_groups).toBeUndefined();
+  });
 });

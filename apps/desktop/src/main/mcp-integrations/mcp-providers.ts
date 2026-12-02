@@ -205,7 +205,6 @@ import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
 import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
-import { readModelGroupsConfig } from '../model-groups/store.js';
 
 export interface DesktopMcpProvidersDeps {
   askUserQuestionAsync?: XdtHelperMcpDeps['askUserQuestionAsync'];
@@ -818,8 +817,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           );
         },
       },
-      // 运行位置与模型:与协同 Worker 的 list_available_models 同一份 host 实现。
-      // 本机还列出用户的模型组(模式)，定时任务的 modelGroup 传其 id(model-groups.md §6.3)。
+      // 运行位置与模型:与协同 Worker 的 list_available_models 同一份 host 实现（本机已包含 customRoutes / mergedProviderRoutes）。
       listModels: wrap(async (s, params) => {
         const result = await s.listAvailableModels(params);
         if (!result.ok) return result;
@@ -829,13 +827,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const pluginEngines = pluginEngineDescriptors(remoteEngines);
           return pluginEngines.length > 0 ? { ...result, pluginEngines } : result;
         }
-        const modelGroups = readModelGroupsConfig().routes.map((route) => ({
-          id: route.id,
-          name: route.name,
-          strategy: route.strategy,
-          sources: route.candidates.filter((candidate) => !candidate.off).length,
-        }));
-        return modelGroups.length > 0 ? { ...result, modelGroups } : result;
+        return result;
       }),
       logger: createLogger('mcp/cindy_scheduler'),
     },
@@ -1620,17 +1612,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         agentDeviceId,
       }) => {
         if (!targetSessionId && device && device !== 'local' && device !== getDeviceId()) {
-          if (modelGroup !== undefined) {
-            return {
-              ok: false,
-              errorCode: 'UNSUPPORTED_CAPABILITY',
-              message: 'model_group 仅支持在本机新建任务时使用，暂不支持搭配跨电脑 device。',
-            };
-          }
           // Checked here so a malformed baseline fails without contacting the other computer;
           // the destination checks again.
           const checkedBaseRef = checkWorktreeBaseRefArg(baseRef, useWorktree);
           if (!checkedBaseRef.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: checkedBaseRef.message };
+          if (
+            modelGroup !== undefined
+            && (agentKind !== undefined || model !== undefined || providerId !== undefined || agentDeviceId !== undefined)
+          ) {
+            return {
+              ok: false,
+              errorCode: 'INVALID_ARGS',
+              message: 'model_group 不能与 agent_kind / model / provider_id / provider_device_id 同时提供。',
+            };
+          }
           if (providerId !== undefined && agentKind !== 'acp')
             return { ok: false, errorCode: 'INVALID_ARGS', message: 'provider_id 仅支持本机供应商连接；远程新建任务时仅用于插件引擎(agent_kind="acp")。' };
           if (agentKind === 'acp') {
@@ -1660,6 +1655,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               recordCreation = await captureBotCreatedTaskResponsibility(dispatcherSessionId, { remoteDeviceId: device });
               return { title: title?.trim() || undefined, projectDir, workingDir,
                 useWorktree, ...(baseRef !== undefined ? { baseRef } : {}),
+                ...(modelGroup !== undefined ? { modelGroup } : {}),
                 agentKind, ...(agentKind === 'acp' && providerId ? { providerId } : {}), model, effort, fast, agentDeviceId,
                 permissionMode: permissionModeOrAsk(source.permissionMode) };
             },
@@ -1891,7 +1887,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const guard = async () => {
             await assertCurrent();
             if (input.operation === 'set' || input.operation === 'provider' || input.operation === 'connection' ||
-                (input.operation === 'mediaGuide' && input.change.action === 'save')) await assertTaskActionCurrent();
+                (input.operation === 'mediaGuide' && input.change.action === 'save') ||
+                (input.operation === 'customRoutes' && input.change.action === 'setNote')) await assertTaskActionCurrent();
           };
           return manageAppModels(input, guard, async (name, endpoints, lifetime) => {
             await guard();
@@ -2022,7 +2019,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             return deps.botCapabilities.models({ callerSessionId });
           }
           await assertCurrent();
-          return { ok: true as const, ...await inspectAppDefaultModel() };
+          return { ok: true as const, ...await inspectAppDefaultModel({ includeCustomRoutes: true }) };
         }),
         setDefaultModel: ({ callerSessionId, id, effort, fastMode }) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
           const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';

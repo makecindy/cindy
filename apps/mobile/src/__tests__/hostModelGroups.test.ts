@@ -30,6 +30,7 @@ import {
   buildHostModelGroupRouteNote,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
+  hostModelGroupHint,
   markHostModelGroupsStale,
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
@@ -717,4 +718,18 @@ it.each([
   } else {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
   }
+});
+
+// 2026-12-02 回归：手机端透传自定义路由 note（去控制字符、上限 300 字），并在副标题中展示单行说明。
+it('sanitizes custom route note on mobile and includes flattened note in hostModelGroupHint', () => {
+  const groups = parseCompanionModelGroups({
+    routes: [
+      { id: 'expert', name: '专家', note: '  复杂架构\x00设计\n疑难排障  ', strategy: 'expiring', candidates: [{ id: '1' }, { id: '2' }] },
+      { id: 'long', name: '长备注', note: 'x'.repeat(400), strategy: 'order', candidates: [] },
+    ],
+  }) ?? [];
+  expect(groups[0]?.note).toBe('复杂架构设计\n疑难排障');
+  expect(groups[1]?.note?.length).toBe(300);
+  const hint = hostModelGroupHint(groups[0]!, ((key: string) => key) as unknown as Parameters<typeof hostModelGroupHint>[1]);
+  expect(hint).toContain('复杂架构设计 疑难排障');
 });

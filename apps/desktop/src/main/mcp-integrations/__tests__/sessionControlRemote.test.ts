@@ -384,6 +384,60 @@ describe('createRemoteSessionControl', () => {
       errorCode: 'HOST_NOT_READY',
     });
   });
+
+  // 2026-12-02 回归：跨电脑 set_session_runtime(model_group) 由 sessionControlModelGroup: 1 能力位门控，
+  // 旧端缺该能力位时直接返回 REMOTE_UNSUPPORTED，不发送写入也不静默降级。
+  it('gates remote set_session_runtime(modelGroup) on sessionControlModelGroup capability', async () => {
+    const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1 } };
+      }
+      throw new Error('old peer should not receive set-runtime');
+    });
+    const oldRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: oldInvoke,
+    });
+    expect(await oldRemote.setSessionRuntime({
+      deviceId: 'old-mac',
+      sessionId: 's1',
+      expectedGeneration: 3,
+      patch: { modelGroup: 'expert' },
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldInvoke).toHaveBeenCalledTimes(1);
+
+    const newInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; patch?: { modelGroup?: string } };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1, sessionControlModelGroup: 1 } };
+      }
+      expect(req.patch).toMatchObject({ modelGroup: 'expert', effort: 'high' });
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          status: 'applied',
+          generation: 4,
+          modelGroup: 'expert',
+          effectiveProfile: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', effort: 'high', fastMode: false },
+          pendingMutation: null,
+        },
+      };
+    });
+    const newRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: newInvoke,
+    });
+    expect(await newRemote.setSessionRuntime({
+      deviceId: 'new-mac',
+      sessionId: 's1',
+      expectedGeneration: 3,
+      patch: { modelGroup: 'expert', effort: 'high' },
+    })).toMatchObject({ ok: true, status: 'applied', generation: 4, modelGroup: 'expert' });
+    expect(newInvoke).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('runSubscriptionUsageRequest', () => {

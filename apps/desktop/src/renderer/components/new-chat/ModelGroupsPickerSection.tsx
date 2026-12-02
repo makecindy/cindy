@@ -104,6 +104,8 @@ export function isModelGroupSelected(active: ModelGroupSelection | null | undefi
 interface PickerRow {
   selection: ModelGroupSelection;
   name: string;
+  /** 用户写的用途说明（单行截断展示，也参与搜索匹配）。 */
+  note?: string;
   hint: string;
   /** 不含静态推理强度的副标题（来源数 · 选法），行尾显示实时强度按钮时避免副标题与之冲突。 */
   hintWithoutEffort: string;
@@ -128,9 +130,11 @@ export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunctio
       t('modelGroups.sourceCount', { count: route.candidates.length }),
       t(`modelGroups.strategy.${route.strategy}.title`),
     ];
+    const note = !route.parent && route.note ? route.note.replace(/\s+/g, ' ').trim() : undefined;
     return {
       selection: { type: 'route', id: route.id, ...(deviceId ? { deviceId } : {}) },
       name: route.name,
+      ...(note ? { note } : {}),
       hint: [...baseParts, effortLabel].filter(Boolean).join(' · '),
       hintWithoutEffort: baseParts.filter(Boolean).join(' · '),
       ...(effortLabel ? { effortLabel } : {}),
@@ -141,7 +145,7 @@ export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunctio
 
 function matches(rows: readonly PickerRow[], query: string): PickerRow[] {
   const needle = query.trim().toLowerCase();
-  return needle ? rows.filter((row) => `${row.name} ${row.hint}`.toLowerCase().includes(needle)) : [...rows];
+  return needle ? rows.filter((row) => `${row.name} ${row.note ?? ''} ${row.hint}`.toLowerCase().includes(needle)) : [...rows];
 }
 
 /** 搜索命中了几行；面板用它判断搜索有没有结果。 */
@@ -370,6 +374,15 @@ export function ModelGroupsPickerSection({
                 {rowSubtitle && (
                   <div title={rowSubtitle} className="min-w-0 max-w-[36ch] truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]">
                     {rowSubtitle}
+                  </div>
+                )}
+                {row.note && (
+                  <div
+                    data-model-group-note
+                    title={row.note}
+                    className="min-w-0 max-w-[36ch] truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-tertiary)]"
+                  >
+                    {row.note}
                   </div>
                 )}
               </div>
