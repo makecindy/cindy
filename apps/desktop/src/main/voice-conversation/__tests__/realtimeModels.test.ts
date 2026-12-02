@@ -76,6 +76,7 @@ it.each([
     protocol: 'qwen-audio-realtime',
     url: `${expected}?model=${selected.modelId}`,
     headers: { authorization: 'Bearer test-only-key' },
+    diagnostics: { provider: 'dashscope', requestedModel: selected.modelId, credentialSource: 'byok' },
   });
   expect(deps.readKey).toHaveBeenCalledWith('byok', 'codex');
   expect(JSON.stringify(realtimeModels(deps))).not.toContain('test-only-key');
@@ -225,6 +226,7 @@ it('offers GLM Flash only from ordinary China API discovery and binds the model 
   expect(resolveRealtimeConnection(deps, { ...selected, modelId: id })).toEqual({
     protocol: 'glm-realtime', url: 'wss://open.bigmodel.cn/api/paas/v4/realtime',
     headers: { authorization: 'Bearer test-only-key' },
+    diagnostics: { provider: 'zhipu', requestedModel: id, credentialSource: 'byok' },
   });
   expect(realtimeModels(fixture(base, { id }).deps)).toEqual([]);
   for (const wrong of ['https://proxy.example', 'https://open.bigmodel.cn/api/coding/paas/v4']) {
@@ -312,6 +314,7 @@ it('exposes the dedicated cindy/realtime and cindy/realtime-pro aliases without 
     protocol: 'openai-realtime',
     url: 'wss://gateway.test/v1/realtime?model=cindy%2Frealtime',
     headers: { authorization: 'Bearer gateway-realtime-key' },
+    diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_MODEL_ID, credentialSource: 'gateway' },
   });
   expect(
     resolveRealtimeConnection(deps, {
@@ -323,6 +326,7 @@ it('exposes the dedicated cindy/realtime and cindy/realtime-pro aliases without 
     protocol: 'openai-realtime',
     url: 'wss://gateway.test/v1/realtime?model=cindy%2Frealtime-pro',
     headers: { authorization: 'Bearer gateway-realtime-key' },
+    diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_PRO_MODEL_ID, credentialSource: 'gateway' },
   });
   expect(
     realtimeModels({ ...deps, disabled: (p, id) => p === 'xd' && id === CINDY_REALTIME_MODEL_ID }).map(m => m.id),
@@ -464,6 +468,7 @@ it.each([
     protocol: 'openai-realtime',
     url: expectedUrl,
     headers: { authorization: 'Bearer gateway-realtime-key' },
+    diagnostics: { provider: 'xd', requestedModel: 'gpt-realtime-mini', credentialSource: 'gateway' },
   });
   expect(credentials).toEqual({ baseUrl, apiKey: 'gateway-realtime-key' });
 });

@@ -26,7 +26,34 @@ export type RealtimeConnection = {
   url: string;
   headers: Record<string, string>;
   protocol: RealtimeProtocol;
+  diagnostics?: {
+    provider: 'xd' | 'openai' | 'dashscope' | 'zhipu' | 'custom';
+    requestedModel: string;
+    credentialSource: 'gateway' | 'byok';
+  };
 };
+
+const OFFICIAL_REALTIME_PROVIDERS = {
+  'openai-realtime': 'openai',
+  'qwen-audio-realtime': 'dashscope',
+  'glm-realtime': 'zhipu',
+} as const;
+
+// Only checked-in IDs can reach the log, including GLM Flash which is verified
+// through the provider discovery flow rather than the bundled model registry.
+const PUBLIC_REALTIME_MODEL_IDS = new Set([
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_REALTIME_PRO_MODEL_ID,
+  GLM_REALTIME_FLASH,
+  ...(BUNDLED_CATALOG.modelRegistry?.baseModels ?? [])
+    .filter((model) => model.defaults.mode === 'realtime')
+    .flatMap((model) => [model.id, ...model.aliases]),
+]);
+
+function publicRealtimeModelId(id: string): string {
+  return PUBLIC_REALTIME_MODEL_IDS.has(id) ? id : 'custom';
+}
+
 function apiBase(raw: string): URL | undefined {
   try {
     const url = new URL(raw);
@@ -87,6 +114,11 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
             url: realtimeSocketUrl(base, id, 'openai-realtime'),
             headers: realtimeHeaders(apiKey),
             protocol: 'openai-realtime',
+            diagnostics: {
+              provider: 'xd',
+              requestedModel: publicRealtimeModelId(id),
+              credentialSource: 'gateway',
+            },
           },
         });
       };
@@ -204,7 +236,16 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
               agent === media.sourceAgent ? media.defaultEnabled : configured.defaultEnabled,
             ),
           },
-          connection: protocol ? { url: realtimeSocketUrl(voiceBase, media.id, fixed), headers, protocol } : undefined,
+          connection: protocol ? {
+            url: realtimeSocketUrl(voiceBase, media.id, fixed),
+            headers,
+            protocol,
+            diagnostics: {
+              provider: fixed ? OFFICIAL_REALTIME_PROVIDERS[fixed] : 'custom',
+              requestedModel: publicRealtimeModelId(media.id),
+              credentialSource: 'byok',
+            },
+          } : undefined,
         });
       }
     }
