@@ -10,6 +10,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
 import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../../botCompletionWakeDiagnostics';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
 import type { RemoteAgentKind } from '@cindy/device-link';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -168,6 +169,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   const none = async () => undefined;
   const query = { from: () => query, where: () => query, limit: async () => [] };
   const bindings = {
+    isBotCompletionWakeClientId, recordBotCompletionWakeDelivery,
     getDbClient: () => ({ drizzle: { select: () => query } }),
     botSessionLinks: {}, eq: noop, isShadowedCompanionSession: () => false, isCompanionShadowed: noop,
     assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false,
