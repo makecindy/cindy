@@ -476,7 +476,7 @@
     "enterModel": "モデルを入力してください。",
     "modelLoading": "モデルを読み込み中…",
     "pluginEngineUnavailable": "元のエンジンは利用できません",
-    "pluginEngineUnavailableHint": "元のエンジンは利用できません。タップしてモデルを選び直してください。",
+    "pluginEngineUnavailableHint": "元のエンジンは利用できません。モデルボタンをタップして選び直してください。",
     "pluginEngineUnavailableGoal": "元のエンジンは利用できません。このパネルを閉じてモデルを選び直してください。",
     "enterFirstMessageOrAttachment": "最初のメッセージを入力するか、添付を追加してください。",
     "noSessionIdReturned": "リモートのパソコンで新しいセッションが作成されたか確認できません。再同期して確認してください。",

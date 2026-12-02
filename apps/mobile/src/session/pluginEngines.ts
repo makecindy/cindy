@@ -1323,15 +1323,13 @@ export function setCachedControlledPluginEngines(
   agentDeviceId: string,
   engines: MobilePluginEngine[],
   supported: boolean,
-): void {
+): boolean {
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
   const previous = controlledCache.get(key);
-  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) {
-    publish();
-    return;
-  }
+  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return false;
   controlledCache.set(key, { engines: engines.length ? engines : EMPTY_ENGINES, supported });
   publish();
+  return true;
 }
 
 export function getCachedControlledPluginEngines(
@@ -1432,6 +1430,9 @@ export function loadControlledPluginEngines(
     return Promise.resolve();
   }
   const startGen = controlledReadGen(controlledDeviceId, agentDeviceId);
+  // Same as the local read: only a read that answers an invalidation settles the source,
+  // and an identical list still has to tell subscribers that the catalogue caught up.
+  const answersInvalidation = startGen > (controlledSourceLoadedGen.get(key) ?? 0);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{
     op: 'read',
     agentDeviceId,
@@ -1448,7 +1449,8 @@ export function loadControlledPluginEngines(
         deviceName: options?.deviceName,
         favoriteSource: options?.favoriteSource,
       });
-      setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, offered, true);
+      const published = setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, offered, true);
+      if (!published && answersInvalidation && currentGen === startGen) publish();
     })
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
@@ -1608,18 +1610,13 @@ function sameEngines(a: readonly MobilePluginEngine[], b: readonly MobilePluginE
 export const pluginUsageReader = createPluginHarnessUsageReader();
 
 /** 读到的列表写进缓存；内容没变不通知。 */
-export function setCachedPluginEngines(deviceId: string, engines: MobilePluginEngine[], supported: boolean): void {
+export function setCachedPluginEngines(deviceId: string, engines: MobilePluginEngine[], supported: boolean): boolean {
   const previous = cache.get(deviceId);
-  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) {
-    // The read that produced this identical answer is still news: an invalidation asked
-    // for it, and subscribers waiting on a settled catalogue (recovered drafts) only see
-    // the generation catch up here. Staying silent would keep them on "loading".
-    publish();
-    return;
-  }
+  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return false;
   pluginUsageReader.retainReportingEngines(getMobileAuthOwner(), deviceId, supported ? engines : []);
   cache.set(deviceId, { engines: engines.length ? engines : EMPTY_ENGINES, supported });
   publish();
+  return true;
 }
 
 export function getCachedPluginEngines(deviceId: string | null | undefined): readonly MobilePluginEngine[] {
@@ -1861,11 +1858,16 @@ export function loadPluginEngines(
   const existing = inFlight.get(deviceId);
   if (existing) return existing;
   const startGen = deviceInvalidationGen.get(deviceId) ?? 0;
+  // This read answers an invalidation when the pushed generation is ahead of the one the
+  // cache was loaded at. Such a read settles the catalogue even when it returns the same
+  // list, and subscribers waiting on that settlement only learn about it here.
+  const answersInvalidation = startGen > (deviceLoadedGen.get(deviceId) ?? 0);
   const run = reader.listPluginEngines()
     .then((engines) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
       deviceLoadedGen.set(deviceId, Math.max(deviceLoadedGen.get(deviceId) ?? 0, startGen));
-      setCachedPluginEngines(deviceId, engines, true);
+      const published = setCachedPluginEngines(deviceId, engines, true);
+      if (!published && answersInvalidation && (deviceInvalidationGen.get(deviceId) ?? 0) === startGen) publish();
     })
     .catch(() => {
       // 旧电脑没有这个 channel，或读失败：保留已读到的列表与失效标记以便下次重试。
