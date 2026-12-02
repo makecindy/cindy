@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
+import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -97,6 +98,9 @@ const USAGE_FRESH_MS = 60_000;
 /** New assignment waits this long for every candidate's sign-in read, like the built-in pool. */
 const SELECTION_READ_BUDGET_MS = 2_000;
 
+/** Minimum remaining quota across all live matching windows before clearing a stale model limit cooldown. */
+const USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT = 5;
+
 interface StatusSnapshot {
   status: GhostHarnessAccountStatus | null;
   /** The plugin could not answer (busy, timed out, not running): not proof of a sign-out. */
@@ -128,6 +132,8 @@ interface RuntimeState {
   /** 「按权重」的计数，键与 lastPicked 相同。只在内存里，重启后重新开始。 */
   weightCounters: Map<string, Map<string, number>>;
   cooling: Map<string, Record<string, number>>;
+  /** When each in-session cooling scope was recorded, so stale cached usage cannot clear a newer limit. */
+  coolingRecordedAt: Map<string, Record<string, number>>;
   logins: Map<string, LoginState>;
 }
 
@@ -148,6 +154,7 @@ function currentRuntime(): RuntimeState {
       lastPicked: new Map(),
       weightCounters: new Map(),
       cooling: new Map(),
+      coolingRecordedAt: new Map(),
       logins: new Map(),
     };
     try {
@@ -353,6 +360,15 @@ async function readStatus(
     if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
       || needsVerification(previous) !== needsVerification(snapshot)))
       changed(ref.engineKey);
+    // Signing out or hitting a verification challenge invalidates any preserved quota snapshot.
+    const lostAccess = !snapshot.failed && (snapshot.status?.state === 'signed-out' || needsVerification(snapshot));
+    if (lostAccess && (snapshot.status?.state === 'signed-out' || state.usage.get(key)?.usage)) {
+      invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+      if (state.usage.get(key)?.usage) {
+        state.usage.set(key, { usage: null, at: Date.now() });
+        changed(ref.engineKey, 'usage');
+      }
+    }
     // Verified in the browser: the quota the plugin could not read before is readable now.
     if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')
       void (async () => {
@@ -424,6 +440,7 @@ async function readUsage(
       const readAt = Date.now();
       state.usage.set(key, { usage, at: readAt });
       if (JSON.stringify(cached?.usage ?? null) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
+      if (usage?.windows?.length) reconcileCoolingWithUsage(state, ref.engineKey, accountId, usage, readAt);
       // The plugin learns that an account needs verification (or no longer does) from reading its
       // quota. A status asked before this read ended cannot know: when the quota first appears or
       // goes away and the status disagrees, ask again, so a new account shows its verification step
@@ -477,6 +494,56 @@ function persistCooling(state: RuntimeState, engineKey: string, accountId: strin
   const scopes = state.cooling.get(accountKey(engineKey, accountId));
   if (!scopes) return;
   void writePluginEngineAccountCooling({ [engineKey]: { [accountId]: scopes } });
+}
+
+/**
+ * Clears obsolete model-level usage-limit cooldowns once a fresh quota snapshot shows clear
+ * headroom across every live window governing that scope (e.g. provider reset quota early).
+ * Account-wide (`''`) cooldowns are left untouched because they also cover auth/overload errors.
+ */
+function reconcileCoolingWithUsage(
+  state: RuntimeState,
+  engineKey: string,
+  accountId: string,
+  usage: GhostHarnessUsage,
+  now: number,
+): void {
+  const key = accountKey(engineKey, accountId);
+  const scopes = currentCooling(state.cooling.get(key), now);
+  const entries = Object.entries(scopes);
+  if (!entries.length) return;
+  const liveWindows = (usage.windows ?? []).filter(window => window.resetsAt === undefined || window.resetsAt > now);
+  if (!liveWindows.length) return;
+  const recorded = state.coolingRecordedAt.get(key);
+  const cleared: string[] = [];
+  for (const [scope] of entries) {
+    if (!scope) continue;
+    const recordedAt = recorded?.[scope];
+    if (recordedAt !== undefined && usage.updatedAt <= recordedAt) continue;
+    let matching: typeof liveWindows;
+    if (scope.startsWith('model:')) {
+      const modelId = scope.slice('model:'.length);
+      matching = liveWindows.filter(window => !window.models || window.models.includes(modelId));
+    } else if (scope.startsWith('claude:')) {
+      const family = scope.slice('claude:'.length);
+      matching = liveWindows.filter(window => !window.models || window.models.some(m => claudeModelFamily(m) === family));
+    } else {
+      continue;
+    }
+    if (matching.length > 0 && matching.every(window => window.remainingPercent >= USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT)) {
+      cleared.push(scope);
+    }
+  }
+  if (!cleared.length) return;
+  for (const scope of cleared) {
+    delete scopes[scope];
+    if (recorded) delete recorded[scope];
+  }
+  if (Object.keys(scopes).length > 0) state.cooling.set(key, scopes);
+  else state.cooling.delete(key);
+  if (recorded && Object.keys(recorded).length === 0) state.coolingRecordedAt.delete(key);
+  void clearPluginEngineAccountCooling(engineKey, accountId, cleared);
+  changed(engineKey);
 }
 
 /** Signed in, but the provider wants the account verified in a browser before it can be used. */
@@ -802,7 +869,15 @@ export async function acquirePluginEngineAccount(
       const previous = scopes[scope] ?? 0;
       delete scopes[scope];
       scopes[scope] = Math.max(previous, until);
-      state.cooling.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
+      const trimmed = Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP));
+      state.cooling.set(key, trimmed);
+      const prevRecorded = state.coolingRecordedAt.get(key) ?? {};
+      const nextRecorded: Record<string, number> = {};
+      for (const keptScope of Object.keys(trimmed)) {
+        if (keptScope === scope) nextRecorded[keptScope] = now;
+        else if (prevRecorded[keptScope] !== undefined) nextRecorded[keptScope] = prevRecorded[keptScope];
+      }
+      state.coolingRecordedAt.set(key, nextRecorded);
       persistCooling(state, engineKey, selected);
       // A sign-in failure means the plugin's last status is stale.
       if (decision.cause === 'auth') state.status.delete(key);
@@ -1406,6 +1481,7 @@ export async function runPluginEngineAccountCommand(
           : { ...entry, reloginIdentity: undefined, ...(identity ? { lastConfirmedIdentity: identity } : {}) }),
       }));
       state.cooling.delete(accountKey(ref.engineKey, account.id));
+      state.coolingRecordedAt.delete(accountKey(ref.engineKey, account.id));
       void clearPluginEngineAccountCooling(ref.engineKey, account.id);
       return readPluginEnginePoolView(command.providerId);
     }
@@ -1428,6 +1504,7 @@ export async function runPluginEngineAccountCommand(
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
       state.cooling.delete(accountKey(ref.engineKey, command.accountId));
+      state.coolingRecordedAt.delete(accountKey(ref.engineKey, command.accountId));
       void clearPluginEngineAccountCooling(ref.engineKey, command.accountId);
       return readPluginEnginePoolView(command.providerId);
     }

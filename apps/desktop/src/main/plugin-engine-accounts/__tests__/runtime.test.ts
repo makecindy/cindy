@@ -39,9 +39,10 @@ const h = vi.hoisted(() => ({
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
   status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
-  usage: new Map<string, { updatedAt: number; windows?: Array<{ label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number }> } | null>(),
+  usage: new Map<string, { updatedAt: number; windows?: Array<{ label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number; models?: string[] }> } | null>(),
   login: vi.fn(),
   invalidateUsage: vi.fn(),
+  clearCooling: vi.fn(async () => undefined),
   harnesses: [] as Array<Record<string, unknown>>,
 }));
 
@@ -79,7 +80,7 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
   writePluginEngineAccountCooling: async (next: Record<string, Record<string, unknown>>) => {
     for (const [engine, members] of Object.entries(next)) h.cooling[engine] = { ...h.cooling[engine], ...members };
   },
-  clearPluginEngineAccountCooling: async () => undefined,
+  clearPluginEngineAccountCooling: h.clearCooling,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses }),
@@ -94,6 +95,7 @@ const {
   acquirePluginEngineAccount,
   listPluginEnginePoolSources,
   readPluginEnginePoolAccountUsages,
+  readPluginEnginePoolView,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   runPluginEngineAccountCommand,
@@ -125,6 +127,7 @@ beforeEach(async () => {
   h.status.clear();
   h.login.mockReset();
   h.invalidateUsage.mockReset();
+  h.clearCooling.mockReset();
   h.harnesses = [{ key: ENGINE, ghostId: 'dsh-plugin', harnessId: 'dsh', name: 'DSH', protocol: 'acp',
     availability: { state: 'available' }, accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } }];
   resetPluginEngineAccountsRuntimeForTests();
@@ -802,6 +805,98 @@ describe('plugin engine account pool', () => {
     const lease = await acquirePluginEngineAccount(PROVIDER, keys.model, ['task:remote-t1'], { resuming: false });
     expect(lease?.accountId).toBe(B);
     lease?.release();
+  });
+
+  // 2026-12-02 user report (unit): a persisted multi-day model cooldown kept an Antigravity account
+  // idle even after fresh /usage showed 100% remaining quota. Minimal input: persisted + in-session
+  // model cooldowns, stale vs fresh usage snapshots, low-headroom vs recovered windows, and an
+  // account-wide cooldown. Observable: stale model cooldown clears and account becomes selectable;
+  // stale snapshots, low headroom, and account-wide cooldowns stay protected.
+  it('clears obsolete model cooldowns when fresh quota shows headroom, while keeping stale/low-headroom/account-wide cooldowns', async () => {
+    const now = Date.now();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    // Persisted model cooldown loaded on startup + an account-wide cooldown on B.
+    h.cooling = {
+      [ENGINE]: {
+        [A]: { 'model:gemini-4-neon': now + 86_400_000, 'claude:opus': now + 86_400_000 },
+        [B]: { '': now + 120_000 },
+      },
+    };
+    resetPluginEngineAccountsRuntimeForTests();
+    h.usage.set(A, {
+      updatedAt: now + 1_000,
+      windows: [
+        { label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] },
+        { label: 'Gemini · weekly', remainingPercent: 100, resetsAt: now + 604_800_000, models: ['gemini-4-neon'] },
+        // Low headroom (< 5%) on Claude must NOT clear the Claude cooldown.
+        { label: 'Claude · weekly', remainingPercent: 2, resetsAt: now + 86_400_000, models: ['claude-opus-5-5'] },
+      ],
+    });
+    h.usage.set(B, {
+      updatedAt: now + 1_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] }],
+    });
+
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon']);
+    // Account-wide cooldown on B (auth/overload) is never cleared by usage.
+    expect(h.clearCooling).not.toHaveBeenCalledWith(ENGINE, B, expect.anything());
+    expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: true }),
+      expect.objectContaining({ id: B, usable: false }),
+    ]));
+    // Low-headroom Claude scope remains cooled.
+    expect(listPluginEnginePoolSources(PROVIDER, 'claude-opus-5-5')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: false }),
+    ]));
+
+    // An in-session limit cooldown must NOT be cleared by an older cached usage snapshot.
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['task:t1']);
+    expect(lease?.accountId).toBe(A);
+    const limitAt = Date.now();
+    lease!.observeFailure({ message: 'used up', usageLimit: true, usageResetAt: limitAt + 3_600_000 }, 'gemini-4-neon', 'run');
+    lease!.release();
+    h.clearCooling.mockClear();
+    h.usage.set(A, {
+      updatedAt: limitAt - 5_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: limitAt + 3_600_000, models: ['gemini-4-neon'] }],
+    });
+    // Force a fresh read returning a stale cached snapshot (updatedAt <= limitAt): must NOT clear.
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.clearCooling).not.toHaveBeenCalled();
+    expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: false }),
+    ]));
+    // Once a truly newer snapshot (updatedAt > limitAt) reports restored quota, the cooldown clears.
+    h.usage.set(A, {
+      updatedAt: limitAt + 5_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: limitAt + 3_600_000, models: ['gemini-4-neon'] }],
+    });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon']);
+    expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: true }),
+    ]));
+  });
+
+  // 2026-12-02 (unit): when pluginHarnesses preserves the last valid quota across transient null
+  // probes, signing out or hitting a verification challenge must invalidate that preserved quota
+  // immediately on status read.
+  it('invalidates cached quota when a signed-in account signs out or requires verification', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 80 }] });
+    const before = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(before.accounts.find(account => account.id === A)?.usage).toEqual({
+      plugin: expect.objectContaining({ windows: [expect.objectContaining({ remainingPercent: 80 })] }),
+    });
+    h.invalidateUsage.mockClear();
+
+    h.status.set(A, { state: 'signed-out' });
+    const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
+    expect(after.accounts.find(account => account.id === A)).toMatchObject({ status: 'signed-out' });
+    expect(after.accounts.find(account => account.id === A)?.usage).toBeUndefined();
   });
 });
 

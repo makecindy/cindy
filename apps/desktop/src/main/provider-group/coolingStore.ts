@@ -167,11 +167,26 @@ export function writePluginEngineAccountCooling(cooling: ProviderGroupPersistedC
   return updatePluginEngineCooling(current => mergeCooling(current, cooling));
 }
 
-/** 重新登录成功或移除账号时只清这个账号。 */
-export function clearPluginEngineAccountCooling(engineKey: string, accountId: string): Promise<void> {
+/** 重新登录成功、移除账号或确认配额已恢复时清除该账号的全部或指定冷却范围。 */
+export function clearPluginEngineAccountCooling(
+  engineKey: string,
+  accountId: string,
+  scopes?: readonly string[],
+): Promise<void> {
   return updatePluginEngineCooling(current => {
-    const next = { ...current, [engineKey]: { ...current[engineKey] } };
-    delete next[engineKey][accountId];
+    const members = current[engineKey];
+    if (!members || !(accountId in members)) return current;
+    const nextMembers = { ...members };
+    if (!scopes) {
+      delete nextMembers[accountId];
+    } else {
+      const existing = currentCooling(members[accountId], Date.now());
+      for (const scope of scopes) delete existing[scope];
+      if (Object.keys(existing).length > 0) nextMembers[accountId] = existing;
+      else delete nextMembers[accountId];
+    }
+    const next = { ...current, [engineKey]: nextMembers };
+    if (Object.keys(nextMembers).length === 0) delete next[engineKey];
     return next;
   });
 }

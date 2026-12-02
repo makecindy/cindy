@@ -53,11 +53,11 @@ export const ADAPTIVE_QUOTA_TIERS = {
   },
   /** 插件提供的 ACP 引擎（如 Antigravity / DSH 等外部 CLI 封装）。 */
   pluginHarness: {
-    activeThrottleMs: 5 * 60_000,
-    idleThrottleMs: 60 * 60_000,
-    resetMinIntervalMs: 5 * 60_000,
+    activeThrottleMs: 3 * 60_000,
+    idleThrottleMs: 30 * 60_000,
+    resetMinIntervalMs: 3 * 60_000,
     failureBackoffInitialMs: 5 * 60_000,
-    failureBackoffMaxMs: 60 * 60_000,
+    failureBackoffMaxMs: 30 * 60_000,
   },
   /** 官方第一方 API 余额/套餐查询（DeepSeek / Kimi / 智谱 / OpenCode Go）。 */
   officialProviderApi: {

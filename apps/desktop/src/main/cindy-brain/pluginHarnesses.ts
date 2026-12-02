@@ -487,6 +487,24 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           if (target.backoffMs === 0) target.lastRefreshAt = settledAt;
           return { kind: 'worker-failure', fallbackValue: target.value };
         }
+        if (raw === null || raw === undefined) {
+          // A plugin CLI probe (e.g. `agy /usage`) returns `null` both on transient timeouts/crashes
+          // and when no quota is available. Back off from 5m instead of locking into the full idle
+          // TTL, and keep the last valid snapshot until a retry succeeds or account status/login
+          // invalidates the cache.
+          target.lastAttemptAt = settledAt;
+          target.workerFailure = false;
+          target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
+          target.backoffUntil = settledAt + target.backoffMs;
+          if (target.backoffMs === 0) {
+            target.hasValue = true;
+            target.value = null;
+            target.lastRefreshAt = settledAt;
+            target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
+            return { kind: 'value', value: null };
+          }
+          return { kind: 'value', value: target.value };
+        }
         const parsed = parseGhostHarnessUsage(raw) ?? null;
         target.hasValue = true;
         target.value = parsed;
