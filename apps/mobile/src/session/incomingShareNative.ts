@@ -44,10 +44,16 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
     } catch (error) {
       // A tombstone-filtered read cannot prove release: the rejection already
       // set in this process hides the bytes even when its flush failed, so a
-      // restart could surface the same share again. Only a slot clear that
-      // returns without throwing proves the exact bytes are gone.
+      // restart could surface the same share again. Only a clear that reports
+      // the slot's own durable remove, or a fresh read showing a newer share
+      // replaced these bytes, proves the exact bytes are gone. Android can drop
+      // the key from memory while its commit failed, so a bare `false` (or a
+      // missing key) is never accepted as release.
       let released = false;
-      try { native.clearSnapshot(snapshot); released = true; } catch { released = false; }
+      try {
+        released = native.clearSnapshot(snapshot) ||
+          (native.readSnapshot() ?? snapshot) !== snapshot;
+      } catch { released = false; }
       if (!released) throw error;
     }
     rejectedSnapshot = null;

@@ -87,6 +87,32 @@ it('treats a snapshot as released when only the tombstone flush fails but the sl
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
 
+// 测试价值：真实 discardSharedPayloads 回退路径；可观察结果是槽位未被证明清空时取消继续报错，
+// 不会在 JS 侧误报已释放并清掉邮箱／文件副本。
+// Bug／规则依据：Android SharedPreferences.commit() 失败也会先移除内存值，下次 clearLocked 看到
+// 键缺失直接返回 false；若忽略返回值，重启后原快照仍会重现。缺口：既有成功用例只覆盖 clear 返回 true。
+// 最小失败输入：墓碑写入抛错、clearSnapshot 返回 false 且回读为空。tier：unit。
+it('keeps the failure when the slot clear returns false and a re-read proves nothing', () => {
+  const bytes = '[{"type":"text","value":"cancelled"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
+  const raw = getSharedPayloads();
+  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  native.clearSnapshot.mockReturnValue(false);
+  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
+});
+
+it('treats a false clear as released only when a newer share replaced the bytes', () => {
+  const bytes = '[{"type":"text","value":"cancelled"}]';
+  const newer = '[{"type":"text","value":"next"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(newer);
+  const raw = getSharedPayloads();
+  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  native.clearSnapshot.mockReturnValue(false);
+  expect(() => discardSharedPayloads(raw)).not.toThrow();
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
+});
+
 // A failed tombstone flush keeps in-process rejection state, so a filtered read
 // returning null proves nothing; the failure must survive an unprovable clear.
 it('keeps the failure when neither the tombstone nor the slot clear succeeds', () => {
