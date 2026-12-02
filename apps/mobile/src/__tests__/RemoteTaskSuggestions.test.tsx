@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteTaskSuggestions } from "@/session/RemoteTaskSuggestions";
 import { isTaskSuggestionsSyncPending, useRemoteTaskSuggestionsPresentation } from "@/session/useRemoteTaskSuggestionsPresentation";
 import type { RemoteTaskSuggestionsMode } from "@/session/remoteTaskSuggestionsModel";
 import { i18n } from "@/i18n";
-import { REMOTE_TASK_SUGGESTION_BATCHES } from "@/session/remoteTaskSuggestionsModel";
+import { REMOTE_TASK_SUGGESTION_BATCHES, remoteTaskSuggestionsMode } from "@/session/remoteTaskSuggestionsModel";
 
 const theme = vi.hoisted(() => ({ mode: "light" }));
 vi.mock("react-native", async () => {
@@ -235,6 +235,29 @@ describe("remote task recommendations", () => {
     expect(
       host.querySelector('[data-testid="home.taskSuggestions.newTask"]'),
     ).toBeNull();
+  });
+  // Unit, #11396: the footer's real button must dismiss the eligible recommendation;
+  // the existing presentation tests did not exercise the action or the zero-task welcome.
+  it("hides the footer when dismissed while retaining the zero-task welcome", () => {
+    function DismissibleSuggestions({ count }: { count: number }) {
+      const [dismissed, setDismissed] = useState(false);
+      const mode = remoteTaskSuggestionsMode({
+        sessionCount: count, totalSessionCount: count, ready: true,
+        hasSearchOrFilter: false, footerDismissed: dismissed,
+      });
+      return mode ? <RemoteTaskSuggestions mode={mode} onNewSession={vi.fn()} onSelect={vi.fn()}
+        onHideFooterSuggestions={() => setDismissed(true)} /> : null;
+    }
+    const renderCount = (count: number) => act(() => root.render(<DismissibleSuggestions count={count} />));
+    renderCount(1);
+    expect(host.textContent).toContain("不再显示");
+    click("dismiss");
+    expect(host.textContent).not.toContain("接下来，让电脑帮你");
+    renderCount(0);
+    expect(host.textContent).toContain("电脑已连接");
+    expect(host.querySelector('[data-testid="home.taskSuggestions.dismiss"]')).toBeNull();
+    renderCount(1);
+    expect(host.textContent).not.toContain("接下来，让电脑帮你");
   });
   it.each(["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR"])(
     "has real labels and editable prompts in %s",

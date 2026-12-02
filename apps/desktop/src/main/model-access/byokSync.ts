@@ -3,8 +3,7 @@ import { ServerApiError } from '../serverApiClient.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   BYOK_CREDENTIALS_PATH,
-  BYOK_PROVIDERS_PATH,
-  BYOK_PROVIDERS_V1_PATH,
+  BYOK_PROVIDERS_PATHS,
   parseByokCredentialsResponse,
   parseByokProvidersResponse,
   type ByokCredential,
@@ -76,6 +75,12 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let inflight: Promise<void> | null = null;
   let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRetryAttempts = 0;
+  /**
+   * Index into BYOK_PROVIDERS_PATHS of the newest directory version this owner's server accepted.
+   * An older server answers 400 once per owner; later refreshes start at the accepted version
+   * instead of re-probing, so the steady state stays at one directory request per refresh.
+   */
+  let directoryVersion = 0;
 
   function current(generation: number) {
     return generation === epoch && owner !== null;
@@ -157,16 +162,31 @@ export function createByokSync(deps: ByokSyncDependencies) {
     status = { ...status, state: 'syncing' };
     try {
       const options = { method: 'GET', cache: 'no-store' } as const;
-      const raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATH, options)).catch((error: unknown) => {
-        if (current(generation) && error instanceof ServerApiError && error.statusCode === 400) {
-          return deadline(deps.fetch(BYOK_PROVIDERS_V1_PATH, options));
+      let version = directoryVersion;
+      let raw: unknown;
+      for (;;) {
+        try {
+          raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATHS[version]!, options));
+          break;
+        } catch (error) {
+          // Old servers reject newer schema versions with 400: step down v3 → v2 → v1.
+          if (
+            current(generation) &&
+            version + 1 < BYOK_PROVIDERS_PATHS.length &&
+            error instanceof ServerApiError &&
+            error.statusCode === 400
+          ) {
+            version++;
+            continue;
+          }
+          throw error;
         }
-        throw error;
-      });
+      }
       if (!current(generation)) return;
       const parsed = parseByokProvidersResponse(raw);
       if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
         throw new Error('BYOK_INVALID_DIRECTORY');
+      directoryVersion = version;
       // A directory may switch versions or update presentation while keeping its routing revision.
       if (
         catalog?.revision === parsed.value.revision &&
@@ -245,6 +265,8 @@ export function createByokSync(deps: ByokSyncDependencies) {
       // 旧身份的 pending 重试预算不能带到新身份;定时器也必须停掉。
       clearPendingRetry();
       pendingRetryAttempts = 0;
+      // A different account or region may reach a different server generation.
+      directoryVersion = 0;
       if (next) {
         const cached = deps.cache?.load(next);
         if (cached) {

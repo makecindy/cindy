@@ -1011,6 +1011,13 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               });
               accepted = result.ok;
               if (!result.ok) {
+                const outcome = result.dispatchOutcome;
+                if (outcome && typeof outcome === 'object' && 'code' in outcome && outcome.code === 'DELIVERY_UNKNOWN') {
+                  // This is sufficient to stop automatic retry, but not a delivered receipt.
+                  accepted = true;
+                  return text({ error: 'The Lead report may have arrived. Check Lead history before sending again.',
+                    code: 'DELIVERY_UNKNOWN', worker_id: link.workerId, lead_session_id: link.leadSessionId }, true);
+                }
                 if (result.reportRejected) options.onReportRejected?.();
                 markAccepted?.rollback();
                 return text({ error: 'Lead report was not accepted; the report remains with the Worker',

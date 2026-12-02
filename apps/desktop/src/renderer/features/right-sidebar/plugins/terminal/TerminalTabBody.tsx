@@ -24,7 +24,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
 import type { TabKindHostContext } from '../../types';
-import { getOrCreateXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, needsXtermAttach, attachXterm, restartXterm, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, type XtermEntry } from './lib/xtermPool';
 import { TERMINAL_CANVAS } from './lib/terminalCanvasColors';
 import { createTerminalFontController } from './lib/terminalFont';
 import { useTerminalFontSettings } from './lib/useTerminalFontSettings';
@@ -81,6 +81,10 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
 
   const slotRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef<XtermEntry | null>(null);
+  const attachRequestRef = useRef<{
+    entry: XtermEntry;
+    revision: XtermEntry['ptyAttachmentRevision'];
+  } | null>(null);
   const fontControllerRef = useRef<ReturnType<typeof createTerminalFontController> | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -91,11 +95,12 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   const shellVisibleRef = useRef(shellVisible);
   shellVisibleRef.current = shellVisible;
   const [exited, setRuntimeExit] = useState(() => getXtermExit(tabId) ?? state.exited);
-  const [attachmentPending, setAttachmentPending] = useState(() => needsXtermAttach(tabId));
+  const [attachmentPending, setAttachmentPending] = useState(false);
 
   const [runtimeError, setRuntimeError] = useState<RuntimeError | null>(null);
   const [restarting, setRestarting] = useState(false);
-  const suspended = exited !== null && !restarting && !attachmentPending && (active === false || !shellVisible);
+  const visible = shellVisible && active !== false;
+  const suspended = exited !== null && !restarting && !attachmentPending && !visible;
 
   // The initiating view can unmount before restart fails. The pool's rollback
   // must reach whichever view now owns the tab, even if its DOM is suspended.
@@ -184,13 +189,25 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   //      ptyManager.create 是幂等 attach、可换 owner —— 再调一次把 sink 切到本窗口,
   //      输入输出即恢复(xterm scrollback 是 per-renderer 的,迁移后丢失可接受)。
   useEffect(() => {
-    if (restarting || suspended) return;
+    // Both embedded and detached sidebars retain their tab bodies when hidden.
+    // Reacquire the PTY when the yielded terminal is shown again.
+    if (!visible || restarting) return;
     const entry = entryRef.current;
     if (!entry) return;
     if (entry.ptyAttached) return;
+    const revision = entry.ptyAttachmentRevision;
+    const pending = attachRequestRef.current;
+    if (pending?.entry === entry && pending.revision === revision) return;
+
+    // Keep an ordinary collapse from interrupting a pending attach. A yield
+    // changes the revision, so its late reply cannot update this view.
+    const request = { entry, revision };
+    attachRequestRef.current = request;
+    setAttachmentPending(true);
+    const isCurrent = () => attachRequestRef.current === request
+      && entryRef.current === entry && entry.ptyAttachmentRevision === revision;
     const isReattach = state.created;
     const previousExit = getXtermExit(tabId);
-    let cancelled = false;
     const { cols, rows } = entry.lastSize;
     const fallbackCwd = workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/';
     void attachXterm({
@@ -201,7 +218,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         // 不传 shellPref → main 端读取 Settings 中持久化的默认 shell。
       })
       .then((result) => {
-        if (cancelled || !aliveRef.current) return;
+        if (!isCurrent()) return;
         entry.ptyAttached = true;
         // Native create-or-attach confirmed a live PTY. A local exit from before
         // a window handoff is stale; preserve only an exit received during attach.
@@ -212,7 +229,6 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         } else {
           setRuntimeExit(currentExit);
         }
-        setAttachmentPending(false);
         // A font can finish loading while create is in flight. Ensure the PTY
         // receives the final dimensions even if the earlier resize arrived too soon.
         if (entry.lastSize.cols !== cols || entry.lastSize.rows !== rows) {
@@ -232,7 +248,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         setRuntimeError(null);
       })
       .catch((err: unknown) => {
-        if (cancelled || !aliveRef.current) return;
+        if (!isCurrent()) return;
         // The existing create contract rejects an exited PTY. Its failure still
         // confirms that a remembered exit was not superseded by a live restart.
         if (previousExit && /terminal session already exists \(exited\)/.test(String(err))) {
@@ -241,12 +257,13 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         } else {
           setRuntimeError(parseError(err));
         }
-        setAttachmentPending(false);
+      })
+      .finally(() => {
+        if (attachRequestRef.current !== request) return;
+        attachRequestRef.current = null;
+        if (aliveRef.current) setAttachmentPending(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [state.created, exited, suspended, restarting, tabId, workdir, patchState]);
+  }, [visible, state.created, exited, restarting, tabId, workdir, patchState]);
 
   // ─── 3. ResizeObserver → fit → IPC resize ───
   useEffect(() => {
@@ -315,7 +332,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   }, [restarting, tabId, workdir, patchState]);
 
   // 渲染:slot 撑满,exited / runtimeError 在上面叠一层 overlay。
-  // 底色与 xterm 主题同源,固定深色、不跟随主题(DESIGN.md §2「Terminal canvas」)。
+  // 底色与 xterm 主题同源,固定深色、不跟随主题(exceptions/color.md「Terminal canvas」)。
   return (
     <div className="relative h-full w-full" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
       <div ref={slotRef} className="absolute top-2 bottom-0 left-2 right-2" />

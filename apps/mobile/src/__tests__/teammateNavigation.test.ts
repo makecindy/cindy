@@ -44,9 +44,10 @@ describe('account-scoped home navigation overrides', () => {
     await Promise.all([
       saveHomeNavigationPreferences('account-a', { taskSuggestionFooterDismissed: true }),
       saveHomeNavigationPreferences('account-a', { teammatesCollapsed: true }),
+      saveHomeNavigationPreferences('account-a', { teammatesViewMode: 'icons' }),
     ]);
     expect(await readHomeNavigationPreferences('account-a')).toEqual({
-      taskSuggestionFooterDismissed: true, teammatesCollapsed: true,
+      taskSuggestionFooterDismissed: true, teammatesCollapsed: true, teammatesViewMode: 'icons',
     });
     expect(await readHomeNavigationPreferences('account-b')).toEqual({});
   });
@@ -72,9 +73,9 @@ describe('account-scoped home navigation overrides', () => {
     expect((await readHomeNavigationPreferences('account-a')).lastTeammate).toEqual(teammateIdentity(row()));
   });
   it('rejects malformed identities and never saves extra Session/profile fields', () => {
-    expect(normalizeHomeNavigationPreferences({ teammatesCollapsed: 'yes', lastTeammate: { resourceId: 'id' } })).toEqual({});
-    expect(normalizeHomeNavigationPreferences({ lastTeammate: { ...teammateIdentity(row()), sessionId: 'cached', name: 'Cindy' } }))
-      .toEqual({ lastTeammate: teammateIdentity(row()) });
+    expect(normalizeHomeNavigationPreferences({ teammatesCollapsed: 'yes', teammatesViewMode: 'grid', lastTeammate: { resourceId: 'id' } })).toEqual({});
+    expect(normalizeHomeNavigationPreferences({ teammatesViewMode: 'icons', lastTeammate: { ...teammateIdentity(row()), sessionId: 'cached', name: 'Cindy' } }))
+      .toEqual({ teammatesViewMode: 'icons', lastTeammate: teammateIdentity(row()) });
   });
   it('drops the retired tasks/teammates mode from stored data on the next write, keeping the rest', async () => {
     disk.set(__testing.navigationPrefix + 'account-a', JSON.stringify({ mode: 'teammates', lastTeammate: teammateIdentity(row()) }));

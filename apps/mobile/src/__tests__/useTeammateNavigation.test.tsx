@@ -128,23 +128,54 @@ describe('header/home shared navigation', () => {
     h.set.mockClear();
     await render();
     expect(result.showCollapsedTeammateAvatars).toBe(true);
+    expect(result.teammatesViewMode).toBe('list');
     expect(result.teammatesCollapsed).toBe(true);
     expect(h.set).not.toHaveBeenCalled();
     expect(await readHomeNavigationPreferences(result.owner)).toEqual({ teammatesCollapsed: true });
+    await act(async () => result.setTeammatesViewMode('icons'));
+    expect(result.teammatesViewMode).toBe('icons');
     await act(async () => result.setShowCollapsedTeammateAvatars(false));
     expect(result.teammatesCollapsed).toBe(true);
     await act(async () => root!.unmount()); root = undefined;
-    await render(); expect(result.showCollapsedTeammateAvatars).toBe(false);
+    await render();
+    expect(result.showCollapsedTeammateAvatars).toBe(false);
+    expect(result.teammatesViewMode).toBe('icons');
     h.user = { ...h.user, id: 'avatar-other-account' }; await render();
     expect(result.showCollapsedTeammateAvatars).toBe(true);
+    expect(result.teammatesViewMode).toBe('list');
     expect(result.teammatesCollapsed).toBe(false);
     expect(await readHomeNavigationPreferences(result.owner)).toEqual({});
     h.user = originalUser; await render();
     expect(result.showCollapsedTeammateAvatars).toBe(false);
-    expect(await readHomeNavigationPreferences(result.owner)).toEqual({ teammatesCollapsed: true, showCollapsedTeammateAvatars: false });
+    expect(result.teammatesViewMode).toBe('icons');
+    expect(await readHomeNavigationPreferences(result.owner)).toEqual({
+      teammatesCollapsed: true,
+      teammatesViewMode: 'icons',
+      showCollapsedTeammateAvatars: false,
+    });
     await act(async () => result.setShowCollapsedTeammateAvatars(true));
     expect(result.showCollapsedTeammateAvatars).toBe(true);
     expect(result.teammatesCollapsed).toBe(true);
+  });
+  // Unit, #11396: verify the home hook saves the dismissal without losing main's teammate
+  // layout, and does not apply that account's choice to a different account.
+  it('saves the footer dismissal alongside teammate layout for the current account', async () => {
+    const originalUser = h.user;
+    await render();
+    await act(async () => result.setTeammatesViewMode('icons'));
+    await act(async () => result.dismissTaskSuggestionFooter());
+    expect(result.taskSuggestionFooterDismissed).toBe(true);
+    expect(await readHomeNavigationPreferences(result.owner)).toEqual({
+      teammatesViewMode: 'icons', taskSuggestionFooterDismissed: true,
+    });
+    h.user = { ...h.user, id: 'footer-other-account' };
+    await render();
+    expect(result.taskSuggestionFooterDismissed).toBeUndefined();
+    expect(result.teammatesViewMode).toBe('list');
+    h.user = originalUser;
+    await render();
+    expect(result.taskSuggestionFooterDismissed).toBe(true);
+    expect(result.teammatesViewMode).toBe('icons');
   });
   // Unit: a rejected storage read has no user override and must retain the original default.
   it('keeps avatars on without writing an override when reading preferences fails', async () => {

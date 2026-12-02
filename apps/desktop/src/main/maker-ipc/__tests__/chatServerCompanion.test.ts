@@ -622,6 +622,46 @@ describe('Chat Server cloud companions', () => {
     expect(results[0]![3]).toBe(botActor);
   });
 
+  // PR #14263 / cloud-companions.md §4, unit: after the irreversible hand-off
+  // has started, a lease stop and its in-flight receipt do not change the
+  // Desktop completion payload. Existing tests only deliver without that race.
+  it('preserves direct-room completion when the canonical task accepts during cancellation', async () => {
+    const canonical = Promise.withResolvers<void>();
+    const cancellation = Promise.withResolvers<void>();
+    const trace: string[] = [];
+    host.deliverToCanonical.mockImplementation(async () => {
+      trace.push('deliver');
+      await canonical.promise;
+      return { ok: true as const };
+    });
+    fixture.handle.mockImplementation(async (route, method, body) => {
+      if (body?.action === 'heartbeat' && trace.includes('deliver')) {
+        trace.push('stop requested');
+        return { status: 409, body: { error: { code: 'STOP_REQUESTED' } } };
+      }
+      if (body?.action === 'cancel') {
+        trace.push('cancel');
+        await cancellation.promise;
+      }
+      if (body?.action === 'complete' || body?.action === 'fail') trace.push(body.action);
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(trace).toEqual(['deliver']);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(trace).toEqual(['deliver', 'stop requested', 'cancel']);
+    canonical.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    cancellation.resolve();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(trace).toEqual(['deliver', 'stop requested', 'cancel', 'complete']);
+    const result = calls(`/conversations/${roomId}/executions/${execution.id}`).find(([, , body]) => body?.action === 'complete');
+    expect(result?.[2]).toMatchObject({ operationId: `chat:${execution.id}:${execution.epoch}:complete`, continueDiscussion: false });
+    expect(result?.[2]).not.toHaveProperty('content');
+    expect(host.deliverToCanonical).toHaveBeenCalledOnce();
+    expect(deps.dispatch).not.toHaveBeenCalled();
+  });
+
   it('claims without directRoomVersion from a server that does not offer the capability', async () => {
     me = { ...me, capabilities: { companionHome: true } };
     await vi.advanceTimersByTimeAsync(2000);

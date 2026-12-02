@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "Ligação ao computador",
+    "connecting": "A estabelecer ligação",
+    "waiting": "A aguardar um computador disponível",
+    "connected": "Ligado a um computador",
+    "offline": "Sem ligação"
+  },
   "cachedHistory": {
     "title": "Computador não ligado",
     "hint": "O conteúdo guardado está disponível. Ligue o computador para carregar mais."
@@ -74,12 +81,17 @@
     "noOauth": "Não é possível utilizar {{agent}} porque a autorização da conta não está concluída no computador. Volte a ligar a conta em {{appName}} no computador, em Definições → Fornecedores de modelos, e tente novamente.",
     "noCredentials": "Não é possível utilizar {{agent}} porque não tem sessão iniciada no computador. Inicie sessão através de {{appName}} no computador, em Definições → Fornecedores de modelos, e tente novamente.",
     "noEncryption": "Não é possível utilizar {{agent}} porque o armazenamento seguro do sistema no computador está indisponível. Verifique o Porta-chaves no macOS ou a encriptação da conta no Windows e reinicie {{appName}} no computador.",
+    "engineMissing": "O computador remoto não tem nenhum motor disponível. Instala um motor nesse computador, reinicia a Cindy e tenta novamente.",
+    "engineMissingOnDevice": "Não há nenhum motor disponível em {{deviceName}}. Instala um motor nesse computador, reinicia a {{appName}} e tenta novamente.",
+    "piSelectionInvalid": "A versão selecionada do Pi não está disponível no computador remoto. Restaura uma versão funcional do Pi nesse computador. Na aplicação para computador, usa Definições → Acerca de → Gerir versão do Pi. Reinicia {{appName}} e tenta novamente. Se for um computador na nuvem, abre o respetivo cartão de gestão de versões do Pi.",
+    "piSelectionInvalidOnDevice": "A versão selecionada do Pi não está disponível em {{deviceName}}. Restaura uma versão funcional do Pi nesse computador. Na aplicação para computador, usa Definições → Acerca de → Gerir versão do Pi. Reinicia {{appName}} e tenta novamente. Se for um computador na nuvem, abre o respetivo cartão de gestão de versões do Pi.",
     "proxyNotReady": "{{agent}} ainda não está pronto no computador. Tente novamente em breve; se o problema persistir, reinicie {{appName}} no computador.",
     "sharedLinkUnavailable": "Não é possível utilizar {{agent}} agora: o Codex tem sessão iniciada no computador, mas o {{appName}} não consegue usá-la (não é possível criar a ligação a essa conta; com uma conta padrão do Windows, normalmente não é). Verifique se o {{appName}} no computador tem permissão para criar essa ligação (no Windows, execute-o uma vez como administrador ou ative o modo de programador) e tente novamente.",
     "default": "Não é possível utilizar {{agent}} porque o início de sessão no computador está indisponível. Inicie sessão novamente através de {{appName}} no computador, em Definições → Fornecedores de modelos. ({{reason}})"
   },
   "remoteError": {
     "remoteDisabled": "O computador remoto desativou o controlo remoto.",
+    "capabilityUnavailable": "O servidor ou computador atual ainda não suporta esta ação.",
     "channelNotAllowed": "A versão de computador atual não suporta esta funcionalidade remota.",
     "accessRevoked": "Este computador revogou o acesso móvel.",
     "deviceUnresponsive": "Ainda não foi recebida nenhuma resposta. A tentar novamente automaticamente.",
@@ -95,5 +107,24 @@
     "callFailed": "A chamada remota não foi concluída. Tente novamente dentro de momentos.",
     "unclassified": "Esta ação não foi concluída. Tente novamente dentro de momentos.",
     "notFound": "Esse item já não existe. Volte à lista e atualize antes de tentar novamente."
+  },
+  "piKernel": {
+    "title": "Gestão de versões do Pi",
+    "statusTitle": "Gestão de versões do Pi",
+    "selectionInvalid": "A versão selecionada não está disponível. Instale uma versão para recuperar.",
+    "current": "Versão atual: {{version}}",
+    "notInstalled": "Não está instalada nenhuma versão do Pi",
+    "restartRequired": "Reinicia o serviço em segundo plano da Cindy após a instalação.",
+    "check": "Procurar atualizações",
+    "source": "Origem",
+    "official": "Oficial",
+    "upstream": "Upstream",
+    "version": "Versão",
+    "versionPlaceholder": "ex.: 0.1.2",
+    "install": "Instalar",
+    "readFailed": "Não foi possível ler a gestão de versões do Pi.",
+    "installFailed": "A instalação falhou.",
+    "checkFailed": "A verificação falhou.",
+    "offline": "Este computador está offline."
   }
 }

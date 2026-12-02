@@ -9,7 +9,11 @@ import {
   archiveScheduleWarning,
   type ActiveBoundSchedule,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
-import { isDirtyWorktree, type WorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
+import {
+  isDirtyWorktree,
+  isUnmergedWorktree,
+  type WorktreeRemovalPreflight,
+} from '@/lib/worktreeRemovalWarning';
 
 const CHECKBOX_DISCARD_CHANGES = 'discard-changes';
 const CHECKBOX_DELETE_SCHEDULES = 'delete-schedules';
@@ -78,10 +82,13 @@ export function useConfirmTaskArchive() {
       confirmText: t('ccAgent.workdirBrowse.archiveSession.confirm'),
       cancelText: t('ccAgent.sidebar.confirmArchive.cancel'),
     };
-    const saveWarning = isDirtyWorktree(preflight)
-      ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-      : '';
-    const canDiscard = preflight === 'dirty-discardable';
+    const unmerged = isUnmergedWorktree(preflight);
+    const saveWarning = unmerged
+      ? t('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning')
+      : isDirtyWorktree(preflight)
+        ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+        : '';
+    const canDiscard = preflight === 'dirty-discardable' || preflight === 'unmerged-discardable';
     const canDeleteSchedules = deletableSchedules.length > 0;
 
     if (!canDiscard && !canDeleteSchedules) {
@@ -89,7 +96,7 @@ export function useConfirmTaskArchive() {
         ...options,
         description: archiveConfirmDescription(
           t,
-          { dirtyWorktree: Boolean(saveWarning), scheduleNames: allScheduleNames },
+          { dirtyWorktree: Boolean(saveWarning), unmergedWorktree: unmerged, scheduleNames: allScheduleNames },
           target?.description,
         ),
       });
@@ -115,7 +122,7 @@ export function useConfirmTaskArchive() {
       ? [saveWarning, scheduleWarning].filter(Boolean).join(' ')
       : archiveConfirmDescription(
           t,
-          { dirtyWorktree: Boolean(saveWarning), scheduleNames: allScheduleNames },
+          { dirtyWorktree: Boolean(saveWarning), unmergedWorktree: unmerged, scheduleNames: allScheduleNames },
           target?.description,
         );
 

@@ -15,10 +15,12 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
+import type { ModelGroupsConfig } from '../../shared/modelGroups';
+import { ToastContainer } from '../components/ui/toast/ToastContainer';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
 
 // The shared-quota rail observes auth; this component fixture has no auth host.
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null, useOptionalDataOwnerGeneration: () => 0 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -265,7 +267,8 @@ vi.mock('@/state/modelVisibilityPrefs', () => ({
   useModelVisibilityVersion: () => 0,
 }));
 
-vi.mock('@/state/providerModelMemory', () => ({
+vi.mock('@/state/providerModelMemory', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/state/providerModelMemory')>(),
   useProviderModelMemoryVersion: () => 0,
 }));
 
@@ -273,7 +276,7 @@ vi.mock('@/state/deviceLinkModelMirror', () => ({
   useDeviceLinkModelMirrorVersion: () => 0,
 }));
 
-import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { ModelSelector, ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 
 const requestProviderModelsAutoRefresh = vi.fn(async () => ({ ok: true as const }));
 
@@ -300,7 +303,7 @@ beforeEach(() => {
 
 function renderSelector(props: Partial<React.ComponentProps<typeof ModelSelector>> = {}) {
   return render(
-    React.createElement(ModelSelector, {
+    React.createElement(ModelSelector, { purpose: 'chat',
       // Compatibility renderer for capabilities-only remote hosts.
       unifiedPanel: false,
       modelId: 'claude-opus-4-8',
@@ -321,15 +324,68 @@ async function openDropdown(): Promise<void> {
   });
 }
 
+// #9840: a native compaction can keep the switch request pending. Exercise the
+// real model row and picker lifetime, including a rejected switch after it closed.
+it('closes the picker while an in-flight model switch waits for compaction', async () => {
+  let finishSwitch!: (applied: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => { finishSwitch = resolve; });
+  const switchModel = vi.fn<(selection: unknown) => Promise<boolean>>(() => pending);
+
+  function Picker() {
+    const [switching, setSwitching] = React.useState(false);
+    return (
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        modelId="gpt-6"
+        vendorKey="codex"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        disabled={switching}
+        switchWaitingForCompaction={switching}
+        sessionEngineFilter={{
+          currentAgent: 'codex',
+          onCrossEngineSelect: async (selection) => {
+            setSwitching(true);
+            try {
+              return await switchModel(selection);
+            } finally {
+              setSwitching(false);
+            }
+          },
+        }}
+      />
+    );
+  }
+
+  render(<><Picker /><ToastContainer /></>);
+  await openDropdown();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('option', { name: /Opus 4.8/ }));
+  });
+
+  expect(switchModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    targetAgent: 'claude-code', modelId: 'claude-opus-4-8',
+  }));
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(screen.getByText('newChat.chatInput.agentSwitch.waitingForCompaction')).toBeTruthy();
+
+  await act(async () => { finishSwitch(false); });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  await openDropdown();
+  expect(screen.getByRole('listbox')).toBeTruthy();
+});
+
 // Unit: the terminal recovery dialog uses this same picker rather than a
 // second route editor. An open request must expose actual selectable models.
 it('opens the real model picker from a recovery request and waits while disabled', async () => {
   const props = { remoteAgent: undefined, unifiedPanel: false, modelId: 'claude-opus-4-8', effort: 'high', vendorKey: 'cc' as const,
     onModelChange: vi.fn(), onEffortChange: vi.fn(), onProviderChange: vi.fn() };
   const consumed = vi.fn();
-  const h = render(<ModelSelector {...props} disabled openRequest={1} onOpenRequestConsumed={consumed} />);
+  const h = render(<ModelSelector purpose="chat" {...props} disabled openRequest={1} onOpenRequestConsumed={consumed} />);
   expect(screen.queryByRole('listbox')).toBeNull();
-  await act(async () => h.rerender(<ModelSelector {...props} openRequest={1} onOpenRequestConsumed={consumed} />));
+  await act(async () => h.rerender(<ModelSelector purpose="chat" {...props} openRequest={1} onOpenRequestConsumed={consumed} />));
   expect(consumed).toHaveBeenCalledExactlyOnceWith(1);
   await waitFor(() => expect(requestProviderModelsAutoRefresh).toHaveBeenCalledOnce());
   expect(screen.getByRole('listbox')).toBeTruthy();
@@ -339,7 +395,7 @@ describe('model selector display identity during switches', () => {
   it('does not replay a consumed recovery request after the picker unmounts while its parent remains', async () => {
     function Parent({ visible }: { visible: boolean }) {
       const [request, setRequest] = React.useState(1);
-      return visible ? <ModelSelector remoteAgent={undefined} unifiedPanel={false} modelId="claude-opus-4-8"
+      return visible ? <ModelSelector purpose="chat" remoteAgent={undefined} unifiedPanel={false} modelId="claude-opus-4-8"
         effort="high" vendorKey="cc" onModelChange={vi.fn()} onEffortChange={vi.fn()}
         onProviderChange={vi.fn()} openRequest={request} onOpenRequestConsumed={() => setRequest(0)} /> : null;
     }
@@ -379,7 +435,7 @@ describe('model selector display identity during switches', () => {
       account: { state: 'bound', account: { paused: false, status: 'ready', ownerProviderId: owner.id } },
     });
     const onProviderChange = vi.fn();
-    render(<ModelSelector remoteAgent={undefined} {...props} modelId="gpt-6"
+    render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} modelId="gpt-6"
       taskSourceProvider={taskSourceProvider!} onProviderChange={onProviderChange} />);
     expect(trigger().textContent).toContain('Saved GPT');
     expect(trigger().textContent).not.toContain('已断开');
@@ -395,11 +451,11 @@ describe('model selector display identity during switches', () => {
     const gateway = { ...provider, id: 'xd', models: { codex: [{ id: 'gpt-6', name: 'Gateway GPT' }] } };
     providersRef.providers = [gateway, provider];
     const implicit = { ...props, currentProviderId: null, actualRoute };
-    const { rerender } = render(<ModelSelector remoteAgent={undefined} {...implicit} switching />);
+    const { rerender } = render(<ModelSelector purpose="chat" remoteAgent={undefined} {...implicit} switching />);
     expect(trigger().textContent).toContain('GPT-6');
     expect(trigger().textContent).not.toContain('Gateway GPT');
     providersRef.providers = [gateway, { ...provider, connected: false }];
-    rerender(<ModelSelector remoteAgent={undefined} {...implicit} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...implicit} />);
     expect(trigger().textContent).toContain('Gateway GPT');
   });
 
@@ -407,13 +463,13 @@ describe('model selector display identity during switches', () => {
     const gateway = { ...provider, id: 'xd', models: { codex: [{ id: 'gpt-6', name: 'Gateway GPT' }] } };
     const disabled = { ...provider, models: { codex: [{ id: 'gpt-6', name: 'Saved GPT', disabled: true }] } };
     providersRef.providers = [gateway, disabled];
-    render(<ModelSelector remoteAgent={undefined} {...props} currentProviderId={null} actualRoute={actualRoute} />);
+    render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} currentProviderId={null} actualRoute={actualRoute} />);
     expect(trigger().textContent).toContain(actualRoute ? 'Saved GPT' : 'Gateway GPT');
   });
 
   it('resolves an implicit current model in the pending tooltip', () => {
     providersRef.providers = [provider];
-    render(<ModelSelector remoteAgent={undefined} {...props} currentProviderId={null}
+    render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} currentProviderId={null}
       agentIdentity={{ vendorKey: 'codex', state: 'pending' }}
       currentSelection={{ agentKind: 'codex', model: props.modelId, providerId: null, effort: 'high', fastMode: false }} />);
     expect(trigger().title).toContain('Codex · GPT-6 · OpenAI');
@@ -425,7 +481,7 @@ describe('model selector display identity during switches', () => {
       { ...provider, models: { codex: [{ id: 'glm-5.2', name: 'Standard GLM' }] } },
       { ...provider, id: 'xd', name: 'Gateway', models: { codex: [{ id: 'glm-5.2[1m]', name: 'GLM 1M' }] } },
     ];
-    render(<ModelSelector remoteAgent={undefined} {...props} modelId="glm-5.2[1m]" currentProviderId={null} actualRoute={actualRoute}
+    render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} modelId="glm-5.2[1m]" currentProviderId={null} actualRoute={actualRoute}
       agentIdentity={{ vendorKey: 'codex', state: 'pending' }}
       currentSelection={{ agentKind: 'codex', model: 'glm-5.2[1m]', providerId: null, effort: 'high', fastMode: false }} />);
     expect(trigger().textContent).toContain('GLM 1M');
@@ -436,26 +492,26 @@ describe('model selector display identity during switches', () => {
 
   it('resolves a wire alias immediately, including while the switch is in flight', () => {
     providersRef.providers = [provider];
-    const { rerender } = render(<ModelSelector remoteAgent={undefined} {...props} switching />);
+    const { rerender } = render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} switching />);
     expect(trigger().textContent).toContain('GPT-6');
     expect(trigger().getAttribute('aria-label')).not.toContain(props.modelId);
-    rerender(<ModelSelector remoteAgent={undefined} {...props} switching={false} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} switching={false} />);
     expect(trigger().textContent).toContain('GPT-6');
   });
 
   it('retains the selected name when discovery loses the catalog, then accepts updated names', () => {
     providersRef.providers = [provider];
-    const { rerender } = render(<ModelSelector remoteAgent={undefined} {...props} switching />);
+    const { rerender } = render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} switching />);
     providersRef.providers = [];
-    rerender(<ModelSelector remoteAgent={undefined} {...props} switching sourceDisconnected />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} switching sourceDisconnected />);
     expect(trigger().textContent).toContain('GPT-6');
     expect(trigger().textContent).not.toContain(props.modelId);
     // A failed switch/refresh must not leave the wire ID behind once in-flight ends.
-    rerender(<ModelSelector remoteAgent={undefined} {...props} sourceDisconnected />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} sourceDisconnected />);
     expect(trigger().textContent).toContain('GPT-6');
     expect(trigger().textContent).toContain('已断开');
     providersRef.providers = [{ ...provider, models: { codex: [{ id: 'gpt-6', name: 'Custom GPT label' }] } }];
-    rerender(<ModelSelector remoteAgent={undefined} {...props} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('Custom GPT label');
   });
 
@@ -466,17 +522,17 @@ describe('model selector display identity during switches', () => {
     { deviceId: 'another-device' },
   ])('does not reuse the previous name across a selection boundary: %j', (change) => {
     providersRef.providers = [provider];
-    const { rerender } = render(<ModelSelector remoteAgent={undefined} {...props} />);
+    const { rerender } = render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('GPT-6');
     providersRef.providers = [];
-    rerender(<ModelSelector remoteAgent={undefined} {...props} {...change} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} {...change} />);
     expect(trigger().textContent).not.toContain('GPT-6');
     expect(trigger().textContent).not.toContain(change.modelId ?? props.modelId);
   });
 
   it.each([false, true])('distinguishes an unknown saved model from an empty selection (disconnected=%s)', (sourceDisconnected) => {
     providersRef.providers = [];
-    render(<ModelSelector remoteAgent={undefined} {...props} sourceDisconnected={sourceDisconnected} />);
+    render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} sourceDisconnected={sourceDisconnected} />);
     expect(trigger().textContent).toContain('模型信息暂不可用');
     expect(trigger().textContent).not.toContain('选择模型');
     expect(trigger().textContent).not.toContain(props.modelId);
@@ -487,53 +543,53 @@ describe('model selector display identity during switches', () => {
   it('shows loading for a selected model until its catalog arrives, and keeps the name through refresh', () => {
     providersRef.providers = [];
     providersRef.loading = true;
-    const { rerender } = render(<ModelSelector remoteAgent={undefined} {...props} />);
+    const { rerender } = render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('正在读取模型…');
     providersRef.providers = [provider];
     providersRef.loading = false;
-    rerender(<ModelSelector remoteAgent={undefined} {...props} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('GPT-6');
     providersRef.providers = [];
     providersRef.loading = true;
-    rerender(<ModelSelector remoteAgent={undefined} {...props} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('GPT-6');
     expect(trigger().textContent).not.toContain('正在读取模型…');
   });
 
   it('still prompts for a model when there is no selection', () => {
-    render(<ModelSelector remoteAgent={undefined} {...props} modelId="" />);
+    render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} modelId="" />);
     expect(trigger().textContent).toContain('选择模型');
   });
 
   it('settles a failed first catalog load, then recovers through retry without clearing the selection', () => {
     providersRef.providers = [];
     providersRef.loading = true;
-    const { rerender } = render(<ModelSelector remoteAgent={undefined} {...props} />);
+    const { rerender } = render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('正在读取模型…');
 
     providersRef.loadFailed = true;
-    rerender(<ModelSelector remoteAgent={undefined} {...props} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('模型信息暂不可用');
     expect(trigger().textContent).not.toContain('正在读取模型…');
     expect(trigger().textContent).not.toContain('选择模型');
 
     providersRef.loadFailed = false;
-    rerender(<ModelSelector remoteAgent={undefined} {...props} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('正在读取模型…');
     providersRef.providers = [provider];
     providersRef.loading = false;
-    rerender(<ModelSelector remoteAgent={undefined} {...props} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('GPT-6');
 
     providersRef.providers = [];
     providersRef.loadFailed = true;
-    rerender(<ModelSelector remoteAgent={undefined} {...props} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
     expect(trigger().textContent).toContain('GPT-6');
   });
 
   it('preserves an explicitly supplied diagnostic label', () => {
     providersRef.providers = [];
-    render(<ModelSelector remoteAgent={undefined} {...props} unknownModelLabel={() => 'Unavailable saved model'} sourceDisconnected />);
+    render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} unknownModelLabel={() => 'Unavailable saved model'} sourceDisconnected />);
     expect(trigger().textContent).toContain('Unavailable saved model');
   });
 
@@ -544,9 +600,9 @@ describe('model selector display identity during switches', () => {
       agentIdentity: { vendorKey: 'codex' as const, state: 'pending' as const },
       currentSelection: { agentKind: 'codex' as const, model: 'chatgpt/missing', providerId: 'openai', effort: 'high', fastMode: false },
     };
-    const { rerender } = render(<ModelSelector remoteAgent={undefined} {...pendingProps} />);
+    const { rerender } = render(<ModelSelector purpose="chat" remoteAgent={undefined} {...pendingProps} />);
     providersRef.providers = [];
-    rerender(<ModelSelector remoteAgent={undefined} {...pendingProps} />);
+    rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...pendingProps} />);
     for (const attribute of ['title', 'aria-label']) {
       expect(trigger().getAttribute(attribute)).toContain('GPT-6');
       expect(trigger().getAttribute(attribute)).toContain('选择模型');
@@ -979,7 +1035,6 @@ describe('ModelSelector provider groups', () => {
       currentProviderId: 'anthropic',
       sourceDisconnected: true,
       reselectEmitsChange: true,
-      selectedRowClickOpensConfiguration: true,
       onProviderChange,
     });
     await act(async () => {
@@ -995,21 +1050,6 @@ describe('ModelSelector provider groups', () => {
     expect(onProviderChange).toHaveBeenCalledWith('xd', modelId, 'high');
     // This is a new account selection, not a click on the currently selected row.
     expect(screen.queryByRole('group', { name: /Fable 5/ })).toBeNull();
-  });
-
-  it('opens a selected provider configuration without persisting its derived effort', async () => {
-    const onProviderChange = vi.fn();
-    renderSelector({
-      reselectEmitsChange: true,
-      selectedRowClickOpensConfiguration: true,
-      onProviderChange,
-    });
-    await openDropdown();
-
-    fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
-
-    expect(onProviderChange).not.toHaveBeenCalled();
-    expect(screen.getByRole('group', { name: /Opus 4\.8/ })).toBeTruthy();
   });
 
   it('returns the target provider effort for the same model id', async () => {
@@ -1273,5 +1313,226 @@ describe('ModelSelector composer pill 引擎小标', () => {
       modelGroups: { config: { ...config, sourceRoutes: [{ ...config.sourceRoutes[0], hidden: true }], routes: [{ ...config.routes[0], hidden: true }] }, active: null, onSelect: vi.fn(), onAttach: vi.fn() },
     });
     expect(screen.getByRole('button').getAttribute('title')).toContain('已断开');
+  });
+});
+
+// Unit / engineering conventions §7: the actual picker must keep its row
+// positions if local priorities arrive while it is open. Two models suffice.
+it('applies late Auto priorities on the next opening without moving visible rows', async () => {
+  const models = [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }]
+    .map((model) => ({ ...model, efforts: [], defaultEffort: null }));
+  providersRef.providers = [{
+    id: 'openai', name: 'OpenAI', source: 'builtin', connected: true,
+    agents: ['codex'], models: { codex: models }, routing: { codex: { enabled: true } },
+  }];
+  const config: ModelGroupsConfig = {
+    sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI Auto', strategy: 'expiring', auto: true, sources: [{ providerId: 'openai' }] }],
+    routes: models.map(({ id, name }) => ({
+      id: 'src:' + id, name, strategy: 'expiring',
+      parent: { id: 'auto:openai', name: 'OpenAI Auto' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: id }],
+    })),
+  };
+  const props = { modelId: 'model-a', currentProviderId: 'openai', vendorKey: 'codex' as const,
+    effort: '', onModelChange: vi.fn(), onEffortChange: vi.fn(), remoteAgent: undefined, onUnifiedSelect: vi.fn() };
+  const picker = (next: ModelGroupsConfig) => <ModelSelectorContent purpose="chat" {...props}
+    modelGroups={{ config: next, active: null, onSelect: vi.fn(), onAttach: vi.fn() }} />;
+  const rowLabels = () => {
+    const autoGroup = document.querySelector<HTMLElement>('[data-group-provider="sroute:auto:openai"]')?.closest<HTMLElement>('[role="group"]');
+    return (autoGroup ? within(autoGroup).getAllByRole('option') : screen.getAllByRole('option'))
+      .map((row) => row.textContent?.match(/Model [AB]/)?.[0]).filter(Boolean);
+  };
+
+  const warmConfig = { ...config, autoModelPriorities: { 'model-b': 1 } };
+  const get = vi.fn(async () => warmConfig);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { modelGroups: { get } };
+  const view = render(picker(config));
+  expect(rowLabels()).toEqual(['Model A', 'Model B']);
+  await waitFor(() => expect(get).toHaveBeenCalledOnce());
+  view.rerender(picker(warmConfig));
+  expect(rowLabels()).toEqual(['Model A', 'Model B']);
+  view.unmount();
+  render(picker(warmConfig));
+  expect(rowLabels()).toEqual(['Model B', 'Model A']);
+});
+
+/**
+ * 用户建的路由：保存下来的选择显示路由名与推理强度，不被预览命中的插件引擎盖掉。
+ * 回归(2026-11-29)：设置里选「大神」后，路由此刻挑中插件引擎里的模型，按钮被引擎那一支盖成
+ * 「Gemini 4 Neon · 高」，看起来像选的是具体模型。
+ * unit：真实 ModelSelector 入口，按钮文字是用户直接看到的结果。
+ */
+describe('saved user routes', () => {
+  const routeConfig: ModelGroupsConfig = {
+    routes: [{
+      id: 'dashen',
+      name: '大神',
+      strategy: 'expiring',
+      effort: 'high',
+      candidates: [
+        { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-4-neon' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+      ],
+    }],
+  };
+
+  it('labels a saved route by its name and effort even when it currently resolves to a plugin engine', () => {
+    renderSelector({
+      triggerVariant: 'field',
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn() },
+      pluginEngines: {
+        engines: [],
+        active: { providerId: 'acp-plugin:antigravity', modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      },
+    });
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    expect(trigger.textContent).toContain('大神');
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBeTruthy();
+    expect(trigger.textContent).not.toContain('gemini-4-neon');
+  });
+
+  // model-groups.md §推理强度：按钮显示所有启用来源共同的档位。旧用例只覆盖路由本身设档；
+  // 最小回归输入是路由未设档、两个来源都设 low。unit：从真实 ModelSelector 读取按钮。
+  it('shows the sources’ common effort on a saved route without a route default', () => {
+    const route = routeConfig.routes[0];
+    renderSelector({
+      modelGroups: {
+        config: { routes: [{ ...route, effort: undefined, candidates: route.candidates.map((candidate) => ({ ...candidate, effort: 'low' })) }] },
+        active: { type: 'route', id: route.id },
+        onSelect: vi.fn(),
+      },
+    });
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe('low');
+  });
+
+  // 2026-11-29 用户裁决「只改这一个任务」：草稿选中路由时调的是这个任务的推理强度，按钮跟着写它，路由本身不动。
+  // 2026-11-30 入口从面板底栏的拉杆挪到胶囊右侧的强度按钮（底栏不再放拉杆）。
+  // 最小失败输入：输入框形态（useMorphPopover + showEffortShortcut）选中「大神」，点强度按钮后 ArrowRight。
+  it('lets a route draft set its own effort from the effort button and shows it on the button', async () => {
+    const onChange = vi.fn();
+    const routeDraft = (value: string | null, shortcut: boolean) => renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      ...(shortcut ? { useMorphPopover: true, showEffortShortcut: true } : {}),
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value, onChange } },
+    });
+    const effortOf = () => screen.getByRole('button', { name: /大神/ }).querySelector('[data-model-group-trigger-effort]')?.textContent;
+    // 不拆出强度按钮的入口：强度写在胶囊里，记下路由自己的写法。
+    const plain = routeDraft(null, false);
+    const routeLabel = effortOf();
+    plain.unmount();
+    const view = routeDraft(null, true);
+    const effortButton = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortButton).toBeTruthy();
+    await act(async () => fireEvent.click(effortButton));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    // 路由只有强度，没有速度档。
+    expect(document.querySelector('[data-effort-quick-menu] [role="radio"]')).toBeNull();
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('xhigh');
+    view.unmount();
+    routeDraft('low', false);
+    expect(effortOf()).toBeTruthy();
+    expect(effortOf()).not.toBe(routeLabel);
+  });
+
+  // 2026-12-02 用户裁决：自定义智能路由托管态（含内置模型与插件引擎）收起态显示 `路由名 (极简模型短名)`，
+  // 拆出仅含思考强度的快捷按钮，调整思考强度直接走会话/插件引擎回调且带作用域提示；展开后选中路由行尾同样带统一强度按钮。
+  it('shows compact model name in parens and unified effort controls for settled custom managed routes (builtin and plugin engine)', async () => {
+    const onEffortChange = vi.fn();
+    const onPluginEffort = vi.fn();
+    const selection = { type: 'route' as const, id: 'dashen' };
+
+    const builtinView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'medium',
+      onEffortChange,
+      modelGroups: {
+        config: routeConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '大神', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    const builtinTrigger = screen.getByRole('button', { name: /大神/ });
+    expect(builtinTrigger.querySelector('[data-model-group-trigger-model]')?.textContent).toBe('(Opus 4.8)');
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-menu] [role="radio"]')).toBeNull();
+    expect(document.querySelector('[data-effort-quick-hint]')?.textContent).toBeTruthy();
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onEffortChange).toHaveBeenCalledWith('high');
+    // 打开主面板：选中的自定义路由行尾同样带统一快捷按钮。
+    await act(async () => fireEvent.click(builtinTrigger));
+    await waitFor(() => {
+      expect(document.querySelector('[data-model-group="route:dashen"] [data-model-group-row-effort]')).toBeTruthy();
+    });
+    builtinView.unmount();
+
+    // 插件引擎托管态（如 Antigravity Gemini 4 Neon）：同样显示 (Gemini 4 Neon) 并通过 onSelectEffort 调强度。
+    const agyEngine = {
+      key: 'antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:antigravity',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Google Gemini 4 Neon (Thinking)', efforts: ['low' as const, 'medium' as const, 'high' as const] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: routeConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '大神', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+      pluginEngines: {
+        engines: [agyEngine],
+        active: null,
+        onSelect: vi.fn(),
+      },
+      pluginEngineSession: {
+        engine: agyEngine,
+        engineName: 'Antigravity',
+        providerId: 'acp-plugin:antigravity',
+        modelId: 'gemini-4-neon',
+        effort: 'medium',
+        onSelectModel: vi.fn(),
+        onSelectEffort: onPluginEffort,
+      },
+    });
+    const pluginTrigger = screen.getByRole('button', { name: /大神/ });
+    expect(pluginTrigger.querySelector('[data-model-group-trigger-model]')?.textContent).toBe('(Gemini 4 Neon)');
+    const pluginEffortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    await act(async () => fireEvent.click(pluginEffortBtn));
+    const pluginSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(pluginSlider, { key: 'ArrowRight' }));
+    expect(onPluginEffort).toHaveBeenCalledWith('high');
   });
 });
