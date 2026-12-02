@@ -1775,6 +1775,18 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
+  it('revokes the out-of-turn eligibility when a provider group holds a terminal error', async () => {
+    const h = harness();
+    (h.deps as { stashProviderGroupHeldError?: unknown }).stashProviderGroupHeldError = vi.fn(() => true);
+    (h.deps as { stashProviderGroupHeldWorkerTerminal?: unknown }).stashProviderGroupHeldWorkerTerminal = vi.fn();
+    h.deps.agentInputCoordinatorHolder.getProviderGroupSwitchHoldId.mockReturnValue(3);
+    h.emit(event('error', { message: "You've hit your session limit", sdkError: 'rate_limit' }));
+    await microtasks();
+    // 与 done 那条 stash 分支对称：暂存的终态还没收口，资格必须跟着撤。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).toHaveBeenCalledWith('task', { owner: 'old-turn' });
+    await h.dispose();
+  });
+
   it('writes a different error that arrives while a switch is held as usual', async () => {
     const h = harness();
     (h.deps as { stashProviderGroupHeldError?: unknown }).stashProviderGroupHeldError = vi.fn(() => false);
@@ -1800,6 +1812,9 @@ describe('production Session event pipeline', () => {
       diagnostic: "You've hit your session limit",
     }), null);
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
+    // 暂存的终态不是产品终态：换电脑期间迟到的子代理结果不能算这次派活的结果。
+    // 没换成时 settleDeferredOrcaWorkerTerminal 会用同一份 capture 放回来。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).toHaveBeenCalledWith('task', { owner: 'old-turn' });
     await h.dispose();
   });
 
@@ -1818,6 +1833,8 @@ describe('production Session event pipeline', () => {
     }));
     expect(settleLaneTurn).not.toHaveBeenCalled();
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
+    // 只以 done 收尾的失败同样只是暂存，资格要跟着撤（skip 分支这里不生效）。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).toHaveBeenCalledWith('task', { owner: 'old-turn' });
     await h.dispose();
   });
 
