@@ -71,6 +71,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
   supportsProjectDesktopNotification?: boolean;
   validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
+  projectAutomationGuardState?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['guardState'];
   /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   beforeReset(): Promise<void>;
@@ -290,6 +291,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
       supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
       validateSchedule: runtime.validateProjectSchedule,
+      ...(runtime.projectAutomationGuardState ? { guardState: runtime.projectAutomationGuardState } : {}),
     });
     // archived 兜底要 scheduler.pause/update，runner 反向持有 scheduler
     promptRunner.attachScheduler(scheduler);

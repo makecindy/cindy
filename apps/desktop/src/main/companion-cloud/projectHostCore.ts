@@ -62,7 +62,7 @@ export async function backupTeammateProject(ownerRoot: string, botId: string, ta
 
 type ProjectScheduler = Pick<import('@cindy/maker-scheduler').Scheduler, 'list' | 'pause' | 'resume'>;
 type AutomationLoader = Pick<import('../scheduler-host/project-automation-loader.js').ProjectAutomationLoader,
-  'loadProjectSchedules' | 'upsertSchedule' | 'removeSchedule'>;
+  'loadProjectSchedules' | 'upsertSchedule' | 'blockSchedule' | 'removeSchedule'>;
 
 async function projectSchedules(workingDir: string, scheduler: ProjectScheduler): Promise<Schedule[]> {
   return listProjectSchedulesIn(workingDir, await scheduler.list());
@@ -129,6 +129,12 @@ export function createCompanionProjectIo(ports: {
         ...(assertCurrent ? { assertCurrent } : {}),
         ...(options?.paused !== undefined ? { paused: options.paused } : {}),
       });
+    },
+    blockAutomation: async (workingDir, configId, assertCurrent) => {
+      assertCurrent?.();
+      const loader = await ports.loader();
+      assertCurrent?.();
+      await loader.blockSchedule(workingDir, configId, assertCurrent ? { assertCurrent } : undefined);
     },
     removeAutomation: async (workingDir, configId, assertCurrent) => {
       assertCurrent?.();

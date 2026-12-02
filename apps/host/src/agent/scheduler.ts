@@ -5,6 +5,8 @@ import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-e
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import type { CreateScheduleInput, Schedule, ScheduleRunner, SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
+import { PROJECT_AUTOMATION_GUARDS_FILENAME } from '../../../desktop/src/main/scheduler-host/projectAutomationGuards.js';
+import { ownerGeneration, ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
 import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
@@ -394,6 +396,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         assertActive();
         if (inherited) assertSupportedSchedule({ ...schedule, ...inherited });
       },
+      projectAutomationGuardState: {
+        filePath: () => ownerScopedPath(PROJECT_AUTOMATION_GUARDS_FILENAME),
+        scopeKey: () => String(ownerGeneration()),
+      },
     } : {}),
     touchUserSendInDb: ports.touchUserSendInDb,
     onStarted(scheduler) {
@@ -497,6 +503,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         // Host scheduler's admission still governs running and RPC edits.
         upsertSchedule: (...args: Parameters<typeof loader.upsertSchedule>) =>
           importingCompanionAutomation.run(true, () => loader.upsertSchedule(...args)),
+        blockSchedule: (...args: Parameters<typeof loader.blockSchedule>) =>
+          importingCompanionAutomation.run(true, () => loader.blockSchedule(...args)),
         removeSchedule: (...args: Parameters<typeof loader.removeSchedule>) =>
           importingCompanionAutomation.run(true, () => loader.removeSchedule(...args)),
       };

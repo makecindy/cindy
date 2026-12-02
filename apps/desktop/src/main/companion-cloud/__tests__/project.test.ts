@@ -159,4 +159,34 @@ describe('teammate project setup through the cloud', () => {
     })).rejects.toThrow('COMPANION_CHANGED');
     expect(here.io.setAutomationPaused).not.toHaveBeenCalled();
   });
+
+  // #11999 review (zqchris, 2026-12-02T02:36Z P1-2), unit tier through applyProjectAutomations:
+  // when schedules.json has a local definition without a scheduler row (scheduled === false) and
+  // the cloud definition is unreadable or invalid, keepUnrestored must still call blockAutomation.
+  it('blocks an unscheduled local automation when cloud restore fails', async () => {
+    const here = fakeProject({
+      automations: [
+        { config: daily, paused: false, scheduled: false },
+        { config: check, paused: false, scheduled: false },
+      ],
+    });
+    const blockAutomation = vi.fn(async () => undefined);
+    const io: CompanionProjectIo = { ...here.io, blockAutomation };
+    const assertCurrent = vi.fn();
+    const issues = await applyProjectAutomations({
+      botId: 'bot_mia',
+      selfDeviceId: 'desk',
+      io,
+      assertCurrent,
+      log: { warn: vi.fn(), info: vi.fn() },
+      rows: [
+        { id: 'daily-report', value: { config: { id: 'wrong-id' }, paused: false } },
+        { id: 'watch-repo', value: { config: { id: 'watch-repo', name: 'Bad', prompt: 'x' }, paused: false } },
+      ],
+    });
+    expect(issues.get('daily-report')).toBe('configuration');
+    expect(issues.get('watch-repo')).toBe('configuration');
+    expect(blockAutomation).toHaveBeenCalledWith('/project', 'daily-report', assertCurrent);
+    expect(blockAutomation).toHaveBeenCalledWith('/project', 'watch-repo', assertCurrent);
+  });
 });

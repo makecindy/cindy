@@ -1173,4 +1173,216 @@ describe('project automation explicit Harness reconciliation', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  // #11999 review (zqchris, 2026-12-02T02:36Z P1-1 & P1-2), unit tier through real Scheduler +
+  // ProjectAutomationLoader + createCompanionProjectIo + applyProjectAutomations + persisted guard file:
+  // (1) P1-1a: missing scheduler row + delete interrupted before schedules.json rename -> reconcile
+  //     (in-process and after restart) must not import it as active -> tombstone replay cleans file & guard;
+  // (2) P1-1b: transient I/O error re-reading schedules.json during delete -> paused row & guard stay
+  //     intact and retryable error is thrown -> once readable, reconcile does not activate -> replay cleans;
+  // (3) P1-2: missing scheduler row + invalid cloud definition -> local schedules.json kept for repair
+  //     and reconcile (in-process and after restart) does not activate -> valid definition clears block;
+  // (4) Guard file resilience: corrupted guard file fails closed without creating active rows and is never
+  //     overwritten; concurrent cross-loader writes preserve both project guard entries under lock.
+  it('persists pending-delete and restore-blocked guards across reconcile, restart, transient read errors, corruption, and concurrency', async () => {
+    const { applyProjectAutomations } = await import('../../companion-cloud/project.js');
+    const { createCompanionProjectIo } = await import('../../companion-cloud/projectHostCore.js');
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-guards-p1-'));
+    const projectDir = path.join(root, 'teammate-project');
+    const otherProjectDir = path.join(root, 'other-project');
+    const guardFile = path.join(root, 'owners', 'owner-1', 'project-automation-guards.json');
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(otherProjectDir, { recursive: true });
+
+    type Row = Parameters<typeof scheduleToCamel>[0];
+    const rows = new Map<string, Row>();
+    const storage = {
+      list: async () => [...rows.values()].map(scheduleToCamel),
+      get: async (id: string) => rows.has(id) ? scheduleToCamel(rows.get(id)!) : null,
+      insert: async (schedule: Schedule) => {
+        rows.set(schedule.id, scheduleCreateToRow(schedule) as Row);
+        return scheduleToCamel(rows.get(schedule.id)!);
+      },
+      update: async (id: string, patch: Partial<Schedule>) => {
+        if (!rows.has(id)) return null;
+        rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow(patch) });
+        return scheduleToCamel(rows.get(id)!);
+      },
+      delete: async (id: string) => {
+        rows.delete(id);
+      },
+    };
+    const scheduler = new Scheduler({
+      storage: storage as ScheduleStorage,
+      runner: { fire: vi.fn() },
+    });
+    const makeLoader = () => new ProjectAutomationLoader({
+      scheduler,
+      storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+      getDb: () => ({
+        select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+      logger: { warn: vi.fn(), debug: vi.fn() },
+      getTeammateProjectState: async () => 'active',
+      guardState: { filePath: () => guardFile },
+    });
+    const makeIo = (loader: ProjectAutomationLoader) => createCompanionProjectIo({
+      prepareProject: async () => projectDir,
+      loader: () => loader,
+      scheduler: () => scheduler,
+    });
+
+    const file = path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+
+    try {
+      // --- P1-1a: missing scheduler row + delete interrupted before schedules.json rename ---
+      const missingRowCfg = projectConfig({ id: 'missing-row-delete', intervalMs: 60_000 });
+      await fs.writeFile(file, `${JSON.stringify({ version: 1, schedules: [missingRowCfg] }, null, 2)}\n`, 'utf8');
+
+      const loader1 = makeLoader();
+      let valid = true;
+      const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+      const realWriteFile = fs.writeFile.bind(fs);
+      const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+        const res = await realWriteFile(...args);
+        valid = false;
+        return res;
+      });
+      try {
+        await expect(applyProjectAutomations({
+          botId: 'bot-1',
+          selfDeviceId: 'desk-1',
+          io: makeIo(loader1),
+          assertCurrent,
+          rows: [{ id: 'missing-row-delete', value: null }],
+        })).rejects.toThrow('COMPANION_CHANGED');
+      } finally {
+        writeSpy.mockRestore();
+      }
+
+      // Same-process reconcile and post-restart reconcile must both skip importing missing-row-delete.
+      expect((await loader1.reconcile(projectDir)).inserted).toBe(0);
+      expect((await storage.list()).filter(s => s.projectConfigId === 'missing-row-delete')).toHaveLength(0);
+      const restartedAfterDeleteInterrupt = makeLoader();
+      expect((await restartedAfterDeleteInterrupt.reconcile(projectDir)).inserted).toBe(0);
+      expect((await storage.list()).filter(s => s.projectConfigId === 'missing-row-delete')).toHaveLength(0);
+
+      // Tombstone replay removes the entry from schedules.json and cleans up the guard file.
+      valid = true;
+      await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io: makeIo(restartedAfterDeleteInterrupt),
+        assertCurrent,
+        rows: [{ id: 'missing-row-delete', value: null }],
+      });
+      expect((JSON.parse(await fs.readFile(file, 'utf8')) as { schedules: ProjectScheduleConfig[] }).schedules).toEqual([]);
+      await expect(fs.access(guardFile)).rejects.toThrow();
+
+      // --- P1-1b: transient I/O error re-reading schedules.json during delete ---
+      const ioErrCfg = projectConfig({ id: 'transient-read-err-delete', intervalMs: 60_000 });
+      await loader1.upsertSchedule(projectDir, ioErrCfg);
+      const ioErrRow = (await storage.list()).find(s => s.projectConfigId === 'transient-read-err-delete')!;
+      expect(ioErrRow.status).toBe('active');
+
+      const realReadFile = fs.readFile.bind(fs);
+      const readSpy = vi.spyOn(fs, 'readFile').mockImplementation(async (target, ...rest) => {
+        if (String(target) === file) {
+          throw Object.assign(new Error('transient disk busy'), { code: 'EIO' });
+        }
+        return realReadFile(target, ...(rest as [BufferEncoding]));
+      });
+      try {
+        await expect(loader1.removeSchedule(projectDir, 'transient-read-err-delete')).rejects.toThrow('transient disk busy');
+      } finally {
+        readSpy.mockRestore();
+      }
+      // Paused row MUST remain in scheduler storage (never deleted on read failure).
+      const afterReadErr = await storage.get(ioErrRow.id);
+      expect(afterReadErr?.status).toBe('paused');
+
+      // Once file is readable again, reconcile (even after restart) must not reactivate it.
+      const restartedAfterReadErr = makeLoader();
+      expect((await restartedAfterReadErr.reconcile(projectDir)).inserted).toBe(0);
+      expect((await storage.get(ioErrRow.id))?.status).toBe('paused');
+
+      // Tombstone replay finishes cleanup of file, scheduler row, and guard.
+      await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io: makeIo(restartedAfterReadErr),
+        assertCurrent: () => undefined,
+        rows: [{ id: 'transient-read-err-delete', value: null }],
+      });
+      expect((await storage.list()).filter(s => s.projectConfigId === 'transient-read-err-delete')).toHaveLength(0);
+      expect((JSON.parse(await fs.readFile(file, 'utf8')) as { schedules: ProjectScheduleConfig[] }).schedules).toEqual([]);
+      await expect(fs.access(guardFile)).rejects.toThrow();
+
+      // --- P1-2: missing scheduler row + invalid cloud definition -> reconcile stays blocked until valid ---
+      const staleLocalCfg = projectConfig({ id: 'unrestored-local-job', prompt: 'old local prompt', intervalMs: 60_000 });
+      await fs.writeFile(file, `${JSON.stringify({ version: 1, schedules: [staleLocalCfg] }, null, 2)}\n`, 'utf8');
+      const issues = await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io: makeIo(loader1),
+        assertCurrent: () => undefined,
+        rows: [{ id: 'unrestored-local-job', value: { config: { id: 'unrestored-local-job', name: 'Broken', prompt: 'x' }, paused: false } }],
+      });
+      expect(issues.get('unrestored-local-job')).toBe('configuration');
+      // Local definition is kept in schedules.json for repair, and reconcile must NOT create an active schedule.
+      expect((JSON.parse(await fs.readFile(file, 'utf8')) as { schedules: ProjectScheduleConfig[] }).schedules)
+        .toEqual([staleLocalCfg]);
+      expect((await loader1.reconcile(projectDir)).inserted).toBe(0);
+      expect((await storage.list()).filter(s => s.projectConfigId === 'unrestored-local-job')).toHaveLength(0);
+      const restartedAfterBlock = makeLoader();
+      expect((await restartedAfterBlock.reconcile(projectDir)).inserted).toBe(0);
+      expect((await storage.list()).filter(s => s.projectConfigId === 'unrestored-local-job')).toHaveLength(0);
+
+      // Arriving valid cloud definition clears restoreBlocked and restores cleanly.
+      const validCloudCfg = { ...staleLocalCfg, prompt: 'fixed cloud prompt' };
+      const afterFixedIssues = await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io: makeIo(restartedAfterBlock),
+        assertCurrent: () => undefined,
+        rows: [{ id: 'unrestored-local-job', value: { config: validCloudCfg, paused: false, originDeviceId: 'desk-1' } }],
+      });
+      expect(afterFixedIssues.size).toBe(0);
+      const restoredRow = (await storage.list()).find(s => s.projectConfigId === 'unrestored-local-job');
+      expect(restoredRow?.status).toBe('active');
+      expect(restoredRow?.prompt).toBe('fixed cloud prompt');
+      await expect(fs.access(guardFile)).rejects.toThrow();
+
+      // --- Concurrent cross-loader writes under cross-process lock preserve both entries ---
+      const loaderA = makeLoader();
+      const loaderB = makeLoader();
+      await Promise.all([
+        loaderA.blockSchedule(projectDir, 'concurrent-a'),
+        loaderB.blockSchedule(otherProjectDir, 'concurrent-b'),
+      ]);
+      const guardJson = JSON.parse(await fs.readFile(guardFile, 'utf8')) as {
+        version: number;
+        projects: Record<string, { restoreBlocked?: string[] }>;
+      };
+      expect(guardJson.version).toBe(1);
+      expect(Object.values(guardJson.projects).flatMap(p => p.restoreBlocked ?? []).sort())
+        .toEqual(['concurrent-a', 'concurrent-b']);
+
+      // --- Corrupted guard file: fail closed on reconcile and refuse overwrite on mutation ---
+      const corruptText = '{"version":1,"projects":broken';
+      await fs.writeFile(guardFile, corruptText, 'utf8');
+      const unimportedCfg = projectConfig({ id: 'corrupt-guard-job', intervalMs: 60_000 });
+      await fs.writeFile(file, `${JSON.stringify({ version: 1, schedules: [unimportedCfg] }, null, 2)}\n`, 'utf8');
+      const corruptReconcile = await makeLoader().reconcile(projectDir);
+      expect(corruptReconcile.inserted).toBe(0);
+      expect((await storage.list()).filter(s => s.projectConfigId === 'corrupt-guard-job')).toHaveLength(0);
+      await expect(makeLoader().removeSchedule(projectDir, 'corrupt-guard-job')).rejects.toThrow();
+      expect(await fs.readFile(guardFile, 'utf8')).toBe(corruptText);
+    } finally {
+      await scheduler.stop();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

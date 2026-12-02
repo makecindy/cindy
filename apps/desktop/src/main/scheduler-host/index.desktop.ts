@@ -69,6 +69,8 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
+import { PROJECT_AUTOMATION_GUARDS_FILENAME } from './projectAutomationGuards.js';
+import { ownerGeneration, ownerScopedPath } from '../ownerContext.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -199,6 +201,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     },
   ),
   getTeammateProjectState: ownTeammateProjectState,
+  projectAutomationGuardState: {
+    filePath: () => ownerScopedPath(PROJECT_AUTOMATION_GUARDS_FILENAME),
+    scopeKey: () => String(ownerGeneration()),
+  },
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),

@@ -600,3 +600,7 @@ Claude 的插件技能不受 `skillOverrides` 控制，因此每个本地 Query 
 `isCache: false` 防止有效用户图片按缓存淘汰。替换／恢复默认成功后释放旧引用，未引用字节交给既有回收器。
 图片不在设置 JSON 内存 base64、不持久化控制端路径；读取只接受当前账号中已登记的项目身份。
 实现：`main/projectIconStore.ts`、`projectInfoCore.ts`、`projectIconMedia.ts`。
+
+### 项目自动化守卫状态
+
+`owners/<账号>/project-automation-guards.json` 保存本机项目物理目录到未完成删除（`pendingDelete`）与恢复失败阻断（`restoreBlocked`）的 `configId` 列表，最大 256KiB，不含凭证、提示词或跨端载荷，不进入项目目录及 Git 快照。Desktop 与 Node Host 共用同一文件，写入使用跨进程锁（`withCrossProcessLock`）、`ownerGeneration` 范围校验与原子替换（`atomicWriteFileSync` + `.bak` 恢复）；损坏或超限文件保留不覆盖，且 `reconcile` 按 fail-closed 跳过导入。`pendingDelete` 在文件条目与调度行均清理（或后续有效保存、`reconcile` 确认文件已无该项）后清除；`restoreBlocked` 在收到有效定义保存、用户编辑／删除或整项目清理时清除；全部项目清空后删除空文件。旧版本降级忽略该文件无害。实现：`main/scheduler-host/projectAutomationGuards.ts`、`project-automation-loader.ts`。

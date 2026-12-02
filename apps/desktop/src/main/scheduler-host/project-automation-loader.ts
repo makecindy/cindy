@@ -19,6 +19,11 @@ import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationP
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
 import type { TeammateProjectState } from './ownTeammateProject';
+import {
+  createProjectAutomationGuardStore,
+  type ProjectAutomationGuardStateConfig,
+  type ProjectAutomationGuardStore,
+} from './projectAutomationGuards';
 
 /**
  * ProjectAutomationLoader reads .cindy/automations/schedules.json and syncs it
@@ -109,6 +114,7 @@ type CachedRead =
   | { kind: 'loaded'; content: string; configHash: string; schedules: ProjectScheduleConfig[] }
   | { kind: 'missing' }
   | { kind: 'parse-error' }
+  | { kind: 'read-error'; error: unknown }
   | { kind: 'migration-incomplete' };
 
 type Listener = (event: ProjectAutomationEvent) => void;
@@ -118,6 +124,7 @@ export class ProjectAutomationLoader {
   private readonly inflight = new Map<string, Promise<CachedRead>>();
   private readonly listeners = new Set<Listener>();
   private readonly mutationTails = new Map<string, Promise<void>>();
+  private readonly guards: ProjectAutomationGuardStore;
 
   constructor(
     private readonly deps: {
@@ -129,8 +136,12 @@ export class ProjectAutomationLoader {
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
       supportsDesktopNotification?: boolean;
       validateSchedule?: (schedule: ProjectCreateScheduleInput, config: ProjectScheduleConfig) => Promise<void>;
+      /** Optional owner-scoped guard file (`owners/<owner-key>/project-automation-guards.json`); omits to in-memory map in standalone tests. */
+      guardState?: ProjectAutomationGuardStateConfig;
     },
-  ) {}
+  ) {
+    this.guards = createProjectAutomationGuardStore(deps.guardState);
+  }
 
   onEvent(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -213,6 +224,19 @@ export class ProjectAutomationLoader {
       };
     }
 
+    const physicalDir = await physicalWorkingDir(workingDir);
+    const guardState = this.guards.readProject(physicalDir);
+    if (guardState.status === 'unreadable') {
+      this.deps.logger.warn?.('[project-automation] guard file unreadable; skipping reconcile fail-closed', {
+        workingDir,
+      });
+      return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: 'parse-error' };
+    }
+    const suppressedIds = new Set<string>([
+      ...guardState.pendingDelete,
+      ...guardState.restoreBlocked,
+    ]);
+
     const lastReconciledHash = await this.getLastHash(workingDir);
     const hashChanged = lastReconciledHash !== read.configHash;
 
@@ -226,6 +250,7 @@ export class ProjectAutomationLoader {
 
     const removed = existing.filter((s) => !s.projectConfigId || !configIds.has(s.projectConfigId));
     const changed = removed.length > 0 || read.schedules.some((config) => {
+      if (suppressedIds.has(config.id)) return false;
       const current = byConfigId.get(config.id);
       // Same physical folder by construction; compare against the row's own spelling so an
       // alias path does not look like a config change.
@@ -249,6 +274,7 @@ export class ProjectAutomationLoader {
     let deleted = 0;
 
     for (const config of read.schedules) {
+      if (suppressedIds.has(config.id)) continue;
       const current = byConfigId.get(config.id);
       if (!current) {
         const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
@@ -276,6 +302,11 @@ export class ProjectAutomationLoader {
         await this.deps.scheduler.delete(schedule.id);
         deleted += 1;
       }
+    }
+
+    const resolvedPendingDeletes = [...guardState.pendingDelete].filter((id) => !configIds.has(id));
+    if (resolvedPendingDeletes.length > 0) {
+      await this.guards.clearPendingDeletes(physicalDir, resolvedPendingDeletes);
     }
 
     const result: ReconcileResult = {
@@ -383,9 +414,48 @@ export class ProjectAutomationLoader {
       await this.restoreProjectAutomationsFile(workingDir, read, writtenContent);
       throw err;
     }
+    // Clear any prior pending-delete or restore-blocked guard only after both file and scheduler succeed.
+    await this.guards.clearConfig(await physicalWorkingDir(workingDir), config.id);
     this.emit({ type: 'reconciled', workingDir, inserted, updated, deleted: 0,
       isFirstTime: !current, hashChanged: true });
     return { workingDir, inserted, updated, deleted: 0, skipped: null };
+  }
+
+  /**
+   * Keep a local `schedules.json` definition for repair while blocking project `reconcile` from
+   * auto-importing or activating it (even when no scheduler row exists yet), and pause any live row.
+   */
+  async blockSchedule(
+    workingDir: string,
+    id: string,
+    options: { assertCurrent?: () => void } = {},
+  ): Promise<void> {
+    options.assertCurrent?.();
+    return this.serializeProjectMutation(workingDir, () => this.blockScheduleUnlocked(workingDir, id, options));
+  }
+
+  private async blockScheduleUnlocked(
+    workingDir: string,
+    id: string,
+    options: { assertCurrent?: () => void },
+  ): Promise<void> {
+    options.assertCurrent?.();
+    if (!id.trim()) {
+      throwInvalidParams('project schedule id is required');
+    }
+    const physicalDir = await physicalWorkingDir(workingDir);
+    options.assertCurrent?.();
+    await this.guards.addRestoreBlocked(physicalDir, id, options.assertCurrent);
+    options.assertCurrent?.();
+    const selected = (await this.projectSchedulesIn(workingDir))
+      .filter((s) => s.projectConfigId === id);
+    for (const schedule of selected) {
+      options.assertCurrent?.();
+      if (schedule.status === 'active'
+        || (schedule.status === 'expired' && (schedule.recurring || schedule.lastFiredAt === undefined))) {
+        await this.deps.scheduler.pause(schedule.id);
+      }
+    }
   }
 
   async removeSchedule(
@@ -406,12 +476,17 @@ export class ProjectAutomationLoader {
     if (!id.trim()) {
       throwInvalidParams('project schedule id is required');
     }
+    const physicalDir = await physicalWorkingDir(workingDir);
+    options.assertCurrent?.();
+    // Step 1: persist pendingDelete guard BEFORE pausing or touching schedules.json so even when
+    // the scheduler table has no row yet, an interrupted deletion never lets project reconcile
+    // import the lingering file entry as active.
+    await this.guards.addPendingDelete(physicalDir, id, options.assertCurrent);
+    options.assertCurrent?.();
+    // Step 2 (safe direction first): pause live/expired scheduler records BEFORE editing
+    // schedules.json so active runs stop immediately and the schedule cannot fire.
     const selected = (await this.projectSchedulesIn(workingDir))
       .filter((s) => s.projectConfigId === id);
-    // Step 1 (safe direction first): pause live/expired scheduler records BEFORE editing
-    // schedules.json. Keeping the paused row in storage until the file entry is removed prevents
-    // an interleaved project reconcile from recreating it as active, while the schedule cannot
-    // fire in the meantime.
     for (const schedule of selected) {
       options.assertCurrent?.();
       if (schedule.status === 'active'
@@ -420,20 +495,33 @@ export class ProjectAutomationLoader {
       }
     }
     options.assertCurrent?.();
-    // Step 2: remove the entry from schedules.json; once removed, any subsequent reconcile cleans
-    // up remaining paused scheduler rows on its own.
+    // Step 3: re-read and strip the entry from schedules.json. On transient I/O or unreadable file
+    // errors, preserve both paused scheduler rows and the pendingDelete guard and throw a retryable
+    // error instead of deleting the paused rows and claiming success.
     const read = await this.readProjectAutomationsFromDisk(workingDir);
     options.assertCurrent?.();
+    if (read.kind === 'read-error') {
+      throw read.error instanceof Error ? read.error : new Error(String(read.error));
+    }
+    if (read.kind === 'migration-incomplete' || read.kind === 'parse-error') {
+      throwPreconditionFailed(
+        read.kind === 'migration-incomplete'
+          ? 'project automations migration is incomplete; retry removal later'
+          : 'project automations file is unreadable; retry removal later',
+      );
+    }
     if (read.kind === 'loaded' && read.schedules.some((item) => item.id === id)) {
       await this.writeProjectAutomationsFile(workingDir, {
         version: 1, schedules: read.schedules.filter((item) => item.id !== id),
       }, options.assertCurrent);
     }
-    // Step 3: delete the (already paused) scheduler records.
+    // Step 4: delete the (already paused) scheduler records.
     for (const schedule of selected) {
       options.assertCurrent?.();
       await this.deps.scheduler.delete(schedule.id);
     }
+    // Step 5: clear pendingDelete / restoreBlocked only after both file and scheduler are clean.
+    await this.guards.clearConfig(physicalDir, id);
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }
 
@@ -464,7 +552,9 @@ export class ProjectAutomationLoader {
       }
       cleanup?.assertCurrent();
       await cleanup?.finish();
-      if (cleanup) this.cache.delete(await physicalWorkingDir(workingDir));
+      const physicalDir = await physicalWorkingDir(workingDir);
+      await this.guards.clearProject(physicalDir);
+      if (cleanup) this.cache.delete(physicalDir);
       return existing.length;
     });
   }
@@ -506,7 +596,9 @@ export class ProjectAutomationLoader {
       pending.finally(() => this.inflight.delete(key));
     }
     const value = await pending;
-    this.cache.set(key, { value, ts: Date.now() });
+    if (value.kind !== 'read-error') {
+      this.cache.set(key, { value, ts: Date.now() });
+    }
     return value;
   }
 
@@ -523,7 +615,7 @@ export class ProjectAutomationLoader {
         workingDir,
         error: err instanceof Error ? err.message : String(err),
       });
-      return { kind: 'parse-error' };
+      return { kind: 'read-error', error: err };
     }
 
     try {
@@ -938,5 +1030,11 @@ function isNodeError(err: unknown): err is NodeJS.ErrnoException {
 function throwInvalidParams(message: string): never {
   const err = new Error(message);
   (err as { code?: string }).code = 'INVALID_PARAMS';
+  throw err;
+}
+
+function throwPreconditionFailed(message: string): never {
+  const err = new Error(message);
+  (err as { code?: string }).code = 'PRECONDITION_FAILED';
   throw err;
 }

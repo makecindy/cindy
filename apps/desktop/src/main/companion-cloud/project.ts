@@ -48,6 +48,8 @@ export interface CompanionProjectIo {
   automations: (workingDir: string) => Promise<ProjectAutomationEntry[]>;
   /** Save one automation definition (validated: a bad one throws with `code: 'INVALID_PARAMS'`). */
   upsertAutomation: (workingDir: string, config: Record<string, unknown>, assertCurrent?: () => void, options?: { paused?: boolean }) => Promise<void>;
+  /** Keep the local file definition for repair while blocking reconcile from activating it (and pausing any live row). */
+  blockAutomation?: (workingDir: string, configId: string, assertCurrent?: () => void) => Promise<void>;
   removeAutomation: (workingDir: string, configId: string, assertCurrent?: () => void) => Promise<void>;
   setAutomationPaused: (workingDir: string, configId: string, paused: boolean, assertCurrent?: () => void) => Promise<void>;
 }
@@ -163,10 +165,17 @@ export async function applyProjectAutomations(input: {
   input.assertCurrent();
   const current = new Map((await io.automations(workingDir)).map(entry => [entry.config.id, entry]));
   async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreIssue) {
-    // The former local definition may still be active from before a hand-over.
-    // Keep the newer cloud value and prevent the old prompt from running here.
+    // The former local definition may still be active from before a hand-over, or absent from
+    // the scheduler table (where project reconcile would otherwise import it as active).
+    // Keep the local definition for repair and block/pause it until a valid definition or user action clears it.
     input.assertCurrent();
-    if (here && here.scheduled !== false && !here.paused) await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
+    if (here) {
+      if (io.blockAutomation) {
+        await io.blockAutomation(workingDir, id, input.assertCurrent);
+      } else if (here.scheduled !== false && !here.paused) {
+        await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
+      }
+    }
     unrestored.set(id, reason);
   }
   for (const { id, value } of input.rows) {
