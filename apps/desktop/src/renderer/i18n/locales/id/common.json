@@ -12920,6 +12920,7 @@
         "allHint": "Hanya manusia",
         "label": "Sebut Rekan",
         "allBots": "Semua Rekan",
+        "groupBuddyTag": "Rekan grup",
         "allBotsHint": "Hanya Rekan"
       },
       "composer": {

@@ -21221,3 +21221,58 @@ describe('teammate relay review intent', () => {
     expect(h.sendToAgent.mock.calls[0][3][AUTO_REVIEW_SOURCE_CONTENT]).toBe(expected);
   });
 });
+
+// Unit: ephemeral remote-exec-bg wakeups reference an in-memory ShellSession job
+// and are hidden in queue UIs; they must never persist across restarts or leave
+// a stopped session stuck in queuePaused with zero visible bubbles.
+describe('remote-exec background wakeup lifecycle in coordinator', () => {
+  it('excludes remote-exec-bg items from persisted snapshots and drops legacy restored ones', async () => {
+    const h = createHarness();
+    const sid = 'remote-exec-bg-snapshot';
+    const bgItem = makeItem('remote-exec-bg:job-1', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`);
+    const userItem = makeItem('user-after-bg', 'continue normally');
+
+    h.setLoadQueueSnapshot(async () => [bgItem]);
+    await h.coordinator.ensureQueueRestored(sid);
+    await flush();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual([]);
+
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, bgItem);
+    h.coordinator.enqueue(sid, userItem);
+    await flush();
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual(['user-after-bg']);
+  });
+
+  it('discards remote-exec-bg on stop(keepQueue, pauseQueue) without pausing an otherwise empty queue', async () => {
+    const h = createHarness();
+    const sid = 'remote-exec-bg-stop';
+    const bgItem = makeItem('remote-exec-bg:job-2', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_2 exited.`);
+    const userItem = makeItem('user-keep', 'keep me paused');
+
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, bgItem);
+    await flush();
+    expect(latestProjection(h.projections).pendingQueue.map((item) => item.clientId)).toEqual(['remote-exec-bg:job-2']);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    const afterStopOnlyBg = latestProjection(h.projections);
+    expect(afterStopOnlyBg.pendingQueue).toEqual([]);
+    expect(afterStopOnlyBg.queuePaused).toBe(false);
+
+    // When a user message is also queued, stop discards the wakeup and keeps the user message paused.
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, bgItem);
+    h.coordinator.enqueue(sid, userItem);
+    await flush();
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    const afterStopMixed = latestProjection(h.projections);
+    expect(afterStopMixed.pendingQueue.map((item) => item.clientId)).toEqual(['user-keep']);
+    expect(afterStopMixed.queuePaused).toBe(true);
+  });
+});

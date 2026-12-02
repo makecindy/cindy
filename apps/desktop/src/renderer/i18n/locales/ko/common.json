@@ -12871,6 +12871,7 @@
         "allHint": "사람만",
         "label": "동반자 멘션",
         "allBots": "모든 동반자",
+        "groupBuddyTag": "그룹 동반자",
         "allBotsHint": "동반자만"
       },
       "composer": {
