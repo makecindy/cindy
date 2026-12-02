@@ -1837,6 +1837,162 @@ describe('homepage submission to Main admission and first-message handoff', () =
     },
   );
 
+  // Review #14634 P2 (unit): existing panel-selection test used a single window. Minimal failure:
+  // Window 1 still shows pinned remote A with stale local root sourcePinned=true while Window 2
+  // has already switched back to local and persisted a merged route (modelGroup + sourcePinned=false);
+  // before the storage event reaches Window 1, selecting a local provider favorite in Window 1 must
+  // rebase through patchDraft, clear Window 2's modelGroup, and pin the manually selected provider
+  // for both normal send and goal task.
+  it.each(['send', 'goal'] as const)(
+    'clears another window’s merged route and pins the local provider selected from Window 1 on %s',
+    async (entry) => {
+      const storage = new Map<string, string>();
+      const stubDraftStorage = () => {
+        vi.stubGlobal('window', { localStorage: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => storage.set(key, value),
+          removeItem: (key: string) => storage.delete(key),
+        } });
+      };
+      stubDraftStorage();
+      const ownerId = `two-window-panel-pin-${entry}`;
+      draftStore.__resetForTest();
+      try {
+        // Window 1 starts with local root sourcePinned=true and pinned remote computer A.
+        draftStore.setNewMakerDraftOwner(ownerId);
+        draftStore.patchVendorPrefs('codex', { model: modelId, providerId });
+        draftStore.switchVendor('codex');
+        draftStore.patchDraft({ sourcePinned: true });
+        draftStore.patchDraft({
+          agentDeviceId: 'computer-a',
+          agentDeviceName: 'Computer A',
+          remoteModelChoice: {
+            deviceId: 'computer-a',
+            deviceName: 'Computer A',
+            vendor: 'cc',
+            model: 'claude-sonnet-5',
+            providerId: 'remote-claude',
+            effort: 'high',
+            fastMode: false,
+            sourcePinned: true,
+          },
+        });
+        expect(draftStore.getDraft().sourcePinned).toBe(true);
+        expect(draftStore.getDraft().modelGroup).toBeNull();
+
+        // Window 2 (simulated via shared localStorage before storage event reaches Window 1)
+        // switches back to local Codex and picks a merged provider route preferring local-b.
+        const storageKey = `${draftStore.__STORAGE_KEY}:${ownerId}`;
+        const window2Snapshot = JSON.parse(storage.get(storageKey)!);
+        delete window2Snapshot.remoteModelChoice;
+        window2Snapshot.agentDeviceId = null;
+        window2Snapshot.agentDeviceName = null;
+        window2Snapshot.vendor = 'codex';
+        window2Snapshot.modelGroup = { type: 'route', id: 'src:local-codex-win2' };
+        window2Snapshot.sourcePinned = false;
+        storage.set(storageKey, JSON.stringify(window2Snapshot));
+
+        // Window 1 still holds its stale pre-event snapshot (modelGroup=null, sourcePinned=true, remote A)
+        // and manually selects a local Codex provider favorite from the model panel.
+        expect(draftStore.getDraft().modelGroup).toBeNull();
+        expect(draftStore.getDraft().sourcePinned).toBe(true);
+        const selectFromWindow1 = runInNewContext(executable('handleUnifiedDraftSelect'), {
+          ...draftStore,
+          normalizeDbAgentKind,
+          dbToMakerAgentKind,
+          isDeviceLinkDraft: false,
+          usesDeviceCatalog: true,
+          effectiveRemoteHostId: null,
+          effectiveAgentDeviceId: 'computer-a',
+          effectiveDeviceLinkDeviceId: null,
+          controlledModelRoute: { catalogHostDeviceId: undefined },
+          catalogDeviceId: 'computer-a',
+          localAlternate: null,
+          localModelIssue: null,
+          setAlternateModel: vi.fn(),
+          forgetRemoteAlternateDraftModel: vi.fn(),
+          setRemoteDraftPluginEngine: vi.fn(),
+          setDraftFavoriteAnchor: vi.fn(),
+          setDlSel: vi.fn(),
+          dlSeedKeyRef: { current: null },
+          dlSeedCapabilitiesRef: { current: null },
+          dlRuntimeTouchedRef: { current: false },
+          dlExplicitChoiceRef: { current: false },
+          modelCatalogKey,
+          seedSwitchedCatalog: vi.fn(),
+          pushActiveDraftPref: vi.fn(),
+        }) as (selection: {
+          vendor: 'codex';
+          modelId: string;
+          providerId: string;
+          effort: Effort;
+          fast: boolean;
+          favoriteUid: string | null;
+          agentDevice: null;
+        }) => void;
+        selectFromWindow1({
+          vendor: 'codex',
+          modelId,
+          providerId,
+          effort: 'medium',
+          fast: false,
+          favoriteUid: 'fav-local-codex',
+          agentDevice: null,
+        });
+
+        // Persisted state has Window 2's modelGroup cleared and local sourcePinned=true restored.
+        draftStore.__reloadForTest();
+        draftStore.setNewMakerDraftOwner(ownerId);
+        const reloaded = draftStore.getDraft();
+        expect(reloaded.modelGroup).toBeNull();
+        expect(reloaded.remoteModelChoice).toBeUndefined();
+        expect(reloaded.agentDeviceId).toBeNull();
+        expect(reloaded.vendor).toBe('codex');
+        expect(reloaded.sourcePinned).toBe(true);
+        expect(draftStore.isDraftSourcePinned(reloaded)).toBe(true);
+
+        const makeCodexProvider = (id: string) => {
+          const item = provider(id, ['medium']);
+          item.agents = ['codex'];
+          item.models = { ...item.models, codex: item.models.pi };
+          return item;
+        };
+        const codexProviders = [makeCodexProvider(providerId), makeCodexProvider('local-b')];
+        const sourceRoutes: ModelGroupsConfig = { routes: [{
+          id: 'src:local-codex-win2', name: modelId, strategy: 'order', parent: { id: 'merged-local', name: 'Merged Local' },
+          candidates: [
+            { agentKind: 'codex', providerId: 'local-b', model: modelId },
+            { agentKind: 'codex', providerId, model: modelId },
+          ],
+        }] };
+        const routePrefersLocalB: ModelGroupResolveResult = {
+          outcome: 'routed', groupName: 'Merged Local', modelName: modelId, sourceName: 'Local B',
+          route: { agentKind: 'codex', model: modelId, providerId: 'local-b' },
+          why: 'order', quota: null, trace: [], decisionId: 'prefer-local-b',
+        };
+        const result = await submit({
+          entry,
+          agentKind: 'codex',
+          sourceRoutes,
+          modelGroupRoute: routePrefersLocalB,
+          sourcePinnedDraft: reloaded,
+          providerId,
+          model: modelId,
+          providers: codexProviders,
+          backendProviders: codexProviders,
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+        expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({
+          agentKind: 'codex', providerId, model: modelId,
+        });
+      } finally {
+        draftStore.__resetForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   // #13483 / unit：草稿选着 ACP 成员，混合路由实际选中内置引擎时，建任务和绑定都必须用同一次结果。
   it('creates and binds the routed builtin model when the draft points at an ACP member', async () => {
     const candidate = { agentKind: 'acp' as const, providerId: syntheticPluginEngine.engine.providerId, model: syntheticPluginEngine.modelId };

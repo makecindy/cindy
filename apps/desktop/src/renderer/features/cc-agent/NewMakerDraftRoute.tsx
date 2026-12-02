@@ -4314,23 +4314,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 必须无条件进入 store 的 rebase：当前 renderer 的 draft.vendor 可能还停在 storage
       // event 到达前的旧 Harness。switchVendor 自身同值早返，不会制造额外写入。
       // 手动选了普通模型 = 取消插件模型、模型组与插件引擎，并记下「只用这一家」(选的是合并后的供应商里的一行时，
-      // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。选远程模型时把固定标记绑在 remoteModelChoice 上，不覆盖本机标记；
-      // 切回本机或选受控目标来源时，按本次写入的目标槽判断是否需要写入固定标记，避免读到旧远程选择的 true 而跳过写入。
-      const draftBeforeSelect = getDraft();
-      const targetSlotPinned =
-        draftBeforeSelect.deviceLinkDeviceId || draftBeforeSelect.remoteHostId
-          ? draftBeforeSelect.remoteTargetSourcePinned === true
-          : draftBeforeSelect.sourcePinned;
+      // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。无条件经 patchDraft 先合入共享存储，
+      // 避免另一窗口刚写入 modelGroup / sourcePinned: false 但 storage 事件尚未到达时，旧快照短路跳过清理与固定。
+      // 选远程模型时仅清旧路由/插件状态，固定标记随下方 remoteModelChoice.sourcePinned: true 写入，不覆盖本机标记。
       if (localRemoteChoice) {
-        if (draftBeforeSelect.pluginModel || draftBeforeSelect.modelGroup || draftBeforeSelect.pluginEngine) {
-          patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
-        }
-      } else if (
-        draftBeforeSelect.pluginModel ||
-        draftBeforeSelect.modelGroup ||
-        draftBeforeSelect.pluginEngine ||
-        !targetSlotPinned
-      ) {
+        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
+      } else {
         patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
       }
       // ── 远程 Agent:模型面板里选到了另一台电脑上的模型(或从那台回到任务所在电脑)──────
