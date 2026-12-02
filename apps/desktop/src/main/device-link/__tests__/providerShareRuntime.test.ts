@@ -918,24 +918,24 @@ describe('provider share host snapshot', () => {
     expect(ev.revoked).toHaveBeenCalledWith({ shareId: 'share-1', memberId: 'm1' }, true);
   });
 
-  it('admits only active members while remote control and remote use stay on', async () => {
+  it.each(['laptop', 'host-device'])('admits only active members while remote control and remote use stay on (%s)', async (deviceId) => {
     state.owned = [share([member('m1'), member('m2', 'paused')])];
     const ev = events();
     startProviderShareHost(ev);
     await refreshProviderShareHost('test');
-    expect(providerShareGuestAccess(guest('m1'))).toEqual({ shareId: 'share-1', memberId: 'm1', providerId: 'anthropic' });
-    expect(providerShareGuestAccess(guest('m2'))).toBeNull();
-    expect(providerShareGuestAccess(guest('m1', 'host-device'))).toBeNull();
+    const activeGuest = guest('m1', deviceId);
+    expect(providerShareGuestAccess(activeGuest)).toEqual({ shareId: 'share-1', memberId: 'm1', providerId: 'anthropic' });
+    expect(providerShareGuestAccess(guest('m2', deviceId))).toBeNull();
     expect(providerShareGuestAccess(providerShareHostPeer('share-1', 'laptop'))).toBeNull();
     expect(providerShareGuestAccess('laptop')).toBeNull();
     state.allowed.clear();
-    expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(providerShareGuestAccess(activeGuest)).toBeNull();
     state.allowed.add('anthropic');
     state.remoteControl = false;
-    expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(providerShareGuestAccess(activeGuest)).toBeNull();
     state.remoteControl = true;
     state.scope = 'cloud:other:2';
-    expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(providerShareGuestAccess(activeGuest)).toBeNull();
   });
 
   // #10848, unit: actual authorization collapses cleanup and revocation to null.
@@ -966,7 +966,7 @@ describe('provider share host snapshot', () => {
     expect(providerShareGuestDenial(guest('m1'))).toBeNull();
     expect(providerShareGuestDenial(guest('m2'))).toBe('member-not-active');
     expect(providerShareGuestDenial(providerShareGuestPeer('share-9', 'm1', 'laptop'))).toBe('share-unknown');
-    expect(providerShareGuestDenial(guest('m1', 'host-device'))).toBe('self-device');
+    expect(providerShareGuestDenial(guest('m2', 'host-device'))).toBe('member-not-active');
     state.allowed.clear();
     expect(providerShareGuestDenial(guest('m1'))).toBe('provider-not-remote');
     state.allowed.add('anthropic');
@@ -1014,6 +1014,7 @@ describe('provider share host snapshot', () => {
     applyLocalMemberChange('m1', 'paused');
     expect(ev.revoked).toHaveBeenLastCalledWith({ shareId: 'share-1', memberId: 'm1' }, false);
     expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(providerShareGuestDenial(guest('m1', 'host-device'))).toBe('member-not-active');
     applyLocalMemberChange('m2', 'removed');
     expect(ev.revoked).toHaveBeenLastCalledWith({ shareId: 'share-1', memberId: 'm2' }, true);
     state.owned = [share([member('m1', 'paused')])];
