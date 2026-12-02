@@ -83,6 +83,39 @@ export async function readNativeCodexCatalog(binaryPath: string, codexHome: stri
   catch { return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes)); }
 }
 
+/** Codex filters outgoing Responses tiers against the native model's service_tiers. */
+export async function supportsCodexNativeRequestTier(options: {
+  binaryPath: string;
+  codexHome: string;
+  model: string;
+  modelCatalogPath?: string;
+  tier: 'priority' | 'ultrafast';
+}): Promise<boolean> {
+  const supportsTier = (catalog: CodexModelCatalog): boolean => {
+    const model = findCodexCatalogModel(catalog, options.model);
+    return Array.isArray(model?.service_tiers)
+      && model.service_tiers.some(tier => isRecord(tier) && tier.id === options.tier);
+  };
+  try {
+    if (options.modelCatalogPath) {
+      const file = path.resolve(options.codexHome, options.modelCatalogPath);
+      return supportsTier(parseCodexModelCatalog(await fs.readFile(file, 'utf8')));
+    }
+    // Without a fixed catalog, this process can use its bundled catalog or a
+    // discovered snapshot. A disk cache alone cannot prove the current native
+    // routing identity, so it cannot grant a tier that the binary lacks.
+    if (!supportsTier(await readBundledCatalog(options.binaryPath))) return false;
+    try {
+      const discovered = await fs.readFile(path.join(options.codexHome, 'models_cache.json'), 'utf8');
+      return supportsTier(parseCodexModelCatalog(discovered));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+  } catch {
+    return false;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }

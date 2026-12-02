@@ -11,6 +11,7 @@ import {
   prepareCodexGuestModelCatalog,
   patchCodexModelMaxContextWindow,
   readNativeCodexCatalog,
+  supportsCodexNativeRequestTier,
   nativeCodexFallbackModel,
 } from '../codex-custom-context-catalog.js';
 
@@ -39,6 +40,32 @@ async function createFixtureBinary(
   ]));
   return { root, binaryPath };
 }
+
+// The native Responses request requires service_tiers, even when old
+// picker metadata or another installed catalog advertises Fast.
+it('requires the selected native catalog to advertise the exact request tier', async () => {
+  const bundled = {
+    models: [
+      { slug: 'shared-model', service_tiers: [{ id: 'priority' }] },
+      { slug: 'legacy-model', additional_speed_tiers: ['fast'] },
+    ],
+  };
+  const { root, binaryPath } = await createFixtureBinary(bundled);
+  const route = { codexHome: root, binaryPath, model: 'shared-model', tier: 'priority' as const };
+  expect(await supportsCodexNativeRequestTier(route)).toBe(true);
+  expect(await supportsCodexNativeRequestTier({ ...route, tier: 'ultrafast' })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, model: 'legacy-model' })).toBe(false);
+
+  const configured = { models: [{ slug: 'shared-model', service_tiers: [{ id: 'ultrafast' }] }] };
+  const modelCatalogPath = path.join(root, 'route.json');
+  await fs.writeFile(modelCatalogPath, JSON.stringify(configured));
+  expect(await supportsCodexNativeRequestTier({ ...route, modelCatalogPath })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, modelCatalogPath, tier: 'ultrafast' })).toBe(true);
+
+  await fs.writeFile(path.join(root, 'models_cache.json'), JSON.stringify(configured));
+  expect(await supportsCodexNativeRequestTier(route)).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, tier: 'ultrafast' })).toBe(false);
+});
 
 describe('Codex custom context model catalog', () => {
   it('writes separate compaction thresholds per model and keeps the legacy ratio for unedited models', async () => {

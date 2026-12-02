@@ -7956,12 +7956,43 @@ assertRouteCurrent();
       eventQueue.push({ type: 'text', data: { code, text: message, isFinal: true }, standaloneText: true, source: 'codex' });
     };
 
+    let hostedThreadModelCatalog: unknown;
+    const canDispatchHostedTier = async (
+      model: string, provider: string, speed: AppliedRemoteRuntimeSelection['fastMode'],
+    ): Promise<boolean> => {
+      if (!speed) return true;
+      const readTier = this.deps.supportsCodexNativeRequestTier;
+      if (!sessionCodexHome || !readTier) return false;
+      const checkedThread = threadId;
+      try {
+        // config/read only reads this local app-server's effective configuration.
+        // model/list can refresh the live supplier catalog, so never use it here.
+        const { config } = await host.request<{ config?: Record<string, unknown> }>(
+          Method.ConfigRead, { includeLayers: false, cwd: opts.workingDir }, { timeoutMs: 5_000 },
+        );
+        if (!config || (config.model_provider ?? 'openai') !== provider) return false;
+        const modelCatalogPath = hostedThreadModelCatalog ?? config.model_catalog_json;
+        if (modelCatalogPath != null && (typeof modelCatalogPath !== 'string' || !modelCatalogPath)) return false;
+        const supported = await readTier({
+          codexHome: sessionCodexHome,
+          model,
+          ...(modelCatalogPath ? { modelCatalogPath } : {}),
+          tier: speed === 'ultrafast' ? 'ultrafast' : 'priority',
+        });
+        return supported && threadId === checkedThread && isCurrentHost();
+      } catch {
+        return false;
+      }
+    };
     let appliedHostedStartupSelection: AppliedRemoteRuntimeSelection | undefined;
-    const captureHostedStartupSelection = (reply: ThreadStartResponse | ThreadResumeResponse) => {
+    const captureHostedStartupSelection = async (reply: ThreadStartResponse | ThreadResumeResponse) => {
       if (!opts.confirmHostedRuntimeSelection) return;
       appliedHostedStartupSelection = reply.modelProvider && (!threadModelProvider || reply.modelProvider === threadModelProvider)
         ? readNativeRuntimeSelection(reply.model, reply.reasoningEffort, reply.serviceTier)
         : undefined;
+      if (appliedHostedStartupSelection && !await canDispatchHostedTier(
+        appliedHostedStartupSelection.model, reply.modelProvider, appliedHostedStartupSelection.fastMode,
+      )) appliedHostedStartupSelection = undefined;
       if (appliedHostedStartupSelection) {
         mutableModel = appliedHostedStartupSelection.model;
         mutableEffort = appliedHostedStartupSelection.effort;
@@ -8011,7 +8042,8 @@ assertRouteCurrent();
         mutableModel = resp.model;
         mutableCatalogModel = resp.model;
       }
-      captureHostedStartupSelection(resp);
+      hostedThreadModelCatalog = params.config?.model_catalog_json;
+      await captureHostedStartupSelection(resp);
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
       refreshCodexAutoReviewerRoute(threadId);
@@ -8094,7 +8126,8 @@ assertRouteCurrent();
           const applied = settings?.modelProvider === nativeProvider && nativeProvider === codexThreadModelProviderId
             ? readNativeRuntimeSelection(settings.model, settings.effort, settings.serviceTier)
             : undefined;
-          if (!applied || rejectedTier || closed || threadId !== selectedThread || isTurnStartPending || handle.isTurnRunning?.()) {
+          if (!applied || !await canDispatchHostedTier(applied.model, nativeProvider, applied.fastMode)
+            || rejectedTier || closed || threadId !== selectedThread || isTurnStartPending || handle.isTurnRunning?.()) {
             throw new Error('Codex did not confirm the requested native settings');
           }
           return applied;
@@ -8277,7 +8310,8 @@ assertRouteCurrent();
           }
         }
         threadId = resp.thread.id;
-        captureHostedStartupSelection(resp);
+        hostedThreadModelCatalog = params.config?.model_catalog_json;
+        await captureHostedStartupSelection(resp);
         await recordNativeThreadLocation(resp.thread);
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         refreshCodexAutoReviewerRoute(threadId);

@@ -288,12 +288,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return {
         ...handle,
         get model() { return model; },
-        get appliedHostedStartupSelection() { return { model, effort: effort ?? null, fastMode }; },
+        get appliedHostedStartupSelection() {
+          return runtimeCase === 'native tier unconfirmed' ? undefined : { model, effort: effort ?? null, fastMode };
+        },
         async applyHostedRuntimeSelection(newModel, settings) {
           await this.setModel(newModel);
           if (runtimeCase === 'native Fast rejected') throw new Error('Fixture native Fast update refused');
           if (settings.effort !== null) await this.setEffort(runtimeCase === 'native effort downgraded' ? 'high' : settings.effort);
           await this.setFastMode(settings.fastMode);
+          if (runtimeCase === 'native tier unconfirmed') throw new Error('Fixture native request tier unavailable');
           return { model, effort: effort ?? null, fastMode };
         },
         async setModel(newModel) { model = appliedModel(newModel); changeAfterApply(newModel); },
@@ -1173,6 +1176,8 @@ setInterval(() => {}, 1000);
       ['live', 'verified alias'], ['cold', 'verified alias'],
       ['live', 'wrong model'], ['cold', 'wrong model'],
       ['live', 'native effort downgraded'], ['live', 'native Fast rejected'],
+      ['live', 'native tier unconfirmed'], ['cold', 'native tier unconfirmed'],
+      ['live', 'native tier confirmed'], ['cold', 'native tier confirmed'],
       ['live', 'source revoked after apply'], ['cold', 'Fast withdrawn after apply'],
       ['live', 'wrong receipt device'], ['cold', 'wrong receipt device'],
     ]) {
@@ -1185,21 +1190,23 @@ setInterval(() => {}, 1000);
       if (boundary === 'cold') await maker.closeSession(id);
       runtimeCase = scenario;
       runtimeReceipts.length = 0;
-      const requested = { effort: 'low', fastMode: scenario === 'Fast withdrawn after apply' || scenario === 'native Fast rejected' };
+      const requested = { effort: 'low', fastMode: ['Fast withdrawn after apply', 'native Fast rejected',
+        'native tier unconfirmed', 'native tier confirmed'].includes(scenario) };
       await call('maker:set-model', id, selectionModel, 'remote-provider', undefined, requested);
       const sent = remoteSends.length;
       await queue.enqueue(id, { clientId: 'runtime-receipt', text: 'Use only a confirmed selection' }, undefined, {});
       await waitFor(() => Boolean(queue.projection(id).error) || (remoteSends.length > sent && !queue.isTurnRunning(id)));
       const persisted = { ...readRoute(id), ...readAxes(id) };
       const error = queue.projection(id).error;
-      if (scenario === 'verified alias') {
+      if (scenario === 'verified alias' || scenario === 'native tier confirmed') {
+        const actualModel = scenario === 'verified alias' ? runtimeWireModel : selectionModel;
         assert.ok(!error, JSON.stringify(queue.projection(id)));
         assert.equal(remoteSends.length, sent + 1);
-        assert.deepEqual(remoteSendSettings.at(-1), { model: runtimeWireModel, ...requested });
+        assert.deepEqual(remoteSendSettings.at(-1), { model: actualModel, ...requested });
         assert.deepEqual(runtimeReceipts[0], {
-          deviceId: remotePeer, providerId: 'remote-provider', requestedModel: selectionModel, model: runtimeWireModel, ...requested,
+          deviceId: remotePeer, providerId: 'remote-provider', requestedModel: selectionModel, model: actualModel, ...requested,
         });
-        assert.deepEqual(persisted, { ...original, model: selectionModel, effort: 'low', fastMode: 0 });
+        assert.deepEqual(persisted, { ...original, model: selectionModel, effort: 'low', fastMode: Number(requested.fastMode) });
       } else {
         assert.match(String(error), /REMOTE_AGENT_(PROVIDER_NOT_ALLOWED|RUNTIME_UNCONFIRMED)/);
         assert.equal(remoteSends.length, sent);

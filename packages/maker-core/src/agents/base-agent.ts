@@ -1097,6 +1097,14 @@ export interface AgentDeps {
     codexHome?: string,
   ) => Promise<CodexContextWindowInfo | null>;
 
+  /** Local evidence from the concrete Codex app-server's execution catalog. */
+  supportsCodexNativeRequestTier?: (route: {
+    codexHome: string;
+    model: string;
+    modelCatalogPath?: string;
+    tier: 'priority' | 'ultrafast';
+  }) => Promise<boolean>;
+
   /** Private native catalog with executable edit tools removed for a host-owned conversation. */
   prepareCodexHostToolCatalog?: (modelId: string, contextWindow: number | null) => Promise<string>;
 
