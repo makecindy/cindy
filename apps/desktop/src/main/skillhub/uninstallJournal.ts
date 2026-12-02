@@ -23,6 +23,8 @@ export interface UninstallCleanup {
   links: Array<{ path: string; value: string; identity: string }>;
   activation: SkillActivationSnapshot | null;
   undoIgnore: boolean;
+  /** New receipts commit the opt-out only after a durable removed outcome. */
+  deferIgnore?: true;
   /** Known no-trash outcome: retry only this operation's preference rollback. */
   cancelledBeforeTrash?: true;
   cloudUserId: string | null;
@@ -124,6 +126,7 @@ export function readUninstallCleanup(token: string): UninstallCleanup | null {
   const value = JSON.parse(raw) as UninstallCleanup;
   if (
     (value.version !== 1 && value.version !== 2) ||
+    (value.deferIgnore !== undefined && (value.version !== 2 || value.deferIgnore !== true)) ||
     (value.cancelledBeforeTrash !== undefined &&
       (value.version !== 2 || value.cancelledBeforeTrash !== true)) ||
     value.token !== token ||

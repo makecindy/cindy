@@ -1271,6 +1271,7 @@ async function uninstallLocked(
       linkOnly: target?.linkOnly ?? false,
       activation: target?.linkOnly ? null : snapshotSkillActivation(resolved),
       undoIgnore: recordIgnore && !wasIgnored,
+      deferIgnore: true,
       cloudUserId,
     };
     // Journal first, then the shared barrier, then side effects. A crash in any
@@ -1288,7 +1289,6 @@ async function uninstallLocked(
   let trashError: unknown;
   let trashAttempted = false;
   try {
-    if (cleanup.undoIgnore) await ignoreAutoSyncSkill(skillName, cloudUserId ?? undefined);
     if (
       !allowed() ||
       (target && !isLocalSkillTargetCurrent(target)) ||
@@ -1305,16 +1305,9 @@ async function uninstallLocked(
   }
 
   if (!trashAttempted) {
-    // Persist the known rejection before undoing intent. A replaced operation
-    // cannot tell a restarted process whether trash was ever called.
+    // No opt-out has been written. Cancellation needs no compensating write;
+    // even a prepared receipt left by failed finalization cannot leak one.
     cleanup.cancelledBeforeTrash = true;
-    try {
-      writeUninstallCleanup(cleanup);
-    } catch (error) {
-      // Still try the known rollback. Finalization must persist completed before
-      // releasing the barrier; a transient receipt failure must not skip it.
-      trashError = error;
-    }
   }
 
   // Even a rejected trash call can have removed its entry. Recovery inspects
@@ -1362,8 +1355,11 @@ async function finishUninstallCleanup(
       // retain both the receipt and shared barrier, rather than silently skipping
       // a link and marking the whole operation completed.
       lease.retainUntilComplete(cleanup.token);
+      const operationState = cleanup.cancelledBeforeTrash
+        ? null
+        : compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity);
       if (!cleanup.cancelledBeforeTrash && (
-        compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) === 'unknown' ||
+        operationState === 'unknown' ||
         compareFileIdentity(cleanup.resolved, cleanup.sourceIdentity, true) === 'unknown' ||
         cleanup.links.some((link) => compareFileIdentity(link.path, link.identity) === 'unknown')
       ))
@@ -1371,14 +1367,25 @@ async function finishUninstallCleanup(
       if (
         cleanup.cancelledBeforeTrash ||
         (cleanup.phase === 'prepared' &&
-          compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) === 'same')
+          (operationState === 'same' || (cleanup.deferIgnore && operationState === 'different')))
       ) {
         // A known no-trash cancellation only undoes this operation's opt-out;
         // it never cleans paths, even if the source has since been replaced.
         // Legacy prepared receipts also roll back when the original remains.
-        if (cleanup.undoIgnore)
+        if (cleanup.undoIgnore && !cleanup.deferIgnore)
           await clearIgnoredAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined);
       } else {
+        if (cleanup.deferIgnore && cleanup.undoIgnore && (
+          cleanup.phase === 'removed' ||
+          operationState === 'missing'
+        )) {
+          // The original is proven removed. Commit that outcome before the
+          // preference so every retry knows whether the opt-out may exist.
+          cleanup.phase = 'removed';
+          writeUninstallCleanup(cleanup);
+          await ignoreAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined);
+          if (!canMutate()) return false;
+        }
         for (const link of cleanup.links) {
           if (!canMutate()) return false;
           const linkIdentity = compareFileIdentity(link.path, link.identity);

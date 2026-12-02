@@ -787,6 +787,12 @@ describe('skillhub/installService', () => {
         ['precise-negative', 'removed-replaced-link'],
         ['precise', 'removed-replaced-source'],
         ['precise-negative', 'removed-replaced-source'],
+        ['deferred', 'prepared-live'],
+        ['deferred', 'prepared-removed'],
+        ['deferred', 'prepared-replaced-operation'],
+        ['deferred', 'removed'],
+        ['deferred', 'removed-replaced-source'],
+        ['deferred', 'completed'],
       ] as const) {
         const name = `${precision}-${phase}`;
         const source = path.join(recoveryRoot, 'external', name);
@@ -796,7 +802,8 @@ describe('skillhub/installService', () => {
         fs.writeFileSync(path.join(source, 'SKILL.md'), name);
         makeDirectoryLink(operation, source);
         makeDirectoryLink(link, source);
-        const precise = precision.startsWith('precise');
+        const deferred = precision === 'deferred';
+        const precise = precision.startsWith('precise') || deferred;
         const sign = precision.endsWith('negative') ? -1n : 1n;
         const evidence = precision.split('-')[1];
         const disproved = ['birthtime', 'inode', 'dev', 'type'].includes(evidence);
@@ -840,9 +847,10 @@ describe('skillhub/installService', () => {
           links: [{ path: link, value: fs.readlinkSync(link), identity: identity(link) }],
           activation: null,
           undoIgnore: true,
+          ...(deferred ? { deferIgnore: true as const } : {}),
           cloudUserId: 'user-1',
         });
-        await prefs.ignoreAutoSyncSkill(name, 'user-1');
+        if (!deferred || phase === 'completed') await prefs.ignoreAutoSyncSkill(name, 'user-1');
         const lease = (await acquireSharedSkillMutationLease([name]))!;
         lease.retainUntilComplete(token);
         await lease();
@@ -891,6 +899,14 @@ describe('skillhub/installService', () => {
       const { shell } = await import('electron');
       for (const row of cases) {
         expect(disk.readUninstallCleanup(row.token), row.name).not.toBeNull();
+        if (row.name === 'deferred-removed') {
+          const failIgnore = vi.spyOn(ignored, 'ignoreAutoSyncSkill').mockRejectedValueOnce(new Error('preference write unavailable'));
+          expect(await restarted.retryUninstallCleanup(row.token, () => true)).toBe(false);
+          expect(disk.readUninstallCleanup(row.token)?.phase).toBe('removed');
+          expect(await locks.acquireSharedSkillMutationLease([row.name])).toBeNull();
+          expect(await ignored.listIgnoredAutoSyncSkills('user-1')).not.toContain(row.name);
+          failIgnore.mockRestore();
+        }
         expect(await restarted.retryUninstallCleanup(row.token, () => true), row.name).toBe(
           !row.pending,
         );
@@ -904,10 +920,13 @@ describe('skillhub/installService', () => {
           row.pending ||
             row.phase === 'prepared-live' ||
             row.phase === 'completed' ||
+            row.name === 'deferred-prepared-replaced-operation' ||
             row.phase.startsWith('removed-replaced'),
         );
         expect((await ignored.listIgnoredAutoSyncSkills('user-1')).has(row.name), row.name).toBe(
-          row.pending || row.phase !== 'prepared-live',
+          row.name.startsWith('deferred-')
+            ? row.phase !== 'prepared-live' && row.phase !== 'prepared-replaced-operation'
+            : row.pending || row.phase !== 'prepared-live',
         );
         const next = await locks.acquireSharedSkillMutationLease([row.name]);
         expect(next === null, row.name).toBe(row.pending);
@@ -921,14 +940,15 @@ describe('skillhub/installService', () => {
   });
 
   // Production uninstall -> disk receipt -> retry after restart. A rejected
-  // identity must undo only this operation's opt-out, even if that write fails
-  // once (#14596 review). Unit tier; real rename, no real trash or extra wait.
+  // identity must not commit an opt-out even if journal and preference writes
+  // both fail (#14596 review). Unit tier; real rename, no real trash or extra wait.
   it.each([
-    { userId: 'user-1', rollbackFails: false, wasIgnored: false, cancelWriteFails: false },
-    { userId: null, rollbackFails: true, wasIgnored: false, cancelWriteFails: false },
-    { userId: 'user-1', rollbackFails: false, wasIgnored: true, cancelWriteFails: false },
-    { userId: 'user-1', rollbackFails: false, wasIgnored: false, cancelWriteFails: true },
-  ])('revalidates the durable identity and rolls back a rejected opt-out ($userId/$rollbackFails/$wasIgnored/$cancelWriteFails)', async ({ userId, rollbackFails, wasIgnored, cancelWriteFails }) => {
+    { userId: 'user-1', rollbackFails: false, wasIgnored: false, journalWritesFail: false },
+    { userId: null, rollbackFails: true, wasIgnored: false, journalWritesFail: false },
+    { userId: 'user-1', rollbackFails: false, wasIgnored: true, journalWritesFail: false },
+    { userId: 'user-1', rollbackFails: false, wasIgnored: false, journalWritesFail: true },
+    { userId: null, rollbackFails: true, wasIgnored: false, journalWritesFail: true },
+  ])('rejects a changed durable identity without leaking an opt-out ($userId/$rollbackFails/$wasIgnored/$journalWritesFail)', async ({ userId, rollbackFails, wasIgnored, journalWritesFail }) => {
     const { source } = await localFixture('prepared-replacement');
     const { registryService } = await import('../registry');
     const { getCurrentUserId } = await import('../../authManager');
@@ -943,14 +963,12 @@ describe('skillhub/installService', () => {
     const rollback = vi.spyOn(prefs, 'clearIgnoredAutoSyncSkill');
     if (rollbackFails) rollback.mockRejectedValueOnce(new Error('preference write unavailable'));
     const write = journal.writeUninstallCleanup;
-    let cancelWriteFailed = false;
+    let preparedWritten = false;
     const change = vi.spyOn(journal, 'writeUninstallCleanup').mockImplementation((receipt) => {
-      if (cancelWriteFails && !cancelWriteFailed && receipt.cancelledBeforeTrash && receipt.phase === 'prepared') {
-        cancelWriteFailed = true;
-        throw new Error('cancellation journal write unavailable');
-      }
+      if (journalWritesFail && preparedWritten) throw new Error('journal storage unavailable');
       write(receipt);
-      if (receipt.phase === 'prepared' && !receipt.cancelledBeforeTrash) {
+      if (!preparedWritten && receipt.phase === 'prepared') {
+        preparedWritten = true;
         const stored = journal.readUninstallCleanup(receipt.token)!;
         const exact = fs.lstatSync(source, { bigint: true });
         // Durable v2 format must preserve every digit across serialization.
@@ -975,16 +993,11 @@ describe('skillhub/installService', () => {
       expect(shell.trashItem).not.toHaveBeenCalled();
       expect(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).toBe('replacement');
       expect(registryService.removeInstall).not.toHaveBeenCalled();
-      expect((await prefs.listIgnoredAutoSyncSkills('user-1')).has('prepared-replacement')).toBe(
-        wasIgnored || rollbackFails,
-      );
-      if (rollbackFails) {
-        expect(result.cleanupToken).toEqual(expect.any(String));
-        expect(journal.readUninstallCleanup(result.cleanupToken!)?.cancelledBeforeTrash).toBe(true);
+      if (result.cleanupToken) {
+        expect(journal.readUninstallCleanup(result.cleanupToken)).not.toBeNull();
         rollback.mockRestore();
         change.mockRestore();
-        // reset-modules: recover the persisted cancellation and pending preference
-        // rollback with a fresh receipt/lease owner, not an in-memory retry flag.
+        // reset-modules: recover the disk receipt/lease after both storage failures, without an in-memory cancel flag.
         vi.resetModules();
         await configureTestPaths();
         const restarted = await import('../installService');
@@ -1000,7 +1013,7 @@ describe('skillhub/installService', () => {
         await next?.();
         expect(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).toBe('replacement');
       } else {
-        expect(result.cleanupToken).toBeUndefined();
+        expect((await prefs.listIgnoredAutoSyncSkills('user-1')).has('prepared-replacement')).toBe(wasIgnored);
         if (wasIgnored) expect(rollback).not.toHaveBeenCalled();
       }
     } finally {
