@@ -33,6 +33,8 @@ import { holdError } from './profile-hold.js';
 import type { createInputQueue } from './input-queue.mjs';
 import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 
+const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
+
 export function createHostSessionHandoff(ports: {
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
@@ -118,7 +120,7 @@ export function createHostSessionHandoff(ports: {
       targetLastUserSendAt: row.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
   }
 
-  async function send(params: SessionHandoffSendParams): Promise<SessionHandoffSendResult> {
+  async function send(params: SessionHandoffSendParams, onFirstGroupInputAccepted?: () => void): Promise<SessionHandoffSendResult> {
     const { targetSessionId: id, clientId, message, taskActionDeliveryGuard: guard } = params;
     const assertOwner = captureOwner(true);
     if (!clientId || !guard)
@@ -145,6 +147,7 @@ export function createHostSessionHandoff(ports: {
       }
       return await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
+        onFirstGroupInputAccepted,
         companion: companion !== null,
         validateTarget: () => validateSendTarget(id, assertOwner, companion),
         taskActionDeliveryGuard: Object.assign(async () => {
@@ -167,6 +170,43 @@ export function createHostSessionHandoff(ports: {
           message: uiText('ipcError.PRECONDITION_FAILED', 'This action isn’t available in the current state.') };
       }
       throw error;
+    }
+  }
+
+  async function sendFirstGroupTaskInput(
+    params: SessionHandoffSendParams,
+    onAccepted: () => void,
+  ): Promise<SessionHandoffSendResult> {
+    const guard = params.taskActionDeliveryGuard;
+    if (!params.clientId || !guard) return send(params);
+    let accepted = false;
+    const settled = Promise.withResolvers<'settled' | 'timed-out'>();
+    const result = await send({
+      ...params,
+      taskActionDeliveryGuard: Object.assign(() => guard(), {
+        async onSettled() {
+          try { await guard.onSettled?.(); }
+          finally { settled.resolve('settled'); }
+        },
+      }),
+    }, () => {
+      accepted = true;
+      onAccepted();
+    });
+    if (!result.ok) return result;
+    // Queue admission is earlier than the child's final authorization check.
+    // Keep the parent's tool call open until this input is dispatched or discarded.
+    const timeout = setTimeout(() => settled.resolve('timed-out'), FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS);
+    timeout.unref();
+    try {
+      if (await settled.promise === 'timed-out') {
+        return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
+          message: 'Delivery could not be confirmed. Check the target history and queue before trying again.' };
+      }
+      return accepted ? result : { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
+        message: 'The task was created, but its first input was discarded before it was recorded.' };
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -254,7 +294,7 @@ export function createHostSessionHandoff(ports: {
     broadcastCreated: ports.broadcastCreated,
   });
   return {
-    send, create, listProjects,
+    send, sendFirstGroupTaskInput, create, listProjects,
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
     ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
