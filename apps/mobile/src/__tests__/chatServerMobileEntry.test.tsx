@@ -2131,4 +2131,85 @@ describe('incremental mobile group sync and 429 resilience', () => {
     await act(async () => { chat.reload(); for (let tick = 0; tick < 12; tick++) await Promise.resolve(); });
     expect(chat.state.kind).toBe('missing');
   });
+
+  // Regression: opening or revisiting a group from a push notification must bypass the 30s local history
+  // snapshot reuse and keep verified=false until the post-notification server read commits.
+  // Production entry: useBotGroupChat -> useChatServerGroup -> chatServerClient -> createChatHistory; tier: integration/unit.
+  it('invalidates the 30s local snapshot cache and holds verified=false until a push notification refresh completes', async () => {
+    const msg1 = { id: '00000000-0000-4000-8000-000000000301', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Earlier' }], createdAt: '2026-12-02T01:00:00Z', deleted: false, threadRootId: null };
+    const msg2 = { id: '00000000-0000-4000-8000-000000000302', seq: '2', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Pushed while away' }], createdAt: '2026-12-02T01:01:00Z', deleted: false, threadRootId: null };
+    const msg3 = { id: '00000000-0000-4000-8000-000000000303', seq: '3', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Second push while open' }], createdAt: '2026-12-02T01:02:00Z', deleted: false, threadRootId: null };
+    let cursor = '1';
+    let serverMessages = [msg1];
+    let gate: { promise: Promise<void>; resolve: () => void } | null = null;
+    const defer = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') return [];
+      if (path.startsWith('/v1/conversations?')) return [{ ...room, head: cursor }];
+      if (path.startsWith('/v1/changes?')) {
+        if (gate) await gate.promise;
+        const after = new URL(`https://x${path}`).searchParams.get('after') ?? '0';
+        const newer = serverMessages.filter(m => BigInt(m.seq) > BigInt(after)).reverse();
+        return {
+          head: cursor,
+          cursor,
+          changes: newer.map(m => ({ type: 'message.created', entityId: m.id, data: { message: m } })),
+          hasMore: false,
+        };
+      }
+      if (path.endsWith('/snapshot')) {
+        if (gate) await gate.promise;
+        return { room: { ...room, head: cursor }, members: [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }], messages: serverMessages, cursor };
+      }
+      if (path.includes('/messages?')) return serverMessages;
+      return original(path, options);
+    });
+
+    // Step 1: Home roster checks the room at cursor '1' (populating ChatHistory's 30s checked window).
+    await render();
+    expect(roster.items).toHaveLength(1);
+
+    // Step 2: A new message arrives on the server within 30s, and user taps its push notification.
+    cursor = '2';
+    serverMessages = [msg2, msg1];
+    gate = defer();
+    let notifKey: string | undefined = 'id:push-1';
+    function NotifProbe() {
+      chat = useBotGroupChat(host, id, undefined, notifKey);
+      return null;
+    }
+    await render(NotifProbe);
+
+    // Before the network refresh finishes, cached msg1 is shown with verified=false (never falsely verified).
+    expect(chat.state.kind).toBe('ready');
+    expect(chat.verified).toBe(false);
+
+    // Release the network refresh: ChatHistory must bypass the 30s window and fetch msg2.
+    gate.resolve();
+    gate = null;
+    await act(async () => { for (let tick = 0; tick < 12; tick++) await Promise.resolve(); });
+    expect(chat.verified).toBe(true);
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ id: msg1.id }, { id: msg2.id }] } });
+
+    // Step 3: While already on this group screen, a second push notification arrives for msg3.
+    cursor = '3';
+    serverMessages = [msg3, msg2, msg1];
+    gate = defer();
+    notifKey = 'id:push-2';
+    await render(NotifProbe);
+
+    // Immediately drops verified to false for the new notificationResponse until its refresh completes.
+    expect(chat.verified).toBe(false);
+
+    gate.resolve();
+    gate = null;
+    await act(async () => { for (let tick = 0; tick < 12; tick++) await Promise.resolve(); });
+    expect(chat.verified).toBe(true);
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ id: msg1.id }, { id: msg2.id }, { id: msg3.id }] } });
+  });
 });
