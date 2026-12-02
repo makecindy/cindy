@@ -39,10 +39,19 @@ export interface ModelGroupSessionBinding {
   pickedKey: string;
   at: number;
   /**
-   * 推理强度按任务自己的(新建时在底栏调过，2026-11-29 用户裁决「只改这一个任务」)：之后每轮换来源都沿用任务此刻的档位，
-   * 不退回来源 / 路由的推理强度。换到同一条路由的另一个来源时保留；改选别的路由或解除托管时随绑定一起清掉。
+   * 推理强度按任务自己的(新建或任务中手动调过，2026-11-29 / 2026-12-02 用户裁决「只改这一个任务」)：
+   * 之后每轮换来源都沿用用户手动指定的目标档位（不支持时就近钳位），不退回来源 / 路由的推理强度。
+   * 换到同一条路由的另一个来源时保留；改选别的路由、重选同一路由恢复默认或解除托管时清掉。
    */
   taskEffort?: true;
+  /** 用户在本任务中手动选定的目标推理强度；连续跨源（经低档或无档模型再切回高档模型）时仍可恢复原意图。 */
+  taskEffortLevel?: string;
+}
+
+const VALID_EFFORT_RE = /^[a-z]{1,32}$/;
+
+function sanitizeTaskEffortLevel(value: unknown): string | undefined {
+  return typeof value === 'string' && VALID_EFFORT_RE.test(value) ? value : undefined;
 }
 
 function filePath(): string | null {
@@ -59,11 +68,12 @@ function validSessionId(value: unknown): value is string {
 
 export function sanitizeModelGroupDeferredChoice(raw: unknown): ModelGroupDeferredChoice | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const { effort, fastMode, location } = raw as Record<string, unknown>;
+  const { effort, taskEffort, fastMode, location } = raw as Record<string, unknown>;
   const rawDeviceId = (location as { agentDeviceId?: unknown } | null)?.agentDeviceId;
   const agentDeviceId = rawDeviceId === null ? null : modelGroupAgentDeviceId(rawDeviceId);
   return {
-    ...(typeof effort === 'string' && /^[a-z]{1,32}$/.test(effort) ? { effort } : {}),
+    ...(typeof effort === 'string' && VALID_EFFORT_RE.test(effort) ? { effort } : {}),
+    ...(taskEffort === true ? { taskEffort: true as const } : {}),
     ...(typeof fastMode === 'boolean' || fastMode === 'ultrafast' ? { fastMode } : {}),
     ...(rawDeviceId === null || agentDeviceId ? { location: { agentDeviceId } } : {}),
   };
@@ -77,8 +87,15 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
+  const taskEffortLevel = raw.taskEffort === true ? sanitizeTaskEffortLevel(raw.taskEffortLevel) : undefined;
   return selection && pickedKey && at !== null
-    ? { selection, pickedKey, at, ...(raw.taskEffort === true ? { taskEffort: true as const } : {}) }
+    ? {
+        selection,
+        pickedKey,
+        at,
+        ...(raw.taskEffort === true ? { taskEffort: true as const } : {}),
+        ...(taskEffortLevel ? { taskEffortLevel } : {}),
+      }
     : null;
 }
 
@@ -239,15 +256,26 @@ export function bindModelGroupSession(
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
-  options: { taskEffort?: boolean } = {},
+  options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
 ): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
   const state = readFrom(file);
-  // 没说的时候沿用：同一条路由换来源(每轮选路、出错接替)不丢「按任务自己的推理强度」。
+  // 没说的时候沿用：同一条路由换来源(每轮选路、出错接替)不丢「按任务自己的推理强度」及手动目标档位；
+  // 显式 taskEffort: false 时清掉（例如用户重选同一路由恢复默认）。
   const previous = state.bindings.get(sessionId);
-  const keepTaskEffort = options.taskEffort ?? (!!previous?.taskEffort && sameModelGroupSelection(previous.selection, selection));
-  const entry = binding({ selection, pickedKey, at: now, ...(keepTaskEffort ? { taskEffort: true } : {}) });
+  const sameRoute = !!previous && sameModelGroupSelection(previous.selection, selection);
+  const keepTaskEffort = options.taskEffort ?? (sameRoute && !!previous?.taskEffort);
+  const nextTaskEffortLevel = keepTaskEffort
+    ? (sanitizeTaskEffortLevel(options.taskEffortLevel) ?? (sameRoute ? previous?.taskEffortLevel : undefined))
+    : undefined;
+  const entry = binding({
+    selection,
+    pickedKey,
+    at: now,
+    ...(keepTaskEffort ? { taskEffort: true } : {}),
+    ...(nextTaskEffortLevel ? { taskEffortLevel: nextTaskEffortLevel } : {}),
+  });
   if (!entry) return false;
   state.bindings.set(sessionId, entry);
   state.detached.delete(sessionId);
@@ -257,16 +285,22 @@ export function bindModelGroupSession(
 }
 
 /**
- * 用户在托管中的任务里自己调了推理强度(输入框面板 / 底栏)：记下「按任务自己的推理强度」，之后换来源沿用它
- * (2026-11-29「只改这一个任务」)。没有托管绑定或已标记时什么也不做。
+ * 用户在托管中的任务里自己调了推理强度(输入框胶囊 / 面板行尾)：记下「按任务自己的推理强度」以及手动选定的目标档位，
+ * 之后换来源沿用它（不支持时就近钳位，2026-11-29 / 2026-12-02 裁决）。没有托管绑定或无需更新时返回 false。
  */
-export function markModelGroupSessionTaskEffort(sessionId: string): boolean {
+export function markModelGroupSessionTaskEffort(sessionId: string, effort?: string): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
   const state = readFrom(file);
   const current = state.bindings.get(sessionId);
-  if (!current || current.taskEffort) return false;
-  state.bindings.set(sessionId, { ...current, taskEffort: true });
+  if (!current) return false;
+  const nextLevel = sanitizeTaskEffortLevel(effort);
+  if (current.taskEffort && (!nextLevel || current.taskEffortLevel === nextLevel)) return false;
+  state.bindings.set(sessionId, {
+    ...current,
+    taskEffort: true,
+    ...(nextLevel ? { taskEffortLevel: nextLevel } : {}),
+  });
   if (!writeTo(file, state)) return false;
   notifyBindingChanged(sessionId);
   return true;
@@ -387,18 +421,27 @@ export function projectModelGroupSessionBinding(params: {
   current?: ModelGroupSessionTarget | null;
   pending?: PendingModelGroupTarget | null;
   deferredRoute?: ModelGroupSelection;
+  deferredEffort?: string;
 }): ModelGroupSessionBindingView | null {
-  const { binding: entry, config, current, pending, deferredRoute } = params;
+  const { binding: entry, config, current, pending, deferredRoute, deferredEffort } = params;
   const selection = deferredRoute ?? entry?.selection;
   if (!selection) return null;
   const route = findModelGroupRoute(config, selection);
   if (!route) return null;
-  if (deferredRoute) return {
-    selection, routeName: route.parent?.name ?? route.name,
-    ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
-    autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
-  };
+  if (deferredRoute) {
+    const cleanDeferredEffort = sanitizeTaskEffortLevel(deferredEffort);
+    return {
+      selection, routeName: route.parent?.name ?? route.name,
+      ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
+      autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
+      ...(cleanDeferredEffort ? { deferredEffort: cleanDeferredEffort } : {}),
+    };
+  }
   if (!entry) return null;
+  const taskEffortFields = {
+    ...(entry.taskEffort ? { taskEffort: true as const } : {}),
+    ...(entry.taskEffort && entry.taskEffortLevel ? { taskEffortLevel: entry.taskEffortLevel } : {}),
+  };
   const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
   // 手动选具体模型时立即退出托管展示，即使它正好是路由当前的模型。
   // 经路由切入其他成员时，发前即显示托管(带 pendingSwitch)。
@@ -414,6 +457,7 @@ export function projectModelGroupSessionBinding(params: {
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
       autoSwitch: modelGroupAutoSwitchOn(route),
       ...(!matchedCurrent ? { pendingSwitch: true as const } : {}),
+      ...taskEffortFields,
     };
   }
   if (!matchedCurrent) return null;
@@ -422,5 +466,6 @@ export function projectModelGroupSessionBinding(params: {
     routeName: route.parent?.name ?? route.name,
     ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
     autoSwitch: modelGroupAutoSwitchOn(route),
+    ...taskEffortFields,
   };
 }

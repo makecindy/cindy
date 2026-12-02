@@ -70,7 +70,10 @@ import {
   createHostProfileCoexistenceMonitor, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
-import { createHostProviderExecutionCheck } from './agent/send-preflight.js';
+import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck } from './agent/send-preflight.js';
+import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
+import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { createSkillProjectionBoundaryObserver, readSkillProjectionBoundaryStatus } from './agent/skill-projection-boundary.js';
 import { refuseSkillProjectionOwnerCommit, sweepOwnerSkillProjectionsAtLogout } from './agent/skill-projection-owner.js';
@@ -241,8 +244,8 @@ import { createHandoffProvisioningService, type HandoffProvisioningService } fro
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
-import { resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
-import { getForSession, listAll } from '../../desktop/src/main/worktree/WorktreeManager.js';
+import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
+import { getForSession, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
@@ -1833,6 +1836,90 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  resolvePluginSkillProjection: () => {
+    if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
+    const ownerScope = activeOwnerScopeKey();
+    const manager = pluginManager;
+    try {
+      return {
+        skillsRoot: path.join(manager.approvalStateRoot(), 'agent-skills', 'skills'),
+        resolveStoragePart: (identity) => {
+          if (
+            isAppSessionBoundaryPending() ||
+            activeOwnerScopeKey() !== ownerScope ||
+            pluginManager !== manager
+          ) {
+            return null;
+          }
+          try {
+            return manager.resolveConfirmedSkillProjectionStoragePart(identity);
+          } catch {
+            return null;
+          }
+        },
+      };
+    } catch {
+      return undefined;
+    }
+  },
+  provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
+    captureOwner: () => {
+      const owner = getCurrentDbClientSnapshot();
+      const ownerScope = activeOwnerScopeKey();
+      const generation = inputQueue.profileHoldGeneration();
+      return () => {
+        if (
+          !owner ||
+          getCurrentDbClientSnapshot() !== owner ||
+          activeOwnerScopeKey() !== ownerScope ||
+          isAppSessionBoundaryPending()
+        ) {
+          throw new Error('The Host account is not ready');
+        }
+        const held = inputQueue.profileHoldReason();
+        if (held) throw holdError(held);
+        if (generation !== inputQueue.profileHoldGeneration()) {
+          throw new Error('Host profile ownership changed');
+        }
+      };
+    },
+    assertActionCurrent: () => assertTaskActionCurrent(),
+    assertSourceAllowed: (row) => {
+      try {
+        assertHostTaskExecutionSupported({ ...row, botId: null }, false, false);
+        assertProviderExecutionSupported(row.id, row.providerId);
+      } catch (error) {
+        if (isIpcError(error) || (error instanceof Error && error.message.startsWith('[UNSUPPORTED_CAPABILITY]'))) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(
+            message.startsWith('[UNSUPPORTED_CAPABILITY]') ? message : `[UNSUPPORTED_CAPABILITY] ${message}`,
+          );
+        }
+        throw error;
+      }
+    },
+    worktree: {
+      getForSession,
+      listAll,
+      detectCwd: (cwd) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).detect(cwd),
+      listBranches: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).listBranches(repo),
+      suggestName: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).suggestName(repo),
+      resolveCommit: revParseCommit,
+      resolveFreshSource: resolveFreshSourceBranch,
+      resolveExplicitSource: resolveExplicitSourceRef,
+      createWorktree: (req) =>
+        (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).createWorktree(req, {
+          awaitFullCheckout: true,
+        }),
+    },
+    discardWorktree: async (sessionId, worktreePath) => {
+      await (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).discardPrecreatedWorktree(
+        sessionId,
+        worktreePath,
+      );
+    },
+    broadcastCreated: (sessionId) => sessionDraftPorts.emitSessionCreated(sessionId),
+  }),
   teammateProjects: {
     async readModelChain(config) {
       const companion = companionAssembly?.local();
@@ -2407,7 +2494,7 @@ const serverDeps = {
    * The desktop's set-effort, set-fast-mode and set-thinking-enabled (runtime-selection.ts, the shared
    * handler bodies of sessionRuntimeAxisSettings.ts), with the desktop IPC's arguments.
    */
-  setSessionEffort: (sessionId: unknown, effort: unknown) => runtimeSelection.setEffort(sessionId, effort),
+  setSessionEffort: (sessionId: unknown, effort: unknown, options?: unknown) => runtimeSelection.setEffort(sessionId, effort, options),
   setSessionFastMode: (sessionId: unknown, requestedSpeed: unknown) => runtimeSelection.setFastMode(sessionId, requestedSpeed),
   setSessionThinkingEnabled: (sessionId: unknown, enabled: unknown) => runtimeSelection.setThinkingEnabled(sessionId, enabled),
   /**

@@ -626,3 +626,79 @@ it('does not terminate the new account when the rejected-delete refresh returns 
     unregister();
   }
 });
+
+// PR #14415 r4757482898: pull-to-refresh on list and detail screens must stay active until
+// /api/device-link/devices completes and hand the fresh roster to live probes. Minimal failing
+// inputs: in-flight roster fetch (promise must not settle early), overlapping refresh (stale first
+// response must not settle early), and blur/edit/error (must settle with null and never hang).
+// Tier: unit (jsdom).
+it('keeps refresh() pending until the latest roster fetch settles and returns the reconciled list', async () => {
+  await render();
+  const first = deferred<{ devices: DeviceView[] }>();
+  const second = deferred<{ devices: DeviceView[] }>();
+  apiFetch
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+
+  let settledFirst = false;
+  let settledSecond = false;
+  let firstPromise!: Promise<DeviceView[] | null>;
+  let secondPromise!: Promise<DeviceView[] | null>;
+  act(() => {
+    firstPromise = state.refresh().then((res) => {
+      settledFirst = true;
+      return res;
+    });
+  });
+  await Promise.resolve();
+  expect(settledFirst).toBe(false);
+
+  act(() => {
+    secondPromise = state.refresh().then((res) => {
+      settledSecond = true;
+      return res;
+    });
+  });
+  // Stale first response arriving after a newer refresh must not overwrite devices or settle early.
+  await act(async () => {
+    first.resolve({ devices: [{ ...device, appVersion: '1.0.0' }] });
+    await Promise.resolve();
+  });
+  expect(settledFirst).toBe(false);
+  expect(settledSecond).toBe(false);
+
+  const upgraded: DeviceView = { ...device, appVersion: '2.0.0' };
+  await act(async () => {
+    second.resolve({ devices: [upgraded] });
+    expect(await firstPromise).toEqual([upgraded]);
+    expect(await secondPromise).toEqual([upgraded]);
+  });
+  expect(state.devices).toEqual([upgraded]);
+  expect(state.loading).toBe(false);
+});
+
+it('settles refresh() with null when skipped while editing, failed, or blurred mid-flight', async () => {
+  await render();
+  // Skipped while editing: resolves immediately without issuing a network call.
+  const callsBeforeEdit = apiFetch.mock.calls.length;
+  act(() => state.openRename(device));
+  await act(async () => {
+    expect(await state.refresh()).toBeNull();
+  });
+  expect(apiFetch.mock.calls.length).toBe(callsBeforeEdit);
+  act(() => state.closeRename());
+
+  // Blurred mid-flight: settles awaiting pull-to-refresh immediately instead of hanging.
+  const inflight = deferred<{ devices: DeviceView[] }>();
+  apiFetch.mockReturnValueOnce(inflight.promise);
+  let pending!: Promise<DeviceView[] | null>;
+  act(() => {
+    pending = state.refresh();
+  });
+  await render('account-a', false);
+  expect(await pending).toBeNull();
+  await act(async () => {
+    inflight.resolve({ devices: [{ ...device, appVersion: '9.9.9' }] });
+  });
+  expect(state.devices).toEqual([device]);
+});

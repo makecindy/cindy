@@ -12507,7 +12507,7 @@
       "pinFailed": "Das Anheften des Freundes konnte nicht geändert werden.",
       "hideFailed": "Der Freund konnte nicht aus- oder eingeblendet werden.",
       "moreActions": "Weitere Aktionen für {{name}}",
-      "viewIcons": "Symbole",
+      "viewIcons": "Avatare",
       "showCollapsedTeammateAvatars": "Avatare im eingeklappten Zustand anzeigen",
       "sectionExpand": "Freunde ausklappen",
       "showLess": "Weniger anzeigen",
@@ -22740,7 +22740,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24688,7 +24690,7 @@
       },
       "order": {
         "title": "Der Reihe nach",
-        "hint": "Wechselt erst zur nächsten Quelle, wenn die darüber nicht nutzbar ist."
+        "hint": "Nutzt immer zuerst die oberste Quelle; wechselt nur zur nächsten, wenn sie nicht nutzbar ist, und kehrt bei Erholung zurück."
       },
       "rotate": {
         "title": "Abwechselnd",
@@ -24699,7 +24701,7 @@
         "hint": "Nutzt zuerst Abos mit verbleibendem Kontingent, ohne Zusatzkosten; der Rest folgt vom niedrigsten zum höchsten Listenpreis, Quellen ohne Preis kommen zuletzt."
       },
       "drain": {
-        "title": "Aufbrauchen, dann weiter",
+        "title": "Eine aufbrauchen, dann weiter",
         "hint": "Nutzt die zuletzt verwendete Quelle weiter, bis ihr Kontingent aufgebraucht oder sie nicht verfügbar ist, und wechselt dann zur nächsten; bei Erholung früherer Quellen wird nicht zurückgewechselt."
       },
       "headroom": {
@@ -24707,8 +24709,8 @@
         "hint": "Nutzt zuerst die Quelle mit dem größten Anteil an verbleibendem Kontingent (das Wochenkontingent, falls vorhanden); Quellen ohne lesbares Kontingent kommen zuletzt."
       },
       "weighted": {
-        "title": "Nach Gewichtung",
-        "hint": "Verteilt neue Aufgaben im Verhältnis der Gewichtungen abwechselnd auf die Quellen; nicht verfügbare Quellen setzen diesmal aus."
+        "title": "Nach Verhältnis aufteilen",
+        "hint": "Verteilt neue Aufgaben anteilig und abwechselnd nach Verhältnis; nicht nutzbare Quellen setzen diesmal aus."
       }
     },
     "picker": {
@@ -24724,7 +24726,11 @@
       "quotaOf": "Kontingent: {{name}}",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
-      "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv."
+      "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
+      "autoTab": "Auto",
+      "routeDefault": "Routenstandard",
+      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
+      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
@@ -24747,7 +24753,7 @@
       "drainNext": "Die vorige Quelle war aufgebraucht oder nicht verfügbar, daher diese",
       "headroom": "Meistes Restkontingent",
       "headroomQuota": "Noch {{left}} % Kontingent, mehr als jede andere Quelle",
-      "weighted": "Laut Gewichtung an der Reihe",
+      "weighted": "Laut Verhältnis an der Reihe",
       "noVision": "Die Nachricht enthält Bilder, und diese Quelle kann keine Bilder sehen",
       "exceptionImage": "Die Nachricht enthält Bilder, daher wurden nur Quellen berücksichtigt, die Bilder sehen können",
       "exceptionImageFallback": "Die Nachricht enthält Bilder, aber keine Quelle kann Bilder sehen – daher wie üblich gewählt",
@@ -24789,7 +24795,7 @@
       "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
-      "weightHint": "Bei „Nach Gewichtung“ erhält eine höhere Gewichtung mehr neue Aufgaben. 1–1000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
