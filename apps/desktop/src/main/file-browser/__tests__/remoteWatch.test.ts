@@ -7,6 +7,7 @@
  * 提前返回、事件 / 重连 listener 泄漏,daemon 侧 watch 也不会停,反复切换
  * 会累积重复订阅。
  */
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -19,7 +20,10 @@ vi.mock('../../logger', () => ({
 import { RemoteWatchRegistry } from '../remote-watch';
 
 function makeWindow(id = 1): BrowserWindow {
-  return { id, isDestroyed: () => false, once: vi.fn() } as unknown as BrowserWindow;
+  return Object.assign(new EventEmitter(), {
+    id,
+    isDestroyed: () => false,
+  }) as unknown as BrowserWindow;
 }
 
 function deferred<T = void>() {
@@ -68,6 +72,7 @@ describe('RemoteWatchRegistry 失败清理', () => {
 
     first.reject(new Error('host unreachable'));
     await expect(oldStart).rejects.toThrow('host unreachable');
+    expect(win.listenerCount('closed')).toBe(1);
 
     // 替换注册仍在册:stop 能拆掉它,并给 daemon 发 watchStop。
     await registry.stop(win.id, 'host-1', '/repo');
@@ -89,12 +94,23 @@ describe('RemoteWatchRegistry 失败清理', () => {
     request.mockRejectedValueOnce(new Error('boom'));
 
     await expect(registry.start(win, 'host-1', '/repo', {}, vi.fn())).rejects.toThrow('boom');
+    expect(win.listenerCount('closed')).toBe(0);
     expect(eventOffs[0]).toHaveBeenCalledTimes(1);
     expect(reconnectOffs[0]).toHaveBeenCalledTimes(1);
 
     request.mockClear();
     await registry.stop(win.id, 'host-1', '/repo');
     expect(request).not.toHaveBeenCalled();
+    win.on('closed', vi.fn());
+    for (let cycle = 0; cycle < 20; cycle++) {
+      await registry.start(win, 'host-1', '/repo', {}, vi.fn());
+      await registry.stop(win.id, 'host-1', '/repo');
+    }
+    expect(win.listenerCount('closed')).toBe(1);
+    await registry.start(win, 'host-1', '/repo', {}, vi.fn());
+    request.mockClear();
+    win.emit('closed');
+    expect(request).toHaveBeenCalledWith('host-1', 'watchStop', expect.anything());
   });
 
   /**
