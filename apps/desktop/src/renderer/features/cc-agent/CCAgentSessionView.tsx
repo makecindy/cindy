@@ -58,7 +58,7 @@ import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
-import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import {
   findPluginEngine,
@@ -3131,15 +3131,33 @@ function CCAgentSessionContent({
     ? sessionManagedBinding
     : null;
   // 右下角用量指示器的混合余额(features/model-groups/TaskMixedBalance.tsx)：任务在本机运行、账号也读本机的时才给；绑着本机的路由按路由查，
-  // 没绑(或刚改了下一条消息用的模型)按那个供应商查是不是有几个账号。看不见的任务视图不读。
+  // 没绑(或刚改了下一条消息用的模型)按那个供应商查是不是有几个账号；同时带上当前模型，按该模型筛成员与配额窗口。看不见的任务视图不读。
   const usageSwitchPending = !!agentSwitchIntent || !!pluginEngineSwitchIntent;
   const taskMixedRouteId = !usageSwitchPending && effectiveManagedBinding && !effectiveManagedBinding.selection.deviceId
     ? effectiveManagedBinding.selection.id : null;
+  const taskMixedModelId = pluginUsageKey
+    ? (pluginEngineSwitchIntent?.model ?? session?.model ?? null)
+    : (agentSwitchIntent?.model ?? session?.model ?? null);
+  const taskMixedModelName = useMemo(() => {
+    if (!taskMixedModelId) return null;
+    if (pluginUsageKey) return pluginEngineModelName(usageEngine, taskMixedModelId) ?? null;
+    const provider = usageChipProviderId ? localProviders.find((item) => item.id === usageChipProviderId) : undefined;
+    return (provider ? getModel(provider, taskMixedModelId, displayAgentKind)?.name : undefined)
+      ?? getModelById(taskMixedModelId)?.label
+      ?? null;
+  }, [taskMixedModelId, pluginUsageKey, usageEngine, usageChipProviderId, localProviders, displayAgentKind]);
   const taskMixedBalance = useMemo(() => (viewVisible && !!sessionId && !remoteDeviceId && !session?.remoteHostId
     && usageAccount.kind === 'task' && !modelGroupsTaskDeviceId
-    ? { config: modelGroupsConfig, routeId: taskMixedRouteId, providerId: usageChipProviderId ?? null, running: agentStatus.isRunning }
+    ? {
+        config: modelGroupsConfig,
+        routeId: taskMixedRouteId,
+        providerId: usageChipProviderId ?? null,
+        modelId: taskMixedModelId,
+        modelName: taskMixedModelName,
+        running: agentStatus.isRunning,
+      }
     : null), [viewVisible, sessionId, remoteDeviceId, session?.remoteHostId, usageAccount.kind, modelGroupsTaskDeviceId, modelGroupsConfig,
-    taskMixedRouteId, usageChipProviderId, agentStatus.isRunning]);
+    taskMixedRouteId, usageChipProviderId, taskMixedModelId, taskMixedModelName, agentStatus.isRunning]);
   const detachTaskModelGroup = useCallback(() => {
     if (!sessionId) return;
     if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
@@ -3208,8 +3226,10 @@ function CCAgentSessionContent({
       if (!applied) return false;
       setDetachedBindingKey(null);
       // 记下是经哪个智能路由切入的：之后每轮按该路由持续托管(预检、图片切视觉、缓存过期重评、故障接替)。
-      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result);
-      else await bindModelGroupSession(sessionId, selection, result);
+      // 用户从选择器主动选路由（含重选同一路由）时显式清掉旧的任务级思考强度覆盖，恢复路由默认。
+      const bindOptions = { taskEffort: false };
+      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions);
+      else await bindModelGroupSession(sessionId, selection, result, bindOptions);
       toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {
@@ -4070,7 +4090,12 @@ function CCAgentSessionContent({
 
   // 同引擎换模型走任务所属电脑。带当前 providerId，由主进程核对所选模型仍属于此引擎。
   const handlePluginEngineModelSelect = useCallback(
-    async (modelId: string, effort?: string, expectedRevision?: number): Promise<boolean> => {
+    async (
+      modelId: string,
+      effort?: string,
+      expectedRevision?: number,
+      options?: { taskChoice?: true },
+    ): Promise<boolean> => {
       if (!sessionId || !session?.providerId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
       try {
         const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
@@ -4079,7 +4104,11 @@ function CCAgentSessionContent({
           modelId,
           session.providerId,
           expectedRevision,
-          { effort: (effort || null) as Effort | null, fastMode: false },
+          {
+            effort: (effort || null) as Effort | null,
+            fastMode: false,
+            ...(options?.taskChoice ? { taskChoice: true as const } : {}),
+          },
         );
         if (result?.superseded) return false;
         // Device Link publishes the authoritative task patch from the controlled computer.
@@ -4094,6 +4123,16 @@ function CCAgentSessionContent({
     [sessionId, session?.providerId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
       pluginEngineDeviceId, refreshServerSession, t],
   );
+  const handlePluginEngineEffortSelect = useCallback(
+    (effort: PluginEngineEffort): Promise<boolean> =>
+      handlePluginEngineModelSelect(
+        session?.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+        effort,
+        undefined,
+        { taskChoice: true },
+      ),
+    [handlePluginEngineModelSelect, session?.model],
+  );
   const pluginEngineSessionPicker = useMemo<PluginEngineSessionPickerProps | undefined>(
     () =>
       pluginEngineTask && session
@@ -4106,6 +4145,7 @@ function CCAgentSessionContent({
             modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
             effort: session.effort,
             onSelectModel: handlePluginEngineModelSelect,
+            onSelectEffort: handlePluginEngineEffortSelect,
             // 引擎在另一台电脑上：打开模型菜单时请那台重报模型并复读列表；就在这台时沿用本机的刷新。
             readCatalogue: pluginEngineAgentDeviceId
               ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
@@ -4115,7 +4155,8 @@ function CCAgentSessionContent({
               : !!pluginEngineDeviceId && remotePluginCatalogue.engines === null,
           }
         : undefined,
-    [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect, refreshPluginEngineCatalogue,
+    [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect,
+      handlePluginEngineEffortSelect, refreshPluginEngineCatalogue,
       pluginEngineDeviceId, remotePluginCatalogue.engines, pluginEngineAgentDeviceId, pluginEngineAgentIsThisComputer,
       refreshAgentPluginCatalogue, agentDevicePluginEngines, t],
   );

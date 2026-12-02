@@ -23,7 +23,7 @@ import { createDiscordMcpServer } from './discordMcpServer';
 import { DiscordOperationError } from '@cindy/im';
 import { createTerminalToolExecutor } from '../terminal/terminalToolAccess.js';
 import { createFileToolExecutor } from '../cindy-brain/fileToolAccess.js';
-import { getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js';
+import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js';
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
@@ -784,7 +784,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         resolveSessionWorkDir: resolveHookSessionWorkDir,
         stabilizeCommand: async ({ command, workingDir }) => {
           await assertPreRunHookCommandSyntax(command);
-          return stabilizeHookCommand(command, workingDir);
+          return stabilizeHookCommand(
+            command,
+            workingDir,
+            undefined,
+            undefined,
+            getActiveOwnerPluginSkillProjection(),
+          );
         },
         install: async (input) => {
           const [{ installHookScript }, { getMaker }, { app }] = await Promise.all([

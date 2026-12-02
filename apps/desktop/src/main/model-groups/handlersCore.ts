@@ -204,7 +204,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
       return withSelectionLock(sessionId, async (assertCurrent) => {
         assertCurrent();
-        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, value.taskEffort === true ? { taskEffort: true } : {})) {
+        const bindOptions = typeof value.taskEffort === 'boolean'
+          ? {
+              taskEffort: value.taskEffort,
+              ...(value.taskEffort && typeof value.taskEffortLevel === 'string'
+                ? { taskEffortLevel: value.taskEffortLevel }
+                : {}),
+            }
+          : {};
+        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, bindOptions)) {
           ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         }
         if (!agentDeviceId && ports.pinLocalSource) {
@@ -234,6 +242,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       return projectModelGroupSessionBinding({
         binding: applied ? { ...applied, at: 0 } : entry,
         deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
+        deferredEffort: saved?.choice.kind === 'route' ? saved.choice.options.effort : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
         pending,
