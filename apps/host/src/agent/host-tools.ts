@@ -1,6 +1,6 @@
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer } from '@cindy/mcps';
+import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -57,6 +57,7 @@ interface Options {
   orca?: OrcaMcpDeps;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
+  hostDiagnostics?: HostDiagnosticsToolCallbacks;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
   t(key: string): string;
 }
@@ -195,6 +196,7 @@ export function createHostToolService(options: Options) {
           return resolvePendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId, lookup);
         },
       } : {}),
+      getLocalDeviceId: options.deviceId,
       describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,
@@ -217,6 +219,7 @@ export function createHostToolService(options: Options) {
         },
       } : {}),
       hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
+      ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
       // The product help the desktop gives get_capabilities({ scope: 'help' }) (mcp-providers.ts productHelpDocs).
       productHelpDocs: HELP_KNOWLEDGE,
       resolveSurface: async ({ sessionId }) => {
