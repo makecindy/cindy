@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "調校",
+    "chooseToAdjust": "擇模型以調校",
+    "useModel": "用此模型",
+    "otherModels": "其餘模型（{{count}}）",
     "title": "模型",
     "permissionTitle": "權柄",
     "searchAccessibility": "尋模型",
@@ -142,6 +146,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "已於此路停用",
+      "unavailable": "未連線，或此模型今不可擇",
+      "limited": "限額已盡",
+      "tight": "五小時限額將滿，姑不用",
+      "noVision": "訊中有圖，彼不能觀圖",
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
       "expiring": "依限額居首",
       "order": "居首之可用者",
@@ -170,6 +179,7 @@
     "picker": {
       "switched": "「{{name}}」已將此差事易為 {{model}}",
       "switchUnavailable": "「{{name}}」今無可供此差事之源，模型未易。",
+      "selectedRouteUnavailable": "所擇路由暫無可用之源，訊息未發。",
       "chooseUnavailable": "「{{name}}」今無可用之源，未取之。",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",

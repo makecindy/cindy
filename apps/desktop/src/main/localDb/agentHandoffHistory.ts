@@ -5,6 +5,33 @@ import { messages, sessions } from './schema.js';
 const messageRowid = sql<number>`rowid`;
 
 /**
+ * Only parse JSON-looking `user` content strings when they match a real persisted
+ * structured payload (`{text,...}`, `{orcaSource,content}`, or SDK content blocks).
+ * Plain text replies like `{"ok":true}` or `[1,2]` stored verbatim must stay strings.
+ */
+function isStructuredPersistedUserContent(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return (
+      value.length > 0 &&
+      value.every(
+        (block) =>
+          block !== null &&
+          typeof block === 'object' &&
+          !Array.isArray(block) &&
+          typeof (block as { type?: unknown }).type === 'string',
+      )
+    );
+  }
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.text === 'string') return true;
+  return (
+    (record.orcaSource === 'lead' || record.orcaSource === 'worker') &&
+    typeof record.content === 'string'
+  );
+}
+
+/**
  * session-agent-switch:读取交接素材——本会话未被 rewind、晚于 /clear 边界的
  * 最近 limit 行(时间正序返回),只取交接需要的最小投影；null 读取边界内完整历史。
  *
@@ -93,12 +120,6 @@ async function readHistoryPage(
   if (!complete) rows.pop();
   const page = rows.reverse()
     .map((r) => {
-      let content: unknown = r.content;
-      try {
-        content = JSON.parse(r.content);
-      } catch {
-        // 与 messageToCamel 同口径:非法 JSON 保留原字符串
-      }
       let agentMeta: Record<string, unknown> | null = null;
       if (r.agentMeta) {
         try {
@@ -117,6 +138,29 @@ async function readHistoryPage(
       // 任务导入的时间线标记只用于显示。
       if (agentMeta && typeof agentMeta.sessionImport === 'object' && agentMeta.sessionImport) {
         return null;
+      }
+      let content: unknown = r.content;
+      if (r.role !== 'user') {
+        try {
+          content = JSON.parse(r.content);
+        } catch {
+          // 与 messageToCamel 同口径:非法 JSON 保留原字符串
+        }
+      } else {
+        const isVerbatimReceiptText =
+          typeof agentMeta?.autoReviewUserText === 'string' &&
+          r.content === agentMeta.autoReviewUserText;
+        const trimmedContent = typeof r.content === 'string' ? r.content.trimStart() : '';
+        if (!isVerbatimReceiptText && (trimmedContent.startsWith('{') || trimmedContent.startsWith('['))) {
+          try {
+            const parsed: unknown = JSON.parse(r.content);
+            if (isStructuredPersistedUserContent(parsed)) {
+              content = parsed;
+            }
+          } catch {
+            // 与 messageToCamel 同口径:非法 JSON 保留原字符串
+          }
+        }
       }
       return {
         clientId: r.clientId,
