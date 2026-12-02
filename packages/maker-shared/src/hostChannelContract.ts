@@ -349,7 +349,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/input/retry-last-error',
     body: ([sessionId, opts]) => ({
       sessionId,
-      ...(opts && typeof opts === 'object' && 'automatic' in opts && opts.automatic === true ? { automatic: true } : {}),
+      ...(opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true ? { ownerConfirmed: true } : {}),
     }),
   },
   {

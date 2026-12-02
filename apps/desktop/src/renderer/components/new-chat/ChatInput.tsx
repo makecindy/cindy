@@ -8062,7 +8062,11 @@ export function ChatInput({
         const latest = makerChatStore.getSnapshot(sessionId).inputRecovery;
         if (selected && retryClientId !== undefined && expectedSwitchRevision !== undefined && currentSessionIdRef.current === sessionId
           && latest?.kind === 'queue-head' && latest.clientId === retryClientId) {
-          await makerChatStore.retryLastError(sessionId, { expectedQueueHeadClientId: retryClientId, expectedSwitchRevision });
+          await makerChatStore.retryLastError(
+            sessionId,
+            { expectedQueueHeadClientId: retryClientId, expectedSwitchRevision },
+            { ownerConfirmed: true },
+          );
         }
         return selected;
       },

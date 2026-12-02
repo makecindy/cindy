@@ -9311,7 +9311,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const retryQueueError = () => {
     if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
     invalidateHistoryRecoveryNavigation();
-    void runQueueAction(() => maker.input.retryLastError(sessionId));
+    void runQueueAction(() => maker.input.retryLastError(sessionId, { ownerConfirmed: true }));
   };
 
   const canContinueError = canContinueFailedTurn({

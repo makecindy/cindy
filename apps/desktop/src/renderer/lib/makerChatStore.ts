@@ -9514,7 +9514,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                 if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
               }
               if (isGatewayProxyTokenInvalid) {
-                await retryLastError(sessionId, undefined, { automatic: true });
+                await retryLastError(sessionId);
                 if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
                 const postRetry = getOrCreateState(sessionId);
                 if (postRetry.error !== null || postRetry.inputRecovery !== null) {
@@ -18472,7 +18472,7 @@ function clearError(sessionId: string): Promise<boolean> {
 function retryLastError(
   sessionId: string,
   expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
-  opts?: { automatic?: boolean },
+  opts?: { ownerConfirmed?: boolean },
 ): Promise<void> {
   if (!sessionId) return Promise.resolve();
   // 续跑语义在 main:coordinator 判定失败 turn 已有 assistant 产出时,用共享英文
@@ -18525,8 +18525,9 @@ function retryLastError(
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const retryOpts = expected || opts?.automatic
-    ? { ...boundaryOpts, ...expected, ...(opts?.automatic ? { automatic: true } : {}) }
+  const ownerConfirmed = opts?.ownerConfirmed === true;
+  const retryOpts = expected || ownerConfirmed
+    ? { ...boundaryOpts, ...expected, ...(ownerConfirmed ? { ownerConfirmed: true } : {}) }
     : boundaryOpts;
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
     retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),

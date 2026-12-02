@@ -20917,7 +20917,7 @@ describe('provider group computer switch hold', () => {
     // origin/autoReviewUserText/directSessionRecovery, does not promote owner-author boundaries,
     // and enables companion group failover.
     const sendsBeforeRetry = vendorSend.mock.calls.length;
-    await createInputRetryHarness(h.coordinator)(sid, undefined);
+    await createInputRetryHarness(h.coordinator)(sid, { ownerConfirmed: true });
     await vi.waitFor(() => expect(vendorSend).toHaveBeenCalledTimes(sendsBeforeRetry + 1));
     await flush();
     const retryCall = vendorSend.mock.calls.at(-1)!;
@@ -21000,7 +21000,7 @@ describe('provider group computer switch hold', () => {
 
   it.each([
     'omitted ownerConfirmed',
-    'automatic IPC retry',
+    'omitted IPC ownerConfirmed',
     'session_control retry',
     'shared-task caller',
     'shared-task authored item',
@@ -21054,8 +21054,8 @@ describe('provider group computer switch hold', () => {
       await flush();
       const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
-    } else if (scenario === 'automatic IPC retry') {
-      await createInputRetryHarness(h.coordinator)(sid, { automatic: true });
+    } else if (scenario === 'omitted IPC ownerConfirmed') {
+      await createInputRetryHarness(h.coordinator)(sid, undefined);
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(false);
       h.setRunning(false);

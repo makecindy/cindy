@@ -575,7 +575,7 @@ export function useCCAgentChat(
 
   const retryLastError = useCallback(() => {
     if (!sessionId) return Promise.resolve();
-    return makerChatStore.retryLastError(sessionId);
+    return makerChatStore.retryLastError(sessionId, undefined, { ownerConfirmed: true });
   }, [sessionId]);
 
   const insertSystemCard = useCallback(
