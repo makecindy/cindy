@@ -1,4 +1,4 @@
-import { syncNewMakerDraftCache, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
+import { syncNewMakerDraftCache, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
 import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
 import { resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
@@ -36,7 +36,7 @@ import ts from 'typescript';
 
 import { describe, expect, it, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { isIndependentSchedulerOrigin } from '../queuedInputOrigin.js';
+import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
@@ -284,7 +284,7 @@ function botTaskDispatchHarness(
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
-    isIndependentSchedulerOrigin,
+    canRecoverDirectSessionOrigin,
     toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
@@ -337,6 +337,8 @@ function botTaskDispatchHarness(
     isBotGroupInTaskClientId,
     getSelfDeviceId: () => 'self-device',
     tagDirectSessionModelGroupInput: asyncNoop,
+    getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
+    refreshAutoModelGroupRoutes: asyncNoop,
   };
   Object.assign(stubs, overrides);
   const scope = new Proxy(stubs, {
@@ -646,6 +648,85 @@ describe('external handoff to hidden group lanes', () => {
     expect(await ordinary.sendToSessionInternal({ ...input, groupAssistantTask: true }))
       .toMatchObject({ ok: true, agentKind: 'acp', wakeKind: 'queued' });
     expect(ordinary.scope.enqueueSendToSessionMessage).toHaveBeenCalledTimes(2);
+  });
+
+  // 群 Cindy 首轮曾绕过新任务的 OpenAI 路由直投 Infra。旧用例只覆盖具体模型；
+  // 2026-12-01 实机：草稿记有分享位置，路由没有可用成员时曾改投本机首个模型。tier: unit。
+  it.each(['selected', 'unselected', 'deleted', 'resolve-error', 'disabled', 'unavailable-share'] as const)('opens a group task with a %s route before announcing it', async mode => {
+    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
+    const route = { harness: 'codex', providerId: 'infra', model: 'infra/gpt', effort: '', fastMode: false,
+      ...(mode === 'unavailable-share' ? { agentDeviceId: 'share:fixture' } : {}),
+    };
+    syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: route, selectedModelGroup: mode === 'unselected' ? undefined : { type: 'route', id: 'openai' },
+      lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
+    const events: string[] = [];
+    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
+    const h = botTaskDispatchHarness({}, {}, {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
+      getSelectedNewMakerRoute, getGroupAssistantPluginSelection, getSelectedNewMakerModelGroup,
+      SessionModelUnavailableError, log: { warn: vi.fn() },
+      inspectAppDefaultModel: async () => ({ available: [{ route: { ...route, providerId: 'outside', model: 'unrelated' } }] }),
+      modelGroupSessionStart: {
+        prepare: async (id: string) => {
+          if (mode === 'resolve-error') throw new Error('catalog unavailable');
+          if (mode === 'deleted' || id !== 'openai') return null;
+          if (mode === 'unavailable-share') return { token: 'pick' };
+          if (mode === 'disabled') return { token: 'pick', unavailable: { outcome: 'unavailable',
+            trace: [{ providerId: 'infra', model: 'infra/gpt', agentKind: 'codex', why: 'off' }] } };
+          return { token: 'pick', route: { agentKind: 'codex', model: 'gpt', providerId: 'shared', agentDeviceId: 'share:chris' } };
+        },
+        attach: (id: string, token: string) => events.push(id + '/' + token),
+      }, openSession, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+      markGroupCindyTask: vi.fn(), broadcastSessionCreated: () => events.push('visible'),
+    });
+    const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+    if (mode === 'disabled' || mode === 'unavailable-share' || mode === 'resolve-error') {
+      expect(opened).toMatchObject({ ok: false, errorCode: 'MODEL_UNAVAILABLE' });
+      expect(openSession).not.toHaveBeenCalled();
+      return;
+    }
+    expect(opened).toMatchObject({ ok: true });
+    if (mode === 'unselected' || mode === 'deleted') {
+      expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({
+        model: route.model, providerId: route.providerId,
+      }) }));
+      expect(events).toEqual(['visible']);
+      return;
+    }
+    expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({
+      model: 'gpt', providerId: 'shared', agentDeviceId: 'share:chris', permissionMode: 'ask',
+    }) }));
+    expect(events).toEqual(['created/pick', 'visible']);
+  });
+
+  // #14436, unit: a routed plugin task used its default even when the picker saved Plan.
+  // Both local and remote destinations must still clamp the request to their advertised modes.
+  it.each([null, 'remote-device'])('admits the saved permission on the routed plugin engine at %s', async deviceId => {
+    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
+    const providerId = 'acp-plugin:fixture:engine';
+    const engine = { key: 'fixture:engine', name: 'Fixture', availability: { state: 'available' }, models: [{ id: 'chosen' }],
+      permissionModes: [{ id: 'ask' }, { id: 'plan' }], defaultPermissionMode: 'ask' };
+    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
+    const admit = (target: Parameters<typeof admitPluginEngineSwitchTarget>[0]) =>
+      admitPluginEngineSwitchTarget(target, [engine as Parameters<typeof admitPluginEngineSwitchTarget>[1][number]]);
+    const h = botTaskDispatchHarness({}, {}, {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
+      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget,
+      modelGroupSessionStart: { prepare: async () => ({ token: 't', route: {
+        agentKind: 'acp', providerId, model: 'chosen', agentDeviceId: deviceId,
+      } }), attach: vi.fn() },
+      listPluginEngineViews: () => [engine], agentSwitchDeps: { admitRemotePluginEngineTarget: (_device: string, target: Parameters<typeof admit>[0]) => admit(target) },
+      openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+    });
+    for (const [requested, expected] of [['plan', 'plan'], ['acceptEdits', 'ask']] as const) {
+      syncNewMakerDraftCache({ ownerStamp: owner, selectedModelGroup: { type: 'route', id: 'plugins' },
+        permissionMode: requested, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
+      expect(getSelectedNewMakerPermissionMode('other')).toBeUndefined();
+      expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null })).toMatchObject({ ok: true });
+      expect(openSession).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({
+        agentKind: 'acp', providerId, agentDeviceId: deviceId, permissionMode: expected,
+      }) }));
+    }
   });
 
   // #12496, unit: run the registered group opener and sender up to their DB and queue ports.
@@ -1137,6 +1218,42 @@ describe('idle forwarded request authorization', () => {
     });
     expect(captured).toHaveLength(1);
     expect(modelGroupInputs.get(captured[0].createOpts)).toBe('enabled');
+
+    // 测试价值：验证脚本/定时能力无 dispatcherSessionId 直投新建任务（queuedOrigin=undefined + agent-request）
+    // 同样注册 directSessionRecovery 并打上智能路由标记，过载时能自动切换且横幅带重试；
+    // 此前 directSource 仅放行 queuedOrigin.kind==='session'，导致脚本创建的新任务过载后既不自动切换也无重试；
+    // 生产入口 sendToSessionInternal + tagDirectSessionModelGroupInput；最小失败输入为无 origin 的 createDefaults 直投；tier: unit。
+    const scriptCaptured: Array<{ createOpts: object }> = [];
+    const scriptRow = { id: 'script-child', source: 'desktop', agentKind: 'codex', model: 'gpt-6', providerId: 'openai',
+      permissionMode: 'auto', planModeEnabled: false };
+    const scriptRuntime = { ...runtime, id: 'script-child', send: vi.fn(async (_m: unknown, o?: { onAccepted?: () => Promise<void>; onDispatching?: () => void }) => {
+      await o?.onAccepted?.(); o?.onDispatching?.(); return { accepted: true };
+    }) };
+    const scriptHarness = botTaskDispatchHarness({ 'script-child': scriptRow }, { 'script-child': scriptRuntime }, {
+      assertDesktopSendDispatched,
+      openSession: async () => ({ row: scriptRow, value: { session: scriptRuntime } }),
+      getSessionRowSnapshotStrict: async () => scriptRow,
+      broadcastSessionCreated: () => {},
+      sessionQueueOriginForDispatcher: () => undefined,
+      inputCoordinator: {
+        ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+        getInputAbortSignal: () => new AbortController().signal,
+        rememberDirectSessionInput: (_runtime: object, _gen: number, item: { createOpts: object }) => {
+          scriptCaptured.push(item);
+          return () => {};
+        },
+      },
+      persistUserTurnMessage: async () => {},
+      buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: { model: 'gpt-6' } }),
+      tagDirectSessionModelGroupInput,
+    });
+    await scriptHarness.sendToSessionInternal({
+      message: 'merge PR #662',
+      autoReviewUserText: { kind: 'agent-request' },
+      createDefaults: { agentKind: 'codex', model: 'gpt-6', workingDir: '/tmp/fixture', permissionMode: 'auto' },
+    });
+    expect(scriptCaptured).toHaveLength(1);
+    expect(modelGroupInputs.get(scriptCaptured[0].createOpts)).toBe('enabled');
 
     autoSwitch = false;
     await tagDirectSessionModelGroupInput(id, captured[0].createOpts);

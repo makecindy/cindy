@@ -528,3 +528,51 @@ it('does not reopen custom snooze after remote write access recovers', async () 
   view.rerender(<Harness target={target} snooze />);
   expect(screen.queryByRole('alertdialog')).toBeNull();
 });
+
+// Unit regression: overflow-y-auto alone on data-task-menu-scroll computes overflow-x:auto,
+// so -mx-1 DropdownMenuSeparators inside it triggered a 16px transparent horizontal scrollbar
+// below the last scroll item (openInNewWindow) and clipped separator edges.
+// Also verifies active-task shortcut hints appear only when enabled and follow live appShortcuts.
+it('prevents horizontal scrollbar bleed in the scroll region and shows active-task shortcuts', () => {
+  const { rerender } = render(<Harness />);
+  openMenu();
+  const scroller = document.querySelector('[data-task-menu-scroll]') as HTMLElement;
+  expect(scroller).toBeTruthy();
+  expect(scroller.className).toContain('overflow-x-hidden');
+  expect(scroller.className).toContain('-mx-1');
+  expect(scroller.className).toContain('px-1');
+
+  // With showActiveTaskShortcuts enabled, archive & delete receive live default shortcuts
+  // and the tags slot callback receives the edit-task-tags shortcut.
+  const tagsSlot = vi.fn((shortcut: string | undefined) => (
+    <DropdownMenuItem>{shortcut ? `tags:${shortcut}` : 'tags'}</DropdownMenuItem>
+  ));
+  rerender(
+    <MemoryRouter>
+      <DropdownMenu open>
+        <DropdownMenuTrigger>More</DropdownMenuTrigger>
+        <SessionTaskMenu
+          session={session}
+          open
+          writeBlocked={false}
+          showActiveTaskShortcuts
+          archiveShortcutEnabled
+          returnFocus={() => {}}
+          onRename={state.rename}
+          onPin={state.pin}
+          onArchive={vi.fn()}
+          onUnarchive={state.unarchive}
+          onDelete={vi.fn()}
+          onOpenInNewWindow={vi.fn()}
+          move={null}
+          tags={tagsSlot}
+          copy={<DropdownMenuItem>copy</DropdownMenuItem>}
+          exportShare={null}
+        />
+      </DropdownMenu>
+    </MemoryRouter>,
+  );
+  expect(tagsSlot).toHaveBeenCalledWith(expect.stringMatching(/T$/));
+  expect(screen.getByRole('menuitem', { name: 'archived' }).textContent).toMatch(/E$/);
+  expect(screen.getByRole('menuitem', { name: 'delete' }).textContent).toMatch(/⌫|Backspace/);
+});

@@ -56,6 +56,8 @@ export function createImUserMessagePersistence(ports: {
     source?: ImMessageSource;
     /** 自动续跑补发（隐藏合成指令，不重置人工介入计数）。 */
     autoResume?: boolean;
+    /** 宿主已核实本条消息由绑定主人发送：落库写入 Auto Review 意图凭据供重启/续跑恢复。 */
+    autoReviewOwnerTurn?: boolean;
     /** 本次自动续跑的展示信息（含智能路由换源 `agentSwitch`，供活动行展示）。 */
     autoResumeInfo?: AutoResumeInfo;
     /** Only use a pre-persisted row belonging to this session. Never reinsert it. */
@@ -64,13 +66,18 @@ export function createImUserMessagePersistence(ports: {
     const { sessionId, text, attachments = [] } = args;
     const clientId = args.existingClientId ?? createId();
     const content = buildPersistedUserContent(text, attachments);
+    const ownerReviewMeta =
+      args.autoReviewOwnerTurn === true && !args.autoResume
+        ? { autoReviewUserText: text, delivery: 'turn' as const }
+        : null;
 
     try {
       if (args.existingClientId) {
-        if (args.source) {
+        if (args.source || ownerReviewMeta) {
           return await enqueueDurableWrite(sessionId, 'im-context-snapshot', async (ownerScope) => {
             const patched = await patchMessageAgentMeta(sessionId, clientId, {
-              imSource: args.source,
+              ...(args.source ? { imSource: args.source } : {}),
+              ...(ownerReviewMeta ?? {}),
             });
             // A confirmed deletion is different from a failed enrichment: never
             // recreate the row or start a turn change set against a missing row.
@@ -82,11 +89,12 @@ export function createImUserMessagePersistence(ports: {
         return { clientId };
       }
       const agentMeta =
-        args.source || args.autoResume || args.autoResumeInfo
+        args.source || args.autoResume || args.autoResumeInfo || ownerReviewMeta
           ? {
               ...(args.source ? { imSource: args.source } : {}),
               ...(args.autoResume ? { autoResume: true } : {}),
               ...(args.autoResumeInfo ? { autoResumeInfo: args.autoResumeInfo } : {}),
+              ...(ownerReviewMeta ?? {}),
             }
           : undefined;
       await createMessage(sessionId, {

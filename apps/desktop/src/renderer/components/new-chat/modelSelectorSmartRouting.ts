@@ -284,6 +284,8 @@ export function invokeMergedRoutePick(
 
 export interface ModelSelectorTriggerRoutingInput {
   modelGroups?: ModelGroupsPickerProps;
+  /** Explicit/optimistic model choices already take precedence in the composer. */
+  pendingSelection?: boolean;
   hasUnifiedSelect: boolean;
   providersOverride: boolean;
   sshCatalog: boolean;
@@ -343,9 +345,13 @@ export function resolveModelSelectorTriggerRouting(
         )?.parent?.name ?? null
       : null;
 
-  const activeManagedRouteName = modelGroups?.managedMeta?.routeName ?? null;
+  // A staged route is accepted for the next send, not the current running model.
+  const pendingRoute = modelGroups?.managedMeta?.pendingSwitch === true;
+  const supersededRoute = pendingRoute && input.pendingSelection;
+  const activeManagedRouteName = pendingRoute ? null : modelGroups?.managedMeta?.routeName ?? null;
   const isManagedCustomRoute = !!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute;
-  const activeRouteBadgeName = activeSourceRouteName ?? (modelGroups?.managedMeta?.isSourceRoute ? activeManagedRouteName : null);
+  const activeRouteBadgeName = supersededRoute ? null : activeSourceRouteName
+    ?? (modelGroups?.managedMeta?.isSourceRoute ? modelGroups.managedMeta.routeName : null);
 
   const activeModelGroupDevice = modelGroups?.active?.deviceId
     ? modelGroups.devices?.find((device) => device.deviceId === modelGroups.active?.deviceId)
@@ -364,10 +370,17 @@ export function resolveModelSelectorTriggerRouting(
       ).find((row) => isModelGroupSelected(modelGroups.active, row.selection)) ?? null
     : null;
 
-  // 合并供应商路由下的模型（草稿或托管）保留具体模型名（图标叠路由角标）；
-  // 自定义智能路由（草稿、设置项或进行中任务持续托管，2026-12-02 用户裁决）始终显示自定义路由名，不切成其挑出的具体模型名。
+  // 待用路由显示选中的路由行；供应商路由落地后显示实际运行模型，自定义路由保持主干的路由名展示。
+  // 显式/乐观模型选择仍优先于尚未清除的路由回流，目录暂缺时至少保留已接受的路由名。
   const shownModelGroupRow =
-    modelGroups?.managedMeta?.isSourceRoute || (activeModelGroupRow?.parent && (modelGroups?.onAttach || modelGroups?.onPickMerged))
+    supersededRoute ? null
+    : pendingRoute ? (modelGroups?.active?.deviceId && !activeModelGroupDevice ? null : activeModelGroupRow) ?? {
+        selection: modelGroups!.managedMeta!.selection,
+        name: modelGroups!.managedMeta!.routeName,
+        hint: '',
+        hintWithoutEffort: '',
+      }
+    : modelGroups?.managedMeta?.isSourceRoute || (activeModelGroupRow?.parent && (modelGroups?.onAttach || modelGroups?.onPickMerged))
       ? null
       : activeModelGroupRow ?? (isManagedCustomRoute && modelGroups?.managedMeta
           ? {

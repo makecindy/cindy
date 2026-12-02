@@ -5748,7 +5748,45 @@
       "title": "應答動效",
       "label": "字漸現",
       "hint": "應答中之新文字漸次顯現。闔則徑顯；系統開啟減少動態效果時不啟。",
-      "toggleAria": "切換應答文字漸顯之效"
+      "toggleAria": "切換應答文字漸顯之效",
+      "runningIndicator": {
+        "label": "狀態動畫",
+        "hint": "應答之際，輸入框上方狀態旁之動畫，隨當前步驟易其動作；系統開啟減少動態效果時示靜態之畫。",
+        "aria": "擇狀態動畫",
+        "options": {
+          "sparkle": "閃光",
+          "orb": "光球",
+          "cat": "像素貓"
+        }
+      },
+      "sparkleColor": {
+        "label": "閃光之色",
+        "presets": {
+          "orange": "暖橙",
+          "crimson": "緋紅",
+          "ocean": "海洋",
+          "aurora": "極光",
+          "violet": "紫羅蘭",
+          "silver": "銀白"
+        }
+      },
+      "orbColor": {
+        "label": "光球之色",
+        "presets": {
+          "crimson": "緋紅",
+          "aurora": "極光",
+          "ocean": "海洋",
+          "sunset": "日落",
+          "mint": "薄荷",
+          "silver": "銀白"
+        }
+      },
+      "colorPicker": {
+        "hue": "色相",
+        "hex": "色碼",
+        "custom": "自定之色",
+        "customSelected": "自定之色：{{color}}"
+      }
     },
     "personalization": {
       "title": "個性",
@@ -9241,7 +9279,9 @@
         "originLocalFolder": "此機卷匣",
         "originSourceChanged": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。唯信上列之儲存庫，方可續之。",
         "sourceChangedIsolated": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。",
-        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。"
+        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。",
+        "runningEngineTasksWarning": "目下有 {{count}} 樁差事正用此法器之引擎。更新將重啟引擎並中斷諸差事。",
+        "confirmUpdateRunningEngine": "中斷差事並更新"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9791,12 +9831,12 @@
         "cancel": "罷"
       },
       "library": {
-        "title": "久藏之庫",
+        "title": "法器儲藏",
         "loading": "方讀庫之資訊…",
         "loadFailed": "庫之資訊讀取未成",
         "refresh": "重整",
         "locationLabel": "存放之處",
-        "locationDefault": "Cindy 所管之處(系統資料目錄)",
+        "locationDefault": "Cindy 默置之處",
         "locationCustomPrefix": "自擬：",
         "usageLabel": "所佔",
         "filesUnit": "卷",
@@ -9823,7 +9863,7 @@
         "cloudWarningTitle": "雲端同步目錄之警",
         "cloudWarningProceed": "仍用此處",
         "cloudWarningToast": "已用雲端同步目錄；資料庫檔案或因同步遭改寫，宜速易其處",
-        "deleteData": "刪作品資料…",
+        "deleteData": "刪所儲之資料…",
         "deleteBusy": "方刪…",
         "deleteConfirmTitle": "刪此法器之全部作品資料乎？",
         "deleteConfirmDescription": "此與卸除法器為兩事。刪之則資料移入回收站，留存 30 天，期滿徹底清除；卸除或重納法器，皆不影響此等資料。",
@@ -12831,6 +12871,7 @@
         "allHint": "僅真人",
         "label": "點名同伴",
         "allBots": "諸同伴",
+        "groupBuddyTag": "群中同伴",
         "allBotsHint": "僅同伴"
       },
       "composer": {
@@ -15821,7 +15862,11 @@
     "worktreeCreatingOverlay": {
       "heading": "方建 worktree · 輸入已停",
       "subtitle": "目標分支 {{branch}} · 畢則自解",
-      "elapsed": "已候 {{duration}}"
+      "elapsed": "已候 {{duration}}",
+      "progressCloningFiles": "方複製 {{count}} 個檔案",
+      "progressCloning": "方複製檔案",
+      "progressCheckout": "方檢出檔案",
+      "progressRefreshingIndex": "方更新索引"
     },
     "worktree": {
       "detecting": "方察環境…",
@@ -17941,6 +17986,7 @@
       "limitedUntil": "此差事所用訂閱帳號，用量已盡，預計 {{resetAt}} 重設。可待重設後再試，或另選模型來源。",
       "loginRequired": "此差事所用訂閱帳號需要重新登入。請在執行差事的電腦上重新登入該帳號，再重試。",
       "verificationRequired": "此差事所用 Google 帳號需要驗證。請在瀏覽器中以該帳號登入 Google 完成驗證，再重試；亦可在模型供應商設定中改用他號。",
+      "licenseRequired": "此差事所用 Google 帳號無此服務之許可。公司或學校之號，請告管理員分配許可；私人之號，請將 Antigravity 更至最新版並重新登入，再重試。亦可在模型供應商設定中改用他號。",
       "signingIn": "此差事所用訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
