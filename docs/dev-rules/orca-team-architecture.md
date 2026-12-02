@@ -653,9 +653,15 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    （派单失败回滚则原样恢复），上一轮的旧结果不会算到新派单上；用户直发新回合开始也清掉（用户直发
    的轮次本来没有向 Lead 回报的义务；回合外片段不走这条路，同一段回答的多片段补发不受影响）；
    Worker 已主动回报、或用户已手动停止的派单不再补发。补报被拒收要留痕但不废掉资格，送达后结清
-   同一派单欠的账，Lead 不再被压住。实现指针：`orcaTeamService.ts` 的
-   `captureWorkerTerminalTurn` / `reportOutOfTurnWorkerText`，以及 `sessionEventStreamCore.ts` 的
-   text 分支；回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例。
+   同一派单欠的账，Lead 不再被压住。补发前要等 Worker 在途的主动回报落地：它被接受就不再补发
+   （Lead 只收一份），被拒收才继续补。结清只结账、不删派单身份——terminal 处理器靠这个身份收口，
+   身份被删会让这次终态被当成过期，Worker 卡在 running；派单收口也不清资格，回合外窗口还开着。
+   被抑制的终态（auto-resume 仍拥有这次失败）不是产品终态，刚登记的资格要撤销：这一轮还没结束，
+   它之后的文字不能算这次派活的结果。派单回滚不恢复 Worker 已主动回报过的派单（结果已经在 Lead
+   手里）。实现指针：`orcaTeamService.ts` 的
+   `captureWorkerTerminalTurn` / `reportOutOfTurnWorkerText` / `revokeOutOfTurnWorkerTarget`，
+   以及 `sessionEventStreamCore.ts` 的 text 分支、`sessionEventTerminal.ts` 的终态抑制分支；
+   回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例。
 
 5. **手动中断不 auto-bridge（状态：不变量）**<br>
    用户手动 stop / abort worker 后，terminal turn 不应把最后消息 auto-bridge 给 Lead。实现指针：`register.ts` 的 stop / abort IPC handlers，以及 `orcaTeamService.ts` 的 `handleWorkerTerminalTurn`。
