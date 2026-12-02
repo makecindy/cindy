@@ -163,7 +163,7 @@ export function PluginManagementConfirmation(
             fixedSize({ horizontal: false, vertical: true }),
           ]}
         >
-          {t("plugins.management." + (kind === "reviewed" ? "review" : kind))}
+          {(kind === "allow" ? info?.allowLabel : undefined) ?? t("plugins.management." + (kind === "reviewed" ? "review" : kind))}
         </Text>
       </Button>
     );

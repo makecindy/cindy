@@ -193,7 +193,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     || SUBSCRIPTION_LOGIN_TEXT.test(message)) {
     return 'connection';
   }
-  if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'acp-agent-exited', 'pi-gateway-drop',
+  if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'pi-gateway-drop',
     BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||
     status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||

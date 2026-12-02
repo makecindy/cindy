@@ -2,7 +2,7 @@ import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, pr
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupOwnedCompanionLabels, extractOwnRecentBotGroupMentions, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
@@ -889,10 +889,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const realMessages = useMemo(() => separate ? page.messages
     : start !== null ? mergeReadingMessages(page.messages, tailMessages) : tailMessages,
   [separate, page.messages, start, tailMessages]);
-  const recentMentionedAt = useMemo(
-    () => extractOwnRecentBotGroupMentions(realMessages, members),
-    [realMessages, members],
-  );
   /** Thread replies already in the loaded main chat, with the share to reveal. */
   const sharedReplies = useMemo(() => {
     const shares = new Map<string, { messageId: string; bySelf: boolean }>();
@@ -2127,7 +2123,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             conversationKind={direct ? 'direct' : undefined}
             draftKey={attachmentScope}
             members={group.members}
-            recentMentionedAt={recentMentionedAt}
             running={running} canStop={group.round.canStop !== false && (!group.serverBacked || allSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })))}
             planState={group.independentReplies ? null : botGroupComposerPlanState(openPlan, group.replyMode)}
             divisionSteps={!!group.singleSpeaker}
@@ -2157,7 +2152,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     </BotGroupChatMain>
     {group.serverBacked && !direct && threadRootId ? (
       <ChatThreadPanel key={`${group.id}:${threadRootId}`} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
-        mainMentionRecency={recentMentionedAt}
         focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : group.serverBacked && !direct && threadListOpen ? (

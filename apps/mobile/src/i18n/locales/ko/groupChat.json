@@ -63,6 +63,7 @@
     "label": "동반자 멘션",
     "avatarHint": "초안 끝에 이 동반자를 멘션합니다.",
     "allBots": "모든 동반자",
+    "groupBuddyTag": "그룹 동반자",
     "allBotsHint": "동반자만"
   },
   "composer": {
