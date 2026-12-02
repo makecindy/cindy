@@ -57,7 +57,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
       footer={browsing ? (
         <Button
           onPress={() => { if (p.path && !unavailable && !p.error) p.onChoose(p.path); }}
-          modifiers={[...glassStyle, disabled(browseVisualDisabled || !p.path || !!p.error)]}
+          modifiers={[...glassStyle, disabled(unavailable || !p.path || !!p.error)]}
           testID="newSession.remoteBrowseSelectCurrent"
         >
           <Text modifiers={[foregroundStyle(colors.ctaText), frame({ maxWidth: Infinity, minHeight: 44 })]}>{t('session.new.useCurrent')}</Text>

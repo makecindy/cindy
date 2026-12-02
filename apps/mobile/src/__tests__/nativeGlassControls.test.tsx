@@ -106,13 +106,27 @@ vi.mock("@expo/ui", () => ({
     <div data-host-layout={JSON.stringify({ matchContents, style })}>{children}</div>
   ),
 }));
-vi.mock("@expo/ui/swift-ui", () => {
+vi.mock("@expo/ui/swift-ui", async () => {
+  const { useRef } = await import("react");
   const Container = ({ children }: any) => <div>{children}</div>;
   return {
     HStack: ({ children, modifiers }: any) => <div data-hstack-style={JSON.stringify(modifiers)}>{children}</div>,
     VStack: Container,
     Spacer: () => null,
     RNHostView: Container,
+    ContextMenu: Container,
+    SwipeActions: Container,
+    TextField: Container,
+    useNativeState: (initial: string) =>
+      useRef({
+        value: initial,
+        get() {
+          return this.value;
+        },
+        set(value: string) {
+          this.value = value;
+        },
+      }).current,
     Text: ({ children, modifiers, testID }: any) => (
       <span data-testid={testID} data-text-style={JSON.stringify(modifiers)}>{children}</span>
     ),
@@ -175,6 +189,12 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => {
     "menuIndicator",
     "menuOrder",
     "menuActionDismissBehavior",
+    "autocorrectionDisabled",
+    "onSubmit",
+    "submitLabel",
+    "textFieldStyle",
+    "textInputAutocapitalization",
+    "scrollDismissesKeyboard",
   ];
   return {
     ...Object.fromEntries(

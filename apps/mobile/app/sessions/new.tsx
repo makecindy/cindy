@@ -6493,7 +6493,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                         })}
                         accessibilityRole="button"
                         accessibilityState={{
-                          busy: worktreeBranchPreferenceSaving || mainCheckoutBusy || undefined,
+                          busy: Boolean(worktreeBranchPreferenceSaving || mainCheckoutBusy),
                           disabled: worktreeBranchDisabled || undefined,
                           expanded: worktreeBranchSheetVisible || undefined,
                         }}
@@ -6578,7 +6578,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                           {worktreeCheckout.notice.message}
                         </Text>
                         <Pressable
-                          accessibilityLabel={t('shared.dismiss')}
+                          accessibilityLabel={t('session.tail.dismissNotice')}
                           accessibilityRole="button"
                           hitSlop={10}
                           onPress={worktreeCheckout.dismissNotice}
@@ -6595,7 +6595,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                             accessibilityRole="button"
                             accessibilityState={{
                               disabled: worktreeCheckout.busy || undefined,
-                              busy: worktreeCheckout.busy || undefined,
+                              busy: Boolean(worktreeCheckout.busy),
                             }}
                             disabled={worktreeCheckout.busy}
                             hitSlop={8}
