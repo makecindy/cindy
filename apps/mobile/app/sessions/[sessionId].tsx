@@ -232,7 +232,6 @@ import {
   subscribeInboxDispositions,
   subscribeMobileSessionReplyStarts,
   trackMobileOutboxReplyDisposition,
-  updateMobileOutboxReplyOrigin,
   type InboxClearOrigin,
   type InboxDisposition,
 } from '@/session/inboxClearCelebration';
@@ -2659,6 +2658,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 回执。把 AppState 作为回执 effect 的重算信号:离开 active 立刻取消未到期的
   // 计时,回到 active 重新起满一轮 dwell。
   const [appStateActive, setAppStateActive] = useState(AppState.currentState === 'active');
+  const [replyInboxCelebration, setReplyInboxCelebration] = useState<{
+    nonce: number;
+    origin: InboxClearOrigin;
+  } | null>(null);
+  const replyCelebrationWatchStopRef = useRef<(() => void) | null>(null);
   useSharedTaskAccess(deviceId, sessionId, appStateActive);
   const sharedTaskExit = useLeaveSharedTask({
     deviceId, enabled: settingsOpen && !isSharedTaskAccessRevoked,
@@ -2668,6 +2672,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       setAppStateActive(nextState === 'active');
+      if (nextState !== 'active') {
+        replyCelebrationWatchStopRef.current?.();
+        setReplyInboxCelebration(null);
+      }
     });
     return () => subscription.remove();
   }, []);
@@ -3566,11 +3574,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       sendButtonFrameRef.current = { x, y, width, height };
     });
   }, []);
-  const [replyInboxCelebration, setReplyInboxCelebration] = useState<{
-    nonce: number;
-    origin: InboxClearOrigin;
-  } | null>(null);
-  const replyCelebrationWatchStopRef = useRef<(() => void) | null>(null);
   const liveScreensFocusedRef = useRef(liveScreensFocused);
   liveScreensFocusedRef.current = liveScreensFocused;
   const accountGenerationRef = useRef(auth.accountGeneration);
@@ -3589,7 +3592,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     replyCelebrationWatchStopRef.current?.();
     replyCelebrationWatchStopRef.current = null;
     const context = getMobileInboxCelebrationContext(accountGenerationRef.current);
-    if (!context || !context.eligible || context.homeObserving || !liveScreensFocusedRef.current) {
+    if (!context || !context.eligible || context.homeObserving || !liveScreensFocusedRef.current || AppState.currentState !== 'active') {
       return;
     }
     let previousKeys = context.readLivePendingKeys();
@@ -3612,7 +3615,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const evaluate = () => {
       if (stopped) return;
       const current = getMobileInboxCelebrationContext(accountGenerationRef.current);
-      if (!current || !current.eligible || current.homeObserving || !liveScreensFocusedRef.current) {
+      if (current !== context || !liveScreensFocusedRef.current || AppState.currentState !== 'active') {
         stop();
         return;
       }
@@ -3643,10 +3646,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     replyCelebrationWatchStopRef.current = stop;
   }, [readSendButtonOrigin]);
   useEffect(() => {
-    if (!liveScreensFocused) {
-      replyCelebrationWatchStopRef.current?.();
-      replyCelebrationWatchStopRef.current = null;
-      setReplyInboxCelebration(null);
+    setReplyInboxCelebration(null);
+    if (!liveScreensFocused || !appStateActive) {
       return;
     }
     const expectedKey = deviceId
@@ -3662,7 +3663,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       replyCelebrationWatchStopRef.current?.();
       replyCelebrationWatchStopRef.current = null;
     };
-  }, [armReplyInboxClearWatch, deviceId, liveScreensFocused, sessionId]);
+  }, [appStateActive, armReplyInboxClearWatch, auth.accountGeneration, deviceId, liveScreensFocused, sessionId]);
   const isPointInsideSendButton = useCallback((event: GestureResponderEvent) => {
     const frame = sendButtonFrameRef.current;
     if (!composerSendTargetEnabledRef.current || !frame || !canUseComposer) return false;
@@ -7324,16 +7325,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let messageAccepted = false;
     let replySendOrigin: InboxClearOrigin | null = readSendButtonOrigin();
     let composerCollapsedForSend = false;
-    let activeOutboxReplyClientId: string | null = null;
     sendButtonRef.current?.measureInWindow((x, y, width, height) => {
       if (width <= 0 || height <= 0) return;
       sendButtonFrameRef.current = { x, y, width, height };
       if (composerCollapsedForSend) return;
-      const measured = { x: x + width / 2, y: y + height / 2 };
-      replySendOrigin = measured;
-      if (activeOutboxReplyClientId) {
-        updateMobileOutboxReplyOrigin(activeOutboxReplyClientId, measured);
-      }
+      replySendOrigin = { x: x + width / 2, y: y + height / 2 };
     });
     // 编辑提交进行中(回退 → 重发 → 恢复),拒绝其它发送,避免重复发送。
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
@@ -7823,18 +7819,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (!dispatchBlockedAtSend && currentSession.status !== 'archived' && outboxClientId) {
             const replyRowKey = inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
             const replyAttempt = markInboxDisposition(replyRowKey, replySendOrigin);
-            trackMobileOutboxReplyDisposition(outboxClientId, replyRowKey, replyAttempt, replySendOrigin);
-            activeOutboxReplyClientId = outboxClientId;
+            trackMobileOutboxReplyDisposition(outboxClientId, replyRowKey, replyAttempt);
             armReplyInboxClearWatch(replyRowKey, replySendOrigin);
           }
           try {
             await mobileDurableOutbox.add(record);
           } catch (error) {
             finishBackgroundSend?.();
-            if (activeOutboxReplyClientId) {
-              settleMobileOutboxReplyDisposition(activeOutboxReplyClientId, false);
-              activeOutboxReplyClientId = null;
-            }
             throw error;
           }
           committed = true;
@@ -7895,10 +7886,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         requestMessageListFollowLatest();
         } finally {
-          if (!committed && activeOutboxReplyClientId) {
-            settleMobileOutboxReplyDisposition(activeOutboxReplyClientId, false);
-            activeOutboxReplyClientId = null;
-          }
+          if (!committed && outboxClientId) settleMobileOutboxReplyDisposition(outboxClientId, false);
           handoff?.release(committed);
           if (!committed && record) await removeOutboxFiles(record).catch(() => undefined);
         }
@@ -8195,6 +8183,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // previews / mediaAssetAttachments 映射保留到成功后再清:它们不入消息体,失败
       // 恢复 attachments 时缩略图能原样回来。
       const projectionBeforeSend = remoteSessionStore.getInputProjection(sessionId);
+      const directReplyRowKey = sessionAtSend.status !== 'archived'
+        ? inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId })
+        : null;
+      const directReplyAttempt = directReplyRowKey
+        ? markInboxDisposition(directReplyRowKey, replySendOrigin)
+        : null;
+      if (directReplyRowKey) armReplyInboxClearWatch(directReplyRowKey, replySendOrigin);
       noteLocalSend(queued.clientId);
       markQueueItemSending(queued);
       remoteSessionStore.setInputProjectionOptimistically(sessionId, {
@@ -8223,13 +8218,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const projectionEpochAtRequestStart =
         remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
       let enqueueAccepted = false;
-      const directReplyRowKey = sessionAtSend.status !== 'archived'
-        ? inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId })
-        : null;
-      const directReplyAttempt = directReplyRowKey
-        ? markInboxDisposition(directReplyRowKey, replySendOrigin)
-        : null;
-      if (directReplyRowKey) armReplyInboxClearWatch(directReplyRowKey, replySendOrigin);
       try {
         // 弱网重试:切基站 / 短暂断连时自动补发,不让用户为一次抖动手动重发。
         // 写序边界(codex review P1 + auto-review P1):只有「保证未发出」的
@@ -8288,12 +8276,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           throw err;
         }
       } finally {
-        if (directReplyRowKey && directReplyAttempt) {
-          settleInboxDisposition(directReplyRowKey, directReplyAttempt, enqueueAccepted, replySendOrigin);
-        }
         // 成功、对账认定已入队、回滚 throw 三条路径都算「不再在途」:转圈必须收掉,
         // 否则回滚后集合残留、同 clientId 重发时首帧仍是转圈。
         clearQueueItemSending(queued, enqueueAccepted, projectionBeforeSend);
+        if (directReplyRowKey && directReplyAttempt) {
+          settleInboxDisposition(directReplyRowKey, directReplyAttempt, enqueueAccepted, replySendOrigin);
+        }
       }
       // 消息已由 A 路径落定；若等待期间切到 B，只停止旧 continuation，不能再用
       // A 的附件 id / plan 状态去清理 B 的 composer UI。
@@ -13369,7 +13357,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         />
         ) : null}
       </MessageHistoryOverlay>
-      {replyInboxCelebration ? (
+      {liveScreensFocused && appStateActive && replyInboxCelebration ? (
         <ConfettiBurst
           key={replyInboxCelebration.nonce}
           origin={replyInboxCelebration.origin}

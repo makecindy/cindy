@@ -21,6 +21,8 @@ import ts from 'typescript';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { isRemoteSessionSticky } from '@/lib/makerTransport';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
+import { takeInboxClear } from '@/features/cc-agent/sidebar/inboxClearCelebration';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -296,6 +298,22 @@ describe('device-link 远程交互往返 — permission', () => {
     resolveReceipt({ accepted: true });
     await flush();
     expect(makerChatStore.getSnapshot(s).pendingPermission).toBe(pending);
+  });
+
+  it.each([true, false])('clears Pending only on an accepted receipt after the host dismisses the permission card (%s)', async (accepted) => {
+    const sessionId = openRemoteSession();
+    const rowKey = sessionRowKey({ id: sessionId, deviceLinkDeviceId: DEVICE_ID });
+    const requestId = 'dismiss-before-receipt';
+    let resolveReceipt!: (receipt: { accepted: boolean }) => void;
+    host.invoke.mockReturnValueOnce(new Promise((resolve) => { resolveReceipt = resolve; }));
+    host.hostInteraction(sessionId, { kind: 'permission', requestId, toolName: 'Read', input: {} });
+    makerChatStore.respondToPermission(sessionId, { behavior: 'allow' });
+    host.hostDismiss(sessionId, requestId, 'resolved', { behavior: 'allow' });
+    expect(makerChatStore.getSnapshot(sessionId).pendingPermission).toBeNull();
+    expect(takeInboxClear([rowKey])).toEqual({ status: 'waiting' });
+    resolveReceipt({ accepted });
+    await flush();
+    expect(takeInboxClear([rowKey])).toMatchObject({ status: accepted ? 'success' : 'invalid' });
   });
 
   it('被控端 permission 请求 → 控制端置 pendingPermission → allow 经隧道回传', async () => {

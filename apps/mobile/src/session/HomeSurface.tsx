@@ -4134,18 +4134,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, []);
   const inboxCelebrationTokenRef = useRef<symbol | null>(null);
   if (!inboxCelebrationTokenRef.current) inboxCelebrationTokenRef.current = Symbol('HomeSurface');
-  useLayoutEffect(() => {
-    publishMobileInboxCelebrationContext(inboxCelebrationTokenRef.current!, {
-      accountGeneration,
-      eligible: inboxBaseEligible,
-      homeObserving: inboxCelebrationEligible,
-      readLivePendingKeys: readLiveInboxPendingKeys,
-    });
-  }, [accountGeneration, inboxBaseEligible, inboxCelebrationEligible, readLiveInboxPendingKeys]);
-  useEffect(() => {
-    const token = inboxCelebrationTokenRef.current!;
-    return () => clearMobileInboxCelebrationContext(token);
-  }, []);
   const inboxCelebrationScope = JSON.stringify([
     selectedDeviceId,
     preferenceOwner,
@@ -4155,6 +4143,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     effectiveTeammateFilter === 'none',
     inboxCelebrationEligible,
   ]);
+  useLayoutEffect(() => {
+    publishMobileInboxCelebrationContext(inboxCelebrationTokenRef.current!, {
+      accountGeneration,
+      eligible: inboxBaseEligible,
+      homeObserving: inboxCelebrationEligible,
+      readLivePendingKeys: readLiveInboxPendingKeys,
+    });
+  }, [accountGeneration, inboxBaseEligible, inboxCelebrationEligible, inboxCelebrationScope, readLiveInboxPendingKeys]);
+  useEffect(() => {
+    const token = inboxCelebrationTokenRef.current!;
+    return () => clearMobileInboxCelebrationContext(token);
+  }, []);
   const lastInboxCelebrationScopeRef = useRef(inboxCelebrationScope);
   const lastInboxPendingKeysRef = useRef<readonly string[]>(inboxPendingKeys);
   const inboxDeparturesRef = useRef(new Map<string, InboxDisposition | null>());

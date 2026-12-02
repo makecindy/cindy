@@ -259,12 +259,7 @@ import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
 import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { SessionContentHeaderRegistration } from './SessionContentHeader';
-import {
-  markInboxDisposition,
-  settleInboxDisposition,
-  type InboxClearOrigin,
-} from './sidebar/inboxClearCelebration';
-import { sessionRowKey } from './sidebar/sessionRowKey';
+import type { InboxClearOrigin } from './sidebar/inboxClearCelebration';
 import { LinkedSideChatOrigin } from './LinkedSideChatOrigin';
 import { resolveSessionInterruptCandidate } from './sessionInterruptBannerModel';
 import { useSessionBinding } from '@/hooks/useSessionBinding';
@@ -4795,55 +4790,46 @@ function CCAgentSessionContent({
           const dispatch = pending.deliveryMode === 'steer' ? steerMessage : sendMessage;
           const followStartGeneration = readSendFollowCancelGeneration(sessionId);
           requestFollowLatest(sessionId, followStartGeneration);
-          const replyRowKey = pending.deliveryMode !== 'steer' && sessionId && session?.status !== 'archived'
-            ? sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteDeviceId ?? session?.deviceLinkDeviceId })
-            : null;
-          const replyAttempt = replyRowKey
-            ? markInboxDisposition(replyRowKey, pending.sendOrigin ? { origin: pending.sendOrigin } : undefined)
-            : null;
-          let accepted = false;
-          try {
-            accepted = await dispatch(
-              slashDispatch.message,
-              pending.model,
-              pending.effort,
-              pending.permissionMode,
-              newDir,
-              pending.files,
-              pending.mentions,
-              pending.quotesEncoded ||
-                pending.vendorOptions !== undefined ||
-                pendingAgentReferences?.length ||
-                pendingPastedTextRanges?.length ||
-                pendingSlashCommandRanges !== undefined ||
-                pending.onRemoteOptimisticFailure !== undefined ||
-                pending.onDeferredAccepted !== undefined
-                ? {
-                    ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
-                    ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
-                    ...(pendingAgentReferences?.length
-                      ? { agentReferences: pendingAgentReferences }
-                      : {}),
-                    ...(pendingPastedTextRanges?.length
-                      ? { pastedTextRanges: pendingPastedTextRanges }
-                      : {}),
-                    ...(pendingSlashCommandRanges !== undefined
-                      ? { slashCommandRanges: pendingSlashCommandRanges }
-                      : {}),
-                    ...(pending.onRemoteOptimisticFailure
-                      ? { onRemoteOptimisticFailure: pending.onRemoteOptimisticFailure }
-                      : {}),
-                    ...(pending.onDeferredAccepted
-                      ? { onDeferredAccepted: pending.onDeferredAccepted }
-                      : {}),
-                  }
-                : undefined,
-            );
-          } finally {
-            if (replyRowKey && replyAttempt) {
-              settleInboxDisposition(replyRowKey, replyAttempt, accepted);
-            }
-          }
+          const accepted = await dispatch(
+            slashDispatch.message,
+            pending.model,
+            pending.effort,
+            pending.permissionMode,
+            newDir,
+            pending.files,
+            pending.mentions,
+            pending.quotesEncoded ||
+              pending.vendorOptions !== undefined ||
+              pendingAgentReferences?.length ||
+              pendingPastedTextRanges?.length ||
+              pendingSlashCommandRanges !== undefined ||
+              pending.onRemoteOptimisticFailure !== undefined ||
+              pending.onDeferredAccepted !== undefined ||
+              pending.sendOrigin !== undefined
+              ? {
+                  ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
+                  ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(pending.deliveryMode !== 'steer' && session?.status !== 'archived' && pending.sendOrigin
+                    ? { sendOrigin: pending.sendOrigin }
+                    : {}),
+                  ...(pendingAgentReferences?.length
+                    ? { agentReferences: pendingAgentReferences }
+                    : {}),
+                  ...(pendingPastedTextRanges?.length
+                    ? { pastedTextRanges: pendingPastedTextRanges }
+                    : {}),
+                  ...(pendingSlashCommandRanges !== undefined
+                    ? { slashCommandRanges: pendingSlashCommandRanges }
+                    : {}),
+                  ...(pending.onRemoteOptimisticFailure
+                    ? { onRemoteOptimisticFailure: pending.onRemoteOptimisticFailure }
+                    : {}),
+                  ...(pending.onDeferredAccepted
+                    ? { onDeferredAccepted: pending.onDeferredAccepted }
+                    : {}),
+                }
+              : undefined,
+          );
           pending.resolveSubmission?.(accepted);
           if (accepted) {
             pending.onDeferredAccepted?.();
@@ -5479,6 +5465,9 @@ function CCAgentSessionContent({
           ? { onRemoteOptimisticFailure: opts.onRemoteOptimisticFailure }
           : {}),
         ...(opts?.onDeferredAccepted ? { onDeferredAccepted: opts.onDeferredAccepted } : {}),
+        ...(deliveryMode !== 'steer' && session.status !== 'archived' && opts?.sendOrigin
+          ? { sendOrigin: opts.sendOrigin }
+          : {}),
         // 输入框在返回 false 时会原样恢复草稿:标注烧录失败可安全中止(见 SendMessageOpts)。
         ...(opts?.annotationBurnFailure
           ? { annotationBurnFailure: opts.annotationBurnFailure }
@@ -5508,29 +5497,16 @@ function CCAgentSessionContent({
       }
       const followStartGeneration = readSendFollowCancelGeneration(sessionId);
       if (sessionId) requestFollowLatest(sessionId, followStartGeneration);
-      const replyRowKey = sessionId && session?.status !== 'archived'
-        ? sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteDeviceId ?? session?.deviceLinkDeviceId })
-        : null;
-      const replyAttempt = replyRowKey
-        ? markInboxDisposition(replyRowKey, opts?.sendOrigin ? { origin: opts.sendOrigin } : undefined)
-        : null;
-      let accepted = false;
-      try {
-        accepted = await sendMessage(
-          message,
-          model,
-          effort,
-          permissionMode,
-          session.workingDir,
-          files,
-          mentions,
-          sendOptions,
-        );
-      } finally {
-        if (replyRowKey && replyAttempt) {
-          settleInboxDisposition(replyRowKey, replyAttempt, accepted);
-        }
-      }
+      const accepted = await sendMessage(
+        message,
+        model,
+        effort,
+        permissionMode,
+        session.workingDir,
+        files,
+        mentions,
+        sendOptions,
+      );
       if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
       if (accepted && sessionId) {
         void dispatchDeferredUiAssignment(sessionId, undefined).catch((err) => {

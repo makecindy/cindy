@@ -4,7 +4,7 @@ import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-for
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
-import { markInboxDisposition, settleInboxDisposition } from '@/features/cc-agent/sidebar/inboxClearCelebration';
+import { markInboxDisposition, settleInboxDisposition, type InboxClearOrigin } from '@/features/cc-agent/sidebar/inboxClearCelebration';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
@@ -1251,6 +1251,7 @@ interface RemoteOptimisticSendRecord {
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
+  settleInboxReply?: SendMessageOpts['settleInboxReply'];
   /** Media needed by either dispatch or composer recovery while this item is pending. */
   attachmentUrls: string[];
   /** 点击时副作用中必须等附件烧录成功的部分（当前为自动起名）。 */
@@ -1827,6 +1828,7 @@ function registerRemoteOptimisticSend(
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
+    settleInboxReply: opts?.settleInboxReply,
     attachmentUrls: [
       ...new Set([
         ...collectRemoteOptimisticAttachmentUrls(queued.files),
@@ -2010,6 +2012,9 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  const settleInboxReply = record.settleInboxReply;
+  record.settleInboxReply = undefined;
+  settleInboxReply?.(true);
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -2257,7 +2262,9 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
 
 function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
   const records = remoteOptimisticSends.get(sessionId);
+  const record = records?.get(clientId);
   const deleted = records?.delete(clientId) === true;
+  record?.settleInboxReply?.(false);
   if (records?.size === 0) remoteOptimisticSends.delete(sessionId);
   cancelRemoteOptimisticSettlingRetirement(sessionId, clientId);
   const removed = remoteOptimisticLocallyRemoved.get(sessionId);
@@ -2268,7 +2275,9 @@ function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
 }
 
 function clearRemoteOptimisticSendsForSession(sessionId: string): void {
+  const records = remoteOptimisticSends.get(sessionId);
   const deleted = remoteOptimisticSends.delete(sessionId);
+  for (const record of records?.values() ?? []) record.settleInboxReply?.(false);
   remoteInputProjectionRequests.delete(sessionId);
   remoteInputProjectionProbeStateBySession.delete(sessionId);
   clearRemoteOptimisticRetryTimer(sessionId);
@@ -17035,6 +17044,8 @@ function maybeAutoNameUnnamedSession(
  * 不能丢)。
  */
 type SendMessageOpts = {
+  sendOrigin?: InboxClearOrigin;
+  settleInboxReply?: (accepted: boolean) => void;
   /** Reuse the bubble already displayed during remote creation. */
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
@@ -17171,6 +17182,16 @@ function sendMessage(
   }
   const clearGenerationAtStart =
     remoteScopeAtStart?.clearGeneration ?? rendererClearGenerationBySession.get(sessionId) ?? 0;
+  const sendOwner = getDataOwnerGeneration();
+  const replyRowKey = opts?.sendOrigin
+    ? sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteScopeAtStart?.deviceId })
+    : null;
+  const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey, { origin: opts?.sendOrigin }) : null;
+  const settleInboxReply = (accepted: boolean) => {
+    if (!replyRowKey || !replyAttempt) return;
+    settleInboxDisposition(replyRowKey, replyAttempt, accepted && isDataOwnerGenerationCurrent(sendOwner));
+  };
+  if (replyAttempt && remoteScopeAtStart) opts = { ...opts, settleInboxReply };
 
   // 共享发送边界兜住 composer 之外的入口（编辑重发、恢复等）。ChatInput 会从引用
   // 水合阶段先持有一层 token；这里允许嵌套登记，确保未来新增调用方也不会绕过
@@ -17291,10 +17312,12 @@ function sendMessage(
     },
   ).then(
     (ok) => {
+      if (!remoteScopeAtStart || !ok) settleInboxReply(ok);
       if (!ok) clearSessionStarting(sessionId);
       return ok;
     },
     (err) => {
+      settleInboxReply(false);
       clearSessionStarting(sessionId);
       throw err;
     },
@@ -19718,9 +19741,9 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
           ? result.updatedPermissions
           : undefined,
       }));
+      replyAccepted = receipt?.accepted === true && isCurrent();
       if (!hasCurrentCard()) return;
       if (receipt?.accepted === true) {
-        replyAccepted = true;
         bumpInteractionReconcileEpoch(sessionId);
         update(null);
         return;

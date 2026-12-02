@@ -32,7 +32,7 @@ export interface MobileInboxCelebrationContext {
 const inboxSurfaceContexts = new Map<symbol, MobileInboxCelebrationContext>();
 const outboxReplyDispositions = new Map<
   string,
-  { rowKey: string; attempt: InboxDisposition; origin: InboxClearOrigin | null }
+  { rowKey: string; attempt: InboxDisposition }
 >();
 const sessionReplyStartListeners = new Set<(rowKey: string, origin: InboxClearOrigin | null) => void>();
 
@@ -98,7 +98,6 @@ export function trackMobileOutboxReplyDisposition(
   clientId: string,
   rowKey: string,
   attempt: InboxDisposition,
-  origin: InboxClearOrigin | null,
   now = Date.now(),
 ): void {
   for (const [id, entry] of outboxReplyDispositions) {
@@ -106,21 +105,12 @@ export function trackMobileOutboxReplyDisposition(
       outboxReplyDispositions.delete(id);
     }
   }
-  outboxReplyDispositions.set(clientId, { rowKey, attempt, origin });
-}
-
-export function updateMobileOutboxReplyOrigin(
-  clientId: string,
-  origin: InboxClearOrigin | null,
-): void {
-  const entry = outboxReplyDispositions.get(clientId);
-  if (entry) entry.origin = origin;
+  outboxReplyDispositions.set(clientId, { rowKey, attempt });
 }
 
 export function settleMobileOutboxReplyDisposition(
   clientId: string,
   succeeded: boolean,
-  origin?: InboxClearOrigin | null,
   now = Date.now(),
 ): void {
   const entry = outboxReplyDispositions.get(clientId);
@@ -130,7 +120,7 @@ export function settleMobileOutboxReplyDisposition(
     entry.rowKey,
     entry.attempt,
     succeeded,
-    origin !== undefined ? origin : entry.origin,
+    undefined,
     now,
   );
 }

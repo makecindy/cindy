@@ -20,7 +20,6 @@ import {
   subscribeMobileSessionReplyStarts,
   takeInboxClear,
   trackMobileOutboxReplyDisposition,
-  updateMobileOutboxReplyOrigin,
 } from '@/session/inboxClearCelebration';
 import { ConfettiBurst, createConfettiParticles } from '@/components/ConfettiBurst';
 import { INBOX_CLEARED_MOODS, TaskInboxClearedState, randomClearedMood } from '@/session/TaskInboxClearedState';
@@ -206,27 +205,25 @@ describe('inboxClearCelebration state machine', () => {
     expect(takeInboxClear(['inbox:d:1'], 1_100)).toEqual({ status: 'invalid' });
   });
 
-  it('tracks durable outbox reply dispositions, refines Send button origin, and settles once', () => {
+  it('keeps the original Send button location until the durable outbox reply settles once', () => {
     const rowKey = inboxCelebrationRowKey({ id: 'task-reply', deviceLinkDeviceId: 'mac-1' });
     const departures = new Map();
     const attempt = markInboxDisposition(rowKey, { x: 350, y: 780 }, 1_000);
-    trackMobileOutboxReplyDisposition('client-1', rowKey, attempt, { x: 350, y: 780 });
-    // Live measureInWindow refines the Send button coordinates before enqueue confirms.
-    updateMobileOutboxReplyOrigin('client-1', { x: 360, y: 520 });
+    trackMobileOutboxReplyDisposition('client-1', rowKey, attempt, 1_000);
 
     expect(observeInboxClear(departures, [rowKey], [], 1_050)).toEqual({ status: 'waiting' });
-    settleMobileOutboxReplyDisposition('client-1', true, undefined, 1_100);
+    settleMobileOutboxReplyDisposition('client-1', true, 1_100);
     // Duplicate confirmation from accepted fallback is a no-op.
-    settleMobileOutboxReplyDisposition('client-1', true, undefined, 1_150);
+    settleMobileOutboxReplyDisposition('client-1', true, 1_150);
     expect(observeInboxClear(departures, [], [], 1_100)).toEqual({
       status: 'success',
-      origin: { x: 360, y: 520 },
+      origin: { x: 350, y: 780 },
     });
 
     // Cancelled / failed outbox delivery invalidates celebration.
     const failed = markInboxDisposition(rowKey, { x: 360, y: 520 }, 2_000);
-    trackMobileOutboxReplyDisposition('client-2', rowKey, failed, { x: 360, y: 520 });
-    settleMobileOutboxReplyDisposition('client-2', false, undefined, 2_050);
+    trackMobileOutboxReplyDisposition('client-2', rowKey, failed, 2_000);
+    settleMobileOutboxReplyDisposition('client-2', false, 2_050);
     expect(observeInboxClear(departures, [rowKey], [], 2_100)).toEqual({ status: 'invalid' });
   });
 
