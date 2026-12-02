@@ -18,6 +18,13 @@ vi.mock('electron', () => ({ app: {
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 
 const binary = process.env.CINDY_TEST_CODEX_BINARY;
+// dirs::home_dir() in native Codex uses the Windows Known Folder API, so
+// HOME/USERPROFILE below cannot isolate its ~/.agents/skills discovery. Run the
+// whole test process in a disposable Windows OS profile and attest that setup;
+// never opt in from a developer profile just to bypass this precondition.
+if (binary && process.platform === 'win32' && process.env.CINDY_TEST_CODEX_ISOLATED_WINDOWS_PROFILE !== '1') {
+  throw new Error('Native Codex tests require a disposable Windows OS profile. Set CINDY_TEST_CODEX_ISOLATED_WINDOWS_PROFILE=1 only in that isolated runner.');
+}
 const diagnostics: string[] = [];
 const log: Logger['debug'] = (message, details) => {
   if (message === 'stderr' && typeof details?.line === 'string') diagnostics.push(details.line);
