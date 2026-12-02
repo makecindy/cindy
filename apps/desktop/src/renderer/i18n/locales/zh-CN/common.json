@@ -18592,6 +18592,17 @@
       "deleteFailed": "删除失败，请重试",
       "deleteUnconfirmed": "暂未确认删除，请稍后刷新任务列表查看",
       "archiveFailed": "归档失败，请重试",
+      "offlineArchive": {
+        "queued": "已在本机归档，所在电脑上线后自动同步。",
+        "queuedMany": "其中 {{count}} 个任务所在电脑离线，上线后自动同步。",
+        "automationNeedsOnline": "该任务绑定了启用中的自动化，需等所在电脑上线后再归档。",
+        "rejectedDirty": "「{{title}}」未归档：worktree 有未提交改动，需确认后再归档。",
+        "rejectedNewActivity": "「{{title}}」未归档：电脑离线期间该任务有新进展。",
+        "rejectedRunning": "「{{title}}」未归档：该任务正在运行中。",
+        "rejectedAttached": "「{{title}}」未归档：该任务正被接管或处于共享状态。",
+        "rejectedPreflight": "「{{title}}」未归档：未能核验 worktree 状态，需手动确认后归档。",
+        "rejectedAutomation": "「{{title}}」未归档：该任务绑定了启用中的自动化，需确认后再归档。"
+      },
       "unarchiveFailed": "恢复失败，请重试",
       "archiveBlocked": {
         "running": "当前任务正在运行，请先停止后再归档",

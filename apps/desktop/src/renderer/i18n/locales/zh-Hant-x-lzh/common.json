@@ -18592,6 +18592,17 @@
       "deleteFailed": "刪除未成，請再試",
       "deleteUnconfirmed": "刪否未明，請稍候重整差事錄查看",
       "archiveFailed": "封存未成，請再試",
+      "offlineArchive": {
+        "queued": "已於本機封存，其機復連後自當同步。",
+        "queuedMany": "其中 {{count}} 件差事之機未連，復連後自當同步。",
+        "automationNeedsOnline": "此差事繫有方行之自動化，須待其機復連方可封存。",
+        "rejectedDirty": "「{{title}}」未封存：worktree 尚有未呈之改，須復核方封存。",
+        "rejectedNewActivity": "「{{title}}」未封存：機離之時此差事有新進。",
+        "rejectedRunning": "「{{title}}」未封存：此差事方行。",
+        "rejectedAttached": "「{{title}}」未封存：此差事為人所接或方共享。",
+        "rejectedPreflight": "「{{title}}」未封存：未能核 worktree 之狀，須手核方封存。",
+        "rejectedAutomation": "「{{title}}」未封存：此差事繫有方行之自動化，須復核方封存。"
+      },
       "unarchiveFailed": "復原未成，請再試",
       "archiveBlocked": {
         "running": "此差事方行，請先止之再封存",

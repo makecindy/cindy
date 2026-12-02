@@ -18672,6 +18672,17 @@
       "deleteFailed": "Gagal menghapus. Coba lagi.",
       "deleteUnconfirmed": "Penghapusan belum terkonfirmasi. Segarkan daftar tugas nanti untuk memeriksa.",
       "archiveFailed": "Gagal mengarsipkan. Coba lagi.",
+      "offlineArchive": {
+        "queued": "Diarsipkan di komputer ini. Akan disinkronkan saat komputernya kembali online.",
+        "queuedMany": "{{count}} di antaranya ada di komputer yang offline dan akan disinkronkan saat kembali online.",
+        "automationNeedsOnline": "Tugas ini terhubung ke otomatisasi aktif. Arsipkan setelah komputernya kembali online.",
+        "rejectedDirty": "“{{title}}” tidak diarsipkan: ada perubahan yang belum di-commit di worktree-nya yang perlu dikonfirmasi.",
+        "rejectedNewActivity": "“{{title}}” tidak diarsipkan: ada aktivitas baru saat komputernya offline.",
+        "rejectedRunning": "“{{title}}” tidak diarsipkan: tugas sedang berjalan.",
+        "rejectedAttached": "“{{title}}” tidak diarsipkan: tugas sedang terhubung atau dibagikan.",
+        "rejectedPreflight": "“{{title}}” tidak diarsipkan: worktree-nya tidak dapat diverifikasi. Arsipkan lagi untuk mengonfirmasi.",
+        "rejectedAutomation": "“{{title}}” tidak diarsipkan: terhubung ke otomatisasi aktif. Arsipkan lagi untuk mengonfirmasi."
+      },
       "unarchiveFailed": "Gagal memulihkan. Coba lagi.",
       "archiveBlocked": {
         "running": "Sesi ini sedang berjalan. Hentikan dulu sebelum mengarsipkan.",

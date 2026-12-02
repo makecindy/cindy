@@ -7,6 +7,7 @@ import {
   getOfflineInboxIntentsForDevice,
   queueOfflineInboxComplete,
   queueOfflineInboxSnooze,
+  queueOfflineSessionArchive,
   removeOfflineInboxIntent,
   resetOfflineInboxIntents,
 } from '../offlineInboxIntentsStore';
@@ -152,7 +153,7 @@ describe('offlineInboxIntents projection & replay', () => {
     const deps = makeDeps({ patchMeta });
     await replayOfflineInboxIntentsForDevice('dev-1', deps);
 
-    expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-1', { status: 'archived' });
+    expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-1', { status: 'archived', pinnedAt: null });
     expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
     expect(deps.notifyRejected).not.toHaveBeenCalled();
   });
@@ -261,6 +262,57 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(patchMeta).not.toHaveBeenCalled();
     expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', 'sess-1');
     expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
+  });
+
+  // Explicit sidebar archive while offline (2026-12-03): unlike inbox Done it must archive a pinned
+  // task, and must not archive past an active automation the user was never asked about
+  // (archive-pauses-automations.md invariant 1).
+  it.each([
+    {
+      name: 'archives a pinned task and unpins it',
+      host: { pinnedAt: '2026-11-26T08:00:00.000Z' },
+      automation: 'none' as const,
+      patched: true,
+      rejected: null,
+    },
+    {
+      name: 'bounces back when an active automation is bound',
+      host: {},
+      automation: 'active' as const,
+      patched: false,
+      rejected: 'automation',
+    },
+  ])('replays explicit offline archive: $name', async ({ host, automation, patched, rejected }) => {
+    const hostSession = makeSession({ imAttached: false, ...host });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+    await queueOfflineSessionArchive('dev-1', 'sess-1', hostSession);
+    expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.status).toBe('archived');
+
+    const patchMeta = vi.fn(async () => makeSession({ status: 'archived' }));
+    const markAutomationTaskRead = vi.fn(async () => true);
+    const notifyRejected = vi.fn();
+    await replayOfflineInboxIntentsForDevice(
+      'dev-1',
+      makeDeps({
+        checkActiveBoundAutomation: async () => automation,
+        patchMeta,
+        markAutomationTaskRead,
+        notifyRejected,
+      }),
+    );
+
+    expect(markAutomationTaskRead).not.toHaveBeenCalled();
+    expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
+    if (patched) {
+      expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-1', { status: 'archived', pinnedAt: null });
+    } else {
+      expect(patchMeta).not.toHaveBeenCalled();
+    }
+    if (rejected) {
+      expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ kind: 'archive' }), rejected);
+    } else {
+      expect(notifyRejected).not.toHaveBeenCalled();
+    }
   });
 
   it('keeps intent queued when replay hits transient errors', async () => {

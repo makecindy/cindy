@@ -1,11 +1,12 @@
 /**
- * Replays queued offline inbox intents (`snooze` / `complete`) once the owning computer
+ * Replays queued offline intents (`snooze` / `complete` / `archive`) once the owning computer
  * reconnects and finishes its authoritative bootstrap snapshot.
  */
 
 import { SHARED_TASK_HOST_CHANNEL, type SharedTaskHostState } from '@cindy/device-link';
 import {
   evaluateOfflineInboxIntentReplay,
+  isOfflineArchiveIntent,
   type OfflineInboxIntent,
   type OfflineInboxReplayRejectReason,
 } from '@cindy/maker-shared/offline-inbox-intent';
@@ -99,7 +100,23 @@ function extractActiveScheduleTargetSessionIds(raw: unknown): Set<string> | null
   return ids;
 }
 
-function rejectToastKey(reason: OfflineInboxReplayRejectReason): string {
+function rejectToastKey(intent: OfflineInboxIntent, reason: OfflineInboxReplayRejectReason): string {
+  if (intent.kind === 'archive') {
+    switch (reason) {
+      case 'dirty-worktree':
+        return 'ccAgent.sidebar.offlineArchive.rejectedDirty';
+      case 'new-activity':
+        return 'ccAgent.sidebar.offlineArchive.rejectedNewActivity';
+      case 'running':
+        return 'ccAgent.sidebar.offlineArchive.rejectedRunning';
+      case 'attached':
+        return 'ccAgent.sidebar.offlineArchive.rejectedAttached';
+      case 'automation':
+        return 'ccAgent.sidebar.offlineArchive.rejectedAutomation';
+      case 'preflight-unknown':
+        return 'ccAgent.sidebar.offlineArchive.rejectedPreflight';
+    }
+  }
   switch (reason) {
     case 'dirty-worktree':
       return 'ccAgent.sidebar.inbox.offlineCompleteRejectedDirty';
@@ -110,6 +127,7 @@ function rejectToastKey(reason: OfflineInboxReplayRejectReason): string {
     case 'attached':
       return 'ccAgent.sidebar.inbox.offlineCompleteRejectedAttached';
     case 'preflight-unknown':
+    case 'automation':
       return 'ccAgent.sidebar.inbox.offlineCompleteRejectedPreflight';
   }
 }
@@ -233,7 +251,7 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
     },
     notifyRejected: (intent, reason) => {
       const title = intent.sessionTitle || i18n.t('ccAgent.common.unnamedSession');
-      toast.warning(i18n.t(rejectToastKey(reason), { title }));
+      toast.warning(i18n.t(rejectToastKey(intent, reason), { title }));
     },
     notifySnoozeFailed: () => {
       toast.error(i18n.t('ccAgent.sidebar.inbox.snoozeFailed'));
@@ -288,7 +306,7 @@ export function replayOfflineInboxIntentsForDevice(
         } catch (err) {
           if (isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
           if (!isStillCurrent(intent)) continue;
-          if (intent.kind === 'complete') {
+          if (isOfflineArchiveIntent(intent)) {
             await safeRemoveIntent(intent.sessionId);
             deps.notifyRejected(intent, 'preflight-unknown');
           } else {
@@ -340,9 +358,11 @@ export function replayOfflineInboxIntentsForDevice(
       }
 
       // decision.action === 'apply-complete'
-      // Pinned tasks settle without archiving (task-inbox.md): mark read and preserve pin/worktree.
+      // Inbox Done on a pinned task settles without archiving (task-inbox.md): mark read and
+      // preserve pin/worktree. An explicit archive archives pinned tasks, like the online path.
+      const explicitArchive = intent.kind === 'archive';
       const automationStatus =
-        freshSession?.pinnedAt != null
+        !explicitArchive && freshSession?.pinnedAt != null
           ? 'active'
           : await deps.checkActiveBoundAutomation(deviceId, intent.sessionId);
       if (!isStillCurrent(intent)) continue;
@@ -350,6 +370,13 @@ export function replayOfflineInboxIntentsForDevice(
       if (automationStatus === 'unknown') {
         await safeRemoveIntent(intent.sessionId);
         deps.notifyRejected(intent, 'preflight-unknown');
+        continue;
+      }
+      if (automationStatus === 'active' && explicitArchive) {
+        // Online archive asks before archiving a task an automation will reopen
+        // (archive-pauses-automations.md); offline there was nobody to ask.
+        await safeRemoveIntent(intent.sessionId);
+        deps.notifyRejected(intent, 'automation');
         continue;
       }
       if (automationStatus === 'active') {
@@ -399,7 +426,11 @@ export function replayOfflineInboxIntentsForDevice(
       }
 
       try {
-        const updated = await deps.patchMeta(deviceId, intent.sessionId, { status: 'archived' });
+        // Same write as the online archive (sessionService.setStatus): archiving also unpins.
+        const updated = await deps.patchMeta(deviceId, intent.sessionId, {
+          status: 'archived',
+          pinnedAt: null,
+        });
         if (!isStillCurrent(intent)) continue;
         deps.applyPatchedSession(deviceId, intent.sessionId, {
           status: updated?.status ?? 'archived',

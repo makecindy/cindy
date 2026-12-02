@@ -18850,6 +18850,17 @@
       "deleteFailed": "Échec de la suppression, veuillez réessayer",
       "deleteUnconfirmed": "La suppression n’a pas encore été confirmée. Actualisez la liste des tâches un peu plus tard pour vérifier.",
       "archiveFailed": "Échec de l'archivage, veuillez réessayer",
+      "offlineArchive": {
+        "queued": "Archivée sur cet ordinateur. Elle sera synchronisée quand son ordinateur sera de nouveau en ligne.",
+        "queuedMany": "{{count}} d'entre elles sont sur un ordinateur hors ligne et seront synchronisées à son retour en ligne.",
+        "automationNeedsOnline": "Cette tâche est liée à une automatisation active. Archivez-la quand son ordinateur sera de nouveau en ligne.",
+        "rejectedDirty": "« {{title}} » n'a pas été archivée : des modifications non validées dans son worktree doivent d'abord être confirmées.",
+        "rejectedNewActivity": "« {{title}} » n'a pas été archivée : une nouvelle activité a eu lieu pendant que son ordinateur était hors ligne.",
+        "rejectedRunning": "« {{title}} » n'a pas été archivée : la tâche est en cours d'exécution.",
+        "rejectedAttached": "« {{title}} » n'a pas été archivée : la tâche est rattachée ou partagée.",
+        "rejectedPreflight": "« {{title}} » n'a pas été archivée : impossible de vérifier son worktree. Archivez-la de nouveau pour confirmer.",
+        "rejectedAutomation": "« {{title}} » n'a pas été archivée : elle est liée à une automatisation active. Archivez-la de nouveau pour confirmer."
+      },
       "unarchiveFailed": "Échec de la restauration, veuillez réessayer",
       "archiveBlocked": {
         "running": "La session actuelle est en cours d'exécution, arrêtez-la avant de l'archiver",
