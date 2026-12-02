@@ -442,4 +442,65 @@ describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
       await syncPromise;
     });
   });
+
+  it('re-probes branch-sync capability when connectionEpoch advances after a host upgrade/reconnect', async () => {
+    let allowChannel = false;
+    const invoke = vi.fn((_deviceId: string, channel: string) => {
+      if (channel === 'worktree:branch-sync-status') {
+        if (!allowChannel) {
+          return Promise.reject(Object.assign(new Error('not allowed'), { code: 'CHANNEL_NOT_ALLOWED' }));
+        }
+        return Promise.resolve({
+          branch: 'main',
+          remote: 'origin',
+          remoteBranch: 'main',
+          ahead: 0,
+          behind: 2,
+          dirtyFiles: 0,
+          remoteOnly: false,
+        });
+      }
+      return Promise.reject(new Error(`unexpected channel: ${channel}`));
+    });
+
+    const { result, rerender } = renderHook(
+      (props: { enabled: boolean; connectionEpoch: string }) =>
+        useMobileBranchSync({
+          deviceId: 'dev-1',
+          baseRepo: '/repo/a',
+          branch: 'main',
+          enabled: props.enabled,
+          connectionEpoch: props.connectionEpoch,
+          invoke: invoke as never,
+        }),
+      { enabled: true, connectionEpoch: '1\u00001' },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.unsupported).toBe(true);
+    expect(result.current.disabled).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Reopening on the same connection/presence epoch keeps the unsupported cache without re-probing.
+    rerender({ enabled: false, connectionEpoch: '1\u00001' });
+    await act(async () => {
+      rerender({ enabled: true, connectionEpoch: '1\u00001' });
+      await Promise.resolve();
+    });
+    expect(result.current.unsupported).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // After the host reconnects/upgrades (new epoch), branch-sync probes again and recovers without remount.
+    allowChannel = true;
+    await act(async () => {
+      rerender({ enabled: true, connectionEpoch: '1\u00002' });
+      await Promise.resolve();
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(result.current.unsupported).toBe(false);
+    expect(result.current.disabled).toBe(false);
+    expect(result.current.status?.behind).toBe(2);
+  });
 });

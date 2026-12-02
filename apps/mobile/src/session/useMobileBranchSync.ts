@@ -77,10 +77,13 @@ export function useMobileBranchSync(input: {
   baseRepo: string | null;
   branch: string;
   enabled: boolean;
+  /** Reconnect/presence generation token; changing it allows re-probing a host that previously rejected branch-sync channels. */
+  connectionEpoch?: string | number;
 }): MobileBranchSyncState {
-  const { invoke, deviceId, baseRepo, branch, enabled } = input;
+  const { invoke, deviceId, baseRepo, branch, enabled, connectionEpoch } = input;
   const { t } = useTranslation();
   const key = JSON.stringify([deviceId, baseRepo, branch]);
+  const unsupportedScope = JSON.stringify([deviceId, connectionEpoch ?? '']);
   const currentKey = useRef(key);
   currentKey.current = key;
 
@@ -96,7 +99,7 @@ export function useMobileBranchSync(input: {
 
   const requestRef = useRef(0);
   const busyRef = useRef(false);
-  const unsupportedDeviceRef = useRef<string | null>(null);
+  const unsupportedScopeRef = useRef<string | null>(null);
   const continuationRef = useRef<{ key: string; operationId: string } | undefined>(undefined);
   const doneTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -118,7 +121,7 @@ export function useMobileBranchSync(input: {
 
   const refresh = useCallback(async () => {
     if (!enabled || !deviceId || !baseRepo || !branch || busyRef.current) return;
-    if (unsupportedDeviceRef.current === deviceId) {
+    if (unsupportedScopeRef.current === unsupportedScope) {
       setSnapshot({ key, unsupported: true });
       return;
     }
@@ -126,6 +129,7 @@ export function useMobileBranchSync(input: {
     try {
       const status = (await call(false)) as MobileBranchSyncStatus;
       if (currentKey.current === key && id === requestRef.current) {
+        unsupportedScopeRef.current = null;
         setSnapshot((old) => ({
           ...old,
           key,
@@ -140,7 +144,7 @@ export function useMobileBranchSync(input: {
     } catch (error) {
       if (currentKey.current !== key || id !== requestRef.current) return;
       if (isWorktreeChannelNotAllowedError(error)) {
-        unsupportedDeviceRef.current = deviceId;
+        unsupportedScopeRef.current = unsupportedScope;
         setSnapshot({ key, unsupported: true });
         return;
       }
@@ -150,7 +154,7 @@ export function useMobileBranchSync(input: {
           : { key, error: extractErrorMessage(error) },
       );
     }
-  }, [baseRepo, branch, call, deviceId, enabled, key]);
+  }, [baseRepo, branch, call, deviceId, enabled, key, unsupportedScope]);
 
   useEffect(() => {
     busyRef.current = false;
@@ -210,7 +214,7 @@ export function useMobileBranchSync(input: {
       if (currentKey.current !== key || id !== requestRef.current) return;
       if (isWorktreeChannelNotAllowedError(error)) {
         continuationRef.current = undefined;
-        unsupportedDeviceRef.current = deviceId;
+        unsupportedScopeRef.current = unsupportedScope;
         setSnapshot({ key, unsupported: true });
         return;
       }
@@ -224,7 +228,7 @@ export function useMobileBranchSync(input: {
         busyRef.current = false;
       }
     }
-  }, [baseRepo, branch, call, deviceId, enabled, key]);
+  }, [baseRepo, branch, call, deviceId, enabled, key, unsupportedScope]);
 
   const state = snapshot.key === key ? snapshot : { key };
   const status = state.status;

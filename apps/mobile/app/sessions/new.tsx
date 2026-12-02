@@ -687,19 +687,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [hostRecentWorkdirs, setHostRecentWorkdirs] = useState<HostRecentWorkdirsState>(
     EMPTY_HOST_RECENT_WORKDIRS_STATE,
   );
-  const recentWorkdirsUnsupportedRef = useRef<{ deviceId: string; epoch: number } | null>(null);
+  const recentWorkdirsUnsupportedRef = useRef<{ deviceId: string; epoch: string } | null>(null);
   const recentWorkdirsConnectionEpoch = selectedDeviceId
     ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
     : connectionEpoch;
   const recentWorkdirsPresenceEpoch = selectedDeviceId
     ? (getDevicePresenceEpoch?.(selectedDeviceId) ?? presenceVersion)
     : presenceVersion;
+  const recentWorkdirsProbeEpoch = `${recentWorkdirsConnectionEpoch}\u0000${recentWorkdirsPresenceEpoch}`;
   useEffect(() => {
     if (!selectedDeviceId || deviceLinkStatus !== 'online') return;
     if (
       recentWorkdirsUnsupportedRef.current
       && recentWorkdirsUnsupportedRef.current.deviceId === selectedDeviceId
-      && recentWorkdirsUnsupportedRef.current.epoch === recentWorkdirsConnectionEpoch
+      && recentWorkdirsUnsupportedRef.current.epoch === recentWorkdirsProbeEpoch
     ) {
       return;
     }
@@ -709,7 +710,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (res.kind === 'unsupported') {
         recentWorkdirsUnsupportedRef.current = {
           deviceId: selectedDeviceId,
-          epoch: recentWorkdirsConnectionEpoch,
+          epoch: recentWorkdirsProbeEpoch,
         };
       } else if (res.kind === 'ok') {
         recentWorkdirsUnsupportedRef.current = null;
@@ -719,7 +720,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     return () => {
       cancelled = true;
     };
-  }, [deviceLinkStatus, invoke, recentWorkdirsConnectionEpoch, recentWorkdirsPresenceEpoch, selectedDeviceId]);
+  }, [deviceLinkStatus, invoke, recentWorkdirsProbeEpoch, selectedDeviceId]);
   const liveWorkspaces = useMemo(
     () => buildRecentWorkspaceOptions(
       sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
@@ -1959,6 +1960,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     baseRepo: worktreeBranchBaseRepo || null,
     branch: syncableWorktreeBranch,
     enabled: worktreeBranchSheetVisible && Boolean(worktreeBranchBaseRepo) && Boolean(syncableWorktreeBranch),
+    connectionEpoch: worktreeTarget.probeGeneration,
   });
 
   const settleRenderedWorktreeBranchTransaction = useCallback((
