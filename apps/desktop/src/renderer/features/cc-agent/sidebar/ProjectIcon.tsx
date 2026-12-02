@@ -20,6 +20,17 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { projectSymbolIcons } from './projectSymbolIcons';
+
+/**
+ * Glyphs that fill a square em box (CJK ideographs, kana, Hangul, fullwidth forms).
+ * Only these can be laid out edge to edge without a horizontal advance mismatch;
+ * Latin letters keep the textLength adjustment they were designed around.
+ */
+function isCjkSquaredGlyph(glyph: string): boolean {
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\uFF01-\uFF60\u3000-\u303F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(
+    glyph,
+  );
+}
 export function ProjectIcon({
   value,
   projectKey,
@@ -125,6 +136,14 @@ export function ProjectIcon({
       : null);
   if (letters) {
     const white = letters.color === 'white';
+    // Two CJK glyphs are square by nature: a fixed textLength with
+    // spacingAndGlyphs squeezed the glyphs themselves ("中文" came out ~0.6×
+    // wide), so those keep natural proportions at a size that fits two squares.
+    // Latin/mixed two-letter monograms were already readable through the old
+    // textLength adjustment, so they keep the exact previous rendering.
+    const glyphs = Array.from(letters.text);
+    const squared = glyphs.length > 1 && glyphs.every(isCjkSquaredGlyph);
+    const fontSize = squared ? 14 : 16;
     return (
       <span
         data-project-monogram
@@ -148,10 +167,14 @@ export function ProjectIcon({
             dominantBaseline="central"
             textAnchor="middle"
             fill="currentColor"
-            fontSize="16"
+            fontSize={fontSize}
             fontWeight="600"
-            textLength={Array.from(letters.text).length > 1 ? 22 : 12}
-            lengthAdjust="spacingAndGlyphs"
+            {...(squared
+              ? {}
+              : {
+                  textLength: glyphs.length > 1 ? 22 : 12,
+                  lengthAdjust: 'spacingAndGlyphs',
+                })}
           >
             {letters.text}
           </text>
