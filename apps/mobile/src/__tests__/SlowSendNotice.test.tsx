@@ -2,7 +2,7 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SlowSendNotice } from '@/session/SlowSendNotice';
+import { SlowSendNotice, useLocalSlowSend } from '@/session/SlowSendNotice';
 import { i18n } from '@/i18n';
 
 vi.mock('react-native', async () => {
@@ -76,4 +76,57 @@ describe('SlowSendNotice', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(host.textContent).toBe('正在创建任务…');
   });
+});
+
+// Behavior: ordinary send feedback follows only its own attempt and task/account scope.
+// Basis: eight-second existing slow-send UX; gap: asynchronous send completion after switching tasks.
+// Minimal failure: finish attempt A after B starts; tier: component, fake time only.
+describe('local slow-send lifecycle', () => {
+  let controller: ReturnType<typeof useLocalSlowSend>;
+  function Harness({ scope }: { scope: string }) {
+    controller = useLocalSlowSend(scope);
+    return <span>{controller.phase}</span>;
+  }
+
+  it('keeps the delay across phases, clears on completion, and ignores an older completion', async () => {
+    act(() => root.render(<Harness scope="account/device/task" />));
+    let first!: ReturnType<typeof controller.begin>;
+    act(() => { first = controller.begin(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_999); });
+    expect(host.textContent).toBe('');
+    act(() => first.setPhase('uploading'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(host.textContent).toBe('uploading');
+    act(() => first.setPhase('sending'));
+    expect(host.textContent).toBe('sending');
+    let second!: ReturnType<typeof controller.begin>;
+    act(() => { second = controller.begin(); });
+    act(() => { first.finish(); first.setPhase('uploading'); });
+    expect(host.textContent).toBe('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    expect(host.textContent).toBe('preparing');
+    act(() => second.finish());
+    expect(host.textContent).toBe('');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['other-account/device/task', 'account/other-device/task', 'account/device/other-task'])(
+    'drops old feedback immediately when scope becomes %s', async (scope) => {
+      act(() => root.render(<Harness scope="account/device/task" />));
+      const oldBegin = controller.begin;
+      let old!: ReturnType<typeof controller.begin>;
+      act(() => { old = controller.begin(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+      expect(host.textContent).toBe('preparing');
+      act(() => root.render(<Harness scope={scope} />));
+      expect(host.textContent).toBe('');
+      act(() => { controller.begin(); oldBegin(); old.setPhase('sending'); old.finish(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+      expect(host.textContent).toBe('preparing');
+      act(() => root.render(<Harness scope="account/device/task" />));
+      expect(host.textContent).toBe('');
+      act(() => { oldBegin(); });
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 });

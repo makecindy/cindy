@@ -381,7 +381,7 @@ import { parseGoalLimitsRouteParam } from '@/session/goalLimitsRouteParam';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
 import { useComposerPendingImagePreview } from '@/session/useComposerPendingImagePreview';
 import { useForegroundNow } from '@/hooks/useForegroundNow';
-import { useSlowSendVisible, type SlowSendPhase } from '@/session/SlowSendNotice';
+import { useLocalSlowSend, useSlowSendVisible, type SlowSendPhase } from '@/session/SlowSendNotice';
 import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerActivityPillStyles } from '@/session/ComposerActivityPill';
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
@@ -4993,6 +4993,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     handoffSettledClientIds,
   );
   // 新建任务的创建管线也走这一行:慢的时候同一行显示阶段,完成后原地接上「思考中」。
+  const localSlowSend = useLocalSlowSend(JSON.stringify([auth.accountGeneration, deviceId, sessionId]));
+  const localSlowPhase = !canStopQueue && !remoteSessionRunning && !currentTurnStreaming
+    ? localSlowSend.phase : null;
   const creationRunning = creationTask?.status === 'running';
   const creationStartedAt = creationRunning ? creationTask.startedAt : null;
   const creationSlowPhase = useSlowSendVisible(creationStartedAt) ? (creationTask?.phase ?? null)
@@ -7158,6 +7161,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const ownerAtSend = getMobileAuthOwner();
     let finishHandoff = !independent && !options.messageEditResend ? beginSendHandoff() : undefined;
     let keepScreenForFeedback = false;
+    let slowSendAttempt: ReturnType<typeof localSlowSend.begin> | undefined;
     try {
     let visibleDocument: ComposerDocument | undefined;
     const inputAtSend = composerInputRef.current;
@@ -7403,6 +7407,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (rearmAfterRebalance && !willHaveAttachments && !hasPastePlaceholders()) {
         finishHandoff = beginSendHandoff();
       }
+    }
+    if (!independent && outboxEligible && !earlyLocalCommand && !earlyDesktopCommand) {
+      slowSendAttempt = localSlowSend.begin();
     }
     if (!independent) {
       pendingSkillSelectionRef.current = null;
@@ -7694,6 +7701,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     try {
       // 拍照 / 选图后立刻点发送是常见路径:等在途图片上传落定(乐观托盘)。
       // 有失败就中止发送——错误文案已由上传回调写入 attachmentError,让用户处理。
+      if (!independent && getPendingUploadCount() > 0) slowSendAttempt?.setPhase('uploading');
       const { failedCount } = independent ? { failedCount: 0 } : await waitForPendingUploads();
       if (!sendScopeStillAlive()) {
         recoverCapturedDraftForScopeExit();
@@ -7703,6 +7711,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         restoreDirectSendDraftAfterFailure();
         return;
       }
+      slowSendAttempt?.setPhase('preparing');
       // await 之后闭包里的 attachments 是旧值,经 ref 拿含刚落定图片的最新列表。
       const sendAttachments = independent ? [] : attachmentsRef.current;
       // currentSession 同理是等待前的快照:上传等待期间(sending 不锁控制面板)用户
@@ -8002,6 +8011,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       requestMessageListFollowLatest();
       const projectionEpochAtRequestStart =
         remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
+      slowSendAttempt?.setPhase('sending');
       let enqueueAccepted = false;
       try {
         // 弱网重试:切基站 / 短暂断连时自动补发,不让用户为一次抖动手动重发。
@@ -8106,6 +8116,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       sendInFlightRef.current = false;
       setSending(false);
+      slowSendAttempt?.finish();
       messageWorkLease.release();
       finishHandoff?.(!keepScreenForFeedback);
     }
@@ -12755,7 +12766,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     },
                   ]}
                 >
-                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
+                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || localSlowPhase !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                     <ComposerActivityStatus
                       availableRegion={composerRegion}
                       key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
@@ -12775,7 +12786,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       replyStreaming={makerTurnRunning && currentTurnStreaming
                         && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
                       visible={showComposerActivity}
-                      slowSendPhase={creationSlowPhase}
+                      slowSendPhase={creationRunning ? creationSlowPhase : localSlowPhase}
                     />
                   ) : null}
                 </View>
@@ -14983,7 +14994,7 @@ function ComposerActivityStatus({
   generationActive: boolean;
   replyStreaming: boolean;
   visible: boolean;
-  /** Set once a new task's creation has waited past the slow-send delay. */
+  /** Local preparation, send, or task creation after the slow-send delay. */
   slowSendPhase?: SlowSendPhase | null;
 }) {
   // Host speed counts and times generation itself; usage counters stay the fallback.
