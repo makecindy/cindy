@@ -698,6 +698,8 @@ async function visualMockInvoke<T = unknown>(
         { sessionId: 'visual-running', agentKind: 'cc', isTurnRunning: true },
         { sessionId: 'visual-automation-running', agentKind: 'cc', isTurnRunning: true },
       ] as T;
+    case 'maker:list-available-agents':
+      return ['claude-code', 'codex'] as T;
     case 'maker:get-capabilities':
       return visualMockCapabilities() as T;
     case 'maker:provider:list':
