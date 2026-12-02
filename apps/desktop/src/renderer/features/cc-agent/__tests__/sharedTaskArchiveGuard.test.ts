@@ -41,7 +41,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   const toast = { error: vi.fn(), warning: vi.fn() };
   const session = { id: 'task', deviceLinkDeviceId: 'device-1' };
   const archiveBlockedByRunning = vi.fn(() => false);
-  const preflight = vi.fn(async () => 'clean');
+  const preflight = vi.fn(async (_id: string, _deviceId?: string | null): Promise<string> => 'clean');
   const confirmDialog = vi.fn(async () => true);
   const bindings = {
     window: { electronAPI: { sharedTask: { account }, binding: { resolveSession: async () => ({ attached: false }) } } },
