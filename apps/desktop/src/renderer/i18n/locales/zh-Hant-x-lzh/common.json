@@ -4394,7 +4394,8 @@
           },
           "codexContextUnknown": "未讀得 CLI 之設",
           "codexContextValues": "全窗 {{total}} · 可用 {{usable}} · 自縮於 {{compact}} tokens",
-          "contextLimitGptHint": "GPT 預設至多用 272K；可於此自訂為 1M。Codex 將同套視窗與自動壓縮門檻，留 5% 餘量；實際容量受模型服務所限。"
+          "contextLimitGptHint": "GPT 預設至多用 272K；可於此自訂為 1M。Codex 將同套視窗與自動壓縮門檻，留 5% 餘量；實際容量受模型服務所限。",
+          "contextLimitClaudeHint": "Claude 1M 模型預設至多用 400K 上下文以省耗用；可於此自訂至 1M。施於此模型諸可用引擎，後續執行生效。實際可用長度仍受模型服務所限。"
         },
         "kindFilter": {
           "all": "全",
@@ -9279,7 +9280,9 @@
         "originLocalFolder": "此機卷匣",
         "originSourceChanged": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。唯信上列之儲存庫，方可續之。",
         "sourceChangedIsolated": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。",
-        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。"
+        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。",
+        "runningEngineTasksWarning": "目下有 {{count}} 樁差事正用此法器之引擎。更新將重啟引擎並中斷諸差事。",
+        "confirmUpdateRunningEngine": "中斷差事並更新"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9379,6 +9382,8 @@
         "agentModelPreferencesDetail": "可讀此機之模型珍藏與近用之模型（含思之深淺與 Fast），並可增、改、去珍藏，所改亦見於 Cindy 之擇模。於法器中所擇之模型不記入近用。不含君他機之模型與人所分享者，亦不予憑證。",
         "harnesses": "供執行引擎：{{names}}",
         "harnessesDetail": "得於君之差事中讀寫工作目錄、行命令，並用與內建 Pi 同範之 Cindy 工具。",
+        "runtimeDefaultOn": "於此機諸差事預設生效",
+        "runtimeDefaultOnDetail": "得讀並調此機諸差事中發與模型之內容，兼及系統提示詞與對話之錄；有誤或逾時，請原樣而發。停用或卸載此法器，則不復生效。",
         "agentErrand": "可立差事、行事並讀結果",
         "agentErrandDetail": "所立差事現於 Cindy 差事錄中，可觀其歷程並續言談。",
         "agentSchedule": "可請君新立自運",
@@ -10218,7 +10223,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "法器套件與提交目標不符，請檢查法器 ID 與版本。",
           "PUBLISH_STORAGE_UNAVAILABLE": "卷之儲存服務暫不可用，請稍後再試。",
           "PUBLISH_INTERNAL_ERROR": "伺服器處理未成，請稍後再試。",
-          "RELEASE_NOTES_REQUIRED": "尚未送審：請於法器原始碼之 ghost.json.releaseNotes 中補齊更新說明，安裝更新後，重新呈審。",
+          "RELEASE_NOTES_REQUIRED": "尚未送審：請於法器原始碼之 ghost.json.releaseNotes 中以一語撰更新說明，安裝更新後，重新呈審。譯文於市集平台按語分別錄入。",
           "VERSION_ALREADY_SUBMITTED": "此版已送審，請改版本號並安裝更新後，重新呈審。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在審核，請先觀之或罷其審。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此機法器於摘要顯示後已變，請重整摘要後核對。",
@@ -12869,6 +12874,7 @@
         "allHint": "僅真人",
         "label": "點名同伴",
         "allBots": "諸同伴",
+        "groupBuddyTag": "群中同伴",
         "allBotsHint": "僅同伴"
       },
       "composer": {
@@ -15238,6 +15244,7 @@
         "stepHint": "唯提問者可答。點選即答，亦可以 {{code}} 接所答。",
         "stepSubmitHint": "唯提問者可答。擇畢點「{{action}}」；亦可以 {{code}} 接所答，再回 {{code}} OK。",
         "stepTextHint": "唯提問者可答。以 {{code}} 接所答。",
+        "fallbackTitle": "待君作答",
         "unanswered": "⚠️ 第 {{numbers}} 問未答，盡答而後呈。",
         "unansweredSingle": "⚠️ 尚未作答，請先擇之或書之。",
         "numberSeparator": "、"
@@ -17595,6 +17602,7 @@
       "editStopTimeout": "候差事停止逾時，請稍後再試",
       "editQueueNotEmpty": "差事有排隊之訊，請先遣出或移除，再修",
       "editNotLast": "差事中已有更新之訊，此條非末條，不能修而重遣",
+      "editPendingPersist": "此訊尚未遣出，暫不能修而重遣",
       "editFailed": "修而重遣未成，請再試",
       "editCancel": "罷",
       "editSend": "遣",
@@ -17983,6 +17991,7 @@
       "limitedUntil": "此差事所用訂閱帳號，用量已盡，預計 {{resetAt}} 重設。可待重設後再試，或另選模型來源。",
       "loginRequired": "此差事所用訂閱帳號需要重新登入。請在執行差事的電腦上重新登入該帳號，再重試。",
       "verificationRequired": "此差事所用 Google 帳號需要驗證。請在瀏覽器中以該帳號登入 Google 完成驗證，再重試；亦可在模型供應商設定中改用他號。",
+      "licenseRequired": "此差事所用 Google 帳號無此服務之許可。公司或學校之號，請告管理員分配許可；私人之號，請將 Antigravity 更至最新版並重新登入，再重試。亦可在模型供應商設定中改用他號。",
       "signingIn": "此差事所用訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"

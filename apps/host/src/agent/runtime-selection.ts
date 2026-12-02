@@ -930,6 +930,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const imSessionControl = {
     startSessionRuntimeFallbackTurn,
     canUseModelGroupOverloadFallback,
+    canUseBotRuntimeFallback: async () => false,
     tryChannelModelGroupOverloadFallback,
     registerSwitchedSessionVendorOptionsResolver(resolve) {
       imVendorOptions.add(resolve);
@@ -989,6 +990,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         assertSelectionCurrent: options?.assertSelectionCurrent,
         ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
         ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
+        ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
       });
       if (result.superseded || result.contextWindowConfirmationRequired) {
         throw new Error('Pi model selection needs confirmation or was superseded');

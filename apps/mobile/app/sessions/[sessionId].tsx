@@ -340,6 +340,7 @@ import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-pr
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  parseHostModelGroupSessionBinding,
   stageHostSessionModelGroup,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
@@ -475,6 +476,7 @@ import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import {
   effectiveAgentDeviceId,
   resolveAgentLocationPick,
+  resolveComposerModelPillCopy,
   intentChangesAgentLocation,
   mobileAgentLabel,
   normalizeSessionAgentSwitchIntent,
@@ -515,6 +517,10 @@ import {
   drainComposerAttachments,
   queueComposerAnnotationSubmission,
 } from '@/session/composerAttachmentInbox';
+import {
+  isHiddenPendingQueueClientId,
+  mapVisibleQueueTargetIndex,
+} from '@cindy/maker-shared/queue';
 import {
   buildQueuedTextMessage,
   buildQueuedMessageForEngine,
@@ -573,6 +579,7 @@ import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
   canContinueFailedTurn,
+  isRemoteExecBackgroundWakeupClientId,
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   ComposerToolbarLeftGroup,
@@ -3256,29 +3263,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         agentKind: sessionAgentKind,
         hasFastModeCap: capabilities?.hasFastMode === true,
       }) && (currentSession?.fastMode ?? false);
-  const composerTargetLabel = composerRuntimeSummary
-    ? agentSwitchIntent && composerSwitchesAgent
-      ? `${mobileAgentLabel(agentSwitchIntent.targetAgentKind)} · ${composerRuntimeSummary.modelSummary}`
-      : composerRuntimeSummary.modelSummary
-    : '';
   const allSessionPluginEngines = useMemo(() => {
     if (remotePluginEngines.engines.length === 0) return pluginEngines.engines;
     const byDevice = new Map(remoteAgentCatalogs.map((catalog) => [catalog.deviceId, catalog]));
+    const keptDevices = new Set(pluginEngineKeepDeviceIds);
     return [
       ...pluginEngines.engines,
-      ...remotePluginEngines.engines.map((engine) => {
+      ...remotePluginEngines.engines.flatMap((engine) => {
         const catalog = engine.deviceId ? byDevice.get(engine.deviceId) : undefined;
-        if (!catalog) return engine;
-        return {
+        if (catalog?.offline && (!engine.deviceId || !keptDevices.has(engine.deviceId))) return [];
+        if (!catalog) return [engine];
+        return [{
           ...engine,
           deviceName: catalog.name || engine.deviceName,
           ...(catalog.favoriteSource ? { favoriteSource: catalog.favoriteSource } : {}),
-        };
+        }];
       }),
     ];
-  }, [pluginEngines.engines, remotePluginEngines.engines, remoteAgentCatalogs]);
+  }, [pluginEngines.engines, remotePluginEngines.engines, remoteAgentCatalogs, pluginEngineKeepDeviceIds]);
   // 插件引擎(插件引擎任务自己的引擎，或下一条消息要切到的引擎)：药丸写引擎的模型(+ 思考深度)，
-  // 图标用插件自己的；待切到时与内置引擎意图一样写「引擎 · 模型」。
+  // 图标用插件自己的；已知具体模型名时不前置引擎名，仅有「默认模型」时保留引擎名(对齐桌面)。
   const composerPluginEngine = pluginEngineSwitchIntent
     ? {
         engine: findPluginEngine(
@@ -3293,56 +3297,55 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     : pluginEngineTask && !agentSwitchIntent && currentSession
       ? { engine: currentPluginEngine, modelId: currentSession.model, effort: currentSession.effort, pending: false }
       : null;
-  const composerPluginEngineLabel = (() => {
+  const composerPluginEngineDisplay = (() => {
     if (!composerPluginEngine) return null;
     const { engine, modelId, effort, pending } = composerPluginEngine;
-    const model = !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL
+    const isDefaultModel = !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL;
+    const model = isDefaultModel
       ? t('models.pluginEngines.defaultModel')
       : composerModelLabel(modelId, pluginEngineModelName(engine, modelId));
     const level = resolvePluginEngineEffort(engine, modelId, effort);
     const modelSummary = [model, level ? t(`models.options.effortLevels.${level}`, { defaultValue: level }) : null]
       .filter(Boolean).join(' · ');
-    const name = engine?.name ?? t('models.pluginEngines.genericName');
+    const engineName = engine?.name ?? t('models.pluginEngines.genericName');
     const executionDeviceName = pluginEngineTargetIsRemote
       ? deviceDisplayName(pluginEngineTargetId, remoteAgentCatalogs.find((catalog) => catalog.deviceId === pluginEngineTargetId)?.name)
       : null;
-    const source = executionDeviceName ? `${name} · ${executionDeviceName}` : name;
-    // 与内置远程任务及新建任务草稿一致：非待切状态药丸只显示「模型 · 深度」（远程标记画在图标角标），
-    // 引擎名在读屏标签里保留；远程电脑名由下方 nextAgentDeviceName 统一拼到读屏，避免重复。
-    const label = pending ? `${source} · ${modelSummary}` : modelSummary;
+    const sourceName = executionDeviceName ? `${engineName} · ${executionDeviceName}` : engineName;
     return {
-      label,
-      accessibility: pending
-        ? t('session.screen.nextAgentSwitch', { agent: source, model: modelSummary })
-        : `${name} · ${modelSummary}`,
+      engineName,
+      sourceName,
+      modelSummary,
+      isDefaultModel,
+      pending,
       iconDataUrl: engine?.iconDataUrl ?? null,
     };
   })();
   const composerPreparationIntent = pluginEngineSwitchIntent ?? agentSwitchIntent;
-  const composerPreparationLabel = composerPreparationIntent
-    ? t(`session.screen.modelSwitchPreparation.${composerPreparationIntent.preparation ?? 'pending'}`)
-    : '';
-  const composerRuntimeLabel = [composerPreparationLabel, composerPluginEngineLabel?.label ?? composerTargetLabel]
-    .filter(Boolean).join(' · ');
-  // 插件和内置引擎使用同一准备状态，读屏仍补充待生效选择的时机与目标。
-  const composerRuntimeAccessibilitySummary = composerPluginEngineLabel
-    ? composerPluginEngineLabel.accessibility
-    : composerRuntimeSummary && agentSwitchIntent
-    ? t(composerSwitchesAgent ? 'session.screen.nextAgentSwitch' : 'session.screen.nextModelSelection', {
-        agent: mobileAgentLabel(agentSwitchIntent.targetAgentKind),
-        model: composerRuntimeSummary.modelSummary,
-      })
-    : composerTargetLabel;
   // 下一条消息时 Agent 所在的另一台电脑名(药丸带远程标记,读屏一并读出);目录在缺名时以 deviceId
   // 兜底,那种情况不读出来。
   const nextAgentDeviceName = nextAgentDeviceId
     ? (remoteAgentCatalogs.find((item) => item.deviceId === nextAgentDeviceId)?.name ?? null)
     : null;
-  const composerRuntimeAccessibilityTarget = nextAgentDeviceName && nextAgentDeviceName !== nextAgentDeviceId
-    ? [composerRuntimeAccessibilitySummary, nextAgentDeviceName].filter(Boolean).join(', ')
-    : composerRuntimeAccessibilitySummary;
-  const composerRuntimeAccessibilityDetails = [composerPreparationLabel, composerRuntimeAccessibilityTarget]
-    .filter(Boolean).join(' · ');
+  const {
+    label: composerRuntimeLabel,
+    accessibilityDetails: composerRuntimeAccessibilityDetails,
+  } = resolveComposerModelPillCopy({
+    preparation: composerPreparationIntent?.preparation,
+    pluginEngine: composerPluginEngineDisplay,
+    builtinModelSummary: composerRuntimeSummary?.modelSummary ?? '',
+    builtinSwitch: agentSwitchIntent
+      ? { targetAgentKind: agentSwitchIntent.targetAgentKind, switchesAgent: composerSwitchesAgent }
+      : null,
+    nextAgentDeviceName: nextAgentDeviceName && nextAgentDeviceName !== nextAgentDeviceId
+      ? nextAgentDeviceName
+      : null,
+    labels: {
+      preparation: (state) => t(`session.screen.modelSwitchPreparation.${state}`),
+      nextAgentSwitch: (agent, model) => t('session.screen.nextAgentSwitch', { agent, model }),
+      nextModelSelection: (model) => t('session.screen.nextModelSelection', { model }),
+    },
+  });
   // 选择器说明里使用被控电脑的展示名，缺名时不显示设备 ID。
   const controlledComputerName = (() => {
     const name = currentSession?.deviceLinkDeviceName?.trim();
@@ -6767,6 +6770,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ...settlingItemsForRender, ...inputProjection.pendingQueue, ...outboxDisplayItems,
     ...(inputProjection.unsentInputs ?? []).map(({ item }) => item),
   ].map((item) => item.clientId)), [settlingItemsForRender, inputProjection.pendingQueue, inputProjection.unsentInputs, outboxDisplayItems]);
+  const visiblePendingQueue = useMemo(
+    () => inputProjection.pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
+    [inputProjection.pendingQueue],
+  );
   const pendingSendGroupKeys = useMemo(() => new Set([...livePendingSendClientIds].map(pendingSendItemKey)),
     [livePendingSendClientIds]);
   const pendingSendItems = useMemo(
@@ -6790,13 +6797,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         string,
         { actions: MobilePendingSendActions; hint: string | null }
       >();
-      inputProjection.pendingQueue.forEach((item, index) => {
+      visiblePendingQueue.forEach((item, index) => {
         const presentation = buildQueueRowPresentation({
           busy: queueBusy,
           item,
           originalIndex: index,
           projection: inputProjection,
-          queueLength: inputProjection.pendingQueue.length,
+          queueLength: visiblePendingQueue.length,
           readOnlyReason: queueAvailabilityReason,
         });
         presentationByClientId.set(item.clientId, {
@@ -6827,6 +6834,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       rememberSentAttachmentPreviews,
       sessionId,
       inputProjection,
+      visiblePendingQueue,
       livePendingSendClientIds,
       outboxItems,
       outboxDisplayItems, creationTask,
@@ -7206,6 +7214,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       options.draftOverride === undefined &&
       options.documentOverride === undefined
     ) {
+      Keyboard.dismiss();
       await finishVoiceRecording({ sendAfterTranscribe: true });
       return;
     }
@@ -7282,6 +7291,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       return;
     }
+    // 点击发送后先收起输入框与软键盘(与下拉收起同口径)，不等附件准备/上传或网络往返。
+    // Android WebView 已在上方 flushDocument 捕获组字快照后再失焦，避免打断组字提交。
+    const collapseComposerAfterSend = () => {
+      setComposerVoiceHoldArmed(false);
+      composerInputRef.current?.blur();
+      Keyboard.dismiss();
+    };
     const connectionDispatchBlockedAtSend = outboxConnectionBlockedNow();
     invalidateHistoryRecoveryNavigation();
     // 自动恢复中的 error 也是 outbox 的派发门；先清掉会让刚入队的消息在下一帧
@@ -7315,6 +7331,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (outboxEligible && earlyDesktopCommand?.name === 'side') {
       if (!canUseSideChats) { setError(t('session.sideChat.unavailable')); return; }
       if (willHaveAttachments || hasAttachmentInput()) { setError(t('session.sideChat.commandAttachments')); return; }
+      collapseComposerAfterSend();
       const child = await createSideChat(undefined, buildMobileSideChatDraft(documentAtSend));
       if (!child) return;
       if (composerDocumentsEqual(composerDocumentRef.current, documentAtSend)) {
@@ -7333,6 +7350,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       }
       if (goalBusy) return;
+      collapseComposerAfterSend();
       const commandOwner = getMobileAuthOwner();
       const commandScopeAlive = () => isMobileAuthOwnerCurrent(commandOwner)
         && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId;
@@ -7420,6 +7438,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       sendInFlightRef.current = false;
       setSending(false);
       return;
+    }
+    if (!independent && !options.messageEditResend) {
+      collapseComposerAfterSend();
     }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
     if (!useDurableOutbox && finishHandoff) {
@@ -7558,13 +7579,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 乐观清空已持久删除 A 草稿；切到 B 后不能再读写共享 composer ref。
       // 直接按捕获的发送快照合并回 A 的草稿库，并保留 A 期间新输入的后续文字。
       restoreRecoverableItemsToDraft(sessionId, [capturedDraftRecoveryItem()]);
-    };
-    // 消息被接收后收起输入框与软键盘(与下拉收起同口径),把屏幕让给对话。
-    // 只在输入框已因本次发送清空时调用:等待期间用户又打了字就不打断输入;
-    // 发送失败不收起,附件托盘与恢复的草稿留在原处供重试。
-    const collapseComposerAfterSend = () => {
-      setComposerVoiceHoldArmed(false);
-      composerInputRef.current?.blur();
     };
     if (!independent && text && !useDurableOutbox
       && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
@@ -7707,7 +7721,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (!independent && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
             applyComposerDocument(documentAfterOptimisticClear);
-            collapseComposerAfterSend();
           }
           rememberSentAttachmentPreviews(record.item.clientId, readyAttachments, (attachment) => {
             const slot = item.attachmentSlots.findIndex((a) => a?.id === attachment.id);
@@ -8136,10 +8149,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 取消归档属于任务本身,不属于页面:电脑已接收就要做,即使用户已离开这个页面。
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;
-      if (enqueueAccepted && !independent
-        && composerDocumentsEqual(composerDocumentRef.current, documentAfterOptimisticClear)) {
-        collapseComposerAfterSend();
-      }
       if (sessionAtSend.permissionMode === 'plan') {
         // 一次性语义(对齐桌面 PR#494 / 产品决策):计划模式只对本条消息生效,发送后
         // 自动恢复进入前的权限档;本条消息通常已按 plan 派发,切换只影响后续消息。
@@ -8369,15 +8378,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           <ComposerRuntimePill
             disabled={controlBusy || !canConfigureSessionModel}
             accessibilityLabel={composerRuntimeAccessibilityLabel}
-            fastOn={customManagedRoute || composerPluginEngineLabel ? false : composerPillFastOn}
+            fastOn={customManagedRoute || composerPluginEngineDisplay ? false : composerPillFastOn}
             label={customManagedRoute ? customManagedRoute.routeName : composerRuntimeLabel}
             secondaryLabel={customManagedCompactModel ? `(${customManagedCompactModel})` : undefined}
             suffixLabel={customManagedRoute && customManagedEffortLabel ? ` · ${customManagedEffortLabel}` : undefined}
             leading={customManagedRoute ? (
               <Sparkles color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-            ) : composerPluginEngineLabel ? (
+            ) : composerPluginEngineDisplay ? (
               <PluginEngineMark
-                iconDataUrl={composerPluginEngineLabel.iconDataUrl}
+                iconDataUrl={composerPluginEngineDisplay.iconDataUrl}
                 remote={pluginEngineTargetIsRemote}
                 size={iconSize.sm}
               />
@@ -8767,17 +8776,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const moveQueueItem = useCallback((clientId: string, direction: 'up' | 'down') => {
     // 菜单打开期间队列可能变化：按最新位置重新判断方向和目标。
     const projection = remoteSessionStore.getInputProjection(sessionId);
-    const originalIndex = projection.pendingQueue.findIndex((entry) => entry.clientId === clientId);
-    const item = projection.pendingQueue[originalIndex];
+    const visibleQueue = projection.pendingQueue.filter(
+      (entry) => !isHiddenPendingQueueClientId(entry.clientId),
+    );
+    const visibleIndex = visibleQueue.findIndex((entry) => entry.clientId === clientId);
+    const item = visibleQueue[visibleIndex];
     if (!item) return;
     const { actions } = buildQueueRowPresentation({
-      busy: queueBusy, item, originalIndex, projection,
-      queueLength: projection.pendingQueue.length,
+      busy: queueBusy, item, originalIndex: visibleIndex, projection,
+      queueLength: visibleQueue.length,
       readOnlyReason: queueAvailabilityReason,
     });
     const action = actions[direction === 'up' ? 'moveUp' : 'moveDown'];
     if (action.disabled || action.targetIndex == null) return;
-    const targetIndex = action.targetIndex;
+    const targetIndex = mapVisibleQueueTargetIndex(
+      projection.pendingQueue,
+      visibleQueue,
+      action.targetIndex,
+    );
     setQueueSelectedClientId(null);
     void runQueueAction(() => maker.input.move(sessionId, clientId, targetIndex));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
@@ -8951,7 +8967,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     // 排队消息是针对回退前的旧上下文写的,重发会排到它们后面,顺序错乱;先让用户处理队列。
     if (
       queueEditingRef.current
-      || remoteSessionStore.getInputProjection(sessionId).pendingQueue.length > 0
+      || remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
+        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+      )
       || outboxRef.current.length > 0
     ) {
       setError(t('session.messageEdit.queueNotEmpty'));
@@ -9016,11 +9034,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [cancelMessageEdit, latestLoadedUserClientId, messageEditing]);
 
   // 编辑期间另一台控制端往队列里加了消息 → 与「队列非空不可编辑」同口径,退出编辑。
-  const pendingQueueCount = inputProjection.pendingQueue.length;
+  // 忽略瞬态 remote-exec-bg 后台命令退出唤醒，避免打断用户正在输入的编辑内容。
+  const hasBlockingPendingQueue = useMemo(
+    () => inputProjection.pendingQueue.some((entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId)),
+    [inputProjection.pendingQueue],
+  );
   useEffect(() => {
     if (!messageEditingRef.current || messageEditSubmittingRef.current) return;
-    if (pendingQueueCount > 0) cancelMessageEdit();
-  }, [cancelMessageEdit, messageEditing, pendingQueueCount]);
+    if (hasBlockingPendingQueue) cancelMessageEdit();
+  }, [cancelMessageEdit, hasBlockingPendingQueue, messageEditing]);
 
   /** 页面已不在前台的收尾:按该任务草稿库的现状幂等合并(见 mergeMessageEditDraft)。 */
   function persistMessageEditDraft(draftSessionId: string, input: { stash: ComposerDocument; replacement: ComposerDocument | null }) {
@@ -9055,7 +9077,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!composerDocumentHasContent(document) && attachmentsRef.current.length === 0 && getPendingUploadCount() === 0) {
       return;
     }
-    if (remoteSessionStore.getInputProjection(sessionId).pendingQueue.length > 0 || outboxRef.current.length > 0) {
+    if (
+      remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
+        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+      )
+      || outboxRef.current.length > 0
+    ) {
       setError(t('session.messageEdit.queueNotEmpty'));
       return;
     }
@@ -9065,6 +9092,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setMessageEditSubmitting(true);
     const lockGeneration = ++messageEditLockGenerationRef.current;
     setError(null);
+    // 点击发送后先收起软键盘，不等回退 RPC 与重发完成。
+    setComposerVoiceHoldArmed(false);
+    composerInputRef.current?.blur();
+    Keyboard.dismiss();
     try {
       let updated: Awaited<ReturnType<typeof maker.rewindCommit>>;
       try {
@@ -9098,7 +9129,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 同步只是尽力而为,失败不得打断重发与草稿恢复。
       // send 靠「输入框内容 == 发送文档」判断成功后是否清空,先把输入框换成同一份文档。
       if (resendDocument !== document) {
-        composerInputRef.current?.applyDocumentAndSetSelectionToEnd(resendDocument);
+        composerInputRef.current?.applyDocumentAndSetSelection(
+          resendDocument,
+          composerDocumentProjectedText(resendDocument).length,
+        );
         applyComposerDocument(resendDocument, { persist: false });
       }
       const accepted = await send({ documentOverride: resendDocument, messageEditResend: true });
@@ -10382,7 +10416,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         location,
       });
       if (!saved) showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
-      else showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+      else {
+        if (typeof maker.getModelGroupSessionBinding === 'function') {
+          void maker.getModelGroupSessionBinding(sessionId)
+            .then((raw) => {
+              if (deviceIdRef.current !== deviceAtStart) return;
+              const binding = parseHostModelGroupSessionBinding(raw);
+              if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
+            })
+            .catch(() => undefined);
+        }
+        showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+      }
       return saved;
     }
     const { route } = result;
@@ -10526,11 +10571,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerModelGroupExtra,
   );
   const errorBannerShowing = Boolean(inputProjection.error) || tailBannerState?.kind === 'error-tail';
+  const providerGroupExhausted = Boolean(
+    (inputProjection.error && inputProjection.error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]'))
+    || (tailBannerState?.kind === 'error-tail'
+      && (tailBannerState.rawError?.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]')
+        || tailBannerState.text.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]'))),
+  );
   const sessionModelGroupSwitchOffer = useHostModelGroupSwitchOffer(
     sessionId,
     sessionModelGroupsEligible && canConfigureSessionModel && errorBannerShowing,
     maker,
     `${inputProjection.error ?? ''}:${tailBannerState?.kind === 'error-tail' ? tailBannerState.clientId : ''}:${currentSession?.model ?? ''}:${currentSession?.providerId ?? ''}:${currentSession?.agentDeviceId ?? ''}`,
+    providerGroupExhausted,
   );
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
@@ -10560,6 +10612,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         providerId: offer.providerId,
         model: offer.model,
         ...(offer.agentDeviceId ? { agentDeviceId: offer.agentDeviceId } : {}),
+        ...(!offer.agentDeviceId && offer.accountId ? { accountId: offer.accountId } : {}),
       },
     }).catch(() => undefined);
     if (source === 'tail') {
@@ -11666,8 +11719,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 else setSearchOpen(true);
               }}
               pendingCount={pending.length}
-              queueCount={inputProjection?.pendingQueue.length ?? 0}
-              queuePaused={inputProjection?.queuePaused ?? false}
+              queueCount={visiblePendingQueue.length}
+              queuePaused={(inputProjection?.queuePaused ?? false) && visiblePendingQueue.length > 0}
               remoteUnavailableReason={remoteUnavailableReason}
               searchOpen={searchOpen}
               title={isDeviceAccessRevoked
@@ -12242,6 +12295,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     remote: {
                       catalogs: workerAgentCatalogs,
                       selectedDeviceId: collab.workerForm.form.agentDeviceId ?? null,
+                      hostDeviceId: collabWorkerDeviceId || undefined,
                     },
                   }
                 : { remote: undefined }),
@@ -12969,7 +13023,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <Pencil color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                   <Text numberOfLines={1} style={styles.queueEditBarText}>
                     {(() => {
-                      const index = inputProjection.pendingQueue
+                      const index = visiblePendingQueue
                         .findIndex((item) => item.clientId === queueEditing.clientId);
                       return index >= 0 ? t('session.screen.editingQueueMessageNumbered', { index: index + 1 }) : t('session.screen.editingQueueMessage');
                     })()}

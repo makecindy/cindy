@@ -117,7 +117,14 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       }),
       resolveBillingFallback: resolveScheduledBillingFallback,
       findUsageLimitWait: findSchedulerUsageLimitWait,
-      acquirePendingAgentSwitch: acquirePendingAgentSwitchForDirectSend,
+      acquirePendingAgentSwitch: (sessionId, selection, scheduledModelOverride, preSendPolicy) =>
+        acquirePendingAgentSwitchForDirectSend(
+          sessionId,
+          selection,
+          scheduledModelOverride,
+          preSendPolicy,
+          { scheduled: true },
+        ),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,

@@ -1196,8 +1196,9 @@ describe('Host Chromium proxy helper (row 28, 28c)', () => {
  * apps/host/src/host-network-modules.ts: whether its traffic to other machines takes the outbound proxy resolver
  * (release table row 28). Collection over the Host's import graph (as for the setters below): a value import of
  * node:http, https, net, tls, http2, dgram, undici or ws (import, require or dynamic import), a reference to the
- * global fetch, a direct fetch call, or `new WebSocket(…)`. Counts also catch additional calls through an
- * existing network import, fetch or WebSocket constructor in an already classified file. Failure without it: a new
+ * global fetch, a direct fetch call, or `new WebSocket(…)`, including static source passed to an eval Worker.
+ * Counts also catch additional calls through an existing network import, fetch or WebSocket constructor in an
+ * already classified file. Failure without it: a new
  * outbound call that bypasses the resolver (direct in a network that needs a proxy) lands unnoticed.
  */
 describe('network modules the Host loads, classified for the Host', () => {
@@ -1213,11 +1214,28 @@ describe('network modules the Host loads, classified for the Host', () => {
     let socketConstructors = 0;
     let fetchCalls = 0;
     let networkCalls = 0;
-    const importedNames = new Set<string>();
+    const workerSources = new Map<string, ts.Expression>();
+    for (const statement of sf.statements) {
+      if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (ts.isIdentifier(name) && initializer) workerSources.set(name.text, initializer);
+      }
+    }
     const declares = (n: ts.Node): n is ts.ParameterDeclaration | ts.VariableDeclaration | ts.BindingElement | ts.FunctionDeclaration =>
       ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n);
-    const visit = (n: ts.Node): void => {
+    const visit = (n: ts.Node, importedNames: Set<string>, inWorker = false): void => {
       if (ts.isTypeNode(n)) return;
+      if (!inWorker && ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'Worker') {
+        const [input, options] = n.arguments ?? [];
+        if (input && options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
+          ts.isPropertyAssignment(property) && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+          && property.name.text === 'eval' && property.initializer.kind === ts.SyntaxKind.TrueKeyword)) {
+          const source = ts.isIdentifier(input) ? workerSources.get(input.text) : input;
+          if (source && (ts.isStringLiteral(source) || ts.isNoSubstitutionTemplateLiteral(source))) {
+            visit(ts.createSourceFile(file + '.worker.js', source.text, ts.ScriptTarget.Latest, true), new Set(), true);
+          }
+        }
+      }
       if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && NETWORK.has(bare(n.moduleSpecifier.text))) {
         const clause = n.importClause;
         const typeOnly = !!clause && (clause.isTypeOnly || (!clause.name && !!clause.namedBindings && ts.isNamedImports(clause.namedBindings)
@@ -1234,6 +1252,7 @@ describe('network modules the Host loads, classified for the Host', () => {
       if (ts.isCallExpression(n) && n.arguments[0] && ts.isStringLiteral(n.arguments[0]) && NETWORK.has(bare(n.arguments[0].text))
         && ((ts.isIdentifier(n.expression) && n.expression.text === 'require') || n.expression.kind === ts.SyntaxKind.ImportKeyword)) {
         uses.add(`imports ${bare(n.arguments[0].text)}`);
+        if (inWorker && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name)) importedNames.add(n.parent.name.text);
       }
       if (declares(n) && n.name && ts.isIdentifier(n.name) && n.name.text === 'fetch') declaresFetch = true;
       if (ts.isIdentifier(n) && n.text === 'fetch') {
@@ -1255,9 +1274,9 @@ describe('network modules the Host loads, classified for the Host', () => {
         while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) base = base.expression;
         if (ts.isIdentifier(base) && importedNames.has(base.text)) networkCalls++;
       }
-      ts.forEachChild(n, visit);
+      ts.forEachChild(n, child => visit(child, importedNames, inWorker));
     };
-    visit(sf);
+    visit(sf, new Set());
     const fetchUses = qualifiedFetches + (declaresFetch ? fetchCalls : fetchReferences);
     if (fetchUses) uses.add(`fetch ×${fetchUses}`);
     if (socketConstructors) uses.add(`new WebSocket ×${socketConstructors}`);

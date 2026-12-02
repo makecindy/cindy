@@ -94,6 +94,7 @@ import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import type {
   Capabilities,
   EffortDescriptor,
+  ModelDescriptor,
   PermissionModeDescriptor,
 } from '../../types/capabilities.js';
 import type {
@@ -1112,16 +1113,27 @@ export class ClaudeCodeAgent extends BaseAgent {
   }
 
   /**
-   * catalog id → SDK wire 串,[1m] 由目录 contextWindow 驱动(见 toSdkModelString)。
-   * 模型不在 capabilities(目录外/host 未注入)时窗口传 undefined → 走 legacy 兜底链。
+   * catalog id → SDK wire 串,[1m] 由目录物理容量（contextWindowMax ?? contextWindow）驱动
+   * (见 toSdkModelString)。工作默认（如 Claude 400K）通过 CLAUDE_CODE_AUTO_COMPACT_WINDOW
+   * 收紧自动压缩,绝不能把 1M 通道型号（如 claude-opus-4-6 / claude-sonnet-4-6）的 [1m]
+   * 剥掉导致 CLI 硬限到 200K。模型不在 capabilities 时传 undefined → 走 legacy 兜底链。
    */
   private sdkModelFor(model: string): string {
     const descriptor = this.capabilities.availableModels.find((m) => m.id === model);
-    const window =
+    return toSdkModelString(model, this.catalogModelCapacity(descriptor));
+  }
+
+  private catalogModelCapacity(descriptor: ModelDescriptor | undefined): number | undefined {
+    const contextWindow =
       descriptor && Number.isFinite(descriptor.contextWindow) && descriptor.contextWindow > 0
         ? descriptor.contextWindow
-        : undefined;
-    return toSdkModelString(model, window);
+        : 0;
+    const contextWindowMax =
+      descriptor && Number.isFinite(descriptor.contextWindowMax) && (descriptor.contextWindowMax ?? 0) > 0
+        ? descriptor.contextWindowMax!
+        : 0;
+    const capacity = Math.max(contextWindow, contextWindowMax);
+    return capacity > 0 ? capacity : undefined;
   }
 
   /**
@@ -1647,6 +1659,21 @@ export class ClaudeCodeAgent extends BaseAgent {
         mirrorOneMillionSuffix: false,
       };
     })();
+    const resolveSubagentModelCapacity = (model: string): number | undefined => {
+      const exact = model.trim();
+      const normalized = normalizeClaudeSubagentModel(exact);
+      try {
+        const resolveVerified = this.deps.resolveVerifiedContextWindow;
+        const verified = resolveVerified?.(opts.providerId ?? null, exact, Number.MAX_SAFE_INTEGER)
+          ?? (exact === normalized ? null : resolveVerified?.(opts.providerId ?? null, normalized, Number.MAX_SAFE_INTEGER));
+        if (typeof verified === 'number' && Number.isFinite(verified) && verified > 0) return verified;
+      } catch {
+        // Fall back to catalog metadata when route verification is unavailable.
+      }
+      const models = this.capabilities.availableModels;
+      return this.catalogModelCapacity(models.find((item) => item.id === exact)
+        ?? models.find((item) => normalizeClaudeSubagentModel(item.id) === normalized));
+    };
     const configuredWindows = [...new Set([...this.capabilities.availableModels.map((model) => model.id), opts.model])]
       .flatMap((model) => {
         // 任务级预算优先于模型级上限：本任务的窗口就是预算（host 已收敛），
@@ -1655,7 +1682,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           ? mutableContextWindowBudget
           : this.deps.resolveModelContextLimit?.(opts.providerId, model);
         return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0
-          ? [{ id: sdkModelFor(model), contextWindow: limit, mirrorOneMillionSuffix: false as const }]
+          ? [{
+            id: model === opts.model ? sdkModel : toSdkModelString(model, resolveSubagentModelCapacity(model)),
+            contextWindow: limit,
+            mirrorOneMillionSuffix: false as const,
+          }]
           : [];
       });
     const modelContextWindows = [...new Map([
@@ -1788,33 +1819,13 @@ export class ClaudeCodeAgent extends BaseAgent {
           model,
         })
       : undefined;
-    const resolveSubagentModelContextWindow = (model: string): number | undefined => {
-      const normalized = normalizeClaudeSubagentModel(model);
-      const resolveVerified = this.deps.resolveVerifiedContextWindow;
-      if (resolveVerified) {
-        try {
-          const verified = resolveVerified(opts.providerId ?? null, normalized);
-          if (typeof verified === 'number' && Number.isFinite(verified) && verified > 0) {
-            return verified;
-          }
-        } catch {
-          // Fall back to catalog metadata when route verification is unavailable.
-        }
-      }
-      const descriptor = this.capabilities.availableModels.find(
-        (item) => normalizeClaudeSubagentModel(item.id) === normalized,
-      );
-      return descriptor && Number.isFinite(descriptor.contextWindow) && descriptor.contextWindow > 0
-        ? descriptor.contextWindow
-        : undefined;
-    };
     // Claude Code only recognizes the 1M wire suffix for native context-window
     // accounting. Normalize the process-level default too; explicit Agent/Task
     // calls are normalized by the PreToolUse hook below.
     const wireSubagentDefault = subagentDefault.envSubagentModel
       ? claudeSubagentModelWithContextWindow(
         subagentDefault.envSubagentModel,
-        resolveSubagentModelContextWindow(subagentDefault.envSubagentModel),
+        resolveSubagentModelCapacity(subagentDefault.envSubagentModel),
       )
       : null;
     // 判定落到 env(唯一写入点,见 env-builder.applySubagentModelEnv)。
@@ -2457,7 +2468,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             (model) => {
               log.warn('subagent model denied by account access preflight', { model });
             },
-            resolveSubagentModelContextWindow,
+            resolveSubagentModelCapacity,
           ),
           buildClaudeOrcaCallerProvenanceHooks(),
           buildClaudeAskUserQuestionCallerProvenanceHooks(),

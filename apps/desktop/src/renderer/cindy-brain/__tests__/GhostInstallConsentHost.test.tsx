@@ -605,6 +605,44 @@ describe('GhostInstallConsentHost', () => {
     expect(seenSignal?.aborted).toBe(true);
     await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('consent-2', false));
   });
+
+  // 生产入口与可观察结果：GhostInstallConsentHost 收到带 runningEngineTurnCount 的更新请求时，
+  // 展示运行中任务中断警告、隐藏空更新说明，并使用「中断任务并更新」确认按钮文案。
+  // Bug／规则依据：2026-12-02 实机故障（更新引擎插件前无运行中任务提示与确认）。
+  // 现有覆盖缺口：既有测试仅覆盖权限变更与来源变更确认，未覆盖 runningEngineTurnCount 呈现。
+  // 最小失败输入与 tier：unit (jsdom)，无新增权限但带 runningEngineTurnCount: 3 的更新请求。
+  it('warns about active tasks and updates the confirm button when runningEngineTurnCount is positive', async () => {
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostInstallConsentHost />);
+    await act(async () => {
+      push?.({
+        requestId: 'running-engine-1',
+        initiator: 'user',
+        origin: 'market',
+        runningEngineTurnCount: 3,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.13',
+          previousVersion: '0.7.12',
+          added: [],
+          removed: [],
+          unchangedCount: 2,
+          builtinOauthClientChanged: false,
+        },
+      });
+    });
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    const options = mocks.confirm.mock.calls[0][0];
+    expect(options.confirmText).toBe('settings.ghosts.installConsent.confirmUpdateRunningEngine');
+    const contentView = render(options.content);
+    const text = contentView.container.textContent ?? '';
+    expect(text).toContain('settings.ghosts.installConsent.runningEngineTasksWarning');
+    expect(text).not.toContain('settings.ghosts.contribution.noReleaseNotes');
+    contentView.unmount();
+    await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('running-engine-1', true));
+  });
 });
 
 // PR #12731 maintainer review 6057084746 (unit, shared confirmation content): the source-change notice may only ask

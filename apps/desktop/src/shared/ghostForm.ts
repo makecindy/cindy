@@ -14,10 +14,13 @@
  *   renderer 回传的结果(main 不信 renderer 回包的形状,按原表单再收一遍);
  * - ghostFormMissingRequired:renderer 保存前找没填的必填项。
  *
- * 值只有字符串、布尔与列表三种;列表的每一项是 `{ id?, <字段 key>: 值 }`。
+ * 值只有字符串、布尔、模型路由(`PluginModelPickerRoute | null`)与列表四种;
+ * 列表的每一项是 `{ id?, <字段 key>: 值 }`。
  * `id` 是插件给已有条目的不透明标识,主机原样带回(新加的条目没有 id),
  * 插件据此把改动对回自己的记录。
  */
+
+import { isPluginModelPickerRoute, type PluginModelPickerRoute } from './pluginModelPicker.js';
 
 export const GHOST_FORM_TITLE_MAX_CHARS = 40;
 export const GHOST_FORM_DESCRIPTION_MAX_CHARS = 300;
@@ -96,11 +99,23 @@ export interface GhostFormSwitchField extends FieldBase {
   type: 'switch';
 }
 
+/** 模型选择器(与 Cindy 统一模型选择器同款);值为 PluginModelPickerRoute 或 null(未选 / 跟随默认)。 */
+export interface GhostFormModelField extends FieldBase {
+  type: 'model';
+  placeholder: string | null;
+  /** 列表首行「跟随 / 恢复默认」选项文案(例如「跟随项目设置」);null = 不显示清除项。 */
+  clearLabel: string | null;
+  /** 是否允许选择同账号其他电脑与分享来的来源;缺省 false(与 cindy.pickModel 一致)。 */
+  allowRemote: boolean;
+  required: boolean;
+}
+
 export type GhostFormLeafField =
   | GhostFormTextField
   | GhostFormSelectField
   | GhostFormChoiceField
-  | GhostFormSwitchField;
+  | GhostFormSwitchField
+  | GhostFormModelField;
 
 /** 可增删的一组条目(例如「要处理的事」),每项由若干基础字段组成。 */
 export interface GhostFormListField extends FieldBase {
@@ -115,7 +130,7 @@ export interface GhostFormListField extends FieldBase {
 
 export type GhostFormField = GhostFormLeafField | GhostFormListField;
 
-export type GhostFormLeafValue = string | boolean;
+export type GhostFormLeafValue = string | boolean | PluginModelPickerRoute | null;
 /** 列表的一项:字段 key → 值,外加可选的 `id`。 */
 export type GhostFormListItem = Record<string, GhostFormLeafValue>;
 export type GhostFormValues = Record<string, GhostFormLeafValue | GhostFormListItem[]>;
@@ -252,8 +267,28 @@ function parseLeaf(raw: Record<string, unknown>, name: string, sanitize: Sanitiz
     }
     case 'switch':
       return { ok: true, value: { ...base, type: 'switch' } };
+    case 'model': {
+      const placeholder = optionalText(raw.placeholder, GHOST_FORM_PLACEHOLDER_MAX_CHARS, `${name}.placeholder`, sanitize);
+      if (!placeholder.ok) return placeholder;
+      const clearLabel = optionalText(raw.clearLabel, GHOST_FORM_PLACEHOLDER_MAX_CHARS, `${name}.clearLabel`, sanitize);
+      if (!clearLabel.ok) return clearLabel;
+      if (raw.allowRemote !== undefined && typeof raw.allowRemote !== 'boolean') {
+        return { ok: false, message: `${name}.allowRemote 必须是布尔值` };
+      }
+      return {
+        ok: true,
+        value: {
+          ...base,
+          type: 'model',
+          placeholder: placeholder.value,
+          clearLabel: clearLabel.value,
+          allowRemote: raw.allowRemote === true,
+          required: raw.required === true,
+        },
+      };
+    }
     default:
-      return { ok: false, message: `${name}.type 不支持(text / textarea / select / choice / switch / list)` };
+      return { ok: false, message: `${name}.type 不支持(text / textarea / select / choice / switch / model / list)` };
   }
 }
 
@@ -316,6 +351,19 @@ function coerceLeaf(field: GhostFormLeafField, raw: unknown): GhostFormLeafValue
       return typeof raw === 'string' && field.options.some((o) => o.value === raw) ? raw : field.options[0].value;
     case 'switch':
       return raw === true;
+    case 'model': {
+      if (!isPluginModelPickerRoute(raw)) return null;
+      if (raw.agentDeviceId && !field.allowRemote) return null;
+      return {
+        ...(raw.agentDeviceId ? { agentDeviceId: raw.agentDeviceId } : {}),
+        ...(raw.modelGroup ? { modelGroup: raw.modelGroup } : {}),
+        agentKind: raw.agentKind,
+        providerId: raw.providerId,
+        model: raw.model,
+        effort: raw.effort,
+        fastMode: raw.fastMode,
+      };
+    }
   }
 }
 
@@ -398,8 +446,12 @@ export function parseGhostFormRequest(raw: unknown, sanitize: Sanitize): Parsed<
 export function ghostFormMissingRequired(fields: GhostFormField[], values: GhostFormValues): string[] {
   const missing: string[] = [];
   const empty = (field: GhostFormLeafField, value: unknown) =>
-    (field.type === 'text' || field.type === 'textarea' || field.type === 'select') && field.required &&
-    (typeof value !== 'string' || !value.trim());
+    ((field.type === 'text' || field.type === 'textarea' || field.type === 'select') &&
+      field.required &&
+      (typeof value !== 'string' || !value.trim())) ||
+    (field.type === 'model' &&
+      field.required &&
+      (!isPluginModelPickerRoute(value) || (!field.allowRemote && !!value.agentDeviceId)));
   for (const field of fields) {
     if (field.type === 'list') {
       const items = Array.isArray(values[field.key]) ? (values[field.key] as GhostFormListItem[]) : [];
