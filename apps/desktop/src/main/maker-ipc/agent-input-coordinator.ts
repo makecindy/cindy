@@ -2905,7 +2905,7 @@ export class AgentInputCoordinator {
       (state.activeTurn !== null && !isActiveTurnDispatched(state.activeTurn)) ||
       (opts.fromQueue &&
         (state.queueEditLocks.includes(clientId) ||
-          state.pendingQueue.find((queued) => queued.clientId === clientId)?.held === true ||
+          this.isHeldQueueRow(state, clientId) ||
           !state.pendingQueue.some((queued) => queued.clientId === clientId)))
     );
   }
@@ -2962,6 +2962,16 @@ export class AgentInputCoordinator {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.send');
     const state = this.getState(sessionId);
+    // 从队列转插话的每个入口(界面菜单、IM、设备互连、宿主工具)都必须尊重别处设下的
+    // 停点:点击时这个窗口的投影可能还没刷新,判断只能以宿主队列为准。在这里拒绝还
+    // 没改动任何状态——条目留在停点上,用户「继续发送」后仍可再插话或按序发送。
+    if (opts?.removeFromQueue === true && this.isHeldQueueRow(state, item.clientId)) {
+      log.info('steer refused: queued message is paused', {
+        sessionId,
+        clientId: item.clientId,
+      });
+      return false;
+    }
     // Capture the clear boundary before any screening/reference/steer await.  The
     // live state may advance when `/clear` wins the race; this turn must retain
     // the token from the moment it entered the steer transaction.
@@ -3237,7 +3247,8 @@ export class AgentInputCoordinator {
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
-        ))) {
+        ))
+        || (opts?.removeFromQueue === true && this.isHeldQueueRow(current, item.clientId))) {
         const latest = current;
         const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
           generation: steerGeneration,
@@ -4038,6 +4049,11 @@ export class AgentInputCoordinator {
       if (item && this.acceptsQueueHold(state, item.clientId)) return index;
     }
     return -1;
+  }
+
+  /** 这条队列条目此刻是不是停点。挂点、迁移与所有「从队列转插话」的入口共用这一个判定。 */
+  private isHeldQueueRow(state: SessionInputState, clientId: string): boolean {
+    return state.pendingQueue.find((item) => item.clientId === clientId)?.held === true;
   }
 
   /**

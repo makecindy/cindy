@@ -21408,6 +21408,20 @@ describe('queue message hold (stop point)', () => {
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(true);
   });
 
+  it('refuses a UI steer of a row paused from another window', async () => {
+    // 另一个窗口/设备先挂了停点,这个窗口的投影还没刷新、菜单里仍点了插话:
+    // 宿主按自己的队列拒绝,条目留在停点上,不会被送进当前轮。
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'b');
+
+    const row = h.coordinator.getProjection(sid).pendingQueue.find((item) => item.clientId === 'b')!;
+    await expect(h.coordinator.steer(sid, row, { removeFromQueue: true })).resolves.toBe(false);
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(heldIds(h, sid)).toEqual(['b']);
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+  });
+
   it('refuses to hold a row that is already being steered', async () => {
     // 这条互斥是停点并发窗口的另一半:delivery 一旦开始,用户就不能再把它挂起,
     // 于是「挂起中的条目被送进当前轮」不可能发生。

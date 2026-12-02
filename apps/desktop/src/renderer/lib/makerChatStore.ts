@@ -17874,6 +17874,16 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     requestInputProjection(sessionId);
     return Promise.resolve(false);
   }
+  if (queued.held === true) {
+    // 这条是用户设的停点:先拦在发起侧,不白跑一次 IPC;宿主仍会按自己的队列再判一次,
+    // 因为投影可能还没收到别处设下的停点。
+    log.warn('steerQueuedMessage rejected: queued message is paused', {
+      sessionId,
+      clientId,
+    });
+    requestInputProjection(sessionId);
+    return Promise.resolve(false);
+  }
   return withAgentSendDispatch(
     sessionId,
     () => Promise.resolve(false),
