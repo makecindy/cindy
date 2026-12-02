@@ -1,6 +1,10 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import {
+  MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
+  preprocessMobileImageForUpload,
+} from '@/session/mobileImagePreprocess';
+import {
   createMobileLocalAttachmentUploadController,
   isCameraUnavailableOnSimulator,
   type MobileLocalAttachmentUploadCandidate,
@@ -1114,5 +1118,98 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
     handoff.release(true);
     await flush();
     expect(committed).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 测试价值:
+// - 生产入口与可观察结果: createMobileLocalAttachmentUploadController + 真实 preprocessMobileImageForUpload;
+//   验证 size 未知(0)的图片(剪贴板粘贴、最近照片条、HEIC 转 JPEG)在上传前能正确触发 30 MB OOM 熔断、
+//   >400 KB 压缩与「产物反增回退原图」,并把真实文件与体积交给 upload。
+// - Bug/规则依据: prepareTaskSource 原先在 preprocess 之后才 statSize,导致所有 size=0 来源绕过
+//   MOBILE_IMAGE_PREPROCESS_MAX_BYTES / 400 KB 阈值与反增回退保护。
+// - 现有覆盖缺口: 既有控制器用例全部传入 size=1_000_000 且使用假 preprocess,未覆盖 size=0 时的
+//   statSize → preprocess 顺序契约。
+// - 最小失败输入: 分别传入 size=0 的 >30 MB 大图、2 MB 无尺寸粘贴 JPEG、以及缩边反增的 600 KB PNG(tier: unit)。
+describe('size 未知图片在 preprocess 前先 statSize', () => {
+  it.each([
+    {
+      label: '超过 30 MB 的 size=0 大图命中 OOM 熔断,不解码直接原样上传',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/huge.jpg',
+        name: 'huge.jpg',
+        mimeType: 'image/jpeg',
+        size: 0,
+        width: 4000,
+        height: 3000,
+      },
+      sourceBytes: MOBILE_IMAGE_PREPROCESS_MAX_BYTES + 1,
+      processedBytes: 500_000,
+      expectRunCalled: false,
+      expectedUploadUri: 'file:///tmp/huge.jpg',
+      expectedUploadSize: MOBILE_IMAGE_PREPROCESS_MAX_BYTES + 1,
+    },
+    {
+      label: '无宽高的 2 MB 粘贴图(size=0)按真实体积触发 JPEG 压缩',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/pasted.jpg',
+        name: 'pasted.jpg',
+        mimeType: 'image/jpeg',
+        size: 0,
+      },
+      sourceBytes: 2_000_000,
+      processedBytes: 300_000,
+      expectRunCalled: true,
+      expectedUploadUri: 'file:///tmp/processed.jpg',
+      expectedUploadSize: 300_000,
+    },
+    {
+      label: '缩边后体积反增的 size=0 PNG 回退原图而非上传更大产物',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/screen.png',
+        name: 'screen.png',
+        mimeType: 'image/png',
+        size: 0,
+        width: 3000,
+        height: 2000,
+      },
+      sourceBytes: 600_000,
+      processedBytes: 900_000,
+      expectRunCalled: true,
+      expectedUploadUri: 'file:///tmp/screen.png',
+      expectedUploadSize: 600_000,
+    },
+  ])('$label', async ({
+    input,
+    sourceBytes,
+    processedBytes,
+    expectRunCalled,
+    expectedUploadUri,
+    expectedUploadSize,
+  }) => {
+    const run = vi.fn(async () => ({ uri: 'file:///tmp/processed.jpg' }));
+    const sizes: Record<string, number> = {
+      [input.uri]: sourceBytes,
+      'file:///tmp/processed.jpg': processedBytes,
+    };
+    const statSize = vi.fn(async (uri: string) => sizes[uri] ?? 0);
+    const uploads: Array<{ uri: string; size: number }> = [];
+    const { deps } = makeDeps({
+      statSize,
+      preprocess: (img) => preprocessMobileImageForUpload(img, { run, statSize }),
+      upload: async (cand, fileUri) => {
+        uploads.push({ uri: fileUri, size: cand.size });
+        return attachmentFor(cand.name);
+      },
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([input], { token: 't' });
+    const { failedCount } = await controller.waitForIdle();
+    expect(failedCount).toBe(0);
+    expect(run).toHaveBeenCalledTimes(expectRunCalled ? 1 : 0);
+    expect(uploads).toEqual([{ uri: expectedUploadUri, size: expectedUploadSize }]);
+    expect(statSize.mock.calls.filter(([uri]) => uri === input.uri)).toHaveLength(1);
   });
 });

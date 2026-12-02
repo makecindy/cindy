@@ -8,7 +8,7 @@ import { botRosterLabel } from '../../../shared/botCreation';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent } from 'react';
 import {
   Check,
-  LayoutGrid,
+  CircleUserRound,
   LayoutList,
   AlertTriangle,
   AppWindow,
@@ -154,7 +154,7 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
 /**
  * 侧栏第一层的「伙伴」段(2026-10-13 定稿):固定在置顶段上方,与置顶、全部任务并存。
  * 点伙伴只切换主区域,左栏不再整栏切换。显示方式与收起状态独立，按账号记住。
- * 收起默认仅保留未读或等待处理的聊天，可选择显示所有头像。通知由任务侧栏负责。
+ * 收起默认仅保留未读或等待处理的聊天，列表模式下可选择收起时显示所有头像。通知由任务侧栏负责。
  */
 type BuddySetNameRequest =
   | { kind: 'new'; buddySetId: string }
@@ -593,7 +593,7 @@ export function TeammatesSection() {
   const buddySetMemberIds = useMemo(() => new Set(
     buddySetsActive ? buddyPartition.groups.flatMap((group) => group.rows.map((item) => item.id)) : [],
   ), [buddyPartition, buddySetsActive]);
-  const collapsedAvatars = collapsed && showCollapsedAvatars;
+  const collapsedAvatars = viewMode === 'list' && collapsed && showCollapsedAvatars;
   const showIconStrip = viewMode === 'icons' || collapsedAvatars;
   const iconChats = collapsed && !collapsedAvatars ? attentionChats : visibleChats;
 
@@ -916,6 +916,7 @@ export function TeammatesSection() {
 
   const renderChatEntry = (entry: (typeof visibleChats)[number]): ReactNode => {
 
+
               if (entry.kind === 'group') return renderGroupRow(entry.group);
               if (entry.kind === 'cindy') {
                 if (!currentCindy) return null;
@@ -1221,14 +1222,14 @@ export function TeammatesSection() {
             <DropdownMenuTrigger asChild>
               <Tip text={t('ccAgent.sidebar.viewStyle')} side="bottom">
                 <button type="button" aria-label={t('ccAgent.sidebar.viewStyle')} className={HEADER_ICON_BUTTON_CLASS}>
-                  {viewMode === 'icons' ? <LayoutGrid size={13} /> : <LayoutList size={13} />}
+                  {viewMode === 'icons' ? <CircleUserRound size={13} /> : <LayoutList size={13} />}
                 </button>
               </Tip>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {(['icons', 'list'] as const).map(mode => (
                 <DropdownMenuItem key={mode} onSelect={() => changeViewMode(mode)}>
-                  {mode === 'icons' ? <LayoutGrid size={15} /> : <LayoutList size={15} />}
+                  {mode === 'icons' ? <CircleUserRound size={15} /> : <LayoutList size={15} />}
                   <span>{t(mode === 'icons' ? 'bots.list.viewIcons' : 'ccAgent.sidebar.viewStyleListWide')}</span>
                   {viewMode === mode && <Check size={15} className="ml-auto" />}
                 </DropdownMenuItem>
@@ -1237,10 +1238,14 @@ export function TeammatesSection() {
                 disabled={buddySets.sets.length >= BUDDY_SET_LIMIT}>
                 {buddySetText.new}
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuCheckboxItem checked={showCollapsedAvatars} onCheckedChange={changeCollapsedAvatars}>
-                {t('bots.list.showCollapsedTeammateAvatars')}
-              </DropdownMenuCheckboxItem>
+              {viewMode === 'list' ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem checked={showCollapsedAvatars} onCheckedChange={changeCollapsedAvatars}>
+                    {t('bots.list.showCollapsedTeammateAvatars')}
+                  </DropdownMenuCheckboxItem>
+                </>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
