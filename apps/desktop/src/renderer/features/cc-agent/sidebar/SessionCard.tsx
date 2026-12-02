@@ -294,6 +294,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const canQuickArchive = !navigationOnly && !isArchived && !isEmpty && !remoteWritesBlocked;
   const canInboxComplete =
     inboxMode && !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
+  const showCardUnarchiveAction = isArchived && (!remoteWritesBlocked || canUndoOfflineComplete);
+  const showCardCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   // 卡片/列表的正文固定给预览区域。list 保留实时执行文案,正文只用最近消息;
   // card + 置顶才用稳定任务摘要,完成后由 summary 更新。
   const bodyPreview = resolveSessionCardBody({
@@ -726,6 +728,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     </>
   );
 
+  const showCardHoverActions =
+    !navigationOnly &&
+    !isEditing &&
+    !archivePending &&
+    (!inboxMode || showCardUnarchiveAction || showCardCompleteAction);
+
   const row = (
     <div
       ref={cardRef}
@@ -1026,10 +1034,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
           {/* 右上角 hover 操作钮(More + Archive/Undo);archivePending 时换成红色确认胶囊。
             时间在右下角(见下),操作钮放右上角空位、不和时间挤在一起。
             收件箱模式下不显示 More / 归档；置顶区进一步隐藏稍后处理和完成，仅已归档项保留取消归档。 */}
-          {!navigationOnly &&
-            !isEditing &&
-            !archivePending &&
-            (!inboxMode || (isArchived && !remoteWritesBlocked) || (!hideInboxActions && canQuickArchive)) && (
+          {showCardHoverActions && (
             <div
               className={cn(
                 // peer:标题行按操作钮自身的 focus-within 让位,与其显隐条件一致。
@@ -1051,26 +1056,24 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                   <EllipsisVertical size={13} strokeWidth={2} />
                 </CardAction>
               )}
-              {isArchived && !remoteWritesBlocked ? (
+              {showCardUnarchiveAction ? (
                 <CardAction
                   label={t('ccAgent.sidebar.sessionMenu.unarchive')}
                   onClick={() => handleUnarchiveSelect()}
                 >
                   <Undo size={13} strokeWidth={2} />
                 </CardAction>
-              ) : canQuickArchive && inboxMode ? (
-                !hideInboxActions && (
-                  <CardAction
-                    inboxComplete
-                    label={t('ccAgent.sidebar.inbox.complete')}
-                    onClick={() => {
-                      prefetchRemovalPreflight();
-                      onAction(session.id, 'complete');
-                    }}
-                  >
-                    <Check size={13} strokeWidth={2} />
-                  </CardAction>
-                )
+              ) : showCardCompleteAction ? (
+                <CardAction
+                  inboxComplete
+                  label={t('ccAgent.sidebar.inbox.complete')}
+                  onClick={() => {
+                    if (!canOfflineInboxQueue) prefetchRemovalPreflight();
+                    onAction(session.id, 'complete');
+                  }}
+                >
+                  <Check size={13} strokeWidth={2} />
+                </CardAction>
               ) : canQuickArchive ? (
                 <CardAction
                   label={t('ccAgent.sidebar.sessionMenu.archived')}
@@ -1117,10 +1120,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               // 显隐同源(卡片 hover / 操作钮自身 focus-within / 菜单);卡片本身获得
               // 焦点时操作钮不显示,也不让位。确认胶囊宽度随语言变化,另由下方同款
               // 隐形占位按实际宽度让位。
-              !navigationOnly &&
-                !isEditing &&
-                !archivePending &&
-                (!inboxMode || (isArchived && !remoteWritesBlocked) || (!hideInboxActions && canQuickArchive)) &&
+              showCardHoverActions &&
                 (menuPos !== null
                   ? (inboxMode ? 'pr-7' : 'pr-14')
                   : inboxMode
@@ -1318,6 +1318,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
           </DropdownMenuTrigger>
           <SessionTaskMenu key={`${session.deviceLinkDeviceId ?? ''}:${session.id}`}
             snoozeAction={inboxMode && !hideInboxActions && !navigationOnly ? snoozeAction : undefined}
+            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !hideInboxActions}
+            allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => cardRef.current?.focus()}
             onRename={handleRenameSelect} onPin={handlePinSelect}
