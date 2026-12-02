@@ -118,6 +118,14 @@ export function TaskListPane({
       ),
     [runtimeSnapshot],
   );
+  const runningCountByScheduleId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const run of runtimeSnapshot?.inFlightRuns ?? []) {
+      if (run.phase === 'cancelling') continue;
+      counts.set(run.scheduleId, (counts.get(run.scheduleId) ?? 0) + 1);
+    }
+    return counts;
+  }, [runtimeSnapshot]);
   // 连续被顺延的任务（原因见 lastReason）：不占执行槽，也没有运行记录，
   // 单独投影到副标题，避免长时间顺延时界面看起来像正常静默等待下次触发。
   const deferredByScheduleId = useMemo(
@@ -322,6 +330,7 @@ export function TaskListPane({
                             : undefined
                         }
                         queuedForSession={queuedScheduleIds.has(s.id)}
+                        runningCount={runningCountByScheduleId.get(s.id) ?? 0}
                         deferredForSession={deferredByScheduleId.get(s.id)}
                       />
                     </li>

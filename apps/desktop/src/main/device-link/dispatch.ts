@@ -1307,6 +1307,7 @@ function projectInvokeResultForTunnel(
       ...(typeof row.workingDir === 'string' ? { workingDir: row.workingDir } : {}),
       ...(typeof row.targetSessionId === 'string' ? { targetSessionId: row.targetSessionId } : {}),
       ...(row.persistentSession === true ? { persistentSession: true } : {}),
+      ...(typeof row.maxConcurrency === 'number' && row.maxConcurrency > 1 ? { maxConcurrency: row.maxConcurrency } : {}),
       ...(row.silentWhenIdle === true ? { silentWhenIdle: true } : {}),
       ...(row.createdAt !== undefined ? { createdAt: row.createdAt } : {}),
       ...(row.updatedAt !== undefined ? { updatedAt: row.updatedAt } : {}),

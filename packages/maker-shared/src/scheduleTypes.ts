@@ -51,6 +51,7 @@ export interface RemoteScheduleWriteInput {
   useWorktree: boolean;
   targetSessionId?: string;
   persistentSession?: boolean;
+  maxConcurrency?: number;
   silentWhenIdle?: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
   notify: RemoteScheduleNotifyConfig;
@@ -84,6 +85,7 @@ export interface RemoteScheduleTemplate {
   fastMode?: boolean | 'ultrafast';
   useWorktree?: boolean;
   persistentSession?: boolean;
+  maxConcurrency?: number;
   notify?: RemoteScheduleNotifyConfig;
   parameters?: RemoteTemplateParameter[];
   createdAt?: number;
@@ -131,6 +133,7 @@ export interface RemoteSchedule {
   useWorktree?: boolean;
   targetSessionId?: string;
   persistentSession?: boolean;
+  maxConcurrency?: number;
   silentWhenIdle?: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
   notify?: RemoteScheduleNotifyConfig;

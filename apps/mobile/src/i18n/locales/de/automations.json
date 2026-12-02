@@ -96,7 +96,9 @@
     "selectInterval": "Wiederholen alle",
     "hourLabel": "{{value}} Std.",
     "minuteLabel": "{{value}} Min.",
-    "intervalHourChip": "{{count}} Std."
+    "intervalHourChip": "{{count}} Std.",
+    "maxConcurrency": "Max. Parallelität",
+    "maxConcurrencySerial": "1 (Seriell)"
   },
   "presentation": {
     "delete": {

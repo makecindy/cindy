@@ -74,6 +74,8 @@ export interface MobileScheduleDraft {
   notifyWecomGroup?: boolean;
   targetSessionId: string;
   persistentSession: boolean;
+  maxConcurrency: number;
+  sourceMaxConcurrency?: number;
   silentWhenIdle: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
 }
@@ -189,6 +191,7 @@ export function createMobileScheduleDraft(
       notifyFeishu: false,
       targetSessionId: '',
       persistentSession: false,
+      maxConcurrency: 1,
       silentWhenIdle: false,
     };
   }
@@ -221,6 +224,12 @@ export function createMobileScheduleDraft(
     ...(schedule.notify?.wecomGroup === true ? { notifyWecomGroup: true } : {}),
     targetSessionId: schedule.targetSessionId ?? '',
     persistentSession: !!schedule.persistentSession,
+    maxConcurrency: typeof schedule.maxConcurrency === 'number' && Number.isInteger(schedule.maxConcurrency) && schedule.maxConcurrency >= 1 && schedule.maxConcurrency <= 8
+      ? schedule.maxConcurrency
+      : 1,
+    ...(typeof schedule.maxConcurrency === 'number' && schedule.maxConcurrency > 1
+      ? { sourceMaxConcurrency: schedule.maxConcurrency }
+      : {}),
     silentWhenIdle: !!schedule.silentWhenIdle,
     ...(schedule.preRunHook === undefined ? {} : { preRunHook: schedule.preRunHook }),
   };
@@ -428,6 +437,17 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
   const targetSessionId = rawTargetSessionId === MOBILE_SCHEDULE_PENDING_SESSION_ID
     ? ''
     : rawTargetSessionId;
+  const allowConcurrency =
+    draft.executionMode !== 'script' &&
+    recurring &&
+    !draft.persistentSession &&
+    !targetSessionId;
+  const resolvedMaxConcurrency = allowConcurrency && Number.isInteger(draft.maxConcurrency) && draft.maxConcurrency >= 1 && draft.maxConcurrency <= 8
+    ? draft.maxConcurrency
+    : 1;
+  const includeMaxConcurrency =
+    resolvedMaxConcurrency > 1 ||
+    (draft.sourceMaxConcurrency !== undefined && draft.sourceMaxConcurrency > 1);
   const input: RemoteScheduleWriteInput = {
     name: draft.name.trim(),
     prompt: draft.prompt,
@@ -455,6 +475,7 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     workspaceKind: draft.workspaceKind,
     useWorktree: draft.workspaceKind === 'project' && draft.useWorktree,
     persistentSession: draft.persistentSession,
+    ...(includeMaxConcurrency ? { maxConcurrency: resolvedMaxConcurrency } : {}),
     targetSessionId: targetSessionId || undefined,
     silentWhenIdle: draft.silentWhenIdle,
     ...(draft.preRunHook === undefined ? {} : { preRunHook: draft.preRunHook }),

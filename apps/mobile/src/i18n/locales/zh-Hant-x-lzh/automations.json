@@ -96,7 +96,9 @@
     "selectInterval": "間隔",
     "hourLabel": "{{value}} 時",
     "minuteLabel": "{{value}} 分",
-    "intervalHourChip": "{{count}} 時辰"
+    "intervalHourChip": "{{count}} 時辰",
+    "maxConcurrency": "並行上限",
+    "maxConcurrencySerial": "一（循序）"
   },
   "presentation": {
     "delete": {

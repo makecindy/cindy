@@ -788,6 +788,36 @@ export function AutomationFormSheet({
                   testID="automations.form.silentWhenIdle"
                 />
               </Pressable>
+              {!isScriptMode && cadence.preset !== 'manual' && !draft.persistentSession && !draft.targetSessionId.trim() ? (
+                <>
+                  <View style={styles.divider} />
+                  <FormDropdownRow
+                    label={t('automations.form.maxConcurrency')}
+                    valueLabel={
+                      draft.maxConcurrency <= 1
+                        ? t('automations.form.maxConcurrencySerial')
+                        : String(draft.maxConcurrency)
+                    }
+                    value={String(draft.maxConcurrency)}
+                    options={Array.from({ length: 8 }, (_, idx) => {
+                      const count = idx + 1;
+                      return {
+                        value: String(count),
+                        label: count === 1 ? t('automations.form.maxConcurrencySerial') : String(count),
+                      };
+                    })}
+                    disabled={saving}
+                    onSelect={(nextValue) => {
+                      const parsed = Number(nextValue);
+                      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 8) {
+                        setDraft((prev) => ({ ...prev, maxConcurrency: parsed }));
+                      }
+                    }}
+                    testID="automations.form.maxConcurrency"
+                    optionTestIDPrefix="automations.form.maxConcurrency"
+                  />
+                </>
+              ) : null}
             </View>
             <Text style={styles.sectionFooter}>{t('automations.form.optionsHint')}</Text>
           </View>

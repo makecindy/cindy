@@ -754,6 +754,11 @@ export function SchedulerPage() {
             {selected && (
               <RunHistoryPane
                 schedule={selected}
+                runningCount={
+                  (runtimeSnapshot?.inFlightRuns ?? []).filter(
+                    (run) => run.scheduleId === selected.id && run.phase !== 'cancelling',
+                  ).length
+                }
                 deferral={runtimeSnapshot?.deferredSchedules?.find((item) => item.scheduleId === selected.id)}
                 connectionSetupVisible={!formOpen}
                 onRunNow={handleRunNow}

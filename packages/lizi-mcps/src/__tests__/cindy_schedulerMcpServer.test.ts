@@ -2598,6 +2598,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
         { targetSessionId: 'sess-x' },
         { bindToCurrentSession: true },
         { persistentSession: true },
+        { maxConcurrency: 2 },
         { useWorktree: true },
         { executionMode: 'script', scriptConfig: { command: 'node a.mjs' }, workingDir: '/repo' },
       ]) {
@@ -2615,6 +2616,74 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
         expect(env.ok).toBe(false);
         if (!env.ok) expect(env.code).toBe('INVALID_PARAMS');
       }
+    } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+// Per-schedule maxConcurrency MCP parity (issue #14548): create, update, reset to 1, and reject invalid bounds.
+// Minimal input: schedule_create with maxConcurrency=5/9/persistentSession and schedule_update 3->1. tier: unit.
+describe('schedule_create / schedule_update maxConcurrency', () => {
+  it('supports maxConcurrency in schedule_create and schedule_update and rejects invalid bounds', async () => {
+    const h = await makeHarness();
+    try {
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const res = await h.client.callTool({ name: 'call_tool', arguments: { name, args } });
+        const text = (res.content as Array<{ text: string }>)[0].text;
+        return { isError: Boolean(res.isError), body: JSON.parse(text) };
+      };
+
+      const created = await call('schedule_create', {
+        name: 'QA concurrent analysis',
+        prompt: 'Analyze one PR',
+        cronExpr: '* * * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        agentKind: 'claude-code',
+        kind: 'cron',
+        useWorktree: false,
+        maxConcurrency: 5,
+      });
+      expect(created.isError).toBe(false);
+      expect(created.body.data.maxConcurrency).toBe(5);
+      const id = created.body.data.id as string;
+
+      const updated = await call('schedule_update', { id, maxConcurrency: 3 });
+      expect(updated.isError).toBe(false);
+      expect(updated.body.data.maxConcurrency).toBe(3);
+
+      const reset = await call('schedule_update', { id, maxConcurrency: 1 });
+      expect(reset.isError).toBe(false);
+      expect(reset.body.data.maxConcurrency).toBeUndefined();
+
+      const tooHigh = await call('schedule_create', {
+        name: 'Too high',
+        prompt: 'x',
+        cronExpr: '* * * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        agentKind: 'claude-code',
+        kind: 'cron',
+        useWorktree: false,
+        maxConcurrency: 9,
+      });
+      expect(tooHigh.isError).toBe(true);
+      expect(tooHigh.body.errorCode).toBe('INVALID_ARGS');
+
+      const withPersistent = await call('schedule_create', {
+        name: 'Persistent concurrent',
+        prompt: 'x',
+        cronExpr: '* * * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        persistentSession: true,
+        agentKind: 'claude-code',
+        kind: 'cron',
+        useWorktree: false,
+        maxConcurrency: 2,
+      });
+      expect(withPersistent.isError).toBe(true);
     } finally {
       await h.cleanup();
     }

@@ -70,6 +70,7 @@ export interface ProjectScheduleConfig {
   fastMode?: boolean | 'ultrafast';
   useWorktree?: boolean;
   persistentSession?: boolean;
+  maxConcurrency?: number;
   silentWhenIdle?: boolean;
   /**
    * 前置检查脚本(Pre-run Hook)。省略 = 未启用;reconcile 恒带 key,配置文件里
@@ -661,6 +662,7 @@ function scheduleConfigToCreateInput(
     workingDir,
     useWorktree: config.useWorktree ?? false,
     persistentSession: config.persistentSession ?? false,
+    maxConcurrency: config.maxConcurrency ?? 1,
     silentWhenIdle: config.silentWhenIdle ?? false,
     // 恒带 key:配置省略 → undefined → update patch 双列写 NULL(清空既有 hook),
     // 与表单 buildScheduleInput 的「关闭前置检查」落库通道同一契约。
@@ -713,6 +715,7 @@ export function schedulesDiffer(
     schedule.useWorktree !== expected.useWorktree ||
     schedule.persistentSession !== expected.persistentSession ||
     (!expected.persistentSession && !!schedule.targetSessionId) ||
+    (schedule.maxConcurrency ?? 1) !== (expected.maxConcurrency ?? 1) ||
     schedule.silentWhenIdle !== expected.silentWhenIdle ||
     (schedule.preRunHook?.command ?? '') !== (expected.preRunHook?.command ?? '') ||
     (schedule.preRunHook?.timeoutMs ?? undefined) !== (expected.preRunHook?.timeoutMs ?? undefined) ||
@@ -815,6 +818,12 @@ function isProjectScheduleConfig(value: unknown): value is ProjectScheduleConfig
     (optionalBoolean(config.fastMode) || config.fastMode === 'ultrafast') &&
     optionalBoolean(config.useWorktree) &&
     optionalBoolean(config.persistentSession) &&
+    (config.maxConcurrency === undefined || (
+      typeof config.maxConcurrency === 'number' &&
+      Number.isInteger(config.maxConcurrency) &&
+      config.maxConcurrency >= 1 &&
+      config.maxConcurrency <= 8
+    )) &&
     optionalBoolean(config.silentWhenIdle) &&
     optionalPreRunHook(config.preRunHook) &&
     optionalNotify(config.notify)

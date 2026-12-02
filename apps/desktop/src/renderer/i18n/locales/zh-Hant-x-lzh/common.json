@@ -19581,7 +19581,8 @@
         "deleteAutomation": "刪自運"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "法器之事"
+      "tagPluginEvent": "法器之事",
+      "concurrencyTooltip": "方行 {{running}}/{{max}} 樁並行差事"
     },
     "detail": {
       "manualTrigger": "手觸",
@@ -19595,7 +19596,9 @@
         "pause": "暫止",
         "deleteAutomation": "刪自運"
       },
-      "openWorkdirFailed": "啟卷匣未成"
+      "openWorkdirFailed": "啟卷匣未成",
+      "concurrency": "至多{{max}}並行",
+      "concurrencyRunning": "並行 {{running}}/{{max}}"
     },
     "runs": {
       "boundPluginEngineRecovery": "自運未能用法器引擎而行。展開錯誤詳情，可察其故。",
@@ -20056,7 +20059,12 @@
         "timed": "定時",
         "event": "事"
       },
-      "runSettings": "運行設定"
+      "runSettings": "運行設定",
+      "maxConcurrency": {
+        "label": "並行上限",
+        "serialOption": "一（循序）",
+        "hint": "同時並行差事之上限（一至{{max}}），亦受本機總限所制"
+      }
     },
     "chips": {
       "selectProject": "擇案",

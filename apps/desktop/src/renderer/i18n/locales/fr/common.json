@@ -19864,7 +19864,8 @@
         "deleteAutomation": "Supprimer l'automatisation"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Événement de plugin"
+      "tagPluginEvent": "Événement de plugin",
+      "concurrencyTooltip": "{{running}}/{{max}} exécutions parallèles actives"
     },
     "detail": {
       "manualTrigger": "Déclenchement manuel",
@@ -19878,7 +19879,9 @@
         "pause": "Mettre en pause",
         "deleteAutomation": "Supprimer l'automatisation"
       },
-      "openWorkdirFailed": "Impossible d'ouvrir le dossier"
+      "openWorkdirFailed": "Impossible d'ouvrir le dossier",
+      "concurrency": "Jusqu'à {{max}} en parallèle",
+      "concurrencyRunning": "{{running}}/{{max}} en cours"
     },
     "runs": {
       "boundPluginEngineRecovery": "L’automatisation n’a pas pu s’exécuter avec le moteur de plugin. Ouvrez les détails de l’erreur pour en connaître la cause.",
@@ -20339,7 +20342,12 @@
         "timed": "Planifié",
         "event": "Événement"
       },
-      "runSettings": "Paramètres d’exécution"
+      "runSettings": "Paramètres d’exécution",
+      "maxConcurrency": {
+        "label": "Concurrence max.",
+        "serialOption": "1 (Séquentiel)",
+        "hint": "Nombre maximal d'exécutions en parallèle (1–{{max}}), également limité par la capacité de l'appareil"
+      }
     },
     "chips": {
       "selectProject": "Sélectionner un projet",

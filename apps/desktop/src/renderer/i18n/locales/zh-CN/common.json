@@ -19581,7 +19581,8 @@
         "deleteAutomation": "删除自动化"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "插件事件"
+      "tagPluginEvent": "插件事件",
+      "concurrencyTooltip": "正在运行 {{running}}/{{max}} 个并发任务"
     },
     "detail": {
       "manualTrigger": "手动触发",
@@ -19595,7 +19596,9 @@
         "pause": "暂停",
         "deleteAutomation": "删除自动化"
       },
-      "openWorkdirFailed": "打开文件夹失败"
+      "openWorkdirFailed": "打开文件夹失败",
+      "concurrency": "最多 {{max}} 并发",
+      "concurrencyRunning": "并发 {{running}}/{{max}}"
     },
     "runs": {
       "boundPluginEngineRecovery": "自动化未能使用插件引擎运行。展开错误详情查看原因。",
@@ -20056,7 +20059,12 @@
         "timed": "定时",
         "event": "事件"
       },
-      "runSettings": "运行设置"
+      "runSettings": "运行设置",
+      "maxConcurrency": {
+        "label": "最大并发",
+        "serialOption": "1（串行）",
+        "hint": "允许同时运行的独立任务上限（1–{{max}}），同时受本机全局并发上限约束"
+      }
     },
     "chips": {
       "selectProject": "选择项目",

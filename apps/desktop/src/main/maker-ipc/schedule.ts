@@ -354,6 +354,7 @@ function buildCreateScheduleInput(
     useWorktree: overrides.useWorktree ?? template.useWorktree ?? false,
     targetSessionId: overrides.targetSessionId,
     persistentSession: overrides.persistentSession ?? template.persistentSession,
+    maxConcurrency: overrides.maxConcurrency ?? template.maxConcurrency,
     silentWhenIdle: overrides.silentWhenIdle ?? template.silentWhenIdle,
     preRunHook: overrides.preRunHook,
     notify: overrides.notify ?? template.notify ?? { desktop: true, feishu: false },

@@ -257,6 +257,10 @@ export interface ScheduleFormState {
    * RunMode 三态中它是 persistent 与 bound 的判别器(bound 恒为 false)。
    */
   persistentSession: boolean;
+  /** Maximum concurrent runs (1–8; 1 = serial). */
+  maxConcurrency?: number;
+  /** Original persisted maxConcurrency when editing so lowering back to 1 emits an explicit patch. */
+  sourceMaxConcurrency?: number;
   /** 静默运行:true → 成功 run 默认不提醒;AI 主动上报时才按通知渠道提醒。 */
   silentWhenIdle: boolean;
   /** 前置检查脚本开关。false = 未启用,保存时 preRunHook 清空(写 NULL)。 */
@@ -848,6 +852,17 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
   const isHeartbeat = !!form.targetSessionId.trim();
   const isScript = (form.executionMode ?? 'agent') === 'script';
   const cronExpr = form.cronExpr.trim();
+  const allowConcurrency =
+    !isScript &&
+    !isHeartbeat &&
+    !form.persistentSession &&
+    (form.recurring || Boolean(form.webhookEnabled) || Boolean(form.prEnabled));
+  const resolvedMaxConcurrency =
+    allowConcurrency && typeof form.maxConcurrency === 'number' && Number.isInteger(form.maxConcurrency) && form.maxConcurrency >= 1 && form.maxConcurrency <= 8
+      ? form.maxConcurrency
+      : 1;
+  const includeMaxConcurrency =
+    resolvedMaxConcurrency > 1 || (form.sourceMaxConcurrency !== undefined && form.sourceMaxConcurrency > 1);
   const base: CreateScheduleInput = {
     name: form.name.trim(),
     prompt: form.prompt,
@@ -876,6 +891,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
     workspaceKind: form.workspaceKind,
     useWorktree: !isScript && form.workspaceKind === 'project' && form.useWorktree,
     persistentSession: !isScript && form.persistentSession,
+    ...(includeMaxConcurrency ? { maxConcurrency: resolvedMaxConcurrency } : {}),
     silentWhenIdle: !isScript && form.silentWhenIdle,
     targetSessionId: hasRealBinding(form) ? form.targetSessionId.trim() : undefined,
     ...(form.prEnabled === undefined ? {} : { prTrigger: form.prEnabled
@@ -1009,6 +1025,7 @@ export function scheduleToUserCreateInput(
     workingDir: schedule.workingDir,
     useWorktree: schedule.useWorktree,
     persistentSession: schedule.persistentSession,
+    ...(schedule.maxConcurrency && schedule.maxConcurrency > 1 ? { maxConcurrency: schedule.maxConcurrency } : {}),
     notify: schedule.notify,
     ...overrides,
   };

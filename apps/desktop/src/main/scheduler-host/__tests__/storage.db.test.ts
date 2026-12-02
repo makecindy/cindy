@@ -177,6 +177,7 @@ const SCHEDULER_DDL = [
       use_worktree INTEGER NOT NULL DEFAULT 0,
       target_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
       persistent_session INTEGER NOT NULL DEFAULT 0,
+      max_concurrency INTEGER NOT NULL DEFAULT 1,
       silent_when_idle INTEGER NOT NULL DEFAULT 0,
       pre_run_hook_command TEXT,
       pre_run_hook_timeout_ms INTEGER,
@@ -1562,6 +1563,40 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
 
       // 同一到点第二次认领(模拟双开另一进程紧随其后)→ 输
       expect(await harness.storage.claimDueFire('sch-claim', due)).toBeNull();
+    } finally {
+      harness.close();
+    }
+  });
+
+  // Per-schedule maxConcurrency persistence and atomic CAS advancement of next_fire_at / last_fired_at (db).
+  it('persists maxConcurrency and atomically advances next_fire_at in claimDueFire', async () => {
+    const harness = createStorageHarness();
+    const due = 1_700_000_060_000;
+    const nextDue = 1_700_000_120_000;
+    try {
+      const inserted = await harness.storage.insert(baseSchedule({
+        id: 'sch-conc',
+        maxConcurrency: 5,
+        nextFireAt: due,
+      }));
+      expect(inserted.maxConcurrency).toBe(5);
+
+      const claimed = await harness.storage.claimDueFire('sch-conc', due, undefined, {
+        nextFireAt: nextDue,
+        lastFiredAt: due,
+      });
+      expect(claimed?.nextFireAt).toBe(nextDue);
+      expect(claimed?.lastFiredAt).toBe(due);
+      // Stale CAS attempt for the previous due time loses without mutating the advanced slot.
+      expect(await harness.storage.claimDueFire('sch-conc', due, undefined, {
+        nextFireAt: nextDue + 60_000,
+        lastFiredAt: due + 1_000,
+      })).toBeNull();
+      expect((await harness.storage.get('sch-conc'))?.nextFireAt).toBe(nextDue);
+
+      // Resetting back to serial (1 / undefined) omits maxConcurrency on readback.
+      const reset = await harness.storage.update('sch-conc', { maxConcurrency: undefined });
+      expect(reset?.maxConcurrency).toBeUndefined();
     } finally {
       harness.close();
     }

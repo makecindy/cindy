@@ -15,7 +15,7 @@ import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
 import { attachMultiPrSessionWarning, attachRemoteMultiPrSessionWarning } from './_prSessionGuard.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
-import { stabilizePreRunHookForUpdate, type UpdateScheduleInput } from '@cindy/maker-scheduler';
+import { MAX_SCHEDULE_CONCURRENCY, stabilizePreRunHookForUpdate, type UpdateScheduleInput } from '@cindy/maker-scheduler';
 
 export function registerScheduleUpdateTool(
   registry: SchedulerToolRegistry,
@@ -96,6 +96,13 @@ export function registerScheduleUpdateTool(
         .optional()
         .describe('true → 由代码把 targetSessionId 改绑为**当前调用方会话**(跟进"这条对话"的标准用法)。设了它就别再传 targetSessionId,也无需调 get_current_session_id —— 避免 agent 复用上下文里过期的 session id 绑错会话。无法识别当前会话时本工具报错而非绑错。'),
       persistentSession: z.boolean().optional(),
+      maxConcurrency: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_SCHEDULE_CONCURRENCY)
+        .optional()
+        .describe(`单条定时任务的最大并发运行数（1–${MAX_SCHEDULE_CONCURRENCY}；传 1 恢复串行，省略不修改）。仅适用于每次新建独立会话的循环或事件触发任务。`),
       silentWhenIdle: z
         .boolean()
         .optional()

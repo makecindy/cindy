@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
@@ -41,7 +42,7 @@ import type { UtilityTextAttemptReason, UtilityTextFailure } from '../../../../s
 import { useFeishuBot } from '@/hooks/useFeishuBot';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import { useWecomGroupNotificationSettings } from '@/hooks/useWecomGroupNotificationSettings';
-import type { Schedule, CreateScheduleInput, ScheduleTemplate, UpdateScheduleInput } from '@cindy/maker-scheduler';
+import { MAX_SCHEDULE_CONCURRENCY, type Schedule, type CreateScheduleInput, type ScheduleTemplate, type UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { applyTemplateParams } from '@cindy/maker-scheduler/template-engine';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScriptCapabilityMultiSelect } from './ScriptCapabilityMultiSelect';
@@ -1479,6 +1480,39 @@ export function ScheduleFormDialog({
                           )}
                         </div>
                       )}
+                          </div>
+                        </div>
+                      )}
+                      {!isScriptMode && runMode === 'fresh' && (form.recurring || form.webhookEnabled || form.prEnabled) && (
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className={cn(FIELD_LABEL, 'flex min-h-[34px] items-center')}>
+                            {t('scheduler.editor.maxConcurrency.label')}
+                          </span>
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+                            <Select
+                              label={t('scheduler.editor.maxConcurrency.label')}
+                              size="compact"
+                              width="xs"
+                              value={String(form.maxConcurrency ?? 1)}
+                              onValueChange={(value) => {
+                                const parsed = Number(value);
+                                if (Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_SCHEDULE_CONCURRENCY) {
+                                  setField('maxConcurrency', parsed);
+                                }
+                              }}
+                              options={Array.from({ length: MAX_SCHEDULE_CONCURRENCY }, (_, idx) => {
+                                const count = idx + 1;
+                                return {
+                                  value: String(count),
+                                  label: count === 1
+                                    ? t('scheduler.editor.maxConcurrency.serialOption')
+                                    : String(count),
+                                };
+                              })}
+                            />
+                            <span className="text-xs text-[var(--text-secondary)]">
+                              {t('scheduler.editor.maxConcurrency.hint', { max: MAX_SCHEDULE_CONCURRENCY })}
+                            </span>
                           </div>
                         </div>
                       )}

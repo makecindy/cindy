@@ -602,6 +602,29 @@ export function AutomationFormSheet({
                   modifiers={[tint(colors.inputCaret), disabled(saving)]}
                   testID="automations.form.silentWhenIdle"
                 />
+                {!isScriptMode && cadence.preset !== 'manual' && !draft.persistentSession && !draft.targetSessionId.trim() ? (
+                  <Picker<string>
+                    label={t('automations.form.maxConcurrency')}
+                    selection={String(draft.maxConcurrency)}
+                    onSelectionChange={(nextValue) => {
+                      const parsed = Number(nextValue);
+                      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 8) {
+                        setDraft((prev) => ({ ...prev, maxConcurrency: parsed }));
+                      }
+                    }}
+                    modifiers={[pickerStyle('menu'), disabled(saving)]}
+                    testID="automations.form.maxConcurrency"
+                  >
+                    {Array.from({ length: 8 }, (_, idx) => {
+                      const count = idx + 1;
+                      return (
+                        <Text key={count} modifiers={[tag(String(count))]}>
+                          {count === 1 ? t('automations.form.maxConcurrencySerial') : String(count)}
+                        </Text>
+                      );
+                    })}
+                  </Picker>
+                ) : null}
               </Section>
             </Form>
           </VStack>

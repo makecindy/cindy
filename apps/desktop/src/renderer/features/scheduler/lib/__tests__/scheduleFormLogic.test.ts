@@ -1398,3 +1398,16 @@ describe('plugin engine selection', () => {
       notify: { desktop: true, feishu: false } } as Schedule).pluginEngine).toBeNull();
   });
 });
+
+// Per-schedule maxConcurrency form serialization (issue #14548, unit).
+describe('buildScheduleInput maxConcurrency', () => {
+  it('omits maxConcurrency for default serial forms, includes > 1 for fresh recurring, and explicitly resets to 1 when cleared or bound', () => {
+    expect(buildScheduleInput(makeForm()).maxConcurrency).toBeUndefined();
+    expect(buildScheduleInput(makeForm({ maxConcurrency: 5 })).maxConcurrency).toBe(5);
+    expect(buildScheduleInput(makeForm({ maxConcurrency: 1, sourceMaxConcurrency: 5 })).maxConcurrency).toBe(1);
+    expect(buildScheduleInput(makeForm({ maxConcurrency: 5, sourceMaxConcurrency: 5, persistentSession: true })).maxConcurrency).toBe(1);
+    expect(buildScheduleInput(makeForm({ maxConcurrency: 5, sourceMaxConcurrency: 5, targetSessionId: 'sess-1' })).maxConcurrency).toBe(1);
+    expect(buildScheduleInput(makeForm({ maxConcurrency: 5, sourceMaxConcurrency: 5, recurring: false })).maxConcurrency).toBe(1);
+    expect(buildScheduleInput(makeForm({ maxConcurrency: 5, recurring: false, webhookEnabled: true })).maxConcurrency).toBe(5);
+  });
+});

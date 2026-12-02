@@ -96,7 +96,9 @@
     "selectInterval": "Repetir a cada",
     "hourLabel": "{{value}} h",
     "minuteLabel": "{{value}} min",
-    "intervalHourChip": "{{count}} h"
+    "intervalHourChip": "{{count}} h",
+    "maxConcurrency": "Concorrência máx.",
+    "maxConcurrencySerial": "1 (Sequencial)"
   },
   "presentation": {
     "delete": {

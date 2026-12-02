@@ -19669,7 +19669,8 @@
         "deleteAutomation": "Delete Automation"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Plugin event"
+      "tagPluginEvent": "Plugin event",
+      "concurrencyTooltip": "{{running}}/{{max}} concurrent runs active"
     },
     "detail": {
       "manualTrigger": "Manual trigger",
@@ -19683,7 +19684,9 @@
         "pause": "Pause",
         "deleteAutomation": "Delete Automation"
       },
-      "openWorkdirFailed": "Failed to open folder"
+      "openWorkdirFailed": "Failed to open folder",
+      "concurrency": "Up to {{max}} concurrent",
+      "concurrencyRunning": "{{running}}/{{max}} running"
     },
     "runs": {
       "boundPluginEngineRecovery": "The automation could not run with the plugin engine. Open the error details to check the reason.",
@@ -20144,7 +20147,12 @@
         "timed": "Scheduled",
         "event": "Event"
       },
-      "runSettings": "Run settings"
+      "runSettings": "Run settings",
+      "maxConcurrency": {
+        "label": "Max concurrency",
+        "serialOption": "1 (Serial)",
+        "hint": "Maximum parallel runs (1–{{max}}), also bounded by the device concurrency limit"
+      }
     },
     "chips": {
       "selectProject": "Select project",

@@ -19864,7 +19864,8 @@
         "deleteAutomation": "Excluir automação"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Evento de plugin"
+      "tagPluginEvent": "Evento de plugin",
+      "concurrencyTooltip": "{{running}}/{{max}} execuções paralelas ativas"
     },
     "detail": {
       "manualTrigger": "Acionamento manual",
@@ -19878,7 +19879,9 @@
         "pause": "Pausar",
         "deleteAutomation": "Excluir automação"
       },
-      "openWorkdirFailed": "Falha ao abrir pasta"
+      "openWorkdirFailed": "Falha ao abrir pasta",
+      "concurrency": "Até {{max}} em paralelo",
+      "concurrencyRunning": "{{running}}/{{max}} em execução"
     },
     "runs": {
       "boundPluginEngineRecovery": "A automação não pôde ser executada com o mecanismo de plug-in. Abra os detalhes do erro para ver o motivo.",
@@ -20339,7 +20342,12 @@
         "timed": "Agendado",
         "event": "Evento"
       },
-      "runSettings": "Configurações de execução"
+      "runSettings": "Configurações de execução",
+      "maxConcurrency": {
+        "label": "Concorrência máx.",
+        "serialOption": "1 (Sequencial)",
+        "hint": "Máximo de execuções paralelas (1–{{max}}), também limitado pela capacidade global do dispositivo"
+      }
     },
     "chips": {
       "selectProject": "Selecionar projeto",

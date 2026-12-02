@@ -19581,7 +19581,8 @@
         "deleteAutomation": "自動化を削除"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "プラグインイベント"
+      "tagPluginEvent": "プラグインイベント",
+      "concurrencyTooltip": "{{running}}/{{max}} 件を同時実行中"
     },
     "detail": {
       "manualTrigger": "手動トリガー",
@@ -19595,7 +19596,9 @@
         "pause": "一時停止",
         "deleteAutomation": "自動化を削除"
       },
-      "openWorkdirFailed": "フォルダを開けませんでした"
+      "openWorkdirFailed": "フォルダを開けませんでした",
+      "concurrency": "最大 {{max}} 同時実行",
+      "concurrencyRunning": "同時実行 {{running}}/{{max}}"
     },
     "runs": {
       "boundPluginEngineRecovery": "プラグインエンジンで自動化を実行できませんでした。エラーの詳細を開いて原因を確認してください。",
@@ -20056,7 +20059,12 @@
         "timed": "定期実行",
         "event": "イベント"
       },
-      "runSettings": "実行設定"
+      "runSettings": "実行設定",
+      "maxConcurrency": {
+        "label": "最大同時実行数",
+        "serialOption": "1（直列）",
+        "hint": "同時に実行できる独立タスクの上限（1〜{{max}}）。端末全体の同時実行上限も適用されます"
+      }
     },
     "chips": {
       "selectProject": "プロジェクトを選択",

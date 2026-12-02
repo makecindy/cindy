@@ -23,7 +23,12 @@ import type {
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
 } from '../types.js';
-import { normalizePreRunPlugin, SCRIPT_CAPABILITIES } from '../types.js';
+import {
+  effectiveScheduleMaxConcurrency,
+  normalizePreRunPlugin,
+  normalizeScheduleMaxConcurrency,
+  SCRIPT_CAPABILITIES,
+} from '../types.js';
 import {
   isTransientPrecheckHookFailure,
   shouldEscalateTransientPrecheckFailure,
@@ -201,9 +206,18 @@ function normalizeScriptConfig(
 const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 
 function validateScheduleExecutionShape(
-  schedule: Pick<Schedule, 'primaryHostKey' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual'>,
+  schedule: Pick<Schedule, 'primaryHostKey' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'maxConcurrency' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual'>,
   opts: { checkAgentPrompt: boolean } = { checkAgentPrompt: true },
 ): void {
+  const maxConcurrency = effectiveScheduleMaxConcurrency(schedule);
+  if (maxConcurrency > 1) {
+    if (schedule.targetSessionId || schedule.persistentSession) {
+      throw new Error('invalid maxConcurrency: concurrent runs are not supported for bound or persistent sessions');
+    }
+    if (!schedule.recurring && !schedule.webhookTrigger && !schedule.prTrigger) {
+      throw new Error('invalid maxConcurrency: concurrent runs require a recurring or event-triggered schedule');
+    }
+  }
   const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
   if (schedule.primaryHostKey && (modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession))) {
     throw new Error('Choose a model on the tidy-up host and run it in its own task.');
@@ -778,6 +792,8 @@ export class Scheduler extends EventEmitter {
   // 临界区。否则 update 恢复 expired 的 await 返回后，pause 可能先删缓存，旧 update
   // 再把 active 快照加回来。不同 schedule 仍可并发，避免全局锁拖慢无关任务。
   private readonly scheduleMutationTails = new Map<string, Promise<void>>();
+  /** Per-schedule mutation sequence to prevent an in-flight concurrent claim from re-populating activeSchedules after pause/delete/update. */
+  private readonly scheduleLifecycleSeq = new Map<string, number>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private started = false;
   // In-flight run 心跳定时器:inflight registry 非空时运行(fireOne / runNow /
@@ -1067,7 +1083,7 @@ export class Scheduler extends EventEmitter {
       const unfinishedOnce = await this.hasUnfinishedOnceClaim(current);
       // A second instance must not turn another owner's in-flight claim into a
       // fresh periodic slot merely because claimDueFire cleared nextFireAt.
-      if (current.recurring && current.nextFireAt === undefined &&
+      if (effectiveScheduleMaxConcurrency(current) <= 1 && current.recurring && current.nextFireAt === undefined &&
         await this.storage.hasFreshRunningRuns(current.id, now - RUN_HEARTBEAT_STALE_MS)) {
         this.activeSchedules.set(current.id, current);
         continue;
@@ -1185,6 +1201,7 @@ export class Scheduler extends EventEmitter {
     this.silencedRuns.clear();
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
+    this.scheduleLifecycleSeq.clear();
     // 生命周期换代:stop 之前发起、之后才回来的回调(迟到过期写入收口)不得再改
     // 本地状态或广播事件(Codex P1 on #11577)。
     this.lifecycleGeneration += 1;
@@ -1428,7 +1445,11 @@ export class Scheduler extends EventEmitter {
       if (this.canManageAutomaticSchedule?.(sch) === false) continue;
       if (await this.expireSchedule(sch, this.clock.now(), preGateDeadline)) continue;
       if (this.tickHandle !== tickHandle) return;
-      if (sch.nextFireAt !== undefined && sch.nextFireAt <= now && !this.inflightByschedule.has(sch.id)) {
+      if (
+        sch.nextFireAt !== undefined &&
+        sch.nextFireAt <= now &&
+        this.countInflightForSchedule(sch.id) < effectiveScheduleMaxConcurrency(sch)
+      ) {
         due.push(sch);
       }
     }
@@ -2051,11 +2072,28 @@ export class Scheduler extends EventEmitter {
     // 可触发时间,该任务可能被并发跑一次。根治需给认领加租约字段(claim owner +
     // 心跳续期,follow-up);过渡期双开场景建议其中一端开 passive 模式让位。
     if (schedule.nextFireAt !== undefined) {
+      const concurrentClaim =
+        effectiveScheduleMaxConcurrency(schedule) > 1 && schedule.recurring && !schedule.manual;
+      const lifecycleSeq = this.scheduleLifecycleSeq.get(schedule.id) ?? 0;
+      let claimOptions: { nextFireAt?: number | null; lastFiredAt?: number } | undefined;
+      if (concurrentClaim) {
+        const claimNow = Math.max(this.clock.now(), schedule.nextFireAt);
+        const nextRaw =
+          schedule.intervalMs !== undefined
+            ? claimNow + schedule.intervalMs
+            : nextCronOrMonthlyFire(schedule.cronExpr, claimNow, schedule.timezone);
+        claimOptions = {
+          nextFireAt: beforeDeadline(schedule, nextRaw) ?? null,
+          lastFiredAt: claimNow,
+        };
+      }
       let claimed: Schedule | null;
       try {
         // An edit can change the required capabilities while retaining this slot.
         const expectedUpdatedAt = this.canManageAutomaticSchedule ? schedule.updatedAt : undefined;
-        claimed = await this.storage.claimDueFire(schedule.id, schedule.nextFireAt, expectedUpdatedAt);
+        claimed = claimOptions
+          ? await this.storage.claimDueFire(schedule.id, schedule.nextFireAt, expectedUpdatedAt, claimOptions)
+          : await this.storage.claimDueFire(schedule.id, schedule.nextFireAt, expectedUpdatedAt);
       } catch (err) {
         // DB 竞争(如另一进程持写锁)拿不到结论 → 原样放回内存,下个 tick 重试。
         this.logger?.warn?.('scheduler: claimDueFire errored, retry next tick', {
@@ -2095,6 +2133,17 @@ export class Scheduler extends EventEmitter {
           error: String(err),
         });
         return;
+      }
+      // Concurrent schedules already advanced nextFireAt in claimDueFire; restore into
+      // activeSchedules immediately so subsequent ticks can launch additional runs up
+      // to maxConcurrency without waiting for this run to finish.
+      if (
+        concurrentClaim &&
+        schedule.status === 'active' &&
+        this.inflightAttempts.has(runId) &&
+        (this.scheduleLifecycleSeq.get(schedule.id) ?? 0) === lifecycleSeq
+      ) {
+        this.activeSchedules.set(schedule.id, schedule);
       }
     }
     this.updateInflightAttempt(runId, 'persisting');
@@ -2235,10 +2284,16 @@ export class Scheduler extends EventEmitter {
       this.quietFailedRuns.delete(runId);
       const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + deferral.retryMs;
-      const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, retryAt),
-        ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
-      }));
+      const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+        const nextAt =
+          effectiveScheduleMaxConcurrency(current) > 1 && current.nextFireAt !== undefined
+            ? Math.min(current.nextFireAt, retryAt)
+            : retryAt;
+        return {
+          nextFireAt: beforeDeadline(current, nextAt),
+          ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
+        };
+      });
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(updated.id, updated);
       } else this.activeSchedules.delete(schedule.id);
@@ -2461,34 +2516,39 @@ export class Scheduler extends EventEmitter {
         !current.manual && (current.lastFiredAt === undefined || current.lastFiredAt < firedAt));
       const patch: Partial<Schedule> = { lastFinishedAt: finishedAt };
       if (ownsSchedule) {
-        patch.lastFiredAt = interruptedAutomaticRun
+        const isConcurrent = effectiveScheduleMaxConcurrency(current) > 1;
+        patch.lastFiredAt = interruptedAutomaticRun || isConcurrent
           ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
           : firedAt;
         if (current.recurring) {
-          let nextAt: number;
-          if (current.intervalMs !== undefined) {
-            const intervalMs = current.intervalMs;
-            // When an automatic interval run was delayed past its planned fire time (e.g. sleep
-            // or maxConcurrentRuns backlog drain) and finished quickly, realign to its original
-            // createdAt phase at least intervalMs/2 ahead so drained tasks re-stagger instead of
-            // locking into a permanent thundering herd.
-            const delayedByBacklog =
-              source === 'automatic' &&
-              plannedFireAt !== undefined &&
-              scheduledIntervalMs === intervalMs &&
-              firedAt - plannedFireAt >= OVERDUE_PHASE_PRESERVE_MS &&
-              finishedAt - firedAt < intervalMs / 2;
-            nextAt = delayedByBacklog
-              ? nextIntervalFire(
-                  current.createdAt <= finishedAt ? current.createdAt : plannedFireAt,
-                  intervalMs,
-                  finishedAt + Math.floor(intervalMs / 2),
-                )
-              : finishedAt + intervalMs;
-          } else {
-            nextAt = nextCronOrMonthlyFire(current.cronExpr, finishedAt, current.timezone);
+          // Concurrent schedules advance nextFireAt at claim time; finishing one run must
+          // not overwrite an already-advanced future slot. Only fill when missing.
+          if (!isConcurrent || (!current.manual && current.nextFireAt === undefined)) {
+            let nextAt: number;
+            if (current.intervalMs !== undefined) {
+              const intervalMs = current.intervalMs;
+              // When an automatic interval run was delayed past its planned fire time (e.g. sleep
+              // or maxConcurrentRuns backlog drain) and finished quickly, realign to its original
+              // createdAt phase at least intervalMs/2 ahead so drained tasks re-stagger instead of
+              // locking into a permanent thundering herd.
+              const delayedByBacklog =
+                source === 'automatic' &&
+                plannedFireAt !== undefined &&
+                scheduledIntervalMs === intervalMs &&
+                firedAt - plannedFireAt >= OVERDUE_PHASE_PRESERVE_MS &&
+                finishedAt - firedAt < intervalMs / 2;
+              nextAt = delayedByBacklog
+                ? nextIntervalFire(
+                    current.createdAt <= finishedAt ? current.createdAt : plannedFireAt,
+                    intervalMs,
+                    finishedAt + Math.floor(intervalMs / 2),
+                  )
+                : finishedAt + intervalMs;
+            } else {
+              nextAt = nextCronOrMonthlyFire(current.cronExpr, finishedAt, current.timezone);
+            }
+            patch.nextFireAt = beforeDeadline(current, nextAt);
           }
-          patch.nextFireAt = beforeDeadline(current, nextAt);
         } else if (current.status !== 'paused') {
           patch.status = 'expired';
           patch.nextFireAt = undefined;
@@ -2542,7 +2602,8 @@ export class Scheduler extends EventEmitter {
     const automaticRunNow = Boolean(
       options?.webhook || (options?.deferToCaller && options?.trigger?.source === 'pr-status'),
     );
-    if (automaticRunNow && (this.inflightByschedule.has(id)
+    const perScheduleMax = effectiveScheduleMaxConcurrency(this.activeSchedules.get(id));
+    if (automaticRunNow && (this.countInflightForSchedule(id) >= perScheduleMax
       || this.countSlotsInUse() >= this.maxConcurrentRuns)) return { runId, deferred: true };
     this.beginInflightAttempt({
       scheduleId: id,
@@ -2978,6 +3039,7 @@ export class Scheduler extends EventEmitter {
       (!input.targetSessionId && !input.useWorktree && !(input.workingDir ?? '').trim()
         ? 'dialogue'
         : 'project');
+    const normalizedMaxConcurrency = normalizeScheduleMaxConcurrency(input.maxConcurrency);
     const schedule: Schedule = {
       id,
       ...input,
@@ -2995,6 +3057,7 @@ export class Scheduler extends EventEmitter {
       scriptConfig: normalizeScriptConfig(input.scriptConfig),
       manual,
       persistentSession: input.persistentSession ?? false,
+      maxConcurrency: normalizedMaxConcurrency,
       // A missing choice may be a reminder, even when a pre-run hook gates delivery.
       // Only a caller that knows this is a check may opt into quiet reporting.
       silentWhenIdle: input.silentWhenIdle ?? false,
@@ -3004,6 +3067,7 @@ export class Scheduler extends EventEmitter {
       updatedAt: now,
       nextFireAt: hasExpired(input, now) ? undefined : beforeDeadline(input, firstFireAt),
     };
+    if (schedule.maxConcurrency === undefined) delete schedule.maxConcurrency;
     validateScheduleExecutionShape(schedule);
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
@@ -3141,7 +3205,11 @@ export class Scheduler extends EventEmitter {
     } else if ((patch as { agentDeviceId?: string | null }).agentDeviceId === null) {
       updates.agentDeviceId = undefined;
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'maxConcurrency')) {
+      updates.maxConcurrency = normalizeScheduleMaxConcurrency(patch.maxConcurrency);
+    }
     const candidate: Schedule = { ...existing, ...updates };
+    if (candidate.maxConcurrency === undefined) delete candidate.maxConcurrency;
     validateScheduleExecutionShape(
       candidate,
       {
@@ -3183,8 +3251,16 @@ export class Scheduler extends EventEmitter {
     //   - manual:false 且 触发字段没动 → nextFireAt 保留（避免 update 副作用）
     // intervalMs 按「key 是否在场」判定而不是「值是否 undefined」：显式清空
     // （key 在、值 undefined）同样是触发字段变化，必须重算回 cron 槽位。
+    const concurrencyExpandedWhileUnscheduled =
+      effectiveScheduleMaxConcurrency(candidate) > 1 &&
+      effectiveScheduleMaxConcurrency(existing) <= 1 &&
+      candidate.status === 'active' &&
+      candidate.recurring &&
+      !candidate.manual &&
+      existing.nextFireAt === undefined;
     const needsRecompute =
-      (expiryChanged && existing.nextFireAt === undefined && !this.inflightByschedule.has(id)) ||
+      (expiryChanged && existing.nextFireAt === undefined && this.countInflightForSchedule(id) < effectiveScheduleMaxConcurrency(candidate)) ||
+      concurrencyExpandedWhileUnscheduled ||
       patch.cronExpr !== undefined ||
       patch.timezone !== undefined ||
       patch.manual !== undefined ||
@@ -3214,7 +3290,9 @@ export class Scheduler extends EventEmitter {
         patch.timezone !== undefined ||
         patch.manual === false ||
         intervalKeyPresent ||
-        shouldReactivateExpired || expiryChanged
+        shouldReactivateExpired ||
+        expiryChanged ||
+        concurrencyExpandedWhileUnscheduled
       ) {
         // intervalMs 模式：把"修改"视作冷启动，从 now 起新一轮 N 倒计时。
         // cron 模式：照旧从 now 找下一个壁钟槽位。
@@ -3237,6 +3315,7 @@ export class Scheduler extends EventEmitter {
     // Do not reuse scheduling or validation decisions after a concurrent write.
     // A deleted row or stale approval guard is rejected by the fresh read.
     if (!updated) return this.updateUnlocked(id, patch, expected);
+    this.bumpScheduleLifecycleSeq(id);
     this.refreshAutomaticDispatchSchedules(updated);
     if (updated.status === 'active') {
       this.activeSchedules.set(id, this.keepInvalidScheduleQuarantined(updated, now));
@@ -3325,6 +3404,7 @@ export class Scheduler extends EventEmitter {
     this.invalidateReplanWriteReceipts(id);
     this.invalidScheduleIds.delete(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
+    this.bumpScheduleLifecycleSeq(id);
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
     this.emitScheduleChanged(id, updated);
@@ -3369,6 +3449,7 @@ export class Scheduler extends EventEmitter {
     this.invalidateReplanWriteReceipts(id);
     this.invalidScheduleIds.delete(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
+    this.bumpScheduleLifecycleSeq(id);
     if (updated.status === 'active') this.activeSchedules.set(id, updated);
     else this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
@@ -3444,6 +3525,7 @@ export class Scheduler extends EventEmitter {
     this.pendingReplans.delete(id);
     this.replanLatestIssue.delete(id);
     this.replanWriteReceipts.delete(id);
+    this.bumpScheduleLifecycleSeq(id);
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
     this.emitScheduleChanged(id, schedule);
@@ -3525,6 +3607,18 @@ export class Scheduler extends EventEmitter {
 
   getInflightCount(id: string): number {
     return this.inflightByschedule.get(id)?.size ?? 0;
+  }
+
+  private countInflightForSchedule(scheduleId: string): number {
+    let count = 0;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (attempt.scheduleId === scheduleId && attempt.phase !== 'cancelling') count += 1;
+    }
+    return count;
+  }
+
+  private bumpScheduleLifecycleSeq(scheduleId: string): void {
+    this.scheduleLifecycleSeq.set(scheduleId, (this.scheduleLifecycleSeq.get(scheduleId) ?? 0) + 1);
   }
 
   /**
@@ -3695,7 +3789,7 @@ export class Scheduler extends EventEmitter {
       // 实例执行)→ 不抢排,等执行方 fireOne 收口时按 recurring 语义重排。
       // 必须用无上限的状态查询:listRuns 带展示上限,活跃 claim run 被更新的
       // runNow/终态行挤出窗口会漏判并误补排(codex review P2)。
-      if (await this.storage.hasRunningRuns(scheduleId)) return;
+      if (effectiveScheduleMaxConcurrency(schedule) <= 1 && await this.storage.hasRunningRuns(scheduleId)) return;
       if (await this.hasUnfinishedOnceClaim(schedule)) return;
       // manual / 已消耗的一次性任务 computeNextFireAt 返回 undefined → 与 start()
       // 归一同款:保持无排期,不强行续命。

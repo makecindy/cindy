@@ -19669,7 +19669,8 @@
         "deleteAutomation": "Automatisierung löschen"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Plugin-Ereignis"
+      "tagPluginEvent": "Plugin-Ereignis",
+      "concurrencyTooltip": "{{running}}/{{max}} parallele Läufe aktiv"
     },
     "detail": {
       "manualTrigger": "Manueller Auslöser",
@@ -19683,7 +19684,9 @@
         "pause": "Pausieren",
         "deleteAutomation": "Automatisierung löschen"
       },
-      "openWorkdirFailed": "Ordner konnte nicht geöffnet werden"
+      "openWorkdirFailed": "Ordner konnte nicht geöffnet werden",
+      "concurrency": "Bis zu {{max}} parallel",
+      "concurrencyRunning": "{{running}}/{{max}} aktiv"
     },
     "runs": {
       "boundPluginEngineRecovery": "Die Automatisierung konnte nicht mit der Plug-in-Engine ausgeführt werden. Öffne die Fehlerdetails, um den Grund zu prüfen.",
@@ -20144,7 +20147,12 @@
         "timed": "Zeitgesteuert",
         "event": "Ereignis"
       },
-      "runSettings": "Ausführungseinstellungen"
+      "runSettings": "Ausführungseinstellungen",
+      "maxConcurrency": {
+        "label": "Max. Parallelität",
+        "serialOption": "1 (Seriell)",
+        "hint": "Maximale parallele Läufe (1–{{max}}), zusätzlich begrenzt durch das Gerätelimit"
+      }
     },
     "chips": {
       "selectProject": "Projekt auswählen",

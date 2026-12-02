@@ -19581,7 +19581,8 @@
         "deleteAutomation": "자동화 삭제"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "플러그인 이벤트"
+      "tagPluginEvent": "플러그인 이벤트",
+      "concurrencyTooltip": "{{running}}/{{max}}개 동시 실행 중"
     },
     "detail": {
       "manualTrigger": "수동 트리거",
@@ -19595,7 +19596,9 @@
         "pause": "일시 중지",
         "deleteAutomation": "자동화 삭제"
       },
-      "openWorkdirFailed": "폴더를 열지 못했습니다"
+      "openWorkdirFailed": "폴더를 열지 못했습니다",
+      "concurrency": "최대 {{max}} 동시 실행",
+      "concurrencyRunning": "실행 중 {{running}}/{{max}}"
     },
     "runs": {
       "boundPluginEngineRecovery": "플러그인 엔진으로 자동화를 실행할 수 없습니다. 오류 세부 정보를 열어 원인을 확인하세요.",
@@ -20056,7 +20059,12 @@
         "timed": "예약 실행",
         "event": "이벤트"
       },
-      "runSettings": "실행 설정"
+      "runSettings": "실행 설정",
+      "maxConcurrency": {
+        "label": "최대 동시 실행",
+        "serialOption": "1(순차)",
+        "hint": "동시에 실행할 수 있는 독립 작업 상한(1–{{max}}). 기기 전체 동시 실행 제한도 함께 적용됩니다"
+      }
     },
     "chips": {
       "selectProject": "프로젝트 선택",

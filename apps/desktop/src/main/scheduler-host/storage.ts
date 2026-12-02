@@ -566,7 +566,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     // All ordinary scheduling writes invalidate prior replan receipts, including
     // pause/resume into the same slot. Metadata edits preserve their generation.
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
-      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt', 'maxConcurrency'].some(key => Object.hasOwn(patch, key));
     const setObj = {
       ...schedulePatchToRow(patch),
       ...(changesScheduling && mode !== 'replan' ? {
@@ -646,16 +646,32 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
    * 本进程拿走)。两个进程同时到点只会有一个 UPDATE 命中行;另一个 changes=0
    * → 返回 null,引擎据此放弃本次触发。原子性由 SQLite 单语句写锁保证。
    */
-  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+  async claimDueFire(
+    id: string,
+    expectedNextFireAt: number,
+    expectedUpdatedAt?: number,
+    options?: { nextFireAt?: number | null; lastFiredAt?: number },
+  ): Promise<Schedule | null> {
     const db = this.getDb();
     // ⚠️ 写操作要读 changes 必须显式 .run():主进程的 db 实际是 drizzleProxy
     // (worker RPC 代理),隐式 await(then → executeAll)对非 SELECT 会丢弃写结果
     // 返回 [],changes 永远是 undefined;只有 .run() 终结符透传 worker 返回的
     // { changes, lastInsertRowid }。真 better-sqlite3 drizzle 下 .run() 同样返回
     // RunResult,两种环境形状一致。本文件其余读 changes 处同此约束。
+    const nextFireAtAfterClaim =
+      options && Object.hasOwn(options, 'nextFireAt')
+        ? (options.nextFireAt ?? null)
+        : null;
+    const setObj: Record<string, unknown> = {
+      nextFireAt: nextFireAtAfterClaim,
+      scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
+    };
+    if (options?.lastFiredAt !== undefined) {
+      setObj.lastFiredAt = sql`MAX(COALESCE(${schedules.lastFiredAt}, ${options.lastFiredAt}), ${options.lastFiredAt})`;
+    }
     const result = await db
       .update(schedules)
-      .set({ nextFireAt: null, scheduleRevision: sql`${schedules.scheduleRevision} + 1` })
+      .set(setObj)
       .where(
         and(
           eq(schedules.id, id),

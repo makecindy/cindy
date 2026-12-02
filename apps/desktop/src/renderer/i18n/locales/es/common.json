@@ -19864,7 +19864,8 @@
         "deleteAutomation": "Eliminar automatización"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Evento de complemento"
+      "tagPluginEvent": "Evento de complemento",
+      "concurrencyTooltip": "{{running}}/{{max}} ejecuciones concurrentes activas"
     },
     "detail": {
       "manualTrigger": "Activación manual",
@@ -19878,7 +19879,9 @@
         "pause": "Pausar",
         "deleteAutomation": "Eliminar automatización"
       },
-      "openWorkdirFailed": "No se pudo abrir la carpeta"
+      "openWorkdirFailed": "No se pudo abrir la carpeta",
+      "concurrency": "Hasta {{max}} en paralelo",
+      "concurrencyRunning": "{{running}}/{{max}} en curso"
     },
     "runs": {
       "boundPluginEngineRecovery": "La automatización no pudo ejecutarse con el motor de complemento. Abre los detalles del error para consultar el motivo.",
@@ -20339,7 +20342,12 @@
         "timed": "Programado",
         "event": "Evento"
       },
-      "runSettings": "Ajustes de ejecución"
+      "runSettings": "Ajustes de ejecución",
+      "maxConcurrency": {
+        "label": "Concurrencia máx.",
+        "serialOption": "1 (Secuencial)",
+        "hint": "Máximo de ejecuciones en paralelo (1–{{max}}), sujeto también al límite global del dispositivo"
+      }
     },
     "chips": {
       "selectProject": "Seleccionar proyecto",

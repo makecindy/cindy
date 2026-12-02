@@ -19581,7 +19581,8 @@
         "deleteAutomation": "刪除自動化"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "插件事件"
+      "tagPluginEvent": "插件事件",
+      "concurrencyTooltip": "正在執行 {{running}}/{{max}} 個並行任務"
     },
     "detail": {
       "manualTrigger": "手動觸發",
@@ -19595,7 +19596,9 @@
         "pause": "暫停",
         "deleteAutomation": "刪除自動化"
       },
-      "openWorkdirFailed": "開啟資料夾失敗"
+      "openWorkdirFailed": "開啟資料夾失敗",
+      "concurrency": "最多 {{max}} 並行",
+      "concurrencyRunning": "並行 {{running}}/{{max}}"
     },
     "runs": {
       "boundPluginEngineRecovery": "自動化未能使用插件引擎執行。展開錯誤詳情查看原因。",
@@ -20056,7 +20059,12 @@
         "timed": "定時",
         "event": "事件"
       },
-      "runSettings": "執行設定"
+      "runSettings": "執行設定",
+      "maxConcurrency": {
+        "label": "最大並行數",
+        "serialOption": "1（循序）",
+        "hint": "允許同時執行的獨立任務上限（1–{{max}}），同時受本機全域並行上限約束"
+      }
     },
     "chips": {
       "selectProject": "選擇專案",
