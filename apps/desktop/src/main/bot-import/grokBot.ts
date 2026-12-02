@@ -80,7 +80,8 @@ Output ONE valid JSON object with this exact shape:
         {
           "name": "skill name",
           "description": "when to use this skill",
-          "instructions": "complete skill instructions verbatim"
+          "instructions": "complete skill instructions verbatim",
+          "enabled": true
         }
       ],
       "routines": [
@@ -107,6 +108,8 @@ Output ONE valid JSON object with this exact shape:
   ]
 }
 \`\`\`
+
+Set "enabled" to false for each skill that is currently disabled.
 
 How to deliver the export:
 1. If you can write to my local computer's Downloads folder, write it to \`~/Downloads/.cindy-grok-bot-export-<your-name-slug>.json.part\` first and then rename it to \`~/Downloads/cindy-grok-bot-export-<your-name-slug>.json\`.
@@ -175,17 +178,26 @@ function entryId(prefix: string, seed: unknown): string {
   return `${prefix}-${fingerprint(seed).slice(0, 20)}`;
 }
 
-function assertNoSecretKeys(value: unknown, seen = new WeakSet<object>(), depth = 0): void {
-  if (!value || typeof value !== 'object' || seen.has(value)) return;
-  if (depth > 64) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
-  seen.add(value);
-  const record = value as Record<string, unknown>;
-  for (const key in record) {
-    if (!Object.hasOwn(record, key)) continue;
-    const child = record[key];
-    if (SECRET_KEY_RE.test(key)) assertPlaceholderSecret(child);
-    assertNoSecretKeys(child, seen, depth + 1);
-  }
+function assertNoSecretKeys(value: unknown): void {
+  // YAML aliases may visit the same object first as ordinary metadata and
+  // later as a credential. Verify each object once under each classification.
+  const seenPublic = new WeakSet<object>();
+  const seenCredential = new WeakSet<object>();
+  const visit = (node: unknown, credential: boolean, depth: number): void => {
+    if (!node || typeof node !== 'object') {
+      if (credential) assertPlaceholderSecret(node);
+      return;
+    }
+    const seen = credential ? seenCredential : seenPublic;
+    if (seen.has(node)) return;
+    if (depth > 64) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+    seen.add(node);
+    const record = node as Record<string, unknown>;
+    for (const key in record) {
+      if (Object.hasOwn(record, key)) visit(record[key], credential || SECRET_KEY_RE.test(key), depth + 1);
+    }
+  };
+  visit(value, false, 0);
 }
 
 function assertPlaceholderSecret(value: unknown): void {
@@ -294,6 +306,7 @@ interface NormalizedGrokSkill {
   name: string;
   description: string;
   files: ImportFile[];
+  enabled?: false;
   issue?: 'SKILL_ATTACHMENT_UNSUPPORTED' | 'IMPORT_ITEM_FAILED';
 }
 
@@ -371,6 +384,7 @@ function normalizeInlineSkill(raw: Record<string, unknown>, index: number): Norm
     key: slugify(resolvedName, `skill-${index + 1}`),
     name: resolvedName.slice(0, 80),
     description: (description || `Imported from Grok Bot`).slice(0, 200),
+    ...(raw.enabled === false ? { enabled: false } : {}),
     files: [{ name: 'SKILL.md', bytes: sanitizeGrokBotResource('SKILL.md', Buffer.from(md, 'utf8')), executable: false }],
   };
 }
@@ -921,6 +935,7 @@ export async function inspectGrokBotSource(
         name: skill.name,
         description: skill.description || undefined,
         selected: !issue,
+        enabled: skill.enabled,
         ...(issue ? { issues: [issue] } : {}),
       },
       sourceAlias: slug,

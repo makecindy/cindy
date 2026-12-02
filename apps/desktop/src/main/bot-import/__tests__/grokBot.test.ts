@@ -39,7 +39,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
       instructions,
       memories: Array.from({ length: 201 }, (_, i) => `Memory ${i}`),
       user_facts: ['Prefers concise reports'],
-      skills: ['release-check', 'release check', 'release-check-2'].map(name => ({ name })),
+      skills: [{ name: 'release-check', enabled: false }, { name: 'release check' }, { name: 'release-check-2' }],
       routines: Array.from({ length: 65 }, (_, i) => ({ name: `Routine ${i}` })),
     }));
     const snapshot = await inspectGrokBotSource(sources[0]!);
@@ -50,11 +50,15 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     const skills = snapshot.items.filter(item => item.view.category === 'skills');
     expect(new Set(skills.map(item => item.view.id)).size).toBe(3);
     expect(new Set(skills.map(item => item.sourceAlias)).size).toBe(3);
+    // Still selected for migration, but Host writes the Skill to the disabled directory.
+    expect(skills[0]?.view).toMatchObject({ selected: true, enabled: false });
+    expect(skills[0]?.files?.[0]?.name).toBe('SKILL.md');
   });
 
   // Unit, PR #14873: a regular ZIP in a small shared read budget must fail
   // without consuming the budget for other sources. Manifest checks alone
   // cannot protect Skill configuration which is stored in separate entries.
+  // A deeply nested scalar still belongs to the outer credential field.
   it('rejects opaque credential fields in skill attachments and refunds rejected reads', async () => {
     const zip = new JSZip();
     zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
@@ -62,6 +66,15 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     zip.file('report/config.json', JSON.stringify({ api_key: 'opaque-fixture-value' }));
     const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     await expect(parseGrokBotExportBuffer('export.zip', bytes)).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+
+    zip.remove('report/config.json');
+    zip.file('report/config.yaml', 'metadata: &credential\n  entries:\n    - value: fixture-value\napi_key: *credential\n');
+    await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
+      .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+    zip.remove('report/config.yaml');
+    zip.file('report/config.json', JSON.stringify({ api_key: { entries: ['placeholder'] } }));
+    const safe = await parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' }));
+    expect(safe[0]?.skills[0]?.files.some(file => file.name === 'config.json')).toBe(true);
 
     const budget = createImportBudget(350);
     await expect(parseGrokBotExportBuffer('export.zip', bytes, budget)).rejects.toMatchObject({ code: 'SOURCE_SNAPSHOT_TOO_LARGE' });
