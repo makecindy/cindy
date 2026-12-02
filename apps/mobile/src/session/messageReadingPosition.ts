@@ -1,7 +1,21 @@
+import { bookmarkHistoryReadingTail, historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { MobileHistoryAnchor } from './messageHistoryAnchor';
 
-export type MessageReadingPosition = { anchor: MobileHistoryAnchor | null; atEnd: boolean };
+export type MessageReadingPosition = {
+  anchor: MobileHistoryAnchor | null;
+  atEnd: boolean;
+  /** Source endpoint when the viewport was saved, independent of loaded details. */
+  readingTail?: HistoryReadingTail;
+};
+
+export function shouldRestoreMobileReadingPosition(
+  saved: MessageReadingPosition | undefined,
+  currentTail: HistoryReadingTail | undefined,
+): boolean {
+  if (!saved || saved.atEnd || !saved.anchor) return false;
+  return !historyReadingTailChanged(saved.readingTail, currentTail);
+}
 let owner = getMobileAuthOwner();
 const positions = new Map<string, { device: string; session: string; value?: MessageReadingPosition }>();
 
@@ -17,7 +31,11 @@ export function messageReadingPosition(device: string, session: string) {
   const current = () => capturedOwner === getMobileAuthOwner() && positions.get(key) === entry;
   return {
     read: () => current() ? entry.value : undefined,
-    write: (value: MessageReadingPosition) => { if (current()) entry.value = value; },
+    write: (value: MessageReadingPosition) => {
+      if (!current()) return;
+      const tail = value.readingTail;
+      entry.value = tail?.hasEarlier ? { ...value, readingTail: bookmarkHistoryReadingTail(tail) } : value;
+    },
   };
 }
 

@@ -79,6 +79,35 @@ async function mount(onSelect=vi.fn(async()=>true),extra: Record<string, unknown
   }
   return {onSelect,onClose};
 }
+// Unit: a folded provider must be usable without enabling it. The quick controls stage a
+// single complete selection; a failed write leaves the editable choice on the same sheet.
+it('searches and previews a folded source then applies its complete configuration', async () => {
+  const hidden = { ...test.entries[0], providerId: 'studio', displayName: 'Studio Reasoning' };
+  test.entries.push(hidden);
+  const onSelect = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const { onClose } = await mount(onSelect, { providers: [
+    { id: 'account', name: 'Provider', connected: true, models: {} },
+    { id: 'studio', name: 'Studio', connected: true, hidden: true, models: {} },
+  ] });
+  expect(test.view.otherModels).toMatchObject({ count: 1, expanded: false, groups: [] });
+  expect(test.view.filters.map((f: any) => f.id)).not.toContain('studio');
+  await act(async () => test.view.onQuery('Studio'));
+  expect(test.view.otherModels.expanded).toBe(true);
+  await act(async () => test.view.onQuery(''));
+  await act(async () => test.view.otherModels.onToggle());
+  await act(async () => test.view.quick.onToggle());
+  const folded = test.view.otherModels.groups[0].rows[0];
+  await act(async () => test.view.onSelect(folded));
+  await act(async () => test.view.quick.onEffort('high'));
+  await act(async () => test.view.quick.onFast(true));
+  expect(onSelect).not.toHaveBeenCalled();
+  await act(async () => test.view.quick.onApply());
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => test.view.quick.onApply());
+  expect(onSelect).toHaveBeenLastCalledWith({ ...folded.config, effort: 'high', fast: true }, { deviceId: null });
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(test.save).not.toHaveBeenCalled();
+});
 it('keeps the sheet and preferences unchanged after cancelled selection',async()=>{
   const {onClose}=await mount(vi.fn(async()=>false));
   await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
@@ -281,16 +310,16 @@ it('adjusts effort and speed from the row end without selecting the row or closi
   const {onSelect,onClose}=await mount(undefined,{modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort,setFast}});
   const rows=test.view.groups.flatMap((group:any)=>group.rows);
   const row=(modelId:string,favorite=false)=>rows.find((item:any)=>item.entry.modelId===modelId&&!!item.favorite===favorite);
-  expect(test.view.quick.optionsOf(row('model'))).toEqual({efforts:['medium','high'],recommendedEffort:'medium',speeds:['standard','fast']});
-  expect(test.view.quick.optionsOf(row('other')).speeds).toEqual(['standard','fast','ultrafast']);
-  expect(test.view.quick.optionsOf(row('fixed'))).toBeNull();
-  expect(test.view.quick.optionsOf(row('model',true))).toBeNull();
+  expect(test.view.rowQuick.optionsOf(row('model'))).toEqual({efforts:['medium','high'],recommendedEffort:'medium',speeds:['standard','fast']});
+  expect(test.view.rowQuick.optionsOf(row('other')).speeds).toEqual(['standard','fast','ultrafast']);
+  expect(test.view.rowQuick.optionsOf(row('fixed'))).toBeNull();
+  expect(test.view.rowQuick.optionsOf(row('model',true))).toBeNull();
   // 别的行：只改那一行的预设，不向任务提交。
-  await act(async()=>test.view.quick.onChange(row('other'),{...row('other').config,effort:'high'}));
+  await act(async()=>test.view.rowQuick.onChange(row('other'),{...row('other').config,effort:'high'}));
   expect(onSelect).not.toHaveBeenCalled();
   expect(setEffort).toHaveBeenCalledWith('codex','account','codex/other','high');
   // 正在用的那一行：直接生效，面板留着。
-  await act(async()=>test.view.quick.onChange(row('model'),{...row('model').config,fast:true}));
+  await act(async()=>test.view.rowQuick.onChange(row('model'),{...row('model').config,fast:true}));
   expect(onSelect).toHaveBeenCalledWith({providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:true});
   expect(setFast).toHaveBeenCalledWith('codex','account','codex/model',true);
   expect(onClose).not.toHaveBeenCalled();
