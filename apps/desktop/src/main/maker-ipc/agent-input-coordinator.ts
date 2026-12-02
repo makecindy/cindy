@@ -2543,7 +2543,7 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       });
     }
-    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state);
+    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
     // —— queue-head recovery 解锁(2026-08 事故复盘)——
     // queue-head recovery 表示队首消息从未跨过 accepted 边界(派发前失败 /
     // cancelled-before-dispatch)。getDrainableHead 见 recovery 即返回 null,
@@ -2695,7 +2695,7 @@ export class AgentInputCoordinator {
     // 放弃 active-turn retry,让 /compact 在真实 dispatch boundary 空闲时立即执行,
     // 仍忙时则进入 pendingCompacts。queue-head recovery 表示消息从未受理且仍在
     // 队首,不能越过它静默改变顺序,继续保留原阻塞语义。
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(state, !getDeviceLinkInvokeContext()?.sharedTask);
     if (state.recovery) {
       log.info('compact ignored while dispatch boundary is busy', { sessionId });
       state.error = 'Cannot compact while the session is busy';
@@ -4593,7 +4593,7 @@ export class AgentInputCoordinator {
     state.queueInteractionLocks = toggleList(state.queueInteractionLocks, lock, true);
     this.cancelPreparedAutoResume(sessionId, state);
     state.unsentInputs.delete(item.clientId);
-    this.clearTurnRecoveryForNewInput(state);
+    this.clearTurnRecoveryForNewInput(state, !getDeviceLinkInvokeContext()?.sharedTask);
     const recovery = state.recovery;
     if (recovery?.kind === 'queue-head' && !this.accountWaits.has(recovery)) {
       this.retireFailedQueueHead(sessionId, state, recovery.clientId);
@@ -8214,7 +8214,7 @@ export class AgentInputCoordinator {
       this.deps.onUserEnqueue?.(sessionId);
       this.deps.previewQueuedUserTurn?.(sessionId, item);
     }
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(state, this.isOwnerTakeoverInput(item));
     this.clearErrorUnlessQueueHeadBlocked(state, item.clientId);
     state.queuePaused = false;
     this.clearSteeringMarker(state, item.clientId);
@@ -8547,11 +8547,19 @@ export class AgentInputCoordinator {
     });
   }
 
-  private clearTurnRecoveryForNewInput(state: SessionInputState): void {
+  private isOwnerTakeoverInput(item: AgentInputQueuedMessage): boolean {
+    return !isAutomaticOriginItem(item)
+      && !item.autoResume
+      && !item.clientId.startsWith('plugin-task:')
+      && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) })
+      && !getDeviceLinkInvokeContext()?.sharedTask;
+  }
+
+  private clearTurnRecoveryForNewInput(state: SessionInputState, revokeOwnerFailover = false): void {
     state.autoResumePending = null;
     state.autoResumeAttemptToken = null;
     markPendingTerminalSupersededByUser(state.activeTurn);
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(state, revokeOwnerFailover);
     this.clearErrorUnlessQueueHeadBlocked(state);
   }
 
@@ -8593,9 +8601,10 @@ export class AgentInputCoordinator {
    * 新消息是对会话现状的明确表态,三类来源一视同仁(2026-07-13 拍板口径
    * "上一条消息失败了 → 新消息 = 不重试",Stop/派发失败同属"没执行成功")。
    */
-  private abandonActiveTurnRecoveryForUserAction(state: SessionInputState): void {
-    this.revokeOwnerManualCompanionFailover(state);
+  private abandonActiveTurnRecoveryForUserAction(state: SessionInputState, revokeOwnerFailover = false): void {
+    if (revokeOwnerFailover) this.revokeOwnerManualCompanionFailover(state);
     if (state.recovery?.kind !== 'active-turn') return;
+    this.ownerManualCompanionFailoverItems.delete(state.recovery.item);
     state.workerRecoveryAbandonment += 1;
     state.error = null;
     clearErrorProjectionSignals(state);

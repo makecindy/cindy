@@ -21016,6 +21016,7 @@ describe('provider group computer switch hold', () => {
     'new owner input while retry active',
     'new owner input while retry queued',
     'updateQueuedWorkingDir preserves failover eligibility',
+    'unattended queue traffic preserves confirmed retry',
   ] as const)('companion manual-retry failover enforces boundary: %s', async scenario => {
     const sid = `companion-manual-boundary-${scenario.replace(/\s+/g, '-')}`;
     const forwardedOrigin = { kind: 'session' as const, senderSessionId: 'sender', displayText: 'forwarded' };
@@ -21241,6 +21242,34 @@ describe('provider group computer switch hold', () => {
       h.coordinator.setInteractionLock(sid, 'worktree-lock', false);
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(true);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(true);
+    } else if (scenario === 'unattended queue traffic preserves confirmed retry') {
+      h.coordinator.setInteractionLock(sid, 'traffic-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      // Unattended cross-task, Orca, and plugin traffic arriving while queued or active
+      // must NOT strip failover eligibility from the already owner-confirmed retry.
+      h.coordinator.enqueue(sid, makeItem('forwarded-later', 'later cross-task', {
+        origin: forwardedOrigin,
+        autoReviewUserText: forwardedReviewText,
+      }));
+      h.coordinator.enqueue(sid, makeItem('plugin-task:later', 'plugin ping', {
+        sourcePlugin: { pluginId: 'demo-plugin', name: 'Demo' },
+      }));
+      h.coordinator.setInteractionLock(sid, 'traffic-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.coordinator.enqueue(sid, makeItem('orca-later', 'orca report', {
+        origin: { kind: 'orca', teamId: 't1', senderRole: 'worker', displayText: 'orca' },
+      }));
+      await flush();
       h.setRunning(false);
       h.coordinator.onTurnEvent(sid, 'error', limitMessage);
       await flush();
