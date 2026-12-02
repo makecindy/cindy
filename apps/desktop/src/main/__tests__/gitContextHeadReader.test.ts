@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  mayBeInsideLinkedWorktree,
   parseHeadContent,
   readGitHead,
   resolveHeadLocation,
@@ -119,5 +120,40 @@ describe('resolveHeadLocation / readGitHead', () => {
   it('HEAD 文件缺失返回 null', async () => {
     fs.mkdirSync(path.join(tmpRoot, '.git'), { recursive: true });
     expect(await readGitHead(tmpRoot)).toBeNull();
+  });
+
+  // Regression (unit tier): pure-FS pre-check prevents sessionDirResolver from
+  // spawning `git` for non-git dirs and ordinary main checkouts on focus/switch.
+  it('mayBeInsideLinkedWorktree distinguishes non-git, main checkout, linked worktree, and GIT_DIR', async () => {
+    // Non-git directory -> false (no git spawn needed)
+    expect(await mayBeInsideLinkedWorktree(tmpRoot)).toBe(false);
+    // Missing directory -> false
+    expect(await mayBeInsideLinkedWorktree(path.join(tmpRoot, 'does-not-exist'))).toBe(false);
+
+    // Ordinary main checkout (.git directory) + nested subdir -> false
+    const mainRepo = path.join(tmpRoot, 'main-repo');
+    makeRepo(mainRepo, 'ref: refs/heads/main\n');
+    const nested = path.join(mainRepo, 'src', 'nested');
+    fs.mkdirSync(nested, { recursive: true });
+    expect(await mayBeInsideLinkedWorktree(mainRepo)).toBe(false);
+    expect(await mayBeInsideLinkedWorktree(nested)).toBe(false);
+
+    // Linked worktree (.git file) + nested subdir -> true (defer to detectCwd)
+    const wtDir = path.join(tmpRoot, 'wt-checkout');
+    const wtSub = path.join(wtDir, 'sub');
+    fs.mkdirSync(wtSub, { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${path.join(mainRepo, '.git', 'worktrees', 'wt1')}\n`);
+    expect(await mayBeInsideLinkedWorktree(wtDir)).toBe(true);
+    expect(await mayBeInsideLinkedWorktree(wtSub)).toBe(true);
+
+    // Custom GIT_DIR env -> conservatively true
+    const prevGitDir = process.env.GIT_DIR;
+    try {
+      process.env.GIT_DIR = path.join(mainRepo, '.git');
+      expect(await mayBeInsideLinkedWorktree(tmpRoot)).toBe(true);
+    } finally {
+      if (prevGitDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = prevGitDir;
+    }
   });
 });

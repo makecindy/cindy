@@ -187,6 +187,7 @@ async function createPackage(options?: {
   oversizedManifest?: boolean;
   lifecycleScript?: boolean;
   source?: string;
+  peerDependencies?: Record<string, string>;
 }): Promise<{
   root: string;
   source: string;
@@ -205,6 +206,7 @@ async function createPackage(options?: {
     version: '1.0.0',
     pi: { extensions: ['./extensions'], prompts },
     ...(options?.lifecycleScript ? { scripts: { postinstall: 'node generate.js' } } : {}),
+    ...(options?.peerDependencies ? { peerDependencies: options.peerDependencies } : {}),
   }));
   await fs.writeFile(path.join(root, 'extensions', 'index.ts'), `
     export default function setup(pi: any) {
@@ -5750,7 +5752,10 @@ describe('Pi package executable-code boundary', () => {
   });
 
   it('keeps completed list and compatibility stages ok when manifest entries exceed the limit', async () => {
-    await createPackage({ oversizedManifest: true });
+    await createPackage({
+      oversizedManifest: true,
+      peerDependencies: { '@mariozechner/pi-coding-agent': '>=0.1.0' },
+    });
     const store = await import('../pi-package-store.js');
     await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
     await store.listPiPackages(); // Drain optional cache persistence before cleanup.
@@ -5765,6 +5770,33 @@ describe('Pi package executable-code boundary', () => {
       { stage: 'package-fingerprint', status: 'skipped' },
       { stage: 'package-snapshot', status: 'skipped' },
     ]);
+  });
+
+  // Regression (unit tier): Windows perf report CN-FFWA-VSGT — packages without
+  // Pi runtime peerDependencies must not spawn `pi --version`, concurrent
+  // read-only `pi list` probes coalesce into one spawn, and fingerprinting
+  // small files must size read buffers to each file rather than 256 KiB each.
+  it('avoids redundant pi --version spawns, coalesces concurrent list probes, and bounds small-file fingerprint buffers', async () => {
+    const { root } = await createPackage();
+    await fs.writeFile(path.join(root, 'empty.txt'), '');
+    await fs.writeFile(path.join(root, 'tiny.txt'), 'hello');
+    const store = await import('../pi-package-store.js');
+
+    const allocSpy = vi.spyOn(Buffer, 'allocUnsafe');
+    try {
+      const [listed, nativePaths] = await Promise.all([
+        store.listPiPackages(),
+        store.resolveManagedPiNativePackagePaths(),
+      ]);
+      expect(listed.available).toBe(true);
+      expect(nativePaths).toEqual([root]);
+      expect(runtime.spawns.filter(({ args }) => args[0] === 'list')).toHaveLength(1);
+      expect(runtime.spawns.some(({ args }) => args.includes('--version'))).toBe(false);
+      // None of the tiny fixture files (< 1 KiB) should trigger a 256 KiB allocUnsafe.
+      expect(allocSpy.mock.calls.some(([size]) => size >= 256 * 1024)).toBe(false);
+    } finally {
+      allocSpy.mockRestore();
+    }
   });
 
   it('marks only the list stage degraded when package listing fails before inspection', async () => {

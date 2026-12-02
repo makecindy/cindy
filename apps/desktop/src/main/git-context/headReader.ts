@@ -16,6 +16,7 @@
 
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { realpathWorkingDirectory } from '../workdir-probe-host/index.js';
 
 /** 当前 HEAD 指向的解析结果。 */
 export interface GitHeadInfo {
@@ -84,6 +85,58 @@ export function parseHeadContent(content: string): GitHeadInfo | null {
     return { kind: 'detached', branch: null, shortSha: line.slice(0, 8) };
   }
   return null;
+}
+
+/**
+ * 纯文件系统快速预判:目录是否有可能位于 linked worktree 内。
+ *
+ * Git 的 linked worktree 顶层必然是一个 `.git` 文件(`gitdir: ...`),而非 `.git` 目录。
+ * 非 git 目录(沿物理祖先未见 `.git`)或普通主仓(最近祖先 `.git` 是目录)绝不可能是
+ * linked worktree,可直接返回 false,避免在焦点切换 / 会话切换 / 轮询路径上无谓 spawn
+ * `git`(Windows 上 CreateProcessW 会同步阻塞主线程)。
+ * 遇到 `.git` 文件、自定义 GIT_DIR/GIT_WORK_TREE、符号链接 `.git` 或异常权限错误时
+ * 一律保守返回 true,交由权威 `detectCwd` 判定。
+ */
+export async function mayBeInsideLinkedWorktree(workdir: string): Promise<boolean> {
+  if (
+    process.env.GIT_DIR ||
+    process.env.GIT_WORK_TREE ||
+    process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM
+  ) {
+    return true;
+  }
+  let dir: string;
+  try {
+    // 复用受控并发与 5s 硬超时的 workdir-probe-host,避免卡死网络盘阻塞 libuv 线程池。
+    dir = await realpathWorkingDirectory(workdir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (
+      code === 'ENOENT' ||
+      code === 'ENOTDIR' ||
+      code === 'WORKDIR_PROBE_TIMEOUT' ||
+      code === 'WORKDIR_PROBE_UNAVAILABLE'
+    ) {
+      return false;
+    }
+    // EACCES/ELOOP 等非确定错误保守交由 detectCwd,不回退逻辑路径以免软链误判。
+    return true;
+  }
+  for (let i = 0; i < MAX_WALK_UP; i++) {
+    const dotGit = path.join(dir, '.git');
+    try {
+      const stat = await fs.lstat(dotGit);
+      if (stat.isDirectory()) return false;
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+  return true;
 }
 
 /**
