@@ -75,11 +75,13 @@ export async function writeRoutineAutomations(workingDir: string, routine: Routi
   options.assertCurrent?.();
   for (const automation of converted.automations) {
     options.assertCurrent?.();
+    const shouldPause = Boolean(options.paused || !automation.enabled);
     await loader.upsertSchedule(workingDir, automation.config, {
       keepUnreadable: true,
+      ...(shouldPause ? { paused: true } : {}),
       ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}),
     });
-    if (options.paused || !automation.enabled) {
+    if (shouldPause) {
       await (options.assertCurrent
         ? pauseProjectAutomationGuarded(workingDir, automation.config.id, options.assertCurrent)
         : pauseProjectAutomation(workingDir, automation.config.id));

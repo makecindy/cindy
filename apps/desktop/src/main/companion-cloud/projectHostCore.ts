@@ -122,13 +122,14 @@ export function createCompanionProjectIo(ports: {
       return configs.map(config => ({ config: config as unknown as { id: string } & Record<string, unknown>,
         paused: schedules.find(schedule => schedule.projectConfigId === config.id)?.status === 'paused' }));
     },
-    upsertAutomation: async (workingDir, config, assertCurrent) => {
+    upsertAutomation: async (workingDir, config, assertCurrent, options) => {
       assertCurrent?.();
       const loader = await ports.loader();
       assertCurrent?.();
       await loader.upsertSchedule(workingDir, config as unknown as ProjectScheduleConfig, {
         keepUnreadable: true,
         ...(assertCurrent ? { assertCurrent } : {}),
+        ...(options?.paused !== undefined ? { paused: options.paused } : {}),
       });
     },
     removeAutomation: async (workingDir, configId, assertCurrent) => {

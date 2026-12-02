@@ -302,7 +302,7 @@ export class ProjectAutomationLoader {
     workingDir: string,
     config: ProjectScheduleConfig,
     /** Host writers (a teammate's own automations) must not replace a file they cannot read whole. */
-    options: { keepUnreadable?: boolean; assertCurrent?: () => void } = {},
+    options: { keepUnreadable?: boolean; assertCurrent?: () => void; paused?: boolean } = {},
   ): Promise<ReconcileResult> {
     options.assertCurrent?.();
     return this.serializeProjectMutation(workingDir, () => this.upsertScheduleUnlocked(workingDir, config, options));
@@ -311,7 +311,7 @@ export class ProjectAutomationLoader {
   private async upsertScheduleUnlocked(
     workingDir: string,
     config: ProjectScheduleConfig,
-    options: { keepUnreadable?: boolean; assertCurrent?: () => void },
+    options: { keepUnreadable?: boolean; assertCurrent?: () => void; paused?: boolean },
   ): Promise<ReconcileResult> {
     options.assertCurrent?.();
     if (await this.deps.getTeammateProjectState?.(workingDirKey(workingDir)) === 'deleted') {
@@ -341,6 +341,15 @@ export class ProjectAutomationLoader {
     const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
     if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
     options.assertCurrent?.();
+    // Look up the current scheduler record first so that an existing active schedule that must
+    // arrive paused is paused BEFORE its definition is updated (safe direction first).
+    const current = (await this.projectSchedulesIn(workingDir))
+      .find((s) => s.projectConfigId === config.id);
+    options.assertCurrent?.();
+    if (options.paused === true && current && current.status === 'active') {
+      await this.deps.scheduler.pause(current.id);
+      options.assertCurrent?.();
+    }
     const next: ProjectAutomationsFile = {
       version: 1,
       schedules: [
@@ -350,17 +359,18 @@ export class ProjectAutomationLoader {
     };
     const writtenContent = await this.writeProjectAutomationsFile(workingDir, next, options.assertCurrent);
     // The save action approves this one definition, not unrelated repository data.
-    const current = (await this.projectSchedulesIn(workingDir))
-      .find((s) => s.projectConfigId === config.id);
     const inserted = current ? 0 : 1;
     const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
       this.deps.supportsDesktopNotification) ? 1 : 0;
     try {
       options.assertCurrent?.();
-      if (!current) await this.deps.scheduler.create(input);
-      else if (updated) await this.deps.scheduler.update(
-        current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
-      );
+      if (!current) {
+        await this.deps.scheduler.create(options.paused ? { ...input, initialPaused: true } : input);
+      } else if (updated) {
+        await this.deps.scheduler.update(
+          current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
+        );
+      }
     } catch (err) {
       // A rejected save (e.g. a model its computer cannot run) must not leave the rejected
       // choice in the project file while the saved automation keeps its old configuration.
@@ -390,19 +400,21 @@ export class ProjectAutomationLoader {
     if (!id.trim()) {
       throwInvalidParams('project schedule id is required');
     }
-    const read = await this.readProjectAutomationsFromDisk(workingDir);
-    options.assertCurrent?.();
-    if (read.kind === 'loaded') {
-      await this.writeProjectAutomationsFile(workingDir, {
-        version: 1, schedules: read.schedules.filter((item) => item.id !== id),
-      }, options.assertCurrent);
-    }
-    options.assertCurrent?.();
+    // Safe direction first: delete live scheduler records BEFORE updating schedules.json so an
+    // interrupted delete never leaves an active orphan schedule invisible to file-based replay.
     const selected = (await this.projectSchedulesIn(workingDir))
       .filter((s) => s.projectConfigId === id);
     for (const schedule of selected) {
       options.assertCurrent?.();
       await this.deps.scheduler.delete(schedule.id);
+    }
+    options.assertCurrent?.();
+    const read = await this.readProjectAutomationsFromDisk(workingDir);
+    options.assertCurrent?.();
+    if (read.kind === 'loaded' && read.schedules.some((item) => item.id === id)) {
+      await this.writeProjectAutomationsFile(workingDir, {
+        version: 1, schedules: read.schedules.filter((item) => item.id !== id),
+      }, options.assertCurrent);
     }
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }

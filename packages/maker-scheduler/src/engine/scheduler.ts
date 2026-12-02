@@ -2978,31 +2978,32 @@ export class Scheduler extends EventEmitter {
       (!input.targetSessionId && !input.useWorktree && !(input.workingDir ?? '').trim()
         ? 'dialogue'
         : 'project');
+    const { initialPaused, ...persistedInput } = input;
     const schedule: Schedule = {
       id,
-      ...input,
+      ...persistedInput,
       // Script callers may omit prompt. Agent-mode validation below still requires text.
       prompt: prompt ?? '',
-      prTrigger: input.prTrigger ? normalizePrTrigger(input.prTrigger) : input.prTrigger,
-      webhookTrigger: normalizeWebhookTrigger(input.webhookTrigger, undefined, this.generateId),
+      prTrigger: persistedInput.prTrigger ? normalizePrTrigger(persistedInput.prTrigger) : persistedInput.prTrigger,
+      webhookTrigger: normalizeWebhookTrigger(persistedInput.webhookTrigger, undefined, this.generateId),
       workspaceKind: inferredWorkspaceKind,
       // null(JSON 边界的"清空"表达)归一成 undefined,Schedule 内存形态只有两态
-      preRunHook: input.preRunHook ?? undefined,
-      preRunPlugin: this.resolveNewPreRunPlugin(normalizePreRunPlugin(input.preRunPlugin) ?? undefined),
-      agentDeviceId: input.agentDeviceId ?? undefined,
-      modelGroup: normalizeScheduleModelGroup(input.modelGroup),
-      executionMode: input.executionMode ?? 'agent',
-      scriptConfig: normalizeScriptConfig(input.scriptConfig),
+      preRunHook: persistedInput.preRunHook ?? undefined,
+      preRunPlugin: this.resolveNewPreRunPlugin(normalizePreRunPlugin(persistedInput.preRunPlugin) ?? undefined),
+      agentDeviceId: persistedInput.agentDeviceId ?? undefined,
+      modelGroup: normalizeScheduleModelGroup(persistedInput.modelGroup),
+      executionMode: persistedInput.executionMode ?? 'agent',
+      scriptConfig: normalizeScriptConfig(persistedInput.scriptConfig),
       manual,
-      persistentSession: input.persistentSession ?? false,
+      persistentSession: persistedInput.persistentSession ?? false,
       // A missing choice may be a reminder, even when a pre-run hook gates delivery.
       // Only a caller that knows this is a check may opt into quiet reporting.
-      silentWhenIdle: input.silentWhenIdle ?? false,
-      expireAt: normalizeExpireAt(input.expireAt),
-      status: hasExpired(input, now) ? 'expired' : 'active',
+      silentWhenIdle: persistedInput.silentWhenIdle ?? false,
+      expireAt: normalizeExpireAt(persistedInput.expireAt),
+      status: hasExpired(persistedInput, now) ? 'expired' : initialPaused ? 'paused' : 'active',
       createdAt: now,
       updatedAt: now,
-      nextFireAt: hasExpired(input, now) ? undefined : beforeDeadline(input, firstFireAt),
+      nextFireAt: hasExpired(persistedInput, now) || initialPaused ? undefined : beforeDeadline(persistedInput, firstFireAt),
     };
     validateScheduleExecutionShape(schedule);
     if (schedule.targetSessionId) {

@@ -203,9 +203,10 @@ export async function carryLegacyTodos(botId: string, ownerRoot: string, items: 
   const target = path.join(workingDir, BOT_V2_CARRYOVER_FILE);
   const current = await fs.readFile(target, 'utf8').catch(() => null);
   const missing = current === null ? content : missingCarryover(content, current);
-  if (!missing) return;
-  assertCurrent();
-  await writeAtomic(target, current ? `${current.replace(/\s*$/, '')}\n\n${missing}` : missing, assertCurrent);
+  if (missing) {
+    assertCurrent();
+    await writeAtomic(target, current ? `${current.replace(/\s*$/, '')}\n\n${missing}` : missing, assertCurrent);
+  }
   await pointRulesToCarryover(workingDir, assertCurrent);
 }
 

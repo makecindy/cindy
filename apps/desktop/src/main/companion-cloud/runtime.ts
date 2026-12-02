@@ -2026,6 +2026,17 @@ export function startCompanionCloud(input: {
       if (expectedHome !== undefined && (actor.homeDeviceId ?? null) !== expectedHome)
         return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: actor.homeDeviceId ?? null };
       const actorId = actor.id;
+      const startRosterEpoch = input.actorsState?.().epoch;
+      const assertPrePatchActor = () => {
+        fence.assertCurrent();
+        const roster = input.actorsState?.();
+        if (roster && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch))) {
+          throw new Error('COMPANION_CHANGED');
+        }
+        if (!stillActorFor(botId, actorId)) {
+          throw new Error('COMPANION_CHANGED');
+        }
+      };
       const pendingCorrection = state.bot(botId);
       if (!correction && pendingCorrection?.actorId === actorId && pendingCorrection.profileCorrection
         && !pendingCorrection.profileCorrection.restored && actor.homeDeviceId === input.selfDeviceId
@@ -2067,24 +2078,50 @@ export function startCompanionCloud(input: {
       // Always compare-and-set, even when the cached home already says "here": the cache may be
       // stale (another computer took over while this one was offline). Unchanged homes are a no-op.
       try {
+        assertPrePatchActor();
         await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: self,
-          expectedHomeDeviceId: correction ? correction.home : expectedHome !== undefined ? expectedHome : actor.homeDeviceId ?? null });
+          expectedHomeDeviceId: correction ? correction.home : expectedHome !== undefined ? expectedHome : actor.homeDeviceId ?? null },
+          undefined, { assertCurrent: assertPrePatchActor });
       } catch (error) {
         const failure = homeActionFailure('takeOver', botId, error, { stage: 'home-cas' });
         if (!failure.ok && failure.code === 'HOME_CONFLICT') {
-          actor.homeDeviceId = failure.homeDeviceId ?? null;
+          if (stillActorFor(botId, actorId)) actor.homeDeviceId = failure.homeDeviceId ?? null;
           await refreshForeground?.().catch(() => undefined);
           publish();
         }
         return failure;
       }
-      actor.homeDeviceId = self;
-      let stage: TakeOverFailureStage = 'local-demotion';
+      // Verify identity & roster before any local state mutation (demoteNow / profileCorrection).
+      // Our own PATCH may trigger a WS actor.changed refresh notice; if the roster invalidated
+      // while PATCH was in flight and local state has not rebound to another actor, re-read
+      // read-only to confirm this exact actor is now homed here before continuing.
+      let stage: TakeOverFailureStage = 'home-cas';
+      let takeOverRosterEpoch = startRosterEpoch;
       try {
-        // Taking over from this installation also takes it from another install on the same device.
-        demoteNow(actor);
-        stage = 'install-claim';
-        const takeOverRosterEpoch = input.actorsState?.().epoch;
+        fence.assertCurrent();
+        const stateEntryAfterPatch = state.bot(botId);
+        if (stateEntryAfterPatch && stateEntryAfterPatch.actorId !== actorId) {
+          throw new Error('COMPANION_CHANGED');
+        }
+        const rosterAfterPatch = input.actorsState?.();
+        const rosterChanged = rosterAfterPatch !== undefined
+          && (!rosterAfterPatch.valid || (startRosterEpoch !== undefined && rosterAfterPatch.epoch !== startRosterEpoch));
+        if (rosterChanged) {
+          await refreshForeground?.({ readOnlyForBotId: botId, expectedActorId: actorId });
+          fence.assertCurrent();
+          const confirmedRoster = input.actorsState?.();
+          const confirmedActor = input.actors ? actorOf(botId) : actor;
+          if ((confirmedRoster && !confirmedRoster.valid)
+            || !stillActorFor(botId, actorId)
+            || (input.actors && confirmedActor?.homeDeviceId !== self)) {
+            throw new Error('COMPANION_CHANGED');
+          }
+          if (confirmedActor) actor = confirmedActor;
+          takeOverRosterEpoch = confirmedRoster?.epoch;
+        } else if (!stillActorFor(botId, actorId)) {
+          throw new Error('COMPANION_CHANGED');
+        }
+        actor.homeDeviceId = self;
         const assertTakeOverActor = () => {
           fence.assertCurrent();
           const roster = input.actorsState?.();
@@ -2095,9 +2132,15 @@ export function startCompanionCloud(input: {
             throw new Error('COMPANION_CHANGED');
           }
         };
+        assertTakeOverActor();
+        stage = 'local-demotion';
+        // Taking over from this installation also takes it from another install on the same device.
+        demoteNow(actor);
+        stage = 'install-claim';
         if (await claimInstall(actor, 'takeover', input.api, assertTakeOverActor) !== 'mine') {
           return homeActionFailure('takeOver', botId, new Error('INSTALL_CLAIM_LOST'), { stage });
         }
+        assertTakeOverActor();
         stage = 'local-restore';
         if (correction) {
           const accepted = { homeDeviceId: self, version: correction.version,
@@ -2115,7 +2158,7 @@ export function startCompanionCloud(input: {
         autoRetryAt.delete(actor.externalId);
       } catch (error) {
         recordProfileFailure(actor, actorId, error);
-        publish();
+        if (stillActorFor(botId, actorId)) publish();
         return homeActionFailure('takeOver', botId, error, { stage });
       }
       publish(); mirrors.kick(actor.externalId);

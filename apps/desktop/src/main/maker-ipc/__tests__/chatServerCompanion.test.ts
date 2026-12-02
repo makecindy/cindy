@@ -1685,4 +1685,153 @@ describe('Chat Server cloud companions', () => {
     releaseBlockedActors([{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'laptop' }]);
     await vi.advanceTimersByTimeAsync(0);
   });
+
+  // #11999 review (zqchris, 2026-12-02T01:15Z P1-1), unit tier through Desktop withChatServer:
+  // when a manual takeOver's home PATCH is in flight and local-bot rebinds to replacementX (with its own
+  // room record and active state), releasing the stale PATCH success must NOT call demoteNow or wipe
+  // replacementX's state; replacement room and runnable state stay intact.
+  it('does not wipe replacement room or demote local copy when a stale manual takeOver PATCH resolves late', async () => {
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    const replacementRoom = '10000000-0000-4000-8000-000000000099';
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+      revision: 1,
+    };
+    claimed = true;
+    home = 'laptop';
+    host.materializer = {
+      readProfile: async () => ({ id: 'local-bot', displayName: 'Mia', status: 'active', description: '', templateId: null }),
+      createProfile: async () => undefined,
+      updateProfile: async () => undefined,
+      writeSystemPrompt: async () => undefined,
+      readMemory: async () => null,
+      restoreMemory: async () => undefined,
+      removeMemory: async () => undefined,
+      readSkill: async () => null,
+      saveSkill: async () => undefined,
+      removeSkill: async () => undefined,
+      ensureCanonicalSession: async () => 'canonical-1',
+      localMessageTimes: async () => [],
+      insertHistory: async () => undefined,
+      rebuildContext: async () => 'rebuilt' as const,
+    };
+
+    let serverActors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null }> = [
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'laptop' },
+    ];
+    let notifyPatchStarted!: () => void;
+    const patchStarted = new Promise<void>(resolve => { notifyPatchStarted = resolve; });
+    let releasePatch!: () => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: serverActors };
+      if (route === '/preferences' && method === 'GET') return { body: [profileRow] };
+      if (route === `/actors/${botActor}` && method === 'PATCH') {
+        notifyPatchStarted();
+        return new Promise(resolve => {
+          releasePatch = () => resolve({ body: { id: botActor, homeDeviceId: 'desk-1' } });
+        });
+      }
+      return respond(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud()!;
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Start manual takeOver for the old actor; pause inside its home PATCH.
+    const pendingTakeOver = companion.takeOver('local-bot');
+    await patchStarted;
+
+    // While PATCH is in flight, server rebinds local-bot to replacementX on desk-1 and emits actor.changed.
+    serverActors = [{ id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' }];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: replacementX }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    // Persist replacementX's active room state on desk-1.
+    companion.state.update('local-bot', replacementX, entry => {
+      entry.roomId = replacementRoom;
+      delete entry.demoted;
+    });
+    expect(companion.state.bot('local-bot')).toMatchObject({ actorId: replacementX, roomId: replacementRoom });
+    expect(companion.isShadowed('local-bot')).toBe(false);
+
+    // Release the stale PATCH success: takeOver must fail without calling demoteNow or overwriting replacementX's state.
+    releasePatch();
+    const result = await pendingTakeOver;
+    expect(result.ok).toBe(false);
+    expect(companion.state.bot('local-bot')).toMatchObject({ actorId: replacementX, roomId: replacementRoom });
+    expect(companion.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
+  });
+
+  // #11999 review (zqchris, 2026-12-02T01:15Z P1-1 positive path), unit tier through Desktop withChatServer:
+  // when the same actor receives a WS actor.changed refresh notice caused by its own takeOver PATCH,
+  // takeOver re-reads to confirm the actor is homed on desk-1 and completes normally.
+  it('completes manual takeOver after confirming same actor when its own PATCH triggers WS actor.changed', async () => {
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+      revision: 1,
+    };
+    claimed = true;
+    home = 'laptop';
+    host.materializer = {
+      readProfile: async () => ({ id: 'local-bot', displayName: 'Mia', status: 'active', description: '', templateId: null }),
+      createProfile: async () => undefined,
+      updateProfile: async () => undefined,
+      writeSystemPrompt: async () => undefined,
+      readMemory: async () => null,
+      restoreMemory: async () => undefined,
+      removeMemory: async () => undefined,
+      readSkill: async () => null,
+      saveSkill: async () => undefined,
+      removeSkill: async () => undefined,
+      ensureCanonicalSession: async () => 'canonical-1',
+      localMessageTimes: async () => [],
+      insertHistory: async () => undefined,
+      rebuildContext: async () => 'rebuilt' as const,
+    };
+
+    let notifyPatchStarted!: () => void;
+    const patchStarted = new Promise<void>(resolve => { notifyPatchStarted = resolve; });
+    let releasePatch!: () => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') return { body: [profileRow] };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (route === `/actors/${botActor}` && method === 'PATCH') {
+        home = 'desk-1';
+        notifyPatchStarted();
+        return new Promise(resolve => {
+          releasePatch = () => resolve({ body: { id: botActor, homeDeviceId: 'desk-1' } });
+        });
+      }
+      return respond(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud()!;
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    const pendingTakeOver = companion.takeOver('local-bot');
+    await patchStarted;
+
+    // Server broadcasts actor.changed for our own PATCH moving botActor to desk-1 before HTTP response arrives.
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: botActor }],
+    }));
+    releasePatch();
+    expect(await pendingTakeOver).toEqual({ ok: true });
+    expect(companion.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.homeOf('local-bot')).toBe('desk-1');
+  });
 });

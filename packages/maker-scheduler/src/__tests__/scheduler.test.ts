@@ -9994,4 +9994,20 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
 
     await h.scheduler.stop();
   });
+
+  // #11999 review (zqchris, 2026-12-02T01:15Z P1-2), unit tier through real Scheduler:
+  // creating a schedule with initialPaused: true must insert it directly in 'paused' status with no
+  // active fire slot, and resume() must compute a fresh nextFireAt and activate it cleanly.
+  it('creates a schedule directly in paused state when initialPaused is set and resumes cleanly', async () => {
+    const h = makeHarness();
+    const sch = await h.scheduler.create({ ...baseInput, initialPaused: true });
+    expect(sch.status).toBe('paused');
+    expect(sch.nextFireAt).toBeUndefined();
+    expect('initialPaused' in sch).toBe(false);
+
+    const resumed = await h.scheduler.resume(sch.id);
+    expect(resumed.status).toBe('active');
+    expect(typeof resumed.nextFireAt).toBe('number');
+    await h.scheduler.stop();
+  });
 });

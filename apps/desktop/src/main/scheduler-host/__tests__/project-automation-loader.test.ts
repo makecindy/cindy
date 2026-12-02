@@ -802,4 +802,148 @@ describe('project automation explicit Harness reconciliation', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  // #11999 review (zqchris, 2026-12-02T01:15Z P1-2 & P1-3), unit tier through applyProjectAutomations + ProjectAutomationLoader:
+  // (1) an automation that must arrive paused (cloud paused or foreign preRunHook) must pause an existing active
+  //     schedule BEFORE updating or create a new schedule paused atomically, so an abort never leaves an updated
+  //     definition active;
+  // (2) an interrupted deletion that already stripped schedules.json must still locate and delete residual active
+  //     scheduler records on replay.
+  it('pauses before updating paused/foreign automations and cleans orphan scheduler records on tombstone replay', async () => {
+    const { applyProjectAutomations } = await import('../../companion-cloud/project.js');
+    const { createCompanionProjectIo } = await import('../../companion-cloud/projectHostCore.js');
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-replay-'));
+    try {
+      const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const existingCfg = { ...projectConfig(), id: 'foreign-hook-job', prompt: 'old prompt' };
+      await fs.writeFile(file, `${JSON.stringify({ version: 1, schedules: [existingCfg] }, null, 2)}\n`, 'utf8');
+
+      const stored = new Map<string, { id: string; source: 'project'; workingDir: string; projectConfigId: string; status: 'active' | 'paused'; prompt: string; name: string; cronExpr: string; timezone: string; notify: { mode: string }; manual: boolean; recurring: boolean; persistentSession: boolean; silentWhenIdle: boolean; executionMode: 'agent'; workspaceKind: 'project' }>();
+      stored.set('sched-1', {
+        id: 'sched-1',
+        source: 'project',
+        workingDir: dir,
+        projectConfigId: 'foreign-hook-job',
+        status: 'active',
+        prompt: 'old prompt',
+        name: existingCfg.name,
+        cronExpr: existingCfg.cronExpr,
+        timezone: 'UTC',
+        notify: { mode: 'always' },
+        manual: false,
+        recurring: true,
+        persistentSession: false,
+        silentWhenIdle: false,
+        executionMode: 'agent',
+        workspaceKind: 'project',
+      });
+
+      const events: string[] = [];
+      let valid = true;
+      const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+      const scheduler = {
+        list: vi.fn(async () => [...stored.values()]),
+        create: vi.fn(async (input: { projectConfigId?: string; prompt: string; initialPaused?: boolean }) => {
+          events.push(`create:${input.projectConfigId}:paused=${input.initialPaused === true}`);
+          const id = `sched-new-${stored.size + 1}`;
+          stored.set(id, {
+            id,
+            source: 'project',
+            workingDir: dir,
+            projectConfigId: input.projectConfigId ?? '',
+            status: input.initialPaused ? 'paused' : 'active',
+            prompt: input.prompt,
+            name: 'New',
+            cronExpr: '0 9 * * *',
+            timezone: 'UTC',
+            notify: { mode: 'always' },
+            manual: false,
+            recurring: true,
+            persistentSession: false,
+            silentWhenIdle: false,
+            executionMode: 'agent',
+            workspaceKind: 'project',
+          });
+          return stored.get(id);
+        }),
+        update: vi.fn(async (id: string, patch: { prompt?: string }) => {
+          const cur = stored.get(id)!;
+          events.push(`update:${id}:status=${cur.status}`);
+          if (patch.prompt !== undefined) cur.prompt = patch.prompt;
+          // Invalidate right as update finishes to simulate mid-restore revocation.
+          valid = false;
+          return cur;
+        }),
+        pause: vi.fn(async (id: string) => {
+          events.push(`pause:${id}`);
+          stored.get(id)!.status = 'paused';
+        }),
+        resume: vi.fn(async (id: string) => {
+          events.push(`resume:${id}`);
+          stored.get(id)!.status = 'active';
+        }),
+        delete: vi.fn(async (id: string) => {
+          events.push(`delete:${id}`);
+          stored.delete(id);
+        }),
+      };
+      const loader = new ProjectAutomationLoader({
+        scheduler: scheduler as never,
+        storage: { list: async () => [...stored.values()] } as never,
+        getDb: () => ({}) as never,
+        logger: { warn: vi.fn(), debug: vi.fn() },
+      });
+      const io = createCompanionProjectIo({
+        prepareProject: async () => dir,
+        loader: () => loader as never,
+        scheduler: () => scheduler as never,
+      });
+
+      // P1-2: update active automation with foreign preRunHook (must arrive paused); revoke right after update.
+      const updatedCfg = {
+        ...existingCfg,
+        prompt: 'new foreign-hook prompt',
+        preRunHook: { command: 'node foreign.mjs' },
+      };
+      await expect(applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io,
+        assertCurrent,
+        rows: [{ id: 'foreign-hook-job', value: { config: updatedCfg, paused: false, originDeviceId: 'laptop' } }],
+      })).rejects.toThrow('COMPANION_CHANGED');
+      // Schedule MUST already be paused BEFORE update ran, never active with updated definition!
+      expect(stored.get('sched-1')?.status).toBe('paused');
+      expect(events.indexOf('pause:sched-1')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('pause:sched-1')).toBeLessThan(events.indexOf('update:sched-1:status=paused'));
+
+      // Also verify brand-new paused automation is created paused atomically.
+      valid = true;
+      await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io,
+        assertCurrent,
+        rows: [{ id: 'paused-new', value: { config: { ...projectConfig(), id: 'paused-new' }, paused: true, originDeviceId: 'desk-1' } }],
+      });
+      expect(events).toContain('create:paused-new:paused=true');
+      expect([...stored.values()].find(s => s.projectConfigId === 'paused-new')?.status).toBe('paused');
+
+      // P1-3: simulate interrupted deletion where schedules.json already removed foreign-hook-job
+      // while sched-1 still lingers in scheduler storage; tombstone replay must delete sched-1.
+      await fs.writeFile(file, `${JSON.stringify({ version: 1, schedules: [] }, null, 2)}\n`, 'utf8');
+      valid = true;
+      await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io,
+        assertCurrent,
+        rows: [{ id: 'foreign-hook-job', value: null }],
+      });
+      expect(stored.has('sched-1')).toBe(false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -622,14 +622,26 @@ export async function saveBotSkillSource(userDataDir: string, botId: string, slu
     const enabled = options.enabled ?? previous?.enabled !== false;
     const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
     if (previous && (previous.enabled !== false) !== enabled) {
-      // Move the folder (scripts and templates included) to the other state.
+      const previousDir = resolveSkillDir(userDataDir, botId, slug, !enabled);
       await fs.mkdir(path.dirname(skillDir), { recursive: true });
+      if (enabled) {
+        // Safe direction first: update SKILL.md while still disabled, then rename into skills/.
+        options.assertCurrent?.();
+        await fs.writeFile(path.join(previousDir, 'SKILL.md'), source, 'utf8');
+        options.assertCurrent?.();
+        await fs.rename(previousDir, skillDir);
+      } else {
+        // Safe direction first: move into disabled-skills/ before updating SKILL.md.
+        options.assertCurrent?.();
+        await fs.rename(previousDir, skillDir);
+        options.assertCurrent?.();
+        await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
+      }
+    } else {
+      await fs.mkdir(skillDir, { recursive: true });
       options.assertCurrent?.();
-      await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
+      await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
     }
-    await fs.mkdir(skillDir, { recursive: true });
-    options.assertCurrent?.();
-    await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
     invalidateBotSkillCaches(key);
   });
   skillWrites.set(key, pending);

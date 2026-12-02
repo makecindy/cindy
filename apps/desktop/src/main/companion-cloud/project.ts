@@ -45,7 +45,7 @@ export interface CompanionProjectIo {
   /** The project's automations; [] without an automations file; throws when it cannot be read. */
   automations: (workingDir: string) => Promise<ProjectAutomationEntry[]>;
   /** Save one automation definition (validated: a bad one throws with `code: 'INVALID_PARAMS'`). */
-  upsertAutomation: (workingDir: string, config: Record<string, unknown>, assertCurrent?: () => void) => Promise<void>;
+  upsertAutomation: (workingDir: string, config: Record<string, unknown>, assertCurrent?: () => void, options?: { paused?: boolean }) => Promise<void>;
   removeAutomation: (workingDir: string, configId: string, assertCurrent?: () => void) => Promise<void>;
   setAutomationPaused: (workingDir: string, configId: string, paused: boolean, assertCurrent?: () => void) => Promise<void>;
 }
@@ -172,7 +172,9 @@ export async function applyProjectAutomations(input: {
     if (!CONFIG_ID.test(id)) { unrestored.set(id, 'configuration'); continue; }
     const here = current.get(id);
     if (value === null) {
-      if (here) await io.removeAutomation(workingDir, id, input.assertCurrent);
+      // Always delegate tombstones to removeAutomation (even when absent from schedules.json) so
+      // replay cleans up any residual scheduler record left by an interrupted deletion.
+      await io.removeAutomation(workingDir, id, input.assertCurrent);
       continue;
     }
     const arrived = readAutomation(id, value);
@@ -186,8 +188,16 @@ export async function applyProjectAutomations(input: {
     const hook = config.preRunHook as { command?: unknown } | undefined;
     const foreignCheck = typeof hook?.command === 'string' && !!hook.command.trim() && arrived.originDeviceId !== input.selfDeviceId;
     const paused = arrived.paused || foreignCheck;
-    if (!here || canonicalJson(here.config) !== canonicalJson(config)) {
-      try { await io.upsertAutomation(workingDir, config, input.assertCurrent); } catch (error) {
+    const needsUpsert = !here || canonicalJson(here.config) !== canonicalJson(config);
+    // Safe direction first: if an existing active automation must be paused, pause it BEFORE
+    // updating its definition so an interruption never leaves the updated definition running.
+    if (paused && here && !here.paused) {
+      await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
+      here.paused = true;
+      input.assertCurrent();
+    }
+    if (needsUpsert) {
+      try { await io.upsertAutomation(workingDir, config, input.assertCurrent, { paused }); } catch (error) {
         if ((error as { code?: unknown } | null)?.code !== 'INVALID_PARAMS') throw error;
         const reason = error instanceof Error
           ? parseScheduleUnsupportedReason(error.message.replace(/^\[INVALID_PARAMS\] /, ''))
