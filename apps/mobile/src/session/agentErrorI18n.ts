@@ -40,6 +40,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
   return reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+    || isTlsCertificateError(message, reasonStr)
     || isMobileStreamInterruptedError(message, reasonStr)
     || isMobileOverloadError(message, reasonStr)
     || parseMobileUpstreamStatus(message) !== null

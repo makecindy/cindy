@@ -4,6 +4,7 @@ import {
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
+  TLS_CERTIFICATE_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { isAcceptedTurnContinuationOnlyReason, isRemoteAgentRouteLostReason, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
@@ -21,6 +22,7 @@ export const BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON = 'bot-subscription-start
 const PROVIDER_TURN_FAILURE_REASONS = new Set([
   'pi-gateway-drop', 'upstream-overload', 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
   'acp-agent-exited', 'acp-auth-required',
+  TLS_CERTIFICATE_ERROR_REASON,
   'provider_auth_or_access', 'provider_quota_limit', 'provider_rate_limit',
   'provider_server_error', 'model_unavailable', 'user_model_access_denied', 'agent-start-failed',
   BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON,
@@ -194,7 +196,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     return 'connection';
   }
   if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'pi-gateway-drop',
-    BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
+    TLS_CERTIFICATE_ERROR_REASON, BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||
     status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
     /\bthe caller does not have permission\b/i.test(message) || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)) return 'model';
