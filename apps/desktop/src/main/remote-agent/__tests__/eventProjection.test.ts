@@ -625,11 +625,11 @@ it('preserves native image bytes and marks source-local paths across the control
  * 阻塞 Electron 主进程数十至上百秒。
  * - 生产入口与可观察结果：经 `RemoteEventProjection.project`（含流式 `text` 与 `tool_result_full`）
  *   及 `localText` 投影大载荷，验证线性毫秒级耗时，同时 URL/Markdown/四斜杠/中文标点/自定义 scheme 边界语义不变。
- * - 现有覆盖缺口：既有测试仅覆盖短文本，未覆盖 200KB+ 无 `://` 负载、含 `://` 对抗串、大流式分片（含 `/`、`f`、`h`、`x`、`c` 与重复未闭合 scheme）、
+ * - 现有覆盖缺口：既有测试仅覆盖短文本，未覆盖 200KB+ 无 `://` 负载、含 `://` 对抗串、大流式分片（含 `/`、`f`、`h`、`x`、`c`、重复未闭合 scheme 及上万条已结束文件 URL / Markdown 链接）、
  *   以及 `1-file://` / `foofile://` / `FILE://` / `file://(x)` / 外链嵌套 `file://` 等 scheme 边界。
- * - 最小失败输入：200KB 连续 `[A-Za-z0-9+.-]` 文本或同长度 JSON 载荷（修复前单次 ~9.7s）。
+ * - 最小失败输入：200KB 连续 `[A-Za-z0-9+.-]` 文本、同长度 JSON 载荷，或 15,000 条重复已结束 `file://` / Markdown 链接流式文本。
  * - tier：unit（纯内存与临时目录，无真实等待）。
- * - 实测耗时：本文件 62 条用例总耗时约 5.3s，新增 2 条用例投影本体耗时 < 50ms。
+ * - 实测耗时：本文件 63 条用例总耗时约 7.8s，新增 3 条用例耗时均在毫秒至百毫秒级。
  */
 describe('linear URL projection and scheme boundaries', () => {
   it('projects large alnum/Base64, JSON, adversarial :// and streamed chunks in linear time', () => {
@@ -689,6 +689,42 @@ describe('linear URL projection and scheme boundaries', () => {
     expect(projectedParen).toBe(parenWhitespace);
     expect(streamed).toBe(`${streamBody} [link](   ${localUrlA}) ${repeatedUnended}`);
     // 修复前仅 blob200k + jsonPayload + mixedLog 即需 ~29 秒；修复后线性耗时仅数十毫秒（宽阈值避免 CI 抖动）。
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it('projects streams with thousands of ended file URLs and Markdown links in linear time', () => {
+    const virtual = '/Users/agent/Application Support/workspace';
+    const { real, workspace } = setup(virtual);
+    const projection = new RemoteEventProjection(workspace);
+    const localUrlA = pathToFileURL(path.join(real, 'a.ts')).href;
+    const repeatedEndedBare = 'file:///tmp/a '.repeat(15_000);
+    const repeatedEndedDelimited = `file://${virtual}/a.ts `.repeat(2_000);
+    const repeatedEndedMarkdown = '[x](file:///tmp/a) '.repeat(15_000);
+
+    const started = performance.now();
+    const bareOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedBare, isFinal: false, agentMessageId: 'bare-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const delimitedOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedDelimited, isFinal: false, agentMessageId: 'delim-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const markdownOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedMarkdown, isFinal: false, agentMessageId: 'md-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const elapsed = performance.now() - started;
+
+    expect(bareOut).toBe(repeatedEndedBare);
+    expect(delimitedOut).toBe(`${localUrlA} `.repeat(2_000));
+    expect(markdownOut).toBe(repeatedEndedMarkdown);
     expect(elapsed).toBeLessThan(3000);
   });
 

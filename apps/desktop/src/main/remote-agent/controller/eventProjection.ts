@@ -15,6 +15,9 @@ const MARKDOWN_FILE_LINK_OPEN = /\]\(([ \t]*(?:file:\/\/|xdt-(?:file|image):\/\/
 const FILE_URL_SCHEME = /^(?:file|xdt-(?:file|audio|image)):\/\//i;
 const BARE_URL_LINE_STOP = /[\r\n\x60"'<>]/;
 const BARE_URL_STOP = /[\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]/;
+const BARE_URL_STOP_G = /[\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]/g;
+const URL_END_G = /[\s\x60"'<>()[\]{}]/g;
+const PATH_END_G = /[\s\x60"'<>()[\]{};|&]/g;
 const FILE_URL_PREFIX_BEFORE_PATH = /(?:file|xdt-(?:file|audio|image)):\/\/(?:localhost)?\/*$/i;
 
 function isAsciiAlpha(code: number): boolean {
@@ -362,23 +365,78 @@ function pendingPrefixes(workspace: ExecutorWorkspace): PendingPrefix[] {
   return cached;
 }
 
-function hasClosingParen(suffix: string): boolean {
-  return suffix.includes('\r') || suffix.includes('\n') || findMarkdownLinkEnd(suffix, 0) >= 0;
+function regexMatchesFrom(pattern: RegExp, text: string, start: number): boolean {
+  pattern.lastIndex = start;
+  return pattern.test(text);
 }
 
-function isBareFileUrlEnded(suffix: string, workspace: ExecutorWorkspace): boolean {
-  if (!BARE_URL_STOP.test(suffix)) return false;
-  if (BARE_URL_LINE_STOP.test(suffix)) return true;
+/** 单次前扫判断 Markdown 链接是否已结束（遇到换行或匹配的闭合 `)` 即停，不扫剩余全文）。 */
+function hasClosingParenAt(text: string, start: number): boolean {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let index = start; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === '\r' || ch === '\n') return true;
+    if (quote) {
+      if (ch === '\\' && index + 1 < text.length) {
+        index += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && index > start && (text[index - 1] === ' ' || text[index - 1] === '\t')) {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      if (depth === 0) return true;
+      depth -= 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断裸文件 URL 是否已结束；所有检查均按当前位置局部前瞻，避免重复已结束链接在
+ * `BARE_URL_LINE_STOP` 或含空白别名归一化时反复扫描/复制剩余整段文本（O(N²)）。
+ */
+function isBareFileUrlEndedAt(text: string, afterTarget: number, workspace: ExecutorWorkspace): boolean {
+  if (!regexMatchesFrom(BARE_URL_STOP_G, text, afterTarget)) return false;
   const delimited = delimitedAliasPrefixes(workspace);
   if (!delimited.length) return true;
-  const normalized = suffix.replace(/^localhost(?=[\\/])/i, '');
+  const hasLocalhost = afterTarget + 9 < text.length
+    && (text[afterTarget + 9] === '/' || text[afterTarget + 9] === '\\')
+    && text.slice(afterTarget, afterTarget + 9).toLowerCase() === 'localhost';
+  const bodyStart = hasLocalhost ? afterTarget + 9 : afterTarget;
+  let slashes = 0;
+  while (bodyStart + slashes < text.length && (text[bodyStart + slashes] === '/' || text[bodyStart + slashes] === '\\')) {
+    slashes += 1;
+  }
   for (const { target, windows } of delimited) {
-    const body = normalized.slice(fileUrlPathLead(normalized, target, windows)).replace(/\\/g, '/');
-    const compared = windows ? body.toLowerCase() : body;
-    if (target.startsWith(compared)) return false;
-    if (compared.startsWith(target)) {
-      const rest = body.slice(target.length);
-      if (!rest || (/^[\\/?#]/.test(rest) && !BARE_URL_STOP.test(rest))) return false;
+    const lead = target.startsWith('//') ? 0 : Math.max(0, slashes - (windows ? 0 : 1));
+    const pathStart = bodyStart + lead;
+    const remaining = text.length - pathStart;
+    if (remaining <= target.length) {
+      const candidate = text.slice(pathStart).replace(/\\/g, '/');
+      const compared = windows ? candidate.toLowerCase() : candidate;
+      if (target.startsWith(compared) && !BARE_URL_LINE_STOP.test(text.slice(afterTarget))) return false;
+      continue;
+    }
+    const restStart = pathStart + target.length;
+    const next = text[restStart];
+    if (next !== '/' && next !== '\\' && next !== '?' && next !== '#') continue;
+    const first = text[pathStart] === '\\' ? '/' : windows ? text[pathStart].toLowerCase() : text[pathStart];
+    if (first !== target[0]) continue;
+    const candidate = text.slice(pathStart, restStart).replace(/\\/g, '/');
+    const compared = windows ? candidate.toLowerCase() : candidate;
+    if (compared !== target) continue;
+    // BARE_URL_LINE_STOP 是 BARE_URL_STOP 的子集；restStart 之后无 BARE_URL_STOP 时，
+    // 只需核对 [afterTarget, restStart) 内是否出现过行/引号停顿符。
+    if (!regexMatchesFrom(BARE_URL_STOP_G, text, restStart)
+      && !BARE_URL_LINE_STOP.test(text.slice(afterTarget, restStart))) {
+      return false;
     }
   }
   return true;
@@ -428,16 +486,15 @@ function pendingPathIndex(text: string, workspace: ExecutorWorkspace): number {
       }
       const nextChar = source[afterTarget];
       if (!isUrlScheme && nextChar !== '/' && nextChar !== '\\') continue;
-      const suffix = text.slice(afterTarget);
       const ended = markdownLink
-        ? hasClosingParen(suffix)
+        ? hasClosingParenAt(text, afterTarget)
         : closing
-          ? suffix.includes(closing)
+          ? text.indexOf(closing, afterTarget) >= 0
           : isFileUrlScheme
-            ? isBareFileUrlEnded(suffix, workspace)
+            ? isBareFileUrlEndedAt(text, afterTarget, workspace)
             : isUrlScheme
-              ? /[\s\x60"'<>()[\]{}]/.test(suffix)
-              : /[\s\x60"'<>()[\]{};|&]/.test(suffix);
+              ? regexMatchesFrom(URL_END_G, text, afterTarget)
+              : regexMatchesFrom(PATH_END_G, text, afterTarget);
       if (!ended) {
         pending = Math.min(pending, openStart);
         matchedUnended = true;
