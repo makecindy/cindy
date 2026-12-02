@@ -523,4 +523,30 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
       '⇧⌘⌫',
     );
   });
+
+  it('uses 2-key defaults for high-frequency actions and yields them to existing overrides', () => {
+    const mac = getEffectiveAppShortcuts({}, 'darwin');
+    const win = getEffectiveAppShortcuts({}, 'win32');
+    const expected: Array<[string, string, string]> = [
+      ['toggle-inbox', '⌘I', 'Ctrl+I'],
+      ['edit-task-tags', '⌘T', 'Ctrl+T'],
+      ['toggle-review-tab', '⌘D', 'Ctrl+D'],
+      ['session-next-attention', '⌘U', 'Ctrl+U'],
+      ['open-model-picker', '⌘.', 'Ctrl+.'],
+    ];
+    for (const [id, macLabel, winLabel] of expected) {
+      const macCombo = mac.get(id as keyof typeof mac extends never ? never : Parameters<typeof getAppShortcutDefinition>[0])?.[0];
+      const winCombo = win.get(id as Parameters<typeof getAppShortcutDefinition>[0])?.[0];
+      expect(macCombo).toBeDefined();
+      expect(winCombo).toBeDefined();
+      expect(formatAppShortcutCombo(macCombo!, 'darwin')).toBe(macLabel);
+      expect(formatAppShortcutCombo(winCombo!, 'win32')).toBe(winLabel);
+    }
+
+    // Existing custom bindings on the newly claimed 2-key combos continue to win on upgrade.
+    const cmdDot = combo('Period', { meta: true });
+    const upgraded = getEffectiveAppShortcuts({ 'toggle-sidebar': cmdDot }, 'darwin');
+    expect(upgraded.get('toggle-sidebar')).toEqual([cmdDot]);
+    expect(upgraded.get('open-model-picker')).toEqual([]);
+  });
 });
