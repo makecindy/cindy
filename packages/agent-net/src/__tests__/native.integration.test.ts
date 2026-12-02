@@ -202,8 +202,13 @@ function diagnoseRelayRequests(run: () => Promise<void>): () => Promise<void> {
       if (error instanceof Error) error.message += '\nNATIVE_RELAY_HTTP_DIAGNOSTICS ' + JSON.stringify({
         node: process.version, undici: process.versions.undici, maxLoopDelayMs: Math.round(delay.max / 1e6),
         maxCompletedFsMs: Math.round(maxCompletedFsMs), fsSamplesOmitted,
-        pendingFsSamples: [...pendingFs].map(([id, at]) => ({ id, ageMs: Math.round(performance.now() - at) })),
-      }) + '\n' + events.map(event => JSON.stringify(event)).join('\n');
+        pendingFsCount: pendingFs.size,
+      }) + '\n'
+        // The native gate clips each output line to 400 characters. Keep every
+        // retained FS resource on its own short line so its age survives CI.
+        + [...pendingFs].map(([id, at]) => 'NATIVE_RELAY_FS_PENDING ' + JSON.stringify({
+          id, ageMs: Math.round(performance.now() - at),
+        })).concat(events.map(event => JSON.stringify(event))).join('\n');
       throw error;
     } finally { dispose(); }
   };
