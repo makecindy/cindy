@@ -15821,7 +15821,11 @@
     "worktreeCreatingOverlay": {
       "heading": "方建 worktree · 输入已停",
       "subtitle": "目标分支 {{branch}} · 毕则自解",
-      "elapsed": "已候 {{duration}}"
+      "elapsed": "已候 {{duration}}",
+      "progressCloningFiles": "方复制 {{count}} 个文件",
+      "progressCloning": "方复制文件",
+      "progressCheckout": "方检出文件",
+      "progressRefreshingIndex": "方更新索引"
     },
     "worktree": {
       "detecting": "方察环境…",

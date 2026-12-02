@@ -369,7 +369,11 @@ import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuot
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
-import { useWorktreeCreation, worktreeCreationStore } from '@/lib/worktreeCreationStore';
+import {
+  formatWorktreeCreationProgress,
+  useWorktreeCreation,
+  worktreeCreationStore,
+} from '@/lib/worktreeCreationStore';
 import {
   composerWorkingDirPath,
   formatWorktreeChipText,
@@ -7702,6 +7706,14 @@ function CCAgentSessionContent({
                             </code>
                           </>
                         ) : null}
+                        {(() => {
+                          const progressLabel = formatWorktreeCreationProgress(worktreeCreation.progress, t);
+                          return progressLabel ? (
+                            <span className="ml-1.5 font-normal tabular-nums text-[var(--text-tertiary)]">
+                              · {progressLabel}
+                            </span>
+                          ) : null;
+                        })()}
                       </span>
                     </div>
                   ) : worktreeCreation?.status === 'failed' ? (
