@@ -296,6 +296,36 @@ it('creates a link, then checks for its request every five seconds until it arri
   expect(screen.getByTestId('providerShareDetail.createLink').textContent).toBe('providerShare.manage.link.create');
 });
 
+it('keeps checking for the link request every five seconds while the group status is still on its way', async () => {
+  // 组状态要等那台电脑把组里每台电脑都读完才回(Desktop provider-group/directory.ts)，可能很慢：申请的读取不等它，
+  // 生成链接后照样 5 秒一次；组状态回来后再接着读额度。
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let requested = false;
+  let answerView: (value: unknown) => void = () => undefined;
+  const computer = host({
+    owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], requested ? [pending('req-9', LINK_ID)] : [])] }),
+    view: () => new Promise((resolve) => { answerView = resolve; }),
+    'quota-account': weekQuota,
+    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 295_000).toISOString() }),
+  });
+  render(<ProviderShareDetailScreen />);
+  fireEvent.click(await screen.findByTestId('providerShareDetail.createLink'));
+  await screen.findByTestId('providerShareDetail.linkText');
+
+  await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(1));
+  const watching = computer.count('owned');
+  requested = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(computer.count('owned')).toBe(watching + 1);
+  expect((await screen.findByTestId('providerShareDetail.pairingCode.req-9')).textContent).toBe('4821');
+  expect(computer.count('view')).toBe(1);
+  expect(computer.count('quota-account')).toBe(0);
+
+  // 组状态回来：随即读组里各台的额度，不等下一轮。
+  await act(async () => { answerView(groupOf(['a'])); });
+  await waitFor(() => expect(computer.count('quota-account')).toBe(1));
+});
+
 it('shows a link that expired while the app was in the background as expired, and lets the owner create a new one', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const computer = host({

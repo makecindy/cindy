@@ -6,7 +6,8 @@
  *  - 手机刚生成链接后的 7 分钟里，申请改为每 5 秒读一次：这段时间供应商所在电脑不弹审批窗，
  *    申请要靠这一页显示(provider-sharing.md §4.1 第 4 步)；组状态仍是 15 秒；
  *  - 额度每 60 秒一次，同时最多读 3 台(那台电脑自带 30 秒缓存并合并在途读取)。
- * 上一轮没回来不发下一轮。离开页面或切到后台后不再发新的读取，排着队还没发的额度读取也不发；已发出的照常
+ * 每种读取上一次没回来不发下一次；申请的读取不等组状态(组状态要等那台电脑把组里每台电脑都读完才回，可能很慢)。
+ * 离开页面或切到后台后不再发新的读取，排着队还没发的额度读取也不发；已发出的照常
  * 收下。回来时先对齐倒计时的当前时刻(离开期间链接可能已过期)，没读完的额度随即重读。换账号或卸载后迟到结果丢弃。
  * 写请求(生成链接、同意、拒绝)只发一次，不重放；结果不明时重新读取现状。同一时间只进行一个写请求。
  * 链接只能用一次：读到它带来的申请后，链接回到「未生成」，申请留在待处理里。
@@ -212,6 +213,13 @@ export function useProviderShareDetail(input: {
     let ticking = false;
     let again = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // 额度每 60 秒一轮，要先知道组里有哪几台：组状态读回来、或一轮申请读取结束时看一眼。
+    const quotasIfDue = () => {
+      const view = groupRef.current;
+      if (stopped || !view || Date.now() - lastAt.current.quota < QUOTA_REFRESH_MS) return;
+      lastAt.current.quota = Date.now();
+      void loadQuotas(view);
+    };
     const tick = async () => {
       // 一轮还没结束时又被要求立即读(生成了链接、处理了申请)：记一笔，结束后补读一次，不并发、不叠加定时器。
       if (ticking) {
@@ -222,9 +230,13 @@ export function useProviderShareDetail(input: {
       clearTimeout(timer);
       try {
         const started = Date.now();
-        const groupDue = started - lastAt.current.group >= STATUS_POLL_MS;
-        if (groupDue) lastAt.current.group = started;
-        await Promise.all([loadShares(), groupDue ? loadGroup() : undefined]);
+        // 组状态不放进这一轮等：那台电脑要把组里每台电脑都读完才回(可能很慢)，等它会拖住生成链接后 5 秒一次的
+        // 申请读取。它自己在途去重，读回来再接着看额度。
+        if (started - lastAt.current.group >= STATUS_POLL_MS) {
+          lastAt.current.group = started;
+          void loadGroup().then(quotasIfDue);
+        }
+        await loadShares();
       } finally {
         ticking = false;
       }
@@ -234,11 +246,7 @@ export function useProviderShareDetail(input: {
         void tick();
         return;
       }
-      const view = groupRef.current;
-      if (view && Date.now() - lastAt.current.quota >= QUOTA_REFRESH_MS) {
-        lastAt.current.quota = Date.now();
-        void loadQuotas(view);
-      }
+      quotasIfDue();
       const watching = watchUntilRef.current > Date.now();
       if (!watching) setWatchUntil(0);
       timer = setTimeout(() => { void tick(); }, watching ? REQUEST_POLL_MS : STATUS_POLL_MS);
