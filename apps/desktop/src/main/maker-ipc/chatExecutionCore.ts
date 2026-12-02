@@ -1,3 +1,4 @@
+import { withGroupCindyQueuedRoute } from './groupCindyQueuedRoute.js';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
@@ -49,7 +50,7 @@ export type ChatExecutionTextProgress = NonNullable<Running['textProgress']> & {
 };
 type GroupProjection = ReturnType<typeof createChatGroupProjection>;
 type ExecutionAgentPorts = Pick<BotGroupChatServiceDeps, 'ensureLane' | 'dispatch' | 'abortLane' | 'closeLanes'
-  | 'syncLanePermission' | 'readLaneContext' | 'refineTopicTitle' | 'isGroupInputLive' | 'hasPendingInteraction'
+  | 'syncLanePermission' | 'readLaneContext' | 'writeGroupRouteNote' | 'groupInputFallback' | 'prepareGroupInputRoute' | 'readGroupInputModel' | 'refineTopicTitle' | 'isGroupInputLive' | 'hasPendingInteraction'
   | 'ensureGroupAssistantSession' | 'readGroupTaskStatus' | 'projectOfWorkDir' | 'workDir' | 'log'>;
 
 export interface ChatExecutionCorePorts {
@@ -157,7 +158,6 @@ export interface ChatExecutionRun {
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
   /** The group's Cindy answered with this computer's model instead of the selected one: said once, before the reply. */
-  modelNotice?: string;
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
   settlement?: { terminal: BotGroupLaneTerminal; cancelled?: boolean; payload?: Record<string, unknown>; autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>; reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[] }; fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>; retryAt: number; keepLease?: boolean; refused?: boolean };
   delivery?: Promise<void>;
@@ -358,6 +358,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       ...(withExecutor ? { executor: run.executor } : {}),
     }, run.execution.bot_id);
     const withExecutor = action === 'heartbeat' && ports.supportsExecutor && !!run.executor && !run.executorRefused;
+    if (withExecutor && run.executor) {
+      const model = deps.readGroupInputModel?.(run.sessionId, run.clientId);
+      if (model && model !== run.executor.model) run.executor = { ...run.executor, model };
+    }
     try { return await send(withExecutor); }
     catch (error) {
       // While the server is being rolled out an older replica refuses the unknown field: renew the
@@ -803,15 +807,19 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // Only the owner's own message speaks for the owner; a teammate that named Cindy in its reply is labeled as itself.
       const ownWords = source.origin === 'user' && source.author?.kind === 'human' && source.authorId === ports.selfId && !source.maskAttribution;
       const speaker = s.members.find(m => m.id === source.authorId);
-      // A fast turn can settle before dispatch returns. The opener already knows the fallback,
-      // so its notice must be ready without waiting on the executor's task-status lookup.
-      if (task.modelFallback) {
-        const { name } = task.modelFallback;
-        run.modelNotice = name
-          ? t('bots.groupChat.assistant.modelFallback').replaceAll('{{model}}', () => name)
-          : t('bots.groupChat.assistant.modelFallbackUnnamed');
-      }
-      const dispatched = await deps.dispatch({ groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
+      const prepare = deps.prepareGroupInputRoute;
+      const dispatched = await withGroupCindyQueuedRoute(sessionId, run.clientId, prepare && (async assertCurrent => {
+        const check = () => {
+          assertCurrent();
+          if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
+        };
+        const selected = await prepare(sessionId, check);
+        if (selected && deps.writeGroupRouteNote) {
+          const text = t(selected.metered ? 'bots.groupChat.assistant.usedMetered' : 'bots.groupChat.assistant.usedLocal')
+            .replaceAll('{{model}}', () => selected.model);
+          return async () => { check(); await deps.writeGroupRouteNote!(sessionId, run.clientId, text); };
+        }
+      }), () => deps.dispatch({ groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
         // The requester's own words are the request this turn speaks for; the group's messages are background.
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
@@ -829,7 +837,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           });
           run.accepted = true;
           run.lifecycle.markDispatched();
-        } });
+        } }), deps.groupInputFallback);
       if (!dispatched.ok) {
         throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
           code: dispatched.errorCode,

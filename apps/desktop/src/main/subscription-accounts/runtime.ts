@@ -3215,6 +3215,16 @@ export async function readSubscriptionPoolScheduling(
   });
   return summary;
 }
+
+/** Preview the local account the real picker would use. The billing kind never leaves this host. */
+export async function readLocalPoolModelBilling(providerId: string, model: string, agent: AgentKind) {
+  let billing: 'included' | 'metered' | 'credits' | undefined;
+  await acquireSubscriptionAccount(providerId, model, [], false, {
+    agent, includeApiKeys: true, resuming: false, dryRun: true,
+    reportBilling: value => { billing = value; },
+  });
+  return billing;
+}
 interface AccountAcquireOptions {
     remote?: boolean;
     agent?: AgentKind;
@@ -3238,6 +3248,7 @@ interface AccountAcquireOptions {
     dryRun?: boolean;
     /** Internal read-only projection, delivered only with dryRun before admission errors. */
     reportScheduling?(value: SubscriptionPoolScheduling): void;
+    reportBilling?(billing: 'included' | 'metered' | 'credits'): void;
     /**
      * False for sessions the CLI starts without the user's settings (device-hosted tasks, isolated
      * teammates, reviews). A long-lived token kept in user settings is invisible to them, so such an
@@ -3622,6 +3633,7 @@ export async function acquireSubscriptionAccount(
       }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request');
     }
+    if (options.dryRun) options.reportBilling?.(member.isApiKey ? 'metered' : member.usage.limited ? 'credits' : 'included');
     return { selected, pinned, pending, pendingKey };
   };
   let selection = selectAccount();

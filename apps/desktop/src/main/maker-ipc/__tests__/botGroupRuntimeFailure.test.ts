@@ -49,6 +49,9 @@ describe('group runtime failure diagnostics', () => {
     [{ sdkError: 'rate_limit', message: 'ExceededBudget', errorStatus: 429, usageLimit: true }, 'QUOTA_EXCEEDED'],
     [{ sdkError: 'model_not_found' }, 'MODEL_UNAVAILABLE'],
     [{ code: 'NO_MODEL', message: 'private preparation details' }, 'MODEL_UNAVAILABLE'],
+    [{ code: 'PROVIDER_ROUTE_UNAVAILABLE', message: 'disconnected source' }, 'MODEL_UNAVAILABLE'],
+    [{ code: 'LAZY_CREATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] private account' }, 'AUTH_REQUIRED'],
+    [{ code: 'REHYDRATE_FAILED', message: '[SUBSCRIPTION_POOL_MODEL_LIMITED] private account' }, 'QUOTA_EXCEEDED'],
     // #6835: unit classification must recover wrapped capacity reasons without publishing diagnostics.
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details' }, 'REMOTE_DEVICE_LIMIT'],
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] [TOTAL_LIMIT] private preparation details' }, 'REMOTE_TOTAL_LIMIT'],

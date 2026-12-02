@@ -8,6 +8,7 @@ import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import type { AutoReviewUserIntent } from '@cindy/maker-core';
 import {
+  AgentNotAuthenticatedError,
   AgentStartupStoppedError,
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -88,6 +89,17 @@ import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 
 type CreateOpts = MakerSessionCreateOpts;
+
+/** An unavailable model account can move to a buddy's backup only after confirmed shutdown. */
+function stoppedStartupAdmission(error: unknown) {
+  if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
+  const cause = error.cause;
+  if (cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
+  if (cause instanceof AgentNotAuthenticatedError ||
+      /^\[SUBSCRIPTION_(?:ACCOUNT_(?:UNAVAILABLE|LOGIN_REQUIRED)|POOL_MODEL_LIMITED)\]/.test(cause.message)) {
+    return 'candidate-unavailable';
+  }
+}
 
 export interface BootstrapDirectoryGrantDeps {
   /** Host-only: a temporary workspace must not turn unavailable grants into revocations. */
@@ -1013,10 +1025,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      if (startupError instanceof AgentStartupStoppedError && err instanceof Error
-        && err.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) {
+      const startupAdmission = stoppedStartupAdmission(startupError);
+      if (startupAdmission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: 'subscription-account-limited' }),
+          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission }),
         ) };
       }
       // Let the input coordinator own verified group quota waits; generic host
@@ -1151,10 +1163,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      if (startupError instanceof AgentStartupStoppedError && err instanceof Error
-        && err.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) {
+      const startupAdmission = stoppedStartupAdmission(startupError);
+      if (startupAdmission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: 'subscription-account-limited' }),
+          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission }),
         ) };
       }
       // Same boundary as rehydrate: preserve the branded error and its reset data.

@@ -13143,6 +13143,8 @@
         "replyingTo": "Replying to “{{name}}”: {{text}}",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
         "modelFallback": "The selected model isn't on this computer, so this reply uses {{model}}.",
+        "usedLocal": "Used {{model}} (locally available).",
+        "usedMetered": "Used {{model}} (pay per use).",
         "modelFallbackUnnamed": "The selected model isn't on this computer, so this reply uses a model available here.",
         "earlierOmitted": "(Earlier messages omitted)",
         "actingFor": "{{name}} · for {{person}}",

@@ -26,7 +26,7 @@ import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
 import { createUserSession } from '../../desktop/src/main/localDb/ipc/createUserSession.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
-import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
+import { resolveSessionExecutionSelection } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
@@ -43,9 +43,10 @@ import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
 import { createHostGroupTaskTool } from './agent/group-task-tool.js';
 import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botGroupPlanDecider.js';
 import { ChatResponseError, chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
-import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
-import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { connectedProvidersForAgent, isModelSelectableForNewRoute } from '@cindy/model-providers';
+import { groupCindyFallback, openGroupCindySession, prepareGroupCindyInputRoute, type GroupCindyOpeningPorts } from '../../desktop/src/main/maker-ipc/groupCindySessionOpening.js';
+import { groupCindyModelCatalog, groupCindyProviderBilling, type GroupCindyBilling } from '../../desktop/src/main/maker-ipc/groupCindyModelCatalog.js';
+import { getReferenceModelPricing } from '../../desktop/src/main/usage/referenceModelPricingCore.js';
+import { projectModelAccessBalance } from '../../desktop/src/main/billing/projection.js';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -3204,6 +3205,21 @@ function startDeviceLink(): void {
       return chatRequest(endpoint, route, signal);
     },
   });
+  // Share one wallet snapshot across group requests in this owner generation. A missing balance
+  // must never rank the gateway as included ahead of a known subscription.
+  let groupWallet: { owner: string; expires: number; value: Promise<GroupCindyBilling | null> } | undefined;
+  const readGroupWallet = () => {
+    if (accountUser?.membershipKind === 'org') return Promise.resolve('included' as const);
+    const owner = activeOwnerScopeKey();
+    if (groupWallet?.owner === owner && groupWallet.expires > Date.now()) return groupWallet.value;
+    const baseUrl = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
+    const value = baseUrl ? serverApi('/api/model-access/balance', { baseUrl, timeoutMs: 3000, redactErrorDetails: true })
+      .then(projectModelAccessBalance).then((balance): GroupCindyBilling | null => Number(balance.available) <= 0 ? null
+        : Number(balance.planCredits) > 0 || Number(balance.promotionalCredits) > 0 ? 'included' : 'credits')
+      .catch(() => 'credits' as const) : Promise.resolve('credits' as const);
+    groupWallet = { owner, expires: Date.now() + 60_000, value };
+    return value;
+  };
   const modelChain = createBotModelChainStore({
     legacyUserDataDir: () => profileDir,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
@@ -3336,40 +3352,50 @@ function startDeviceLink(): void {
         deviceId: () => remoteIdentityReady && account.authenticated && !authClosed && agentGraph && runtime.state === 'ready'
           ? currentDeviceId : null,
         log: error => groupLog.warn('Host group executor unavailable', error),
-        bind: scope => bindHostGroupExecutionRuntime(scope, {
-          input: {
-            dispatchGroup: inputQueue.dispatchGroup, isGroupInputLive: inputQueue.isGroupInputLive,
-            stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
-          }, maker: () => agentGraph?.maker ?? null, worktree, decidePlan,
-          companionCanClaim: botId => companionAssembly?.runtime()?.canRun(botId) === true,
-          readPrimaryRoute: modelChain.readEffectiveBotPrimaryRoute,
-          authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
-          sessionCreated: sessionDraftPorts.emitSessionCreated,
-          sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
-          pendingInteraction: id => (interactions.pending(id)?.length ?? 0) > 0,
-          readLocalActivity: hostSessionControl.readLocalActivity,
-          async openDefaults(fallback) {
-            const selected = fallback ? undefined : getSelectedNewMakerRoute(activeOwnerScopeKey());
-            if (selected && !selected.agentDeviceId) {
-              const agentKind = selected.harness === 'claude' ? 'claude-code' : selected.harness;
-              return {
-                agentKind: agentKind === 'claude-code' ? 'cc' : agentKind, model: selected.model, providerId: selected.providerId,
-                effort: selected.effort ?? '', fastMode: selected.fastMode,
-                permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(agentKind).permissionMode),
-              };
-            }
-            if (!fallback && selected?.agentDeviceId) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
-            const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
-            for (const agentKind of agentGraph?.agents ?? []) {
-              for (const provider of connectedProvidersForAgent(providers, agentKind)) {
-                const model = provider.models[agentKind]?.find(candidate => isModelSelectableForNewRoute(candidate, { userProvider: provider.source === 'user' }));
-                if (model) return { agentKind: agentKind === 'claude-code' ? 'cc' : agentKind, model: model.id,
-                  providerId: provider.id, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(agentKind).permissionMode) };
-              }
-            }
-            throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
-          },
-        }),
+        bind: scope => {
+          const groupModelPorts: GroupCindyOpeningPorts = {
+            client: scope.owner.client, readSelection: modelChain.readEffectiveBotModelSelection,
+            groups: hostModelGroups.sessionStart, engines: () => pluginEngines?.list() ?? [],
+            async catalog(probe) {
+              const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+              return groupCindyModelCatalog({
+                probe, providers, agents: agentGraph?.agents ?? [], enabled: () => undefined,
+                reference: getReferenceModelPricing({ providers }), gateway: await usagePricing.getGatewayModelPricing(),
+                async billing(provider) {
+                  if (hostProviderGroups.readProviderGroup(provider.id)) return null;
+                  return provider.id === 'xd' ? readGroupWallet() : groupCindyProviderBilling(provider);
+                },
+              });
+            },
+          };
+          return bindHostGroupExecutionRuntime(scope, {
+            input: {
+              dispatchGroup: inputQueue.dispatchGroup, isGroupInputLive: inputQueue.isGroupInputLive,
+              readGroupInputModel(id, clientId) {
+                const active = inputQueue.acceptedInputProvenance(id);
+                return active && (active.clientId === clientId || active.retrySourceClientId === clientId)
+                  ? agentGraph?.maker.getSession(id)?.model : undefined;
+              },
+              stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
+            }, maker: () => agentGraph?.maker ?? null, worktree, decidePlan,
+            companionCanClaim: botId => companionAssembly?.runtime()?.canRun(botId) === true,
+            readPrimaryRoute: modelChain.readEffectiveBotPrimaryRoute,
+            authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
+            sessionCreated: sessionDraftPorts.emitSessionCreated,
+            sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+            pendingInteraction: id => (interactions.pending(id)?.length ?? 0) > 0,
+            readLocalActivity: hostSessionControl.readLocalActivity,
+            openGroupSession: (input, assertCurrent) => openGroupCindySession(input, groupModelPorts, assertCurrent),
+            writeGroupRouteNote: async (id, clientId, text) => {
+              if (!scope.current()) throw new Error('OWNER_CHANGED');
+              await insertSessionMessage(id, { clientId: 'group-model:' + clientId, role: 'assistant', content: text,
+                agentMeta: { assistantPhase: 'commentary', replyToClientId: clientId } });
+            },
+            groupInputFallback: groupCindyFallback(() => groupModelPorts),
+            prepareGroupInputRoute: (id, assertCurrent) => prepareGroupCindyInputRoute(id, groupModelPorts,
+              runtimeSelection.imSessionControl.applySessionRouteUnderSendLock, assertCurrent),
+          });
+        },
       },
     })),
     companionControl: {

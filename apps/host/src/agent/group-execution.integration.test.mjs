@@ -19,12 +19,16 @@ import {
 import { REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import { CONTEXT_OVERFLOW_REASON } from '@cindy/maker-core';
+import { createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { botProfiles, botProfileVersions } from '../../../desktop/src/main/localDb/schema.ts';
-import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
+import { groupCindyModelCatalog } from '../../../desktop/src/main/maker-ipc/groupCindyModelCatalog.ts';
+import { openGroupCindySession, prepareGroupCindyInputRoute } from '../../../desktop/src/main/maker-ipc/groupCindySessionOpening.ts';
+import { readGroupCindyTaskSelection, writeGroupCindyTaskSelection } from '../../../desktop/src/main/maker-ipc/groupCindyTaskSelection.ts';
+import { openSession, setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
 import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.ts';
@@ -69,7 +73,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0 } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0, upgradedAssistantTask = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -81,6 +85,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath });
   const database = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => db.db.close() });
   setCurrentDbClient(database, ownerId);
+  const assistantSettings = createBotModelChainStore({
+    legacyUserDataDir: () => profile, readProviders: async () => [], availableAgents: () => new Set(),
+    modelVisibilityOverride: () => undefined, log: { info() {}, warn() {} },
+  });
   setSessionOpeningModelAdmission(async body => ({ model: 'stored-model', agentKind: 'cc', providerId: 'xd', ...body }));
   const scope = { id: randomUUID(), kind: 'group', name: 'Design review', state: 'joined', response_mode: 'mentioned',
     revision: 1, created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() };
@@ -288,6 +296,23 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   let maker;
   let toolService;
   let confirmations;
+  function groupPorts(captured) {
+    const models = ['expensive', 'group-catalog-model', 'unknown-price', 'no-tools'].map(id => ({
+      id, name: id, efforts: [], contextWindow: 64_000, supportsToolCalls: id !== 'no-tools', defaultEnabled: true,
+    }));
+    const provider = { id: 'xd', agents: ['claude-code'], connected: true, source: 'user',
+      routing: { 'claude-code': { authStrategy: 'api-key' } }, models: { 'claude-code': models } };
+    const quote = price => ({ currency: 'USD', inputPerMtok: price, outputPerMtok: price });
+    return {
+      client: captured.owner.client, readSelection: upgradedAssistantTask ? assistantSettings.readEffectiveBotModelSelection
+        : async () => ({ chain: [], followsCindyDefault: true }),
+      groups: { prepare: async () => null, attach() {} }, engines: () => [],
+      catalog: probe => groupCindyModelCatalog({ providers: [provider], agents: ['claude-code'], probe, enabled: () => true,
+        billing: async () => 'included', reference: {}, gateway: { xd: {
+          expensive: quote(10), 'group-catalog-model': quote(1), 'no-tools': quote(0),
+        } } }),
+    };
+  }
   function launch() {
     maker = createFakeMaker();
     const messageStore = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: e => emitted.push(e) });
@@ -314,6 +339,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       readProviders: async () => [{ id: 'xd', name: 'Fixture', source: 'user', connected: true, agents: ['claude-code'],
         routing: { 'claude-code': { authStrategy: 'api-key' } }, models: { 'claude-code': [
           { id: 'stored-model', name: 'Fixture', displayName: 'Fixture', efforts: [] },
+          { id: 'group-catalog-model', name: 'Group model', displayName: 'Group model', efforts: [] },
         ] } }],
       hasCindyAiApiKey: () => true, assertProviderExecutionSupported() {}, broadcastCreated() {},
     });
@@ -349,7 +375,16 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
           input: queue, maker: () => maker, worktree, authority: toolAuthority,
           companionCanClaim: id => actors.some(a => a.externalId === id && a.homeDeviceId === hostId),
           readPrimaryRoute: async () => ({ harness: 'claude', model: 'stored-model', providerId: 'xd' }),
-          openDefaults: async () => ({ agentKind: 'cc', model: 'stored-model', providerId: 'xd' }),
+          openGroupSession: (input, current) => upgradedAssistantTask
+            ? openSession({ assertCurrent: current, body: { ...input, workspaceKind: 'dialogue', agentKind: 'cc', providerId: 'xd', model: 'group-catalog-model' } })
+            : openGroupCindySession(input, groupPorts(captured), current),
+          prepareGroupInputRoute: (id, current) => prepareGroupCindyInputRoute(id, groupPorts(captured), async (_id, route) => {
+            if (!upgradedAssistantTask) throw new Error('no switch expected for an unchanged fixture route');
+            await database.queryOne('UPDATE sessions SET model = ? WHERE id = ? RETURNING id', [route.model, id]);
+            return 'applied';
+          }, current),
+          writeGroupRouteNote: (id, clientId, text) => messageStore(id, { clientId: 'group-model:' + clientId,
+            role: 'assistant', content: text, agentMeta: { assistantPhase: 'commentary', replyToClientId: clientId } }),
           sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: id => waiting.has(id), readLocalActivity, translate: key => key,
           decidePlan: async () => ({ needsPlan: true, steps: [
             { botId: botActor, task: 'Draft the proposal' }, { botId: peerActor, task: 'Review the proposal' },
@@ -387,7 +422,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     }
   } else await get();
   return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting,
-    get, act, send, say, enqueue, notice, push, advance, tools, launch,
+    get, act, send, say, enqueue, notice, push, advance, tools, launch, groupPorts: () => groupPorts({ owner: { client: database } }),
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
       const agent = provider.toHostTools({ sessionId, agentKind: 'claude-code', workingDir: profile });
@@ -401,7 +436,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       push(sockets.at(-1), null, [{ type: 'actor.changed', entityId: id }]);
     },
     refreshExecution: () => bound.refreshExecution(),
-    queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
+    queue: () => queue, maker: () => maker, saveAssistantDefault: assistantSettings.writeBotModelChainSettings, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
     executionReady: () => bound.executionReady(), stopExecution: () => bound.stopExecution(),
     async restart() { await closeRuntime(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
     revoke: () => { authority = false; },
@@ -634,6 +669,11 @@ test('routes group Cindy into a visible task, and stops only its leased input', 
   const row = [...f.executions.values()][0];
   await f.advance();
   const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy task');
+  assert.equal(session.options.model, 'group-catalog-model', 'the catalog choice reaches the running harness');
+  assert.equal(session.options.agentKind, 'claude-code');
+  const note = await f.database.queryOne("SELECT agent_meta AS meta FROM messages WHERE session_id = ? AND client_id LIKE 'group-model:%'", [session.id]);
+  assert.equal(JSON.parse(note.meta).assistantPhase, 'commentary', 'route choice goes into the task process');
+
   assert.match(session.sent[0], /Cindy, please check this/);
   assert.match(session.sent[0], /Background before the owner request/);
   assert.equal(await dbLaneCount(session.id), 0, 'Cindy uses an ordinary task');
@@ -645,6 +685,64 @@ test('routes group Cindy into a visible task, and stops only its leased input', 
   assert.equal(session.sent.at(-1), 'Independent later instruction');
   done(session);
   assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 1);
+});
+
+// #14497, integration: a factory task, a later companion choice and an older task share the Host DB.
+test('follows changed companion choices, preserves manual and healthy legacy models, and keeps fallback out of preferences', async t => {
+  const f = await fixture(t);
+  const ports = f.groupPorts();
+  const route = model => ({ harness: 'claude', providerId: 'xd', model, effort: '', fastMode: false });
+  const current = () => {};
+  const { row } = await openGroupCindySession({ title: 'Group', projectDir: null }, ports, current);
+  const selected = route('expensive');
+  ports.readSelection = async () => ({ chain: [selected], followsCindyDefault: false });
+  const applied = [];
+  const apply = async (_id, pick) => { applied.push(pick.model); return 'applied'; };
+  await prepareGroupCindyInputRoute(row.id, ports, apply, current);
+  assert.deepEqual(applied, ['expensive']);
+  writeGroupCindyTaskSelection(row.id, route('group-catalog-model'));
+  await prepareGroupCindyInputRoute(row.id, ports, apply, current);
+  assert.equal(applied.length, 1, 'manual choice already running');
+  writeGroupCindyTaskSelection(row.id, route('disconnected'));
+  await prepareGroupCindyInputRoute(row.id, ports, apply, current);
+  assert.deepEqual(applied, ['expensive', 'expensive']);
+  assert.equal(readGroupCindyTaskSelection(row.id).model, 'disconnected');
+  assert.deepEqual(selected, route('expensive'));
+  const legacy = await openSession({ assertCurrent: current, body: { title: 'Legacy', workspaceKind: 'dialogue',
+    model: 'group-catalog-model', providerId: 'xd', agentKind: 'cc' } });
+  assert.equal(readGroupCindyTaskSelection(legacy.row.id), undefined);
+  ports.readSelection = async () => ({ chain: [], followsCindyDefault: true });
+  await prepareGroupCindyInputRoute(legacy.row.id, ports, apply, current);
+  assert.equal(applied.length, 2, 'the healthy legacy model was preserved');
+});
+
+test('a pre-upgrade room picks the newly configured companion default on its next request', async t => {
+  const f = await fixture(t, { upgradedAssistantTask: true });
+  const ask = async text => {
+    await f.send(text, [f.assistantId]);
+    const execution = [...f.executions.values()].at(-1);
+    await f.advance();
+    const session = await until(() => f.maker().listActiveSessions().find(candidate => candidate.sent.at(-1)?.includes(text)), 'the group turn at the vendor boundary');
+    done(session, 'Reply for ' + text);
+    await until(() => execution.status === 'succeeded', 'the group reply settlement');
+    return session;
+  };
+  const first = await ask('First request');
+  assert.equal(first.options.model, 'group-catalog-model');
+  assert.equal(readGroupCindyTaskSelection(first.id), undefined, 'the old task had no explicit model preference');
+  const configured = { harness: 'claude', providerId: 'xd', model: 'expensive', effort: '', fastMode: false };
+  await f.saveAssistantDefault([configured]);
+  await f.queue().closeRuntime(first.id);
+  const second = await ask('Second request');
+  assert.equal(second.id, first.id, 'the same group reused its task and history');
+  assert.equal(second.options.model, 'expensive');
+  const previous = await f.database.queryOne("SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY rowid LIMIT 1", [first.id]);
+  assert.match(previous.content, /First request/);
+  writeGroupCindyTaskSelection(first.id, { ...configured, model: 'group-catalog-model' });
+  await f.queue().closeRuntime(first.id);
+  const manual = await ask('Request with a manual model');
+  assert.equal(manual.id, first.id);
+  assert.equal(manual.options.model, 'group-catalog-model');
 });
 
 test('denies revoked group tools and keeps failures and continue in the same group', async t => {

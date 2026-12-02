@@ -13143,6 +13143,8 @@
         "replyingTo": "Membalas “{{name}}”: {{text}}",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
         "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
+        "usedLocal": "Menggunakan {{model}} (tersedia di komputer ini).",
+        "usedMetered": "Menggunakan {{model}} (bayar sesuai pemakaian).",
         "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",
         "earlierOmitted": "(Pesan sebelumnya tidak ditampilkan)",
         "actingFor": "{{name}} · untuk {{person}}",

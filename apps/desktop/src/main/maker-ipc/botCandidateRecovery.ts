@@ -42,6 +42,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   ) {
     return false;
   }
+  if (signals.startupCandidateUnavailable && MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason)) return true;
   // Explicit product/control failures must never be reinterpreted from their text.
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
   // Exhaustion forbids retrying this account, not trying the user's configured
@@ -214,6 +215,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
  * same-source retries; `accountUnavailable`: the whole connection failed, so skip every model on it.
  */
 export interface ModelGroupRecovery {
+  localOnly?: boolean;
   retrySameSource?: boolean;
   accountUnavailable: boolean;
   hasImages: boolean;

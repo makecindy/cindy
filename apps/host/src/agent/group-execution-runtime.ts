@@ -9,7 +9,7 @@ import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionSta
 import { listPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
-import { openSession, type SessionOpenBody } from '../../../desktop/src/main/localDb/sessionOpening.js';
+import type { openGroupCindySession } from '../../../desktop/src/main/maker-ipc/groupCindySessionOpening.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotGroupWorkDir } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.js';
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
@@ -34,13 +34,17 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   input: {
     dispatchGroup(input: Parameters<Runtime['dispatch']>[0], current: () => void): ReturnType<Runtime['dispatch']>;
     isGroupInputLive(id: string, clientId: string): boolean;
+    readGroupInputModel?: Runtime['readGroupInputModel'];
     stopGroupInput(id: string, clientId: string): Promise<void>;
     closeRuntime(id: string): Promise<void>;
   };
   maker: () => Maker | null;
   companionCanClaim(botId: string): boolean;
   readPrimaryRoute: Parameters<typeof createHostGroupExecutionLocal>[0]['lane']['readPrimaryRoute'];
-  openDefaults(fallback?: boolean): Promise<SessionOpenBody>;
+  writeGroupRouteNote?: Runtime['writeGroupRouteNote'];
+  groupInputFallback?: Runtime['groupInputFallback'];
+  prepareGroupInputRoute?: Runtime['prepareGroupInputRoute'];
+  openGroupSession(input: Parameters<typeof openGroupCindySession>[0], assertCurrent: () => void): ReturnType<typeof openGroupCindySession>;
   sessionCreated(id: string): void;
   sessionPatched(id: string, patch: Record<string, unknown>): void;
   pendingInteraction(id: string): boolean;
@@ -117,6 +121,10 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
       await Promise.allSettled(ids.map(id => ports.input.closeRuntime(id)));
     },
     isGroupInputLive: ports.input.isGroupInputLive,
+    readGroupInputModel: ports.input.readGroupInputModel,
+    writeGroupRouteNote: ports.writeGroupRouteNote,
+    groupInputFallback: ports.groupInputFallback,
+    prepareGroupInputRoute: ports.prepareGroupInputRoute,
     hasPendingInteraction: ports.pendingInteraction,
     projectOfWorkDir: async dir => (await projectForNewTask(dir)).projectDir,
     async ensureGroupAssistantSession({ sessionId, title, projectDir }) {
@@ -125,17 +133,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
         const stored = row?.workspaceKind === 'project' ? row.projectDir ?? row.workingDir : null;
         if (row?.status === 'active' && stored === projectDir && !row.remoteHostId && !row.agentDeviceId)
           return { ok: true, sessionId: row.id, created: false };
-        const open = async (fallback = false) => openSession({ assertCurrent, body: {
-          ...(await ports.openDefaults(fallback)), title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue',
-          workingDir: projectDir ?? undefined,
-        } });
-        let modelFallback: { name?: string } | undefined;
-        const { row: created } = await open().catch(async error => {
-          if (!(error instanceof SessionModelUnavailableError)) throw error;
-          const fallback = await open(true);
-          modelFallback = { name: fallback.row.model };
-          return fallback;
-        });
+        const { row: created, modelFallback } = await ports.openGroupSession({ title, projectDir }, assertCurrent);
         markGroupCindyTask(created.id);
         ports.sessionCreated(created.id);
         return { ok: true, sessionId: created.id, created: true, ...(modelFallback ? { modelFallback } : {}) };

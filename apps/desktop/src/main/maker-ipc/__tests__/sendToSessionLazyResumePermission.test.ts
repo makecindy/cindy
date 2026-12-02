@@ -1,7 +1,10 @@
-import { syncNewMakerDraftCache, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
-import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
+import { openGroupCindySession } from '../groupCindySessionOpening.js';
 import { resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
+
+const groupOpening = vi.hoisted(() => ({ openSession: vi.fn(), readProfile: vi.fn() }));
+vi.mock('../../localDb/sessionOpening.js', () => ({ openSession: groupOpening.openSession }));
+vi.mock('../../localDb/ipc/botProfileWriterCore.js', () => ({ findExistingCindyRow: groupOpening.readProfile, parseJson: JSON.parse }));
+vi.mock('../groupCindyTaskSelection.js', () => ({ writeGroupCindyTaskSelection: vi.fn() }));
 import * as path from 'node:path';
 import { createSessionOptionsReconciler, type SessionExecutionRow } from '../sessionOptionsReconciler.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
@@ -337,7 +340,6 @@ function botTaskDispatchHarness(
     isBotGroupInTaskClientId,
     getSelfDeviceId: () => 'self-device',
     tagDirectSessionModelGroupInput: asyncNoop,
-    getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
     refreshAutoModelGroupRoutes: asyncNoop,
   };
   Object.assign(stubs, overrides);
@@ -650,159 +652,40 @@ describe('external handoff to hidden group lanes', () => {
     expect(ordinary.scope.enqueueSendToSessionMessage).toHaveBeenCalledTimes(2);
   });
 
-  // 群 Cindy 首轮曾绕过新任务的 OpenAI 路由直投 Infra。旧用例只覆盖具体模型；
-  // 2026-12-01 实机：草稿记有分享位置，路由没有可用成员时曾改投本机首个模型。tier: unit。
-  it.each(['selected', 'unselected', 'deleted', 'resolve-error', 'disabled', 'unavailable-share'] as const)('opens a group task with a %s route before announcing it', async mode => {
-    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
-    const route = { harness: 'codex', providerId: 'infra', model: 'infra/gpt', effort: '', fastMode: false,
-      ...(mode === 'unavailable-share' ? { agentDeviceId: 'share:fixture' } : {}),
-    };
-    syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: route, selectedModelGroup: mode === 'unselected' ? undefined : { type: 'route', id: 'openai' },
-      lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
-    const events: string[] = [];
-    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
-    const h = botTaskDispatchHarness({}, {}, {
-      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-      getSelectedNewMakerRoute, getGroupAssistantPluginSelection, getSelectedNewMakerModelGroup,
-      SessionModelUnavailableError, log: { warn: vi.fn() },
-      inspectAppDefaultModel: async () => ({ available: [{ route: { ...route, providerId: 'outside', model: 'unrelated' } }] }),
-      modelGroupSessionStart: {
-        prepare: async (id: string) => {
-          if (mode === 'resolve-error') throw new Error('catalog unavailable');
-          if (mode === 'deleted' || id !== 'openai') return null;
-          if (mode === 'unavailable-share') return { token: 'pick' };
-          if (mode === 'disabled') return { token: 'pick', unavailable: { outcome: 'unavailable',
-            trace: [{ providerId: 'infra', model: 'infra/gpt', agentKind: 'codex', why: 'off' }] } };
-          return { token: 'pick', route: { agentKind: 'codex', model: 'gpt', providerId: 'shared', agentDeviceId: 'share:chris' } };
-        },
-        attach: (id: string, token: string) => events.push(id + '/' + token),
-      }, openSession, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
-      markGroupCindyTask: vi.fn(), broadcastSessionCreated: () => events.push('visible'),
-    });
-    const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
-    if (mode === 'disabled' || mode === 'unavailable-share' || mode === 'resolve-error') {
-      expect(opened).toMatchObject({ ok: false, errorCode: 'MODEL_UNAVAILABLE' });
-      expect(openSession).not.toHaveBeenCalled();
-      return;
-    }
-    expect(opened).toMatchObject({ ok: true });
-    if (mode === 'unselected' || mode === 'deleted') {
-      expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({
-        model: route.model, providerId: route.providerId,
-      }) }));
-      expect(events).toEqual(['visible']);
-      return;
-    }
-    expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({
-      model: 'gpt', providerId: 'shared', agentDeviceId: 'share:chris', permissionMode: 'ask',
-    }) }));
-    expect(events).toEqual(['created/pick', 'visible']);
-  });
-
-  // #14436, unit: a routed plugin task used its default even when the picker saved Plan.
-  // Both local and remote destinations must still clamp the request to their advertised modes.
-  it.each([null, 'remote-device'])('admits the saved permission on the routed plugin engine at %s', async deviceId => {
-    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
-    const providerId = 'acp-plugin:fixture:engine';
-    const engine = { key: 'fixture:engine', name: 'Fixture', availability: { state: 'available' }, models: [{ id: 'chosen' }],
-      permissionModes: [{ id: 'ask' }, { id: 'plan' }], defaultPermissionMode: 'ask' };
-    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
-    const admit = (target: Parameters<typeof admitPluginEngineSwitchTarget>[0]) =>
-      admitPluginEngineSwitchTarget(target, [engine as Parameters<typeof admitPluginEngineSwitchTarget>[1][number]]);
-    const h = botTaskDispatchHarness({}, {}, {
-      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget,
-      modelGroupSessionStart: { prepare: async () => ({ token: 't', route: {
-        agentKind: 'acp', providerId, model: 'chosen', agentDeviceId: deviceId,
-      } }), attach: vi.fn() },
-      listPluginEngineViews: () => [engine], agentSwitchDeps: { admitRemotePluginEngineTarget: (_device: string, target: Parameters<typeof admit>[0]) => admit(target) },
-      openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
-    });
-    for (const [requested, expected] of [['plan', 'plan'], ['acceptEdits', 'ask']] as const) {
-      syncNewMakerDraftCache({ ownerStamp: owner, selectedModelGroup: { type: 'route', id: 'plugins' },
-        permissionMode: requested, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
-      expect(getSelectedNewMakerPermissionMode('other')).toBeUndefined();
-      expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null })).toMatchObject({ ok: true });
-      expect(openSession).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({
-        agentKind: 'acp', providerId, agentDeviceId: deviceId, permissionMode: expected,
-      }) }));
-    }
-  });
-
-  // #12496, unit: run the registered group opener and sender up to their DB and queue ports.
-  it('queues the first public Cindy input against the task opened with the selected local plugin engine', async () => {
-    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
-    const providerId = 'acp-plugin:fixture:engine';
-    const selection = { providerId, modelId: 'chosen', permissionMode: 'plan' };
-    const push = (selectedPluginEngine: unknown) => syncNewMakerDraftCache({ ownerStamp: owner,
-      selectedPluginEngine, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
-    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
-    const engine = { key: 'fixture:engine', providerId, name: 'Fixture Engine',
-      availability: { state: 'available' }, models: [{ id: 'chosen' }],
-      permissionModes: [{ id: 'plan' }, { id: 'ask' }], defaultPermissionMode: 'ask' };
-    const localModel = { harness: 'codex', model: 'gpt-local', providerId: 'openai', effort: 'medium', fastMode: false };
-    const inspectAppDefaultModel = vi.fn(async () => ({ available: [{ route: localModel }] }));
-    const teammatePluginEngineModelChoices = vi.fn(() => (engine.availability.state === 'available'
-      ? [{ route: { providerId, model: 'chosen' }, displayName: 'Fixture Model' }] : []));
-    const h = botTaskDispatchHarness({ created: { permissionMode: 'plan', planModeEnabled: true } }, {}, {
-      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget, GroupCindyRemoteEngineError,
-      SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL,
-      listPluginEngineViews: () => [engine], openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(),
-      inspectAppDefaultModel, teammatePluginEngineModelChoices, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
-      permissionModeOrAsk: (mode: string | undefined) => mode ?? 'ask', log: { warn: vi.fn() },
+  // #14497, unit: execute the registered opener through real model/permission admission, with DB and queue boundaries isolated.
+  function groupOpener(selected: unknown, catalog: unknown[], engines: unknown[] = []) {
+    groupOpening.readProfile.mockResolvedValue({ status: 'active', config: JSON.stringify({ modelChainOverride: [selected] }) });
+    return botTaskDispatchHarness({ created: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      captureSessionOwner: () => () => {}, openGroupCindySession, SessionModelUnavailableError,
+      desktopGroupModelPorts: () => ({ client: {}, groups: {}, engines: () => engines, catalog: async () => catalog,
+        readSelection: async ({ modelChainOverride }: { modelChainOverride: unknown[] }) => ({ chain: modelChainOverride, followsCindyDefault: false }) }),
+      markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(),
       maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind: 'acp' }) },
     });
+  }
+
+  it('queues the first public input using the companion plugin model and its local permissions', async () => {
+    const providerId = 'acp-plugin:fixture:engine';
+    const selected = { harness: 'acp', providerId, model: 'chosen', effort: '', fastMode: false };
+    const engine = { key: 'fixture:engine', providerId, name: 'Fixture', availability: { state: 'available' },
+      models: [{ id: 'chosen' }], permissionModes: [{ id: 'ask' }], defaultPermissionMode: 'ask' };
+    groupOpening.openSession.mockReset().mockResolvedValue({ row: { id: 'created' } });
+    const h = groupOpener(selected, [], [engine]);
     const request = { title: 'Group Cindy', projectDir: null };
-    expect(push(selection)).toBe(true);
-    expect(getGroupAssistantPluginSelection('other')).toBeUndefined();
     const opened = await h.ensureGroupAssistantSession(request);
     expect(opened).toMatchObject({ ok: true, sessionId: 'created', created: true });
-    expect(openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({
-      agentKind: 'acp', providerId, model: 'chosen', permissionMode: 'plan',
+    expect(groupOpening.openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({
+      agentKind: 'acp', providerId, model: 'chosen', permissionMode: 'ask',
     }) }));
     const input = { targetSessionId: opened.sessionId, clientId: 'bot-group:turn', message: 'Hello' };
     expect(await h.groupDispatch({ ...input, groupAssistantTask: true })).toMatchObject({ ok: true, wakeKind: 'queued' });
-    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(input));
-    push({ ...selection, providerId: 'bad' });
-    expect(await h.ensureGroupAssistantSession(request)).toMatchObject({ ok: false, errorCode: 'LANE_UNAVAILABLE' });
-    expect(openSession).toHaveBeenCalledTimes(1);
     engine.availability.state = 'unavailable';
-    push(selection);
-    expect(await h.ensureGroupAssistantSession(request))
-      .toMatchObject({ ok: true, modelFallback: { name: 'gpt-local' } });
-    expect(openSession).toHaveBeenCalledTimes(2);
-    // 2026-11-26 incident: a new-task engine on another computer failed every @Cindy with a bare
-    // RUNTIME_ERROR. The executing computer now answers with its own model and says so; with no
-    // model at all it is the public MODEL_UNAVAILABLE, not a runtime error.
-    push({ ...selection, deviceId: 'another-device' });
-    expect(await h.ensureGroupAssistantSession(request))
-      .toMatchObject({ ok: true, sessionId: 'created', created: true, modelFallback: { name: 'gpt-local' } });
-    expect(openSession).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({
-      agentKind: 'codex', providerId: 'openai', model: 'gpt-local',
-    }) }));
-    inspectAppDefaultModel.mockResolvedValueOnce({ available: [] });
-    expect(await h.ensureGroupAssistantSession(request))
-      .toMatchObject({ ok: false, errorCode: 'MODEL_UNAVAILABLE' });
-    expect(openSession).toHaveBeenCalledTimes(3);
-    // #13163 review, existing guard fixture: no built-in routes, but one local
-    // plugin model. Its new task must not inherit the remote engine's Plan mode.
-    engine.availability.state = 'available';
-    inspectAppDefaultModel.mockResolvedValueOnce({ available: [] });
-    expect(await h.ensureGroupAssistantSession(request))
-      .toMatchObject({ ok: true, sessionId: 'created', created: true, modelFallback: { name: 'Fixture Model' } });
-    expect(openSession).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({
-      agentKind: 'acp', providerId, model: 'chosen', permissionMode: 'ask',
-    }) }));
-    push(undefined);
+    expect(await h.ensureGroupAssistantSession(request)).toMatchObject({ ok: false, errorCode: 'MODEL_UNAVAILABLE' });
+    expect(groupOpening.openSession).toHaveBeenCalledTimes(1);
   });
 
-  // #13163 §9: the registered opener admits the cached route before writing a row. The existing
-  // plugin fixture misses built-in location, provider and catalog failures. Guard tier (same
-  // production opener slice): exercise the real built-in resolver up to the storage port.
   it.each(['remote', 'share', 'provider missing', 'model missing', 'engine missing', 'no fallback', 'bad tuning'] as const)(
     'uses only an admitted local model for a built-in Cindy selection (%s)', async scenario => {
-      const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
       const local = { harness: 'codex', model: 'local', providerId: 'local-provider', effort: '', fastMode: false };
       const selected = { ...local,
         ...(scenario === 'provider missing' || scenario === 'no fallback' ? { providerId: 'gone' } : {}),
@@ -817,28 +700,15 @@ describe('external handoff to hidden group lanes', () => {
         providerRouting: { availability: { 'claude-code': [], pi: [], codex: [{ id: local.providerId, name: 'Local', models: [local.model] }] },
           resolveDefaultProviderIdForModel: () => local.providerId },
       }));
-      const h = botTaskDispatchHarness({}, {}, {
-        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-        getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError, SessionModelUnavailableError,
-        inspectAppDefaultModel: async () => ({ available: scenario === 'no fallback' ? [] : [{ route: local }] }),
-        listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
-        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
-        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
-      });
-      const push = (selectedRoute?: typeof selected) => syncNewMakerDraftCache({ ownerStamp: owner,
-        selectedRoute, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
-      expect(push(selected)).toBe(true);
-      try {
-        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
-        if (scenario === 'no fallback' || scenario === 'bad tuning') {
-          expect(opened).toMatchObject({ ok: false, errorCode: scenario === 'no fallback' ? 'MODEL_UNAVAILABLE' : 'LANE_UNAVAILABLE' });
-          expect(persist).not.toHaveBeenCalled();
-        } else {
-          expect(opened).toMatchObject({ ok: true, modelFallback: { name: local.model } });
-          expect(persist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: local.model, providerId: local.providerId }));
-        }
-      } finally {
-        push();
+      groupOpening.openSession.mockReset().mockImplementation(openSession);
+      const h = groupOpener(selected, scenario === 'no fallback' ? [] : [{ route: local, name: local.model }]);
+      const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+      if (scenario === 'no fallback' || scenario === 'bad tuning') {
+        expect(opened).toMatchObject({ ok: false, errorCode: scenario === 'no fallback' ? 'MODEL_UNAVAILABLE' : 'LANE_UNAVAILABLE' });
+        expect(persist).not.toHaveBeenCalled();
+      } else {
+        expect(opened).toMatchObject({ ok: true });
+        expect(persist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: local.model, providerId: local.providerId }));
       }
     },
   );

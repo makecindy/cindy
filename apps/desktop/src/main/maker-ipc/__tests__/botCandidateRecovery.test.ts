@@ -1,3 +1,4 @@
+import { withGroupCindyQueuedRoute, bindGroupCindyQueuedRoute } from '../groupCindyQueuedRoute.js';
 import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import {
@@ -66,6 +67,20 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true) {
 }
 
 describe('Bot candidate recovery', () => {
+  // #14497, unit: the same quota refusal must advance a locally bound group input only.
+  it('continues a group request on its own catalog fallback after quota exhaustion', async () => {
+    const group = harness(false);
+    const privateTurn = harness(false);
+    const next = vi.fn();
+    withGroupCindyQueuedRoute('s', 'input', async () => {}, () => bindGroupCindyQueuedRoute('s', group.item as never), next);
+    const quota = { errorStatus: 429, message: 'insufficient_quota' };
+    expect(privateTurn.isResumableTurnErrorCandidate(quota, privateTurn.item)).toBe(false);
+    group.onResumableTurnError('s', quota, group.item);
+    await group.run();
+    expect(group.fallback.mock.calls[0]).toEqual(expect.arrayContaining([true, next]));
+    expect(group.resume).toHaveBeenCalledOnce();
+  });
+
   // Unit regression for 8bcdaae10b: the existing recovery cases never paused execution
   // between scheduling and dispatch. Exercise both sides of asynchronous route selection.
   it('runs an unpaused retry after route selection without surfacing the held error', async () => {

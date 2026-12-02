@@ -15280,7 +15280,7 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 // turn-error tests never enter the cold, unpersisted queue-head failure boundary.
 describe('Bot subscription startup admission', () => {
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string | Error; failingSources?: number }) {
+    routed?: { failure: string | Error; failingSources?: number }, botFailure?: Error) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const h = createHarness({ isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts) });
@@ -15301,8 +15301,8 @@ describe('Bot subscription startup admission', () => {
         return { accepted: true as const };
       }),
     };
-    const failure = routed?.failure instanceof Error
-      ? routed.failure : new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
+    const failure = botFailure ?? (routed?.failure instanceof Error
+      ? routed.failure : new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000'));
     let routedStarts = 0;
     const bootstrap = vi.fn(async () => {
       // A routed task fails on each of its first `failingSources` sources, then starts on the next.
@@ -15452,6 +15452,25 @@ describe('Bot subscription startup admission', () => {
       expect(h.sendToAgent.mock.calls[1][2]).toMatchObject({ planMode: true });
       expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'original task' });
       expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  // #14497, unit: exercise the original queue item through bootstrap, admission and candidate recovery.
+  // An unavailable account used to leave the input waiting even with a configured backup.
+  it.each([false, true])('recovers unavailable companion account only after confirmed stop (opaque=%s)', async opaque => {
+    vi.useFakeTimers();
+    try {
+      const h = startupHarness(true, opaque, false, false, undefined,
+        new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'));
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flush();
+      expect(h.fallback).toHaveBeenCalledTimes(opaque ? 0 : 1);
+      expect(h.session.send).toHaveBeenCalledTimes(opaque ? 0 : 1);
+      expect(h.onUserMessagePersisted).toHaveBeenCalledTimes(opaque ? 0 : 1);
+      if (!opaque) expect(h.sendToAgent.mock.calls[1][3].persistUserMessage?.clientId).toBe(h.item.clientId);
     } finally { vi.useRealTimers(); }
   });
 

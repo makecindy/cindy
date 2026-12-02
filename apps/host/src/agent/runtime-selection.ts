@@ -1,3 +1,4 @@
+import { rememberManualGroupCindyRoute } from '../../../desktop/src/main/maker-ipc/groupCindyTaskSelection.js';
 import type { AgentKind, Effort, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
@@ -197,6 +198,7 @@ export interface HostRuntimeSelectionDeps {
     isTurnRunning(sessionId: string): boolean;
     canSettleTurnControls(): boolean;
     isHeldForDesktop(): boolean;
+    isActiveGroupCindyRequest?(sessionId: string): boolean;
     profileRouteStartupSignal(): AbortSignal;
     retryTurnSettlement(sessionId: string): void;
     wakeSession: AgentInputCoordinator['wakeSession'];
@@ -233,7 +235,7 @@ export interface HostRuntimeSelectionDeps {
 export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
   'cancelUsageLimitWait', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
-  'profileRouteStartupSignal',
+  'profileRouteStartupSignal', 'isActiveGroupCindyRequest',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
 const everyQueueMemberListed: [UnlistedQueueMembers] extends [never] ? true : never = true;
@@ -540,6 +542,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     onUserRouteSelectionLanded: async sessionId => {
       await updateScheduledPreference(sessionId, null);
+      await rememberManualGroupCindyRoute(sessionId, () => getSessionRowSnapshot(sessionId));
       await markImSessionManualRouteOverride(sessionId);
     },
     log: deps.log,
@@ -1224,7 +1227,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId);
       await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId);
-      if (!intent && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
+      if (!intent && !deps.inputQueue.isHeldForDesktop() && !deps.inputQueue.isActiveGroupCindyRequest?.(sessionId) && deps.modelGroups) {
         const modelGroups = deps.modelGroups;
         await runModelGroupBeforeSend(
           {

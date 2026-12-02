@@ -48,6 +48,18 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
   if (stringValues.some((value) => isProviderSafetyRefusalError(value, data?.reason))) {
     return 'RUNTIME_ERROR';
   }
+  // Startup can return a generic dispatch code with the account admission tag in the message.
+  for (const value of stringValues) {
+    const tag = /^\[([^\]]+)\]/.exec(value)?.[1] ?? value;
+    switch (tag) {
+      case 'PROVIDER_ROUTE_UNAVAILABLE':
+      case 'BUDGET_MODEL_REQUIRES_API_MODE':
+      case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': return 'MODEL_UNAVAILABLE';
+      case 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED': return 'AUTH_REQUIRED';
+      case 'SUBSCRIPTION_ACCOUNT_LIMITED':
+      case 'SUBSCRIPTION_POOL_MODEL_LIMITED': return 'QUOTA_EXCEEDED';
+    }
+  }
   const text = stringValues.join('\n');
   const remoteLimit = remoteAgentLimitErrorKey(text);
   if (remoteLimit === 'chat.remoteError.REMOTE_AGENT_DEVICE_LIMIT') return 'REMOTE_DEVICE_LIMIT';

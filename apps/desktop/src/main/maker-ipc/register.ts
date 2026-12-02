@@ -1,3 +1,4 @@
+import { rememberManualGroupCindyRoute } from './groupCindyTaskSelection.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -236,7 +237,9 @@ import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelI
 import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
-import { configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
+import { readDesktopGroupCindyCatalog } from './groupCindyModelCatalog.desktop.js';
+import { groupCindyFallback, openGroupCindySession, prepareGroupCindyInputRoute } from './groupCindySessionOpening.js';
+import { configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel } from './appDefaultModelControl.js';
 import { configureCloudMemoryManagement, configureCloudMcpCredentials } from '../host-settings/managementData.js';
 import { cloudMcpCredentialStore } from '../secrets/providerSecretStore.js';
 import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerPrivateCloudManagementCall } from '../host-settings/managementCalls.js';
@@ -951,10 +954,6 @@ import {
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
-  getSelectedNewMakerModelGroup,
-  getSelectedNewMakerPermissionMode,
-  getGroupAssistantPluginSelection,
-  GroupCindyRemoteEngineError,
   getWorkerPermissionModeFromCreationPrefs,
   type ProviderModelMemorySnapshot,
   syncNewMakerDraftCache,
@@ -12339,6 +12338,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 用户选择落地 → 给 IM 任务打「脱离跟随」标记(同值重选也永久脱离, PR #5155)。
     onUserRouteSelectionLanded: async (sessionId) => {
       await updateScheduledPreference(sessionId, null);
+      await rememberManualGroupCindyRoute(sessionId, () => getSessionRowSnapshotStrict(sessionId));
       await markImSessionManualRouteOverride(sessionId);
     },
     log,
@@ -14176,7 +14176,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!(error instanceof BotRouteWaitingForIdleError)) throw error;
         deferredRouteUntilIdle = true;
       }
-      if (!deferredRouteUntilIdle) {
+      if (!deferredRouteUntilIdle && hostDispatch !== 'group-assistant') {
         await runDesktopModelGroupBeforeSend(targetSessionId, {
           bootstrapAfterSwitch: false,
           hasImages: Boolean(params.files?.some((f) => f?.category === 'image')),
@@ -15135,6 +15135,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       initialTitle: initial, format: value => formatTaskTopicTitle(value, topic.channel, { participant: topic.participant }),
     } : undefined);
   };
+  function desktopGroupModelPorts() {
+    return { client: getDbClient(), readSelection: readEffectiveBotModelSelection, groups: modelGroupSessionStart,
+      catalog: readDesktopGroupCindyCatalog, engines: listPluginEngineViews };
+  }
+
   const botGroupChatDeps: BotGroupChatServiceDeps = {
     refineTopicTitle: refineGroupTopic,
     chatHistoryStore: (endpoint, human, reader, current) => createSqliteChatHistoryStore(getDbClient(), endpoint, human, reader, current),
@@ -15205,122 +15210,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     decidePlan: createBotGroupPlanDecider((prompt, opts) => requestUtilityText(maker, prompt, { ...opts, source: 'group-planning' })),
     workDir: botGroupWorkDir,
     validateProjectDir: validateGroupProjectDir,
-    // The group's Cindy (bot-group-chat.md §9): one ordinary visible task per group, opened
-    // like a new task of this user's (new-task model and permission).
+    // One ordinary task per group or topic, using this computer's Cindy companion selection.
     ensureGroupAssistantSession: async ({ sessionId, title, projectDir }) => {
       const assertOwner = captureSessionOwner();
       try {
         if (sessionId) {
-          const [row] = await getDbClient().drizzle.select({ status: sessions.status, projectDir: sessions.projectDir,
+          const [row] = await getDbClient().drizzle.select({ status: sessions.status, remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId, projectDir: sessions.projectDir,
             workspaceKind: sessions.workspaceKind, workingDir: sessions.workingDir })
             .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
           assertOwner();
           const stored = row?.workspaceKind === 'project' ? row.projectDir ?? row.workingDir : null;
-          if (row?.status === 'active' && stored === projectDir) return { ok: true as const, sessionId, created: false };
+          if (row?.status === 'active' && !row.remoteHostId && !row.agentDeviceId && stored === projectDir) return { ok: true as const, sessionId, created: false };
         }
-        const ownerScope = activeOwnerScopeKey();
-        // The executing computer decides (bot-group-chat.md §9): a new-task engine on another
-        // computer is answered with one of this computer's models, never by moving the request.
-        let pluginSelection: ReturnType<typeof getGroupAssistantPluginSelection>;
-        let remoteEngine = false;
-        try { pluginSelection = getGroupAssistantPluginSelection(ownerScope); }
-        catch (error) { if (!(error instanceof GroupCindyRemoteEngineError)) throw error; remoteEngine = true; }
-        const route = remoteEngine ? undefined : getSelectedNewMakerRoute(ownerScope);
-        const agentKind = route ? (route.harness === 'claude' ? 'claude-code' : route.harness) : undefined;
-        let modelFallback: { name?: string } | undefined;
-        // One of this computer's available models. None at all is a public "model unavailable", not a runtime error.
-        const openAvailableModel = async (from: string) => {
-          const { available } = await inspectAppDefaultModel();
-          assertOwner();
-          const pick = available[0]?.route;
-          if (!pick) {
-            // Reuse the local picker policy, including hidden/disabled models and engine defaults.
-            const engines = listPluginEngineViews();
-            const plugin = teammatePluginEngineModelChoices(engines)[0];
-            if (!plugin) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
-            const { providerId } = plugin.route;
-            const { model, effort, permissionMode } = admitPluginEngineSwitchTarget({ providerId, model: plugin.route.model }, engines);
-            log.warn('group-cindy: selected engine unusable here, answering with an available model', { from, to: model });
-            // An engine-selected default is not a specific model, and provider aliases can contain account names.
-            modelFallback = model === PLUGIN_ENGINE_DEFAULT_MODEL ? {} : { name: plugin.displayName ?? model };
-            return openSession({ assertCurrent: assertOwner, body: {
-              title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
-              agentKind: 'acp', providerId, model, effort, permissionMode,
-            } });
-          }
-          const pickAgentKind = pick.harness === 'claude' ? 'cc' : pick.harness;
-          // 权限按回退到的引擎读取，避免把原引擎的高权限带给另一种引擎（否则会落库成全权限并被群任务直接沿用）。
-          const pickEngineKind = pickAgentKind === 'cc' ? 'claude-code' : pickAgentKind;
-          log.warn('group-cindy: selected engine unusable here, answering with an available model', { from, to: pick.model });
-          modelFallback = { name: pick.model };
-          return openSession({ assertCurrent: assertOwner, body: {
-            title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
-            agentKind: pickAgentKind, model: pick.model, providerId: pick.providerId, effort: pick.effort || '', fastMode: pick.fastMode,
-            permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(pickEngineKind).permissionMode),
-          } });
-        };
-        const draftSource = pluginSelection ?? route;
-        const group = getSelectedNewMakerModelGroup(ownerScope);
-        if (group && !group.deviceId) {
-          await refreshAutoModelGroupRoutes({ waitRemote: true });
-          assertOwner();
-        }
-        const prepared = group && !group.deviceId ? await modelGroupSessionStart.prepare(group.id, {
-          keptModelName: draftSource?.model ?? '',
-          throwOnResolveError: true,
-          context: { effort: draftSource?.effort || undefined, fastMode: route?.fastMode || undefined },
-        }).catch(() => {
-          assertOwner();
-          throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
-        }) : null;
-        assertOwner();
-        const { row } = await (async () => {
-          const picked = prepared?.route;
-          if (prepared && !picked) {
-            // A saved share is a possible source of the route. It must not trigger the
-            // unrelated local-model fallback when every candidate in that route is unavailable.
-            log.warn('group-cindy: selected model route unavailable', {
-              reasons: [...new Set(prepared.unavailable?.trace.map(entry => entry.why) ?? [])],
-            });
-            throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
-          }
-          if (picked) {
-            const engine = picked.agentKind === 'cc' ? 'claude-code' : picked.agentKind;
-            const target = { ...picked, permissionMode: getSelectedNewMakerPermissionMode(ownerScope) };
-            const tuning = engine === 'acp'
-              ? (picked.agentDeviceId
-                ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, target)
-                : admitPluginEngineSwitchTarget(target, listPluginEngineViews()))
-              : { effort: picked.effort, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(engine).permissionMode) };
-            return openSession({ assertCurrent: assertOwner, body: {
-              title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
-              agentKind: picked.agentKind, providerId: picked.providerId, model: picked.model, agentDeviceId: picked.agentDeviceId,
-              effort: tuning.effort, fastMode: picked.fastMode, permissionMode: tuning.permissionMode,
-            } });
-          }
-          if (group?.deviceId || remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
-          try {
-            if (pluginSelection) {
-              const { model, effort, permissionMode } = admitPluginEngineSwitchTarget(pluginSelection, listPluginEngineViews());
-              return await openSession({ assertCurrent: assertOwner, body: { title, projectDir,
-                workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined, agentKind: 'acp', providerId: pluginSelection.providerId,
-                model, effort, permissionMode } });
-            }
-            return await openSession({ assertCurrent: assertOwner, body: {
-              title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
-              ...(route && agentKind ? { agentKind: agentKind === 'claude-code' ? 'cc' as const : agentKind, model: route.model,
-                providerId: route.providerId, effort: route.effort || '', fastMode: route.fastMode } : {}),
-              permissionMode: permissionModeOrAsk(agentKind ? getRemoteNewMakerDefaults(agentKind).permissionMode : undefined),
-            } });
-          } catch (error) {
-            // Only admission failures known to occur before creating a task are safe to fall back from.
-            if (!(error instanceof SessionModelUnavailableError)) throw error;
-            return openAvailableModel(pluginSelection?.model ?? route?.model ?? 'no-selection');
-          }
-        })();
-        assertOwner();
-        // Bind before announcing the task so its first input can switch sources on failure.
-        if (prepared) modelGroupSessionStart.attach(row.id, prepared.token);
+        const { row, modelFallback } = await openGroupCindySession({ title, projectDir }, desktopGroupModelPorts(), assertOwner);
+        // Before its first turn starts, so the task starts with the 群协作 Skill.
         markGroupCindyTask(row.id);
         broadcastSessionCreated(row.id);
         return { ok: true as const, sessionId: row.id, created: true, ...(modelFallback ? { modelFallback } : {}) };
@@ -15335,6 +15238,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     isGroupInputLive: (sessionId, clientId) => agentInputCoordinatorHolder?.isInputLive(sessionId, clientId) ?? false,
+    writeGroupRouteNote: async (id, clientId, text) => {
+      await createDbMessage(id, { clientId: 'group-model:' + clientId, role: 'assistant', content: text,
+        agentMeta: { assistantPhase: 'commentary', replyToClientId: clientId } });
+    },
+    groupInputFallback: groupCindyFallback(desktopGroupModelPorts),
+    prepareGroupInputRoute: (id, assertCurrent) => prepareGroupCindyInputRoute(id, desktopGroupModelPorts(), applySessionRouteUnderSendLock, assertCurrent),
+    readGroupInputModel: (sessionId, clientId) => {
+      const active = agentInputCoordinatorHolder?.getAcceptedInputProvenance(sessionId);
+      return active && (active.clientId === clientId || active.retrySourceClientId === clientId)
+        ? maker.getSession(sessionId)?.model : undefined;
+    },
     // A group task card follows its task (bot-group-chat.md §10): title, live phase and recorded PR.
     readGroupTaskStatus: async (taskId, options) => {
       const [row] = await getDbClient().drizzle.select({ title: sessions.title, status: sessions.status, model: sessions.model })
@@ -21022,7 +20936,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       // 智能路由任务中间持续托管：发前预检(不可用/满额)、带图自动换、缓存过期重选(跨本地/分享/远程位置)。
       // 定时任务发到未临时覆盖模型的已有任务时同样按其绑定的模型组预检(model-groups.md §6.3)。
-      if (!pending) {
+      if (!pending && !agentInputCoordinatorHolder?.isActiveGroupCindyRequest(sessionId)) {
         await runDesktopModelGroupBeforeSend(sessionId, {
           hasImages: options?.hasImages === true,
           autoResume: options?.autoResume === true,

@@ -1,3 +1,4 @@
+import { bindGroupCindyQueuedRoute, readGroupCindyQueuedRoute } from './groupCindyQueuedRoute.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
@@ -1636,6 +1637,11 @@ export class AgentInputCoordinator {
         || vendorGeneration === active.vendorTurnGeneration);
   }
 
+  isActiveGroupCindyRequest(sessionId: string): boolean {
+    const item = this.states.get(sessionId)?.activeTurn?.item;
+    return !!item && !!readGroupCindyQueuedRoute(item);
+  }
+
   /** Authority follows the active input, never pending steering or cumulative reply attribution. */
   getAcceptedInputProvenance(sessionId: string): {
     clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; originKind?: string; orcaSenderSessionId?: string; delegatedRequest?: ForwardedRequestSource;
@@ -2419,6 +2425,7 @@ export class AgentInputCoordinator {
   ): AgentInputProjection {
     const state = this.getState(sessionId);
     item = captureOriginalSyntheticTrigger(item);
+    bindGroupCindyQueuedRoute(sessionId, item);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.send');
     // 幂等去重(弱网重发防线,PR #881):同 clientId 重复投递说明是控制端(手机
     // 断连自动重试 / 用户对 ack 丢失的消息重发)在补发同一条消息,不是新消息。
@@ -6610,6 +6617,14 @@ export class AgentInputCoordinator {
         await this.deps.refreshAgentReferencesBeforeDispatch(head);
         if (!this.isActiveTurnCurrent(sessionId, active)) return;
       }
+      const prepareGroupRoute = readGroupCindyQueuedRoute(head);
+      let writeGroupRouteNote: void | (() => Promise<void>) = undefined;
+      if (prepareGroupRoute && !head.autoResume) {
+        writeGroupRouteNote = await prepareGroupRoute(() => {
+          if (!this.isActiveTurnCurrent(sessionId, active)) throw new Error('STALE_EXECUTOR');
+        });
+        if (!this.isActiveTurnCurrent(sessionId, active)) return;
+      }
       const sdkSessionId = await this.deps.getSdkSessionId(sessionId).catch(() => undefined);
       if (!this.isActiveTurnCurrent(sessionId, active)) return;
       const referenceContexts = await this.resolveReferenceContexts(head);
@@ -6776,6 +6791,7 @@ export class AgentInputCoordinator {
             }
             if (firstAcceptance && this.isTurnGenerationCurrent(sessionId, active)) {
               this.notifyUserMessageQueryable(sessionId, head);
+              if (writeGroupRouteNote) await writeGroupRouteNote().catch(() => undefined);
               // 跨过 DB 持久化边界即刻收窄快照:此后崩溃属 interrupted-turn
               // 辖区,若等到下一次 emit(turn done)才写,长 turn 内崩溃会把
               // 已送达的消息二次恢复(issue #761)。
@@ -7204,7 +7220,8 @@ export class AgentInputCoordinator {
         && result.startupAdmission === 'subscription-account-limited';
       const scheduledQuotaAdmission = startupAdmission && this.deps.isScheduledQuotaInput?.(item) === true;
       const startupFailureSignals = !item.orcaReportDelivery && result.kind === 'host-send' && !startupAdmission
-        ? { message, reason: result.code }
+        ? { message, reason: result.code,
+          ...(result.startupAdmission === 'candidate-unavailable' && { startupCandidateUnavailable: true as const }) }
         : null;
       const startupModelGroupRecoverable = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !!startupFailureSignals

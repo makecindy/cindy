@@ -1,6 +1,6 @@
 import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection.js';
-import { isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
+import { isPluginEnginePermissionModeId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
 import { normalizeCompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
@@ -393,26 +393,6 @@ export function getSelectedNewMakerPermissionMode(ownerScope: string): string | 
 
 export function getSelectedNewMakerModelGroup(ownerScope: string): ModelGroupSelection | undefined {
   return selectedRouteOwner === ownerScope ? cache?.selectedModelGroup : undefined;
-}
-
-/** The new-task engine lives on another computer; the group's Cindy runs on the claiming one. */
-export class GroupCindyRemoteEngineError extends Error {
-  constructor() { super('Group Cindy needs an engine on the executing computer'); this.name = 'GroupCindyRemoteEngineError'; }
-}
-
-export function getGroupAssistantPluginSelection(ownerScope: string) {
-  const selection = selectedRouteOwner === ownerScope ? cache?.selectedPluginEngine : undefined;
-  if (selection === undefined) return undefined;
-  if (!selection || typeof selection.providerId !== 'string' || !pluginEngineKeyFromProviderId(selection.providerId)
-    || typeof selection.modelId !== 'string' || !selection.modelId.trim()) {
-    throw new Error('Invalid plugin engine selection');
-  }
-  // Group execution belongs to the claiming computer and never moves to the engine's computer.
-  // The caller answers with one of this computer's models instead (bot-group-chat.md §9).
-  if (selection.deviceId !== undefined) throw new GroupCindyRemoteEngineError();
-  return { providerId: selection.providerId, model: selection.modelId,
-    effort: typeof selection.effort === 'string' ? selection.effort : '',
-    permissionMode: isPluginEnginePermissionModeId(selection.permissionMode) ? selection.permissionMode : undefined };
 }
 
 /** Same snapshot as the selected route; never consume the unfenced legacy preference cache. */

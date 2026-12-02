@@ -232,6 +232,15 @@ export class QuotaOverviewService {
     return this.currentBuild();
   }
 
+  /** Same owner, cache and backoff as the account balance shown in Settings. */
+  async gatewayModelBilling(): Promise<'included' | 'credits' | null> {
+    const reading = await this.readBalance(false, Date.now());
+    if (!reading) return 'credits';
+    if (reading.available <= 0) return null;
+    return reading.quota || (reading.pools && (reading.pools.plan > 0 || reading.pools.promotional > 0))
+      ? 'included' : 'credits';
+  }
+
   /** The last build, unless it belongs to a previous account or an account switch is under way. */
   private currentBuild(): QuotaOverviewBuild | null {
     const build = this.lastBuild;

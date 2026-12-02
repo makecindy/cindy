@@ -123,6 +123,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
     isCurrent: () => boolean = () => true,
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
+    groupCindy?: import('./groupCindyQueuedRoute.js').GroupCindyFallback,
   ): Promise<RuntimeFallbackResult<RuntimeSession>> => {
     const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();
     let runtimeSession: RuntimeSession | null = null;
@@ -199,19 +200,27 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         : null;
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       if (groupRecovery?.manualOffer && !group?.candidate) return { session: null, outcome: 'exhausted' };
+      const nextGroupCindy = (current: FallbackRouteProfile) => {
+        const control = getSessionRuntimeControlSnapshot(sessionId);
+        return groupCindy?.(current, [...control.visitedRoutes, ...control.coolingRoutes]);
+      };
       if (group?.candidate) {
         candidate = group.candidate;
+      } else if (groupCindy && requireRouteChange) {
+        candidate = await nextGroupCindy(profiles.effective) ?? null;
       } else if (groupRecovery && !botFallback.isBot) {
         if (!group) return { session: null, outcome: 'exhausted' };
         candidate = null;
       }
-      let groupLabels = group?.labels;
+      let groupLabels = group?.candidate ? group.labels : undefined;
       // The candidate being tried and its own commit callbacks; advancing the chain replaces both together.
-      let groupStep = group;
-      const switchedResult = (session: RuntimeSession | null): RuntimeFallbackResult<RuntimeSession> => ({
-        session, outcome: 'switched', ...(group?.candidate && groupLabels ? { sourceSwitch: groupLabels } : {}),
-      });
-      if (!botFallback.isBot && !group) {
+      let groupStep = group?.candidate ? group : null;
+      const fromModel = profiles.effective.model;
+      const switchedResult = (session: RuntimeSession | null): RuntimeFallbackResult<RuntimeSession> => {
+        const sourceSwitch = groupLabels ?? (groupCindy && candidate ? { from: fromModel, to: candidate.model } : undefined);
+        return { session, outcome: 'switched', ...(sourceSwitch ? { sourceSwitch } : {}) };
+      };
+      if (!botFallback.isBot && !group && !groupCindy) {
         if (profiles.effective.agentKind === 'acp') return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
         if (await readSessionAgentDeviceId(sessionId)) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
         if (requireRouteChange) return { session: null, outcome: 'exhausted' };
@@ -291,7 +300,11 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           const next = await readGroupCandidate(currentForFallback, latestControl, groupRecovery);
           candidate = next?.candidate ?? null;
           groupLabels = next?.labels;
-          groupStep = next ?? null;
+          groupStep = next?.candidate ? next : null;
+          if (candidate || !groupCindy) return candidate !== null;
+        }
+        if (groupCindy) {
+          candidate = await nextGroupCindy(currentForFallback) ?? null;
           return candidate !== null;
         }
         if (!botFallback.isBot) return false;
@@ -308,7 +321,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         if (!isCurrent()) return { session: runtimeSession, outcome: 'superseded' };
         const selected = candidate;
         const routeChangeAttribution: SessionRuntimeRouteChangeAttribution = {
-          by: group ? 'model-group' : 'fallback',
+          by: groupStep ? 'model-group' : 'fallback',
           reason: fallbackReason ?? (group ? 'unavailable' : 'fallback'),
         };
         const step = groupStep;
@@ -330,7 +343,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               effortExplicit: false,
               fastExplicit: false,
               routeChangeAttribution,
-              ...(group ? { persistRoute: true } : {}),
+              ...(groupStep ? { persistRoute: true } : {}),
             },
           );
           // A live override can leave the saved session on its original route.
@@ -474,7 +487,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           }
         }
         if (runtimeSelectionRequiresModelWindowConfirmation(result)) {
-          if (group && await advanceConfiguredRoute(selected)) continue;
+          if ((group || groupCindy) && await advanceConfiguredRoute(selected)) continue;
           // Confirmation is a user decision, not a candidate-availability
           // failure, so it must not advance the configured fallback chain.
           blockAutoResumeForModelWindowConfirmation = true;

@@ -53,7 +53,7 @@ export function resolveSessionExecutionSelection(params: {
   });
   if (!result.ok) {
     const message = `${result.message} ${recover}不会自动更换模型或供应商。`;
-    const error = result.modelMissing || result.errorCode === 'PROVIDER_ROUTE_UNAVAILABLE'
+    const error = result.modelMissing || result.errorCode === 'PROVIDER_ROUTE_UNAVAILABLE' || result.errorCode === 'BUDGET_MODEL_REQUIRES_API_MODE'
       ? new SessionModelUnavailableError(message) : new Error(message);
     throw Object.assign(error, { code: result.errorCode });
   }

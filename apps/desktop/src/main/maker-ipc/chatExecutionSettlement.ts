@@ -240,7 +240,6 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 // Keep the notice inside the existing text budget, including on
                 // retries. It describes omitted references, not a failed turn.
                 if (pending.fileReply.omittedFiles) contentText = `${t('bots.groupChat.assistant.filesOutsideWorkingDir')}\n\n${contentText}`;
-                if (run.modelNotice) contentText = `${run.modelNotice}\n\n${contentText}`;
                 produced.push(...mergeChatReplyAttachments(pending.reply.attachments, pending.fileReply.attachments));
                 if (produced.length > BOT_GROUP_ATTACHMENTS_MAX) throw new Error('ATTACHMENT_UNAVAILABLE');
               }

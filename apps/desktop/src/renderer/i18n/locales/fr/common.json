@@ -13246,6 +13246,8 @@
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
         "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
+        "usedLocal": "Modèle utilisé : {{model}} (disponible sur cet ordinateur).",
+        "usedMetered": "Modèle utilisé : {{model}} (facturation à l’usage).",
         "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
         "earlierOmitted": "(Messages plus anciens omis)",
         "actingFor": "{{name}} · pour {{person}}",

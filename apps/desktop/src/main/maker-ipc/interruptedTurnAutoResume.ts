@@ -57,6 +57,8 @@ export interface InterruptedTurnErrorSignals {
   usageLimit?: boolean;
   /** 上游给出的限额重置时刻(unix ms)。 */
   usageResetAt?: number;
+  /** Host verified the model account was unavailable and bootstrap stopped before dispatch. */
+  startupCandidateUnavailable?: true;
   /** Main-only: verified group exhaustion before dispatch; never borrow the old route's quota. */
   providerGroupUsageLimit?: ProviderGroupUsageLimit;
   /** Codex app-server 的结构化错误 tag(如 `usageLimitExceeded`)。 */

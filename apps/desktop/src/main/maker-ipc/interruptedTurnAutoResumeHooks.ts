@@ -1,3 +1,4 @@
+import { readGroupCindyFallback, type GroupCindyFallback } from './groupCindyQueuedRoute.js';
 import {
   isOverloadErrorMessage,
   UPSTREAM_OVERLOAD_REASON,
@@ -73,6 +74,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     isCurrent: () => boolean,
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
+    groupCindy?: GroupCindyFallback,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
   providerGroupHeldErrors: { stash(sessionId: string, holdId: number, detail: unknown): void };
@@ -115,7 +117,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       : item && modelGroupInputs?.get(item.createOpts) === 'enabled'
       ? modelGroupFailureScope(signals) !== null
       : isInterruptedTurnError(signals) ||
-        (!!item && botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals));
+        (!!item && (botFallbackInputs.has(item.createOpts) || !!readGroupCindyFallback(item)) && isBotCandidateUnavailable(signals));
   // Every candidate can get two retries plus one attempt to move to the next candidate or surface exhaustion.
   // Keep a hard cap even if an upstream that keeps interrupting also produces output between failures.
   const modelGroupEpisodeLimit = MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
@@ -153,6 +155,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
       // model-groups.md §4.1: a source/connection failure switches now; transient and capacity overload
       // retry the same model/source first, then switch at 0ms once same-source retries are exhausted.
+      const groupCindy = readGroupCindyFallback(item);
+      const groupCindyFailure = !!groupCindy && isBotCandidateUnavailable(signals);
       const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
       const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection';
       const reportPreparation = signals.reason === 'orca-report-preparation';
@@ -168,7 +172,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const repeatReconnect = ordinaryReconnect && item.autoResume === true &&
         item.autoResumeInfo?.reason === signals.reason;
       const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
-        ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
+        ...(groupScope !== null || groupCindyFailure ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
           : modelGroupPolicy !== undefined ? { enabled: modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() } : {}),
         ...(repeatReconnect ? { maxConsecutiveAttempts: 1 } : {}),
       });
@@ -198,9 +202,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       saveTurnStartedAtForDeferred(sessionId);
       const groupSwitch = groupSwitchesNow
         || ((groupScope === 'transient' || groupScope === 'overload') && decision.attempt > MODEL_GROUP_SAME_SOURCE_RETRIES);
-      const requireRouteChange = modelGroupPolicy !== undefined
-        ? groupSwitch
-        : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
+      const requireRouteChange = groupScope !== null ? groupSwitch : groupCindyFailure ||
+        (modelGroupPolicy === undefined && botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals));
       log.info('interrupted-turn auto-resume scheduled', {
         sessionId,
         attempt: decision.attempt,
@@ -266,7 +269,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   settlePausedResumeIntoHistory
                     ? () => ownsAttempt() && !inputCoordinator.isExecutionPaused(sessionId)
                     : isCurrent,
-                  modelGroupPolicy !== undefined ? {
+                  modelGroupPolicy !== undefined && !(groupCindyFailure && groupScope === null) ? {
+                    ...(groupCindy ? { localOnly: true } : {}),
                     retrySameSource: !groupSwitch,
                     accountUnavailable: groupScope === 'connection',
                     ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
@@ -274,6 +278,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                       || (Array.isArray((item as { images?: unknown[] }).images) && (item as { images?: unknown[] }).images!.length > 0),
                   } : undefined,
                   fallbackReason,
+                  ...(groupCindy ? [groupCindy] as const : []),
                 );
               fallbackRebuildSession = fallback.session;
               fallbackSwitched = fallback.outcome === 'switched';
@@ -299,7 +304,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               // replacement turn to release the guard. Retain the attempt budget.
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
               // model-groups.md §4.6: say which source the group moved to and why, on the continuation's activity line.
-              const sourceSwitch = groupSwitch && fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
+              const sourceSwitch = (groupSwitch || groupCindyFailure) && fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,

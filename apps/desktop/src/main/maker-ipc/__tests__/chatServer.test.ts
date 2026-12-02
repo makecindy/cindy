@@ -3051,7 +3051,7 @@ describe('Chat Server result delivery and refresh', () => {
     // 2026-11-26 incident: the selected engine was on another computer and the group only saw
     // RUNTIME_ERROR. The task now opens on this computer's model; the reply that answers with it
     // names the substitute once, ahead of the answer (bot-group-chat.md §9). Unit tier, faked host.
-    it('names the substitute model even when the task settles before dispatch returns', async () => {
+    it('keeps local model selection out of a public reply that settles before dispatch returns', async () => {
       deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: true as const, sessionId: 'group-task-1', created: true, modelFallback: { name: 'GPT Local' } }));
       deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Room', state: 'idle' as const, model: 'GPT Local' }));
       // #13163 review, unit: the earlier test only completed the turn after the
@@ -3064,7 +3064,7 @@ describe('Chat Server result delivery and refresh', () => {
       await ask(5, '@Cindy please fix it');
       expect(deliveries()).toHaveLength(1);
       expect(deliveries()[0][2].content[0]).toEqual({ type: 'text',
-        text: `${t('bots.groupChat.assistant.modelFallback').replaceAll('{{model}}', 'GPT Local')}\n\nFixed in #12` });
+        text: 'Fixed in #12' });
     });
 
     // #10163 review (Greptile): a teammate's reply that names Cindy keeps the human who started the chain
@@ -3411,6 +3411,11 @@ describe('Chat Server result delivery and refresh', () => {
       if (!shown.ok) throw new Error(shown.errorCode);
       expect(shown.group.round.speakers.find(speaker => speaker.executionId === request(5).id)?.executor)
         .toEqual({ deviceId: 'studio-device', here: true, sessionId: 'group-task-1', model: 'GPT-6.1 Sol' });
+      // A takeover after dispatch updates the existing private heartbeat without another status read.
+      deps.readGroupInputModel = (id, clientId) => id === 'group-task-1' && clientId === dispatched()[0]!.clientId ? 'Backup' : undefined;
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'heartbeat').at(-1)?.[2]?.executor?.model)
+        .toBe('Backup');
     });
 
     // cindy-server#1419 review: mid-rollout, a heartbeat may reach an older replica whose strict schema

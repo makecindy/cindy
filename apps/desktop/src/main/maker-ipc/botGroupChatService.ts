@@ -155,6 +155,11 @@ export interface BotGroupChatServiceDeps {
   refineTopicTitle?: (sessionId: string, initialTitle: string | undefined, topic: GroupTaskTopic) => void;
   /** Live native context identity; absent/unknown means background must be restored. */
   readLaneContext?: (sessionId: string) => { key: string; contextTokens: number } | null;
+  /** In-memory model for this exact group input, including a retry on another source. */
+  groupInputFallback?: import('./groupCindyQueuedRoute.js').GroupCindyFallback;
+  prepareGroupInputRoute?: (sessionId: string, assertCurrent: () => void) => Promise<{ model: string; metered: boolean } | undefined>;
+  writeGroupRouteNote?: (sessionId: string, clientId: string, text: string) => Promise<void>;
+  readGroupInputModel?: (sessionId: string, clientId: string) => string | undefined;
   /** Same hidden, durable input path as Bot DMs; attachments go with the turn like a task message's. */
   dispatch: (params: {
     /** Set by the host only after resolving the visible Cindy task for this room or thread. */
