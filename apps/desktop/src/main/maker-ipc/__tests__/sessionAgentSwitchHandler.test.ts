@@ -3231,4 +3231,48 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     });
     clearSessionRuntimeControlState('s1');
   });
+
+  // Value: clearing or superseding a persisted deferred smart route (`kind: 'route'`) when the
+  // user picks a concrete model directly prevents the next send from pulling the task back into
+  // the model group, while leaving persisted manual choices intact.
+  // Gap: prior registry tests covered manual remote intents but never tested `clearDeferredRoute`
+  // or `onDeferredRouteCleared` over a persisted `kind: 'route'` record.
+  // Minimal input: persisted `kind: 'route'` -> `clearDeferredRoute` / manual remote `set`; tier: unit.
+  it('clears persisted deferred smart-route choices on direct concrete model selection and notifies projection', async () => {
+    const store = testModelChoiceStore(() => 'owner-1');
+    const onDeferredRouteCleared = vi.fn();
+    const pending = createPendingAgentSwitchRegistry({
+      ...store,
+      onDeferredRouteCleared,
+    });
+
+    await store.write('s1', { kind: 'route', selection: { type: 'route', id: 'auto:antigravity' }, options: {} });
+    expect(await pending.clearDeferredRoute?.('s1')).toBe(true);
+    expect(await store.read('s1')).toBeNull();
+    // Second clear is a no-op.
+    expect(await pending.clearDeferredRoute?.('s1')).toBe(false);
+
+    // Must not touch a persisted manual choice.
+    await pending.set('s1', {
+      targetAgentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity',
+      targetAgentDeviceId: 'seoul-desktop',
+      rememberRemoteSelection: true,
+    });
+    expect(await pending.clearDeferredRoute?.('s1')).toBe(false);
+    expect((await store.read('s1'))?.choice.kind).toBe('manual');
+
+    // Overwriting a persisted deferred smart route with a manual remote choice notifies projection.
+    await store.write('s2', { kind: 'route', selection: { type: 'route', id: 'coding' }, options: {} });
+    await pending.set('s2', {
+      targetAgentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity',
+      targetAgentDeviceId: 'seoul-desktop',
+      rememberRemoteSelection: true,
+    });
+    expect((await store.read('s2'))?.choice.kind).toBe('manual');
+    expect(onDeferredRouteCleared).toHaveBeenCalledWith('s2');
+  });
 });

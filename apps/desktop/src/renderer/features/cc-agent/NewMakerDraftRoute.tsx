@@ -1506,7 +1506,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           onSelect: (selection: PluginEngineSelection) => {
             if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
               const currentDraft = getDraft();
-              if (currentDraft.agentDeviceId || currentDraft.modelGroup) {
+              if (currentDraft.agentDeviceId || currentDraft.modelGroup || !currentDraft.sourcePinned) {
                 if (currentDraft.agentDeviceId) {
                   setDlSel(null);
                   dlSeedKeyRef.current = null;
@@ -1517,6 +1517,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 patchDraft({
                   ...(currentDraft.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
                   ...(currentDraft.modelGroup ? { modelGroup: null } : {}),
+                  sourcePinned: true,
                 });
               }
               setRemoteDraftPluginEngine((prev) => {
@@ -1553,6 +1554,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const previous = currentDraft.pluginEngine;
             const effort = selection.effort ?? previous?.effort;
             const carriedPermission = getDraftPermissionPreference(currentDraft);
+            // 手动在具体插件引擎那一格选模型 = 取消模型组并记下「只用这一家」，避免发送时被隐式拉回合并路由
+            // (选的是合并后的插件引擎路由行时，面板随后经 modelGroupsProps.onAttach 补记路由并清掉 sourcePinned)。
             patchDraft({
               pluginEngine: {
                 providerId: selection.providerId,
@@ -1563,6 +1566,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
               pluginModel: null,
               modelGroup: null,
+              sourcePinned: true,
               ...(leavesAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
             });
           },
@@ -2997,16 +3001,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const implicitDraftSourceRoute = useMemo(
     () =>
       !activeModelGroup && sourceRoutesImplicit
-        ? implicitSourceRouteSelection(modelGroupsConfig, {
-            providerId: chatInitialProviderId,
-            model: draftInitialModel,
-            agentDeviceId: effectiveAgentDeviceId,
-          })
+        ? implicitSourceRouteSelection(modelGroupsConfig, activePluginEngine
+            ? {
+                providerId: activePluginEngine.engine.providerId,
+                model: activePluginEngine.modelId,
+                agentDeviceId: activePluginEngine.engine.deviceId,
+              }
+            : {
+                providerId: chatInitialProviderId,
+                model: draftInitialModel,
+                agentDeviceId: effectiveAgentDeviceId,
+              })
         : null,
     [
       activeModelGroup,
       sourceRoutesImplicit,
       modelGroupsConfig,
+      activePluginEngine,
       chatInitialProviderId,
       draftInitialModel,
       effectiveAgentDeviceId,
@@ -5356,7 +5367,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   remoteHostId: targetDraft.remoteHostId,
                   agentDeviceId: targetDraft.agentDeviceId,
                   agentDeviceName: targetDraft.agentDeviceName,
-                  ...(!remoteDeviceId ? { pluginEngine: engineSelectionAtSend } : {}),
+                  ...(!remoteDeviceId ? { pluginEngine: engineSelectionAtSend, sourcePinned: targetDraft.sourcePinned } : {}),
                   extraDirs: targetDraft.extraDirs,
                   writableDirs: targetDraft.writableDirs,
                   vendor: targetDraft.vendor,

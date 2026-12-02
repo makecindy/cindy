@@ -79,6 +79,7 @@ describe('alternate draft selection lifetime', () => {
       agentDeviceName: null,
       pluginModel: { pluginId: 'router', modelId: 'auto' },
       modelGroup: { type: 'route', id: 'group-1' },
+      sourcePinned: false,
       pluginEngine: { providerId: 'acp:remote', deviceId: 'offline-mac', modelId: 'engine-model' },
       lastByVendor: {
         cc: { model: 'claude-sonnet', effort: 'high', permissionMode: 'default', planMode: false, providerId: 'anthropic' },
@@ -112,6 +113,8 @@ describe('alternate draft selection lifetime', () => {
     expect(effective.pluginEngine).toBeNull();
     expect(effective.pluginModel).toBeNull();
     expect(effective.modelGroup).toBeNull();
+    expect(effective.sourcePinned).toBe(true);
+    expect(savedDraft.sourcePinned).toBe(false);
     expect(savedDraft.pluginEngine).toEqual({ providerId: 'acp:remote', deviceId: 'offline-mac', modelId: 'engine-model' });
   });
 });

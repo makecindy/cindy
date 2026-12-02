@@ -2809,6 +2809,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     runtimeActionSeqRef.current += 1;
     setRemoteAgentChoice(null);
     setModelGroupChoice(null);
+    setAttachedSourceRouteChoice(null);
+    setPinnedSourceDeviceId(selectedDeviceId);
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
     setPluginEngineChoice((current) => ({
       controlledDeviceId: selectedDeviceId,
@@ -2896,13 +2898,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setRemoteAgentChoice(null);
     setPluginEngineChoice(null);
     setModelGroupChoice(null);
+    setAttachedSourceRouteChoice(null);
+    if (selectedDeviceId) setPinnedSourceDeviceId(selectedDeviceId);
     forgetRemoteAgentPick(draft.agentKind);
     explicitProviderModelSelectionRef.current = null;
     setDraft((current) =>
       reconcileRuntimeDraftWithCapabilities({ ...current, model: option.id, providerId: null }, capabilities));
     requestHostChoiceWrite(true);
     setModelSheetOpen(false);
-  }, [capabilities, draft.agentKind, forgetRemoteAgentPick, requestHostChoiceWrite]);
+  }, [capabilities, draft.agentKind, forgetRemoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
 
   // 选中行的 effort/fast 变更:落 draft(live 真相)+ 写草稿记忆(下次选回恢复)。
   // 记忆槽的来源 id:显式选中的来源,未显式选时用当前高亮的默认来源(activeSourceIdRef)。

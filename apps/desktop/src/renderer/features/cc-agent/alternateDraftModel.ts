@@ -30,6 +30,7 @@ export function applyAlternateDraftModel(
     agentDeviceName: alternate.agentDevice?.name ?? null,
     pluginModel: null,
     modelGroup: null,
+    sourcePinned: true,
     pluginEngine: null,
     lastByVendor: {
       ...savedDraft.lastByVendor,

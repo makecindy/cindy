@@ -460,6 +460,14 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
           } else if (!internalOptions.preserveModelGroupBinding) {
             unbindModelGroupSession(sessionId);
+            if (await agentSwitchPending.clearDeferredRoute?.(sessionId)) {
+              await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+                log.debug('acp runtime projection broadcast failed', {
+                  sessionId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+            }
           }
         }
         assertRuntimeOwnerCurrent();
@@ -1862,9 +1870,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           if (!internalOptions.configStaged) {
             await updateScheduledPreference(sessionId, null);
             await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
-            // 用户手动选择具体模型时解除智能路由托管(即使重选当前模型也显式退出托管)。
+            // 用户手动选择具体模型时解除智能路由托管(即使重选当前模型也显式退出托管)，并清掉待生效的智能路由。
             if (!internalOptions.preserveModelGroupBinding) {
               unbindModelGroupSession(sessionId);
+              await agentSwitchPending.clearDeferredRoute?.(sessionId);
             }
           }
           generation = recordUserSessionRuntimeMutation(sessionId);

@@ -12147,6 +12147,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const agentSwitchPending = createPendingAgentSwitchRegistry({
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
+    onDeferredRouteCleared: (sessionId) => { void broadcastSessionRuntimeProjection(sessionId).catch(() => {}); },
   });
   const settleAppliedModelChoice = async (sessionId: string) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
@@ -25380,6 +25381,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
       if (!internalOptions.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
+        await agentSwitchPending.clearDeferredRoute?.(sessionId);
       }
     }
     if (!internalOptions.applyingUserSelectionOnSend) {
