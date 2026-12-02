@@ -2518,6 +2518,8 @@ function isTransientInspectionWarning(warning: PiPackageView['warning']): boolea
 interface ServedInspection {
   inspected: InspectedPackage[];
   computedAt: number;
+  /** A token edge mid-walk: the result predates the change and was not cached. */
+  identityMismatch?: boolean;
 }
 
 /**
@@ -2568,7 +2570,11 @@ async function inspectAllPackagesServed(
   // meant to replace.
   if (inspectionPromise && !options.bypassListCoalesce) {
     const pending = inspectionPromise;
-    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    // A mutation or token edge during the walk means the scan we joined
+    // predates the change: its result never became cacheable and must not
+    // stand in for this caller's tree either. Fall through to a fresh read.
+    if (!joined.identityMismatch) return joined;
   }
   // The identity binds the cached value to the package/approval state it was
   // computed against, so a token edge or a local mutation invalidates it.
@@ -2579,9 +2585,11 @@ async function inspectAllPackagesServed(
   }
   if (inspectionPromise) {
     // Reusing in-flight work still blocks this startup. Attribute only its wait
-    // to inspection; completed-cache hits above remain skipped.
+    // to inspection; completed-cache hits above remain skipped. A mid-walk
+    // identity mismatch still falls through: this caller's tree has moved on.
     const pending = inspectionPromise;
-    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    if (!joined.identityMismatch) return joined;
   }
   const pending = inspectAllPackagesUncached({
     startupTiming,
@@ -2592,10 +2600,13 @@ async function inspectAllPackagesServed(
     const incomplete = value.some((pkg) => isTransientInspectionWarning(pkg.view.warning));
     // A mutation or token edge during the walk must not let the stale result
     // become cacheable under the identity it started with.
+    let identityMismatch = false;
     if (!incomplete && await inspectionIdentity() === identityAtStart) {
       inspectionCache = { identity: identityAtStart, computedAt, value };
+    } else {
+      identityMismatch = true;
     }
-    return { inspected: value, computedAt };
+    return identityMismatch ? { inspected: value, computedAt, identityMismatch } : { inspected: value, computedAt };
   }).finally(() => {
     if (inspectionPromise === pending) inspectionPromise = undefined;
   });

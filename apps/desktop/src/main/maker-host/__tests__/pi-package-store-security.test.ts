@@ -855,11 +855,15 @@ describe('Pi package executable-code boundary', () => {
     });
     const first = store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
     let second: ReturnType<typeof store.resolveManagedPiPackageResources> | undefined;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     try {
       await vi.waitFor(() => expect(entered).toBe(true));
+      // The in-flight handoff in inspectAllPackagesServed happens before its
+      // first await, so the call below joins synchronously; advancing the mocked
+      // clock afterwards keeps durationMs > 0 deterministic without a real wait.
       second = store.resolveManagedPiPackageResources({ startupTraceId: 'fedcba9876543210' });
-      // real-wait: join 等待归因要用真实时间（fake timers 推不动 join 路径里的 token I/O），15ms 足够记录 durationMs > 0。
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      now += 15;
       release();
       const results = await Promise.all([first, second]);
       expect(results[1]).toEqual(results[0]);
@@ -885,6 +889,7 @@ describe('Pi package executable-code boundary', () => {
       expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
     } finally {
       release();
+      clock.mockRestore();
       await Promise.allSettled([first, ...(second ? [second] : [])]);
       openSpy.mockRestore();
     }

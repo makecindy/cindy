@@ -920,6 +920,38 @@ describe('registerSkillhubIpc usage handlers', () => {
     )).resolves.toMatchObject({ success: false });
   });
 
+  it('broadcasts the local-state change only after a successful write', async () => {
+    const send = vi.fn();
+    const { BrowserWindow } = await import('electron');
+    const restoreWindows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([
+      { isDestroyed: () => false, webContents: { send } } as never,
+    ]);
+    const sender = { id: 35, on: vi.fn(), once: vi.fn() };
+    scanAllSkills.mockResolvedValueOnce({
+      skills: [{ absolutePath: '/physical/demo', discoveredPath: '/repo/.pi/skills/authorized/demo' }],
+      sources: [],
+    });
+    try {
+      await handlers.get('skillhub:scan')?.({ sender }, { projects: [] });
+
+      await expect(handlers.get('skillhub:write-file')?.(
+        { sender },
+        { filePath: '/repo/.pi/skills/authorized/demo/SKILL.md', content: '# Updated' },
+      )).resolves.toMatchObject({ success: true });
+      expect(send).toHaveBeenCalledWith('skillhub:local-state-changed');
+
+      send.mockClear();
+      writeSkillFile.mockResolvedValueOnce({ success: false, error: 'disk full' });
+      await expect(handlers.get('skillhub:write-file')?.(
+        { sender },
+        { filePath: '/repo/.pi/skills/authorized/demo/SKILL.md', content: '# Again' },
+      )).resolves.toMatchObject({ success: false });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      restoreWindows.mockRestore();
+    }
+  });
+
   it('revokes a sender scan grant when the active data owner changes', async () => {
     const sender = { id: 34, on: vi.fn(), once: vi.fn() };
     scanAllSkills.mockResolvedValueOnce({

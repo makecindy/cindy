@@ -592,7 +592,12 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       if (grant.builtIn || isBuiltInSkillPath(params.filePath)) {
         return { success: false, error: 'Cindy built-in Skills are read-only' };
       }
-      return writeSkillFile(params);
+      const result = await writeSkillFile(params);
+      // The edited SKILL.md may have been mounted with a stale description; the
+      // palette roster must drop even while no composer is mounted to hear the
+      // announcement below.
+      if (result.success) broadcastLocalChange();
+      return result;
     },
   );
   // validate-frontmatter: 解析+校验 .md frontmatter,返回 issues 列表。
