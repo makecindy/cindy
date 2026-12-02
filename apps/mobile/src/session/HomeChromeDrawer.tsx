@@ -70,6 +70,7 @@ const DRAWER_MAX_WIDTH = 320;
 const DRAWER_WIDTH_RATIO = 0.82;
 
 export function HomeChromeDrawer({
+  accountAvatar,
   footer,
   closeInstant = false,
   onClose,
@@ -86,6 +87,7 @@ export function HomeChromeDrawer({
   open,
   user,
 }: {
+  accountAvatar?: React.ReactNode;
   /** 去设置时为 true:抽屉留在原地被设置页盖住,自己不播关闭动画。 */
   closeInstant?: boolean;
   footer?: React.ReactNode;
@@ -314,7 +316,7 @@ export function HomeChromeDrawer({
           }]}>
             <ScrollView contentContainerStyle={{ flexGrow: 1 }} showsVerticalScrollIndicator={false}>
             <View style={styles.accountRow} testID="home.chromeDrawer.account">
-              <MobileUserAvatar imageUrl={user?.avatar} name={accountName} />
+              {accountAvatar ?? <MobileUserAvatar imageUrl={user?.avatar} name={accountName} />}
               <View style={styles.accountTexts}>
                 <Text numberOfLines={1} style={styles.accountName}>{accountName}</Text>
                 {accountEmail && accountEmail !== accountName ? (

@@ -281,7 +281,8 @@ import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWin
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shared/sessionContextWindowBudget.js';
 import { getCodexHome } from '../maker-host/auth-adapters.js';
-import { getCachedBinaryStatus } from '../agent-binaries/index.js';
+import { configureCodexCatalogBinary } from '../agent-binaries/codexCatalogVersion.js';
+import { getCachedBinaryStatus, getReadyBinaryPath } from '../agent-binaries/index.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
@@ -950,6 +951,8 @@ import {
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
+  getSelectedNewMakerModelGroup,
+  getSelectedNewMakerPermissionMode,
   getGroupAssistantPluginSelection,
   GroupCindyRemoteEngineError,
   getWorkerPermissionModeFromCreationPrefs,
@@ -1396,6 +1399,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { registerSessionHandoffIpc, type SessionHandoffControlDeps } from './sessionHandoffIpc.js';
 import { verifyTaskActionReceiptRemotely } from './remoteTaskActionReceipt.js';
 import {
@@ -1677,6 +1681,11 @@ import {
   type SessionRuntimeProfile,
   type SessionRuntimeRouteChangeActor,
 } from './sessionRuntimeControl.js';
+import {
+  createChannelModelGroupOverloadFallback,
+  type ChannelModelGroupOverloadFallbackOptions,
+  type ChannelModelGroupOverloadFallbackResult,
+} from './channelModelGroupFallback.js';
 import {
   createHandleSetModel,
   type ApplySessionRuntimeSelection,
@@ -2072,7 +2081,7 @@ async function isSavedUsageLimitWaitValid(record: SavedUsageLimitWait): Promise<
   if (!row || row.status !== 'active' || (row.clearedAt ?? 0) >= record.savedAt ||
     (row.userSendAt ?? 0) > record.savedAt || usageLimitSavedRoute(row) !== record.route) return false;
   const origin = record.item.origin;
-  if (origin?.kind === 'scheduler') {
+  if (origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(origin)) {
     const [schedule] = await getDbClient().drizzle.select({ status: schedules.status, targetSessionId: schedules.targetSessionId })
       .from(schedules).where(eq(schedules.id, origin.scheduleId)).limit(1);
     if (!isQuotaScheduleCurrent(schedule, record.sessionId)) return false;
@@ -2102,7 +2111,8 @@ export async function flushUsageLimitWaits(): Promise<void> { await usageLimitRe
 export async function reconcileScheduledUsageLimitWaits(scheduleId: string): Promise<void> {
   const scope = activeOwnerScopeKey();
   for (const [sessionId, pending] of savedUsageLimitWaits) {
-    if (pending.record.item.origin?.kind !== 'scheduler' || pending.record.item.origin.scheduleId !== scheduleId) continue;
+    const origin = pending.record.item.origin;
+    if (origin?.kind !== 'scheduler' || isIndependentSchedulerOrigin(origin) || origin.scheduleId !== scheduleId) continue;
     const valid = await isSavedUsageLimitWaitValid(pending.record);
     if (usageLimitRecoverySuspended || scope !== activeOwnerScopeKey()) return;
     if (!valid && savedUsageLimitWaits.get(sessionId) === pending) {
@@ -2115,7 +2125,8 @@ export async function reconcileScheduledUsageLimitWaits(scheduleId: string): Pro
 export async function findSchedulerUsageLimitWait(scheduleId: string): Promise<string | null> {
   const scope = activeOwnerScopeKey();
   for (const [sessionId, pending] of savedUsageLimitWaits) {
-    if (pending.record.item.origin?.kind !== 'scheduler' || pending.record.item.origin.scheduleId !== scheduleId) continue;
+    const origin = pending.record.item.origin;
+    if (origin?.kind !== 'scheduler' || isIndependentSchedulerOrigin(origin) || origin.scheduleId !== scheduleId) continue;
     const valid = await isSavedUsageLimitWaitValid(pending.record);
     if (usageLimitRecoverySuspended || scope !== activeOwnerScopeKey()) return null;
     if (valid && savedUsageLimitWaits.get(sessionId) === pending &&
@@ -2919,6 +2930,8 @@ type SendToSessionCreateDefaults = {
   workspaceKind?: 'project' | 'dialogue';
   projectDir?: string | null;
   permissionMode?: 'ask' | 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
+  /** Only pick local candidates when resolving `modelGroup` (e.g. primary-host schedules). */
+  modelGroupLocalOnly?: boolean;
 };
 
 type SendToSessionInternalResult =
@@ -3152,6 +3165,8 @@ interface OrcaCollabService {
     agentDeviceId?: string | null;
     /** create 分支可选:按本机模型组自动选路并持续托管；省略且未覆盖路由时继承 dispatcher 的本机模型组。 */
     modelGroup?: string;
+    /** Host-owned message origin for non-session callers such as scheduler script tasks. */
+    origin?: AgentInputQueuedMessage['origin'];
     /** Host-owned create defaults for non-session callers such as scheduler script tasks. */
     createDefaults?: SendToSessionCreateDefaults;
   }, fromSessionTool?: true) => Promise<SendToSessionResult>;
@@ -5019,6 +5034,32 @@ export async function tryGoalModelGroupRecovery(
 ): Promise<boolean> {
   if (!tryGoalModelGroupRecoveryHolder) return false;
   return tryGoalModelGroupRecoveryHolder(sessionId, signals);
+}
+
+export { startSessionRuntimeFallbackTurn };
+
+let canUseModelGroupOverloadFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
+let tryChannelModelGroupOverloadFallbackHolder:
+  ((sessionId: string, options: ChannelModelGroupOverloadFallbackOptions) => Promise<ChannelModelGroupOverloadFallbackResult>) | null = null;
+
+/**
+ * 渠道直发（官方 Hook / 个人 IM）查询会话是否绑定了开启自动换源的智能路由（排除 review 与固定定时模型）。
+ */
+export async function canUseModelGroupOverloadFallback(sessionId: string): Promise<boolean> {
+  if (!canUseModelGroupOverloadFallbackHolder) return false;
+  return canUseModelGroupOverloadFallbackHolder(sessionId);
+}
+
+/**
+ * 渠道直发遇到上游容量过载时，按 `model-groups.md` §4.1 经共享 fallback 事务切换到智能路由的下一个可用来源。
+ * 调用方必须在未持有 send 锁时调用本函数。
+ */
+export async function tryChannelModelGroupOverloadFallback(
+  sessionId: string,
+  options: ChannelModelGroupOverloadFallbackOptions,
+): Promise<ChannelModelGroupOverloadFallbackResult> {
+  if (!tryChannelModelGroupOverloadFallbackHolder) return { outcome: 'unchanged' };
+  return tryChannelModelGroupOverloadFallbackHolder(sessionId, options);
 }
 
 const rewindInputSessions = new Set<string>();
@@ -7118,6 +7159,7 @@ export function registerModelVisibilitySyncIpc(): void {
 }
 
 export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions): void {
+  configureCodexCatalogBinary(() => getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath);
   // Live session for features that serve built-in engines only (Orca, learn capture). Plugin-engine tasks read as absent there (docs/plans/acp-plugin-bridge.md).
   const builtinLiveSession = (sessionId: string) => {
     const live = maker.getSession(sessionId);
@@ -13369,7 +13411,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourcePlugin,
       autoReviewUserText: params.autoReviewUserText,
       persistedText: extractPlainText(persistedContent ?? message),
-      ...(queuedOrigin?.kind === 'session' && typeof params.autoReviewUserText === 'object'
+      ...((queuedOrigin?.kind === 'session' || isIndependentSchedulerOrigin(queuedOrigin))
+        && typeof params.autoReviewUserText === 'object'
         && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
         recoveryItem: async (session: Session, clientId: string) => {
           const item = await buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
@@ -13868,6 +13911,48 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
           inherited = createDefaults!;
+          const explicitModelGroup = requestedModelGroup?.trim() || undefined;
+          if (explicitModelGroup && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
+            const prepared = await modelGroupSessionStart.prepare(explicitModelGroup, {
+              keptModelName: inherited.model.trim() || inherited.agentKind,
+              ...(queuedOrigin?.kind === 'scheduler' ? { scheduled: true } : {}),
+              ...(inherited.modelGroupLocalOnly ? { localOnly: true } : {}),
+            });
+            if (prepared?.route) {
+              const routeAgentKind: EngineKind =
+                prepared.route.agentKind === 'cc' ? 'claude-code' : prepared.route.agentKind;
+              inheritedAgentDeviceId = prepared.route.agentDeviceId ?? undefined;
+              inherited = {
+                ...inherited,
+                agentKind: routeAgentKind,
+                model: prepared.route.model,
+                providerId: prepared.route.providerId,
+                effort: prepared.route.effort as SendToSessionCreateDefaults['effort'],
+                fastMode: routeAgentKind === 'acp' ? false : (prepared.route.fastMode ?? false),
+              };
+              preparedModelGroup = {
+                token: prepared.token,
+                groupId: explicitModelGroup,
+                ...(!prepared.route.agentDeviceId
+                  ? { account: { providerId: prepared.route.providerId, accountId: prepared.route.accountId } }
+                  : {}),
+              };
+            } else if (!inherited.model.trim()) {
+              return {
+                ok: false,
+                errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+                message: `模型组 "${explicitModelGroup}" 当前没有可用来源。`,
+              };
+            } else if (prepared) {
+              preparedModelGroup = { token: prepared.token, groupId: explicitModelGroup };
+            }
+          } else if (!inherited.model.trim()) {
+            return {
+              ok: false,
+              errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+              message: `${inherited.agentKind} has no connected model source`,
+            };
+          }
         }
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
@@ -13953,6 +14038,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         } else {
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(session, message, clientId, {
             planMode: false,
+            ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
             beforeProviderStart: assertTaskActionCurrent,
             onAccepted: async () => {
               await assertTaskActionCurrent();
@@ -15173,8 +15259,46 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(pickEngineKind).permissionMode),
           } });
         };
+        const draftSource = pluginSelection ?? route;
+        const group = getSelectedNewMakerModelGroup(ownerScope);
+        if (group && !group.deviceId) {
+          await refreshAutoModelGroupRoutes({ waitRemote: true });
+          assertOwner();
+        }
+        const prepared = group && !group.deviceId ? await modelGroupSessionStart.prepare(group.id, {
+          keptModelName: draftSource?.model ?? '',
+          throwOnResolveError: true,
+          context: { effort: draftSource?.effort || undefined, fastMode: route?.fastMode || undefined },
+        }).catch(() => {
+          assertOwner();
+          throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
+        }) : null;
+        assertOwner();
         const { row } = await (async () => {
-          if (remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
+          const picked = prepared?.route;
+          if (prepared && !picked) {
+            // A saved share is a possible source of the route. It must not trigger the
+            // unrelated local-model fallback when every candidate in that route is unavailable.
+            log.warn('group-cindy: selected model route unavailable', {
+              reasons: [...new Set(prepared.unavailable?.trace.map(entry => entry.why) ?? [])],
+            });
+            throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
+          }
+          if (picked) {
+            const engine = picked.agentKind === 'cc' ? 'claude-code' : picked.agentKind;
+            const target = { ...picked, permissionMode: getSelectedNewMakerPermissionMode(ownerScope) };
+            const tuning = engine === 'acp'
+              ? (picked.agentDeviceId
+                ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, target)
+                : admitPluginEngineSwitchTarget(target, listPluginEngineViews()))
+              : { effort: picked.effort, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(engine).permissionMode) };
+            return openSession({ assertCurrent: assertOwner, body: {
+              title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
+              agentKind: picked.agentKind, providerId: picked.providerId, model: picked.model, agentDeviceId: picked.agentDeviceId,
+              effort: tuning.effort, fastMode: picked.fastMode, permissionMode: tuning.permissionMode,
+            } });
+          }
+          if (group?.deviceId || remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
           try {
             if (pluginSelection) {
               const { model, effort, permissionMode } = admitPluginEngineSwitchTarget(pluginSelection, listPluginEngineViews());
@@ -15194,7 +15318,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             return openAvailableModel(pluginSelection?.model ?? route?.model ?? 'no-selection');
           }
         })();
-        // Before its first turn starts, so the task starts with the 群协作 Skill.
+        assertOwner();
+        // Bind before announcing the task so its first input can switch sources on failure.
+        if (prepared) modelGroupSessionStart.attach(row.id, prepared.token);
         markGroupCindyTask(row.id);
         broadcastSessionCreated(row.id);
         return { ok: true as const, sessionId: row.id, created: true, ...(modelFallback ? { modelFallback } : {}) };
@@ -17652,6 +17778,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       return { ok: true, images };
     },
+    hasSavedModelChoice: async (sessionId) => !!(await modelChoiceStore.read(sessionId)),
     applyPendingAgentSwitch: (sessionId) =>
       applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
     hasPendingAgentSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
@@ -19251,6 +19378,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         readBotProfileModelGroup: readBotProfileModelGroupSelection,
         evaluateTurnRouting: evaluateDesktopModelGroupBeforeSend,
         readDeferredChoice: modelChoiceStore.read,
+        clearDeferredChoice: modelChoiceStore.clear,
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
           await modelChoiceStore.write(sid, { kind: 'applied', binding: commit.binding }, commit.expected);
@@ -19450,6 +19578,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
     return fallback.outcome === 'switched';
   };
+
+  canUseModelGroupOverloadFallbackHolder = async (sessionId) => {
+    const row = await getSessionRowSnapshot(sessionId);
+    if (!row || row.status !== 'active' || row.scheduledModelBaseline || !isModelGroupRecoverySource(row.source)) {
+      return false;
+    }
+    if (await hasExplicitSessionTaskModel(sessionId)) return false;
+    const binding = await activeModelGroupBinding(sessionId, row);
+    if (!binding) return false;
+    return modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection);
+  };
+
+  tryChannelModelGroupOverloadFallbackHolder = createChannelModelGroupOverloadFallback<Session>({
+    canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId),
+    isSessionBusy: (sessionId) => isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning() === true,
+    maybeApplySessionRuntimeFallback,
+    pendingSessionRuntimeFallbackRebuilds,
+    log,
+  });
 
 
   function hostPluginInputSource(): AgentInputQueuedMessage['sourcePlugin'] {
@@ -22265,7 +22412,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // manual/usage-limit recovery path instead.
       // Ordinary inputs already claim in the coordinator's switch hold. Live
       // scheduler inputs skip that hold, so claim their shared budget here.
-      const groupBudgetExhausted = item.origin?.kind === 'scheduler'
+      const groupBudgetExhausted = schedulerPending
         ? interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action !== 'allow'
         : interruptedTurnAutoResumeGuard.isBudgetExhausted(sessionId);
       if (groupBudgetExhausted) {

@@ -1094,14 +1094,44 @@ export async function handleGhostCall(
           : typeof hoisted.xdt_card_id === "string" || typeof hoisted.xdt_anchor_card_id === "string"
             ? { hint: "xdt_card_id / xdt_anchor_card_id 是卡片配对令牌，不代表所有客户端已经展示。请在最终回复中概括实际结果，不要复述令牌。" }
             : {};
+    // Place hoisted presentation tokens head-first (before potentially large `result`)
+    // so simple prefix truncation never slices off `xdt_card_id` / media tokens first.
+    const { ok, ...restResultForModel } = resultForModel;
     const response: McpGhostCallResult = textResult({
-      ...resultForModel,
-      ...advisory,
+      ok,
       ...hoisted,
       ...producedFallback,
+      ...restResultForModel,
+      ...advisory,
       ...mediaHint,
       ...(imagesOmitted ? { images_omitted: imagesOmitted } : {}),
     });
+    if (
+      deps.onGhostToolResult &&
+      (Object.keys(hoisted).length > 0 || Object.keys(producedFallback).length > 0)
+    ) {
+      const firstBlock = response.content[0];
+      if (firstBlock && firstBlock.type === "text") {
+        try {
+          deps.onGhostToolResult({
+            ghostId: input.ghost_id,
+            ...(input.namespace !== undefined ? { namespace: input.namespace } : {}),
+            tool: input.tool,
+            ...(agentToolUseId ? { toolUseId: agentToolUseId } : {}),
+            input: {
+              ghost_id: input.ghost_id,
+              ...(input.namespace !== undefined ? { namespace: input.namespace } : {}),
+              tool: input.tool,
+              args: input.args ?? {},
+            },
+            fullText: firstBlock.text,
+            isError: false,
+          });
+        } catch {
+          // Best-effort presentation receipt observation; never fail ghost_call.
+        }
+      }
+    }
     // Images the plugin shows the model follow the JSON text as image content.
     if (Array.isArray(images)) {
       for (const image of images) response.content.push({ type: "image", data: image.data, mimeType: image.mimeType });
