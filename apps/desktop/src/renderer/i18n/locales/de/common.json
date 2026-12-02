@@ -18821,6 +18821,8 @@
         "title": "Sitzung löschen",
         "description": "Diese Sitzung löschen? Das kann nicht rückgängig gemacht werden.",
         "dirtyWorktreeWarning": "Der Worktree dieser Sitzung enthält nicht committete Änderungen. Sie werden vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
+        "gitOperationWorktreeWarning": "Das Worktree dieser Sitzung enthält eine laufende Git-Operation oder ungelöste Konflikte. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
+        "unknownWorktreeWarning": "Der Worktree-Status dieser Sitzung konnte nicht überprüft werden. Eventuelle nicht committete Änderungen werden vor dem Löschen geschützt.",
         "confirm": "Bestätigen",
         "cancel": "Abbrechen"
       },
@@ -18829,6 +18831,9 @@
         "description": "Diese Sitzung archivieren? Sie wird aus der Liste entfernt.",
         "dirtyWorktreeWarning": "Diese Aufgabe enthält noch nicht committete Dateiänderungen. Beim Archivieren werden sie standardmäßig gespeichert. Du kannst sie später in der Aufgabe wiederherstellen.",
         "unmergedWorktreeWarning": "Diese Aufgabe enthält ungelöste Git-Merge-Konflikte. Beim Archivieren wird das Worktree-Verzeichnis beibehalten, damit du sie später lösen kannst, oder wähle unten aus, nicht committete Änderungen zu verwerfen.",
+        "gitOperationWorktreeWarning": "Diese Aufgabe enthält eine laufende Git-Operation oder ungelöste Konflikte. Beim Archivieren wird dieser Zustand standardmäßig gespeichert, damit du ihn später in der Aufgabe wiederherstellen kannst.",
+        "timedOutWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht rechtzeitig geprüft werden. Beim Archivieren bleibt das Worktree standardmäßig geschützt und kann später wiederhergestellt werden.",
+        "unknownWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht überprüft werden. Beim Archivieren bleibt das Worktree standardmäßig geschützt und kann später wiederhergestellt werden.",
         "discardChanges": "Nicht committete Änderungen verwerfen",
         "discardWarning": "Nicht committete Änderungen und neue Dateien gehen verloren.",
         "discardAndArchive": "Verwerfen und archivieren",
@@ -18924,6 +18929,7 @@
           "title": "Ausgewählte Sitzungen löschen",
           "description": "{{count}} ausgewählte Sitzungen löschen? Das kann nicht rückgängig gemacht werden.",
           "dirtyWorktreeWarning": "{{count}} davon haben Worktrees mit nicht committeten Änderungen. Die Änderungen werden vor dem Löschen als Git-Snapshots gespeichert.",
+          "unverifiedWorktreeWarning": "Bei {{count}} davon konnte der Worktree-Status nicht überprüft werden. Eventuelle Änderungen werden vor dem Löschen geschützt.",
           "confirm": "Löschen",
           "cancel": "Abbrechen"
         },
@@ -18932,6 +18938,7 @@
           "description": "{{count}} ausgewählte Sitzungen archivieren? Sie werden aus der Liste entfernt.",
           "descriptionWithSkip": "{{count}} ausgewählte Sitzungen archivieren; {{skip}} werden übersprungen. Archivierte Sitzungen werden aus der Liste entfernt.",
           "dirtyWorktreeWarning": "{{count}} davon haben Worktrees mit nicht committeten Änderungen. Die Änderungen werden vor dem Archivieren als Git-Snapshots gespeichert und können später über die jeweiligen Sitzungen wiederhergestellt werden.",
+          "unverifiedWorktreeWarning": "Bei {{count}} davon konnte der Worktree-Status nicht überprüft werden. Beim Archivieren bleiben diese Worktrees standardmäßig geschützt.",
           "confirm": "Archivieren",
           "cancel": "Abbrechen"
         }

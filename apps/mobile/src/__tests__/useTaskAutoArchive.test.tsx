@@ -176,6 +176,9 @@ describe('auto-archive when leaving the phone task page', () => {
     ['an automation is bound', () => { h.bound = ['Daily']; }],
     ['the composer has a draft', () => { h.draft = 'half a reply'; }],
     ['the worktree is dirty', () => { h.preview = { hasWorktree: true, dirty: true }; }],
+    ['the worktree has an active git operation', () => { h.preview = { hasWorktree: true, dirty: true, state: 'git-operation' }; }],
+    ['the worktree check timed out', () => { h.preview = { hasWorktree: true, dirty: true, state: 'timed-out' }; }],
+    ['the worktree check failed', () => { h.preview = { hasWorktree: true, dirty: true, state: 'check-failed' }; }],
     ['the worktree check fails', () => { h.preview = null; }],
     ['the task is running', () => { h.running = true; }],
   ])('keeps the task when %s', async (_case, arrange) => {

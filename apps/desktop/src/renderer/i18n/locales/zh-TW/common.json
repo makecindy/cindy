@@ -18739,6 +18739,8 @@
         "title": "刪除任務",
         "description": "確定要刪除這個任務嗎？刪除後無法恢復。",
         "dirtyWorktreeWarning": "該任務的 worktree 有未提交的更改；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
+        "gitOperationWorktreeWarning": "該任務的 worktree 有進行中的 Git 操作或未解決的衝突；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
+        "unknownWorktreeWarning": "未能確認該任務的 worktree 狀態；刪除前會自動保護其中可能存在的未提交更改。",
         "confirm": "確認",
         "cancel": "取消"
       },
@@ -18747,6 +18749,9 @@
         "description": "確定要歸檔這個任務嗎？歸檔後將從列表中移除。",
         "dirtyWorktreeWarning": "目前的任務有尚未提交的檔案變更。歸檔時預設會儲存這些變更，之後可在任務中還原。",
         "unmergedWorktreeWarning": "目前的任務存在未解決的 Git 合併衝突。歸檔時會保留該 worktree 目錄以便後續處理，也可以勾選下方選項捨棄未提交變更。",
+        "gitOperationWorktreeWarning": "目前的任務有進行中的 Git 操作或未解決的衝突。歸檔時預設會儲存這些狀態，之後可在任務中還原。",
+        "timedOutWorktreeWarning": "未能及時確認該任務的 worktree 狀態。歸檔時預設會保留工作內容，之後可在任務中還原。",
+        "unknownWorktreeWarning": "無法確認該任務的 worktree 狀態。歸檔時預設會保留工作內容，之後可在任務中還原。",
         "discardChanges": "捨棄未提交的變更",
         "discardWarning": "未提交的變更和新檔案將無法復原。",
         "discardAndArchive": "捨棄並歸檔",
@@ -18842,6 +18847,7 @@
           "title": "刪除所選任務",
           "description": "將刪除 {{count}} 個已選任務。刪除後無法恢復。",
           "dirtyWorktreeWarning": "其中 {{count}} 個任務的 worktree 有未提交更改，刪除前會自動儲存為 git 快照。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 個任務未能確認 worktree 狀態，刪除前會自動保護其中的工作內容。",
           "confirm": "刪除",
           "cancel": "取消"
         },
@@ -18850,6 +18856,7 @@
           "description": "將歸檔 {{count}} 個已選任務。歸檔後將從列表中移除。",
           "descriptionWithSkip": "將歸檔 {{count}} 個已選任務，{{skip}}的任務會被跳過。歸檔後將從列表中移除。",
           "dirtyWorktreeWarning": "其中 {{count}} 個任務的 worktree 有未提交更改，歸檔前會自動儲存為 git 快照，之後可在任務內一鍵恢復。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 個任務未能確認 worktree 狀態，歸檔時會預設保留其工作內容。",
           "confirm": "歸檔",
           "cancel": "取消"
         }

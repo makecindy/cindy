@@ -3,11 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   countDirtyWorktreesForRemoval,
+  deleteWorktreeWarningKey,
   fetchDirtyWorktreeForRemoval,
   isDirtyWorktree,
+  isGitOperationWorktree,
   isUnmergedWorktree,
+  isUnverifiedWorktree,
   resetDirtyWorktreePreflightCache,
   resolveWorktreeRemovalPreflight,
+  summarizeWorktreesForRemoval,
 } from '../lib/worktreeRemovalWarning';
 
 const localPreview = vi.fn();
@@ -76,5 +80,43 @@ describe('fetchDirtyWorktreeForRemoval', () => {
     expect(nonDiscardable).toBe('unmerged');
     expect(isDirtyWorktree(nonDiscardable)).toBe(true);
     expect(isUnmergedWorktree(nonDiscardable)).toBe(true);
+  });
+
+  it('distinguishes orphan REBASE_HEAD clean, git-operation, timed-out, and check-failed states accurately', async () => {
+    localPreview.mockResolvedValueOnce({
+      hasWorktree: true, dirty: false, state: 'clean', orphanRebaseHead: true,
+    });
+    await expect(resolveWorktreeRemovalPreflight('s-orphan')).resolves.toBe('clean');
+    expect(deleteWorktreeWarningKey('clean')).toBeNull();
+
+    localPreview.mockResolvedValueOnce({
+      hasWorktree: true, dirty: true, state: 'git-operation', canDiscardChanges: true,
+    });
+    const gitOp = await resolveWorktreeRemovalPreflight('s-git-op');
+    expect(gitOp).toBe('git-operation-discardable');
+    expect(isDirtyWorktree(gitOp)).toBe(true);
+    expect(isGitOperationWorktree(gitOp)).toBe(true);
+    expect(deleteWorktreeWarningKey(gitOp)).toBe('ccAgent.sidebar.confirmDelete.gitOperationWorktreeWarning');
+
+    localPreview.mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'timed-out' });
+    const timedOut = await resolveWorktreeRemovalPreflight('s-timeout');
+    expect(timedOut).toBe('timed-out');
+    expect(isDirtyWorktree(timedOut)).toBe(false);
+    expect(isUnverifiedWorktree(timedOut)).toBe(true);
+    expect(deleteWorktreeWarningKey(timedOut)).toBe('ccAgent.sidebar.confirmDelete.unknownWorktreeWarning');
+
+    localPreview.mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'check-failed' });
+    const failed = await resolveWorktreeRemovalPreflight('s-failed');
+    expect(failed).toBe('unknown');
+    expect(isDirtyWorktree(failed)).toBe(false);
+    expect(isUnverifiedWorktree(failed)).toBe(true);
+
+    localPreview
+      .mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'dirty' })
+      .mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'timed-out' })
+      .mockResolvedValueOnce({ hasWorktree: true, dirty: false, state: 'clean', orphanRebaseHead: true });
+    await expect(
+      summarizeWorktreesForRemoval([{ id: 'a' }, { id: 'b' }, { id: 'c' }]),
+    ).resolves.toEqual({ dirtyCount: 1, unverifiedCount: 1 });
   });
 });

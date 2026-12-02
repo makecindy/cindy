@@ -18819,6 +18819,8 @@
         "title": "Delete session",
         "description": "Delete this session? This cannot be undone.",
         "dirtyWorktreeWarning": "This session's worktree has uncommitted changes; they will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
+        "gitOperationWorktreeWarning": "This session’s worktree has an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
+        "unknownWorktreeWarning": "Could not verify this session’s worktree status; any uncommitted changes will be protected before deletion.",
         "confirm": "Delete session",
         "cancel": "Cancel"
       },
@@ -18827,6 +18829,9 @@
         "description": "Archive this session? It will be removed from the list.",
         "dirtyWorktreeWarning": "This task has uncommitted file changes. Archiving saves them by default so you can restore them from the task later.",
         "unmergedWorktreeWarning": "This task has unresolved Git merge conflicts. Archiving preserves the worktree directory so you can resolve them, or check below to discard uncommitted changes.",
+        "gitOperationWorktreeWarning": "This task has an in-progress Git operation or unresolved conflicts. Archiving saves this state by default so you can restore it from the task later.",
+        "timedOutWorktreeWarning": "Could not check this task’s worktree status in time. Archiving keeps the worktree safe by default so you can restore it later.",
+        "unknownWorktreeWarning": "Could not verify this task’s worktree status. Archiving keeps the worktree safe by default so you can restore it later.",
         "discardChanges": "Discard uncommitted changes",
         "discardWarning": "Uncommitted changes and new files will be lost.",
         "discardAndArchive": "Discard and archive",
@@ -18922,6 +18927,7 @@
           "title": "Delete selected sessions",
           "description": "Delete {{count}} selected sessions? This cannot be undone.",
           "dirtyWorktreeWarning": "{{count}} of them have worktrees with uncommitted changes; the changes will be saved as git snapshots before deletion.",
+          "unverifiedWorktreeWarning": "{{count}} of them could not have their worktree status verified; any changes will be protected before deletion.",
           "confirm": "Delete",
           "cancel": "Cancel"
         },
@@ -18930,6 +18936,7 @@
           "description": "Archive {{count}} selected sessions? They'll be removed from the list.",
           "descriptionWithSkip": "Archive {{count}} selected sessions; {{skip}} will be skipped. Archived sessions are removed from the list.",
           "dirtyWorktreeWarning": "{{count}} of them have worktrees with uncommitted changes; the changes will be saved as git snapshots before archiving and can be restored from their sessions later.",
+          "unverifiedWorktreeWarning": "{{count}} of them could not have their worktree status verified; archiving keeps their worktrees safe by default.",
           "confirm": "Archive",
           "cancel": "Cancel"
         }

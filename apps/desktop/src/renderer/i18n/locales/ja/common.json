@@ -18739,6 +18739,8 @@
         "title": "セッションを削除",
         "description": "このセッションを削除しますか？削除後は復元できません。",
         "dirtyWorktreeWarning": "このセッションの worktree には未コミットの変更があります。削除前に git スナップショットとして自動保存されます（ブランチは保持され、git で復元できます）。",
+        "gitOperationWorktreeWarning": "このセッションの worktree には進行中の Git 操作または未解決の競合があります。削除前に git スナップショットとして保存されます（ブランチは残るため git で復元できます）。",
+        "unknownWorktreeWarning": "このセッションの worktree 状態を確認できませんでした。未コミットの変更がある場合は削除前に保護されます。",
         "confirm": "確認",
         "cancel": "キャンセル"
       },
@@ -18747,6 +18749,9 @@
         "description": "このセッションをアーカイブしますか？アーカイブ後はリストから消えます。",
         "dirtyWorktreeWarning": "このタスクには未コミットのファイル変更があります。アーカイブ時には既定で変更が保存され、後からタスク内で復元できます。",
         "unmergedWorktreeWarning": "このタスクには未解決の Git マージ競合があります。アーカイブ時は worktree ディレクトリを保持するため後から解決できます。未コミットの変更を破棄する場合は下のオプションを選択してください。",
+        "gitOperationWorktreeWarning": "このタスクには進行中の Git 操作または未解決の競合があります。アーカイブ時は既定でこの状態を保存し、後からタスク内で復元できます。",
+        "timedOutWorktreeWarning": "このタスクの worktree 状態を時間内に確認できませんでした。アーカイブ時は既定で worktree を安全に保持し、後から復元できます。",
+        "unknownWorktreeWarning": "このタスクの worktree 状態を確認できませんでした。アーカイブ時は既定で worktree を安全に保持し、後から復元できます。",
         "discardChanges": "未コミットの変更を破棄",
         "discardWarning": "未コミットの変更と新しいファイルは復元できなくなります。",
         "discardAndArchive": "破棄してアーカイブ",
@@ -18842,6 +18847,7 @@
           "title": "選択したセッションを削除",
           "description": "選択した {{count}} 件のセッションを削除します。削除後は復元できません。",
           "dirtyWorktreeWarning": "そのうち {{count}} 件のセッションの worktree に未コミットの変更があります。削除前に git スナップショットとして自動保存されます。",
+          "unverifiedWorktreeWarning": "そのうち {{count}} 件は worktree 状態を確認できませんでした。変更がある場合は削除前に保護されます。",
           "confirm": "削除",
           "cancel": "キャンセル"
         },
@@ -18850,6 +18856,7 @@
           "description": "選択した {{count}} 件のセッションをアーカイブします。アーカイブ後はリストから消えます。",
           "descriptionWithSkip": "選択した {{count}} 件のセッションをアーカイブします（{{skip}} はスキップされます）。アーカイブ後はリストから消えます。",
           "dirtyWorktreeWarning": "そのうち {{count}} 件のセッションの worktree に未コミットの変更があります。アーカイブ前に git スナップショットとして自動保存され、後で各セッションから復元できます。",
+          "unverifiedWorktreeWarning": "そのうち {{count}} 件は worktree 状態を確認できませんでした。アーカイブ時は既定で各 worktree を安全に保持します。",
           "confirm": "アーカイブ",
           "cancel": "キャンセル"
         }

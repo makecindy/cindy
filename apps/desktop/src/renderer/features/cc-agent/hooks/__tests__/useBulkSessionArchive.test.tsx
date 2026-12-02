@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({ confirm: vi.fn(), cleanupAttachments: vi.fn(),
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/sessionService', () => ({ resolveStatusWriteTarget: vi.fn(), setStatus: vi.fn() }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() } }));
-vi.mock('@/lib/worktreeRemovalWarning', () => ({ countDirtyWorktreesForRemoval: vi.fn(async () => 0) }));
+vi.mock('@/lib/worktreeRemovalWarning', () => ({
+  countDirtyWorktreesForRemoval: vi.fn(async () => 0),
+  summarizeWorktreesForRemoval: vi.fn(async () => ({ dirtyCount: 0, unverifiedCount: 0 })),
+}));
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({ archiveScheduleWarningMany: vi.fn(async () => '') }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() } }));
 const session = (id: string) => ({ id, title: id, status: 'active' } as Session);

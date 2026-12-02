@@ -136,8 +136,11 @@ async function hostStillAllowsAutoArchive(invoke: RemoteInvoke, deviceId: string
 /** 静默归档没有确认框兜底:查询失败按「有改动」处理,保留任务。 */
 async function worktreeConfirmedClean(invoke: RemoteInvoke, deviceId: string, sessionId: string): Promise<boolean> {
   try {
-    const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown }>(deviceId, 'worktree:removal-preview', [sessionId]);
-    return !!preview && (preview.hasWorktree !== true || preview.dirty === false);
+    const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown }>(deviceId, 'worktree:removal-preview', [sessionId]);
+    if (!preview) return false;
+    if (preview.hasWorktree !== true) return true;
+    if (preview.state !== undefined) return preview.state === 'clean';
+    return preview.dirty === false;
   } catch {
     return false;
   }
