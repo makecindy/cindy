@@ -11,6 +11,8 @@ import {
   prepareCodexGuestModelCatalog,
   patchCodexModelMaxContextWindow,
   readNativeCodexCatalog,
+  prepareCodexNativeRequestCatalog,
+  supportsCodexNativeRequestTier,
   nativeCodexFallbackModel,
 } from '../codex-custom-context-catalog.js';
 
@@ -39,6 +41,67 @@ async function createFixtureBinary(
   ]));
   return { root, binaryPath };
 }
+
+// The native Responses request requires service_tiers, even when old
+// picker metadata or another installed catalog advertises Fast.
+it('requires the selected native catalog to advertise the exact request tier', async () => {
+  const bundled = {
+    models: [
+      { slug: 'shared-model', service_tiers: [{ id: 'priority' }] },
+      { slug: 'legacy-model', additional_speed_tiers: ['fast'] },
+    ],
+  };
+  const { root, binaryPath } = await createFixtureBinary(bundled);
+  const route = { codexHome: root, binaryPath, model: 'shared-model', tier: 'priority' as const };
+  expect(await supportsCodexNativeRequestTier(route)).toBe(true);
+  expect(await supportsCodexNativeRequestTier({ ...route, tier: 'ultrafast' })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, model: 'legacy-model' })).toBe(false);
+
+  const configured = { models: [{ slug: 'shared-model', service_tiers: [{ id: 'ultrafast' }] }] };
+  const sourcePath = path.join(root, 'route.json');
+  await fs.writeFile(sourcePath, JSON.stringify(configured));
+  await fs.writeFile(path.join(root, 'config.toml'), 'model_catalog_json = "route.json"');
+  const pinned = await prepareCodexNativeRequestCatalog(root, []);
+  if (pinned.kind !== 'pinned') throw new Error('Expected a pinned Codex catalog');
+  const pinnedCatalogPath = pinned.catalogPath;
+  expect(pinned.extraArgs).toEqual(['-c', 'model_catalog_json=' + JSON.stringify(pinnedCatalogPath)]);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath, tier: 'ultrafast' })).toBe(true);
+
+  await fs.writeFile(path.join(root, 'models_cache.json'), JSON.stringify(configured));
+  expect(await supportsCodexNativeRequestTier(route)).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, tier: 'ultrafast' })).toBe(false);
+  await fs.writeFile(sourcePath, JSON.stringify(bundled));
+  const replacement = await prepareCodexNativeRequestCatalog(root, ['-c', 'model_catalog_json=' + JSON.stringify(sourcePath)]);
+  if (replacement.kind !== 'pinned') throw new Error('Expected a pinned replacement');
+  const replacementPath = replacement.catalogPath;
+  expect(replacementPath).not.toBe(pinnedCatalogPath);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath: replacementPath })).toBe(true);
+  await fs.writeFile(pinnedCatalogPath, JSON.stringify(bundled));
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
+});
+
+// #14827: invalid or unwritable launches must never look like a default catalog.
+it('distinguishes a missing catalog setting from failed catalog preparation', async () => {
+  const { root } = await createFixtureBinary({ models: [{ slug: 'custom-model' }] });
+  await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'default' });
+  await expect(prepareCodexNativeRequestCatalog(root, ['-c', 'model_catalog_json="relative.json"']))
+    .resolves.toEqual({ kind: 'unconfirmed' });
+  const config = path.join(root, 'config.toml');
+  for (const content of ['model_catalog_json=[', 'model_catalog_json=123', 'model_catalog_json="missing.json"']) {
+    await fs.writeFile(config, content);
+    await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'unconfirmed' });
+  }
+  await fs.writeFile(config, 'model_catalog_json="custom.json"');
+  await fs.writeFile(path.join(root, 'custom.json'), JSON.stringify({ models: [{ slug: 'custom-model' }] }));
+  const targetDirectory = path.join(root, 'cindy-runtime', 'model-catalogs');
+  await fs.mkdir(path.dirname(targetDirectory), { recursive: true });
+  await fs.writeFile(targetDirectory, 'fixture: cannot make snapshot directory');
+  await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'unconfirmed' });
+  await fs.writeFile(config, '# default on next start');
+  await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'default' });
+});
 
 describe('Codex custom context model catalog', () => {
   it('writes separate compaction thresholds per model and keeps the legacy ratio for unedited models', async () => {

@@ -43,12 +43,14 @@ export function bindHostedSessionProvider(
   allowsModel?: (providerId: string, model: string) => boolean,
 ): {
   setProvider(providerId: string): void;
+  currentProvider(): string | null;
   release(): void;
 } {
   const binding = { allowsModel };
   hostedBindings.set(sessionId, binding);
   bySession.set(sessionId, normalizeSessionProviderId(providerId) ?? null);
   return {
+    currentProvider: () => hostedBindings.get(sessionId) === binding ? getSessionProvider(sessionId) : null,
     setProvider(nextProviderId) {
       if (hostedBindings.get(sessionId) !== binding) return;
       bySession.set(sessionId, normalizeSessionProviderId(nextProviderId) ?? null);

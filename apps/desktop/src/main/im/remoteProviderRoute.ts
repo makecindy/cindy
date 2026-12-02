@@ -3,7 +3,7 @@ import { resolveAutomaticImSettings } from '../../shared/imAutomaticModel';
 import type { ImDefaultSettings } from '../../shared/imDefaultSettings';
 import { readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog';
 
-export { readRemoteProviderRoute as readImRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog';
+export { readRemoteProviderRoute as readImRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 
 /** Automatic routes are resolved only from the execution host's authorized, visible catalog. */
 export async function readImRemoteAutomaticDefaults<T extends ImDefaultSettings>(

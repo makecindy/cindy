@@ -1337,6 +1337,29 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
+  // Unit regression for #14827. The hosted confirmation uses the result from
+  // the real adapter's SDK control request, including an explicit max downgrade.
+  it.each([false, true])('confirms hosted max only if the SDK applies max=%s', async acceptsMax => {
+    const { handle, firstQuery } = await startRewindableSession({ model: 'claude-sonnet-5', effort: 'high' });
+    let appliedEffort = 'high';
+    firstQuery.applyFlagSettings.mockImplementation(async (settings: Record<string, unknown>) => {
+      if (settings.effortLevel === 'max' && !acceptsMax) throw new Error('invalid effortLevel: max');
+      if (typeof settings.effortLevel === 'string') appliedEffort = settings.effortLevel;
+    });
+    try {
+      const operation = handle.applyHostedRuntimeSelection!('claude-sonnet-5', { providerId: 'fp', effort: 'max', fastMode: false });
+      if (acceptsMax) {
+        await expect(operation).resolves.toEqual({ model: 'claude-sonnet-5', effort: 'max', fastMode: false });
+      } else {
+        await expect(operation).rejects.toThrow('Claude applied a different effort');
+      }
+      expect(appliedEffort).toBe(acceptsMax ? 'max' : 'xhigh');
+      expect(handle.getEffort?.()).toBe(acceptsMax ? 'max' : 'high');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('falls back to the model-supported xhigh when an older runtime rejects max', async () => {
     const { handle, firstQuery } = await startRewindableSession();
 
