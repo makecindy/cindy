@@ -11,7 +11,8 @@ import {
   type HomeContentFilters,
 } from '@/session/homeDisplaySettings';
 import { applyHomeContentFilters, filterSharedHomeRows } from '@/session/homeContentFilters';
-import { buildGroupedHomeRows, buildMixedHomeRows } from '@/session/homeSections';
+import { buildGroupedHomeRows, buildInboxHomeSections, buildMixedHomeRows } from '@/session/homeSections';
+import { EMPTY_HOME_PRIORITY_CONTEXT } from '@/session/homeListPriority';
 import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/mobileHome';
 import type { RemoteSessionListItem } from '@/session/sessionList';
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
@@ -139,6 +140,27 @@ describe('home content filters (desktop 筛选 parity)', () => {
     // 与桌面一致:筛选不作用于置顶区。
     expect(result.pinned).toBe(fixture.pinned);
     expect(result.projects).toEqual([]);
+
+    const withAcp = home({
+      chats: [item('chat-cc'), item('chat-acp', { agentKind: 'acp' })],
+    });
+    expect(applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'cc' }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-cc']);
+    expect(applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'acp' }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-acp']);
+  });
+
+  it('keeps plugin-engine (acp) tasks separate from Claude Code in harness filtering', () => {
+    const withAcp = home({
+      chats: [item('chat-cc'), item('chat-acp', { agentKind: 'acp' })],
+      projects: [project('p-acp', [item('p-acp-1', { agentKind: 'acp' })])],
+    });
+    const onlyAcp = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'acp' }, NOW);
+    expect(onlyAcp.chats.map((entry) => entry.session.id)).toEqual(['chat-acp']);
+    expect(onlyAcp.projects.map((entry) => entry.key)).toEqual(['p-acp']);
+    const onlyCc = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'cc' }, NOW);
+    expect(onlyCc.chats.map((entry) => entry.session.id)).toEqual(['chat-cc']);
+    expect(onlyCc.projects).toEqual([]);
   });
 
   it('narrows by last activity and keeps project counts consistent', () => {
@@ -157,6 +179,44 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(chatsOnly.projects).toEqual([]);
     expect(chatsOnly.chats).toHaveLength(2);
     expect(activeContentFilterCount({ lastActivity: '1d', projects: ['p2'], vendor: 'pi' })).toBe(3);
+  });
+
+  // Unit, task-inbox.md: exercise real Home grouping before filtering. The fixtures above
+  // cannot catch a pinned task being removed before the inbox gets to classify it.
+  it('keeps both pins accessible while the inbox counts only pins matching its project filter', () => {
+    const sessions = ['A', 'B'].map(name => ({
+      ...item(name).session, title: name, workingDir: '/' + name, workspaceKind: 'project',
+      status: 'active', deviceLinkDeviceId: 'd', pinnedAt: new Date(NOW).toISOString(),
+    }));
+    const inbox = buildMobileHomePresentation({ sessions, now: NOW, statusFilter: 'all', inboxMode: true });
+    const filtered = applyHomeContentFilters(inbox, { ...NO_FILTERS, projects: ['device:d:/A'] }, NOW);
+    expect(filtered.pinned.map(item => item.session.id).sort()).toEqual(['A', 'B']);
+    const signals = { ...EMPTY_HOME_PRIORITY_CONTEXT, runningSessionIds: new Set(['A']) };
+    const sections = buildInboxHomeSections(filtered, new Set(), signals, NOW);
+    expect(sections.find(section => section.key === 'inbox-working')).toMatchObject({
+      count: 1, data: [{ item: { session: { id: 'A' } } }],
+    });
+    expect(sections.find(section => section.key === 'inbox-inbox')?.count).toBe(0);
+  });
+
+  // Tier: unit. Two source selections intersect activity and the actual Agent
+  // filter, and the ordinary default view still preserves its pinned entries.
+  it('unions selected plugin sources and composes them with activity and Agent filters', () => {
+    const createPage = (id: string, daysAgo = 0): RemoteSessionListItem => {
+      const row = item(id, { daysAgo });
+      return { ...row, session: { ...row.session, agentKind: '', source: 'plugin-page',
+        pluginSession: { instanceId: id, name: id } } };
+    };
+    const a = createPage('a'), b = createPage('b', 8), c = createPage('c');
+    const input = home({ chats: [a, b, c, item('ordinary')], pinned: [c] });
+    const plugins = [a.session.pluginSession!, b.session.pluginSession!];
+    const ids = (filters: typeof NO_FILTERS & { plugins?: typeof plugins | 'ordinary' | 'plugins' }) =>
+      applyHomeContentFilters(input, filters, NOW).chats.map(row => row.session.id);
+    expect(ids({ ...NO_FILTERS, plugins })).toEqual(['a', 'b']);
+    expect(ids({ ...NO_FILTERS, plugins, lastActivity: '7d' })).toEqual(['a']);
+    expect(ids({ ...NO_FILTERS, plugins, vendor: 'cc' })).toEqual([]);
+    expect(ids({ ...NO_FILTERS, plugins: 'ordinary' })).toEqual(['ordinary']);
+    expect(applyHomeContentFilters(input, { ...NO_FILTERS, plugins }, NOW).pinned).toBe(input.pinned);
   });
 
   it('filters automation runs individually instead of trusting the group representative', () => {
@@ -261,7 +321,7 @@ describe('task info and retained Home behavior', () => {
   it('counts each dialogue automation run in the actual display-menu input', () => {
     const projectFilterUniverse = { chats: [item('normal'), { ...item('automation'), automationGroup: { sessionCount: 4 } }], projects: [] };
     const options = surfaceValue('homeDisplayPullDownActions', { useMemo, projectFilterUniverse,
-      selectedDeviceId: null, teammateOptions: [], displayMenuState: {}, t: (key: string) => key,
+      selectedDeviceId: null, teammateOptions: [], pluginSourceOptions: [], displayMenuState: {}, t: (key: string) => key,
       buildHomeDisplayPullDownActions: (value: unknown) => value });
     expect(options.dialogueCount).toBe(5);
   });
@@ -273,12 +333,13 @@ describe('task info and retained Home behavior', () => {
 
   it('keeps real project candidates available despite nonmatching search and status', () => {
     const sessions = ['A', 'B'].map((name) => ({ ...item(name).session, title: name, workingDir: '/' + name,
-      workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer' }));
+      workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer',
+      pinnedAt: name === 'A' ? new Date(NOW).toISOString() : null }));
     // Keep the existing production-expression fixture complete when aliases become an optional Home input.
     const result = surfaceValue('projectFilterUniverse', { useMemo, buildMobileHomePresentation,
       deviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
       projectAliases: new Map([['device:d:/A', 'Customer Portal']]),
-      t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running' });
+      t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running', taskListMode: 'inbox' });
     expect(result.projects.map((project: { workingDir: string }) => project.workingDir).sort()).toEqual(['/A', '/B']);
     // #7026: the production initializer consumes host aliases; keep that input
     // in this unit fixture and verify its visible title without filtering candidates.

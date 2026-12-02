@@ -70,7 +70,7 @@ import {
   type WorkerQueuedMessageEntry,
   type WorkerSummary,
 } from '../xdt-helper/index.js';
-import type { ControlResult, ControlWorkerAgent } from '../types.js';
+import type { ControlResult, ControlWorkerAgent, ControlWorkerEngine } from '../types.js';
 import { resolveLiziMcpSessionContext } from '../session-context.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
@@ -104,7 +104,7 @@ export interface OrcaMcpDeps {
   createWorker: (params: {
     leadSessionId: string;
     role: string;
-    agent?: ControlWorkerAgent;
+    agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
     effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
@@ -117,12 +117,7 @@ export interface OrcaMcpDeps {
     agentDeviceId?: string | null;
     initialTask?: string;
     initialTaskImages?: string[];
-  }) => Promise<
-    ControlResult<
-      import('../xdt-helper/create_worker.js').CreateWorkerSuccessData,
-      'INVALID_PARAMS' | 'NOT_FOUND' | 'WORKER_LIMIT_HARD_EXCEEDED' | 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'BUDGET_MODEL_REQUIRES_API_MODE' | 'NO_PROVIDER_FOR_AGENT' | 'PROVIDER_ROUTE_UNAVAILABLE' | 'REMOTE_AGENT_DEVICE_UNREACHABLE' | 'REMOTE_AGENT_SHARE_PAUSED' | 'REMOTE_AGENT_SHARE_REMOVED' | 'REMOTE_AGENT_SHARE_UNAVAILABLE' | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED' | 'UNSUPPORTED_CAPABILITY'
-    >
-  >;
+  }) => Promise<import('../xdt-helper/create_worker.js').CreateWorkerControlResult>;
   /** 列出当前 workflow 所有 worker。 */
   listWorkers: (params: { leadSessionId: string }) => Promise<
     ControlResult<{ workers: WorkerSummary[] }>
@@ -146,7 +141,7 @@ export interface OrcaMcpDeps {
   }) => Promise<
     ControlResult<
       {
-        agentKind: ControlWorkerAgent;
+        agentKind: ControlWorkerEngine;
         wakeKind: 'resumed' | 'already-active' | 'queued' | 'steered';
         targetTitle: string | null;
         targetLastUserSendAt: string | null;
@@ -156,7 +151,7 @@ export interface OrcaMcpDeps {
         /** 这次派发取代并撤下的、Lead 还没读到的该 worker 异常终止回报。 */
         supersededFailureNotices?: SupersededFailureNotice[];
       },
-      'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS'
+      'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'
     >
   >;
   /** 原子预留替换输入并请求优雅停止当前 worker turn。 */
@@ -166,7 +161,7 @@ export interface OrcaMcpDeps {
     message: string;
   }) => Promise<
     ControlResult<{
-      agentKind: ControlWorkerAgent;
+      agentKind: ControlWorkerEngine;
       queuedMessageId: string;
       stopOutcome:
         | 'requested'
@@ -176,7 +171,7 @@ export interface OrcaMcpDeps {
         | 'unsupported';
       queuePaused: boolean;
       supersededFailureNotices?: SupersededFailureNotice[];
-    }>
+    }, 'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'>
   >;
   /** 列出 worker 输入队列中排队的消息;省略 workerRef 时列出调用方自身输入队列。 */
   listWorkerQueuedMessages: (params: {
@@ -310,6 +305,8 @@ export interface OrcaWorkspaceInfo {
   } | null;
   ui_capacity: number;
   worker_count: number;
+  /** Internal provenance used by the host's approval context. Omitted from the tool payload. */
+  executionDirectoryAuthoritative?: true;
   workers: Array<{
     worker_id: string;
     session_id: string;
@@ -323,7 +320,7 @@ export interface OrcaWorkspaceInfo {
     queue_paused: boolean;
     label: string | null;
     role: string;
-    agent_kind: ControlWorkerAgent;
+    agent_kind: ControlWorkerEngine;
     model: string;
     effort: string | null;
     focused: boolean;

@@ -23,7 +23,7 @@ import {
   type RemoteActionDescriptor,
   type RemoteResourceBlock,
 } from '@cindy/device-link';
-import { BOT_GROUP_CHAT_PRIMITIVE, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
 
 import { normalizeRemoteActions, normalizeRemoteBlocks } from './remoteResourceContent';
 import type { RemoteInvoke } from './mobileMakerTransport';
@@ -43,6 +43,8 @@ export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
 const RICH_REMOTE_RESOURCE_PRIMITIVES: readonly string[] = [
   'form',
   BOT_GROUP_CHAT_PRIMITIVE,
+  BOT_GROUP_READ_ONLY_PRIMITIVE,
+  BOT_GROUP_EXECUTION_PRIMITIVE,
   'plugin-capabilities',
   'plugin-card-actions',
   'plugin-card-forms',
@@ -103,10 +105,10 @@ export function remoteResourceDiscoveryKey(
   return JSON.stringify(devices.map((device) => [device.deviceId, device.name, device.canOpen, device.state === 'offline']));
 }
 
-function clientDescriptor(locale?: string): RemoteResourceClientDescriptor {
+function clientDescriptor(locale?: string, group = false): RemoteResourceClientDescriptor {
   return {
     protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-    primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES],
+    primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES, ...(group ? [BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE] : [])],
     ...(locale ? { locale } : {}),
   };
 }
@@ -179,6 +181,19 @@ function normalizeRemoteTimestamp(value: unknown): number | undefined {
   return Number.isFinite(new Date(value).getTime()) ? value : undefined;
 }
 
+/** The conversation's inbox snooze (Session ISO fields). Malformed values drop the whole object. */
+function normalizeRemoteInboxSnooze(value: unknown): RemoteResourceDisplay['inboxSnooze'] | undefined {
+  const record = recordOf(value);
+  if (!record) return undefined;
+  const time = (raw: unknown): string | null | undefined => raw === null ? null
+    : typeof raw === 'string' && raw.length <= 64 && Number.isFinite(Date.parse(raw)) ? raw : undefined;
+  const snoozedUntil = time(record.snoozedUntil);
+  const snoozedAt = time(record.snoozedAt);
+  const userSendAt = time(record.userSendAt);
+  return snoozedUntil === undefined || snoozedAt === undefined || userSendAt === undefined
+    ? undefined : { snoozedUntil, snoozedAt, userSendAt };
+}
+
 function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
   const record = recordOf(value);
   const title = normalizeRemoteText(record?.title, 512);
@@ -191,6 +206,7 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
   const generation = recordOf(record.generation);
   const generationPhase = boundedString(generation?.phase, 80);
   const generationStartedAt = normalizeRemoteTimestamp(generation?.startedAt);
+  const inboxSnooze = normalizeRemoteInboxSnooze(record.inboxSnooze);
   return {
     title,
     ...(subtitle ? { subtitle } : {}),
@@ -201,6 +217,8 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(normalizeRemoteTimestamp(record.lastReplyAt) !== undefined ? { lastReplyAt: record.lastReplyAt as number } : {}),
     ...(normalizeRemoteTimestamp(record.lastReadAt) !== undefined ? { lastReadAt: record.lastReadAt as number } : {}),
+    // Its presence also says the host accepts a snooze written to the conversation Session.
+    ...(inboxSnooze ? { inboxSnooze } : {}),
     ...(avatar ? { avatar } : {}),
     ...(status ? { status } : {}),
     ...(Array.isArray(record.badges) ? { badges: record.badges.slice(0, 8).flatMap(value => {
@@ -286,7 +304,7 @@ export async function loadRemoteResourceManifest(
 ): Promise<RemoteResourceManifestResponse | null> {
   try {
     const raw = await invoke(target.deviceId, REMOTE_RESOURCE_MANIFEST_CHANNEL, [{
-      client: clientDescriptor(locale),
+      client: clientDescriptor(locale, true),
     }]);
     return normalizeManifest(raw);
   } catch (error) {
@@ -404,7 +422,7 @@ export async function invokeRemoteResourceAction(
   assertMobileRemoteCollectionSupported(request.collectionId);
   if (request.resourceRef) assertMobileRemoteCollectionSupported(request.resourceRef.collectionId);
   return invoke<RemoteActionInvokeResponse>(target.deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
-    client: clientDescriptor(locale),
+    client: clientDescriptor(locale, request.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID),
     ...request,
   }]);
 }
@@ -547,7 +565,7 @@ export async function listRemoteCollection(
 ): Promise<RemoteCollectionListResponse> {
   assertMobileRemoteCollectionSupported(collectionId);
   return invoke<RemoteCollectionListResponse>(target.deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [{
-    client: clientDescriptor(locale),
+    client: clientDescriptor(locale, collectionId === BOT_GROUP_REMOTE_COLLECTION_ID),
     collectionId,
     limit: 200,
     ...(query ? { query } : {}),

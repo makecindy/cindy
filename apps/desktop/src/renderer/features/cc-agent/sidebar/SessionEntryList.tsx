@@ -41,6 +41,8 @@ function entryHasAttention(
 export interface SessionEntryListProps {
   sessions: readonly Session[];
   inboxMode?: boolean;
+  inboxRemoteRank?: number;
+  hideInboxActions?: boolean;
   activeSessionId?: string;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
@@ -48,13 +50,12 @@ export interface SessionEntryListProps {
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
-  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void | 'marked-read' | Promise<void | 'marked-read'>;
+  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void | 'marked-read' | 'handled' | Promise<void | 'marked-read' | 'handled'>;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, currentlyPinned: boolean) => void;
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
   projectOptions?: readonly FolderPickerOption[];
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
-  indented?: boolean;
   matchMap?: ReadonlyMap<string, readonly number[]>;
   /**
    * 会话行 hover 时右侧展示的"项目来源"标签映射(sessionId → displayName/"对话")。
@@ -99,6 +100,8 @@ export interface SessionEntryRowsProps extends Omit<
 export function SessionEntryRows({
   entries,
   inboxMode = false,
+  inboxRemoteRank,
+  hideInboxActions = false,
   activeSessionId,
   runningSessionIds,
   attachedSessionIds,
@@ -111,7 +114,6 @@ export function SessionEntryRows({
   onMoveSession,
   projectOptions,
   onScheduleAction,
-  indented = false,
   matchMap,
   sourceLabelMap,
   sessionVariant = 'text',
@@ -132,6 +134,8 @@ export function SessionEntryRows({
           const commonProps = {
             session: entry.session,
             inboxMode,
+            inboxRemoteRank,
+            hideInboxActions,
             isActive: entry.session.id === activeSessionId,
             isRunning: runningSessionIds.has(entry.session.id),
             isAttached: attachedSessionIds.has(entry.session.id),
@@ -143,7 +147,6 @@ export function SessionEntryRows({
             onTogglePin,
             onMoveSession,
             projectOptions,
-            indented,
             matchIndices: matchMap?.get(entry.session.id),
           };
 
@@ -169,6 +172,8 @@ export function SessionEntryRows({
           <AutomationSessionGroupItem
             key={entry.group.id}
             group={entry.group}
+            inboxMode={inboxMode}
+            hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
@@ -188,7 +193,6 @@ export function SessionEntryRows({
                 ? (collapsed) => onAutomationGroupCollapsedChange(entry.group.id, collapsed)
                 : undefined
             }
-            indented={indented}
             matchMap={matchMap}
             sourceLabelMap={sourceLabelMap}
             sessionVariant={sessionVariant}

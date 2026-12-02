@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
+import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const CC_BASH_MAX_TIMEOUT_MS = 600_000;
@@ -100,7 +102,8 @@ export function resolveExecutorShell(): ExecutorShell {
 function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => undefined);
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      .on('error', () => undefined);
     return;
   }
   try {
@@ -295,6 +298,10 @@ interface BackgroundJob {
   done: boolean;
   killed: boolean;
   readOffset: number;
+  notifyOnExit: boolean;
+  startedEpoch: number;
+  completedObserved: boolean;
+  exitNotified: boolean;
 }
 
 export interface ShellSessionOptions {
@@ -303,6 +310,12 @@ export interface ShellSessionOptions {
   isAllowedCwd: (cwd: string) => boolean;
   /** 后台命令输出文件所在目录(本机)。 */
   tempDir?: string;
+  /** 读取当前停止代次，用于在后台命令启动时快照归属代次。 */
+  backgroundNotificationEpoch?: () => number;
+  /** 工作类后台命令自然退出时通知上层续跑。 */
+  onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
+  /** 模型读到已完成态或主动结束后台命令时通知上层去重/撤回待发续跑。 */
+  onBackgroundJobObserved?: (id: string) => void;
 }
 
 /** Git Bash 的 pwd 使用 MSYS 挂载路径，权限与后续文件工具必须回到 Windows 本机路径。 */
@@ -333,12 +346,11 @@ export class ShellSession {
   }
 
   /** 执行一条命令；命令结束后记下它所在的目录，下一条命令从那里开始。 */
-  async run(command: string, timeoutMs: number | undefined, signal?: AbortSignal): Promise<ShellCommandResult> {
+  async run(command: string, startCwd: string, timeoutMs: number | undefined, signal?: AbortSignal): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const timeout = Math.min(Math.max(1, Math.floor(timeoutMs ?? CC_BASH_DEFAULT_TIMEOUT_MS)), CC_BASH_MAX_TIMEOUT_MS);
     await fsp.mkdir(this.tempDir, { recursive: true });
     const cwdFile = path.join(this.tempDir, `cwd-${randomUUID()}`);
-    const startCwd = await this.validCwd();
     const shell = resolveExecutorShell();
     // 开头的 `cd` 到命令目录由 runOnce 按方言包装；cmd 没有 eval 也没有 /dev/null
     // 重定向，脚本体按方言分别生成(cmd 不跟踪 cwd，与 cmd 回退路径的既有行为一致)。
@@ -382,16 +394,22 @@ export class ShellSession {
   }
 
   /** 后台执行：立即返回编号与输出文件位置。 */
-  async startBackground(command: string): Promise<ShellCommandResult> {
+  async startBackground(
+    command: string,
+    startCwd: string,
+    startedEpochOverride?: number,
+  ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
+    // 在任何异步准备（mkdir / 写临时脚本）之前快照停止代次，避免停止期间启动的旧作业落到新代次。
+    const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
     this.pruneJobs();
     if ([...this.jobs.values()].filter((job) => !job.done).length >= MAX_BACKGROUND_JOBS) {
       return { text: `Too many background commands are running (limit ${MAX_BACKGROUND_JOBS}). Stop one with KillShell first.`, isError: true };
     }
     await fsp.mkdir(this.tempDir, { recursive: true });
+    if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const id = `bash_${randomUUID().slice(0, 8)}`;
     const outputPath = path.join(this.tempDir, `${id}.output`);
-    const startCwd = await this.validCwd();
     const shell = resolveExecutorShell();
     // 后台命令同样按方言生成脚本(cmd 没有 eval / /dev/null)：脚本写临时文件，
     // 命令行只带固定脚本文件名，脚本内容与路径都不进命令行。
@@ -401,6 +419,10 @@ export class ShellSession {
       file = await writeScriptFile(this.tempDir, shell, startCwd, body);
     } catch (error) {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
+    }
+    if (this.closed) {
+      void file.cleanup();
+      return { text: 'The shell session has ended.', isError: true };
     }
     const out = fs.openSync(outputPath, 'w');
     let child: ChildProcess;
@@ -418,19 +440,46 @@ export class ShellSession {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
     fs.closeSync(out);
-    const job: BackgroundJob = { id, command, outputPath, child, exitCode: null, done: false, killed: false, readOffset: 0 };
+    const notifyOnExit = this.opts.onBackgroundJobExit !== undefined
+      && classifyBackgroundCommand(command) === 'work';
+    const job: BackgroundJob = {
+      id,
+      command,
+      outputPath,
+      child,
+      exitCode: null,
+      done: false,
+      killed: false,
+      readOffset: 0,
+      notifyOnExit,
+      startedEpoch,
+      completedObserved: false,
+      exitNotified: false,
+    };
+    const emitExit = (exitCode: number | null, errored: boolean): void => {
+      if (job.exitNotified || this.closed || job.killed || job.completedObserved || !job.notifyOnExit) return;
+      job.exitNotified = true;
+      this.opts.onBackgroundJobExit?.({ id, exitCode, errored }, job.startedEpoch);
+    };
     child.once('exit', (code) => {
       job.exitCode = code;
       job.done = true;
       void file.cleanup();
+      emitExit(code, false);
     });
     child.once('error', () => {
       job.done = true;
       void file.cleanup();
+      emitExit(null, true);
     });
     this.jobs.set(id, job);
+    const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
+      || this.opts.backgroundNotificationEpoch() === startedEpoch;
+    const autoNotifyHint = notifyOnExit && stillCurrentEpoch
+      ? ' You will be notified automatically when it finishes; no need to poll or set a timer.'
+      : '';
     return {
-      text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.`,
+      text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.${autoNotifyHint}`,
       isError: false,
     };
   }
@@ -466,6 +515,10 @@ export class ShellSession {
       }
     }
     const status = job.killed ? 'killed' : job.done ? 'completed' : 'running';
+    if (job.done && !job.completedObserved) {
+      job.completedObserved = true;
+      this.opts.onBackgroundJobObserved?.(id);
+    }
     const lines = [
       `<status>${status}</status>`,
       ...(job.done && job.exitCode !== null ? [`<exit_code>${job.exitCode}</exit_code>`] : []),
@@ -477,8 +530,16 @@ export class ShellSession {
   killBackground(id: string): ShellCommandResult {
     const job = this.jobs.get(id);
     if (!job) return { text: `No background command found with ID: ${id}`, isError: true };
-    if (job.done) return { text: `Background command ${id} has already finished.`, isError: false };
+    if (job.done) {
+      if (!job.completedObserved) {
+        job.completedObserved = true;
+        this.opts.onBackgroundJobObserved?.(id);
+      }
+      return { text: `Background command ${id} has already finished.`, isError: false };
+    }
     job.killed = true;
+    job.completedObserved = true;
+    this.opts.onBackgroundJobObserved?.(id);
     terminate(job.child);
     return { text: `Successfully killed background command ${id} (${job.command})`, isError: false };
   }
@@ -504,14 +565,16 @@ export class ShellSession {
     }
   }
 
-  private async validCwd(): Promise<string> {
+  /** 批准前确定目录，执行时沿用同一路径，即使其他命令中途切换目录。 */
+  async resolveCwd(): Promise<string> {
+    const cwd = this.cwd;
     try {
-      const stat = await fsp.stat(this.cwd);
-      if (stat.isDirectory()) return this.cwd;
+      const stat = await fsp.stat(cwd);
+      if (stat.isDirectory()) return cwd;
     } catch {
       // 目录被删时退回工作目录。
     }
-    this.cwd = this.opts.workingDir;
-    return this.cwd;
+    if (this.cwd === cwd) this.cwd = this.opts.workingDir;
+    return this.opts.workingDir;
   }
 }

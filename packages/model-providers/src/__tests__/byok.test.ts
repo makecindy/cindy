@@ -44,6 +44,112 @@ const credentials = {
 };
 
 describe("BYOK wire contract", () => {
+  // Unit: the BYOK v2 member directory adds a bounded icon and ignores future display
+  // fields at the three directory levels. A single extra field previously rejected the snapshot.
+  it("reads v2 artwork and drops unknown directory, provider and image-binding fields", () => {
+    const icon = '<svg>' + 'a'.repeat(6133) + '</svg>';
+    const imageBinding = {
+      enabled: true,
+      modelId: "gpt-image-2",
+      supportsEdit: true,
+      wireModel: "gpt-image-2",
+      litellmModel: "byok-provider-a/gpt-image-2",
+    };
+    const result = parseByokProvidersResponse({
+      ...directory,
+      schemaVersion: 2,
+      futureDirectoryField: true,
+      providers: [{
+        ...directory.providers[0],
+        apiKey: "should-never-be-forwarded",
+        icon,
+        imageBinding: { ...imageBinding, futureBindingField: true },
+      }],
+    });
+    expect(result).toMatchObject({
+      ok: true, value: { schemaVersion: 2, providers: [{ icon }] },
+    });
+    if (result.ok) {
+      expect(result.value).not.toHaveProperty("futureDirectoryField");
+      expect(result.value.providers[0]).not.toHaveProperty("apiKey");
+      expect(result.value.providers[0].imageBinding).toEqual(imageBinding);
+    }
+  });
+
+  it.each([42, "data:image/svg+xml,abc", '<svg>' + '图'.repeat(2045) + '</svg>'])(
+    "drops unusable artwork while keeping the v2 provider (case %#)",
+    (icon) => {
+      const response = {
+        ...directory, schemaVersion: 2,
+        providers: [{ ...directory.providers[0], icon }],
+      };
+      expect(parseByokProvidersResponse(response)).toEqual(
+        parseByokProvidersResponse({ ...directory, schemaVersion: 2 }),
+      );
+    },
+  );
+
+  it("trims SVG artwork in v2 and ignores the field in v1", () => {
+    const response = { ...directory, providers: [{ ...directory.providers[0], icon: "  <svg/>\n" }] };
+    expect(parseByokProvidersResponse({ ...response, schemaVersion: 2 })).toMatchObject({
+      ok: true, value: { providers: [{ icon: "<svg/>" }] },
+    });
+    expect(parseByokProvidersResponse(response)).toEqual(parseByokProvidersResponse(directory));
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：parseByokProvidersResponse 对 v3 `upstreamAccess` 的接受 / 拒绝，
+  //   决定该供应商的模型是锁定展示还是照常可选。
+  // - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md；有效 / 无效 fixture
+  //   与 model-access-server contracts/byok.ts 的 upstreamAccess validator 一一对应。
+  // - 现有覆盖缺口：此前只有 v1 / v2，没有供应商级的锁定字段。
+  // - 最小失败输入：v2 响应带 upstreamAccess；或 applyUrl 为 http:。
+  // - tier：unit（纯解析，进程内）。
+  const v3 = (upstreamAccess?: unknown, schemaVersion = 3) => ({
+    ...directory,
+    schemaVersion,
+    providers: [{
+      ...directory.providers[0],
+      icon: "<svg/>",
+      ...(upstreamAccess === undefined ? {} : { upstreamAccess }),
+    }],
+  });
+  it.each([
+    { state: "requires_application", reason: "not_listed" },
+    { state: "requires_application", reason: "revoked", applyUrl: "https://apply.example.test/22" },
+    { state: "requires_application", reason: "not_listed", applyUrl: "https://a.example.test/" + "a".repeat(1000) },
+  ])("reads a v3 upstream lock and keeps v2 artwork (valid fixture %#)", (upstreamAccess) => {
+    expect(parseByokProvidersResponse(v3(upstreamAccess))).toMatchObject({
+      ok: true,
+      value: { schemaVersion: 3, providers: [{ icon: "<svg/>", upstreamAccess }] },
+    });
+  });
+
+  it("treats a v3 provider without upstreamAccess as open", () => {
+    const parsed = parseByokProvidersResponse(v3());
+    expect(parsed).toMatchObject({ ok: true, value: { schemaVersion: 3, providers: [{ icon: "<svg/>" }] } });
+    if (parsed.ok) expect(parsed.value.providers[0]).not.toHaveProperty("upstreamAccess");
+  });
+
+  it.each([
+    ["null", null],
+    ["wrong state", { state: "approved", reason: "not_listed" }],
+    ["unknown reason", { state: "requires_application", reason: "idle" }],
+    ["missing reason", { state: "requires_application" }],
+    ["extra key", { state: "requires_application", reason: "revoked", note: "x" }],
+    ["http link", { state: "requires_application", reason: "revoked", applyUrl: "http://apply.example.test" }],
+    ["unparseable link", { state: "requires_application", reason: "revoked", applyUrl: "apply" }],
+    ["non-string link", { state: "requires_application", reason: "revoked", applyUrl: 1 }],
+    ["oversized link", { state: "requires_application", reason: "revoked", applyUrl: "https://a.example.test/" + "a".repeat(1002) }],
+  ])("rejects a malformed v3 upstream lock (%s)", (_name, upstreamAccess) => {
+    expect(parseByokProvidersResponse(v3(upstreamAccess)).ok).toBe(false);
+  });
+
+  it.each([1, 2])("rejects upstreamAccess in a v%i directory", (schemaVersion) => {
+    const access = { state: "requires_application", reason: "not_listed" };
+    expect(parseByokProvidersResponse(v3(access, schemaVersion)).ok).toBe(false);
+  });
+
   it("preserves a full Provider-prefixed model ID and rejects oversized IDs", () => {
     const providerId = "byok-" + "p".repeat(186);
     const id = providerId + "/" + "m".repeat(256);
@@ -100,7 +206,6 @@ describe("BYOK wire contract", () => {
     for (const malformed of [
       { ...imageBinding, enabled: false },
       { ...imageBinding, supportsEdit: "yes" },
-      { ...imageBinding, extra: true },
     ]) {
       expect(
         parseByokProvidersResponse({
@@ -115,7 +220,7 @@ describe("BYOK wire contract", () => {
       true,
     );
   });
-  it("rejects duplicate providers, reserved identities and secrets in the directory", () => {
+  it("rejects duplicate providers and invalid known fields", () => {
     expect(
       parseByokProvidersResponse({
         ...directory,
@@ -124,7 +229,6 @@ describe("BYOK wire contract", () => {
     ).toBe(false);
     for (const extra of [
       { id: "xd" },
-      { apiKey: "invalid-test-key" },
       { connectionRevision: 0 },
       { models: [] },
     ]) {

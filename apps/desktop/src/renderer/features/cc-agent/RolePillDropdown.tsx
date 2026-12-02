@@ -9,8 +9,10 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
  */
 
 import {
+  createContext,
   useState,
   useRef,
+  useContext,
   useEffect,
   useLayoutEffect,
   useCallback,
@@ -28,10 +30,17 @@ import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { isLocalOrcaWorkerTask, localOrcaWorkerSessionIds, useOrcaWorkerTaskAttentionKinds } from './lib/orcaWorkerTaskAttention';
 import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
+import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { shouldShowWorkerLabel } from './workerLabel';
 import { clearWorkerAttention, useWorkerAttentionSnapshot } from './lib/workerAttentionStore';
+
+/**
+ * 插件引擎 Worker 跑在 Lead 所在电脑：Device Link 控制端从那台电脑的引擎目录取图标，
+ * 不拿本机同名插件的图标。undefined = Lead 在本机。
+ */
+const WorkerEngineDeviceContext = createContext<string | undefined>(undefined);
 
 /** 本机错误只跟任务提醒；无法读取本机提醒的 Worker 才用运行态 error。 */
 export function resolveWorkerListAttention(
@@ -156,54 +165,70 @@ function WorkerModelLine({
 //              (ERR 药丸) + tab 整体描红承担, 这里只图标染红, 不再叠红点
 //              (红点在多数 app 里=下级有新消息, 与"出错"语义不符, 故 error 不用点)
 //   - idle / done: 走 VendorIcon 默认 sidebar-muted 灰 (跟 sidebar idle 一致, 不 dim)
-//   - attentionKind=awaiting: 右上叠 6×6 蓝点，选中时也保留；优先于完成未读。
-//   - attentionKind=done: 右上叠 6×6 绿 dot(完成未读,全端统一色表:绿=完成未读,
-//     橙专职 running;跟 sidebar hasAttentionNotification 同款) —— done 未读用点是合适的
-//     (点=有新结果可看); 只有 error 不该用点
 function WorkerAvatar({
   agent,
+  providerId,
   status,
-  attentionKind,
+  isError = false,
   selected = false,
   remote = false,
 }: {
   agent: WorkerInfo['agent'];
+  /** 仅插件引擎 Worker：画该引擎插件自己的图标。 */
+  providerId?: string;
   status: WorkerInfo['status'];
-  attentionKind?: AttentionKind;
+  isError?: boolean;
   selected?: boolean;
   /** Worker 的 Agent 在另一台电脑或分享上运行(远程供应商)：与侧栏远程任务同款波纹。 */
   remote?: boolean;
 }) {
-  const { t } = useTranslation();
-  const vendor = agentKindToVendor(agent);
-  const isError = attentionKind === 'error';
-  const dotTone =
-    !isError && (attentionKind === 'awaiting' || attentionKind === 'done')
-      ? attentionKind
-      : undefined;
+  // 只有插件引擎 Worker 才读引擎列表；内置 Worker 不订阅。
+  const pluginEngineIcon = usePluginEngineIdentity(
+    agent === 'acp' ? providerId : undefined,
+    useContext(WorkerEngineDeviceContext),
+  ).iconDataUrl;
+  const vendor = agent === 'acp' ? 'acp' : agentKindToVendor(agent);
   const selectedIdleClassName =
     selected && status !== 'running' && !isError
       ? 'text-[var(--surface-on-card)]'
       : undefined;
   return (
-    <span className="relative inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+    <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
       <VendorIcon
         vendor={vendor}
         size={vendor === 'cc' ? 14 : 13}
         running={status === 'running' && !isError}
-        // 右上角正显示未读点时由未读点占位，波纹暂不画(与侧栏任务图标同规则)。
-        remote={remote && !dotTone}
+        remote={remote}
         className={isError ? 'text-[var(--error-flat)]' : selectedIdleClassName}
+        {...(pluginEngineIcon ? { iconDataUrl: pluginEngineIcon } : {})}
       />
-      {dotTone && (
-        <span
-          className="absolute -top-[1px] -right-[1px] inline-flex rounded-full"
-          style={{ boxShadow: '0 0 0 1.5px var(--surface-elevated)' }}
-          aria-label={t(dotTone === 'awaiting' ? 'orca.rolePill.awaitingBadgeAria' : 'orca.rolePill.unread')}
-        >
-          <AttentionDot tone={dotTone} size={6} />
-        </span>
+    </span>
+  );
+}
+
+function WorkerAttentionDot({
+  kind,
+  placement = 'inline',
+}: {
+  kind?: AttentionKind;
+  placement?: 'row' | 'tab' | 'inline';
+}) {
+  const { t } = useTranslation();
+  if (kind !== 'awaiting' && kind !== 'done') return null;
+
+  return (
+    <span
+      role="img"
+      aria-label={t(kind === 'awaiting' ? 'orca.rolePill.awaitingBadgeAria' : 'orca.rolePill.unread')}
+      className={cn(
+        'pointer-events-none inline-flex shrink-0 items-center justify-center',
+        placement !== 'inline' && 'absolute top-1/2 -translate-y-1/2 group-hover:opacity-0 group-focus-within:opacity-0',
+        placement === 'row' && 'right-2 w-[22px]',
+        placement === 'tab' && 'right-[3px] w-[18px]',
+        placement === 'inline' && 'ml-auto',
       )}
+    >
+      <AttentionDot tone={kind} size={8} />
     </span>
   );
 }
@@ -336,32 +361,35 @@ function WorkerSummary({
   worker,
   attentionKind,
   selected = false,
-  compact = false,
+  layout = 'tooltip',
+  reserveClassName,
 }: {
   worker: WorkerInfo;
   attentionKind?: AttentionKind;
   selected?: boolean;
-  compact?: boolean;
+  layout?: 'row' | 'tab' | 'tooltip';
+  reserveClassName?: string;
 }) {
   return (
     <>
-      <div className={cn('flex items-center gap-2 leading-snug', compact ? 'text-11' : 'text-13')}>
+      <div className={cn('flex min-w-0 items-center gap-2 leading-snug', layout === 'tab' ? 'text-11' : 'text-13', reserveClassName)}>
         <WorkerAvatar
           agent={worker.agent}
+          providerId={worker.providerId}
           status={worker.status}
-          attentionKind={attentionKind}
+          isError={attentionKind === 'error'}
           selected={selected}
           remote={Boolean(worker.agentDeviceId)}
         />
         <span
           className={cn(
-            'font-medium',
+            'min-w-0 truncate font-medium',
             selected ? 'text-[var(--surface-on-card)]' : 'text-[var(--text-primary)]',
           )}
         >
           {worker.role}
         </span>
-        {shouldShowWorkerLabel(worker.role, worker.label) && !compact && (
+        {shouldShowWorkerLabel(worker.role, worker.label) && layout !== 'tab' && (
           <>
             <span
               className={
@@ -373,19 +401,16 @@ function WorkerSummary({
               #
             </span>
             <span
-              className={
-                selected
-                  ? 'text-[var(--surface-on-card)] opacity-80'
-                  : 'text-[var(--text-secondary)]'
-              }
+              className={cn('truncate', selected ? 'text-[var(--surface-on-card)] opacity-80' : 'text-[var(--text-secondary)]')}
             >
               {worker.label}
             </span>
           </>
         )}
+        <WorkerAttentionDot kind={attentionKind} placement={layout === 'tooltip' ? 'inline' : layout} />
       </div>
-      {!compact && (
-        <WorkerModelLine workerSessionId={worker.sessionId} model={worker.model} effort={worker.effort} device={worker.executionDevice} />
+      {layout !== 'tab' && (
+        <WorkerModelLine workerSessionId={worker.sessionId} model={worker.model} effort={worker.effort} device={worker.executionDevice} reserveClassName={reserveClassName} />
       )}
     </>
   );
@@ -414,6 +439,8 @@ export interface WorkerListToolbarProps extends RolePillDropdownProps {
   trailingActions?: ReactNode;
   /** 硬上限时 + 按钮跳转协同设置的逃生口；分离侧栏窗口无法导航到设置路由，传 undefined 表示不接线。 */
   onOpenSettings?: () => void;
+  /** Device Link 控制端：Lead 所在电脑。插件引擎 Worker 的图标从那台电脑的引擎目录取。 */
+  pluginEngineDeviceId?: string;
 }
 
 // 菜单经 absolute 定位且未走 portal 渲染，会被最近的 overflow 非 visible 祖先裁剪。
@@ -642,7 +669,7 @@ function WorkerLayoutMenu({
           type="button"
           aria-label={t('orca.rolePill.layoutMenuLabel')}
           className={cn(
-            'inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground',
+            'inline-flex h-5 w-5 items-center justify-center rounded-lg text-muted-foreground',
             'hover:bg-muted/70 hover:text-foreground',
             open && 'bg-[var(--surface-chip)] text-[var(--text-primary)]',
           )}
@@ -657,7 +684,7 @@ function WorkerLayoutMenu({
       {open && (
         <div
           className={cn(
-            'absolute right-0 z-50 flex w-[320px] flex-col overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]',
+            'absolute right-0 z-dropdown flex w-[320px] flex-col overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]',
             menuPlacement?.placeAbove ? 'bottom-full mb-1' : 'top-full mt-1',
           )}
           style={{
@@ -701,9 +728,9 @@ function WorkerLayoutMenu({
                         className={cn(
                           'flex w-full flex-col px-4 py-2 text-left transition-colors',
                           isError
-                            ? 'bg-[var(--error-bg)] border-l-2 border-[var(--error-fg)] pl-[14px]'
+                            ? 'bg-[var(--error-bg)] border-l-2 border-[var(--error-fg)] pl-3.5'
                             : isFocused
-                              ? 'bg-[var(--surface-chip)] border-l-2 border-[var(--status-bar-accent)] pl-[14px]'
+                              ? 'bg-[var(--surface-chip)] border-l-2 border-[var(--status-bar-accent)] pl-3.5'
                               : 'pl-4',
                         )}
                         onClick={() => {
@@ -711,33 +738,17 @@ function WorkerLayoutMenu({
                           closeMenu();
                         }}
                       >
-                        <div className="flex items-center gap-2 text-13 leading-snug">
-                          <WorkerAvatar
-                            agent={w.agent}
-                            status={w.status}
-                            attentionKind={attentionKind}
-                            remote={Boolean(w.agentDeviceId)}
-                          />
-                          <span className="font-medium text-[var(--text-primary)]">{w.role}</span>
-                          {shouldShowWorkerLabel(w.role, w.label) && (
-                            <>
-                              <span className="text-[var(--text-tertiary)]">#</span>
-                              <span className="text-[var(--text-secondary)]">{w.label}</span>
-                            </>
-                          )}
-                        </div>
-                        <WorkerModelLine
-                          workerSessionId={w.sessionId}
-                          model={w.model}
-                          effort={w.effort}
-                          device={w.executionDevice}
+                        <WorkerSummary
+                          worker={w}
+                          attentionKind={attentionKind}
+                          layout="row"
                           reserveClassName={onEditWorker ? 'mr-14' : 'mr-7'}
                         />
                       </button>
                       {onEditWorker && (
                         <button
                           type="button"
-                          className="absolute right-8 top-1/2 -translate-y-1/2 inline-flex h-[22px] w-[22px] items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                          className="absolute right-8 top-1/2 -translate-y-1/2 inline-flex h-[22px] w-[22px] items-center justify-center rounded-lg opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
                           onClick={(e) => {
                             e.stopPropagation();
                             closeMenu();
@@ -753,7 +764,7 @@ function WorkerLayoutMenu({
                       {/* hover archive ✕ */}
                       <button
                         type="button"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-[22px] w-[22px] items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-[22px] w-[22px] items-center justify-center rounded-lg opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
                         onClick={(e) => {
                           e.stopPropagation();
                           closeMenu();
@@ -766,7 +777,7 @@ function WorkerLayoutMenu({
                         <X size={13} />
                       </button>
                       {isError && (
-                        <WorkerErrorBadge className="absolute right-2 top-1.5 z-10 shadow-[0_0_0_1.5px_var(--surface-elevated)]" />
+                        <WorkerErrorBadge className="absolute right-2 top-1.5 z-raised shadow-[0_0_0_1.5px_var(--surface-elevated)]" />
                       )}
                     </div>
                   );
@@ -1040,7 +1051,7 @@ function WorkerTabsList({
                     worker={worker}
                     attentionKind={attentionKind}
                     selected={selected}
-                    compact
+                    layout="tab"
                   />
                   {/* ERR 徽章行内放在 pill 内部, 而非溢出角标 —— 平铺容器是 overflow-x-auto
                       (会连带裁剪垂直溢出), 角标朝上溢出会被切掉; 行内则始终在 pill 边界内。 */}
@@ -1049,7 +1060,7 @@ function WorkerTabsList({
                 <button
                   type="button"
                   className={cn(
-                    'absolute right-[3px] top-1/2 inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100',
+                    'absolute right-[3px] top-1/2 inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100',
                     selected
                       ? 'text-[var(--surface-on-card)] hover:text-[var(--surface-on-card)]'
                       : 'text-[var(--text-tertiary)] hover:text-[var(--text-primary)]',
@@ -1123,7 +1134,23 @@ function WorkerTabsList({
   );
 }
 
-export function WorkerListToolbar({
+export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerListToolbarProps) {
+  // 有插件引擎 Worker、还没读过 Lead 所在电脑的引擎目录时读一次(同一台电脑共用结果)；
+  // 内置 Worker 或本机 Lead 不读。
+  const { engines: remoteEngines, read: readRemoteEngines } = useRemotePluginEngines(
+    pluginEngineDeviceId && props.workers.some((item) => item.agent === 'acp') ? pluginEngineDeviceId : undefined,
+  );
+  useEffect(() => {
+    if (remoteEngines === null) readRemoteEngines();
+  }, [remoteEngines, readRemoteEngines]);
+  return (
+    <WorkerEngineDeviceContext.Provider value={pluginEngineDeviceId}>
+      <WorkerListToolbarContent {...props} />
+    </WorkerEngineDeviceContext.Provider>
+  );
+}
+
+function WorkerListToolbarContent({
   leadSessionId,
   worker,
   workers,
@@ -1357,8 +1384,6 @@ export function RolePillDropdown({
       : currentAttention === 'awaiting' || workerAttention.includes('awaiting')
         ? 'awaiting'
         : undefined;
-  const avatarAttention =
-    currentAttention === 'error' ? 'error' : triggerAttention === 'awaiting' ? 'awaiting' : undefined;
 
   return (
     <div className="relative" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
@@ -1370,7 +1395,7 @@ export function RolePillDropdown({
         ref={triggerRef}
         type="button"
         className={cn(
-          'inline-flex items-center gap-1.5 rounded-full border py-[3px] px-2.5',
+          'inline-flex items-center gap-1.5 rounded-full border py-0.5 px-2.5',
           'text-11 leading-none',
           // focused worker 出错时 trigger 也描红(dropdown 布局下它是常驻可见的当前 worker)
           currentAttention === 'error'
@@ -1390,11 +1415,13 @@ export function RolePillDropdown({
       >
         <WorkerAvatar
           agent={worker.agent}
+          providerId={worker.providerId}
           status={worker.status}
-          attentionKind={avatarAttention}
+          isError={currentAttention === 'error'}
           remote={Boolean(worker.agentDeviceId)}
         />
         <span className="font-medium text-[var(--text-primary)]">{worker.role}</span>
+        <WorkerAttentionDot kind={triggerAttention} />
         {/* 折叠入口错误徽章(内联, 而非溢出角标 —— trigger 处在会裁剪的容器里, 角标会被切)。
             两种情形都显: (1) 当前 focused worker 自己出错; (2) 有"当前没显示出来的"出错
             worker(折叠只显 focused, 描红盖不到隐藏的出错 worker)—— 满足可见性原则。 */}
@@ -1413,7 +1440,7 @@ export function RolePillDropdown({
         <div
           ref={popoverRef}
           className={cn(
-            'absolute left-0 z-50 flex w-[320px] flex-col overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]',
+            'absolute left-0 z-dropdown flex w-[320px] flex-col overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]',
             menuPlacement?.placeAbove ? 'bottom-full mb-1' : 'top-full mt-1',
           )}
           style={{
@@ -1458,9 +1485,9 @@ export function RolePillDropdown({
                     className={cn(
                       'flex w-full flex-col px-4 py-2 text-left transition-colors',
                       isError
-                        ? 'bg-[var(--error-bg)] border-l-2 border-[var(--error-fg)] pl-[14px]'
+                        ? 'bg-[var(--error-bg)] border-l-2 border-[var(--error-fg)] pl-3.5'
                         : isFocused
-                          ? 'bg-[var(--surface-chip)] border-l-2 border-[var(--status-bar-accent)] pl-[14px]'
+                          ? 'bg-[var(--surface-chip)] border-l-2 border-[var(--status-bar-accent)] pl-3.5'
                           : 'pl-4',
                     )}
                     onClick={() => {
@@ -1468,36 +1495,17 @@ export function RolePillDropdown({
                       closeDropdown();
                     }}
                   >
-                    {/* 主行: avatar (含 status icon + 可选 attention dot) + role + optional internal label. */}
-                    <div className="flex items-center gap-2 text-13 leading-snug">
-                      <WorkerAvatar
-                        agent={w.agent}
-                        status={w.status}
-                        attentionKind={attentionKind}
-                        remote={Boolean(w.agentDeviceId)}
-                      />
-                      <span className="font-medium text-[var(--text-primary)]">{w.role}</span>
-                      {shouldShowWorkerLabel(w.role, w.label) && (
-                        <>
-                          <span className="text-[var(--text-tertiary)]">#</span>
-                          <span className="text-[var(--text-secondary)]">{w.label}</span>
-                        </>
-                      )}
-                    </div>
-                    {/* 副行: 简化 model 名 (去 provider 前缀) + 档位文字.
-                        各模型档位集合不同,不用信号条假装同一把尺子. */}
-                    <WorkerModelLine
-                      workerSessionId={w.sessionId}
-                      model={w.model}
-                      effort={w.effort}
-                      device={w.executionDevice}
+                    <WorkerSummary
+                      worker={w}
+                      attentionKind={attentionKind}
+                      layout="row"
                       reserveClassName={onEditWorker ? 'mr-14' : 'mr-7'}
                     />
                   </button>
                   {onEditWorker && (
                     <button
                       type="button"
-                      className="absolute right-8 top-1/2 inline-flex h-[22px] w-[22px] -translate-y-1/2 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                      className="absolute right-8 top-1/2 inline-flex h-[22px] w-[22px] -translate-y-1/2 items-center justify-center rounded-lg opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
                       onClick={(e) => {
                         e.stopPropagation();
                         closeDropdown();
@@ -1513,7 +1521,7 @@ export function RolePillDropdown({
                   {/* hover archive ✕ */}
                   <button
                     type="button"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-[22px] w-[22px] items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-[22px] w-[22px] items-center justify-center rounded-lg opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
                     onClick={(e) => {
                       e.stopPropagation();
                       closeDropdown();
@@ -1527,7 +1535,7 @@ export function RolePillDropdown({
                   </button>
                   {/* 出错行的显式 ERR 徽章(角标叠右上); 行整体已描红, 徽章给出明确标记 */}
                   {isError && (
-                    <WorkerErrorBadge className="absolute right-2 top-1.5 z-10 shadow-[0_0_0_1.5px_var(--surface-elevated)]" />
+                    <WorkerErrorBadge className="absolute right-2 top-1.5 z-raised shadow-[0_0_0_1.5px_var(--surface-elevated)]" />
                   )}
                 </div>
               );

@@ -1,5 +1,5 @@
 export type RemoteScheduleStatus = 'active' | 'paused' | 'expired';
-export type RemoteScheduleAgentKind = 'claude-code' | 'codex' | 'pi';
+export type RemoteScheduleAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
 export type RemoteScheduleWorkspaceKind = 'project' | 'dialogue';
 export type RemoteScheduleRunStatus = 'running' | 'success' | 'failed' | 'aborted' | 'interrupted' | 'skipped';
 export type RemoteScheduleExecutionMode = 'agent' | 'script';
@@ -44,6 +44,8 @@ export interface RemoteScheduleWriteInput {
   agentDeviceId?: string | null;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  /** Optional smart route id; null clears on update, omitted preserves / unused on older hosts. */
+  modelGroup?: string | null;
   workspaceKind?: RemoteScheduleWorkspaceKind;
   workingDir?: string;
   useWorktree: boolean;
@@ -122,6 +124,8 @@ export interface RemoteSchedule {
   agentDeviceId?: string;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  /** Optional smart route id; null clears on update, omitted preserves / unused on older hosts. */
+  modelGroup?: string | null;
   workspaceKind?: RemoteScheduleWorkspaceKind;
   workingDir?: string;
   useWorktree?: boolean;
@@ -137,6 +141,18 @@ export interface RemoteSchedule {
   lastFinishedAt?: RemoteTimestamp;
   nextFireAt?: RemoteTimestamp;
   expireAt?: RemoteTimestamp;
+  /**
+   * Opt-in tunnel list projection marker (`maker:schedule:list` with `{ summaryOnly: true }`).
+   * When true, heavy fields (`prompt`, `preRunHook`, execution/model/notify config) were omitted
+   * before tunnel serialization; callers must hydrate via `maker:schedule:get(id)` before editing
+   * or showing full configuration. Older hosts omit this flag and return full schedules.
+   */
+  summaryOnly?: true;
+}
+
+export interface RemoteScheduleListOptions {
+  sessionBindings?: boolean;
+  summaryOnly?: boolean;
 }
 
 export interface RemoteScheduleRun {
@@ -152,12 +168,14 @@ export interface RemoteScheduleRun {
   failureRecovered?: boolean;
   /** Lightweight host projection of preRunHookResult.missingPlugin. */
   missingPlugin?: unknown;
-  preRunHookResult?: { decision?: string; checkSucceeded?: boolean; stderr?: string; missingPlugin?: unknown };
+  prCheckDiagnosis?: unknown;
+  preRunHookResult?: { decision?: string; checkSucceeded?: boolean; stderr?: string; prCheckDiagnosis?: unknown; missingPlugin?: unknown };
   resultText?: string;
   costUsd?: number;
   estimatedValueUsd?: number;
   costMoney?: RemoteScheduleRunMoney;
   estimatedValueMoney?: RemoteScheduleRunMoney;
+  estimatedValueAmounts?: RemoteScheduleRunMoney[];
   costAttribution?: 'exact' | 'direct' | 'mixed' | 'zero' | 'unavailable' | 'legacy';
   readAt?: RemoteTimestamp;
 }

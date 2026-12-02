@@ -7,6 +7,7 @@ import {
   type RemoteActionDescriptor,
 } from '@cindy/device-link';
 import { normalizeBotModelChain, type BotModelRoute } from '../../../shared/botModelChain';
+import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../shared/modelGroups';
 
 export type SettingsValues = Record<string, string | boolean>;
 export interface SettingsPanel {
@@ -18,6 +19,8 @@ export interface SettingsPanel {
   action?: RemoteActionDescriptor;
   values: SettingsValues;
   entries: Array<{ id: string; title: SettingsPanel['title']; resourceId: string }>;
+  /** The host computer's model groups (models panel only); absent from older hosts. */
+  modelGroups?: ModelGroupsConfig;
 }
 export interface RemoteBotSettingsData {
   resource: RemoteResource;
@@ -170,9 +173,13 @@ export function parseRemoteBotSettings(
     panels.push({
       id: block.id,
       title: isText(block.title) ? block.title : (action?.label ?? block.id),
-      text: block.fallbackMarkdown,
+      text: block.id === 'project-automations' && string(data.plainText, 64_000)
+        ? data.plainText : block.fallbackMarkdown,
       action,
       values,
+      // Normalized like the local config: bad entries dropped, sizes bounded.
+      ...(block.id === 'models' && data.modelGroups !== undefined
+        ? { modelGroups: normalizeModelGroupsConfig(data.modelGroups) } : {}),
       ...(block.id === 'follow-up' ? {
         invitationAvailable: data.invitationAvailable === true,
         dismissAction: actions.get(String(record(data.operationActions).dismiss ?? '')),

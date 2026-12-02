@@ -1,8 +1,22 @@
 import type { ModelCatalogEntry as ModelAccessGatewayModel } from "./modelAccessBean.js";
 import { parseListModelsResponse } from "./modelAccessValidator.js";
 
+export const BYOK_PROVIDERS_V3_PATH =
+  "/api/model-access/byok/providers?schemaVersion=3";
 export const BYOK_PROVIDERS_PATH =
+  "/api/model-access/byok/providers?schemaVersion=2";
+export const BYOK_PROVIDERS_V1_PATH =
   "/api/model-access/byok/providers?schemaVersion=1";
+/**
+ * Member directory versions, newest first. Servers that predate a version answer 400 and the
+ * client steps down one entry (v3 → v2 → v1); see docs/dev-rules/protocol-compatibility/
+ * model-access-byok-upstream-access.md.
+ */
+export const BYOK_PROVIDERS_PATHS = [
+  BYOK_PROVIDERS_V3_PATH,
+  BYOK_PROVIDERS_PATH,
+  BYOK_PROVIDERS_V1_PATH,
+] as const;
 export const BYOK_CREDENTIALS_PATH =
   "/api/model-access/byok/credentials?schemaVersion=1";
 
@@ -29,11 +43,25 @@ export type ByokModel = Omit<ModelAccessGatewayModel, "perAgent"> & {
   >;
 };
 
+/**
+ * v3 only: the provider's upstream (e.g. an account pool) has not approved this member, so its
+ * models stay visible but locked until the member applies there. Absent = no known block.
+ */
+export interface ByokUpstreamAccess {
+  state: "requires_application";
+  /** not_listed: never approved; revoked: approval taken back upstream. */
+  reason: "not_listed" | "revoked";
+  /** https only, at most 1024 characters. */
+  applyUrl?: string;
+}
+
 export interface ByokProvider {
   id: string;
   name: string;
   connectionRevision: number;
   models: ByokModel[];
+  /** Server-sanitized SVG, supplied only by the v2 directory. */
+  icon?: string;
   imageBinding?: {
     enabled: true;
     modelId: string;
@@ -42,9 +70,10 @@ export interface ByokProvider {
     wireModel: string;
     litellmModel: string;
   };
+  upstreamAccess?: ByokUpstreamAccess;
 }
 export interface ByokProvidersResponse {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2 | 3;
   organizationId: string;
   revision: string;
   providers: ByokProvider[];
@@ -87,6 +116,25 @@ export const isByokProviderId = (value: unknown): value is string =>
 const fields = (value: Record<string, unknown>, allowed: string[]) =>
   Object.keys(value).every((key) => allowed.includes(key));
 
+/** Mirrors model-access-server `upstreamAccess` in contracts/byok.ts; keep both fixtures in step. */
+function upstreamAccess(value: unknown): value is ByokUpstreamAccess {
+  if (
+    !record(value) ||
+    !fields(value, ["state", "reason", "applyUrl"]) ||
+    value.state !== "requires_application" ||
+    (value.reason !== "not_listed" && value.reason !== "revoked")
+  )
+    return false;
+  if (!Object.hasOwn(value, "applyUrl")) return true;
+  if (typeof value.applyUrl !== "string" || value.applyUrl.length > 1024)
+    return false;
+  try {
+    return new URL(value.applyUrl).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function envelope(
   value: unknown,
 ): value is Record<string, unknown> & { organizationId: string } {
@@ -99,13 +147,11 @@ export function parseByokProvidersResponse(
   value: unknown,
 ): Parsed<ByokProvidersResponse> {
   if (
-    !envelope(value) ||
-    !fields(value, [
-      "schemaVersion",
-      "organizationId",
-      "revision",
-      "providers",
-    ]) ||
+    !record(value) ||
+    (value.schemaVersion !== 1 &&
+      value.schemaVersion !== 2 &&
+      value.schemaVersion !== 3) ||
+    !text(value.organizationId) ||
     !text(value.revision, 256) ||
     !Array.isArray(value.providers) ||
     value.providers.length > 100
@@ -117,13 +163,6 @@ export function parseByokProvidersResponse(
   for (const item of value.providers) {
     if (
       !record(item) ||
-      !fields(item, [
-        "id",
-        "name",
-        "connectionRevision",
-        "models",
-        "imageBinding",
-      ]) ||
       !isByokProviderId(item.id) ||
       ids.has(item.id) ||
       !text(item.name, 128) ||
@@ -133,6 +172,14 @@ export function parseByokProvidersResponse(
       item.models.length > 2000
     ) {
       return fail("Invalid or duplicate BYOK provider");
+    }
+    // Only v3 defines the field: an older body carrying it is malformed, and a malformed v3
+    // value must not be guessed into either "locked" or "open".
+    if (
+      Object.hasOwn(item, "upstreamAccess") &&
+      (value.schemaVersion !== 3 || !upstreamAccess(item.upstreamAccess))
+    ) {
+      return fail("Invalid BYOK upstream access");
     }
     const modelInputs = item.models;
     const transports = new Map<string, ByokWireProtocol>();
@@ -260,14 +307,6 @@ export function parseByokProvidersResponse(
       const binding = item.imageBinding as Record<string, unknown>;
       if (
         !record(binding) ||
-        !fields(binding, [
-          "enabled",
-          "modelId",
-          "name",
-          "supportsEdit",
-          "wireModel",
-          "litellmModel",
-        ]) ||
         binding.enabled !== true ||
         !text(binding.modelId, 256) ||
         !text(binding.wireModel, 256) ||
@@ -285,23 +324,48 @@ export function parseByokProvidersResponse(
         litellmModel: binding.litellmModel,
       };
     }
+    const icon = value.schemaVersion !== 1 ? readByokIcon(item.icon) : undefined;
+    const access = upstreamAccess(item.upstreamAccess)
+      ? item.upstreamAccess
+      : undefined;
     providers.push({
+      ...(icon ? { icon } : {}),
       id: item.id,
       name: item.name,
       connectionRevision: item.connectionRevision,
       models: parsedModels,
       ...(imageBinding ? { imageBinding } : {}),
+      ...(access
+        ? {
+            upstreamAccess: {
+              state: access.state,
+              reason: access.reason,
+              ...(access.applyUrl !== undefined
+                ? { applyUrl: access.applyUrl }
+                : {}),
+            },
+          }
+        : {}),
     });
   }
   return {
     ok: true,
     value: {
-      schemaVersion: 1,
+      schemaVersion: value.schemaVersion,
       organizationId: value.organizationId,
       revision: value.revision,
       providers,
     },
   };
+}
+
+function readByokIcon(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 6144) return undefined;
+  const icon = value.trim();
+  if (icon.startsWith("<svg") && new TextEncoder().encode(value).length <= 6144) {
+    return icon;
+  }
+  return undefined;
 }
 
 function validEndpoint(value: unknown): value is string {

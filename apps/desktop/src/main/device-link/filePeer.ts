@@ -33,6 +33,7 @@ import {
   shortDeviceRef,
 } from '@cindy/device-link';
 import { FILE_PEER_LOCAL, type FilePeerCommand } from '../../shared/filePeer';
+import { registerRtcTraffic } from './linkTraffic.desktop';
 import { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { loadDesktopIceServers } from '../remote-desktop/iceConfig';
 import { resolveAuthorizedMedia } from './mediaFetch';
@@ -100,6 +101,7 @@ interface Outgoing {
   invoke: Invoke;
   rpc?: boolean;
   attachments?: boolean;
+  pluginPackages?: boolean;
   /** 对端接收直连附件不设固定上限(只看磁盘空间);旧端仍按 OSS 上限拒收更大的附件。 */
   largeAttachments?: boolean;
   /** 对端接受多块在途与二进制写入;旧端仍逐块等确认、按 base64 发送。 */
@@ -144,6 +146,7 @@ const replies = new Map<
     probe?: boolean;
   }
 >();
+let finishDataTraffic: ReturnType<typeof registerRtcTraffic> | undefined;
 const host = new DesktopCaptureWindow(() => stopFilePeers(), 'files');
 let starting: Promise<void> | null = null;
 /** Transfers slower than one sample interval log runtime stats once per interval. */
@@ -355,7 +358,8 @@ function stopConnection(id: string, reason: string) {
       sinks.delete(ticket);
       void sink.file.close().catch(() => {});
     }
-  if (host.contents && !host.contents.isDestroyed())
+  // The last connection closes with the entire runtime in its final traffic request.
+  if (connections.size && host.contents && !host.contents.isDestroyed())
     host.contents.send(FILE_PEER_LOCAL.COMMAND, randomUUID(), { action: 'close', connection: id });
   for (const [key, p] of replies)
     if (p.connection === id) {
@@ -364,7 +368,7 @@ function stopConnection(id: string, reason: string) {
       p.reject(new Error('FILE_PEER_CLOSED'));
     }
   if (!connections.size) {
-    host.dispose();
+    host.dispose(finishDataTraffic);
     for (const p of replies.values()) {
       clearTimeout(p.timer);
       p.reject(new Error('FILE_PEER_CLOSED'));
@@ -811,7 +815,7 @@ export function registerFilePeerIpc() {
     host.assertSender(e);
     return serveRpc(id, text, body);
   });
-  ipcMain.handle(FILE_PEER_LOCAL.REGISTER, (e) => host.registered(e));
+  finishDataTraffic = registerRtcTraffic(host, FILE_PEER_LOCAL);
   ipcMain.handle(FILE_PEER_LOCAL.CLOSED, (e, id: unknown, reason: unknown) => {
     host.assertSender(e);
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('FILE_PEER_CLOSED');
@@ -963,6 +967,7 @@ async function receivePeerFile(
   onProgress?: (received: number, total: number) => void,
   candidate?: Outgoing,
   range?: FilePeerRange,
+  pluginPackage = false,
 ) {
   refreshCooldownOwner();
   if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
@@ -976,7 +981,7 @@ async function receivePeerFile(
   const owner = captureDataOwnerBroadcastScope();
   const isCurrent = captureFilePeerScope(peer);
   let out = candidate ?? outgoing.get(peer);
-  if (out?.busy) return null;
+  if (out?.busy || (out?.pluginPackages && !pluginPackage)) return null;
   if (out && !candidate) out = await reprobeFilePath(peer, out, invoke, signal);
   if (!out) {
     out = { id: randomUUID(), busy: false, invoke };
@@ -1006,6 +1011,8 @@ async function receivePeerFile(
       }
       out.rangeReads = (caps.result as { rangeReads?: unknown }).rangeReads === true;
       if (range && !out.rangeReads) return null;
+      out.pluginPackages = (caps.result as { pluginPackages?: unknown }).pluginPackages === true;
+      if (out.pluginPackages && !pluginPackage) return null;
       out.rpc = (caps.result as { streaming?: unknown }).streaming === true;
       out.attachments = (caps.result as { attachments?: unknown }).attachments === true;
       out.largeAttachments =
@@ -1038,6 +1045,7 @@ async function receivePeerFile(
         });
         const response = await invoke(peer, FILE_PEER_CHANNEL, [{ action: 'offer', sdp: offer,
           ...(lifetime.sessionBound === true ? { sessionBound: true } : {}),
+          ...(out.pluginPackages ? { purpose: 'plugin-package' } : {}),
         }]);
         const r = response.result as { connection?: string; sdp?: string };
         if (
@@ -1199,6 +1207,7 @@ export function tryPeerFileRange(peer: string, url: string, invoke: Invoke, rang
 
 interface PeerAttachmentCaps {
   attachments?: boolean;
+  pluginPackages?: boolean;
   largeAttachments?: boolean;
 }
 /** 已有连接直接复用其能力;否则只发一次 caps 查询(走既有通道,不建 WebRTC 连接)。 */
@@ -1210,11 +1219,12 @@ async function peerAttachmentCaps(
   if (existing?.remote) return existing;
   const caps = await invoke(peer, FILE_PEER_CHANNEL, [{ action: 'caps' }]);
   const result = caps.ok
-    ? (caps.result as { version?: unknown; attachments?: unknown; largeAttachments?: unknown })
+    ? (caps.result as { version?: unknown; attachments?: unknown; largeAttachments?: unknown; pluginPackages?: unknown })
     : undefined;
   if (result?.version !== 1) return undefined;
   return {
     attachments: result.attachments === true,
+    pluginPackages: result.pluginPackages === true,
     largeAttachments: result.largeAttachments === true,
   };
 }
@@ -1243,6 +1253,7 @@ export async function tryUploadPeerAttachment(
   invoke: Invoke,
   onProgress?: (bytes: number) => void,
   signal?: AbortSignal,
+  purpose?: 'plugin-package',
 ): Promise<string | null> {
   refreshCooldownOwner();
   const isCurrent = captureFilePeerScope(peer);
@@ -1255,6 +1266,8 @@ export async function tryUploadPeerAttachment(
     check();
     if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
   };
+  const supports = (caps: PeerAttachmentCaps | undefined, size: number) =>
+    (purpose === 'plugin-package' && caps?.pluginPackages) || canSendPeerAttachment(caps, size);
   const upload = async () => {
     checkActive();
     if (cooldown.remaining(peer)) return null;
@@ -1271,7 +1284,7 @@ export async function tryUploadPeerAttachment(
       // The probe is the one wait with no checkpoint of its own; a late answer is ignored.
       const caps = await untilAborted(peerAttachmentCaps(peer, invoke), signal);
       checkActive();
-      if (!canSendPeerAttachment(caps, size)) return null;
+      if (!supports(caps, size)) return null;
       const read = async (offset: number, length: number) => {
         checkActive();
         if (!handle) return (source as Buffer).subarray(offset, offset + length);
@@ -1290,10 +1303,10 @@ export async function tryUploadPeerAttachment(
       // Cancelling during connection setup stops that setup (without a failure cooldown) and does
       // not wait for its signalling RPC; that late answer is ignored. Only this peer's connection
       // being set up is torn down — other peers and their transfers are untouched.
-      await untilAborted(receivePeerFile(peer, null, invoke, signal), signal);
+      await untilAborted(receivePeerFile(peer, null, invoke, signal, undefined, undefined, undefined, purpose === 'plugin-package'), signal);
       checkActive();
       const out = outgoing.get(peer);
-      if (!out?.remote || !canSendPeerAttachment(out, size)) return null;
+      if (!out?.remote || !supports(out, size)) return null;
       active = out;
       out.busy = true;
       const transferStartedAt = Date.now();
@@ -1350,7 +1363,10 @@ export async function tryUploadPeerAttachment(
       if (failed) stopConnection(failed.id, 'upload-failed');
       return null;
     } finally {
-      if (active) active.busy = false;
+      if (active) {
+        active.busy = false;
+        if (active.pluginPackages) stopConnection(active.id, 'plugin-upload-finished');
+      }
       await handle?.close();
     }
   };

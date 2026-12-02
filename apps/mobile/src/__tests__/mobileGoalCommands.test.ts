@@ -5,12 +5,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { executeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
+import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, type RetainedProviderCatalog } from '@/device-link/deviceProvidersCache';
+import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
+import { isPendingPlainText } from '@/session/outboxBackgroundSend';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
 import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import {
+  applyHostModelGroupResult, applyHostModelGroupRoute, buildHostModelGroupRouteNote, resolveHostModelGroup,
+} from '@/session/hostModelGroups';
+import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 
 // Execute the actual page callbacks, excluding unrelated native/network UI.
 function callback(path: string, name: string) {
@@ -43,7 +51,7 @@ if (!readRouteParamSource) throw new Error('Missing SessionScreen.readRouteParam
 // otherwise be caught by send and surface only as a misleading outbox failure.
 const compiledExisting = ts.transpileModule(`${readRouteParamSource}\n${sendSource}\nreturn send;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-function newHarness(text = '/goal target') {
+function newHarness(text = '/goal target', overrides: (bindings: Record<string, unknown>) => void = () => {}) {
   setMobileAuthOwner('test-user');
   const noop = vi.fn();
   const draft = { agentKind: 'pi', model: 'test-model', providerId: 'test-provider', workspaceKind: 'dialogue', workingDir: '', firstMessage: text, agentDeviceId: 'agent-device' };
@@ -62,7 +70,7 @@ function newHarness(text = '/goal target') {
     getMobileAuthOwner, isMobileAuthOwnerCurrent, captureNewSessionOwner,
     agentAuthVerdict: 'ready', applyRemoteAgentPick: (value: unknown) => value,
     // Built-in drafts only: no plugin engine picked.
-    pluginEnginePick: null, pluginEngineWorktreeUnsupported: false, applyPluginEnginePick: (value: unknown) => value,
+    pluginEnginePick: null, applyPluginEnginePick: (value: unknown) => value,
     createNewSessionId: () => 'new-goal-task', saveNewSessionPreferences: noop,
     getDeviceProvidersGen: () => 1, reconcileNewSessionSubmitDraft, targetAgentHasFast: () => false,
     withTransientRemoteRetry: (fn: () => Promise<unknown>) => fn(), openLink: noop, subscribe: vi.fn(async () => {}),
@@ -73,7 +81,17 @@ function newHarness(text = '/goal target') {
     isDefaultDraftSessionTitle: () => false, waitForPendingUploads: noop,
     setAttachments: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop, composerAnnotationsRef: { current: null },
     patchDraft: vi.fn(), router: { replace: vi.fn() }, humanizeRemoteError,
+    // Model groups (model-groups.md §6.3): none selected unless a test picks one.
+    activeHostModelGroup: null as { id: string; name: string } | null,
+    activeAttachedSourceRouteId: null as string | null,
+    hostModelGroupsPayload: null,
+    implicitMobileSourceRouteSelection,
+    basePillModelSummary: 'test-model',
+    resolveHostModelGroup, applyHostModelGroupRoute, applyHostModelGroupResult, buildHostModelGroupRouteNote,
+    remoteAgentCatalogs: [], i18nInstance: { language: 'en' },
+    confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: false, fresh: null })),
   };
+  overrides(bindings);
   bindings.createGoalSession = vi.fn(goalCreate(bindings));
   return { bindings, run: newCreate(bindings) as () => Promise<void> };
 }
@@ -101,22 +119,28 @@ function existingHarness(args = 'target') {
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
     sendInFlightRef: { current: false }, sending: false, setSending: vi.fn((_sending: boolean) => {}), currentSession: session,
+    beginSendHandoff: () => () => false,
     invalidateHistoryRecoveryNavigation: vi.fn(),
     outboxConnectionBlockedNow: () => false, getPendingUploadCount: () => 0,
     outboxRef: { current: [] }, remoteSessionRunning: false, currentTurnStreaming: false,
     offerMobileSessionRebalance: vi.fn(async () => {}), askMobileSessionRebalance: vi.fn(), invoke: vi.fn(),
     parseMobileLocalSystemCommand: () => null, parseMobileDesktopCommand, pendingSkillSelectionRef: { current: null },
-    resolveSessionAgentKind: () => 'pi', modelNeedsReselection: () => false, getCachedDeviceProviders: () => undefined,
+    blockedSessionModelAtSend, remoteRetainedCatalog: undefined, remotePendingCatalog: undefined as RetainedProviderCatalog | undefined,
+    composerDeviceProviders: { retainedCatalog: undefined as RetainedProviderCatalog | undefined },
+    setModelSheetAgentKind: vi.fn(), setModelSheetOpen: vi.fn(),
     commandNeedsRemoteSession: () => false, extractMobileSessionReferences: () => [], outboxDispatchBlockedNow: () => false,
     runtimeOptions: { planModeSupported: true }, permissionModeOrAsk: (mode: string) => mode,
     dismissPromptRecommendation: noop, hydrateComposerMessageReferenceBodies: async (doc: unknown) => doc,
     resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
     beginOutboxAttachmentHandoff: async () => ({ prepare: async () => [], release: noop }),
-    attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem: (input: unknown) => input, createOutboxClientId: () => 'ordinary-message',
+    attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, createOutboxClientId: () => 'ordinary-message',
+    status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
+    isPendingPlainText, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
     mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}) }, rememberSentAttachmentPreviews: noop,
     releaseUploadedSources: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop,
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
+    pendingReplyScope: 'test-reply-scope',
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
   };
   bindings.setSending = vi.fn((value: boolean) => { bindings.sending = value; });
@@ -134,6 +158,30 @@ describe('new task /goal page callback', () => {
     expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'new-goal-task', objective: 'target' });
     expect(h.bindings.router.replace).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: 'new-goal-task' }) }));
     expect(h.bindings.createMessageSession).not.toHaveBeenCalled();
+  });
+  // PR #11866 review r4650525974, unit, real goal callback: a selected mode picks its source before the
+  // sign-in checks. Gap: the goal path checked the draft's own agent first. Minimal input: the draft's agent
+  // is signed out on the host, the mode routes to a signed-in Codex source (on the draft's agent computer, so the
+  // harness's catalog guard is not involved). Failure: the goal is refused
+  // with the old agent's sign-in hint, or the task is created on the draft's model.
+  it('lets a selected mode create the goal on its own source when the draft\'s agent is signed out', async () => {
+    const h = newHarness('/goal target', (bindings) => {
+      Object.assign(bindings, {
+        remoteAgentPick: null,
+        activeHostModelGroup: { id: 'daily', name: 'Daily' },
+        confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: true, fresh: null })),
+      });
+      Object.assign(bindings.maker as object, {
+        resolveModelGroup: vi.fn(async () => ({ outcome: 'routed', groupName: 'Daily', decisionId: 'd1', modelName: 'GPT', sourceName: 'Work',
+          route: { agentKind: 'codex', providerId: 'openai-work', model: 'gpt-6', agentDeviceId: 'agent-device' }, why: 'order', trace: [] })),
+        commitModelGroupDecision: vi.fn(async () => {}), bindModelGroupSession: vi.fn(async () => {}),
+        writeModelGroupRouteNote: vi.fn(async () => {}),
+      });
+    });
+    await h.run();
+    expect(h.bindings.confirmAgentUnauthenticated).not.toHaveBeenCalled();
+    expect(h.bindings.maker.createSession).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'codex', model: 'gpt-6', providerId: 'openai-work' }));
+    expect((h.bindings.maker as unknown as { bindModelGroupSession: () => void }).bindModelGroupSession).toHaveBeenCalledOnce();
   });
   it('opens the existing panel for bare /goal without creating a task', async () => {
     const h = newHarness('/goal'); await h.run();
@@ -166,6 +214,208 @@ describe('new task /goal page callback', () => {
 });
 
 describe('existing task /goal send boundary', () => {
+  // #11693: the local command can finish, but a hidden model must not consume the next ordinary draft.
+  it('preserves the follow-up and opens reselection when only the retained catalog marks the model hidden', async () => {
+    const h = existingHarness();
+    const base = await fetchDeviceProviders('host', async () => ({ providers: [], deferredProviderIds: ['off'] }));
+    try {
+      h.bindings.composerDeviceProviders.retainedCatalog = {
+        base, key: retainedProviderModelKey({ agent: 'pi', modelId: 'test-model', providerId: null }),
+        payload: { providers: [], modelVisibilityOverrides: { 'pi:off:test-model': false } },
+      };
+      await h.run();
+      expect(h.bindings.maker.goal.set).toHaveBeenCalledOnce();
+      const draft = textComposerDocument('ordinary follow-up');
+      h.bindings.composerDocumentRef.current = draft;
+      await h.run();
+      expect(h.bindings.setModelSheetAgentKind).toHaveBeenCalledWith('pi');
+      expect(h.bindings.setModelSheetOpen).toHaveBeenCalledWith(true);
+      expect(h.bindings.composerDocumentRef.current).toEqual(draft);
+      expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+    } finally {
+      evictDeviceProviders('host');
+    }
+  });
+
+  it.each([false, true])('preserves a normal draft while checking a pending hidden model (connection blocked: %s)', async blocked => {
+    const h = existingHarness();
+    h.bindings.outboxConnectionBlockedNow = () => blocked;
+    const intent = { targetAgentKind: 'codex', model: 'next', providerId: 'off', agentDeviceId: 'executor' };
+    Object.assign(h.bindings.currentSession, { agentSwitchIntent: intent });
+    const draft = textComposerDocument('next message');
+    h.bindings.composerDocumentRef.current = draft;
+    const base = await fetchDeviceProviders('executor', async () => ({ providers: [], deferredProviderIds: ['off'] }));
+    try {
+      await h.run();
+      expect(h.bindings.setError).toHaveBeenCalledWith('models.picker.loadingDefault');
+      h.bindings.remotePendingCatalog = { base, key: retainedProviderModelKey({ agent: 'codex', modelId: 'next', providerId: 'off' }),
+        payload: { providers: [], modelVisibilityOverrides: { 'codex:off:next': false } } };
+      await h.run();
+      expect(h.bindings.setError).toHaveBeenCalledWith('session.common.modelHiddenReselect');
+      expect(h.bindings.setModelSheetAgentKind).toHaveBeenCalledWith('codex');
+      expect(h.bindings.composerDocumentRef.current).toEqual(draft);
+      expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+    } finally {
+      evictDeviceProviders('executor');
+    }
+  });
+
+  // PR #11841 split (send handoff navigation), unit: on Android the Back event can
+  // precede the WebView snapshot. Exercise the existing task's actual send callback
+  // and return to the list at that boundary.
+  it('hands the visible text to its own outbox before an immediate Back can remove the editor', async () => {
+    const h = existingHarness();
+    const visible = textComposerDocument('final text from the IME');
+    h.bindings.composerDocumentRef.current = textComposerDocument('older text');
+    let finishSnapshot!: () => void;
+    let holding = false;
+    let onLeave: (() => void) | undefined;
+    Object.assign(h.bindings, {
+      beginSendHandoff: () => {
+        holding = true;
+        return () => { holding = false; onLeave?.(); onLeave = undefined; };
+      },
+    });
+    Object.assign(h.bindings.composerInputRef.current, {
+      flushDocument: (current: () => boolean) => new Promise((resolve, reject) => {
+        finishSnapshot = () => current() ? resolve(visible) : reject(new Error('unmounted editor'));
+      }),
+    });
+    const send = h.run();
+    const leave = () => { h.bindings.outboxSessionAliveRef.current = 'task-b'; };
+    if (holding) onLeave = leave;
+    else leave();
+    finishSnapshot();
+    await send;
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      deviceId: 'host', item: expect.objectContaining({ sessionId: 'existing-task', text: 'final text from the IME' }),
+    }));
+    expect(h.bindings.outboxSessionAliveRef.current).toBe('task-b');
+  });
+
+  // Unit, delayed local write: the old ledger can commit after logout. An identical
+  // draft in the newly active account must survive that completion.
+  it('leaves the new account draft intact when the old send commits during an account switch', async () => {
+    const h = existingHarness();
+    const draft = textComposerDocument('identical draft');
+    h.bindings.composerDocumentRef.current = draft;
+    let stored = draft;
+    Object.assign(h.bindings, {
+      readComposerDocumentDraftSync: () => stored,
+      saveComposerDraft: vi.fn(), clearQuotes: vi.fn(),
+      saveComposerDocumentDraft: (_id: string, value: typeof draft) => { stored = value; },
+    });
+    let currentOwner = true;
+    h.bindings.isMobileAuthOwnerCurrent = () => currentOwner;
+    h.bindings.mobileDurableOutbox.add.mockImplementationOnce(async () => { currentOwner = false; });
+    await h.run();
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce();
+    expect(stored).toEqual(draft);
+  });
+
+  // PR #13772 Greptile P1, unit: a slow remote rebalance-decision RPC (auto or post-confirm)
+  // must not hold the navigation guard open; leaving while waiting cancels the send safely.
+  it('releases the navigation guard before remote rebalance RPCs and cancels the send if the user leaves', async () => {
+    const h = existingHarness();
+    h.bindings.composerDocumentRef.current = textComposerDocument('ordinary message');
+    let holding = false;
+    let finishRebalanceRpc!: () => void;
+    Object.assign(h.bindings, {
+      beginSendHandoff: () => {
+        holding = true;
+        return () => { holding = false; return false; };
+      },
+      offerMobileSessionRebalance: vi.fn(async (input: { beforeWait?: () => boolean }) => {
+        expect(holding).toBe(true);
+        expect(input.beforeWait?.()).toBe(true);
+        expect(holding).toBe(false);
+        await new Promise<void>((resolve) => { finishRebalanceRpc = resolve; });
+      }),
+    });
+    const send = h.run();
+    await vi.waitFor(() => expect(finishRebalanceRpc).toBeTypeOf('function'));
+    // Guard is released during the remote RPC, so leaving takes effect immediately.
+    expect(holding).toBe(false);
+    h.bindings.outboxSessionAliveRef.current = 'task-b';
+    finishRebalanceRpc();
+    await send;
+    expect(holding).toBe(false);
+    expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+  });
+
+  // PR #13772 review P1 (discussion_r4730584798 / r4730584801), unit: sends already
+  // released for attachment uploads or paste placeholders must never re-arm the
+  // navigation guard after rebalance or remote session-link hydration.
+  it.each([
+    ['pending-upload', 'rebalance'],
+    ['pending-upload', 'reference-hydration'],
+    ['paste-placeholder', 'rebalance'],
+    ['paste-placeholder', 'reference-hydration'],
+  ] as const)(
+    'does not re-arm navigation guard for %s sends after %s',
+    async (attachmentKind, remoteWaitKind) => {
+      const h = existingHarness();
+      h.bindings.composerDocumentRef.current = remoteWaitKind === 'reference-hydration'
+        ? {
+            version: 1,
+            nodes: [
+              { type: 'text', text: 'check ' },
+              {
+                type: 'session-link',
+                href: 'xdt-maker://session/other-task?message=msg-1',
+                label: 'other-task',
+                titled: false,
+                sessionId: 'other-task',
+                messageClientId: 'msg-1',
+              },
+            ],
+          } as unknown as ReturnType<typeof textComposerDocument>
+        : textComposerDocument('message with attachment');
+      let holding = false;
+      let armCount = 0;
+      let finishAttachmentWait!: () => void;
+      Object.assign(h.bindings, {
+        beginSendHandoff: () => {
+          armCount += 1;
+          holding = true;
+          return () => { holding = false; return false; };
+        },
+        ...(attachmentKind === 'pending-upload'
+          ? { getPendingUploadCount: () => 1 }
+          : {
+              hasPastePlaceholders: () => true,
+              waitForPastePlaceholdersSettled: vi.fn(async () => {
+                expect(holding).toBe(false);
+              }),
+            }),
+        ...(remoteWaitKind === 'rebalance'
+          ? {
+              offerMobileSessionRebalance: vi.fn(async (input: { beforeWait?: () => boolean }) => {
+                expect(holding).toBe(false);
+                expect(input.beforeWait?.()).toBe(true);
+                expect(holding).toBe(false);
+              }),
+            }
+          : {}),
+        beginOutboxAttachmentHandoff: vi.fn(async () => {
+          expect(holding).toBe(false);
+          await new Promise<void>((resolve) => { finishAttachmentWait = resolve; });
+          return { prepare: async () => [], release: vi.fn() };
+        }),
+      });
+      const send = h.run();
+      await vi.waitFor(() => expect(finishAttachmentWait).toBeTypeOf('function'));
+      expect(holding).toBe(false);
+      expect(armCount).toBe(1);
+      h.bindings.outboxSessionAliveRef.current = 'task-b';
+      finishAttachmentWait();
+      await send;
+      expect(holding).toBe(false);
+      expect(armCount).toBe(1);
+      expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+    },
+  );
+
   it('sets the associated task Goal and projects its real status', async () => {
     const h = existingHarness(); await h.run();
     expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'existing-task', objective: 'target' });
@@ -230,6 +480,7 @@ describe('existing task /goal send boundary', () => {
     if (scenario === 'attachments') h.bindings.attachmentsRef.current = [{}];
     if (scenario === 'busy') h.bindings.goalBusy = true;
     await h.run();
+    expect(h.bindings.beginOutboxBackgroundSend).not.toHaveBeenCalled();
     expect(h.bindings.sendInFlightRef.current).toBe(false);
     expect(h.bindings.sending).toBe(false);
     expect(h.release).toHaveBeenCalledOnce();
@@ -239,6 +490,7 @@ describe('existing task /goal send boundary', () => {
     h.bindings.setError.mockClear();
     await h.run();
     expect(h.bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
+    expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledOnce();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
     }));
