@@ -548,3 +548,10 @@ v2 同名扩展字段不具有 Host 引擎语义。该名单仅用于发现，�
 `plugin-market/__tests__/{api,service}.test.ts`、`useOfficialModelPlugins.test.tsx`、
 云端设置 `cloud-provider-setup.test.tsx` 与服务端 `pluginCatalog.integration.test.ts`。
 本能力使用现有 HTTP 目录接口，自建中转沿既有链路工作，无新增 Device Link payload 或中转适配。
+
+## 分享插件引擎的账号失效交接（2026-12-02）
+
+受邀方在直连分享的插件引擎（`agentKind = 'acp'`、`agentDeviceId = share:<id>`）上续接旧原生会话或向活跃会话派发／运行回合时，若分享方已移除、暂停、移至私密子供应商、模型不再提供、登出或耗尽该会话原绑定的账号槽位，但同一公开分享供应商下仍有健康替代账号，分享方执行端在 `startRun` 确认启动未生效（`AgentStartupStoppedError` / `AgentNotAuthenticatedError`）或活跃会话经 `deliverAccountFailure` 收到账号终态／发送前拒绝后只读干跑 `canSwitchHostedPluginEngineAccount`（绝不暴露账号身份、目录或私密子供应商，且不进入内置供应商组中转），沿既有 `state` 帧下发一次性 `providerGroupSwitch` 凭证；受邀方控制端凭该凭证经 `relocateForFreshStart(..., { sharedRelocation: true })` 或 `guestFailover` 持久化上下文交接摘要、清空旧 `sdkSessionId`，并在同一次发送／重试内携带 `groupSwitchToken` 无 `resumeSessionId` 重开全新会话，由执行端按公开分享供应商重选健康账号（同轮次受既有 10 分钟轮次上限约束，回合正常完成后重置）。
+
+- **旧端兼容**：不新增 channel、wire 字段、能力位或中转帧。新控制端仅在直连分享（`share:<id>`）的插件引擎 `open` 载荷携带既有可选 `acceptsGroupSwitch: true`（绝不携带 `groupAssigned`，自有电脑远程插件引擎继续省略两者），旧执行端忽略该字段并按原路径执行；旧控制端不发 `acceptsGroupSwitch: true`，新执行端不下发切换凭证，保持原错误与历史不变。官方与自建中转按既有 `maker:remote-agent:v1` 透传，无需同步修改。
+- **实现与回归**：`apps/desktop/src/main/plugin-engine-accounts/{runtime,agent}.ts`、`apps/desktop/src/main/remote-agent/host/{runHost,service}.ts`、`apps/desktop/src/main/remote-agent/controller/{service,startRemote}.ts`、`apps/desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts`；回归见 `plugin-engine-accounts/__tests__/runtime.test.ts`、`remote-agent/__tests__/roundtrip.test.ts` 与 `maker-ipc/__tests__/sessionAgentSwitchHandler.test.ts`。

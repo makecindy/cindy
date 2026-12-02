@@ -42,6 +42,7 @@ import {
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
@@ -1056,14 +1057,20 @@ async function prepareAndStartRemoteAgentSession(
       const startupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
         && error.info.name === 'AgentStartupStoppedError';
       if (!remoteStarted && token && isCurrent()) {
-        if (startupStopped && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED') {
+        const pluginAccountStopped = startupStopped && pluginEngine && (
+          error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+          || error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+          || error.info.message === ACP_SIGN_IN_REQUIRED_MESSAGE
+        );
+        if (startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || pluginAccountStopped)) {
           stoppedReconnectOffers.set(error, () => {
             deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
             deps.groupSwitch?.offer(token);
           });
         } else {
           // Other failures (for example an expired login) retain their existing
-          // offer path. This caller may only replay a confirmed quota rejection.
+          // offer path. This caller may only replay a confirmed quota rejection
+          // (or a confirmed plugin-engine account rejection).
           deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
           deps.groupSwitch?.offer(token);
         }

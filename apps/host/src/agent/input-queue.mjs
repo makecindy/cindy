@@ -1146,6 +1146,7 @@ export function createInputQueue(deps) {
           }
           let accepted = false;
           let writeStarted = false;
+          let releaseFirstGroupInput;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
             if (assertCompanionInput) checkCompanion(await deps.readSession(id, readOptions));
@@ -1174,6 +1175,9 @@ export function createInputQueue(deps) {
             // The coordinator may mutate the queue before reporting a failure.
             handoff?.onQueueAcceptanceStarted?.();
             writeStarted = true;
+            if (handoff?.onFirstGroupInputAccepted) {
+              releaseFirstGroupInput = acceptedCallbacks.registerOwned(item.clientId, handoff.onFirstGroupInputAccepted);
+            }
             coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
@@ -1194,6 +1198,7 @@ export function createInputQueue(deps) {
               throw new Error('[DELIVERY_UNKNOWN] Worker assignment was not confirmed. Check this input before retrying.');
             throw error;
           } finally {
+            if (!accepted) releaseFirstGroupInput?.();
             if (!accepted && schedulerContinuation) acceptedCallbacks.discard(item.clientId);
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }

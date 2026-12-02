@@ -12,6 +12,8 @@ import { clearStalePluginPageActivityOnKeyChange } from '../pluginSessionInstall
 import {
   parsePluginStoragePart,
   parsePluginInstallRelId,
+  isValidPluginInstallRelId,
+  pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
@@ -38,6 +40,8 @@ const productionIdentityDeps = {
   setPluginEnabled,
   parsePluginStoragePart,
   parsePluginInstallRelId,
+  isValidPluginInstallRelId,
+  pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
