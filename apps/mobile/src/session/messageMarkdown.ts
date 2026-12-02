@@ -16,7 +16,7 @@ import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session
 // App bootstrap initializes this instance; parsing summaries must not initialize React bindings.
 import i18n from 'i18next';
 import { createMarkdownRegexSearch } from './markdownRegexSearch';
-import { HTML_TAG_SPAN_RE, RAW_HTML_BLOCK_END_RE, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
+import { HTML_TAG_SPAN_RE, RAW_HTML_BLOCK_END_RE, markdownCodeSpanEnds, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
 
 // 加粗 / 斜体 / 删除线里的内容会继续按行内语法解析(`**https://…**` 的链接照样可点,
 // 与桌面 remark 同口径),结果拍平进同一层 inline 列表:里面的纯文本就是该强调类型本身,
@@ -268,11 +268,11 @@ export function parseMobileMarkdownDocument(
   const hasReferenceContext = options?.hasReferenceContext
     ?? (definitions.size > 0 || REFERENCE_DEFINITION_CANDIDATE.test(normalized));
   const pendingInlines: Array<() => void> = [];
-  const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp, closesLiteralHtml = false, referenceStart = 0) => {
+  const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp, closesLiteralHtml = false, referenceStart = 0, htmlLimit = Infinity) => {
     if (!hasReferenceContext) return parseMobileMarkdownInlines(text, inComment, localImages);
     const result: MobileMarkdownInline[] = [];
     // The block owns its entire closing line, even after the terminating marker.
-    const referenceLimit = closesLiteralHtml ? text.lastIndexOf('\n') + 1 : Infinity;
+    const referenceLimit = Math.min(htmlLimit, closesLiteralHtml ? text.lastIndexOf('\n') + 1 : Infinity);
     pendingInlines.push(() => result.push(...parseMobileMarkdownInlines(text, inComment, localImages, definitions, rawEnd, referenceLimit, referenceStart)));
     return result;
   };
@@ -341,6 +341,7 @@ export function parseMobileMarkdownDocument(
   let inHtmlComment = false;
   let paragraphStartsInComment = false;
   let paragraphReferenceHtmlEnd: RegExp | undefined;
+  let paragraphHtmlLine: number | undefined;
   let paragraphStart = 0;
   // Only exclusion state for definitions inside raw HTML that survives blank lines.
   // Ordinary tags already stay in the existing open paragraph until a blank line.
@@ -436,8 +437,12 @@ export function parseMobileMarkdownDocument(
   const allowLocalHtmlImages = options?.allowLocalHtmlImages === true;
 
   const flushParagraph = (lineIndex: number, closesLiteralHtml = false) => {
-    const text = paragraph.join('\n').trim();
+    const source = paragraph.join('\n');
+    const text = source.trim();
+    const htmlLimit = paragraphHtmlLine === undefined ? Infinity : paragraphHtmlLine === 0 ? 0
+      : Math.max(0, paragraph.slice(0, paragraphHtmlLine).join('\n').length + 1 - (source.length - source.trimStart().length));
     paragraph = [];
+    paragraphHtmlLine = undefined;
     if (!text) return;
     const block: Extract<MobileMarkdownBlock, { type: 'paragraph' }> = {
       type: 'paragraph',
@@ -450,7 +455,7 @@ export function parseMobileMarkdownDocument(
       : null;
     if (imageOnlyParagraph) {
       block.inlines = imageOnlyParagraph;
-    } else if (!paragraphStartsInComment && !paragraphReferenceHtmlEnd && !closesLiteralHtml && !allowLocalHtmlImages && text.length >= 1024) {
+    } else if (!paragraphStartsInComment && !paragraphReferenceHtmlEnd && !closesLiteralHtml && htmlLimit === Infinity && !allowLocalHtmlImages && text.length >= 1024) {
       const previous = previousParagraphs.get(lineNumber(paragraphStart));
       const resolveParagraph = () => {
         const retained = previous && text.startsWith(previous.source) ? previous : undefined;
@@ -468,7 +473,7 @@ export function parseMobileMarkdownDocument(
       if (hasReferenceContext) pendingInlines.push(resolveParagraph);
       else resolveParagraph();
     } else {
-      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd, closesLiteralHtml);
+      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd, closesLiteralHtml, 0, htmlLimit);
     }
     pushBlock(block, paragraphStart, lineIndex);
   };
@@ -651,6 +656,7 @@ export function parseMobileMarkdownDocument(
     const wasBlockComment = referenceBlockComment;
     inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
     const closesLiteralHtml = (wasBlockComment && !inHtmlComment) || rawHtmlEnd?.test(line) === true;
+    const htmlLimit = referenceHtmlBlock ? 0 : Infinity;
     // Keep the existing rendering of separators; only end reference collection
     // before a valid root definition on the next physical line.
     const endsAtThematicBreak = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
@@ -666,7 +672,7 @@ export function parseMobileMarkdownDocument(
         key: `h:${lineNumber(index)}:${blockNumber()}`,
         ...(withSrc ? { srcLine: lineNumber(index) } : {}),
         level: heading[1].length,
-        inlines: parseDocumentInlines(heading[2].trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesLiteralHtml),
+        inlines: parseDocumentInlines(heading[2].trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesLiteralHtml, 0, htmlLimit),
       }, index, index + 1);
       continue;
     }
@@ -699,7 +705,7 @@ export function parseMobileMarkdownDocument(
         type: 'blockquote',
         key: `quote:${lineNumber(quoteStart)}:${blockNumber()}`,
         ...(withSrc ? { srcLine: lineNumber(quoteStart) } : {}),
-        inlines: parseDocumentInlines(quoteText.trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, false, referenceStart),
+        inlines: parseDocumentInlines(quoteText.trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, false, referenceStart, htmlLimit),
       }, quoteStart, index + 1);
       continue;
     }
@@ -715,7 +721,7 @@ export function parseMobileMarkdownDocument(
       const parseCellsWithCommentState = (cells: readonly string[], rowState: boolean, closesHtml: boolean, rawEnd?: RegExp) => {
         let cellState = rowState;
         return cells.map((cell) => {
-          const parsed = parseDocumentInlines(cell, cellState, allowLocalHtmlImages, rawEnd, closesHtml);
+          const parsed = parseDocumentInlines(cell, cellState, allowLocalHtmlImages, rawEnd, closesHtml, 0, htmlLimit);
           cellState = advanceReferenceCommentState(cell, cellState);
           return parsed;
         });
@@ -774,7 +780,7 @@ export function parseMobileMarkdownDocument(
         marker,
         ...(depth ? { depth } : {}),
         checked: task ? task[1].toLowerCase() === 'x' : undefined,
-        inlines: parseDocumentInlines(itemText, lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesLiteralHtml),
+        inlines: parseDocumentInlines(itemText, lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesLiteralHtml, 0, htmlLimit),
       }, index, index + 1);
       continue;
     }
@@ -784,6 +790,7 @@ export function parseMobileMarkdownDocument(
       paragraphReferenceHtmlEnd = referenceLineHtmlEnd;
       paragraphStart = index;
     }
+    if (referenceHtmlBlock) paragraphHtmlLine ??= paragraph.length;
     paragraph.push(line);
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.
@@ -1662,7 +1669,9 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
   let reference: ReturnType<typeof nextMarkdownReference> | undefined;
   let literalSpans: Array<[number, number]> | undefined;
   const commentProbe = () => (probe ??= blankEscapedAngles(blankCodeSpans(input)));
-  const getLinkLabelStarts = () => (linkLabelStarts ??= buildMarkdownLinkLabelStarts(input));
+  let codeSpanEnds: ReadonlyMap<number, number> | undefined;
+  const getCodeSpanEnds = () => (codeSpanEnds ??= markdownCodeSpanEnds(input));
+  const getLinkLabelStarts = () => (linkLabelStarts ??= buildMarkdownLinkLabelStarts(input, getCodeSpanEnds()));
   return {
     startsInsideHtmlComment,
     references,
@@ -1695,7 +1704,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
     nextReference: (from: number) => {
       from = Math.max(from, referenceStart);
       if (reference === undefined || (reference !== null && reference.index < from)) {
-        reference = nextMarkdownReference(input, from, references, regex => regex.exec(input));
+        reference = nextMarkdownReference(input, from, references, regex => regex.exec(input), getCodeSpanEnds);
       }
       return reference;
     },
@@ -1877,47 +1886,8 @@ function matchBareUrl(input: string, from: number) {
  * - 行内代码内的方括号(如 ``[`arr[0`](https://example.com)``)不污染括号栈,
  *   避免外层链接被拆开。
  */
-function buildMarkdownLinkLabelStarts(input: string): Map<number, number> {
+function buildMarkdownLinkLabelStarts(input: string, codeEnds: ReadonlyMap<number, number>): Map<number, number> {
   const map = new Map<number, number>();
-  const codeEnds = new Map<number, number>();
-  if (input.includes('`')) {
-    const runs: Array<{ start: number; end: number; len: number }> = [];
-    const byLen = new Map<number, number[]>();
-    let pos = 0;
-    while (pos < input.length) {
-      const tick = input.indexOf('`', pos);
-      if (tick === -1) break;
-      let end = tick + 1;
-      while (end < input.length && input[end] === '`') end += 1;
-      const len = end - tick;
-      const idx = runs.length;
-      runs.push({ start: tick, end, len });
-      let list = byLen.get(len);
-      if (!list) {
-        list = [];
-        byLen.set(len, list);
-      }
-      list.push(idx);
-      pos = end;
-    }
-    const headByLen = new Map<number, number>();
-    let r = 0;
-    while (r < runs.length) {
-      const run = runs[r];
-      const list = byLen.get(run.len)!;
-      let head = headByLen.get(run.len) ?? 0;
-      while (head < list.length && list[head] <= r) head += 1;
-      headByLen.set(run.len, head);
-      if (head >= list.length) {
-        r += 1;
-        continue;
-      }
-      const closeIdx = list[head];
-      headByLen.set(run.len, head + 1);
-      codeEnds.set(run.start, runs[closeIdx].end);
-      r = closeIdx + 1;
-    }
-  }
 
   const stack: number[] = [];
   let i = 0;

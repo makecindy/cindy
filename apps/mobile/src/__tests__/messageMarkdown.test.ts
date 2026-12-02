@@ -2650,6 +2650,26 @@ describe('root reference links and images', () => {
       { type: 'link', text: 'site', url: 'https://example.com/' },
     ]) });
   });
+  it.each([
+    '[before][s]\n<div>\n[hidden][s]\n</div>',
+    '[before][s]\n\n<span>\n[hidden][s]\n</span>',
+    '[before][s]\n<div>\n> [hidden][s]\n</div>',
+    '[before][s]\n<div>\n| left | right |\n| --- | --- |\n| cell | [hidden][s] |\n</div>',
+  ])('keeps references inside generic HTML blocks literal without suppressing surrounding links', html => {
+    const source = '[s]: https://example.com/\n\n' + html + '\n\n[after][s]';
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => block.type === 'table'
+      ? [...block.header, ...block.rows.flatMap(row => row.cells)].flat().filter(inline => inline.type === 'link')
+      : 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link') : []);
+    expect(links.map(link => link.text)).toEqual(['before', 'after']);
+    const previous = parseMobileMarkdownIncremental(source.slice(0, -1));
+    expect(parseMobileMarkdownIncremental(source, previous).blocks).toEqual(full.blocks);
+  });
+  it.each(['see `]`', 'see ``[ ` ]``', 'unmatched ` opener'])('honors code span boundaries inside a reference label: %s', label => {
+    const target = 'https://example.com/';
+    const source = '[' + label + '][s]\n\n[s]: ' + target;
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [{ type: 'link', text: label, url: target }] });
+  });
   it.each(['[hidden][s]', '<!-- leftover [hidden][s]'])('protects a block-comment closing quote line with %s without hiding the next line', tail => {
     const source = '[s]: https://example.com/\n\n<!-- note\n> --> ' + tail + '\n> [after][s]';
     const full = parseMobileMarkdownDocument(source);

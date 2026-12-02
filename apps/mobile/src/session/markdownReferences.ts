@@ -59,14 +59,62 @@ export function normalizeMarkdownReference(label: string): string {
   return label.trim().replace(/\s+/gu, ' ').toLowerCase().toUpperCase();
 }
 
-function bracket(input: string, start: number, nested = false): { text: string; end: number } | null {
+/** Match equal-length backtick runs once per inline body, for both link syntaxes. */
+export function markdownCodeSpanEnds(input: string): ReadonlyMap<number, number> {
+  const codeEnds = new Map<number, number>();
+  if (input.includes('`')) {
+    const runs: Array<{ start: number; end: number; len: number }> = [];
+    const byLen = new Map<number, number[]>();
+    let pos = 0;
+    while (pos < input.length) {
+      const tick = input.indexOf('`', pos);
+      if (tick === -1) break;
+      let end = tick + 1;
+      while (end < input.length && input[end] === '`') end += 1;
+      const len = end - tick;
+      const idx = runs.length;
+      runs.push({ start: tick, end, len });
+      let list = byLen.get(len);
+      if (!list) {
+        list = [];
+        byLen.set(len, list);
+      }
+      list.push(idx);
+      pos = end;
+    }
+    const headByLen = new Map<number, number>();
+    let r = 0;
+    while (r < runs.length) {
+      const run = runs[r];
+      const list = byLen.get(run.len)!;
+      let head = headByLen.get(run.len) ?? 0;
+      while (head < list.length && list[head] <= r) head += 1;
+      headByLen.set(run.len, head);
+      if (head >= list.length) {
+        r += 1;
+        continue;
+      }
+      const closeIdx = list[head];
+      headByLen.set(run.len, head + 1);
+      codeEnds.set(run.start, runs[closeIdx].end);
+      r = closeIdx + 1;
+    }
+  }
+  return codeEnds;
+}
+
+function bracket(input: string, start: number, codeSpanEnds?: () => ReadonlyMap<number, number>): { text: string; end: number } | null {
   if (input[start] !== '[') return null;
   let depth = 0;
   for (let at = start + 1; at < input.length && at - start <= 1000; at++) {
     const char = input[at];
     if (char === '\\') { at++; continue; }
+    if (char === '`' && codeSpanEnds) {
+      const end = codeSpanEnds().get(at);
+      if (end !== undefined) { at = end - 1; continue; }
+    }
     if (char === '[') {
-      if (!nested || ++depth > 32) return null;
+      if (!codeSpanEnds || ++depth > 32) return null;
     } else if (char === ']') {
       if (depth === 0) return { text: input.slice(start + 1, at), end: at + 1 };
       depth--;
@@ -125,6 +173,7 @@ export function readMarkdownReferenceDefinition(line: string): { label: string; 
 export function nextMarkdownReference(
   input: string, from: number, definitions: MarkdownReferenceDefinitions,
   exec: (regex: RegExp) => RegExpExecArray | null,
+  codeSpanEnds: () => ReadonlyMap<number, number>,
 ): { index: number; end: number; image: boolean; text: string; url: string } | null {
   if (!definitions.size) return null;
   const opening = /!?\[/g;
@@ -132,7 +181,7 @@ export function nextMarkdownReference(
   let match: RegExpExecArray | null;
   while ((match = exec(opening))) {
     const image = match[0][0] === '!';
-    const label = bracket(input, match.index + (image ? 1 : 0), true);
+    const label = bracket(input, match.index + (image ? 1 : 0), codeSpanEnds);
     if (!label || input[label.end] === '(') continue;
     const explicit = input[label.end] === '[' ? bracket(input, label.end) : null;
     const name = explicit?.text || label.text;
