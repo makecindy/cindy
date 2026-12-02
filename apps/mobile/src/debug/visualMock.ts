@@ -27,25 +27,52 @@ import { TASK_TAG_COLORS, type TaskTagRequest, type TaskTagResult } from '@cindy
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import { ApiError, type ApiFetchOptions } from '@/api/client';
 import {
+  COMPANION_CLOUD_CAPS_CHANNEL,
+  COMPANION_CLOUD_TARGETS_CHANNEL,
+  COMPANION_CLOUD_VERSION,
+  DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
   DeviceLinkError,
   MACHINE_STATUS_CHANNEL,
+  MODEL_FAVORITES_APPLY,
+  MODEL_FAVORITES_GET,
+  ORCA_EXECUTION_DEVICES_CHANNEL,
   ORCA_WORKER_PERMISSION_PREFERENCE,
   ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE,
   PEER_APP_UPDATE_CHANNEL,
   PEER_APP_UPDATE_VERSION,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
+  TASK_MIGRATION_CHANNEL,
   type DeviceView,
   type LinkAcceptPayload,
   type MachineStatus,
+  type ModelFavoriteMutation,
+  type OrcaExecutionDeviceView,
   type PeerAppUpdateStatus,
+  type RemoteModelFavorite,
   type RemoteResource,
   type RemoteResourceRef,
 } from '@cindy/device-link';
 import type { MobileUser } from '@/auth/AuthContext';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { refreshRemoteProjectAliases, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
-import { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImageDraft, PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, validProjectIcon } from '@cindy/maker-shared/project-alias-sync';
+import { PROJECT_ALIASES_LIST_CHANNEL } from '@cindy/maker-shared/mobile-home';
+import {
+  HOST_PROJECT_SETTINGS_VERSION,
+  PROJECT_AUTO_ICON_CHANNEL,
+  PROJECT_ICON_IMAGE_CHANNEL,
+  isProjectImageDraft,
+  PROJECT_ALIASES_GET_CHANNEL,
+  PROJECT_SETTINGS_SET_CHANNEL,
+  parseProjectDirectories,
+  validProjectIcon,
+  type ProjectDirectory,
+} from '@cindy/maker-shared/project-alias-sync';
+import {
+  SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
+  SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
+  type SyncedProjectOrderMode,
+} from '@cindy/maker-shared/project-order-sync';
 import { MOBILE_VISUAL_MOCK_REALDATA_URL } from '@/config/env';
 import type { DeviceLinkContextValue, DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
 import type {
@@ -389,17 +416,30 @@ export function visualMockDevices(): DeviceView[] {
     .map((device) => ({ ...device, name: renamedDevices.get(device.deviceId) ?? device.name }));
 }
 
+const VISUAL_PROJECT_CREATION_ROOT = '/Users/demo/Projects';
 const visualProjectNames = new Map<string, string>();
 const visualProjectIcons = new Map<string, string>();
 const visualProjectImages = new Map<string, string>();
+const visualProjectDirectories = new Map<string, readonly ProjectDirectory[]>();
 let visualProjectImageRevision = 0;
+let visualProjectCreateSeq = 0;
+let visualProjectOrderMode: SyncedProjectOrderMode = 'activity';
+let visualManualProjectOrder: string[] = [];
+const visualModelFavorites: RemoteModelFavorite[] = [];
+let visualModelFavoriteSeq = 0;
+let visualWorktreeEnabled = false;
+const visualWorktreeBranchPrefs = new Map<string, { sourceBranch: string; revision: number }>();
+let visualWorktreeSuggestSeq = 0;
+
 function visualProjectInfo() {
   return {
     aliases: Array.from(visualProjectNames, ([projectKey, alias]) => ({ projectKey, alias })),
     icons: Object.fromEntries(visualProjectIcons),
+    directories: Object.fromEntries(visualProjectDirectories),
+    creationRoot: VISUAL_PROJECT_CREATION_ROOT,
     platform: 'darwin',
     settingsSupported: true,
-    settingsVersion: 5,
+    settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     ownerStamp: { dataOwnerId: visualMockUser.id, ownerGeneration: 1 },
   };
 }
@@ -783,31 +823,151 @@ async function visualMockInvoke<T = unknown>(
   switch (channel) {
     case PROJECT_ALIASES_GET_CHANNEL:
       return visualProjectInfo() as T;
+    case PROJECT_ALIASES_LIST_CHANNEL:
+      return Array.from(visualProjectNames, ([projectKey, alias]) => ({ projectKey, alias })) as T;
     case PROJECT_AUTO_ICON_CHANNEL:
       return {image:null,source:'',kind:'none',candidate:false} as T;
     case PROJECT_ICON_IMAGE_CHANNEL:
       return (visualProjectImages.get((args[0] as { projectKey: string }).projectKey) ?? null) as T;
     case PROJECT_SETTINGS_SET_CHANNEL: {
-      const request = args[0] as { projectKey: string; field: string; value: string | null | { name?: string; icon?: string | null }; dataOwnerId: string; ownerGeneration: number };
+      const request = args[0] as {
+        create?: boolean;
+        repositoryUrl?: string;
+        projectKey: string;
+        field: string;
+        value: string | null | { name?: string; icon?: string | null; directories?: unknown };
+        dataOwnerId: string;
+        ownerGeneration: number;
+      };
       if (request.dataOwnerId !== visualMockUser.id || request.ownerGeneration !== 1) throw new Error('Project account changed');
-      const changes = request.field === 'profile' ? request.value as { name?: string; icon?: string | null }
+      const changes = request.field === 'profile' ? request.value as { name?: string; icon?: string | null; directories?: unknown }
         : request.field === 'name' ? { name: request.value as string } : { icon: request.value as string | null };
+      let projectKey = request.projectKey;
+      if (request.create && (projectKey === 'local:' || request.repositoryUrl)) {
+        const rawSlug = request.repositoryUrl
+          ? request.repositoryUrl.trim().replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/i, '') ?? ''
+          : (typeof changes.name === 'string' ? changes.name.trim() : '');
+        const folder = rawSlug.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${++visualProjectCreateSeq}`;
+        const baseDir = projectKey === 'local:' ? `${VISUAL_PROJECT_CREATION_ROOT}/${folder}` : projectKey.slice(6);
+        projectKey = `local:${baseDir}`;
+      }
       if ('name' in changes) {
         if (typeof changes.name !== 'string' || changes.name.trim().length > 80) throw new Error('Invalid name');
         const name = changes.name.trim();
-        if (name) visualProjectNames.set(request.projectKey, name); else visualProjectNames.delete(request.projectKey);
+        if (name) visualProjectNames.set(projectKey, name); else visualProjectNames.delete(projectKey);
       }
       if ('icon' in changes) {
         if (isProjectImageDraft(changes.icon)) {
-          visualProjectImages.set(request.projectKey, changes.icon);
+          visualProjectImages.set(projectKey, changes.icon);
           // Valid content address; bytes live only in this mock instance.
-          visualProjectIcons.set(request.projectKey, `cindy-media://blobs/${(++visualProjectImageRevision).toString(16).padStart(64, '0')}.png`);
+          visualProjectIcons.set(projectKey, `cindy-media://blobs/${(++visualProjectImageRevision).toString(16).padStart(64, '0')}.png`);
         } else if (changes.icon === null || validProjectIcon(changes.icon)) {
-          if (changes.icon) visualProjectIcons.set(request.projectKey, changes.icon); else visualProjectIcons.delete(request.projectKey);
-          visualProjectImages.delete(request.projectKey);
+          if (changes.icon) visualProjectIcons.set(projectKey, changes.icon); else visualProjectIcons.delete(projectKey);
+          visualProjectImages.delete(projectKey);
         } else throw new Error('Invalid icon');
       }
-      return visualProjectInfo() as T;
+      if ('directories' in changes && changes.directories !== undefined) {
+        const parsed = parseProjectDirectories(changes.directories);
+        if (parsed === null) throw new Error('Invalid project directories');
+        if (parsed.length > 0) visualProjectDirectories.set(projectKey, parsed);
+        else visualProjectDirectories.delete(projectKey);
+      }
+      return {
+        ...visualProjectInfo(),
+        ...(request.create ? { createdProjectKey: projectKey } : {}),
+      } as T;
+    }
+    case SIDEBAR_GET_PROJECT_ORDER_CHANNEL:
+      return {
+        authoritative: true,
+        available: true,
+        manualProjectOrder: [...visualManualProjectOrder],
+        projectOrder: visualProjectOrderMode,
+        ownerStamp: { dataOwnerId: visualMockUser.id, ownerGeneration: 1 },
+      } as T;
+    case SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL: {
+      const request = (args[0] ?? {}) as { projectOrder?: SyncedProjectOrderMode; manualProjectOrder?: unknown };
+      if (request.projectOrder === 'activity' || request.projectOrder === 'custom') {
+        visualProjectOrderMode = request.projectOrder;
+      }
+      if (Array.isArray(request.manualProjectOrder)) {
+        visualManualProjectOrder = request.manualProjectOrder.filter((item): item is string => typeof item === 'string');
+      }
+      return {
+        authoritative: true,
+        available: true,
+        manualProjectOrder: [...visualManualProjectOrder],
+        projectOrder: visualProjectOrderMode,
+        ownerStamp: { dataOwnerId: visualMockUser.id, ownerGeneration: 1 },
+      } as T;
+    }
+    case MODEL_FAVORITES_GET:
+      return [...visualModelFavorites] as T;
+    case MODEL_FAVORITES_APPLY: {
+      const mutation = args[0] as ModelFavoriteMutation | undefined;
+      if (mutation?.kind === 'add') {
+        visualModelFavorites.push({ ...mutation.item, uid: `visual-fav-${++visualModelFavoriteSeq}` });
+      } else if (mutation?.kind === 'update') {
+        const index = visualModelFavorites.findIndex((item) => item.uid === mutation.expected.uid);
+        if (index >= 0) visualModelFavorites[index] = { ...mutation.item, uid: mutation.expected.uid };
+      } else if (mutation?.kind === 'remove') {
+        const index = visualModelFavorites.findIndex((item) => item.uid === mutation.expected.uid);
+        if (index >= 0) visualModelFavorites.splice(index, 1);
+      }
+      return [...visualModelFavorites] as T;
+    }
+    case DL_SESSION_REFERENCE_CAPABILITY_CHANNEL:
+      return { supported: true, version: 1 } as T;
+    case COMPANION_CLOUD_CAPS_CHANNEL:
+      return { companionCloud: COMPANION_CLOUD_VERSION } as T;
+    case COMPANION_CLOUD_TARGETS_CHANNEL:
+      return visualMockDevices()
+        .filter((device) => !device.isSelf && device.deviceId !== _deviceId && device.online && device.remoteControlEnabled)
+        .map((device) => ({ deviceId: device.deviceId, name: device.name, online: true })) as T;
+    case ORCA_EXECUTION_DEVICES_CHANNEL: {
+      const devices: OrcaExecutionDeviceView[] = visualMockDevices()
+        .filter((device) => !device.isSelf && device.deviceId !== _deviceId && device.online && device.remoteControlEnabled)
+        .map((device) => ({
+          deviceId: device.deviceId,
+          name: device.name,
+          platform: device.platform ?? null,
+          supported: true,
+          supportsAgentDevice: true,
+          supportsModelGroup: true,
+        }));
+      return { devices } as T;
+    }
+    case TASK_MIGRATION_CHANNEL: {
+      const req = (args[0] ?? {}) as { action?: string; sessionId?: string; workingDir?: string | null };
+      const knownProjects = Array.from(new Set(
+        visualMockSessions('all')
+          .filter((session) => session.workspaceKind === 'project')
+          .map((session) => session.workingDir)
+          .filter((dir): dir is string => typeof dir === 'string' && dir.length > 0),
+      ));
+      if (req.action === 'caps') {
+        return {
+          supported: true,
+          deviceId: _deviceId,
+          projects: knownProjects,
+          teamMigration: true,
+          externalTranscripts: true,
+          copyEstimate: true,
+          agents: ['cc', 'codex', 'pi'],
+        } as T;
+      }
+      if (req.action === 'move-project' && req.sessionId) {
+        const workingDir = typeof req.workingDir === 'string' && req.workingDir.trim() ? req.workingDir.trim() : null;
+        const workspaceKind = workingDir ? 'project' : 'dialogue';
+        const next = { ...taskMetaOverrides.get(req.sessionId), workingDir, workspaceKind } as Partial<RemoteSession>;
+        taskMetaOverrides.set(req.sessionId, next);
+        return {
+          supported: true,
+          deviceId: _deviceId,
+          projectMove: { sessionId: req.sessionId, workingDir, workspaceKind },
+        } as T;
+      }
+      return { supported: true, deviceId: _deviceId } as T;
     }
     case 'maker:get-context-usage':
       return UI_MOCK_PI_CONTEXT_USAGE as T;
@@ -883,7 +1043,87 @@ async function visualMockInvoke<T = unknown>(
     case 'model-groups:get':
       return visualPickerModelGroups() as T;
     case 'model-groups:resolve':
-      return visualPickerRouteResolve() as T;
+      return visualPickerRouteResolve(args[0]) as T;
+    case 'maker:set-plan-mode': {
+      const id = String(args[0] ?? '');
+      const enabled = args[1] === true;
+      if (id) {
+        taskMetaOverrides.set(id, { ...taskMetaOverrides.get(id), planModeEnabled: enabled });
+      }
+      return undefined as T;
+    }
+    case 'maker:fork': {
+      const first = args[0];
+      if (first && typeof first === 'object' && (first as { action?: unknown }).action === 'capabilities') {
+        return { forkRequestVersion: 1, historyHandoff: true } as T;
+      }
+      return visualMockSession(typeof first === 'string' ? first : VISUAL_MOCK_SESSION_ID) as T;
+    }
+    case 'maker:get-new-maker-defaults':
+      return { worktreeEnabled: visualWorktreeEnabled } as T;
+    case 'maker:apply-new-maker-worktree-pref': {
+      const input = args[0] as { worktreeEnabled?: unknown } | undefined;
+      if (typeof input?.worktreeEnabled === 'boolean') visualWorktreeEnabled = input.worktreeEnabled;
+      return { worktreeEnabled: visualWorktreeEnabled } as T;
+    }
+    case 'maker:get-new-maker-worktree-branch-pref': {
+      const baseRepo = String((args[0] as { baseRepo?: unknown } | undefined)?.baseRepo ?? '');
+      const pref = visualWorktreeBranchPrefs.get(baseRepo);
+      return (pref ? { baseRepo, ...pref } : null) as T;
+    }
+    case 'maker:apply-new-maker-worktree-branch-pref': {
+      const input = (args[0] ?? {}) as { baseRepo?: unknown; sourceBranch?: unknown };
+      const baseRepo = String(input.baseRepo ?? '');
+      const sourceBranch = String(input.sourceBranch ?? 'main');
+      const next = { sourceBranch, revision: (visualWorktreeBranchPrefs.get(baseRepo)?.revision ?? 0) + 1 };
+      if (baseRepo) visualWorktreeBranchPrefs.set(baseRepo, next);
+      return { baseRepo, ...next } as T;
+    }
+    case 'worktree:detect-cwd': {
+      const cwd = String((args[0] as { cwd?: unknown } | undefined)?.cwd ?? '').trim();
+      const isAbsolute = cwd.startsWith('/') || /^[A-Za-z]:[\\/]/.test(cwd);
+      return {
+        isGitRepo: isAbsolute,
+        isInsideWorktree: false,
+        gitInstalled: true,
+        ...(isAbsolute ? { repoRoot: cwd, currentBranch: 'main' } : {}),
+        supportsRecoveryKeyDiscard: true,
+      } as T;
+    }
+    case 'worktree:list-branches':
+      return { branches: ['main', 'feat/mobile-worktree', 'release/mobile'], current: 'main' } as T;
+    case 'worktree:suggest-name':
+      return { name: `demo-worktree-${++visualWorktreeSuggestSeq}` } as T;
+    case 'worktree:create': {
+      const req = (args[0] ?? {}) as {
+        sessionId?: string;
+        baseRepo?: string;
+        name?: string;
+        sourceBranch?: string;
+        recoveryKey?: string;
+      };
+      const name = String(req.name ?? `demo-worktree-${++visualWorktreeSuggestSeq}`);
+      const baseRepo = String(req.baseRepo ?? '/repo/xdt-maker');
+      const sourceBranch = String(req.sourceBranch ?? 'main');
+      return {
+        ok: true,
+        meta: {
+          sessionId: String(req.sessionId ?? VISUAL_MOCK_SESSION_ID),
+          name,
+          path: `${baseRepo}/.cindy-worktrees/${name}`,
+          baseRepo,
+          branch: `cindy/${name}`,
+          sourceBranch,
+          createdAt: ISO_NOW,
+          ...(req.recoveryKey ? { recoveryKey: req.recoveryKey } : {}),
+        },
+      } as T;
+    }
+    case 'worktree:discard-precreated':
+    case 'worktree:cancel-precreated':
+      return { discarded: true, branchDeleted: true } as T;
+    case 'worktree:removal-preview':
+      return { hasWorktree: false, dirty: false } as T;
     case 'maker:list-plugin-engines':
       return visualPickerPluginEngines() as T;
     case 'maker:get-plugin-engine-usage':
@@ -1015,10 +1255,18 @@ async function visualMockInvoke<T = unknown>(
       return visualMockScheduleTemplates() as T;
     case 'file-browser:remote-op':
       return handleVisualMockFileBrowser(args[0]) as T;
-    case 'fs:list-dir':
-      return visualMockDirectory() as T;
-    case 'fs:stat-path':
-      return { kind: 'dir', resolvedPath: '/repo/xdt-maker' } satisfies RemotePathStatResult as T;
+    case 'fs:list-dir': {
+      const req = (args[0] ?? {}) as { path?: string; showHidden?: boolean };
+      return visualMockDirectory(req.path, req.showHidden === true) as T;
+    }
+    case 'fs:stat-path': {
+      const req = (args[0] ?? {}) as { path?: string };
+      return visualMockStatPath(req.path) as T;
+    }
+    case 'fs:mkdir-p': {
+      const req = (args[0] ?? {}) as { path?: string };
+      return { resolvedPath: normalizeVisualPosixPath(req.path ?? '/repo/xdt-maker') } as T;
+    }
     case 'text-file:read-preview': {
       const path = String((args[0] as { filePath?: string })?.filePath ?? "");
       const fixture = attachmentPreviewFixture(
@@ -1611,6 +1859,7 @@ function visualMockCapabilities(): unknown {
       },
     ],
     hasFastMode: true,
+    planMode: { supported: true },
     effortLevels: [
       { id: 'low', displayName: 'Low' },
       { id: 'medium', displayName: 'Medium' },
@@ -1622,10 +1871,33 @@ function visualMockCapabilities(): unknown {
       { id: 'acceptEdits', displayName: 'Accept Edits' },
       { id: 'auto', displayName: 'Auto Approval' },
       { id: 'bypassPermissions', displayName: 'Full Access' },
-      { id: 'plan', displayName: 'Plan' },
     ],
-    // 模拟电脑支持协同：+ 面板里的「协同模式」表单可以直接看，不显示「版本过旧」。
+    // 对齐 apps/desktop/src/main/maker-ipc/register.ts (maker:get-capabilities) 当前桌面端能力位，
+    // 避免 --mock 模拟器落入旧桌面降级路径。
+    supportsSessionAgentSwitch: true,
+    supportsModelWindowSwitchGuard: true,
+    supportsSessionAgentSwitchCas: true,
+    supportsRemoteModelWindowRebuild: true,
+    supportsQueueHeadRetry: true,
     supportsOrcaWorkerPermissionMode: true,
+    supportsOrcaWorkerUpdate: true,
+    supportsDeferredOrcaUiAssignment: true,
+    supportsOrcaWorkerAgentDevice: true,
+    supportsOrcaWorkerModelGroup: true,
+    supportsSideChatChildId: true,
+    supportsOrcaAgentRelocation: true,
+    supportsOrcaRemoteWorkerAgentRelocation: true,
+    supportsScheduleIntervalNullClear: true,
+    supportsSchedulePreRunHook: true,
+    supportsScheduleDesktopNotification: true,
+    supportsScheduleModelSelection: true,
+    supportsScheduleAgentDeviceSelection: true,
+    supportsSchedulePrTrigger: true,
+    supportsScheduleWebhookTrigger: true,
+    supportsSchedulePluginEventTrigger: true,
+    supportsScheduleWebhookMaxRuns: true,
+    supportsScheduleModelGroup: true,
+    supportsRemoteScheduleDirectoryCheck: true,
   };
 }
 
@@ -1800,11 +2072,26 @@ function visualMockScheduleTemplates(): ReturnType<MobileMakerTransport['schedul
   ];
 }
 
+const VISUAL_MOCK_FILE_BROWSER_CAPS = {
+  ok: true,
+  gzip: true,
+  showIgnoredDirs: true,
+  completeDirectoryListing: true,
+  fileRead: true,
+  dirExport: true,
+  folderAttachment: true,
+} as const satisfies FileBrowserCapsResult & {
+  showIgnoredDirs: boolean;
+  fileRead: boolean;
+  dirExport: boolean;
+  folderAttachment: boolean;
+};
+
 function handleVisualMockFileBrowser(input: unknown): unknown {
   const op = input && typeof input === 'object' && 'op' in input ? String(input.op) : '';
   const shared = sharedUiMockFiles(input);
   if (shared !== undefined) return shared;
-  if (op === 'caps') return { ok: true, gzip: true, fileRead: true } satisfies FileBrowserCapsResult & { fileRead: boolean };
+  if (op === 'caps') return { ...VISUAL_MOCK_FILE_BROWSER_CAPS };
   // Reuse the synthetic PDF bytes so the multi-file browser can exercise the real reader.
   if (op === 'fileUrl' && (input as { relPath?: string }).relPath === 'quarterly-report.pdf')
     return { ok: true, url: 'xdt-file://open?path=%2Fattachment-preview%2Fsample.pdf' };
@@ -1852,7 +2139,7 @@ function sharedUiMockFiles(input: unknown): unknown {
   if (!project) return undefined; // Keep the existing media/Markdown regression fixtures.
   const relPath = String(request.relPath ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
   const paths = Object.keys(project.files).sort();
-  if (request.op === 'caps') return { ok: true, completeDirectoryListing: true } satisfies FileBrowserCapsResult;
+  if (request.op === 'caps') return { ...VISUAL_MOCK_FILE_BROWSER_CAPS };
   if (request.op === 'listAllFiles') {
     const cap = typeof request.cap === 'number' && request.cap > 0 ? request.cap : paths.length;
     return { files: paths.slice(0, cap), truncated: paths.length > cap, elapsedMs: 0 } satisfies FileBrowserListAllFilesResult;
@@ -1889,18 +2176,70 @@ function sharedUiMockFiles(input: unknown): unknown {
   return { ok: false, message: 'Unsupported demo file operation.' };
 }
 
-function visualMockDirectory(): RemoteDirectoryListResult {
-  return {
-    resolvedPath: '/repo/xdt-maker',
-    parent: '/repo',
-    entries: [
-      { kind: 'dir', name: 'apps', path: '/repo/xdt-maker/apps' },
-      { kind: 'dir', name: 'packages', path: '/repo/xdt-maker/packages' },
-      { kind: 'file', name: 'README.md', path: '/repo/xdt-maker/README.md' },
-      { kind: 'file', name: 'visual-report.md', path: '/repo/xdt-maker/visual-report.md' },
-      { kind: 'file', name: 'demo.mp4', path: '/repo/xdt-maker/demo.mp4' },
-    ],
-  };
+function normalizeVisualPosixPath(raw: string): string {
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (!cleaned || cleaned === '~') return '/repo/xdt-maker';
+  return cleaned.length > 1 ? cleaned.replace(/\/$/, '') : cleaned;
+}
+
+const VISUAL_MOCK_DIR_TREE: Record<string, Array<{ kind: 'dir' | 'file'; name: string }>> = {
+  '/': [
+    { kind: 'dir', name: 'Users' },
+    { kind: 'dir', name: 'repo' },
+  ],
+  '/Users': [{ kind: 'dir', name: 'demo' }],
+  '/Users/demo': [{ kind: 'dir', name: 'Projects' }],
+  '/Users/demo/Projects': [
+    { kind: 'dir', name: 'cindy-demo' },
+    { kind: 'dir', name: 'design-system' },
+    { kind: 'dir', name: 'orbit-garden-zh' },
+    { kind: 'dir', name: 'orbit-garden-en' },
+  ],
+  '/repo': [{ kind: 'dir', name: 'xdt-maker' }],
+  '/repo/xdt-maker': [
+    { kind: 'dir', name: '.git' },
+    { kind: 'dir', name: 'apps' },
+    { kind: 'dir', name: 'packages' },
+    { kind: 'file', name: 'README.md' },
+    { kind: 'file', name: 'visual-report.md' },
+    { kind: 'file', name: 'demo.mp4' },
+  ],
+  '/repo/xdt-maker/apps': [
+    { kind: 'dir', name: 'desktop' },
+    { kind: 'dir', name: 'mobile' },
+  ],
+  '/repo/xdt-maker/packages': [
+    { kind: 'dir', name: 'device-link' },
+    { kind: 'dir', name: 'maker-core' },
+    { kind: 'dir', name: 'maker-shared' },
+  ],
+};
+
+function visualMockDirectory(requestedPath?: string, showHidden = false): RemoteDirectoryListResult {
+  const resolvedPath = normalizeVisualPosixPath(requestedPath ?? '/repo/xdt-maker');
+  const slash = resolvedPath.lastIndexOf('/');
+  const parent = resolvedPath === '/' ? null : (slash <= 0 ? '/' : resolvedPath.slice(0, slash));
+  const rawEntries = VISUAL_MOCK_DIR_TREE[resolvedPath] ?? [];
+  const entries = rawEntries
+    .filter((entry) => showHidden || !entry.name.startsWith('.'))
+    .map((entry) => ({
+      kind: entry.kind,
+      name: entry.name,
+      path: resolvedPath === '/' ? `/${entry.name}` : `${resolvedPath}/${entry.name}`,
+    }));
+  return { resolvedPath, parent, entries };
+}
+
+function visualMockStatPath(requestedPath?: string): RemotePathStatResult {
+  const resolvedPath = normalizeVisualPosixPath(requestedPath ?? '/repo/xdt-maker');
+  if (Object.hasOwn(VISUAL_MOCK_DIR_TREE, resolvedPath)) {
+    return { kind: 'dir', resolvedPath };
+  }
+  const slash = resolvedPath.lastIndexOf('/');
+  const parent = slash <= 0 ? '/' : resolvedPath.slice(0, slash);
+  const name = resolvedPath.slice(slash + 1);
+  const hit = VISUAL_MOCK_DIR_TREE[parent]?.find((entry) => entry.name === name);
+  return { kind: hit?.kind ?? 'dir', resolvedPath };
 }
 
 function visualMockFileBrowserEntries() {

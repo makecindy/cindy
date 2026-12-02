@@ -35,6 +35,7 @@ import { readProjectIcons, setProjectIcon } from './projectIconStore.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from './appSessionState.js';
 import { normalizeProjectKey } from '../shared/projectKeys.js';
 import {
+  HOST_PROJECT_SETTINGS_VERSION,
   validProjectIcon,
   type HostProjectAliasesSnapshot,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -68,7 +69,7 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
       Object.entries(readProjectIcons()).filter(([key]) => !key.startsWith('device:')),
     ),
     settingsSupported: true,
-    settingsVersion: 7,
+    settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
     directories: readProjectDirectories(),
     platform: process.platform,

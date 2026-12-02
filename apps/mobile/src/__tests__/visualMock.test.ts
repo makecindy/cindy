@@ -368,9 +368,17 @@ it('round-trips project profiles and changes image identity on replacement', asy
   const save = (icon: string | null) => link.invoke<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>(mock.VISUAL_MOCK_DEVICE_ID, contracts.PROJECT_SETTINGS_SET_CHANNEL, [{projectKey, field: 'profile', value: {name: 'Cindy', icon}, ...initial.ownerStamp}]);
   const first = await save('data:image/png;base64,AAAA');
   const second = await save('data:image/png;base64,BBBB');
-  expect(contracts.parseHostProjectAliasesSnapshot(second)?.settingsVersion).toBe(5);
+  expect(contracts.parseHostProjectAliasesSnapshot(second)?.settingsVersion).toBe(contracts.HOST_PROJECT_SETTINGS_VERSION);
+  expect(second.creationRoot).toBe('/Users/demo/Projects');
   expect(second.icons?.[projectKey]).not.toBe(first.icons?.[projectKey]);
   expect(second.aliases).toContainEqual({projectKey, alias: 'Cindy'});
+  const created = await link.invoke<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>(
+    mock.VISUAL_MOCK_DEVICE_ID,
+    contracts.PROJECT_SETTINGS_SET_CHANNEL,
+    [{ create: true, projectKey: 'local:', field: 'profile', value: { name: 'Alpha', directories: [{ path: '/repo/xdt-maker/packages', access: 'write' }] }, ...initial.ownerStamp }],
+  );
+  expect(created.createdProjectKey).toBe('local:/Users/demo/Projects/Alpha');
+  expect(created.directories?.['local:/Users/demo/Projects/Alpha']).toEqual([{ path: '/repo/xdt-maker/packages', access: 'write' }]);
   expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, contracts.PROJECT_ICON_IMAGE_CHANNEL, [{projectKey}])).toBe('data:image/png;base64,BBBB');
   await save(null);
   expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, contracts.PROJECT_ICON_IMAGE_CHANNEL, [{projectKey}])).toBe(null);
@@ -497,4 +505,129 @@ it('applies archive overrides consistently to shared and synthetic mock fixtures
   const archived = await request<RemoteSession[]>('local-db:sessions:list', ['archived']);
   expect(active.some(item => item.id === 'session-orca-lead' || item.id === 'session-primary')).toBe(false);
   expect(archived.map(item => item.id)).toEqual(expect.arrayContaining(['session-orca-lead', 'session-primary']));
+});
+
+/* 测试价值（--mock 模拟器能力版本与真机桌面端协议对齐，2026-12-02）
+ * - 生产入口与可观察结果：经 createVisualMockDeviceLinkContext().invoke 与移动端真实解析器
+ *   （normalizeMobileAgentCapabilities、resolveWorktreeEligibility、companionCloudCapsVersion、
+ *   parseOrcaExecutionDevices、parseModelFavorites、parseSyncedProjectOrderSnapshot、parseHostProjectAliases）
+ *   验证模拟电脑返回当前桌面端能力版本与探测通道，不触发旧版降级或「桌面端版本过旧」。
+ * - Bug／规则依据：docs/dev-rules/ui-mock-data.md（模拟数据走真实 wire 形状）；回归：模拟电脑曾写死
+ *   settingsVersion=5、缺 planMode 与多项 supports* 能力位、未实现 worktree/迁移/云伙伴/收藏/目录钻取等通道。
+ * - 现有覆盖缺口：此前 visualMock.test.ts 仅断言旧版 settingsVersion=5 与文件浏览 gzip=true，未覆盖上述能力对齐。
+ * - 最小失败输入：调用 maker:get-capabilities / worktree:detect-cwd / file-browser caps / task-migration caps /
+ *   companion-cloud caps / model-favorites / fs:list-dir 任一路径触发旧端降级或抛错。
+ * - tier: unit（纯内存模拟，无 I/O 或子进程）。
+ */
+it('advertises current desktop capabilities and protocol versions across mock channels', async () => {
+  const mock = await import('@/debug/visualMock');
+  const {
+    COMPANION_CLOUD_CAPS_CHANNEL,
+    COMPANION_CLOUD_VERSION,
+    DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
+    MODEL_FAVORITES_APPLY,
+    MODEL_FAVORITES_GET,
+    ORCA_EXECUTION_DEVICES_CHANNEL,
+    TASK_MIGRATION_CHANNEL,
+    companionCloudCapsVersion,
+    parseModelFavorites,
+  } = await import('@cindy/device-link');
+  const { normalizeMobileAgentCapabilities } = await import('@cindy/maker-shared/agent-capabilities');
+  const { PROJECT_ALIASES_LIST_CHANNEL, parseHostProjectAliases } = await import('@cindy/maker-shared/mobile-home');
+  const { SIDEBAR_GET_PROJECT_ORDER_CHANNEL, parseSyncedProjectOrderSnapshot } = await import('@cindy/maker-shared/project-order-sync');
+  const { resolveWorktreeEligibility } = await import('@/session/newSessionWorktree');
+  const { parseOrcaExecutionDevices } = await import('@/session/orcaTeam');
+
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+
+  // Agent capabilities: modern first-class planMode and all desktop supports* flags.
+  const caps = normalizeMobileAgentCapabilities(await invoke('maker:get-capabilities', ['claude-code']));
+  expect(caps).toMatchObject({
+    hasFastMode: true,
+    planModeSupported: true,
+    supportsSessionAgentSwitch: true,
+    supportsModelWindowSwitchGuard: true,
+    supportsRemoteModelWindowRebuild: true,
+    supportsOrcaWorkerPermissionMode: true,
+    supportsOrcaWorkerUpdate: true,
+    supportsOrcaWorkerAgentDevice: true,
+    supportsOrcaWorkerModelGroup: true,
+    supportsSideChatChildId: true,
+    supportsOrcaAgentRelocation: true,
+    supportsOrcaRemoteWorkerAgentRelocation: true,
+    supportsScheduleAgentDeviceSelection: true,
+    supportsScheduleModelGroup: true,
+    supportsScheduleDesktopNotification: true,
+  });
+  expect(caps?.permissionModes.some((mode) => mode.id === 'plan')).toBe(false);
+
+  // Worktree eligibility must not degrade to legacy 'unsupported'.
+  const worktreeDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
+    'worktree:detect-cwd',
+    [{ cwd: '/Users/demo/Projects/orbit-garden-zh' }],
+  );
+  expect(resolveWorktreeEligibility(worktreeDetect, '/Users/demo/Projects/orbit-garden-zh')).toEqual({
+    status: 'eligible',
+    baseRepo: '/Users/demo/Projects/orbit-garden-zh',
+    sourceBranch: 'main',
+  });
+
+  // File browser caps match current desktop on both regular and showcase projects.
+  for (const workdir of ['/Users/demo/Projects/cindy-demo', '/Users/demo/Projects/orbit-garden-zh']) {
+    expect(await invoke('file-browser:remote-op', [{ workdir, op: 'caps' }])).toEqual({
+      ok: true,
+      gzip: true,
+      showIgnoredDirs: true,
+      completeDirectoryListing: true,
+      fileRead: true,
+      dirExport: true,
+      folderAttachment: true,
+    });
+  }
+
+  // Capability-probed remote channels do not fall through to legacy/unsupported defaults.
+  expect(await invoke(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL)).toEqual({ supported: true, version: 1 });
+  expect(await invoke('maker:fork', [{ action: 'capabilities' }])).toEqual({ forkRequestVersion: 1, historyHandoff: true });
+  expect(await invoke('model-groups:resolve', [{ existingSession: true }])).toMatchObject({
+    supportsDeferredSessionSelection: true,
+  });
+  const migrationCaps = await invoke<{ supported?: boolean; teamMigration?: boolean; externalTranscripts?: boolean; copyEstimate?: boolean; projects?: string[] }>(
+    TASK_MIGRATION_CHANNEL,
+    [{ action: 'caps' }],
+  );
+  expect(migrationCaps).toMatchObject({
+    supported: true,
+    teamMigration: true,
+    externalTranscripts: true,
+    copyEstimate: true,
+  });
+  expect(migrationCaps.projects?.length).toBeGreaterThan(0);
+  expect(migrationCaps.projects?.some((dir) => dir.includes('/dialogues/'))).toBe(false);
+  expect(companionCloudCapsVersion(await invoke(COMPANION_CLOUD_CAPS_CHANNEL))).toBe(COMPANION_CLOUD_VERSION);
+  const execDevices = parseOrcaExecutionDevices(await invoke(ORCA_EXECUTION_DEVICES_CHANNEL));
+  expect(execDevices.length).toBeGreaterThan(0);
+  expect(execDevices.every((device) => device.supported && device.supportsAgentDevice && device.supportsModelGroup)).toBe(true);
+
+  // Typed list/snapshot channels satisfy strict parsers instead of returning {}.
+  expect(parseModelFavorites(await invoke(MODEL_FAVORITES_GET))).toEqual([]);
+  const addedFavs = parseModelFavorites(await invoke(MODEL_FAVORITES_APPLY, [{
+    kind: 'add',
+    item: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5', agent: 'cc', effort: 'high' },
+  }]));
+  expect(addedFavs).toHaveLength(1);
+  expect(parseSyncedProjectOrderSnapshot(await invoke(SIDEBAR_GET_PROJECT_ORDER_CHANNEL))).toMatchObject({
+    authoritative: true,
+    available: true,
+  });
+  expect(parseHostProjectAliases(mock.VISUAL_MOCK_DEVICE_ID, await invoke(PROJECT_ALIASES_LIST_CHANNEL))).toBeInstanceOf(Map);
+
+  // Path-aware fs:list-dir supports drilling into subdirectories and returning to parent.
+  const appsDir = await invoke<import('@/device-link/mobileMakerTransport').RemoteDirectoryListResult>(
+    'fs:list-dir',
+    [{ path: '/repo/xdt-maker/apps' }],
+  );
+  expect(appsDir.resolvedPath).toBe('/repo/xdt-maker/apps');
+  expect(appsDir.parent).toBe('/repo/xdt-maker');
+  expect(appsDir.entries.map((entry) => entry.name)).toEqual(['desktop', 'mobile']);
 });

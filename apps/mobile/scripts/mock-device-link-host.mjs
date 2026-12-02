@@ -328,6 +328,8 @@ async function handleInvoke(controllerId, channel, args) {
       return patchAndBroadcast(String(args[0] ?? sessionId), { effort: String(args[1] ?? '') });
     case 'maker:set-permission-mode':
       return patchAndBroadcast(String(args[0] ?? sessionId), { permissionMode: String(args[1] ?? '') });
+    case 'maker:set-plan-mode':
+      return patchAndBroadcast(String(args[0] ?? sessionId), { planModeEnabled: args[1] === true });
     case 'maker:set-fast-mode':
       return patchAndBroadcast(String(args[0] ?? sessionId), { fastMode: args[1] === true });
     case 'maker:set-extra-dirs':
@@ -336,7 +338,12 @@ async function handleInvoke(controllerId, channel, args) {
     case 'maker:get-context-usage':
       return { contextTokens: 12_000, maxContextTokens: 200_000, percent: 0.06 };
     case 'maker:fork':
+      if (args[0] && typeof args[0] === 'object' && args[0].action === 'capabilities') {
+        return { forkRequestVersion: 1, historyHandoff: true };
+      }
       return forkSession(String(args[0] ?? sessionId));
+    case 'maker:input:session-reference-capability':
+      return { supported: true, version: 1 };
     case 'maker:rewind:preview':
       return { canRewind: true, filesChanged: [], insertions: 0, deletions: 0 };
     case 'maker:rewind:commit':
@@ -362,7 +369,10 @@ async function handleInvoke(controllerId, channel, args) {
     case 'worktree:create':
       return createMockWorktree(args[0]);
     case 'worktree:discard-precreated':
+    case 'worktree:cancel-precreated':
       return discardMockPrecreatedWorktree(args[0]);
+    case 'worktree:removal-preview':
+      return { hasWorktree: false, dirty: false };
     case 'text-file:read-preview':
       return readTextFilePreview(args[0]?.filePath);
     case 'maker:schedule:list':
@@ -1548,6 +1558,33 @@ function createSession(opts = {}) {
 }
 
 function agentCapabilities(agentKind) {
+  const hostFlags = {
+    planMode: { supported: true },
+    supportsSessionAgentSwitch: true,
+    supportsModelWindowSwitchGuard: true,
+    supportsSessionAgentSwitchCas: true,
+    supportsRemoteModelWindowRebuild: true,
+    supportsQueueHeadRetry: true,
+    supportsOrcaWorkerPermissionMode: true,
+    supportsOrcaWorkerUpdate: true,
+    supportsDeferredOrcaUiAssignment: true,
+    supportsOrcaWorkerAgentDevice: true,
+    supportsOrcaWorkerModelGroup: true,
+    supportsSideChatChildId: true,
+    supportsOrcaAgentRelocation: true,
+    supportsOrcaRemoteWorkerAgentRelocation: true,
+    supportsScheduleIntervalNullClear: true,
+    supportsSchedulePreRunHook: true,
+    supportsScheduleDesktopNotification: true,
+    supportsScheduleModelSelection: true,
+    supportsScheduleAgentDeviceSelection: true,
+    supportsSchedulePrTrigger: true,
+    supportsScheduleWebhookTrigger: true,
+    supportsSchedulePluginEventTrigger: true,
+    supportsScheduleWebhookMaxRuns: true,
+    supportsScheduleModelGroup: true,
+    supportsRemoteScheduleDirectoryCheck: true,
+  };
   if (agentKind === 'codex') {
     return {
       availableModels: [{
@@ -1568,7 +1605,7 @@ function agentCapabilities(agentKind) {
         { id: 'ask', displayName: 'Ask' },
         { id: 'acceptEdits', displayName: 'Accept Edits' },
       ],
-      supportsSessionAgentSwitch: true,
+      ...hostFlags,
     };
   }
   return {
@@ -1601,9 +1638,10 @@ function agentCapabilities(agentKind) {
     permissionModes: [
       { id: 'ask', displayName: 'Ask' },
       { id: 'acceptEdits', displayName: 'Accept Edits' },
-      { id: 'plan', displayName: 'Plan' },
+      { id: 'auto', displayName: 'Auto Approval' },
+      { id: 'bypassPermissions', displayName: 'Full Access' },
     ],
-    supportsSessionAgentSwitch: true,
+    ...hostFlags,
   };
 }
 
