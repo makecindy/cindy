@@ -2344,6 +2344,43 @@ describe('owner-only subscription identity', () => {
     expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(false);
   });
 
+  // Unit, #12052: losing the native cache made a fallback reply overwrite a
+  // same-account success. Exercise the refresh and both catalog projections.
+  it.each(['confirmed contraction', 'confirmed empty'])(
+    'keeps the last display catalog through a missing-cache contraction until %s', async outcome => {
+      h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+      h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }, { id: 'gpt-6.2-sol' }, { id: 'gpt-6.2-astra' }], nextCursor: null });
+      await refreshSubscriptionPool('openai');
+      await refreshSubscriptionPoolCodexModels();
+      const saved = [...h.savedModelFiles.values()];
+      expect(saved).toHaveLength(1);
+      const savedAt = JSON.parse(saved[0]).confirmedAt;
+      h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+      h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }], nextCursor: null });
+      for (let attempt = 0; attempt < 2; attempt++) await refreshSubscriptionPoolCodexModels(true);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra']);
+      expect(readSubscriptionPoolCodexModels()?.map(model => model.id)).toEqual(['legacy']);
+      expect(readSubscriptionPoolCodexModels('openai', { includeBoundAccounts: true })?.map(model => model.id))
+        .toEqual(['legacy']);
+      expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(true);
+      expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
+      expect([...h.savedModelFiles.values()]).toEqual(saved);
+
+      if (outcome === 'confirmed empty') h.rpc.mockResolvedValue({ data: [], nextCursor: null });
+      if (outcome === 'confirmed contraction') {
+        h.modelCacheRead.mockResolvedValue(JSON.stringify({
+          models: [{ slug: 'legacy', supported_in_api: true, visibility: 'list' }],
+        }));
+      }
+      await refreshSubscriptionPoolCodexModels(true);
+      expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(false);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(outcome === 'confirmed empty' ? [] : ['legacy']);
+      expect([...h.savedModelFiles.values()]).not.toEqual(saved);
+    },
+  );
+
   // Unit regression: a restart followed by a slow RPC used to hide a verified model
   // until the request finished. Assert the published directory while the real refresh is pending.
   it('publishes the same-workspace disk snapshot before discovery finishes', async () => {
