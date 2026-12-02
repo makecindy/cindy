@@ -86,7 +86,8 @@ it.each([
   const slot = (id: string, accountKey: string | undefined, left: number, updatedAt: number, windowMinutes = 300): SubscriptionAccountView => ({
     ...account(id, 0, HOUR), accountKey,
     usage: { codex: { credits: null, buckets: { codex: {
-      limitId: 'codex', limitName: null, updatedAt, primary: { usedPercent: 100 - left, windowMinutes, resetsAt: reset }, secondary: null,
+      limitId: 'codex', limitName: null, updatedAt, primary: { usedPercent: 100 - left, windowMinutes, resetsAt: reset },
+      secondary: id === 'one' ? { usedPercent: 10, windowMinutes: 10080, resetsAt: reset + 86400 } : null,
     } } } },
   });
   const pool = (...accounts: SubscriptionAccountView[]): SubscriptionPoolView => ({

@@ -11,6 +11,9 @@ function windowKey(accountKey: string, bucket: string, slot: string, value: Wind
 /** Resolve repeated owner-verified windows before applying the ordinary per-model bucket rules. */
 export function verifiedCodexQuota(pools: Iterable<SubscriptionPoolView>) {
   const readings = new Map<string, { at: number; window: Window }>();
+  // A partial reply can omit one slot. Only complete it when a matching
+  // observed window has one unambiguous companion in the verified pool.
+  const companions = new Map<string, string | null>();
   for (const pool of pools) {
     for (const account of pool.accounts) {
       if (!account.accountKey || account.paused) continue;
@@ -19,6 +22,13 @@ export function verifiedCodexQuota(pools: Iterable<SubscriptionPoolView>) {
           const window = bucket[slot];
           if (!window || window.usedPercent == null) continue;
           const id = windowKey(account.accountKey, key, slot, window);
+          const otherSlot = slot === 'primary' ? 'secondary' : 'primary';
+          const other = bucket[otherSlot];
+          if (other && other.usedPercent != null) {
+            const otherId = windowKey(account.accountKey, key, otherSlot, other);
+            if (!companions.has(id)) companions.set(id, otherId);
+            else if (companions.get(id) !== otherId) companions.set(id, null);
+          }
           const known = readings.get(id);
           const at = bucket.updatedAt ?? 0;
           if (!known || at > known.at) readings.set(id, { at, window });
@@ -34,8 +44,14 @@ export function verifiedCodexQuota(pools: Iterable<SubscriptionPoolView>) {
       for (const slot of ['primary', 'secondary'] as const) {
         const window = bucket[slot];
         if (!window) continue;
-        const latest = readings.get(windowKey(account.accountKey, key, slot, window));
+        const id = windowKey(account.accountKey, key, slot, window);
+        const latest = readings.get(id);
         if (latest && latest.window !== window) buckets[key] = { ...buckets[key]!, [slot]: latest.window };
+        const otherSlot = slot === 'primary' ? 'secondary' : 'primary';
+        const companion = companions.get(id);
+        if (!bucket[otherSlot] && companion) {
+          buckets[key] = { ...buckets[key]!, [otherSlot]: readings.get(companion)!.window };
+        }
       }
     }
     return { ...account, usage: { ...account.usage, codex: { ...codex, buckets } } };
