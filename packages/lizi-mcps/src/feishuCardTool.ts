@@ -23,7 +23,7 @@ const input = z.strictObject({
 export type FeishuCardToolInput = z.infer<typeof input>;
 export function registerFeishuCardTool(registry: FeishuBotToolRegistry, run: (v: FeishuCardToolInput) => Promise<unknown>) {
   registry.register({ name: 'task_card', category: 'bot', inputShape: input.shape,
-    description: '给本轮飞书会话发卡，桌面普通任务可发给已绑定的机器人主人。展示、链接、独立或可重复按钮、具名表单可组合。流式先 create(streaming=true)，再 stream、close，关闭成功后 update 同一卡片添加表单。默认本轮应答人，提交作为原任务普通输入。',
+    description: '仅向本轮飞书会话发卡；桌面任务仅在用户要求发到其飞书时，发给已绑定的机器人主人。其他 IM 会话调用会被拒绝。需要对方点选、填写表单或用户明确要求卡片时才用；普通回复、进度和通知直接发文字。展示、链接、独立或可重复按钮、具名表单可组合。流式先 create(streaming=true)，再 stream、close，关闭成功后 update 同一卡片添加表单。默认本轮应答人，提交作为原任务普通输入。',
     handler: async args => {
       try { return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data: await run(args) }) }] }; }
       catch (err) {
