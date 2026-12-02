@@ -50,7 +50,14 @@ export default {
     lists: { about: '#10188: typed/restored composer lists keep each marker beside its mixed-direction item' },
     orca: { about: '#10188: expanded Lead/Worker messages retain per-paragraph direction and original text' },
     context: { about: '#10188: attached IM replies, thread messages and group background retain paragraph direction' },
-    'long-inline-code': { about: '#11312: unbroken inline-code tokens wrap inside the bubble instead of overflowing it' },
+    'long-inline-code': {
+      about: '#11312/#11631: unbroken inline-code tokens wrap inside the assistant bubble instead of overflowing it',
+      // The narrow column is the size #11631 reports: the long service name only
+      // exceeds the content width at 420 px (100px past the 388px column; inside
+      // it at 760). Pinned on the case so `--changed`, which runs every case,
+      // covers that size. The #11312 paragraphs overflow at both sizes.
+      viewport: { width: 420, height: 900 },
+    },
   },
   async check(page, ui) {
     const rtl = 'سلام، فایل index.html با API 123 آماده است.';

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MarkdownRenderer } from '../../../src/renderer/components/chat/MarkdownRenderer';
+import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '../../../src/renderer/cindy-brain/PluginUiContributions';
@@ -111,7 +112,15 @@ function LongInlineCodeFixture() {
     `这一段里有一个名字比消息列还长：${[...serviceNames.slice(0, 5), longServiceName].map((name) => `\`${name}\``).join('、')}。`,
   ].join('\n');
   return <main className="p-4" data-ui-page-subject>
-    <section data-testid="long-inline"><MarkdownRenderer content={content} workingDir="" allowPrivilegedLinks={false} /></section>
+    {/* #11631 review: render through the real AssistantMessage, which defaults
+        allowPrivilegedLinks=true — plain inline code then goes through
+        InlineCodeWithTarget, the branch assistant replies actually use. Calling
+        MarkdownRenderer with allowPrivilegedLinks={false} exercised the other
+        <code> branch, so the real one could lose the wrap class unnoticed. */}
+    <section data-testid="long-inline"><AssistantMessage
+      pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      content={content} workingDir="" currentSessionId="fixture-bidi"
+      messageClientId="long-inline-code" agentKind="cc" /></section>
   </main>;
 }
 
