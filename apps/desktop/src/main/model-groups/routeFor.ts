@@ -2,6 +2,7 @@
  * 选中的路线此刻实际要走哪条路线。纯函数：新任务解析(resolver.ts)与撞配额时的提议(switchOffer.ts)共用。
  */
 import {
+  expandMergedSources,
   findModelGroupRoute,
   modelGroupHoursMatch,
   type ModelGroupAppliedException,
@@ -53,5 +54,7 @@ export function modelGroupRouteFor(
   if (!base) return { outcome: 'missing', groupName: '' };
   const date = new Date(now);
   const { route, via } = followHours(base, config, { hour: date.getHours(), day: date.getDay() });
-  return { outcome: 'found', groupName: base.name, route, via };
+  // 供应商路由在某个模型上的展开：说明里写那条供应商路由的名字(用户认识的是它)，模型名另有一栏。
+  // 引用合并的供应商的那几行在这里换成真实成员：解析、换来源、任务中途重评拿到的都是同一份展开后的路线。
+  return { outcome: 'found', groupName: base.parent?.name ?? base.name, route: expandMergedSources(route, config), via };
 }

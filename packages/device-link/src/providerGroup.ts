@@ -8,6 +8,8 @@
  * 旧版电脑回 `CHANNEL_NOT_ALLOWED`，控制端当作那台没有组。
  */
 export const PROVIDER_GROUP_REMOTE_CHANNEL = 'provider-group:remote';
+/** Empty directory invalidation, without local provider or group identifiers. */
+export const PROVIDER_GROUP_CHANGED_CHANNEL = 'provider-group:changed';
 
 /**
  * 同账号电脑读的 `maker:provider:list` 里，每个允许被远程调用的供应商带上这台电脑上用它正在运行一轮的

@@ -30,8 +30,10 @@ import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
 import {
   getPluginMarketService as service,
+  type PluginIdleUpgradeRuntimeConfig,
   type PluginMarketSnapshotOptions,
 } from './service.js';
+import type { PluginMarketRateLimitEvent } from './rateLimit.js';
 
 import { preparePluginShare } from './sharing.js';
 import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare, releaseLocalPluginShare, releaseLocalPluginSharesForCaller } from './localSharing.js';
@@ -96,15 +98,25 @@ export function defaultMarketPluginSyncOutcome(
   return 'failed';
 }
 
+export interface SyncDefaultMarketPluginsOptions {
+  onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
+}
+
 export async function syncDefaultMarketPlugins(
   trigger: PluginMarketSnapshotOptions['trigger'] = 'background',
+  options?: SyncDefaultMarketPluginsOptions,
 ): Promise<DefaultMarketPluginSyncOutcome> {
   try {
     let reconciliationOutcome: 'completed' | 'failed' | null = null;
+    const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
     const snapshot = await snapshotAndSignalRemovalNotice({
       trigger,
       onDefaultReconciliationOutcome: (outcome) => {
         reconciliationOutcome = outcome;
+      },
+      onRateLimited: (info) => {
+        rateLimitState.event = info;
+        options?.onRateLimited?.(info);
       },
     });
     const outcome = defaultMarketPluginSyncOutcome(
@@ -112,10 +124,17 @@ export async function syncDefaultMarketPlugins(
       reconciliationOutcome ?? 'completed',
     );
     if (outcome === 'failed') {
-      log.warn('default plugin startup sync incomplete', {
-        unavailableReason: snapshot.unavailableReason,
-        organizationAccessError: snapshot.organizationAccessError ?? null,
-      });
+      if (rateLimitState.event?.suppressedByCooldown) {
+        log.debug?.('default plugin startup sync skipped during rate-limit cooldown', {
+          trigger,
+          retryAfterMs: Math.max(0, rateLimitState.event.retryAt - Date.now()),
+        });
+      } else {
+        log.warn('default plugin startup sync incomplete', {
+          unavailableReason: snapshot.unavailableReason,
+          organizationAccessError: snapshot.organizationAccessError ?? null,
+        });
+      }
     }
     return outcome;
   } catch (error) {
@@ -134,6 +153,28 @@ export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'f
     // A removal can succeed before a later maintenance step fails.
     signalRemovalNoticeAvailable();
   }
+}
+
+export function configurePluginIdleUpgradeGate(
+  config: PluginIdleUpgradeRuntimeConfig | null,
+): void {
+  service().configureIdleUpgradeGate(config);
+}
+
+export function notifyPluginIdleGlobalBusyActivity(): void {
+  service().notifyIdleGlobalBusyActivity();
+}
+
+export function notifyPluginIdleSystemResume(): void {
+  service().notifyIdleSystemResume();
+}
+
+export function notifyPluginIdleOwnerChanged(): void {
+  service().notifyIdleOwnerChanged();
+}
+
+export function disposePluginIdleUpgradeGate(): void {
+  service().disposeIdleUpgradeGate();
 }
 
 /**
@@ -192,7 +233,7 @@ export function registerPluginMarketIpc(): void {
   });
   ipcMain.handle('plugin-market:recommendations', (event, pluginIds?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().recommendations(pluginIds));
+    return invokePluginMarket(() => service().recommendations(pluginIds, 'public'));
   });
   ipcMain.handle('plugin-market:lookup', (event, ghostIds: unknown) => {
     assertTrustedAppRendererEvent(event);

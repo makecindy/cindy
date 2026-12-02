@@ -1,11 +1,20 @@
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react';
 import { findThreadMessageElement } from './BotGroupThreadViews';
 
 interface ThreadWindowItem { key: string; messageId?: string; keepMounted?: boolean }
 // Keep a single server page in the ordinary flow; window accumulated history.
 const WINDOW_THRESHOLD = 64;
 const ESTIMATED_ROW_HEIGHT = 160;
+
+// Measuring rows updates the virtualizer without changing the parent's message data.
+// Preserve the rendered subtree across those updates: renderItem creates row callbacks
+// and presentation objects that would otherwise defeat the message component's memo.
+const ThreadWindowContent = memo(function ThreadWindowContent({ index, renderItem }: {
+  index: number; renderItem: (index: number) => ReactNode;
+}) {
+  return renderItem(index);
+});
 
 /** Message data stays in the panel; only viewport rows (plus a small overscan) have DOM. */
 export function ThreadMessageWindow({ items, renderItem, scrollRef, following, sharing, focus, onLocated }: {
@@ -82,7 +91,7 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
       <div aria-hidden style={{ height: !full ? Math.max(0, visible[position]!.start - (visible[position - 1]?.end ?? scrollMargin ?? 0)) : 0, flexShrink: 0 }} />
       <div data-index={index} data-thread-window-row={items[index]!.key}
       ref={virtualized ? virtualizer.measureElement : undefined} className="flex min-w-0 flex-col">
-      {renderItem(index)}
+      <ThreadWindowContent index={index} renderItem={renderItem} />
       </div>
     </Fragment>)}
     <div aria-hidden style={{ height: !full && last ? Math.max(0, virtualizer.getTotalSize() - last.end + (scrollMargin ?? 0)) : 0, flexShrink: 0 }} />

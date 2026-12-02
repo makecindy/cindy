@@ -15,6 +15,7 @@ import {
   OwnRemotePluginEngineDetail,
   OwnRemotePluginEngineRows,
   useOwnRemotePluginEngines,
+  type OwnRemotePluginEngine,
 } from '../OwnRemotePluginEngines';
 import { useOwnedProviderShares } from '@/features/provider-share/useOwnedProviderShares';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -262,7 +263,7 @@ describe('useOwnRemoteProviders', () => {
       ['mini-a', {
         providers: [provider('anthropic', {
           group: {
-            strategy: 'least',
+            strategy: 'expiring',
             members: [
               { kind: 'local' },
               { kind: 'device', agentDeviceId: 'mini-b', providerId: 'anthropic' },
@@ -289,7 +290,7 @@ describe('useOwnRemoteProviders', () => {
       { deviceId: 'mini-b', name: 'Studio', platform: 'darwin' },
     ];
     const group = {
-      strategy: 'least',
+      strategy: 'expiring',
       members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini-b', providerId: 'anthropic' }],
     };
     for (const state of [{ connected: false }, { suspended: true }, { remoteInvocationEnabled: false }]) {
@@ -309,7 +310,7 @@ describe('useOwnRemoteProviders', () => {
   // Claude entry can still be in the host catalog alongside its Anthropic pool. Unit, in memory.
   it('hides merged entries unless the host still shares them or they represent a group', async () => {
     devices.value = [{ deviceId: 'mini-a', name: 'Mac Mini', platform: 'darwin' }];
-    const group = { strategy: 'least', members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini-b', providerId: 'anthropic' }] };
+    const group = { strategy: 'expiring', members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini-b', providerId: 'anthropic' }] };
     const alias = (id: string, overrides: Record<string, unknown> = {}) => provider(id, {
       name: 'Claude · account', subscriptionPoolAlias: true, subscriptionPoolTarget: 'anthropic', ...overrides,
     });
@@ -434,7 +435,7 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
       ...entry,
       provider: { ...entry.provider, auth: { method: 'oauth', native: 'claude' } },
       group: {
-        strategy: 'least', autoSwitch: true,
+        strategy: 'expiring', autoSwitch: true,
         members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false }],
       },
     }} />);
@@ -515,7 +516,7 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
         ? {
             providerId: 'anthropic',
             configured: true,
-            strategy: 'least',
+            strategy: 'expiring',
             accounts: [
               poolAccount('default', {
                 identity: 'first@example.com',
@@ -535,7 +536,7 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
               }),
             ],
           }
-        : { providerId: 'anthropic', configured: true, strategy: 'least', accounts: [] });
+        : { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [] });
 
       const subscription: OwnRemoteProvider = {
         ...entry,
@@ -567,7 +568,7 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
         providerId: 'claude-work',
         kind: 'anthropic',
         configured: true,
-        strategy: 'least',
+        strategy: 'expiring',
         accounts: [
           poolAccount('acc-1', { identity: 'one@example.com', plan: 'pro', usage: claudeUsage(20, 40) }),
           poolAccount('acc-2', { identity: 'two@example.com', status: 'signed-out' }),
@@ -576,7 +577,7 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
         providerId: 'claude-work',
         kind: 'anthropic',
         configured: true,
-        strategy: 'least',
+        strategy: 'expiring',
         accounts: [
           poolAccount('acc-1', { identity: 'one@example.com', plan: 'pro', usage: claudeUsage(20, 40) }),
           poolAccount('acc-2', { identity: 'two@example.com', plan: 'pro', usage: claudeUsage(10, 30) }),
@@ -678,7 +679,15 @@ describe('plugin engines my other computers open for remote use', () => {
     setDataOwnerGeneration('owner-1', 1);
     resetPluginEnginesStoreForTests();
     invoke.mockReset();
-    window.electronAPI = { ...originalApi, deviceLink: { invoke } } as unknown as Window['electronAPI'];
+    window.electronAPI = {
+      ...originalApi,
+      deviceLink: {
+        invoke,
+        onRemotePush: () => () => undefined,
+        onPresenceChanged: () => () => undefined,
+        onStatusChanged: () => () => undefined,
+      },
+    } as unknown as Window['electronAPI'];
   });
 
   afterEach(() => {
@@ -705,12 +714,50 @@ describe('plugin engines my other computers open for remote use', () => {
     const detail = screen.getByTestId('own-remote-plugin-engine-detail');
     expect(within(detail).getByText('Studio Desktop')).toBeTruthy();
     expect(within(detail).getByText('Gemini 3 Pro')).toBeTruthy();
-    expect(within(detail).queryByRole('button', { name: 'settings.providers.detail.moreActionsAria' })).toBeNull();
+    expect(within(detail).getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })).toBeTruthy();
     expect(listCalls()).toEqual(['studio-desktop']);
     // This engine does not report usage: no read and no empty usage block.
     await act(async () => { await Promise.resolve(); });
     expect(usageCalls()).toEqual([]);
     expect(within(detail).queryByTestId('provider-usage-module')).toBeNull();
+  });
+
+  // 测试价值(2026-11-27 用户反馈：同账号其他电脑开放的插件引擎应与普通远程供应商显示和操作一致)：
+  // 生产入口：OwnRemotePluginEngineRows + OwnRemotePluginEngineDetail；验证停用态收起模型与用量并展示停用横幅，
+  // 传入 onManage 时提供「远程与分享」入口并触发管理回调。现有测试只覆盖未停用、无分享入口的只读态。
+  // 最小失败输入：一个带 onManage 和 suspended=true 的远程插件引擎条目。tier: unit(jsdom，内存态)。
+  it('matches own remote provider detail for share management and suspended state', () => {
+    const onManage = vi.fn();
+    const base: OwnRemotePluginEngine = {
+      key: 'remote-engine:studio-desktop\nacp-plugin:agy:antigravity',
+      deviceId: 'studio-desktop',
+      deviceName: 'Studio Desktop',
+      engine: engine('antigravity', {
+        reportsUsage: true,
+        remoteUse: { supported: true, enabled: true, shareSupported: true },
+      }) as unknown as OwnRemotePluginEngine['engine'],
+    };
+    const { rerender } = render(
+      <>
+        <OwnRemotePluginEngineRows entries={[base]} selectedKey={base.key} onSelect={() => undefined} />
+        <OwnRemotePluginEngineDetail entry={base} pendingShareRequests={2} onManage={onManage} />
+      </>,
+    );
+    const manageButton = screen.getByTestId('provider-share-entry');
+    expect(manageButton.getAttribute('aria-label')).toContain('providerShare.entry.pending:{"count":2}');
+    fireEvent.click(manageButton);
+    expect(onManage).toHaveBeenCalledOnce();
+
+    const stopped: OwnRemotePluginEngine = { ...base, engine: { ...base.engine, suspended: true } };
+    rerender(
+      <>
+        <OwnRemotePluginEngineRows entries={[stopped]} selectedKey={stopped.key} onSelect={() => undefined} />
+        <OwnRemotePluginEngineDetail entry={stopped} onManage={onManage} />
+      </>,
+    );
+    expect(screen.getByText('settings.providers.detail.suspendedBanner')).toBeTruthy();
+    expect(screen.queryByTestId('own-remote-plugin-engine-models')).toBeNull();
+    expect(screen.queryByTestId('provider-usage-module')).toBeNull();
   });
 
   it('shows that computer’s account usage when its engine reports it', async () => {
@@ -726,6 +773,114 @@ describe('plugin engines my other computers open for remote use', () => {
     const detail = screen.getByTestId('own-remote-plugin-engine-detail');
     expect(within(await within(detail).findByTestId('provider-usage-module')).getByText('Weekly requests')).toBeTruthy();
     expect(usageCalls()).toEqual([['studio-desktop', 'maker:get-plugin-engine-usage', ['agy:antigravity']]]);
+  });
+
+  // 测试价值(2026-11-27 用户反馈：远端电脑的插件引擎开了 2 个账号，另一台电脑的详情只显示了 1 个号)：
+  // 生产入口：真实 OwnRemotePluginEngineDetail + useGroupMemberAccounts + QuotaHoverCard。
+  // 现有覆盖缺口：上面的单账号用例没有 `engine.accounts`，不走 maker:subscription-accounts 也不展示多账号列表。
+  // 最小失败输入：远端引擎带 `accounts` 且返回 2 个活跃账号和 1 个暂停账号；另覆盖旧宿主拒绝时回退单账号读取。
+  // tier: unit(jsdom，内存 deviceLink invoke)。
+  it('lists every active account of a remote multi-account plugin engine and falls back on older hosts', async () => {
+    devices.value = [{ deviceId: 'xdmacs', name: 'XDMacS', platform: 'darwin' }];
+    const multiEngine = engine('antigravity', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'google', label: 'Google' }] },
+    });
+    const now = Date.now();
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:list-plugin-engines') return [multiEngine];
+      if (channel === 'maker:subscription-accounts') {
+        return {
+          providerId: 'acp-plugin:agy:antigravity',
+          configured: true,
+          strategy: 'least',
+          accounts: [
+            {
+              id: 'default', paused: false, limit: 4, weight: 1, directory: '', status: 'ready', running: 1,
+              plan: 'Google AI Ultra',
+              usage: { plugin: { updatedAt: now, windows: [{ label: 'Gemini Models · weekly', remainingPercent: 93 }] } },
+            },
+            {
+              id: 'second', paused: false, limit: 4, weight: 1, directory: '', status: 'ready', running: 4,
+              identity: 'second@example.com',
+              usage: { plugin: { updatedAt: now, windows: [{ label: 'Gemini Models · weekly', remainingPercent: 96 }] } },
+            },
+            {
+              id: 'paused-acc', paused: true, limit: 4, weight: 1, directory: '', status: 'ready', running: 0,
+              identity: 'paused@example.com',
+            },
+          ],
+        };
+      }
+      return undefined;
+    });
+    const view = render(<Page />);
+
+    fireEvent.click(await screen.findByTestId('own-remote-plugin-engine-row'));
+    const detail = screen.getByTestId('own-remote-plugin-engine-detail');
+    const rows = await within(detail).findAllByTestId('own-remote-provider-account');
+    expect(rows).toHaveLength(2);
+    expect(invoke).toHaveBeenCalledWith('xdmacs', 'maker:subscription-accounts', [{ action: 'read', providerId: 'acp-plugin:agy:antigravity' }]);
+    expect(usageCalls()).toEqual([]);
+    expect(within(rows[0]).getByTestId('quota-plan-badge').textContent).toBe('Google AI Ultra');
+    expect(rows[0].textContent).toContain('93%');
+    expect(rows[1].textContent).toContain('second@example.com');
+    expect(rows[1].textContent).toContain('96%');
+    expect(within(detail).queryByText('paused@example.com')).toBeNull();
+    view.unmount();
+
+    // Older host rejects subscription-accounts for acp-plugin:* → fall back to single-account usage.
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:subscription-accounts') throw new Error('Account not found');
+      if (channel === 'maker:get-plugin-engine-usage') {
+        return { updatedAt: now, windows: [{ label: 'Fallback weekly', remainingPercent: 80 }] };
+      }
+      return undefined;
+    });
+    render(
+      <OwnRemotePluginEngineDetail
+        entry={{
+          key: 'remote-engine:legacy-mac\nacp-plugin:agy:antigravity',
+          deviceId: 'legacy-mac',
+          deviceName: 'Legacy Mac',
+          engine: multiEngine as unknown as OwnRemotePluginEngine['engine'],
+        }}
+      />,
+    );
+    expect(await screen.findByText('Fallback weekly')).toBeTruthy();
+    expect(usageCalls()).toEqual([['legacy-mac', 'maker:get-plugin-engine-usage', ['agy:antigravity']]]);
+    cleanup();
+
+    // Balance-only account (empty windows, non-empty details) still renders its usage card.
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:subscription-accounts') {
+        return {
+          providerId: 'acp-plugin:agy:antigravity',
+          configured: true,
+          strategy: 'least',
+          accounts: [
+            {
+              id: 'default', paused: false, limit: 4, weight: 1, directory: '', status: 'ready', running: 0,
+              identity: 'balance@example.com',
+              usage: { plugin: { updatedAt: now, windows: [], balances: [{ currency: 'USD', amount: '12.5' }] } },
+            },
+          ],
+        };
+      }
+      return undefined;
+    });
+    render(
+      <OwnRemotePluginEngineDetail
+        entry={{
+          key: 'remote-engine:balance-mac\nacp-plugin:agy:antigravity',
+          deviceId: 'balance-mac',
+          deviceName: 'Balance Mac',
+          engine: multiEngine as unknown as OwnRemotePluginEngine['engine'],
+        }}
+      />,
+    );
+    const balanceModule = await screen.findByTestId('provider-usage-module');
+    expect(balanceModule.textContent).toContain('12.50');
   });
 
   it('reads only a computer that comes online while the page stays open', async () => {

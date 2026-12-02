@@ -9,9 +9,11 @@ import {
   pendingHarnessRuntimeMutation,
   setSessionRuntimeHarness,
   userStagedSelectionProjection,
+  workerModelGroupRouteAxes,
   type HarnessRuntimeSelectionDeps,
 } from '../sessionRuntimeHarnessSelection';
-import type { SessionRuntimeProfile } from '../sessionRuntimeControl';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
+import { clearAllSessionRuntimeControlStates, type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
 function setup(running = false) {
   let generation = 4;
@@ -223,6 +225,38 @@ describe('runtime harness selection', () => {
     expect(h.persist).not.toHaveBeenCalled();
   });
 
+  // PR #14279 regression, unit: an explicit Worker model group returning to the live
+  // axes must replace a complete next-send choice; ordinary partial revisions retain it.
+  it.each([
+    { targetAgentKind: 'pi', targetAgentDeviceId: null },
+    { targetAgentKind: 'claude-code', targetAgentDeviceId: 'other-computer' },
+  ] as const)('keeps model-group admission on the resolved live axes with $targetAgentKind on $targetAgentDeviceId pending', async (staged) => {
+    const h = setup();
+    await h.pending.set('s1', { ...staged, model: 'staged', providerId: 'staged-provider' });
+    h.switchDeps.selectSameAgentModel = async (id, intent) => {
+      await h.pending.set(id, intent);
+      h.bump();
+      return { deferred: true };
+    };
+    const target = { agentKind: h.effective.agentKind, agentDeviceId: null };
+    expect(workerModelGroupRouteAxes(target, h.effective, false)).toEqual({});
+    const result = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1', expectedGeneration: 4,
+      patch: {
+        ...workerModelGroupRouteAxes(target, h.effective, Boolean(h.pending.get('s1'))),
+        model: h.effective.model, providerId: 'group-provider',
+      },
+    });
+    expect(h.deps.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ ...target, providerId: 'group-provider' }),
+      { effort: false, fast: false },
+    );
+    expect(result).toMatchObject({ ok: true, pendingMutation: { profile: {
+      agentKind: target.agentKind, providerId: 'group-provider',
+    } } });
+    expect(h.pending.get('s1')).not.toMatchObject(staged);
+  });
+
   // PR #11071: axes-only Agent revisions lost picker provenance. Existing tests only
   // revised Agent choices. Minimal input: reselect the current model, then enable Fast.
   // Unit tier: real staging + send application must retain the IM manual-route marker.
@@ -367,5 +401,250 @@ describe('runtime harness selection', () => {
         4,
       ),
     ).toBeNull();
+  });
+
+  // Value: switching provider_device_id without harness/model must keep the current engine & model,
+  // drop the old computer's providerId (never inheriting it across devices), and map remote failures
+  // to ROUTE_UNAVAILABLE instead of INTERNAL.
+  // Gap: prior path pre-filled harness without model and rejected location-only switches with INVALID_ARGS,
+  // and left REMOTE_AGENT_* unmapped.
+  // Minimal input: location-only switch to another device, back to local, revision on staged choice, and remote error codes.
+  // Tier: unit.
+  it('supports location-only provider_device_id switches without harness or model and drops old device providerId', async () => {
+    const h = setup();
+    Object.assign(h.switchDeps, { assertAgentDeviceRouteUsable: vi.fn(async () => {}) });
+
+    const moved = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 4,
+      patch: { agentDeviceId: 'mac-studio' },
+    });
+    expect(moved).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      pendingMutation: {
+        source: 'agent',
+        profile: {
+          agentDeviceId: 'mac-studio',
+          agentKind: 'claude-code',
+          model: 'claude-fable-5',
+          providerId: 'openai', // resolved by deps.resolve because old-provider was dropped to null
+        },
+      },
+    });
+    expect(h.deps.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentDeviceId: 'mac-studio',
+        agentKind: 'claude-code',
+        model: 'claude-fable-5',
+        providerId: null,
+      }),
+      { effort: false, fast: false },
+    );
+
+    // Moving a staged choice to another computer keeps the staged harness/model and clears the old computer's providerId.
+    const movedAgain = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 5,
+      patch: { agentDeviceId: 'share:team-1', providerId: 'gateway' },
+    });
+    expect(movedAgain).toMatchObject({
+      ok: true,
+      pendingMutation: {
+        profile: {
+          agentDeviceId: 'share:team-1',
+          agentKind: 'claude-code',
+          model: 'claude-fable-5',
+          providerId: 'gateway',
+        },
+      },
+    });
+  });
+
+  it.each([
+    'REMOTE_AGENT_DEVICE_UNREACHABLE',
+    'REMOTE_AGENT_MODEL_UNAVAILABLE',
+    'REMOTE_AGENT_SHARE_PAUSED',
+    'REMOTE_AGENT_SHARE_REMOVED',
+    'PRECONDITION_FAILED',
+    'MODEL_SELECTION_UNAVAILABLE',
+  ])('maps %s to ROUTE_UNAVAILABLE instead of throwing INTERNAL', async (code) => {
+    const h = setup();
+    h.deps.resolve = async () => {
+      throw Object.assign(new Error(`failed with ${code}`), { code });
+    };
+    expect(await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 4,
+      patch: { agentDeviceId: 'mac-studio' },
+    })).toMatchObject({
+      ok: false,
+      errorCode: 'ROUTE_UNAVAILABLE',
+      message: `failed with ${code}`,
+    });
+  });
+
+  // Value: writer normalizes selfDeviceId -> null and triggers onExplicitRouteSelected only after
+  // an accepted route/device mutation (never on rejected attempts or effort-only patches).
+  // Gap: prior writer lacked selfDeviceId normalization and left stale usage-limit waits alive.
+  // Minimal input: writer called with self device ID, conflict attempt, and effort-only update; tier: unit.
+  it('normalizes selfDeviceId to local and notifies onExplicitRouteSelected only on accepted route changes', async () => {
+    clearAllSessionRuntimeControlStates();
+    const pending = createPendingAgentSwitchRegistry();
+    const onExplicitRouteSelected = vi.fn();
+    const updateScheduledPreference = vi.fn(async () => true);
+    const acceptTaskChoice = vi.fn(async () => {});
+    const keepSessionTaskChoice = createKeepSessionTaskChoice({
+      reconcileBotModelRoute: { acceptTaskChoice }, updateScheduledPreference, onExplicitRouteSelected,
+    });
+    const effective: SessionRuntimeProfile = {
+      agentDeviceId: 'mac-studio',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: 'remote-prov',
+      effort: 'high',
+      fastMode: false,
+    };
+    const switchDeps = {
+      getSessionRow: vi.fn(async () => ({
+        id: 'writer-s1',
+        agentKind: 'codex',
+        agentDeviceId: 'mac-studio',
+        model: effective.model,
+        providerId: 'remote-prov',
+        status: 'active',
+        remoteHostId: null,
+        orcaRole: null,
+        sdkSessionId: 'native-1',
+      })),
+      getLiveSession: () => ({ isTurnRunning: () => false }),
+      pendingSwitches: pending,
+      onPendingSwitchChanged: vi.fn(),
+      closeSession: vi.fn(),
+      applyAgentSwitchToDb: vi.fn(),
+      supersedePendingCredentialSwitch: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const providerView = {
+      id: 'openai',
+      name: 'OpenAI',
+      source: 'builtin',
+      connected: true,
+      agents: ['codex'],
+      auth: { method: 'none' },
+      routing: { codex: { wireProtocol: 'openai-responses' } },
+      models: {
+        codex: [{ id: 'gpt-6-astra', name: 'GPT-6', contextWindow: 128_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }],
+      },
+    };
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
+      keepSessionTaskChoice,
+      readSessionRuntimeProfiles: vi.fn(async () => ({
+        baseline: effective,
+        effective,
+        control: { generation: 0, effectiveOverride: null, pending: null, fallbackHop: 0, visitedRoutes: [], coolingRoutes: [], lastRouteChange: null },
+        pendingMutation: null,
+      })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      isSelfDeviceId: (id) => id === 'self-mac',
+    });
+
+    // Stale generation conflict must not cancel recovery waits.
+    expect(await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 99,
+      patch: { agentDeviceId: 'self-mac' },
+    })).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+    expect(onExplicitRouteSelected).not.toHaveBeenCalled();
+    expect(updateScheduledPreference).not.toHaveBeenCalled();
+
+    // Effort-only adjustment must not trigger onExplicitRouteSelected.
+    expect(await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 0,
+      patch: { effort: 'low' },
+    })).toMatchObject({ ok: true, status: 'applied' });
+    expect(onExplicitRouteSelected).not.toHaveBeenCalled();
+
+    // Passing self-mac normalizes to agentDeviceId: null and triggers onExplicitRouteSelected.
+    const movedLocal = await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 0,
+      patch: { agentDeviceId: 'self-mac' },
+    });
+    expect(movedLocal).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      pendingMutation: { profile: { agentDeviceId: null, agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' } },
+    });
+    expect(onExplicitRouteSelected).toHaveBeenCalledTimes(1);
+    expect(onExplicitRouteSelected).toHaveBeenCalledWith('writer-s1');
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('writer-s1', null);
+    expect(acceptTaskChoice).toHaveBeenLastCalledWith('writer-s1');
+
+    // 2026-12-01 回归：只改 effort / fast（含已有暂存选择）或显式 preserveModelGroupBinding: true
+    // 时，applySessionRuntimeSelection 与 performSessionAgentSwitch 均须保留模型组绑定，防止误脱管。
+    const applySelection = vi.fn(async () => ({ deferred: false, superseded: false, generation: 2 }));
+    const writerForPreserve = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
+      keepSessionTaskChoice,
+      readSessionRuntimeProfiles: vi.fn(async () => ({
+        baseline: effective,
+        effective,
+        control: { generation: 1, effectiveOverride: null, pending: null, fallbackHop: 0, visitedRoutes: [], coolingRoutes: [], lastRouteChange: null },
+        pendingMutation: null,
+      })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: applySelection,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      isSelfDeviceId: (id) => id === 'self-mac',
+    });
+    // Staged selection exists from movedLocal above: revising effort only must preserve model-group binding.
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 0,
+      patch: { effort: 'low' },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBe(true);
+
+    // Without a staged selection, effort-only or preserveModelGroupBinding=true passes preserveModelGroupBinding: true.
+    await pending.clear('writer-s1');
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      patch: { effort: 'low' },
+    })).toMatchObject({ ok: true, status: 'applied' });
+    expect(applySelection).toHaveBeenLastCalledWith(
+      'writer-s1',
+      'gpt-6-astra',
+      'remote-prov',
+      expect.anything(),
+      expect.objectContaining({ preserveModelGroupBinding: true, routeExplicit: false }),
+    );
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      preserveModelGroupBinding: true,
+      patch: { model: 'gpt-6-astra', providerId: 'openai' },
+    })).toMatchObject({ ok: true, status: 'applied' });
+    expect(applySelection).toHaveBeenLastCalledWith(
+      'writer-s1',
+      'gpt-6-astra',
+      'openai',
+      expect.anything(),
+      expect.objectContaining({ preserveModelGroupBinding: true, routeExplicit: true }),
+    );
+    clearAllSessionRuntimeControlStates();
   });
 });

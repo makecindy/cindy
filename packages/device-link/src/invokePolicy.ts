@@ -1,4 +1,4 @@
-import { INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
 import { REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
 import {
   TASK_MIGRATION_CHANNEL,
@@ -9,6 +9,12 @@ import type { InvokePayload } from './protocol.js';
 import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs } from './remoteAgent.js';
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
+import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+  REMOTE_VOICE_CALL_START_TIMEOUT_MS,
+} from './voiceCall.js';
 
 /** These reads may wait behind current-task work. Not a retry or authorization policy.
  * sessions:list also serves initial loading and recovery probes, so it stays foreground.
@@ -21,8 +27,10 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:get-capabilities',
   // 同一批模型选择器预读：插件引擎列表与刷新请求。
   'maker:list-plugin-engines',
-  // 同一批预读：被控电脑的模型组列表(只读)。
+  // 同一批预读：被控电脑的模型组列表与任务托管状态/换源提议(只读)。
   'model-groups:get',
+  'model-groups:get-session-binding',
+  'model-groups:switch-offer',
   'maker:refresh-plugin-engines',
   'maker:get-plugin-engine-usage',
   'maker:list-available-agents',
@@ -33,8 +41,11 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'git-context:mr-status',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
+  'maker:usage:zhipu-coding-plan',
   // Authorized display-only quota/history; never starts a model task.
   'provider-share:insights:v1',
+  // A guest moving a Device Link share to Agent-Net in the background; nobody waits on it.
+  'provider-share:agent-net-link:v1',
   // 远程任务状态栏的定时复查(每 15 秒两次只读);后台任务面板挂载水合同用,可让位于用户操作。
   'maker:session-background-activity',
   'maker:session-background-tasks:list',
@@ -44,6 +55,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'sidebar-settings:get-project-order',
   // 打字时的 Agent 预热是尽力而为的提示，排在用户正在等待的请求之后。
   'maker:session:prewarm',
+  // SSH access status reads and key enrolment run in the background after an announce; nobody waits on them.
+  SSH_ACCESS_CHANNEL,
 ]);
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
@@ -83,6 +96,13 @@ const INTERACTIVE_INVOKE_CHANNELS = new Set([
 
 export function isInteractiveInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (INTERACTIVE_INVOKE_CHANNELS.has(channel)) return true;
+  if (channel === DL_VOICE_CALL_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'start' || op === 'audio' || op === 'set-muted'
+      || op === 'interrupt' || op === 'set-question' || op === 'ping' || op === 'end';
+  }
   if (channel !== REMOTE_AGENT_CHANNEL) return false;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -112,6 +132,10 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   const request = payload.args?.[0];
+  if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
+    typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
+    return true;
+  }
   return payload.channel === 'device-link:remote-desktop:v1' && !!request &&
     typeof request === 'object' && 'op' in request && request.op === 'heartbeat';
 }
@@ -195,6 +219,7 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
 export const MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS = 40_000;
 
 export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
+export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 // MCP Apps Host bounds loading at 90s (connection + discovery + HTML). Leave
 // room for response delivery without changing other MCP App operation budgets.
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
@@ -220,7 +245,7 @@ export function resolveRemoteInvokeTimeoutMs(
   const projectRequest = args?.[0] as { create?: unknown; repositoryUrl?: unknown } | undefined;
   if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return 6 * 60_000;
   const appRequest = args?.[1] as { op?: unknown } | undefined;
-  if (channel === 'maker:mcp-apps:v1' && appRequest?.op === 'open') return MCP_APP_OPEN_TIMEOUT_MS;
+  if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
   // A file connection's RPC on the invoke channel waits as long as it did on the data channel (up to 1 hour for a
   // large attachment's finish); the request names its own wait, bounded here.
   const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown } | undefined;
@@ -231,6 +256,8 @@ export function resolveRemoteInvokeTimeoutMs(
   const groupRequest = args?.[0] as { collectionId?: unknown; actionId?: unknown } | undefined;
   if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'bot-groups' && groupRequest.actionId === 'send')
     return BOT_GROUP_SEND_TIMEOUT_MS;
+  if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'pi-kernel' && groupRequest.actionId === 'install')
+    return PI_KERNEL_INSTALL_TIMEOUT_MS;
   if (channel === TASK_MIGRATION_CHANNEL) {
     const request = args?.[0];
     const action = request && typeof request === 'object' && 'action' in request ? request.action : undefined;
@@ -239,9 +266,20 @@ export function resolveRemoteInvokeTimeoutMs(
     if (action === 'estimate') return TASK_MIGRATION_ESTIMATE_TIMEOUT_MS;
     return 30_000;
   }
+  const handoffRequest = args?.[0] as { action?: unknown; control?: { action?: unknown } } | undefined;
+  if (channel === DL_SESSION_HANDOFF_CHANNEL && handoffRequest?.action === 'control-session'
+    && handoffRequest.control?.action === 'compact') {
+    return INVOKE_TIMEOUT_OVERRIDES_MS['maker:compact-session'];
+  }
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   // Renewals must settle before the 12s lease, independently of slow media offers.
   const request = args?.[0];
+  if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
+    const op = (request as { op?: unknown }).op;
+    if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
+    if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
+    return undefined;
+  }
   if (channel === 'device-link:remote-desktop:v1' && request &&
       typeof request === 'object' && 'op' in request && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
   const exact = MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS[channel];
@@ -326,11 +364,18 @@ const COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Controller-side single-flight coalescing targets session and schedule index
- * reads. Provider/capability reads already go through MetadataContinuityReader.
+ * Controller-side single-flight coalescing targets idempotent listing,
+ * capability and catalog reads (`local-db:sessions:list`, `maker:get-capabilities`,
+ * `maker:provider:list`, `maker:schedule:list-sidebar-index-runs`).
+ * Multi-window Desktop renderers, Mobile views, and live-only / non-cached paths
+ * all converge at `DeviceLinkClient.invoke` / `AgentNetSessionLinks.invoke`,
+ * where `RemoteListingReadCoalescer` deduplicates concurrent identical in-flight
+ * reads without introducing a completed-result cache.
  */
 export const CONTROLLER_COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
+  'maker:get-capabilities',
+  'maker:provider:list',
   'maker:schedule:list-sidebar-index-runs',
 ]);
 

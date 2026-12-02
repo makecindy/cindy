@@ -1194,6 +1194,49 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
 });
 
 describe("cindy · media MCP 边界", () => {
+  it("validates request arguments at the MCP boundary before dispatching paid media", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const callMedia = vi.fn(async () => ({ ok: true }));
+    const server = createCindyGhostsMcpServer(fakeDeps({ callMedia }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const request = (args: Record<string, unknown>) =>
+      client.callTool({ name: "media", arguments: { action: "request", ...args } });
+    try {
+      const body = { parts: [{ text: "test" }] };
+      for (const args of [
+        { invocation_id: "token", body },
+        { invocationId: "token", body },
+        { invocation_id: "token", invocationId: "token", body: {} },
+      ]) {
+        const result = await request(args);
+        expect(result.isError).toBeFalsy();
+        expect(callMedia).toHaveBeenCalledExactlyOnceWith({
+          action: "request", invocationId: "token", body: args.body,
+        });
+        callMedia.mockClear();
+      }
+      for (const [args, message] of [
+        [{ body }, "request 必须提供 invocation_id。"],
+        [{ invocation_id: "token", prompt: "test" }, "request 必须提供 body 对象。"],
+        [{ invocation_id: "token", invocationId: "other", body }, "invocation_id 与 invocationId 必须一致。"],
+      ] as const) {
+        const result = await request(args);
+        expect(result.isError).toBe(true);
+        expect(result.content).toEqual([{ type: "text", text: expect.any(String) }]);
+        const [first] = result.content as Array<{ text: string }>;
+        expect(JSON.parse(first.text)).toMatchObject({ errorCode: "INVALID_INPUT", message });
+        expect(callMedia).not.toHaveBeenCalled();
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it('binds an original paid invocation during prepare without an extra tool action', async () => {
     const callMedia = vi.fn(async () => ({ ok: true, status: 'pending', next_action: 'poll' }));
     const deps = fakeDeps({ callMedia });
@@ -1757,6 +1800,35 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     ).toMatchObject({ success: true });
   });
 
+  // #1541: names the user said ("只给技术部和王一鸣") reach the Host untouched so the confirmation
+  // screen can preselect them; the hint is a closed shape and cannot smuggle a path or audience.
+  it("forge_publish passes the user's audience hint through and keeps the schema closed", async () => {
+    const requests: unknown[] = [];
+    const deps = fakeDeps({
+      forgePublish: async (request) => {
+        requests.push(request);
+        return { ok: true, transferId: "t", uploadId: null, note: "" };
+      },
+    });
+    const input = ghostForgePublishInputSchema.parse({
+      token: "publish-token-3",
+      audience_hint: { departments: ["技术部"], members: [" 王一鸣 "] },
+    });
+    await handleForgePublish(deps, input);
+    await handleForgePublish(deps, { token: "publish-token-4" });
+    expect(requests).toEqual([
+      { token: "publish-token-3", audienceHint: { departments: ["技术部"], members: ["王一鸣"] } },
+      { token: "publish-token-4" },
+    ]);
+    for (const audience_hint of [
+      { departments: ["技术部"], file: "/tmp/x.cindy" },
+      { visibilityAudience: { type: "all" } },
+      { members: Array.from({ length: 21 }, (_, index) => `m${index}`) },
+    ]) {
+      expect(ghostForgePublishInputSchema.safeParse({ token: "t", audience_hint }).success).toBe(false);
+    }
+  });
+
   it("registered forge_publish schema rejects file paths and accepts token only", () => {
     const server = createCindyGhostsMcpServer(fakeDeps()) as unknown as {
       _registeredTools: Record<
@@ -2199,6 +2271,41 @@ describe('connect_account transport', () => {
   });
 });
 
+it('routes plugin management with an exact device and namespace through the MCP entry point', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const updateMarket = vi.fn(async () => ({ ok: true }));
+  const pluginSettings = vi.fn(async () => ({ ok: true }));
+  const pluginAutomationHost = vi.fn(async () => ({ ok: true }));
+  const pluginOperationReceipt = vi.fn(async () => ({ ok: true }));
+  const server = createCindyGhostsMcpServer(fakeDeps({ updateMarket, pluginSettings, pluginAutomationHost, pluginOperationReceipt }));
+  const client = new Client({ name: 'device-plugin-management', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  try {
+    const target = { ghost_id: 'weather', namespace: null, device: 'test-device-b' };
+    const install = { ...target, plugin_id: 'market-weather', release_id: 'r2' };
+    expect((await client.callTool({ name: 'ghost_market_update', arguments: { ...install, namespace: undefined } })).isError).toBe(true);
+    await client.callTool({ name: 'ghost_market_update', arguments: install });
+    expect(updateMarket).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b', pluginId: 'market-weather', releaseId: 'r2',
+    }, expect.any(AbortSignal));
+    const settings = { action: 'update', key: 'digest', value: false, revision: 'r1' };
+    await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
+    expect(pluginSettings).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b',
+    }, settings, expect.any(AbortSignal));
+    const choice = { action: 'select', revision: 3 };
+    await client.callTool({ name: 'ghost_automation_host', arguments: { ...target, operation: choice } });
+    expect(pluginAutomationHost).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b',
+    }, choice, expect.any(AbortSignal));
+    await client.callTool({ name: 'ghost_plugin_operation', arguments: { device: target.device, operation_id: 'operation-a' } });
+    expect(pluginOperationReceipt).toHaveBeenCalledExactlyOnceWith(target.device, 'operation-a', expect.any(AbortSignal));
+  } finally { await client.close(); await server.close(); }
+});
+
 describe('Cindy market MCP transport', () => {
   it('keeps discovery, installation, account connection and execution separate', async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -2259,6 +2366,51 @@ describe("portable legacy plugin media", () => {
       expect(payload.hint).not.toContain("已自动送达");
       expect(payload.hint).not.toContain("媒体已由聊天气泡自动渲染");
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：handleGhostCall；验证顶层提升的 xdt_card_id / xdt_card_turn_end 排在大体积
+  //   result 之前（head-first），且仅当结果携带宿主呈现令牌时同步回调 deps.onGhostToolResult 并透传 toolUseId。
+  // - Bug／规则依据：旧序列化顺序把 xdt_card_id 放在 28KB result 之后，且进程内 Claude Code 缺少回执观察口。
+  // - 现有覆盖缺口：此前仅断言 JSON 解析后的键值，未锁住字段序列化顺序与 onGhostToolResult 回调契约。
+  // - 最小失败输入与 tier：unit；带 xdt_card_id + 大 result 的 ghost_call 与无令牌普通 ghost_call。
+  it("places hoisted presentation tokens before result and notifies onGhostToolResult only when tokens exist", async () => {
+    const onGhostToolResult = vi.fn();
+    const res = await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({
+          ok: true,
+          result: { bodyHtml: "x".repeat(5000), xdt_card_id: "card-head", xdt_card_turn_end: true },
+        }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_run", args: { command: ["drafts", "reply"] } },
+      "toolu_cc_1",
+    );
+    const rawText = (res.content[0] as { type: "text"; text: string }).text;
+    expect(rawText.indexOf('"xdt_card_id"')).toBeGreaterThan(-1);
+    expect(rawText.indexOf('"xdt_card_id"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(rawText.indexOf('"xdt_card_turn_end"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(onGhostToolResult).toHaveBeenCalledTimes(1);
+    expect(onGhostToolResult).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: "google-gmail",
+      tool: "gmail_run",
+      toolUseId: "toolu_cc_1",
+      fullText: rawText,
+      isError: false,
+    }));
+
+    // Plain result with no presentation tokens does not trigger onGhostToolResult.
+    onGhostToolResult.mockClear();
+    await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({ ok: true, result: { ok: 1 } }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_schema", args: {} },
+      "toolu_cc_2",
+    );
+    expect(onGhostToolResult).not.toHaveBeenCalled();
   });
 });
 

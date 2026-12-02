@@ -723,7 +723,7 @@ export function catalogSurfaces() {
         'PluginManagementLayout',
         'MarketPluginDetailView',
         'PluginProjectMenu',
-        'MyPublishesSection',
+        'MyPluginsPage',
         'AddMarketplaceDialog',
         'UpdateAllDialog',
       ],
@@ -740,7 +740,7 @@ export function catalogSurfaces() {
         'apps/desktop/src/renderer/features/plugin/PluginManagementLayout.tsx',
         'apps/desktop/src/renderer/features/plugin/MarketPluginDetailView.tsx',
         'apps/desktop/src/renderer/features/plugin/PluginScopePicker.tsx',
-        'apps/desktop/src/renderer/features/plugin/MyPublishesSection.tsx',
+        'apps/desktop/src/renderer/features/plugin/MyPluginsPage.tsx',
         'apps/desktop/src/renderer/features/plugin/AddMarketplaceDialog.tsx',
         'apps/desktop/src/renderer/features/plugin/UpdateAllDialog.tsx',
         'apps/desktop/src/renderer/features/plugin/plugin-motion.css',
@@ -1464,7 +1464,7 @@ const PROTECTED_TAGS = {
     'DESIGN.md §5 登记成员 workflow-status-cell（background-tasks 面板详情）',
   ],
   'desktop.chat.session': [
-    'DESIGN.md §10 语义豁免色族消费者（status / diff / 消息卡）',
+    'exceptions/color.md 语义豁免色族消费者（status / diff / 消息卡）',
     'DESIGN.md §5 登记成员 workflow-status-cell / system-category-square',
   ],
   'desktop.chat.orca-workflow': [
@@ -1473,13 +1473,13 @@ const PROTECTED_TAGS = {
   'desktop.bots': [
     'DESIGN.md §5 登记成员 workflow-status-cell / system-category-square（复用 desktop.chat.session 会话视图）',
   ],
-  'desktop.chat.new-draft': ['DESIGN.md §15.15 创建页内容位'],
+  'desktop.chat.new-draft': ['new-task-home.md §15.15 创建页内容位'],
   'desktop.overlay.permission-prompt': [
     'DESIGN.md §5 裸文字按钮豁免（相关）',
     'DS-9 Permission 迁移前置',
   ],
   'desktop.settings': [
-    'DESIGN.md §10 语义豁免色族消费者',
+    'exceptions/color.md 语义豁免色族消费者',
     '外部主题导入保护 token（资源用量类别色在独立窗）',
     'DESIGN.md §5 登记成员 usage-heatmap-day / usage-token-bar',
   ],
@@ -1570,6 +1570,7 @@ export function mobileCatalogSurfaces() {
     ['resources', '远程资源列表与详情', ['resources/[collectionId].tsx', 'resources/[collectionId]/[resourceId].tsx']],
     ['mail', '邮件阅读与附件预览', ['mail-preview.tsx']],
     ['plugins', '插件目录、页面与原生交互', ['plugins.tsx']],
+    ['automations', '多电脑自动化管理', ['automations/index.tsx', 'automations/[deviceId].tsx']],
     ['companions.direct', '伙伴私聊回看', ['companions/direct/[threadId].tsx']],
     ['companions.groups', '伙伴群聊与分工', ['companions/groups/[groupId].tsx']],
     ['companions.cloud', '云端伙伴：主力电脑离线时的对话与换电脑', ['companions/cloud/[actorId].tsx']],
@@ -1580,7 +1581,7 @@ export function mobileCatalogSurfaces() {
     ['files', '任务文件与预览', ['files/[sessionId].tsx', 'files/preview/[sessionId].tsx']],
     ['relay-join', '扫码加入自建中转', ['relay-join.tsx']],
     ['settings', '设置（含调试与日志上传可见入口）', ['settings.tsx', 'settings/developer.tsx', 'settings/device-name.tsx', 'settings/handheld.tsx', 'settings/user-bubble.tsx', 'settings/voice-dictionary.tsx', 'settings/voice-speaker-filter.tsx', 'settings/wallpaper.tsx']],
-    ['auth', '登录与添加账号', ['(auth)/login.tsx', 'add-account.tsx']],
+    ['auth', '登录与添加账号；扫码登录（App 内扫码）', ['(auth)/login.tsx', 'add-account.tsx', 'qr-scan.tsx']],
     ['account-deletion', '账号注销', ['account-deletion.tsx']],
   ];
   return [
@@ -1611,7 +1612,6 @@ export function mobileRouteCoverage(repoRoot, catalog = mobileCatalogSurfaces())
     ...mockPreviews,
     ['_layout.tsx', 'layout; visible mounted feedback is a separate overlay surface'],
     ['+native-intent.ts', 'native intent routing; no screen'],
-    ['automations/[deviceId].tsx', 'legacy automation link redirect; no screen'],
     ['plugin-management-preview.tsx', 'gated plugin settings visual fixture; not production UI'],
     ['listperf.tsx', '__DEV__ list performance harness; not production UI'],
   ]);

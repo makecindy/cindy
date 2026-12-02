@@ -24,9 +24,11 @@ import {
 import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import { isSharedPermissionMode, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { useSyncExternalStore } from 'react';
-import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { sameModelRoute, type AppDefaultModelSelection } from '../../shared/appDefaultModelSelection';
 import type { BotModelRoute } from '../../shared/botModelChain';
 
@@ -48,6 +50,8 @@ function storageKey(): string {
 
 export interface VendorPrefs {
   model: string;
+  /** Confirmed deletion invalidated this local default; its old route is diagnostic only. */
+  modelSelectionPending?: true;
   effort: Effort;
   permissionMode: PermissionMode;
   /** Explicit picker choice; absent legacy non-auto values are preserved. */
@@ -93,6 +97,7 @@ export interface CollabWorkerConfig {
   initialTask?: string;
   /** 当前协同 Team 后续新 Worker 共用的默认权限。 */
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  followsWorkerPermissionDefault?: true;
   /**
    * 首个 Worker 的运行设备与那台上的目录。与 initialTask 一样不跨重启持久化：设备在线与
    * 版本随时会变，重启后回到这台电脑，由用户重新选择。
@@ -101,7 +106,7 @@ export interface CollabWorkerConfig {
   executionWorkingDir?: string;
   /**
    * 首个 Worker 的 Agent 所在电脑(远程供应商)：string = 那台电脑或分享，null = 任务所在电脑，
-   * 缺省 = 跟 Lead。模型与来源是按这个位置的目录选的；与草稿自己的 agentDeviceId 一样不跨重启
+   * 缺省 = 跟 Lead。模型与来源按这个位置的目录选择；Worker 的临时位置不跨重启
    * 保留，带着它的整份配置在加载时丢弃(只丢位置会让模型落到别的目录上)。
    */
   agentDeviceId?: string | null;
@@ -109,7 +114,7 @@ export interface CollabWorkerConfig {
 
 export interface CollabDraft {
   enabled: boolean;
-  worker: 'cc' | 'codex' | 'pi';
+  worker: 'cc' | 'codex' | 'pi' | 'acp';
   workerConfig?: CollabWorkerConfig;
 }
 
@@ -133,12 +138,21 @@ export interface NewMakerDraft {
   /**
    * Agent 在同账号另一台电脑上运行(任务、项目文件与命令仍在任务所在电脑:本机,或 deviceLinkDeviceId
    * 那台被控电脑):运行 Agent 的那台电脑的 deviceId。模型目录、Agent 登录与供应商都来自那台。
-   * 与 remoteHostId 互斥;换任务所在电脑即清空。与 deviceLinkDeviceId 同理**不跨重启持久化**
-   * (绑的是一台可能离线的活动设备)。
+   * 与 remoteHostId 互斥。本机新任务重启时，仅从完整的 remoteModelChoice 恢复此位置。
    */
   agentDeviceId: string | null;
   /** agentDeviceId 那台电脑的友好名(展示用)。 */
   agentDeviceName: string | null;
+  /** Explicit model on another computer for a task created on this computer. */
+  remoteModelChoice?: {
+    deviceId: string;
+    deviceName?: string;
+    vendor: MakerVendor;
+    model: string;
+    providerId: string;
+    effort: Effort;
+    fastMode: boolean | 'ultrafast';
+  };
   /** 协同模式开关 + Worker 类型(草稿期持久化,Send 时由 enableOrca 消费)。 */
   collab: CollabDraft;
   /**
@@ -201,6 +215,13 @@ export interface NewMakerDraft {
   /** Local new-task default. null follows the product default (auto). */
   newChatDefaultPermissionMode?: PermissionMode | null;
   /**
+   * 新建任务跨 Harness / 插件引擎统一的权限模式记忆。
+   * 用户在新建页任意引擎下手动切换权限档时写入，切到其他内置 Harness 或插件引擎
+   * （以及反向切回）时沿用该选择；目标引擎不支持时安全回落，但保留这份记忆以便切回
+   * 支持该档的引擎时恢复。null 表示尚未在新建页手动选过权限，跟随 newChatDefaultPermissionMode 或 auto。
+   */
+  permissionMode: PermissionMode | null;
+  /**
    * 自定义里是否包含 Harness / 来源 / 模型选择。与只调 effort / Fast 分开记，
    * 这样「恢复推荐」只能撤销调档意图，不会顺手清掉真正的路由选择。
    */
@@ -216,6 +237,12 @@ export interface NewMakerDraft {
    * 手动选任何模型或插件模型即清除。底下的模型设置保留，组里没有能用的模型时用它们。
    */
   modelGroup: ModelGroupSelection | null;
+  /**
+   * 用户在某个供应商自己那一格里选的模型(「只用这一家」，2026-11-30 用户裁决)：它已经并进一条合并的供应商时，
+   * 也不交给那条路由。缺省 false——升级前存下的草稿没有这个标记，照旧算作交给路由(implicitSourceRouteSelection)，
+   * 这样老用户的选择行为不变；之后再在某一家那一格里选一次，才是只用它。选了路由、插件模型或插件引擎即清除。
+   */
+  sourcePinned: boolean;
   /**
    * 新任务选中的插件引擎(docs/plans/acp-plugin-bridge.md)：记住为新任务默认，选任何内置模型、插件模型
    * 或模型组即清除。底下的内置模型设置保留；引擎被停用、卸载或报告不可用时按没选处理，用回它们。
@@ -271,6 +298,46 @@ function defaultCollab(): CollabDraft {
 
 const DEFAULT_WORKTREE_ENABLED = false;
 
+const ALL_BUILTIN_VENDORS = ['cc', 'pi', 'codex', 'orca'] as const;
+
+const BUILTIN_VENDOR_PERMISSION_MODES: Record<MakerVendor, readonly PermissionMode[]> = {
+  cc: ['ask', 'acceptEdits', 'auto', 'bypassPermissions'],
+  orca: ['ask', 'acceptEdits', 'auto', 'bypassPermissions'],
+  codex: ['ask', 'auto', 'bypassPermissions'],
+  pi: ['ask', 'auto', 'bypassPermissions'],
+};
+
+/** 将跨引擎统一的权限偏好解析为指定内置 Harness 支持的权限档（ask <-> default，不支持时安全回落 ask）。 */
+export function resolveBuiltinVendorPermissionMode(
+  vendor: MakerVendor,
+  preferred: PermissionMode | null | undefined,
+  supportedIds?: readonly string[],
+): PermissionMode {
+  const options = supportedIds && supportedIds.length > 0
+    ? supportedIds
+    : BUILTIN_VENDOR_PERMISSION_MODES[vendor];
+  return resolvePermissionModeForOptions(preferred, options, 'ask') as PermissionMode;
+}
+
+/** 保持 pluginEngine.permissionMode 与根级统一权限同步，避免跨窗口/旧快照残留过期的完全访问。 */
+function syncPluginEnginePermission(
+  pluginEngine: PluginEngineSelection | null,
+  permissionMode: PermissionMode | null,
+): PluginEngineSelection | null {
+  if (!pluginEngine) return null;
+  const { permissionMode: _ignored, ...rest } = pluginEngine;
+  return permissionMode && isPluginEnginePermissionModeId(permissionMode)
+    ? { ...rest, permissionMode }
+    : rest;
+}
+
+/** 当前新建草稿跨引擎生效的权限偏好：显式选过的权限 > 设置里的新任务默认权限 > auto。 */
+export function getDraftPermissionPreference(
+  draft: Pick<NewMakerDraft, 'permissionMode' | 'newChatDefaultPermissionMode'>,
+): PermissionMode {
+  return draft.permissionMode ?? draft.newChatDefaultPermissionMode ?? 'auto';
+}
+
 function makeDefault(): NewMakerDraft {
   return {
     vendor: 'cc',
@@ -297,9 +364,11 @@ function makeDefault(): NewMakerDraft {
     modelChosenByVendor: {},
     defaultTupleCustomized: false,
     newChatDefaultPermissionMode: null,
+    permissionMode: null,
     defaultTupleSelectionCustomized: false,
     pluginModel: null,
     modelGroup: null,
+    sourcePinned: false,
     pluginEngine: null,
   };
 }
@@ -340,6 +409,15 @@ function sanitize(raw: unknown): NewMakerDraft {
       ? r.remoteHostId.trim()
       : null;
   const lastByVendorRaw = (r.lastByVendor ?? {}) as Partial<NewMakerDraft['lastByVendor']>;
+  const choice = r.remoteModelChoice;
+  const remoteModelChoice = choice &&
+    typeof choice.deviceId === 'string' && choice.deviceId.length > 0 &&
+    choice.vendor === vendor &&
+    typeof choice.model === 'string' && choice.model.length > 0 &&
+    typeof choice.providerId === 'string' && choice.providerId.length > 0 &&
+    typeof choice.effort === 'string' &&
+    (typeof choice.fastMode === 'boolean' || choice.fastMode === 'ultrafast')
+    ? choice : undefined;
   const fastModeByModelRaw =
     r.fastModeByModel && typeof r.fastModeByModel === 'object'
       ? (r.fastModeByModel as Record<string, unknown>)
@@ -371,7 +449,8 @@ function sanitize(raw: unknown): NewMakerDraft {
   // collab 校验: 老版本无此字段 → 默认 OFF + codex worker。
   const collabRaw = (r as { collab?: Partial<CollabDraft> }).collab;
   const collabWorker: CollabDraft['worker'] =
-    collabRaw?.worker === 'cc' ? 'cc' : collabRaw?.worker === 'pi' ? 'pi' : 'codex';
+    collabRaw?.worker === 'cc' || collabRaw?.worker === 'pi' || collabRaw?.worker === 'acp'
+      ? collabRaw.worker : 'codex';
   // remote 项目的协同 codex / cc draft 均放行:worker 创建已继承 remoteHostId
   // (在同一台远端主机 spawn,见 OrcaLeadSessionSnapshot.remoteHostId),两端
   // 远端 MCP 注入均已落地 (codex daemon config + cc per-query http 注入)。
@@ -392,7 +471,7 @@ function sanitize(raw: unknown): NewMakerDraft {
     return {
       role,
       model,
-      ...(modelGroup && !remoteHostId ? { modelGroup } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
       effort: typeof wc.effort === 'string' ? (wc.effort as Effort) : undefined,
       fast: (typeof wc.fast === 'boolean' || wc.fast === 'ultrafast') ? wc.fast : undefined,
       // 来源与模型是同一次选择的两个维度,随 model 一起耐久保留;与 role 同样 trim,
@@ -402,14 +481,17 @@ function sanitize(raw: unknown): NewMakerDraft {
         typeof wc.providerId === 'string' && wc.providerId.trim()
           ? wc.providerId.trim()
           : undefined,
-      workerPermissionMode:
-        wc.workerPermissionMode === 'bypassPermissions' ? 'bypassPermissions' : 'auto',
+      ...(wc.followsWorkerPermissionDefault === true
+        ? { followsWorkerPermissionDefault: true as const }
+        : { workerPermissionMode: wc.workerPermissionMode === 'bypassPermissions' ? 'bypassPermissions' as const : 'auto' as const }),
       // initialTask 是一次性任务,**故意不跨重启持久化**(同 deviceLinkDeviceId 先例):
       // 重启后 Send/New Goal 会静默把过期任务当 delegateTask 发出去,而收起态 pill
       // 无从看见/编辑(codex P2)。其余 Worker 配置(含 Team 默认权限)可耐久保留。
     };
   })();
-  const collab: CollabDraft = { enabled: collabEnabled, worker: collabWorker, workerConfig };
+  const collab: CollabDraft = collabWorker === 'acp' && (remoteHostId || r.deviceLinkDeviceId || !workerConfig?.providerId)
+    ? defaultCollab()
+    : { enabled: collabEnabled, worker: collabWorker, workerConfig };
   const newChatDefaultPermissionMode =
     r.newChatDefaultPermissionMode === 'auto' || r.newChatDefaultPermissionMode === 'bypassPermissions'
       ? r.newChatDefaultPermissionMode : null;
@@ -424,6 +506,7 @@ function sanitize(raw: unknown): NewMakerDraft {
     const legacyPlanPermission = p.permissionMode === 'plan';
     return {
       model: typeof p.model === 'string' && p.model.length > 0 ? p.model : fallback.model,
+      ...(p.modelSelectionPending === true ? { modelSelectionPending: true as const } : {}),
       effort: typeof p.effort === 'string' ? (p.effort as Effort) : fallback.effort,
       permissionMode:
         permissionModeCustomized && typeof p.permissionMode === 'string' && !legacyPlanPermission
@@ -515,6 +598,36 @@ function sanitize(raw: unknown): NewMakerDraft {
   const worktreeEnabled = worktreePreferenceCustomized
     ? r.worktreeEnabled === true
     : DEFAULT_WORKTREE_ENABLED;
+  const sanitizedLastByVendor: Record<MakerVendor, VendorPrefs> = {
+    cc: sanitizeVendorPrefs(lastByVendorRaw.cc, 'cc'),
+    pi: sanitizeVendorPrefs(lastByVendorRaw.pi, 'pi'),
+    orca: sanitizeVendorPrefs(lastByVendorRaw.orca, 'orca'),
+    codex: sanitizeVendorPrefs(lastByVendorRaw.codex, 'codex'),
+  };
+  const sanitizedPluginEngine = sanitizePluginEngine(r.pluginEngine);
+  const permissionMode: PermissionMode | null =
+    r.permissionMode === null
+      ? null
+      : isSharedPermissionMode(r.permissionMode)
+        ? (r.permissionMode as PermissionMode)
+        : sanitizedPluginEngine?.permissionMode
+          ? (sanitizedPluginEngine.permissionMode as PermissionMode)
+          : sanitizedLastByVendor[vendor].permissionModeCustomized
+            ? sanitizedLastByVendor[vendor].permissionMode
+            : null;
+  if (permissionMode != null) {
+    for (const v of ALL_BUILTIN_VENDORS) {
+      sanitizedLastByVendor[v] = {
+        ...sanitizedLastByVendor[v],
+        permissionMode: resolveBuiltinVendorPermissionMode(v, permissionMode),
+        permissionModeCustomized: true,
+      };
+    }
+  }
+  const syncedPluginEngine =
+    permissionMode != null
+      ? syncPluginEnginePermission(sanitizedPluginEngine, permissionMode)
+      : sanitizedPluginEngine;
   return {
     vendor,
     workingDir,
@@ -523,8 +636,9 @@ function sanitize(raw: unknown): NewMakerDraft {
     // device-link 目标**不跨重启恢复**:绑定的是活动设备,重启后可能已离线 → 一律置 null。
     deviceLinkDeviceId: null,
     deviceLinkDeviceName: null,
-    agentDeviceId: null,
-    agentDeviceName: null,
+    agentDeviceId: remoteHostId ? null : remoteModelChoice?.deviceId ?? null,
+    agentDeviceName: remoteHostId ? null : remoteModelChoice?.deviceName ?? null,
+    remoteModelChoice,
     collab,
     // worktree 勾选记忆:系统默认 + 显式 override 合成。注意历史残留的
     // wtEnabled/wtName/wtSourceBranch/wtBaseRepo 根字段(2026-07 前的短暂持久化实验)
@@ -535,25 +649,22 @@ function sanitize(raw: unknown): NewMakerDraft {
     effortByModel,
     extraDirs,
     writableDirs,
-    lastByVendor: {
-      cc: sanitizeVendorPrefs(lastByVendorRaw.cc, 'cc'),
-      pi: sanitizeVendorPrefs(lastByVendorRaw.pi, 'pi'),
-      orca: sanitizeVendorPrefs(lastByVendorRaw.orca, 'orca'),
-      codex: sanitizeVendorPrefs(lastByVendorRaw.codex, 'codex'),
-    },
+    lastByVendor: sanitizedLastByVendor,
     modelChosenByVendor,
     defaultTupleCustomized,
     newChatDefaultPermissionMode,
+    permissionMode,
     defaultTupleSelectionCustomized,
     pluginModel: sanitizePluginModel(r.pluginModel),
     modelGroup: sanitizeModelGroupSelection(r.modelGroup),
-    pluginEngine: sanitizePluginEngine(r.pluginEngine),
+    sourcePinned: r.sourcePinned === true,
+    pluginEngine: syncedPluginEngine,
   };
 }
 
 /**
- * 只认 `acp-plugin:<插件>:<引擎>` 形态的来源；模型值是引擎给的不透明字符串。`deviceId` 是引擎所在的
- * 另一台自己的电脑(设备 id 形态)：别人分享的来源不提供插件引擎，读到就整项作废，不悄悄改成本机的同名引擎。
+ * 只认 `acp-plugin:<插件>:<引擎>` 形态的来源；模型值是引擎给的不透明字符串。`deviceId` 可指向
+ * 另一台电脑或收到的分享。这里只恢复来源标识，能否使用由当前目录及分享准入判定。
  */
 function sanitizePluginEngine(value: unknown): NewMakerDraft['pluginEngine'] {
   if (!value || typeof value !== 'object') return null;
@@ -561,7 +672,9 @@ function sanitizePluginEngine(value: unknown): NewMakerDraft['pluginEngine'] {
     providerId?: unknown; modelId?: unknown; permissionMode?: unknown; effort?: unknown; deviceId?: unknown;
   };
   if (deviceId !== undefined && (
-    typeof deviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(deviceId) || isProviderShareAgentDeviceId(deviceId)
+    typeof deviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(deviceId)
+    // Combine the common length/character check with the share parser's alphanumeric first character.
+    || (isProviderShareAgentDeviceId(deviceId) && !/^share:[A-Za-z0-9]/.test(deviceId))
   )) return null;
   if (
     typeof providerId !== 'string' || providerId.length > 512 || !pluginEngineKeyFromProviderId(providerId)
@@ -602,12 +715,37 @@ function loadFromStorage(): NewMakerDraft {
 // 落盘最稳。
 type StoredDraftRecord = Record<string, unknown>;
 
+// A failed deletion write must survive subsequent rebases from the pre-deletion
+// snapshot. Keep only the invalidated identity, not a stale complete draft.
+const unpersistedProviderDeletions = new Map<MakerVendor, {
+  ownerStamp: DataOwnerPushStamp;
+  providerId: string;
+  model: string;
+}>();
+
 function parseStoredDraftRecord(raw: string | null): StoredDraftRecord | undefined {
   if (raw == null) return undefined;
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
-    return parsed as StoredDraftRecord;
+    let record = parsed as StoredDraftRecord;
+    for (const [vendor, deletion] of unpersistedProviderDeletions) {
+      if (activeDataOwnerId !== deletion.ownerStamp.dataOwnerId
+        || !isDataOwnerPushStampCurrent(deletion.ownerStamp)) {
+        unpersistedProviderDeletions.delete(vendor);
+        continue;
+      }
+      const draft = sanitize(record);
+      const prefs = draft.lastByVendor[vendor];
+      if (prefs.providerId !== deletion.providerId || prefs.model !== deletion.model
+        || prefs.modelSelectionPending) {
+        unpersistedProviderDeletions.delete(vendor);
+        continue;
+      }
+      record = { ...record, defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
+        lastByVendor: { ...draft.lastByVendor, [vendor]: { ...prefs, modelSelectionPending: true } } };
+    }
+    return record;
   } catch {
     return undefined;
   }
@@ -624,8 +762,10 @@ type StoredDefaultTuplePreference = Pick<
   | 'fastModeByModel'
   | 'effortByModel'
   | 'lastByVendor'
+  | 'remoteModelChoice'
   | 'modelChosenByVendor'
   | 'newChatDefaultPermissionMode'
+  | 'permissionMode'
   | 'defaultTupleCustomized'
   | 'defaultTupleSelectionCustomized'
 >;
@@ -636,8 +776,10 @@ function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePrefe
     fastModeByModel: draft.fastModeByModel,
     effortByModel: draft.effortByModel,
     lastByVendor: draft.lastByVendor,
+    remoteModelChoice: draft.remoteModelChoice,
     modelChosenByVendor: draft.modelChosenByVendor,
     newChatDefaultPermissionMode: draft.newChatDefaultPermissionMode ?? null,
+    permissionMode: draft.permissionMode ?? null,
     defaultTupleCustomized: draft.defaultTupleCustomized,
     defaultTupleSelectionCustomized: draft.defaultTupleSelectionCustomized,
   };
@@ -714,7 +856,25 @@ let preferenceSyncFallback: PreferenceSyncFallback = null;
  */
 function mergeStoredTuple(stored: StoredDefaultTuplePreference): NewMakerDraft {
   const following = persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) !== currentDraft.vendor;
-  return { ...currentDraft, ...stored, vendor: following ? currentDraft.vendor : stored.vendor };
+  const shouldSyncPluginPermission =
+    stored.permissionMode != null
+    || stored.permissionMode !== currentDraft.permissionMode
+    || stored.newChatDefaultPermissionMode !== currentDraft.newChatDefaultPermissionMode;
+  const pluginEngine =
+    currentDraft.pluginEngine && shouldSyncPluginPermission
+      ? syncPluginEnginePermission(currentDraft.pluginEngine, stored.permissionMode)
+      : currentDraft.pluginEngine;
+  const next = {
+    ...currentDraft,
+    ...stored,
+    vendor: following ? currentDraft.vendor : stored.vendor,
+    pluginEngine,
+  };
+  if (!next.deviceLinkDeviceId && !next.remoteHostId && (currentDraft.remoteModelChoice || stored.remoteModelChoice)) {
+    next.agentDeviceId = stored.remoteModelChoice?.deviceId ?? null;
+    next.agentDeviceName = stored.remoteModelChoice?.deviceName ?? null;
+  }
+  return next;
 }
 
 function rebaseStoredDefaultTuplePreference(): void {
@@ -885,6 +1045,7 @@ export function setNewMakerDraftOwner(ownerId: string | null): void {
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
   activeDataOwnerId = normalized;
+  unpersistedProviderDeletions.clear();
   currentDraft = loadFromStorage();
   preferenceSyncFallback = null;
   emit();
@@ -939,17 +1100,51 @@ export function setNewChatDefaultPermissionMode(mode: PermissionMode | null): vo
   if (mode !== null && mode !== 'auto' && mode !== 'bypassPermissions') return;
   rebaseStoredDefaultTuplePreference();
   const lastByVendor = { ...currentDraft.lastByVendor };
-  for (const vendor of ['cc', 'pi', 'codex', 'orca'] as const) {
-    if (!lastByVendor[vendor].permissionModeCustomized) {
-      lastByVendor[vendor] = { ...lastByVendor[vendor], permissionMode: mode ?? 'auto', permissionModeCustomized: false };
+  if (currentDraft.permissionMode == null) {
+    for (const vendor of ALL_BUILTIN_VENDORS) {
+      if (!lastByVendor[vendor].permissionModeCustomized) {
+        lastByVendor[vendor] = { ...lastByVendor[vendor], permissionMode: mode ?? 'auto', permissionModeCustomized: false };
+      }
     }
   }
-  currentDraft = { ...currentDraft, newChatDefaultPermissionMode: mode, lastByVendor };
+  const pluginEngine =
+    currentDraft.permissionMode == null
+      ? syncPluginEnginePermission(currentDraft.pluginEngine, null)
+      : currentDraft.pluginEngine;
+  currentDraft = { ...currentDraft, newChatDefaultPermissionMode: mode, lastByVendor, pluginEngine };
+  scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+  emit();
+}
+
+/**
+ * 统一更新新建任务的权限模式记忆（跨内置 Harness 与插件引擎共享）。
+ * 写入根级 permissionMode，并同步各内置 vendor 的解析结果及当前插件引擎选择，
+ * 以便切换任意模型/Harness 后都能沿用同一权限选择。
+ */
+export function setDraftPermissionMode(mode: PermissionMode): void {
+  if (!isSharedPermissionMode(mode)) return;
+  rebaseStoredDefaultTuplePreference();
+  const lastByVendor = { ...currentDraft.lastByVendor };
+  for (const vendor of ALL_BUILTIN_VENDORS) {
+    lastByVendor[vendor] = {
+      ...lastByVendor[vendor],
+      permissionMode: resolveBuiltinVendorPermissionMode(vendor, mode),
+      permissionModeCustomized: true,
+    };
+  }
+  const pluginEngine = syncPluginEnginePermission(currentDraft.pluginEngine, mode);
+  currentDraft = {
+    ...currentDraft,
+    permissionMode: mode,
+    lastByVendor,
+    pluginEngine,
+  };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
 }
 
 export function patchDraft(patch: Partial<NewMakerDraft>): void {
+  rebaseStoredDefaultTuplePreference();
   const normalizedPatch: Partial<NewMakerDraft> = { ...patch };
   // worktree 偏好只能经 setWorktreePreference 写入。把这条约束放在 store 边界，
   // 避免项目切换、草稿恢复或未来的通用 patch 调用方绕过「仅 checkbox 修改」契约。
@@ -1007,6 +1202,15 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
     next.agentDeviceId = null;
     next.agentDeviceName = null;
   }
+  const wasRemoteTarget = !!(currentDraft.deviceLinkDeviceId || currentDraft.remoteHostId);
+  if (!next.deviceLinkDeviceId && !next.remoteHostId && wasRemoteTarget && !('agentDeviceId' in normalizedPatch)) {
+    next.agentDeviceId = next.remoteModelChoice?.deviceId ?? null;
+    next.agentDeviceName = next.remoteModelChoice?.deviceName ?? null;
+  }
+  if (!wasRemoteTarget && !next.deviceLinkDeviceId && !next.remoteHostId &&
+      'agentDeviceId' in normalizedPatch && next.remoteModelChoice?.deviceId !== next.agentDeviceId) {
+    delete next.remoteModelChoice;
+  }
   // 换目标设备(含本机 ↔ 被控设备、被控设备 A ↔ B)→ 丢掉 Worker 富配置,只留
   // enabled + worker。model / providerId / effort / fast 都是**设备作用域**的:被控端
   // 装的模型目录、连的供应商都是它自己那一套,原样透传过去会撞被控端 main 的精确
@@ -1018,18 +1222,15 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   // 工作区 picker、所选设备失效后的自动回落),挂在这里全部自动覆盖,新增第五条也不用
   // 再对齐一格(与 NewMakerDraftRoute.applyDraftTarget 的「按什么变了而不是走了哪条
   // 路径」同一思路)。
-  if (currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId && next.collab.workerConfig) {
+  if (next.collab.worker === 'acp' && (next.remoteHostId || next.deviceLinkDeviceId)) {
+    next.collab = defaultCollab();
+  } else if (currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId && next.collab.workerConfig) {
     next.collab = { ...next.collab, workerConfig: undefined };
-  } else if (next.remoteHostId && next.collab.workerConfig?.modelGroup) {
-    next.collab = {
-      ...next.collab,
-      workerConfig: { ...next.collab.workerConfig, modelGroup: undefined },
-    };
   }
   // 协同与项目/对话形态正交,切 workingDir 不再改 enabled。device-link 与 SSH 的 Worker
   // 创建和团队读写都在对应执行端完成;Worker 子会话不能嵌套协同,由会话侧入口判定兜住。
   currentDraft = next;
-  scheduleWrite({ preserveStoredWorktreePreference: true });
+  scheduleWrite({ preserveStoredWorktreePreference: true, preserveStoredDefaultTuplePreference: false });
   emit();
 }
 
@@ -1084,6 +1285,61 @@ export function switchVendor(next: MakerVendor, options?: { remoteFollow?: boole
   emit();
 }
 
+/** The owner-fenced Main mirror must not advertise an invalidated default as a route. */
+export function appDefaultModelRouteForDraft(draft: NewMakerDraft): BotModelRoute | undefined {
+  const prefs = draft.lastByVendor[draft.vendor];
+  if (prefs.modelSelectionPending) return undefined;
+  return {
+    ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
+    harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
+    providerId: prefs.providerId ?? null,
+    model: prefs.model,
+    effort: prefs.effort ?? '',
+    fastMode: draft.fastModeByModel[prefs.model] ?? false,
+  };
+}
+
+/** Capture before the async deletion. Only its successful, current-owner result may invalidate the default. */
+export function prepareAppDefaultProviderDeletion(providerId: string, ownerStamp: DataOwnerPushStamp): () => void {
+  const owner = getDataOwnerGeneration();
+  const isCurrent = () => owner.dataOwnerId === ownerStamp.dataOwnerId
+    && owner.generation === ownerStamp.ownerGeneration
+    && isDataOwnerPushStampCurrent(ownerStamp) && activeDataOwnerId === ownerStamp.dataOwnerId;
+  if (!isCurrent()) return () => {};
+  const before = getDraftForPreferenceSync();
+  const vendor = before.vendor;
+  const prefs = before.lastByVendor[vendor];
+  if (before.remoteModelChoice || prefs.providerId !== providerId || prefs.modelSelectionPending) return () => {};
+  return () => {
+    if (!isCurrent()) return;
+    const base = getDraftForPreferenceSync();
+    // Tuning is not a new model/source choice: retain the latest effort/Fast and still
+    // invalidate this deleted source. Only a different route identity cancels this write.
+    if (base.remoteModelChoice || base.vendor !== vendor
+      || base.lastByVendor[vendor].providerId !== providerId
+      || base.lastByVendor[vendor].model !== prefs.model) return;
+    const next = { ...base, defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
+      lastByVendor: { ...base.lastByVendor,
+      [vendor]: { ...base.lastByVendor[vendor], modelSelectionPending: true as const } } };
+    // Keep the exact source for diagnostics and older clients' fail-closed admission.
+    // Never turn deletion into providerId=null (implicit gateway/default routing).
+    try {
+      window.localStorage.setItem(storageKey(), JSON.stringify(next));
+    } catch (error) {
+      // The connection is already gone: retain the fail-closed state in this window,
+      // even when persistence fails, and report the incomplete deletion cleanup.
+      unpersistedProviderDeletions.set(vendor, { ownerStamp, providerId, model: prefs.model });
+      currentDraft = mergeStoredTuple(defaultTuplePreferenceOf(next));
+      preferenceSyncFallback = 'full-draft';
+      emit();
+      throw error;
+    }
+    currentDraft = mergeStoredTuple(defaultTuplePreferenceOf(next));
+    preferenceSyncFallback = null;
+    emit();
+  };
+}
+
 /** Explicit Bot-requested default uses the same persisted tuple, with owner/CAS and no partial writes. */
 export function applyAppDefaultModelSelection(selection: AppDefaultModelSelection): boolean {
   if (!isDataOwnerPushStampCurrent(selection.ownerStamp)
@@ -1092,7 +1348,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
   const stored = readStoredDraftRecord();
   const base = stored ? sanitize(stored) : currentDraft;
   const prefs = base.lastByVendor[base.vendor];
-  const current: BotModelRoute | null = prefs.model ? {
+  const current: BotModelRoute | null = prefs.model && !prefs.modelSelectionPending ? {
     harness: base.vendor === 'cc' || base.vendor === 'orca' ? 'claude' : base.vendor,
     model: prefs.model, providerId: prefs.providerId ?? null, effort: prefs.effort ?? '',
     fastMode: (base.fastModeByModel[prefs.model] ?? false),
@@ -1101,17 +1357,19 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
   const route = selection.route;
   const vendor = route.harness === 'claude' ? 'cc' : route.harness;
   const next: NewMakerDraft = { ...base, vendor,
+    remoteModelChoice: undefined, agentDeviceId: null, agentDeviceName: null,
     defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
     modelChosenByVendor: { ...base.modelChosenByVendor, [vendor]: true },
     lastByVendor: { ...base.lastByVendor, [vendor]: { ...base.lastByVendor[vendor],
-      model: route.model, providerId: route.providerId, effort: route.effort as Effort } },
+      model: route.model, providerId: route.providerId, effort: route.effort as Effort, modelSelectionPending: undefined } },
     effortByModel: { ...base.effortByModel, [route.model]: route.effort as Effort },
     fastModeByModel: { ...base.fastModeByModel, [route.model]: route.fastMode },
   };
   try {
     window.localStorage.setItem(storageKey(), JSON.stringify(next));
   } catch { return false; }
-  currentDraft = { ...currentDraft, ...defaultTuplePreferenceOf(next),
+  unpersistedProviderDeletions.delete(vendor);
+  currentDraft = { ...mergeStoredTuple(defaultTuplePreferenceOf(next)), vendor,
     effortByModel: next.effortByModel, fastModeByModel: next.fastModeByModel };
   preferenceSyncFallback = null;
   emit();
@@ -1138,20 +1396,23 @@ export function applyPluginEngineDraftRoute(route: {
   effort?: string;
 }): boolean {
   if (!pluginEngineKeyFromProviderId(route.providerId) || !route.modelId.trim()) return false;
+  rebaseStoredDefaultTuplePreference();
   const current = getDraft();
   const previous = current.pluginEngine;
   const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
+  const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
   const leavesRemoteTask = !!current.deviceLinkDeviceId || !!current.remoteHostId;
   patchDraft({
     ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
     pluginEngine: {
       providerId: route.providerId,
       modelId: route.modelId,
-      ...(previous?.permissionMode ? { permissionMode: previous.permissionMode } : {}),
+      ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
       ...(effort ? { effort } : {}),
     },
     pluginModel: null,
     modelGroup: null,
+    sourcePinned: false,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
     ...(leavesRemoteTask
       ? {
@@ -1220,6 +1481,38 @@ export function applySuggestedDefaultTuple(tuple: SuggestedDefaultTuple): boolea
     ...currentDraft,
     vendor: tuple.vendor,
     lastByVendor: { ...currentDraft.lastByVendor, [tuple.vendor]: nextPrefs },
+  };
+  scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+  emit();
+  return true;
+}
+
+/**
+ * Cindy AI 目录把草稿记着的模型静默指定给另一个引擎（`silentSwitch`）时，把草稿换到那个引擎，
+ * 模型 id 不变。自定义过的草稿同样换，否则新建任务会停在「当前引擎没有这个模型」。
+ * 用户在原引擎上的选择标记随模型带到目标引擎，避免校准把这次选择当成默认值改写；原引擎槽位
+ * 保持不动，目录撤回标记后切回原引擎仍是原来的选择。
+ */
+export function applySilentSwitchDraftTuple(from: MakerVendor, tuple: SuggestedDefaultTuple): boolean {
+  rebaseStoredDefaultTuplePreference();
+  if (currentDraft.lastByVendor[from].modelSelectionPending) return false;
+  // Read the module draft: the product default may already have moved it this frame.
+  if (currentDraft.vendor !== from || currentDraft.lastByVendor[from].model !== tuple.model) return false;
+  const previous = currentDraft.lastByVendor[tuple.vendor];
+  const chosen = currentDraft.modelChosenByVendor[from] === true;
+  currentDraft = {
+    ...currentDraft,
+    vendor: tuple.vendor,
+    lastByVendor: {
+      ...currentDraft.lastByVendor,
+      [tuple.vendor]: {
+        ...previous,
+        model: tuple.model,
+        providerId: tuple.providerId,
+        ...(tuple.effort ? { effort: tuple.effort } : {}),
+      },
+    },
+    ...(chosen ? { modelChosenByVendor: { ...currentDraft.modelChosenByVendor, [tuple.vendor]: true } } : {}),
   };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
@@ -1304,7 +1597,11 @@ function patchVendorPrefsInternal(
   const modelChosen = { ...currentDraft.modelChosenByVendor };
   const nextPatch = { ...patch };
   delete nextPatch.permissionModeCustomized;
-  if (opts.markModelChoice && typeof nextPatch.permissionMode === 'string') {
+  const explicitPermissionMode =
+    opts.markModelChoice && typeof nextPatch.permissionMode === 'string' && isSharedPermissionMode(nextPatch.permissionMode)
+      ? (nextPatch.permissionMode as PermissionMode)
+      : null;
+  if (explicitPermissionMode) {
     nextPatch.permissionModeCustomized = true;
   }
   if (typeof nextPatch.model === 'string' && nextPatch.model.length > 0) {
@@ -1329,17 +1626,34 @@ function patchVendorPrefsInternal(
       delete nextPatch.effort;
     }
   }
+  const nextLastByVendor: Record<MakerVendor, VendorPrefs> = {
+    ...currentDraft.lastByVendor,
+    [vendor]: { ...currentDraft.lastByVendor[vendor], ...nextPatch },
+  };
+  if (marksSelection) delete nextLastByVendor[vendor].modelSelectionPending;
+  if (marksSelection) unpersistedProviderDeletions.delete(vendor);
+  if (explicitPermissionMode) {
+    for (const slot of ALL_BUILTIN_VENDORS) {
+      nextLastByVendor[slot] = {
+        ...nextLastByVendor[slot],
+        permissionMode: resolveBuiltinVendorPermissionMode(slot, explicitPermissionMode),
+        permissionModeCustomized: true,
+      };
+    }
+  }
+  const nextPluginEngine = explicitPermissionMode
+    ? syncPluginEnginePermission(currentDraft.pluginEngine, explicitPermissionMode)
+    : currentDraft.pluginEngine;
   currentDraft = {
     ...currentDraft,
-    vendor: opts.selectVendor ? vendorAfterRemotePreferenceWrite(activeDataOwnerId, vendor) : currentDraft.vendor,
+    vendor: opts.selectVendor ? vendorAfterRemotePreferenceWrite(activeDataOwnerId, vendor, currentDraft.vendor) : currentDraft.vendor,
     defaultTupleCustomized: currentDraft.defaultTupleCustomized || marksDefaultTuple,
     defaultTupleSelectionCustomized:
       currentDraft.defaultTupleSelectionCustomized || marksSelection,
     modelChosenByVendor: modelChosen,
-    lastByVendor: {
-      ...currentDraft.lastByVendor,
-      [vendor]: { ...currentDraft.lastByVendor[vendor], ...nextPatch },
-    },
+    ...(explicitPermissionMode ? { permissionMode: explicitPermissionMode } : {}),
+    lastByVendor: nextLastByVendor,
+    pluginEngine: nextPluginEngine,
   };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
@@ -1495,9 +1809,10 @@ export function getPersistedVendorModel(vendor: MakerVendor): string {
   try {
     const raw = window.localStorage.getItem(storageKey());
     if (!raw) return '';
-    const parsed = JSON.parse(raw) as Partial<NewMakerDraft> | null;
+    const parsed = parseStoredDraftRecord(raw) as Partial<NewMakerDraft> | undefined;
     if (parsed?.modelChosenByVendor?.[vendor] !== true) return '';
     const model = parsed?.lastByVendor?.[vendor]?.model;
+    if (parsed?.lastByVendor?.[vendor]?.modelSelectionPending) return '';
     return typeof model === 'string' ? model : '';
   } catch {
     return '';
@@ -1506,6 +1821,7 @@ export function getPersistedVendorModel(vendor: MakerVendor): string {
 
 /** 测试用 —— 重置 store + 清 localStorage(其它代码不应调用)。 */
 export function __resetForTest(): void {
+  unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
   currentDraft = makeDefault();
   activeDataOwnerId = null;
@@ -1524,6 +1840,7 @@ export function __resetForTest(): void {
  * 方式从 localStorage 恢复,不写盘、不通知。新增模块级状态时要在这里一并复位。
  */
 export function __reloadForTest(): void {
+  unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
   activeDataOwnerId = null;

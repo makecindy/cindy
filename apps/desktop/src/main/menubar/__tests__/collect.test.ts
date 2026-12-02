@@ -1,4 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers';
+import { providerShareHostPeer } from '@cindy/device-link';
+import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
@@ -18,6 +20,7 @@ import {
   type MenubarCollectDeps,
   modelDisplayNames,
   opencodeGoSource,
+  subscriptionPoolSources,
   usageScope,
 } from '../collect';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, REMOTE_RETAIN_MS, type RemoteSeen, type RemoteSubscriptionDeps } from '../remoteSubscriptions';
@@ -184,6 +187,83 @@ describe('collectMenubarInputs', () => {
     });
   }
 
+  it('shows recorded spend and subscription value independently on the 30-day card', async () => {
+    const input = usage([]);
+    const money = input.modelDaily[0].money;
+    input.days = [
+      { day: '2026-09-11', money: { ...money, amount: 90 }, tokens: 0 },
+      { day: '2026-10-11', money: { ...money, amount: 4.25 }, tokens: 0 },
+    ];
+    const estimate = { ...money, amount: 1.40, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...input.modelDaily[0], money: estimate,
+      apiMoney: { ...money, amount: 0 }, subscriptionEstimateMoney: estimate }];
+    const view = await panel(deps({ readUsage: async scope =>
+      scope === 'local' ? { ...input, days: [] } : input }));
+    expect(view.usage.scopes.all.monthSummary).toEqual(['Recorded spend $4.25', 'Subscription estimate $1.40']);
+    expect(view.usage.scopes.local.monthSummary).toEqual(['Recorded spend $0.00', 'Subscription estimate $1.40']);
+  });
+
+  // Unit (#13768): the overview and widget consume the same account slots before
+  // and after a move; only same-owner, remotely offered pools enter peer reads.
+  it('projects eligible Antigravity accounts once across panel, widget and remote overview', async () => {
+    const engine = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+      remoteUse: { supported: true, enabled: true },
+    };
+    const separate = { ...engine, key: engine.key + '~aaaaaaaa', providerId: engine.providerId + '~aaaaaaaa',
+      accountProviderOf: engine.key, name: 'Antigravity · bravo@example.test', remoteUse: { supported: false, enabled: false } };
+    const account = (id: string, remainingPercent: number) => ({
+      id, identity: id + '@example.test', plan: 'Pro', paused: id === 'default', running: 0,
+      status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent, resetsAt: NOW + 86_400_000 }] } },
+    });
+    const original = account('default', 7);
+    const alpha = account('alpha', 61);
+    const bravo = account('bravo', 23);
+    const pool = (providerId: string, accounts: SubscriptionPoolView['accounts']): SubscriptionPoolView =>
+      ({ providerId, configured: true, strategy: 'rotate', accounts });
+    let split = false;
+    const list = () => split ? [engine, separate] : [engine];
+    const collectDeps = deps({
+      listProviders: async () => [], listPluginEngines: list,
+      readPluginEngineUsage: async key => key === engine.key ? original.usage.plugin : null,
+      readPluginEnginePool: async id => pool(id, id === separate.providerId ? [bravo] : split ? [original, alpha] : [original, alpha, bravo]),
+    });
+    const ids = [alpha, bravo].map(row => engine.providerId + ':account:' + row.id);
+    const readWidget = async (hidden: string[] = []) => {
+      const raw = (key: string) => rawMainString(key, 'en');
+      const view = buildMenubarView({ ...await collectMenubarInputs(collectDeps), nowMs: NOW, locale: 'en', moneySymbol: '$',
+        settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true, hidden }, harnessLogos: MENUBAR_HARNESS_LOGOS,
+        uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'), t: createMenubarTranslate('en', raw) });
+      return buildUsageWidgetSnapshot(view, NOW, raw)!.sources;
+    };
+    for (const moved of [false, true]) {
+      split = moved;
+      const visible = await readWidget();
+      expect(visible.map(row => [row.id, row.value]).sort()).toEqual([[ids[0], '61'], [ids[1], '23']]);
+      expect(new Set(visible.map(row => row.name)).size).toBe(2);
+      expect(JSON.stringify(visible)).not.toContain('bravo@example.test');
+    }
+    expect((await readWidget([ids[0]!])).map(row => row.id)).toEqual([ids[1]]);
+    const peer = { deviceId: 'peer', name: 'Peer', platform: 'darwin', online: true, remoteControlEnabled: true,
+      isSelf: false, controlEnabled: true, appVersion: '9.0.0' };
+    const remote = await readRemoteSubscriptions({
+      nowMs: NOW, listDevices: async () => ({ devices: [peer, { ...peer, deviceId: providerShareHostPeer('share', 'other') }] as never }),
+      invoke: async (deviceId, channel, args) => {
+        expect(deviceId).toBe('peer');
+        if (channel === 'maker:provider:list') return { ok: true, result: { providers: [] } };
+        if (channel === 'maker:list-plugin-engines') return { ok: true, result: list() };
+        expect([channel, args]).toEqual(['maker:subscription-accounts', [{ action: 'read', providerId: engine.providerId }]]);
+        return { ok: true, result: pool(engine.providerId, [original, alpha]) };
+      },
+    });
+    expect(remote.incomplete).toBe(false);
+    expect(remote.sources.map(row => [row.id, row.account])).toEqual([['remote:peer:' + ids[0], alpha.identity]]);
+  });
+
   it.each([
     { label: 'a missing 5-hour reset', reading: ready(), value: '65', fills: [0.8, 0.65], resets: ['Weekly resets'], plan: '' },
     {
@@ -234,6 +314,22 @@ describe('collectMenubarInputs', () => {
     }));
     expect(view.sources[0]).toMatchObject({ id: 'glm', value: '80', resetsAtMs: null });
     expect(view.details.glm.facts.map(fact => fact.label)).not.toContain('Weekly resets');
+  });
+
+  // Tier 2: the same cached peer result is reused across a window reset.
+  it('drops expired remote GLM windows at each menu bar collection', async () => {
+    const peers = await readRemoteSubscriptions(remoteDeps(async () => ({ ok: true, result: ready({
+      ...glmQuota, fiveHour: { usedPercent: 20, resetsAt: NOW + 2 }, weekly: { usedPercent: 35, resetsAt: NOW + 1 },
+    }) }), [provider({ id: 'glm-peer', agents: ['pi'], models: { pi: [] }, remoteInvocationEnabled: true,
+      zhipuCodingPlanUsage: true } as never)], 'unrelated'));
+    let now = NOW;
+    const cached = deps({ listProviders: async () => [], readRemoteSubscriptions: async () => peers.sources, now: () => now });
+    expect((await collectMenubarInputs(cached)).sources).toMatchObject([{ windows: [{ kind: 'session' }, { kind: 'week' }] }]);
+    now += 1;
+    expect((await collectMenubarInputs(cached)).sources).toMatchObject([{ windows: [{ kind: 'session' }] }]);
+    now += 1;
+    expect((await collectMenubarInputs(cached)).sources).toEqual([]);
+    expect(peers.sources[0]?.windows).toHaveLength(2);
   });
 
   it('keeps existing providers’ amounts, resets, details and relative order with GLM connected', async () => {
@@ -296,7 +392,7 @@ describe('collectMenubarInputs', () => {
   // Existing coverage only deduplicated remote sources. Minimal failure: one provider,
   // two accounts; or two local providers pointing at the same account.
   const pool: SubscriptionPoolView = {
-    providerId: 'openai', configured: true, strategy: 'round',
+    providerId: 'openai', configured: true, strategy: 'rotate',
     accounts: ['default', 'extra'].map((id, index) => ({
       id, paused: false, limit: 4, weight: 1, directory: `/fixture/${id}`,
       identity: `${id}@example.com`, plan: index ? 'pro' : 'plus', status: 'ready', running: index,
@@ -346,6 +442,31 @@ describe('collectMenubarInputs', () => {
     if (location === 'remote') expect(calls).not.toContain('maker:usage:account');
   });
 
+  // Owner request 2026-11-29, unit: names chosen on the computer that owns a subscription were
+  // dropped on the user's other computers, which showed only the machine name. Real entries:
+  // readRemoteSubscriptions -> collectMenubarInputs -> buildMenubarView. Minimal failing input:
+  // a peer catalog with a renamed single-account connection and a pool with one named account.
+  it('keeps names chosen on the owning computer when its subscriptions are shown elsewhere', async () => {
+    const renamed = provider({ id: 'openai-work', source: 'user', name: 'OpenAI · 工作', customName: true,
+      subscriptionAccountPool: 'openai', auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true,
+      agents: ['codex'], models: { codex: [] } } as never);
+    const single: SubscriptionPoolView = { ...pool, providerId: renamed.id, kind: 'openai', accounts: [pool.accounts[0]!] };
+    const named: SubscriptionPoolView = { ...pool, providerId: 'openai', kind: 'openai',
+      accounts: pool.accounts.map((account, index) => index === 1 ? { ...account, label: '主力账号' } : account) };
+    const remote = (await readRemoteSubscriptions(remoteDeps(async (_device, _channel, args) => {
+      const providerId = (args[0] as { providerId?: string } | undefined)?.providerId;
+      return { ok: true, result: providerId === renamed.id ? single : named };
+    }, [renamed]))).sources;
+    const collected = await collectMenubarInputs(deps({ listProviders: async () => [], readRemoteSubscriptions: async () => remote }));
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({ ...collected, nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: false }, harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'), t: createMenubarTranslate('en', raw) });
+    const names = view.sources.map(source => source.name);
+    expect(names).toContain('OpenAI · 工作 · Peer');
+    expect(names).toContain('主力账号 · Peer');
+  });
+
   // #10110 review: email is not a Codex workspace identity. Previous fixtures
   // only covered different emails; two legal pool entries sharing an email lost
   // one quota and transferred its running marker. Unit, real collector/peer reader.
@@ -392,6 +513,28 @@ describe('collectMenubarInputs', () => {
     }));
     expect(collected.sources).toHaveLength(1);
     expect(collected.sources[0]).toMatchObject({ id: 'openai', account: identity });
+  });
+
+  // PR #13558 review (P2), unit: when two local providers read the same account, the kept source
+  // starts tasks on the first provider but borrowed the dropped provider's custom name for its
+  // action label. Real entries: collectMenubarInputs -> buildMenubarView. Minimal failing input:
+  // built-in OpenAI plus a renamed legacy connection on the same account. Tier: unit.
+  it('labels a deduplicated account action with the provider it actually starts', async () => {
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [
+        provider({ id: 'openai', auth: { method: 'oauth', native: 'codex' }, openAiAccount: { identity: 'same@example.com' } } as never),
+        provider({ id: 'openai-work', source: 'user', name: '工作连接', customName: true,
+          auth: { method: 'oauth', native: 'codex' }, openAiAccount: { identity: 'same@example.com' } } as never),
+      ],
+      readCodex: async () => ({ accountId: 'workspace', primary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } }) as never,
+    }));
+    expect(collected.sources.map(source => source.id)).toEqual(['openai']);
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({ ...collected, nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: false }, harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'), t: createMenubarTranslate('en', raw) });
+    expect(view.details.openai.action).toEqual({ kind: 'new-task', providerId: 'openai' });
+    expect(view.details.openai.actionLabel).not.toContain('工作连接');
   });
 
   it('deduplicates local accounts while retaining different people in one workspace', async () => {
@@ -476,6 +619,28 @@ describe('collectMenubarInputs', () => {
         : invoke(id, channel, args),
     };
   }
+
+  // Tier 2: a redacted catalog offers GLM via its host hint only. Old and
+  // disabled connections must not trigger a quota query or inherit a local account.
+  it('reads GLM windows only for an offered same-account connection', async () => {
+    const glm = { agents: ['pi'], models: { pi: [] }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true };
+    const read = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => ({ ok: true, result: { status: 'ready', stale: false, snapshot: {
+      kind: 'zhipu-coding-plan-quota', level: 'pro', fetchedAt: NOW, noPlan: false,
+      fiveHour: { usedPercent: 42, resetsAt: null }, weekly: { usedPercent: 33, resetsAt: NOW + 1000 },
+    } } }));
+    const deps = remoteDeps(read, [
+      provider({ ...glm, id: 'offered' } as never),
+      provider({ ...glm, id: 'closed', remoteInvocationEnabled: false } as never),
+      provider({ ...glm, id: 'old', zhipuCodingPlanUsage: undefined } as never),
+    ], 'unrelated');
+    const result = await readRemoteSubscriptions(deps);
+    expect(read.mock.calls).toEqual([['peer', 'maker:usage:zhipu-coding-plan', [{ providerId: 'offered' }]]]);
+    expect(result.sources).toMatchObject([{ id: 'remote:peer:offered', family: 'zhipu', plan: 'PRO',
+      windows: [{ kind: 'session', usedPercent: 42 }, { kind: 'week', usedPercent: 33 }],
+    }]);
+    read.mockResolvedValue({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
+    expect(await readRemoteSubscriptions(deps)).toMatchObject({ sources: [], incomplete: false });
+  });
 
   it('removes locally stopped remote accounts from live quota and offline retention', async () => {
     const first = await readRemoteSubscriptions(remoteDeps(async () => ({ ok: true, result: pool })));
@@ -909,7 +1074,7 @@ describe('plugin engine quota collection', () => {
       family: 'plugin',
       brand: 'DeepSeek Harness',
       consuming: true,
-      windows: [{ kind: 'custom', label: 'Weekly', usedPercent: 28, resetsAtMs: NOW + 86_400_000 }],
+      windows: [{ kind: 'week', label: 'Weekly', usedPercent: 28, resetsAtMs: NOW + 86_400_000 }],
       balances: [{ currency: 'CNY', amount: 18.5 }],
     });
     expect(gemSource).toMatchObject({
@@ -932,6 +1097,62 @@ describe('plugin engine quota collection', () => {
     ['other', 'acp-plugin:other:cli', 'Another engine', monogramLogo('Another engine')],
   ])('uses the correct quota card logo for %s / %s', (ghostId, providerId, name, logoSvg) => {
     expect(pluginEngineSource({ key: providerId, providerId, ghostId, name }, null, NOW).logoSvg).toBe(logoSvg);
+  });
+
+  // #14509:插件窗口必须按周期分类(周/会话),主数字才能读周窗口;时长要保留供节奏计算。
+  it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 7 * 24 * 3_600_000, windowMinutes: 10080 },
+        { label: 'weekly', remainingPercent: 90, resetsAt: NOW + 7 * 24 * 3_600_000 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => [w.kind, w.windowMinutes])).toEqual([
+      ['session', 300], ['week', 10080], ['week', 0],
+    ]);
+  });
+
+  it('#14509: windows without duration or period label stay custom for the tightest-window fallback', () => {
+    const source = pluginEngineSource(
+      { key: 'dsh:dsh', providerId: 'acp-plugin:dsh:dsh', name: 'DeepSeek Harness' },
+      { updatedAt: NOW, windows: [
+        { label: 'Pro quota', remainingPercent: 75, resetsAt: NOW + 2 * 24 * 3_600_000 },
+        { label: 'Daily lane', remainingPercent: 40, resetsAt: NOW + 24 * 3_600_000, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
+  });
+
+  // review:周判定必须有界(6–8 天),30 天窗口不是周窗口,不得挤掉更紧的日窗口。
+  it('#14509: monthly windows are not weekly and keep the tightest-window fallback', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Monthly', remainingPercent: 90, resetsAt: NOW + 30 * 24 * 3_600_000, windowMinutes: 43200 },
+        { label: 'Daily', remainingPercent: 5, resetsAt: NOW + 24 * 3_600_000, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
+  });
+
+  // review:分类后详情仍须显示插件原始标签(模型组名),不能只剩重复的 Weekly/5-hour。
+  it('#14509: classified plugin windows keep the original label for display', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3_600_000 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 7 * 24 * 3_600_000 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => [w.kind, w.displayLabel])).toEqual([
+      ['session', 'Gemini Models · 5h'], ['week', 'Gemini Models · weekly'],
+    ]);
   });
 
   it('keeps distinct plugin engines separate even with identical window percentages and collects remote offered engines', async () => {
@@ -1045,5 +1266,287 @@ describe('plugin engine quota collection', () => {
     } as RemoteSubscriptionDeps);
     expect(unsupported.incomplete).toBe(false);
     expect(retainRemoteSubscriptions(previousSeen, unsupported, NOW + 120_000).sources).toEqual([]);
+  });
+
+  /* 测试价值：Codex/Claude/Grok 订阅与订阅账号池采集此前忽略供应商重命名与账号自定义名称，固定用邮箱前缀。
+   * 真实入口：collectMenubarInputs -> codexSource / claudeSource / subscriptionPoolSources -> buildMenubarView。
+   * 可观察结果：单账号池重命名供应商后菜单栏显示供应商名；多账号池保留各账号区分且支持逐账号 label 覆盖，新建任务文案指向重命名后的供应商。
+   * 最小失败输入：customName: true 的 OpenAI 单账号池与双账号池。tier：unit。 */
+  it('propagates renamed subscription providers and custom account labels without collapsing multi-account pools', async () => {
+    const single = await collectMenubarInputs({
+      nowMs: NOW,
+      selfDeviceName: 'Mac',
+      listProviders: async () => [provider({
+        id: 'openai',
+        name: '主力 Codex',
+        customName: true,
+        subscriptionAccountPool: 'openai',
+      })],
+      readSubscriptionPool: async () => ({
+        providerId: 'openai',
+        kind: 'openai',
+        configured: true,
+        strategy: 'expiring',
+        accounts: [{
+          id: 'default',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: '/home/.codex',
+          status: 'ready',
+          running: 0,
+          identity: 'alice@example.test',
+          planType: 'pro',
+          usage: {
+            codex: {
+              planType: 'pro',
+              credits: null,
+              buckets: {
+                codex: {
+                  limitId: 'codex',
+                  limitName: null,
+                  updatedAt: NOW,
+                  primary: null,
+                  secondary: { usedPercent: 22, windowMinutes: 10_080, resetsAt: nowSec + 86_400 },
+                },
+              },
+            },
+          },
+        }],
+      }),
+      readCodex: async () => null,
+      readClaude: async () => null,
+      readXai: async () => null,
+      readBalance: async () => null,
+      readUsage: async () => null,
+      activities: () => [],
+      sessionRow: async () => null,
+    });
+    expect(single.sources).toMatchObject([{
+      id: 'openai',
+      account: 'alice@example.test',
+      label: '主力 Codex',
+      providerName: '主力 Codex',
+    }]);
+
+    const multi = await collectMenubarInputs({
+      nowMs: NOW,
+      selfDeviceName: 'Mac',
+      listProviders: async () => [provider({
+        id: 'openai',
+        name: '团队号池',
+        customName: true,
+        subscriptionAccountPool: 'openai',
+      })],
+      readSubscriptionPool: async () => ({
+        providerId: 'openai',
+        kind: 'openai',
+        configured: true,
+        strategy: 'expiring',
+        accounts: [
+          {
+            id: 'default',
+            paused: false,
+            limit: 4,
+            weight: 1,
+            directory: '/home/.codex',
+            status: 'ready',
+            running: 0,
+            label: '主号',
+            identity: 'alice@example.test',
+            planType: 'pro',
+            usage: { codex: { planType: 'pro', credits: null, buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: NOW, primary: null, secondary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } } } } },
+          },
+          {
+            id: 'second',
+            paused: false,
+            limit: 4,
+            weight: 1,
+            directory: '/home/.codex-2',
+            status: 'ready',
+            running: 0,
+            identity: 'bob@example.test',
+            planType: 'pro',
+            usage: { codex: { planType: 'pro', credits: null, buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: NOW, primary: null, secondary: { usedPercent: 50, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } } } } },
+          },
+        ],
+      }),
+      readCodex: async () => null,
+      readClaude: async () => null,
+      readXai: async () => null,
+      readBalance: async () => null,
+      readUsage: async () => null,
+      activities: () => [],
+      sessionRow: async () => null,
+    });
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({
+      ...multi,
+      nowMs: NOW,
+      locale: 'en',
+      moneySymbol: '$',
+      settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(view.sources.map(source => source.name)).toEqual(['主号', 'bob']);
+    expect(view.details['openai'].title).toBe('主号');
+    expect(view.details['openai'].actionLabel).toBe('Start a task with 团队号池');
+    expect(view.details['openai:account:second'].title).toBe('团队号池');
+    expect(view.details['openai:account:second'].actionLabel).toBe('Start a task with 团队号池');
+
+    // Legacy user OAuth connections: full collectMenubarInputs -> buildMenubarView verification
+    // for single-account alias precedence/restoration ("OpenAI · 工作") and multi-account pool ("工作池").
+    const generatedLegacy = codexSource(provider({
+      id: 'openai-legacy',
+      source: 'user',
+      name: 'OpenAI · alice@example.test',
+      openAiAccount: { source: 'oauth', identity: 'alice@example.test' },
+    }), null, NOW);
+    expect(generatedLegacy.label).toBeUndefined();
+
+    const explicitlyRenamedToBrand = codexSource(provider({
+      id: 'openai-legacy',
+      source: 'user',
+      name: 'OpenAI',
+      customName: true,
+      openAiAccount: { source: 'oauth', identity: 'alice@example.test' },
+    }), null, NOW);
+    expect(explicitlyRenamedToBrand.label).toBe('OpenAI');
+
+    const rawZh = (key: string) => rawMainString(key, 'zh-CN');
+    const renderZhView = async (
+      providerItem: ProviderView,
+      pool: Awaited<ReturnType<NonNullable<MenubarCollectDeps['readSubscriptionPool']>>>,
+    ) => {
+      const collected = await collectMenubarInputs({
+        nowMs: NOW,
+        selfDeviceName: 'Mac',
+        listProviders: async () => [providerItem],
+        readSubscriptionPool: async () => pool,
+        readCodex: async () => null,
+        readClaude: async () => null,
+        readXai: async () => null,
+        readBalance: async () => null,
+        readUsage: async () => null,
+        activities: () => [],
+        sessionRow: async () => null,
+      });
+      return buildMenubarView({
+        ...collected,
+        nowMs: NOW,
+        locale: 'zh-CN',
+        moneySymbol: '¥',
+        settings: DEFAULT_MENUBAR_SETTINGS,
+        harnessLogos: MENUBAR_HARNESS_LOGOS,
+        uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), rawZh, 'zh-CN'),
+        t: createMenubarTranslate('zh-CN', rawZh),
+      });
+    };
+
+    const legacyWorkProvider = provider({
+      id: 'openai-work',
+      source: 'user',
+      name: 'OpenAI · 工作',
+      subscriptionAccountPool: 'openai',
+    });
+    const makeSinglePool = (label?: string) => ({
+      providerId: 'openai-work',
+      kind: 'openai' as const,
+      configured: true,
+      strategy: 'expiring' as const,
+      accounts: [{
+        id: 'default',
+        paused: false,
+        limit: 4,
+        weight: 1,
+        directory: '/home/.codex-work',
+        status: 'ready' as const,
+        running: 0,
+        ...(label ? { label } : {}),
+        identity: 'alice@example.test',
+        planType: 'pro',
+        usage: { codex: { planType: 'pro', credits: null, buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: NOW, primary: null, secondary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } } } } },
+      }],
+    });
+
+    const singleProviderNamed = await renderZhView(legacyWorkProvider, makeSinglePool());
+    expect(singleProviderNamed.sources.map(source => source.name)).toEqual(['OpenAI · 工作']);
+    expect(singleProviderNamed.headlinePrimary).toContain('OpenAI · 工作');
+    expect(singleProviderNamed.manage.map(row => row.title)).toEqual(['OpenAI · 工作']);
+    expect(singleProviderNamed.details['openai-work']).toMatchObject({
+      title: 'OpenAI · 工作',
+      actionLabel: '用 OpenAI · 工作 开新任务',
+      action: { kind: 'new-task', providerId: 'openai-work' },
+    });
+
+    const singleAccountAliased = await renderZhView(legacyWorkProvider, makeSinglePool('主力账号'));
+    expect(singleAccountAliased.sources.map(source => source.name)).toEqual(['主力账号']);
+    expect(singleAccountAliased.headlinePrimary).toContain('主力账号');
+    expect(singleAccountAliased.manage.map(row => row.title)).toEqual(['主力账号']);
+    expect(singleAccountAliased.details['openai-work']).toMatchObject({
+      title: '主力账号',
+      actionLabel: '用 OpenAI · 工作 开新任务',
+      action: { kind: 'new-task', providerId: 'openai-work' },
+    });
+
+    const singleRestored = await renderZhView(legacyWorkProvider, makeSinglePool());
+    expect(singleRestored.sources.map(source => source.name)).toEqual(['OpenAI · 工作']);
+    expect(singleRestored.headlinePrimary).toContain('OpenAI · 工作');
+    expect(singleRestored.manage.map(row => row.title)).toEqual(['OpenAI · 工作']);
+    expect(singleRestored.details['openai-work'].title).toBe('OpenAI · 工作');
+
+    const legacyPoolView = await renderZhView(
+      provider({
+        id: 'openai-pool',
+        source: 'user',
+        name: '工作池',
+        subscriptionAccountPool: 'openai',
+      }),
+      {
+        providerId: 'openai-pool',
+        kind: 'openai',
+        configured: true,
+        strategy: 'expiring',
+        accounts: [
+          {
+            id: 'default',
+            paused: false,
+            limit: 4,
+            weight: 1,
+            directory: '/home/.codex-1',
+            status: 'ready',
+            running: 0,
+            identity: 'alice@example.test',
+            planType: 'pro',
+            usage: { codex: { planType: 'pro', credits: null, buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: NOW, primary: null, secondary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } } } } },
+          },
+          {
+            id: 'second',
+            paused: false,
+            limit: 4,
+            weight: 1,
+            directory: '/home/.codex-2',
+            status: 'ready',
+            running: 0,
+            identity: 'bob@example.test',
+            planType: 'pro',
+            usage: { codex: { planType: 'pro', credits: null, buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: NOW, primary: null, secondary: { usedPercent: 50, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } } } } },
+          },
+        ],
+      },
+    );
+    expect(legacyPoolView.sources.map(source => source.name)).toEqual(['alice', 'bob']);
+    expect(legacyPoolView.headlinePrimary).toContain('alice');
+    expect(legacyPoolView.manage.map(row => row.title)).toEqual(['alice', 'bob']);
+    expect(legacyPoolView.details['openai-pool']).toMatchObject({
+      actionLabel: '用 工作池 开新任务',
+      action: { kind: 'new-task', providerId: 'openai-pool' },
+    });
+    expect(legacyPoolView.details['openai-pool:account:second']).toMatchObject({
+      actionLabel: '用 工作池 开新任务',
+      action: { kind: 'new-task', providerId: 'openai-pool' },
+    });
   });
 });

@@ -4,6 +4,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { parsePluginMarketSortValue, type PluginMarketItem, type PluginMarketMetric } from '../../../shared/pluginMarket';
 import { usePluginRatingStatistics } from './lib/usePluginReviews';
 import { Button } from '@/components/ui/button';
+import type { PluginRatingStatistics } from '@cindy/plugin-protocol';
 
 function formatCompactCount(count: bigint): string {
   const unit = count >= 1_000_000n ? 1_000_000n : count >= 1_000n ? 1_000n : 1n;
@@ -50,25 +51,60 @@ export function PluginSharedUsage({
   onRatingClick?: () => void;
   leadingSeparator?: boolean;
 }) {
-  const { t, i18n } = useTranslation();
   const rating = usePluginRatingStatistics(detail);
   if (detail.sourceType !== 'server' || detail.scope === 'personal') return null;
+  return (
+    <PluginUsageCounters
+      downloadCount={detail.downloadStatistics?.requestCount}
+      usageCount={detail.usageStatistics?.usageCount}
+      rating={rating}
+      variant={variant}
+      onClick={onClick}
+      onRatingClick={onRatingClick}
+      leadingSeparator={leadingSeparator}
+    />
+  );
+}
+
+/**
+ * Download / use counters with their shared explanations. Counts are decimal strings from the
+ * server; a missing count is unavailable and is not shown as zero.
+ */
+export function PluginUsageCounters({
+  downloadCount,
+  usageCount,
+  rating,
+  variant = 'detail',
+  onClick,
+  onRatingClick,
+  leadingSeparator = true,
+}: {
+  downloadCount?: string;
+  usageCount?: string;
+  rating?: PluginRatingStatistics;
+  variant?: 'detail' | 'list';
+  onClick?: () => void;
+  onRatingClick?: () => void;
+  /** False when the counters start a line: no dot before the first one. */
+  leadingSeparator?: boolean;
+}) {
+  const { t, i18n } = useTranslation();
   const metrics = [
-    ...(detail.downloadStatistics
+    ...(downloadCount !== undefined
       ? [
           {
             key: 'downloadsValue',
-            count: detail.downloadStatistics.requestCount,
+            count: downloadCount,
             explanation: 'downloadExplanation',
             Icon: ArrowDownToLine,
           },
         ]
       : []),
-    ...(variant === 'detail' && detail.usageStatistics?.usageCount !== undefined
+    ...(variant === 'detail' && usageCount !== undefined
       ? [
           {
             key: 'usesValue',
-            count: detail.usageStatistics.usageCount,
+            count: usageCount,
             explanation: 'usesExplanation',
             Icon: Activity,
           },

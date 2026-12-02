@@ -59,13 +59,15 @@ import { describe, expect, it } from 'vitest';
  *     即使数值在白名单内也判红(`inline-literal-size`):`applyFontSettings` 只改写 `--text-*`
  *     变量,字面量不随「外观 → UI 字号」缩放。改用 `text-<n>` 类或 `var(--text-<n>)`。
  *     2026-11-18 的存量登记在 INLINE_SIZE_DEBT,只减不增;登录品牌画布与分享图片生成按
- *     DESIGN.md §3 豁免登记进 EXEMPTIONS。白名单外的值仍归规则 3(`inline-size`),不双计。
+ *     exceptions/typography.md 豁免登记进 EXEMPTIONS。白名单外的值仍归规则 3(`inline-size`),不双计。
  *
  * ## 豁免(精确绑定:文件 + 规则 + 理由 + 具体合法命中/上下文及期望次数)
  *  每条豁免按具体 match 与上下文签名计数;新增 font-black 或 800 即使总数不变也红。
- *  豁免域清单与理由正本见 DESIGN.md §3「排版豁免登记表」;下表是其中
- *  落到静态扫描命中的子集(外部页注入的字体族、手机 WebView 生成器、紧凑
- *  派生值等域由「合法值 / SKIP / 手机侧守卫」承接,天然无命中,不在此表)。
+ *  豁免域清单与理由正本见 docs/design-rules/exceptions/typography.md「排版豁免登记表」;
+ *  下表是其中落到静态扫描命中的子集(外部页注入的字体族、手机 WebView 生成器、
+ *  globals.css `.chat-rail-compact` 段的紧凑模式派生值等域由「合法值 / SKIP / 手机侧守卫」
+ *  承接,天然无命中,不在此表)。下表理由写「紧凑代码字号派生值」的条目是代码字号变量的
+ *  calc 派生,属于登记表「用户可配置代码字号」一行,会被扫描命中,所以按签名登记。
  *
  * ## 盲区清单(显式登记,不宣称全入口;新增写法先补扫描再用)
  *  - 动态拼接的 class / 样式字符串(`'text-[' + n + 'px]'`)、跨文件常量组装、
@@ -80,7 +82,7 @@ import { describe, expect, it } from 'vitest';
  *  - 规则 9 的边界: 只扫 `src/renderer`(main 侧生成的窗口与系统图像不受 UI 字号设置
  *    影响);JSX 属性形式 `fontSize="N"` / `fontSize={N}`(SVG 文字)、变量声明
  *    `const fontSize = 12` 与经常量间接传入的值(`fontSize: CONTROL.fontSize`)不判;
- *    xterm 数值入参走用户设置变量,天然无命中。见 DESIGN.md §3「内联字号守卫」条;
+ *    xterm 数值入参走用户设置变量,天然无命中。见 exceptions/typography.md「内联字号守卫」条;
  *  - CSS `@apply` 排版类盲区:CSS 分支当前只扫描显式 `font-weight` / `font:`
  *    声明,不解析 `.x { @apply font-bold; }` 或字号类;Tailwind PostCSS 展开后
  *    可能产生守卫未见的字重/字号。此类形态本轮不改扫描,后续独立施工需纳入
@@ -96,7 +98,7 @@ import { describe, expect, it } from 'vitest';
  *    CSS 字符串字面量内的块注释起始序列(content 属性存 "/*" 类)可造成漏报;
  *    jsdoc 中「* {@link …}」形态的行会被当作选择器行扫描(可能误报,现库零实例);
  *  - src/renderer/vendor/(第三方 vendored 产物)与构建产物;
- *  - 原生层(macOS agent-island Swift helper 等,见 DESIGN.md §3 non-goals);
+ *  - 原生层(macOS agent-island Swift helper 等,见 exceptions/typography.md「排版 non-goals」);
  *  - 手机端(apps/mobile 有自己的 typographyTokenDiscipline 守卫,其 WebView
  *    HTML 生成器盲区在彼处登记)。
  */
@@ -126,7 +128,7 @@ const WEIGHT_SET = new Set([400, 500, 600]);
 const SKIP_FILES = [
   /__tests__\//,
   /\.test\.(ts|tsx)$/,
-  // 登录品牌画布常量本体(设计 px 坐标系,DESIGN.md §3 豁免表;地位对齐手机端
+  // 登录品牌画布常量本体(设计 px 坐标系,exceptions/typography.md 豁免表;地位对齐手机端
   // loginSkinLayout.ts):字面量只许进这里,消费组件仍被全量扫描。
   /^src\/renderer\/components\/login\/loginDesignTokens\.ts$/,
   /^src\/renderer\/vendor\//,
@@ -135,7 +137,7 @@ const SKIP_FILES = [
 interface Exemption {
   file: string;
   rule: string;
-  /** 理由(正本在 DESIGN.md §3 排版豁免登记表)。 */
+  /** 理由(正本在 exceptions/typography.md「排版豁免登记表」)。 */
   reason: string;
   /** 允许的具体命中/上下文及 occurrence 期望次数;未登记签名一律不享有豁免。 */
   signatures: ReadonlyArray<{ match: string; expected: number; context?: string }>;
@@ -218,13 +220,7 @@ const EXEMPTIONS: Exemption[] = [
       },
     ],
   },
-  // 紧凑代码字号是 DESIGN.md §3 已登记的机制本体;只允许这些现有文件/具体类。
-  {
-    file: 'src/renderer/components/chat/AgentActionRow.tsx',
-    rule: 'arb-size',
-    reason: '紧凑代码字号派生值',
-    signatures: [{ match: 'text-[length:calc(var(--app-code-font-size)_-_1px)]', expected: 1 }],
-  },
+  // 紧凑代码字号是 exceptions/typography.md 已登记的机制本体;只允许这些现有文件/具体类。
   {
     file: 'src/renderer/components/chat/chatChrome.ts',
     rule: 'arb-size',
@@ -268,12 +264,6 @@ const EXEMPTIONS: Exemption[] = [
     ],
   },
   {
-    file: 'src/renderer/components/chat/UserMessage.tsx',
-    rule: 'arb-size',
-    reason: '紧凑代码字号派生值',
-    signatures: [{ match: 'text-[length:calc(var(--app-code-font-size)_-_2px)]', expected: 1 }],
-  },
-  {
     file: 'src/renderer/components/markdown/MermaidSourceEditor.tsx',
     rule: 'arb-size',
     reason: '紧凑代码字号派生值',
@@ -294,12 +284,12 @@ const EXEMPTIONS: Exemption[] = [
 ];
 
 /**
- * 固定行高存量债务基线(DESIGN.md §3 行高例外条款,2026-11 维护者裁决方案 A)。
+ * 固定行高存量债务基线(exceptions/typography.md 行高例外条款,2026-11 维护者裁决方案 A)。
  *
  * 规则 8 扩展到 `leading-[Nrem]` 与 Tailwind 数字档 `leading-3…10` 时,renderer 里已有的
  * 命中按「文件 + 具体写法 + 次数」逐条登记在这里,与 EXEMPTIONS 走同一套精确计数:
  * 新增一处(哪怕在已登记文件里)即红;迁移掉一处后实测次数变少也会红,提示同步下调
- * 或删除登记 —— 基线只减不增。修法与分批计划见 DESIGN.md §3。`leading-[Mpx]` 已在
+ * 或删除登记 —— 基线只减不增。修法与分批计划见 exceptions/typography.md。`leading-[Mpx]` 已在
  * #1553 清零,不得登记在这里。
  */
 const fixedLeadingDebt = (file: string, counts: Record<string, number>): Exemption => ({
@@ -320,7 +310,7 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/components/chat/GeneratedFilesCard.tsx', { 'leading-5': 4 }),
   fixedLeadingDebt('src/renderer/components/chat/InlineReferenceChip.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/components/chat/MessageStream.tsx', { 'leading-5': 1 }),
-  fixedLeadingDebt('src/renderer/components/chat/SessionHandoffCard.tsx', { 'leading-4': 5, 'leading-5': 1 }),
+  fixedLeadingDebt('src/renderer/components/chat/SessionHandoffCard.tsx', { 'leading-4': 4, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/components/chat/UserMessage.tsx', { 'leading-5': 2 }),
   fixedLeadingDebt('src/renderer/components/log-support/StartupLogSupport.tsx', { 'leading-4': 1 }),
   fixedLeadingDebt('src/renderer/components/new-chat/AskUserQuestionPrompt.tsx', { 'leading-5': 2 }),
@@ -328,7 +318,6 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/components/new-chat/GoalIndicator.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/components/new-chat/MentionChipNode.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/components/new-chat/ModelHarnessPicker.tsx', { 'leading-4': 2 }),
-  fixedLeadingDebt('src/renderer/components/new-chat/ModelSelector.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/components/new-chat/NewGoalDialog.tsx', { 'leading-5': 2 }),
   fixedLeadingDebt('src/renderer/components/new-chat/PastedTextChipNode.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/components/new-chat/PluginConnectionForm.tsx', { 'leading-5': 1 }),
@@ -342,7 +331,6 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/components/settings/RelayServicePanel.tsx', { 'leading-5': 7 }),
   fixedLeadingDebt('src/renderer/components/settings/SessionShareImportWizard.tsx', { 'leading-8': 1 }),
   fixedLeadingDebt('src/renderer/components/settings/UserProfileCard.tsx', { 'leading-4': 1, 'leading-5': 1 }),
-  fixedLeadingDebt('src/renderer/components/sidebar/NewTag.tsx', { 'leading-4': 1 }),
   fixedLeadingDebt('src/renderer/components/status/QuotaHoverCard.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/components/title-bar/WindowControls.tsx', { 'leading-6': 1 }),
   fixedLeadingDebt('src/renderer/features/billing/BillingCheckoutDialog.tsx', { 'leading-5': 1 }),
@@ -362,7 +350,7 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/features/bots/BotGroupMentionCard.tsx', { 'leading-4': 2, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotGroupPlan.tsx', { 'leading-4': 2, 'leading-5': 2, 'leading-6': 2 }),
   fixedLeadingDebt('src/renderer/features/bots/BotGroupRuntimeFailureNotice.tsx', { 'leading-5': 1 }),
-  fixedLeadingDebt('src/renderer/features/bots/BotGroupSidebarRow.tsx', { 'leading-4': 5, 'leading-5': 1 }),
+  fixedLeadingDebt('src/renderer/features/bots/BotGroupSidebarRow.tsx', { 'leading-4': 4, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotGroupTaskCard.tsx', { 'leading-5': 1, 'leading-6': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotGroupThreadViews.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotGroupTimelineItem.tsx', { 'leading-4': 1, 'leading-5': 3 }),
@@ -370,7 +358,7 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/features/bots/BotLifecycleSettings.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotMarketDialog.tsx', { 'leading-5': 1, 'leading-6': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotMarketModules.tsx', { 'leading-5': 4 }),
-  fixedLeadingDebt('src/renderer/features/bots/BotModelChainEditor.tsx', { 'leading-5': 2 }),
+  fixedLeadingDebt('src/renderer/features/bots/BotModelChainEditor.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotProjectsSettings.tsx', { 'leading-5': 3, 'leading-6': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotRosterView.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/BotSettingsBlock.tsx', { 'leading-5': 2 }),
@@ -381,7 +369,6 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/features/bots/RemoteTeammateSettings.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/bots/TeammatesSection.tsx', { 'leading-4': 2, 'leading-5': 3 }),
   fixedLeadingDebt('src/renderer/features/bots/TeammateStatusDot.tsx', { 'leading-4': 1 }),
-  fixedLeadingDebt('src/renderer/features/bots/voice/CompanionVoiceToolbar.tsx', { 'leading-4': 1 }),
   fixedLeadingDebt('src/renderer/features/cc-agent/OrcaRemoteLeadBadge.tsx', { 'leading-4': 1 }),
   fixedLeadingDebt('src/renderer/features/cc-agent/SessionBranchTreeDialog.tsx', { 'leading-4': 2, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/cc-agent/SessionEntryError.tsx', { 'leading-6': 1 }),
@@ -409,15 +396,13 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/features/right-sidebar/EmptyState.tsx', { 'leading-5': 2 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/background-tasks/BackgroundTasksBody.tsx', { 'leading-4': 1, 'leading-5': 3 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip.tsx', { 'leading-4': 1 }),
-  fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/background-tasks/WorkflowProgressTree.tsx', { 'leading-4': 6, 'leading-5': 1 }),
+  fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/background-tasks/WorkflowProgressTree.tsx', { 'leading-4': 5, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/retired-feature/index.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/review/DiffViewer/PlainUnifiedDiff.tsx', { 'leading-5': 3 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/side-chat/SideChatTabBody.tsx', { 'leading-5': 3 }),
-  fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/ConversationStream.tsx', { 'leading-4': 1 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/DetailView.tsx', { 'leading-4': 4, 'leading-5': 6 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/RunList.tsx', { 'leading-4': 3, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/SubagentChrome.tsx', { 'leading-4': 3, 'leading-5': 1 }),
-  fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/SubagentToolCard.tsx', { 'leading-4': 6 }),
   fixedLeadingDebt('src/renderer/features/scheduler/components/ScheduleChips.tsx', { 'leading-4': 5 }),
   fixedLeadingDebt('src/renderer/features/skillhub/SkillhubDetailView.tsx', { 'leading-4': 1, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/skillhub/SkillhubHomeView.tsx', { 'leading-4': 1, 'leading-5': 3, 'leading-6': 1 }),
@@ -428,7 +413,7 @@ const FIXED_LEADING_DEBT: Exemption[] = [
 ];
 
 /**
- * 静态内联字号存量债务基线(DESIGN.md §3「内联字号守卫」,2026-11-12 维护者追加裁决)。
+ * 静态内联字号存量债务基线(exceptions/typography.md「内联字号守卫」,2026-11-12 维护者追加裁决)。
  *
  * 规则 9 落地时 renderer 里已有的白名单内静态内联字号,按「文件 + 具体值 + 次数」登记:
  * 新增一处即红;迁移掉一处后实测变少也会红,提示同步下调 —— 基线只减不增。
@@ -443,7 +428,7 @@ const inlineSizeDebt = (file: string, counts: Record<string, number>): Exemption
 
 const INLINE_SIZE_DEBT: Exemption[] = [
   inlineSizeDebt('src/renderer/features/skillhub/SkillhubMarketListView.tsx', {
-    'fontSize …13': 2,
+    'fontSize …13': 1,
     'fontSize …12': 2,
     'fontSize …11': 1,
   }),
@@ -464,7 +449,7 @@ const INLINE_SIZE_DEBT: Exemption[] = [
   }),
 ];
 
-/** 规则 9 的合法豁免:设计 px 坐标系与图片生成,不是待迁移债务(DESIGN.md §3 豁免表)。 */
+/** 规则 9 的合法豁免:设计 px 坐标系与图片生成,不是待迁移债务(exceptions/typography.md 豁免表)。 */
 const INLINE_SIZE_EXEMPTIONS: Exemption[] = [
   {
     file: 'src/renderer/components/login/LoginControls.tsx',
@@ -502,11 +487,11 @@ const INLINE_SIZE_EXEMPTIONS: Exemption[] = [
   },
 ];
 
-const INLINE_SIZE_FIX = '改用 text-<n> 类或 var(--text-<n>),见 DESIGN.md §3「内联字号守卫」';
+const INLINE_SIZE_FIX = '改用 text-<n> 类或 var(--text-<n>),见 docs/design-rules/exceptions/typography.md「内联字号守卫」';
 
 const FIXED_LEADING_FIX =
   '(比例 = 原行高 px ÷ 默认字号 px,精度以乘回默认字号仍得原 px 为准,如 text-13 leading-5 → leading-[1.54]、' +
-  'text-12 leading-5 → leading-[1.667];见 DESIGN.md §3 行高例外)';
+  'text-12 leading-5 → leading-[1.667];见 docs/design-rules/exceptions/typography.md 行高例外)';
 
 function hintFor(rule: string): string {
   if (rule === 'fixed-leading') return ` —— 改成无单位比例${FIXED_LEADING_FIX}`;
@@ -786,7 +771,7 @@ export function findFontShorthands(text: string): Hit[] {
  * 包括 `leading-[Mpx]`、`leading-[Nrem]` 与 Tailwind 数字档 `leading-3…10`
  * (= 0.75–2.5rem;设置只改写 `--text-*`、不改根字号,rem 同样不跟随)。
  * 一律改成无单位比例(比例 = 原 px ÷ 默认字号),默认字号下渲染不变。
- * 规范见 DESIGN.md §3 non-goals 的行高例外条款。
+ * 规范见 exceptions/typography.md「排版 non-goals」的行高例外条款。
  *
  * 判定按「同一个 class 值区域」而不是同一行:`cn(...)` 会把字号与行高分散到
  * 不同行,只比对单行会漏 —— #1553 就是这样漏掉过 PlanActionCard 一处,

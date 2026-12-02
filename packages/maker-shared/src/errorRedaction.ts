@@ -86,6 +86,28 @@ function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
 }
 
 /**
+ * A plugin engine's Google account must be verified before it can run (Antigravity's
+ * "⚠ Verification Required"). Persisted and remote rows carry only this reason and message,
+ * so clients show verification guidance instead of the generic "sign in again" copy.
+ */
+export const ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE = 'Google account verification is required.';
+
+export function isAcpAccountVerificationRequiredError(message: string, reason?: unknown): boolean {
+  return reason === 'acp-auth-required' && /^Google account verification is (?:still )?required\.$/.test(message.trim());
+}
+
+/**
+ * A plugin engine refused to open or resume a session until its account signs in (ACP auth-required
+ * on `session/new` / `session/load`). The startup path carries only this message (wrapped in
+ * `LAZY_CREATE_FAILED:` and similar), no reason, so clients match the fixed text.
+ */
+export const ACP_SIGN_IN_REQUIRED_MESSAGE = 'The agent needs you to sign in before it can start a session';
+
+export function isAcpSignInRequiredStartupError(message: string): boolean {
+  return message.trimEnd().endsWith(ACP_SIGN_IN_REQUIRED_MESSAGE);
+}
+
+/**
  * High-precision detection for upstream model provider safety / policy blocks.
  * Requires either the stable translator reason, a structured provider JSON error
  * envelope, or an anchored upstream refusal message (after known API/SDK wrappers),
@@ -227,8 +249,8 @@ const DETERMINISTIC_USAGE_EXHAUSTION_PATTERNS = [
   /\binsufficient_balance_error\b/i,
   /\binsufficient[-_ ]?quota\b/i,
   /\binsufficient.{0,12}\b(?:balance|credit|funds)\b/i,
-  /\bquota\b.{0,24}\b(?:exhausted|exceeded)\b/i,
-  /\b(?:exhausted|exceeded)\b.{0,24}\bquota\b/i,
+  /\bquota\b.{0,24}\b(?:exhausted|exceeded|reached)\b/i,
+  /\b(?:exhausted|exceeded|reached)\b.{0,24}\bquota\b/i,
   /\busage\s+limit\b/i,
   /\b(?:exceeded[-_]?budget|budget[-_]?exceeded)\b/i,
   /\b(?:account|session|usage)\s+budget\b.{0,16}\b(?:exhausted|exceeded)\b/i,
@@ -253,21 +275,39 @@ const ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS = [
   // Claude: "You've hit your session limit · resets 1:20am (TZ)"; ChatGPT: "You've hit
   // your usage limit"; Pi: "You have hit your ChatGPT usage limit (plus plan)".
   /\byou(?:(?:'|’)ve|\s+have)\s+hit\s+your\s+(?:(?:(?:claude\s+)?session|(?:chatgpt\s+)?usage|daily|weekly|monthly|\d+-hour)\s+)?limit\b/i,
-  // "Usage limit reached. Try again in 1h." / `usage_limit_reached` / `usageLimitExceeded`.
+  // "Usage limit reached. Try again in 1h." / `usage_limit_reached` / `usageLimitExceeded`
+  // / ACP fallback: "The plugin engine account has reached its usage limit."
   /\busage[\s_-]?limit[\s_-]?(?:reached|exceeded)\b/i,
+  /\bhas\s+reached\s+its\s+usage\s+limit\b/i,
+  // Antigravity & plugin engines: "Individual quota reached. ... Resets in 2h13m2s.",
+  // "You have exhausted your quota", "subscription/model/daily/weekly quota reached/exhausted/exceeded".
+  /\b(?:individual|subscription|model|daily|weekly|monthly)\s+quota\s+(?:reached|exhausted|exceeded)\b/i,
+  /\byou\s+have\s+exhausted\s+your\s+quota\b/i,
 ];
 
-/** Balance, budget and spend caps need a top-up or an owner, not a reset. */
-const USAGE_LIMIT_NOT_PERIODIC_PATTERN = /\binsufficient|budget|\bspend(?:ing)?[-_ ]?cap\b|\bbilling|余额不足|欠费/i;
+/** Explicit HTTP 402 / Payment Required wording (requiring status context so plain numbers like "line 402" never match). */
+const EXPLICIT_PAYMENT_REQUIRED_PATTERN =
+  /\bpayment\s+required\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}402\b|\(\s*402\s*\)|\b402\s+payment\s+required\b|(?:^|[\r\n])\s*402\s*:)/i;
+
+export function hasExplicitPaymentRequiredText(input: string): boolean {
+  return Boolean(input) && EXPLICIT_PAYMENT_REQUIRED_PATTERN.test(input);
+}
+
+/** Balance, budget, payment (HTTP 402) and spend caps need a top-up or an owner, not a reset. */
+const USAGE_LIMIT_NOT_PERIODIC_PATTERN =
+  /\binsufficient|budget|\bspend(?:ing)?[-_ ]?cap\b|\bbilling|\bcredit(?:s| balance)?\s+(?:depleted|exhausted|too low)\b|余额不足|欠费/i;
 
 /**
  * UI-only: the upstream text plainly says the account used up its periodic
  * allowance. Desktop and Mobile use it to replace the generic "reply failed"
  * summary with a readable one. It never decides waiting or auto-continue, and
- * excludes transient rate limiting (`429`, `rate limit`) and balance depletion.
+ * excludes transient rate limiting (`429`, `rate limit`) and balance/payment depletion.
  */
 export function isAccountUsageLimitReachedText(input: string): boolean {
-  if (!input || USAGE_LIMIT_NOT_PERIODIC_PATTERN.test(input)) return false;
+  if (!input || USAGE_LIMIT_NOT_PERIODIC_PATTERN.test(input) || EXPLICIT_PAYMENT_REQUIRED_PATTERN.test(input)) {
+    return false;
+  }
+  if (readProviderBillingCode(undefined, input)) return false;
   return ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS.some((pattern) => pattern.test(input));
 }
 
@@ -285,7 +325,7 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
     ) ?? /\brequest\s+rejected\s*\(\s*(401|402|403|429|529)\s*\)/i.exec(input);
   const usageLimit =
     !isProviderSafetyRefusalError(input) &&
-    /(?:^|[\s,{;])(?:rate\s+limit(?:ed|s|ing)?|usage\s+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(
+    /(?:^|[\s,{;])(?:rate\s+limit(?:ed|s|ing)?|usage\s+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded|reached)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(
       input,
     );
 
@@ -436,6 +476,8 @@ const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
   'SUBSCRIPTION_POOL_MODEL_LIMITED',
   'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED',
   'SUBSCRIPTION_ACCOUNT_SIGNING_IN',
+  'CODEX_ACCOUNT_READ_RETRY',
+  'CODEX_ACCOUNT_SERVICE_UNREACHABLE',
   'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
   'SSH_HARNESS_SWITCH_UNSUPPORTED',
   'MODEL_SELECTION_UNAVAILABLE',
@@ -533,6 +575,34 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
     || code === 'REMOTE_AGENT_RESUME_UNAVAILABLE';
 }
 
+const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
+const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+
+export function formatUnavailableModelGroup(name: string, reasons: string[]): string {
+  return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });
+}
+
+/** Keep the existing error code for older clients. Only translate reasons the resolver supplied. */
+export function localizeUnavailableModelGroup(
+  message: string,
+  translate: (key: string, options?: { name: string }) => string,
+): string | null {
+  const parsed = parseAgentErrorCode(message);
+  if (parsed?.code !== 'MODEL_SELECTION_UNAVAILABLE' || !parsed.fallback.startsWith(UNAVAILABLE_MODEL_GROUP_PREFIX)) return null;
+  try {
+    const { name, reasons } = JSON.parse(parsed.fallback.slice(UNAVAILABLE_MODEL_GROUP_PREFIX.length));
+    if (typeof name !== 'string' || !Array.isArray(reasons)) return null;
+    const summary = name.trim()
+      ? translate('modelGroups.picker.switchUnavailable', { name })
+      : translate('modelGroups.picker.selectedRouteUnavailable');
+    const explanations = reasons.filter(reason => MODEL_GROUP_SKIP_REASONS.has(reason))
+      .map(reason => translate(`modelGroups.why.${reason}`));
+    return [summary, ...explanations].join(' ');
+  } catch {
+    return null;
+  }
+}
+
 function subscriptionRetryTime(fallback: string, locale?: string): string | undefined {
   const reset = Number(/(?:^|\n)resetAtMs=(\d{1,16})(?:\n|$)/.exec(fallback)?.[1]);
   if (!Number.isSafeInteger(reset) || reset <= Date.now() || reset > 8.64e15) return undefined;
@@ -555,6 +625,13 @@ export function localizeSubscriptionAccountError(
   switch (parsed?.code) {
     case 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED': return translate('chat.subscriptionAccountError.loginRequired');
     case 'SUBSCRIPTION_ACCOUNT_SIGNING_IN': return translate('chat.subscriptionAccountError.signingIn');
+    case 'CODEX_ACCOUNT_SERVICE_UNREACHABLE': return translate('chat.subscriptionAccountError.unreachable');
+    case 'CODEX_ACCOUNT_READ_RETRY': {
+      const at = Number(/^retryAtMs=(\d{1,16})$/.exec(parsed.fallback)?.[1]);
+      if (!Number.isFinite(at) || at > 8.64e15) return translate('chat.subscriptionAccountError.unreachable');
+      const resetAt = new Intl.DateTimeFormat(locale?.replace(/-x-lzh$/, ''), { timeStyle: 'medium' }).format(at);
+      return translate('chat.subscriptionAccountError.rechecking', { resetAt });
+    }
     case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': return translate('chat.subscriptionAccountError.unavailable');
     case 'SUBSCRIPTION_ACCOUNT_LIMITED': {
       const resetAt = subscriptionRetryTime(parsed.fallback, locale);
@@ -574,5 +651,6 @@ export function localizeSubscriptionAccountError(
     return translate('chat.subscriptionAccountError.poolUnavailable');
   if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message))
     return translate('chat.subscriptionAccountError.legacy');
+  if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;
 }

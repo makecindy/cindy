@@ -129,6 +129,22 @@ describe('reply before user echo', () => {
   }
   afterEach(() => { remoteSessionStore.clear(); vi.useRealTimers(); });
 
+  // P3-3 (#14058), unit: a host-retained failed head replaces the local
+  // outbox/settling copies and stays above the next committed user turn.
+  it('keeps one unsent row at its original place after the following turn is delivered', () => {
+    const old = queued('old', 'Keep the original body');
+    push(row('new', 'user', 2));
+    push(row('new-reply', 'assistant', 3));
+    const pending = build({
+      settling: [old],
+      outbox: [outboxItem('old', { historyConfirmation: 'unconfirmed' })],
+      unsent: [{ item: old, generation: 'retained-generation', receivedAt: Date.UTC(2026, 6, 30, 0, 0, 1) }],
+    });
+    expect(pending).toEqual([expect.objectContaining({ clientId: 'old', phase: 'failed',
+      text: 'Keep the original body', unsentGeneration: 'retained-generation' })]);
+    expect(render(pending, []).map(({ key }) => key)).toEqual(['message-old', 'message-new', 'message-new-reply']);
+  });
+
   it.each([false, true])('leaves unreserved busy sends to authoritative history (separate renders: %s)', (separateRenders) => {
     push(row('current', 'user', 0));
     push(row('current-reply', 'assistant', 1));
@@ -152,6 +168,36 @@ describe('reply before user echo', () => {
     expect(render(build({ settling }), []).map((item) => item.key)).toEqual([
       'message-current', 'message-current-reply', 'message-sent', 'message-next-reply',
     ]);
+  });
+
+  // Unit: a cached echo can be visible even when the legacy proof page missed.
+  // Annotate it in place and keep the later message; no duplicate or skip control.
+  it('keeps a visible user row in place while its delivery still needs confirmation', () => {
+    const initial = buildMobileMessageRenderItems([
+      row('sent', 'user', 0), row('reply', 'assistant', 1),
+    ], { isSessionStreaming: true });
+    const pending = build({
+      queue: [queued('sent')],
+      outbox: [outboxItem('sent', { historyConfirmation: 'unconfirmed' }), outboxItem('next')],
+      hiddenClientIds: new Set(['sent']),
+    });
+    expect(pending[0]).toMatchObject({ type: 'pending_send', key: 'message-sent',
+      historyConfirmation: 'unconfirmed', canCancel: false, actions: null });
+    const visible = mergePendingSendItems(initial, pending, NO_IDS);
+    expect(visible.map((entry) => entry.key)).toEqual(['message-sent', 'message-reply', 'message-next']);
+    expect(visible[0]).toEqual({ ...initial[0], historyConfirmation: 'unconfirmed' });
+    expect(visible[1]).toBe(initial[1]);
+  });
+
+  it('keeps a later attachment in place without a sending or upload spinner', () => {
+    const pending = build({ outbox: [
+      outboxItem('head', { historyConfirmation: 'unconfirmed' }),
+      outboxItem('next', { waitingForPrevious: true, attachmentCount: 1,
+        thumbnails: [{ key: 'photo', uri: null, ossRef: null, uploading: true }] }),
+    ] });
+    expect(pending.map((item) => item.clientId)).toEqual(['head', 'next']);
+    expect(pending[1]).toMatchObject({ phase: 'waiting', waitingFor: 'previous', thumbs: [{ uploading: false }] });
+    expect(pendingSendSpins(pending[1].phase)).toBe(false);
   });
 
   it('invalidates the streaming prefix when a local user introduces a new turn boundary', () => {

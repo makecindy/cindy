@@ -2,7 +2,7 @@
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
-import { localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
+import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
@@ -24,7 +24,24 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
-vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, CircleAlert: () => null, Split: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Stethoscope: () => null }));
+vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, CircleAlert: () => null, Split: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Stethoscope: () => null, Info: () => null }));
+vi.mock('@/session/NoticeExplainSheet', async () => {
+  const { createElement, useState } = await import('react');
+  const { i18n: mobileI18n } = await import('@/i18n');
+  return {
+    NoticeExplainSheet: ({ visible, content }: { visible: boolean; content: { title: string; summary: string } }) =>
+      visible ? createElement('div', { 'data-testid': 'notice-explain-details' }, content.title, ' ', content.summary) : null,
+    NoticeExplainButton: ({ content, label }: { content: { title: string; summary: string }; label?: string }) => {
+      const [open, setOpen] = useState(false);
+      return createElement(
+        'div',
+        null,
+        createElement('button', { 'data-testid': 'agentError.explain', onClick: () => setOpen(true) }, label ?? mobileI18n.t('message.modelMismatch.infoLink')),
+        open ? createElement('div', { 'data-testid': 'notice-explain-details' }, content.title, ' ', content.summary) : null,
+      );
+    },
+  };
+});
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }),
@@ -72,6 +89,34 @@ it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preser
   expect(host.textContent).toContain('silentStopFailureCause=dispatch-not-accepted');
   await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="agentError.diagnose"]')!.click());
   expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ details: message, reason }));
+});
+
+// Unit · a reconnect deadline can precede any assistant output. Live and restored
+// errors must offer continuation, and an accepted automatic attempt owns the tail.
+it('offers continuation for a reconnect stall until automatic recovery takes over', async () => {
+  await i18n.changeLanguage('en');
+  const reason = 'codex_reconnect_stalled';
+  const message = 'The model connection has been retrying for 120s';
+  const input = {
+    messages: [{ ...row(message), content: { message, reason, reconnectHandoff: 'exhausted' } }], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set<string>(),
+  };
+  const resume = vi.fn();
+  const tail = resolveSessionTailBanner(input);
+  await act(async () => root.render(<SessionTailBanner state={tail!} onContinue={resume} onDismiss={vi.fn()} />));
+  expect(host.textContent).toContain(i18n.t('session.tail.codexReconnectStalled'));
+  expect(host.textContent).toContain(i18n.t('session.tail.reconnectAutoResumeExhausted'));
+  await act(async () => clickText(i18n.t('session.tail.continueTask')));
+  await act(async () => root.render(<InlineQueueSection projection={{ error: message, errorReason: reason, reconnectHandoff: 'disabled' } as InputProjection}
+    onRetryError={vi.fn()} onContinueAfterError={resume} onClearError={vi.fn()} onResume={vi.fn()} />));
+  await act(async () => clickText(i18n.t('session.tail.continueTask')));
+  expect(host.textContent).toContain(i18n.t('session.tail.reconnectAutoResumeDisabled'));
+  expect(resume).toHaveBeenCalledTimes(2);
+  expect(resolveSessionTailBanner({ ...input,
+    projection: { ...input.projection, autoResumePending: { reason, attempt: 1, maxAttempts: 5 } },
+  })).toBeNull();
 });
 
 // 诊断入口只在展开详情后出现；预填给新任务的提示带出错任务链接，且与详情同样脱敏。
@@ -167,6 +212,33 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(host.textContent).toContain(summary);
     expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
     expect(host.querySelector('[data-testid="queue.inline.usageLimitWait"]')).toBeTruthy();
+  });
+
+  // Plugin-engine account errors (`acp-usage-limit` / `acp-overloaded` / `acp-auth-required` and quota-reached copy)
+  // must localize across history and live surfaces instead of collapsing into replyFailed.
+  it('localizes plugin-engine quota, overload and auth errors in history and live surfaces', async () => {
+    await i18n.changeLanguage(locale);
+    const quotaRaw =
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
+    const verifyRaw = 'Google account verification is required.';
+    const [quotaByReason, quotaByText, overloaded, authRequired, verification] = normalizeRemoteMessages([
+      { ...row(quotaRaw), id: 'acp-limit', clientId: 'acp-limit', content: JSON.stringify({ message: quotaRaw, reason: 'acp-usage-limit' }) },
+      { ...row(quotaRaw), id: 'acp-text', clientId: 'acp-text' },
+      { ...row('Upstream busy'), id: 'acp-busy', clientId: 'acp-busy', content: JSON.stringify({ message: 'Upstream busy', reason: 'acp-overloaded' }) },
+      { ...row('Sign in again'), id: 'acp-auth', clientId: 'acp-auth', content: JSON.stringify({ message: 'Sign in again', reason: 'acp-auth-required' }) },
+      { ...row(verifyRaw), id: 'acp-verify', clientId: 'acp-verify', content: JSON.stringify({ message: verifyRaw, reason: 'acp-auth-required' }) },
+    ]);
+    expect(quotaByReason.body).toBe(i18n.t('session.tail.usageLimitReached'));
+    expect(quotaByText.body).toBe(i18n.t('session.tail.usageLimitReached'));
+    expect(overloaded.body).toBe(i18n.t('interaction.contextSheet.goalStatus.capacityLimited'));
+    expect(authRequired.body).toBe(i18n.t('chat.subscriptionAccountError.loginRequired'));
+    // Antigravity's Google account check needs verification guidance, not "sign in again".
+    expect(verification.body).toBe(i18n.t('chat.subscriptionAccountError.verificationRequired'));
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error: quotaRaw, errorReason: 'acp-usage-limit', errorRetryText: 'original' } as InputProjection}
+      readOnlyReason={null} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+    expect(host.textContent).toContain(i18n.t('session.tail.usageLimitReached'));
+    expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
   });
 
   it('localizes historical errors and only discloses redacted unknown diagnostics', async () => {
@@ -308,6 +380,17 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     }
     expect(unclassifiedAgentErrorI18nKey('[REMOTE_FUTURE] private diagnostic')).toBe('session.tail.replyFailed');
     expect(unclassifiedAgentErrorI18nKey('[CUSTOM_ERROR] private diagnostic')).toBe('session.tail.replyFailed');
+  });
+
+  // #14699, unit: a missing expanded route has no display name. Keep a route
+  // explanation in live and restored errors instead of a provider/model error.
+  it('explains a blocked selected route even when its name is unavailable', async () => {
+    await i18n.changeLanguage(locale);
+    const message = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":[]}';
+    const expected = i18n.t('models.modelGroups.picker.selectedRouteUnavailable');
+    expect(expected).not.toBe('models.modelGroups.picker.selectedRouteUnavailable');
+    expect(localizeUnclassifiedAgentError(message)).toBe(expected);
+    expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
   });
 
   it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
@@ -515,4 +598,32 @@ it.each(['live', 'tail'] as const)('renders quota guidance in the mobile %s surf
   expect(host.textContent).toContain(i18n.t('session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA'));
   expect(host.textContent).not.toMatch(/PRIVATE_PROVIDER_BODY|完全访问/);
   expect(normalizeRemoteMessages([row(message)])[0].body).toBe(i18n.t('session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA'));
+});
+
+it.each(['live', 'tail'] as const)('classifies Codex premature SSE close as streamInterrupted with explain on mobile %s', async surface => {
+  await i18n.changeLanguage('zh-CN');
+  const error = 'stream disconnected before completion: stream closed before response.completed';
+  const state = resolveSessionTailBanner({
+    messages: [row(error)], session: null, projection: { error: null, credentialSwitchWait: null },
+    isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set(),
+  });
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection projection={{ error, errorRetryText: 'original' } as InputProjection}
+        onRecoverHistory={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />
+    : <SessionTailBanner state={state!} onRecoverHistory={vi.fn()} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+  expect(host.textContent).toContain(
+    i18n.t(surface === 'live' ? 'session.tail.streamInterrupted' : 'session.tail.streamInterruptedRetry'),
+  );
+  expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
+  expect(host.textContent).toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
+  expect(host.querySelector('[data-testid="agentError.explain"]')).not.toBeNull();
+  expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.streamInterrupted'));
+});
+
+it.each([502, 503, 504])('keeps Codex premature close with HTTP %i on the mobile network path', async status => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'stream disconnected before completion: stream closed before response.completed';
+  expect(localizeAgentError(undefined, null, `  ${message}  \n`)).toBe(i18n.t('session.tail.streamInterrupted'));
+  expect(localizeAgentError(undefined, null, `${message} (HTTP ${status})`)).toBe(i18n.t('session.tail.networkUnreachable'));
 });

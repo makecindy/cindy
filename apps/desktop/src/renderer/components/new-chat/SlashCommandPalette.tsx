@@ -54,6 +54,7 @@ interface SlashCommandPaletteProps {
   /** Merged list of available commands (desktop + agent-builtin + agent-skill). */
   commands: UnifiedCommand[];
   additionalCommands?: UnifiedCommand[];
+  showBuddyNewHint?: boolean;
   /** Currently focused row index within the filtered list. */
   focusedIndex: number;
   onFocusedIndexChange: (i: number) => void;
@@ -72,7 +73,7 @@ interface SlashCommandPaletteProps {
 }
 
 /** 右侧小标签文案 —— skill 显示 source(user/skill), agent-builtin 显示 'agent-cmd'
- * (避免和"agent 本身"混淆), desktop 不打标签(内置默认)。 */
+ * (避免和"agent 本身"混淆), desktop 保留注册表的 Cindy 或插件自己的来源。 */
 function metaLabel(cmd: UnifiedCommand): string | null {
   if (cmd.kind === 'agent-skill') return cmd.source; // 'user' | 'skill'
   if (cmd.kind === 'agent-builtin') return 'agent-cmd';
@@ -92,6 +93,7 @@ export function SlashCommandPalette({
   query,
   commands,
   additionalCommands,
+  showBuddyNewHint,
   focusedIndex,
   onFocusedIndexChange,
   onSelect,
@@ -270,7 +272,14 @@ export function SlashCommandPalette({
         style={{ boxShadow: 'var(--shadow-menu)', maxHeight }}
       >
         <MenuHighlightLayer />
-        {filtered.length === 0 ? (
+        {filtered.length === 0 ? showBuddyNewHint ? (
+          <p role="status" className="px-2.5 py-2 text-13 leading-normal text-[var(--cmd-palette-tooltip-body)]">
+            {t('commandPalette.buddyNewHint', {
+              restart: t('bots.lifecycle.restart'),
+              startTopic: t('bots.groupChat.server.startTopic'),
+            })}
+          </p>
+        ) : (
           <div
             className={cn(
               'flex items-center justify-center',

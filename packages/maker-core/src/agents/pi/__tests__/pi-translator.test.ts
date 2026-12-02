@@ -1226,6 +1226,36 @@ describe('pi translator', () => {
     ]);
   });
 
+  it('shows the first native retry of a concurrency-limited Responses request', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const errorMessage = 'mock API error (429): {"code":"1302","message":"并发超限，请稍后重试"}';
+    translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1, maxAttempts: 6, errorMessage }), queue, ctx);
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      reason: 'terminal-rate-limit-retry', isTerminal: false, willRetry: true,
+      message: errorMessage + ' (rate-limit-retry 1/6)',
+    });
+  });
+
+  // #10948, unit: replay the terminal sequences from Pi's Responses endpoint.
+  it.each([
+    ['1302: 并发超限，请稍后重试', 'agent_settled', 'upstream-overload'],
+    ['1302: 并发超限，请稍后重试', 'auto_retry_end', undefined],
+    ['insufficient_quota: Monthly quota exceeded', 'agent_settled', undefined],
+  ] as const)('classifies Responses failure %s at %s', (errorMessage, terminal, reason) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: { role: 'assistant', api: 'openai-responses', stopReason: 'error', content: [], errorMessage },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: terminal, success: false }), queue, ctx);
+    const errors = events.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect((errors[0].data as { reason?: string }).reason).toBe(reason);
+  });
+
   it.each(['no retry', 'exhausted', 'stopped'] as const)(
     'settles a Chat Completions stream truncation without inventing retry progress: %s',
     outcome => {
@@ -1559,6 +1589,121 @@ describe('pi translator', () => {
     expect(endStatus?.turnScope).toBe('background');
   });
 
+  it('records Pi compaction_end result.usage for both idle manual and mid-turn auto compaction', () => {
+    // Manual idle compaction: standalone background pi/request_usage receipt without
+    // leaking into the next foreground turn or overwriting post-compact contextTokens.
+    const manualCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
+    const manualOut = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start' }), manualOut.queue, manualCtx);
+    translatePiEvent(
+      ev({
+        type: 'compaction_end',
+        reason: 'manual',
+        result: {
+          tokensBefore: 120_000,
+          estimatedTokensAfter: 24_000,
+          usage: {
+            input: 800,
+            output: 350,
+            cacheRead: 40_000,
+            cacheWrite: 1_200,
+            cost: { total: 0.042 },
+          },
+        },
+      }),
+      manualOut.queue,
+      manualCtx,
+    );
+    const manualReceipt = manualOut.events.find((e) => e.type === 'account_usage');
+    expect(manualReceipt).toMatchObject({
+      type: 'account_usage',
+      source: 'pi',
+      turnScope: 'background',
+      data: {
+        type: 'pi/request_usage',
+        usage: {
+          settlementId: expect.stringMatching(/^pi-compact:/),
+          inputTokens: 800,
+          outputTokens: 350,
+          cacheReadTokens: 40_000,
+          cacheCreationTokens: 1_200,
+          segmentsComplete: true,
+          receipts: [
+            expect.objectContaining({
+              id: 'pi-compact:1',
+              model: 'claude-sonnet-4-6',
+              inputTokens: 800,
+              outputTokens: 350,
+              cacheReadTokens: 40_000,
+              cacheCreateTokens: 1_200,
+              costUsd: 0.042,
+              priceVariant: 'standard',
+            }),
+          ],
+        },
+      },
+    });
+    expect(manualCtx.contextTokens).toBe(24_000);
+    expect(manualCtx.turnInput).toBe(0);
+    expect(manualCtx.turnUsageSegments).toHaveLength(0);
+    expect(manualCtx.requestUsageTracker.snapshot().models).toEqual([
+      expect.objectContaining({
+        model: 'claude-sonnet-4-6',
+        inputTokens: 800,
+        outputTokens: 350,
+        cacheReadTokens: 40_000,
+        cacheCreateTokens: 1_200,
+      }),
+    ]);
+
+    // Mid-turn auto compaction: included in active turn receipts and done.data.usage
+    // while keeping contextTokens at estimatedTokensAfter.
+    const autoCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
+    const autoOut = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), autoOut.queue, autoCtx);
+    translatePiEvent(ev({ type: 'compaction_start' }), autoOut.queue, autoCtx);
+    translatePiEvent(
+      ev({
+        type: 'compaction_end',
+        reason: 'threshold',
+        result: {
+          tokensBefore: 160_000,
+          estimatedTokensAfter: 30_000,
+          usage: {
+            input: 1_000,
+            output: 400,
+            cacheRead: 50_000,
+            cacheWrite: 0,
+            cost: { total: 0.05 },
+          },
+        },
+      }),
+      autoOut.queue,
+      autoCtx,
+    );
+    translatePiEvent(ev({ type: 'agent_settled' }), autoOut.queue, autoCtx);
+    expect(autoCtx.contextTokens).toBe(30_000);
+    const autoReceipt = autoOut.events.find((e) => e.type === 'account_usage');
+    expect(autoReceipt?.data).toMatchObject({
+      type: 'pi/request_usage',
+      usage: {
+        settlementId: autoCtx.usageSettlementId,
+        inputTokens: 1_000,
+        outputTokens: 400,
+        cacheReadTokens: 50_000,
+      },
+    });
+    const autoDone = autoOut.events.find((e) => e.type === 'done');
+    expect(autoDone?.data).toMatchObject({
+      usage: {
+        inputTokens: 1_000,
+        outputTokens: 400,
+        cacheReadTokens: 50_000,
+        segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6' })],
+      },
+    });
+  });
+
   it('marks idle manual compaction status as background so it cannot latch a product turn', () => {
     const ctx = createPiTranslateContext(noopLogger);
     ctx.isStreaming = false;
@@ -1582,7 +1727,7 @@ describe('pi translator', () => {
   });
 
   it('keeps idle compact_boundary background after a new turn starts mid-compact', () => {
-    const ctx = createPiTranslateContext(noopLogger);
+    const ctx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
     ctx.isStreaming = false;
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
@@ -1591,12 +1736,18 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     expect(ctx.isStreaming).toBe(true);
     ctx.contextTokens = 50_000;
+    ctx.currentModel = 'gpt-5.4';
+    ctx.replyPhase = 'delivered';
 
     translatePiEvent(
       ev({
         type: 'compaction_end',
         reason: 'threshold',
-        result: { tokensBefore: 150000, estimatedTokensAfter: 32000 },
+        result: {
+          tokensBefore: 150000,
+          estimatedTokensAfter: 32000,
+          usage: { input: 900, output: 100, cost: { total: 0.05 } },
+        },
       }),
       queue,
       ctx,
@@ -1605,11 +1756,27 @@ describe('pi translator', () => {
     expect(boundary?.turnScope).toBe('background');
     expect(ctx.contextTokens).toBe(50_000);
     expect(boundary?.data).not.toHaveProperty('postTokens');
+    // PR #14194 (unit): only the standalone receipt owns the delayed usage.
+    expect(events.filter((e) => e.type === 'account_usage')).toMatchObject([{
+      turnScope: 'background',
+      data: {
+        usage: {
+          settlementId: expect.stringMatching(/^pi-compact:/),
+          receipts: [{ model: 'claude-sonnet-4-6', inputTokens: 900, outputTokens: 100, costUsd: 0.05 }],
+        },
+      },
+    }]);
+    expect(ctx.costUsd).toBe(0);
+    expect(ctx.replyPhase).toBe('delivered');
     expect(
       events.filter(
         (e) => e.type === 'status' && (e.data as { status?: string }).status === 'Done',
       ),
     ).toHaveLength(0);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find((e) => e.type === 'done')?.data).toMatchObject({
+      usage: { inputTokens: 0, outputTokens: 0, segments: [], receipts: [] },
+    });
   });
 
   it('does not relabel an in-turn compact_boundary as background if streaming later stops', () => {
@@ -2047,6 +2214,34 @@ describe('pi translator', () => {
     const done2 = events2.events.find((e) => e.type === 'done');
     expect((done2!.data as { result?: unknown }).result).toBe('');
     expect(done2!.data).toMatchObject({ silentStop: true });
+  });
+
+  it.each([
+    ['resumed', true, undefined],
+    ['already-active', true, undefined],
+    ['queued', true, undefined],
+    ['queued', false, true],
+    ['unknown', true, true],
+  ])('settles a worker send with wake kind %s and ok=%s', (wakeKind, ok, expectedSilentStop) => {
+    // #13114, unit: a confirmed dispatch followed by an empty reply must not wake the Lead.
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolCallId: 'dispatch', toolName: 'cindy_mcp_call_tool' };
+    const args = { server: 'cindy_orca', tool: 'send_to_worker', args: { target_session_id: 'worker', message: 'work' } };
+    const result = { content: [{ type: 'text', text: JSON.stringify({ ok, wake_kind: wakeKind }) }] };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result, isError: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const done = events.find((event) => event.type === 'done');
+    expect(done?.data).toMatchObject({ status: 'completed', result: '' });
+    expect((done?.data as { silentStop?: boolean }).silentStop).toBe(expectedSilentStop);
+    const next = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), next.queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result }), next.queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), next.queue, ctx);
+    expect(next.events.find((event) => event.type === 'done')?.data).toMatchObject({ silentStop: true });
   });
 
   it.each([

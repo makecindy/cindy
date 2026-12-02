@@ -172,6 +172,7 @@ import {
   isSystemPermissionDenialReason,
   formatPermissionDenial,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   withAutoReviewContext,
   toolAutoReviewAction,
   type AutoReviewDecision,
@@ -219,6 +220,7 @@ import {
   buildReviewReadGrants } from '../shared/review-read-scope.js';
 import { resolveAgentCredentialMode } from '../credential-mode.js';
 import { PI_RPC_OVERSIZED_FRAME_ERROR, PiRpcProcess, type PiRpcEvent } from './rpc-client.js';
+import { piUpstreamStatus } from './upstream-status.js';
 import { createPiStdioTransport, type PiTransport } from './transport.js';
 import type { PiRemoteFileOps } from '../base-agent.js';
 import {
@@ -4074,7 +4076,7 @@ export class PiAgent extends BaseAgent {
     // approval from permission mode, MCP/plugin state, or caller vendor options.
     // 受邀者不读本机用户的技能停用偏好(本机技能整体不加载)。
     const disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
-      ? [] : [...(this.deps.getDisabledSkillPaths?.() ?? [])];
+      ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
     let disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
     const disabledSkillSnapshot = disabledSkillLaunch.identities;
     const loadProjectResourcesInPlace = !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && !opts.remoteHostId && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly;
@@ -4231,7 +4233,7 @@ export class PiAgent extends BaseAgent {
       // 受邀者不带本机安装的托管技能(属于本机用户与其组织)。
       // 任务所在电脑提供了托管技能时，它们已作为项目技能放在影子目录，本机的不再加载。
       const managedSkills = opts.remoteHostId || reviewMode || hostedGuest || hosted?.controllerManagedSkills || opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : await this.deps.getManagedSkills?.() ?? [];
-      const managedDisabledPaths = snapshotDisabledSkillLaunch(opts.remoteHostId || reviewMode || hostedGuest ? [] : this.deps.getDisabledSkillPaths?.() ?? []);
+      const managedDisabledPaths = snapshotDisabledSkillLaunch(opts.remoteHostId || reviewMode || hostedGuest ? [] : await this.deps.getDisabledSkillPaths?.() ?? []);
       const managedSourceIdentities = new Set(managedSkills.flatMap((skill) =>
         skill.path ? [canonicalSkillPath(skill.path)] : []));
       const managedSourcePaths = new Set(managedSkills.flatMap((skill) => skill.path ? [path.resolve(skill.path)] : []));
@@ -4406,6 +4408,7 @@ export class PiAgent extends BaseAgent {
     let appliedModelConfigHash = modelConfigHash;
     let pendingCurrentDescriptorRefresh = false;
     let retainedLiveGatewayModel = initialProvider === PI_PROVIDER_ID ? selectedRuntimeModel : undefined;
+    let receiveRetryHistory: ((message: string) => void) | undefined;
     const providerRefreshStages = new Map<string, {
       nonce: string;
       operation: 'inspect' | 'refresh' | 'tool-catalog';
@@ -4446,11 +4449,11 @@ export class PiAgent extends BaseAgent {
         : undefined);
     // Authorization belongs to the accepted input, not the foreground policy's lifetime.
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext> | null;
-    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(autoReviewContext() ?? null) ? currentAutoReviewIntent : '';
+    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
     // A synthetic continuation is not new user input, so it must not move the reply the user answered.
     const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(source.authority ?? null));
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
       if (newUserInput) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
@@ -4573,6 +4576,7 @@ export class PiAgent extends BaseAgent {
         model: mutableModel,
         userIntent: currentAutoReviewIntent,
         precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
+        ...(subagentCall ? { subagentCall: true as const } : {}),
         ...((agentContext) => agentContext ? { agentContext } : {})(autoReviewAgentText.snapshot(undefined, !subagentCall)),
         ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
         action,
@@ -4626,6 +4630,167 @@ export class PiAgent extends BaseAgent {
       'runId' | 'taskId' | 'state' | 'startedAt' | 'updatedAt' | 'title' | 'description'>;
     const piSubagentStatuses = new Map<string, PiSubagentStatusSummary>();
     const piSubagentFingerprints = new Map<string, string>();
+    const piDetachedSubagentReceiptIds = new Set<string>();
+    const piDetachedSubagentIncompleteRunIds = new Set<string>();
+    const piDetachedSubagentTotals = new Map<
+      string,
+      { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }
+    >();
+    const piDetachedSubagentFallbackSeq = new Map<string, number>();
+    const emitDetachedPiSubagentUsage = (status: PiSubagentRunStatus): void => {
+      // Sync subagent runs (`interactiveOwner === 'extension'`) stream their
+      // usageSegments through tool_execution_update → applyDelegatedUsage.
+      // Only detached/async runs (`interactiveOwner !== 'extension'`) bypass the
+      // extension's onUpdate channel and must settle their receipts here.
+      if (status.interactiveOwner === 'extension') return;
+      const runId = status.runId;
+      const taskId = status.taskId;
+      if (!runId || !taskId) return;
+      const segments = status.usageSegments?.length
+        ? status.usageSegments
+        : status.tasks.flatMap((task) => task.usageSegments ?? []);
+      const cumulative = status.usage
+        ? {
+            input: Number(status.usage.input ?? 0) || 0,
+            output: Number(status.usage.output ?? 0) || 0,
+            cacheRead: Number(status.usage.cacheRead ?? 0) || 0,
+            cacheWrite: Number(status.usage.cacheWrite ?? 0) || 0,
+            cost: Number(status.usage.cost ?? 0) || 0,
+          }
+        : undefined;
+      const segmentTotals = segments.length > 0
+        ? segments.reduce(
+            (sum, seg) => ({
+              input: sum.input + seg.input,
+              output: sum.output + seg.output,
+              cacheRead: sum.cacheRead + seg.cacheRead,
+              cacheWrite: sum.cacheWrite + seg.cacheWrite,
+              cost: sum.cost + seg.cost,
+            }),
+            { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+          )
+        : undefined;
+      const segmentsMatchCumulative =
+        cumulative === undefined ||
+        (segmentTotals !== undefined &&
+          segmentTotals.input === cumulative.input &&
+          segmentTotals.output === cumulative.output &&
+          segmentTotals.cacheRead === cumulative.cacheRead &&
+          segmentTotals.cacheWrite === cumulative.cacheWrite &&
+          Math.abs(segmentTotals.cost - cumulative.cost) < 1e-9);
+
+      const recordedAt = Date.now();
+      const newReceipts: Array<{
+        id: string;
+        model?: string;
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheCreateTokens: number;
+        costUsd?: number;
+        unpriced?: true;
+        recordedAt: number;
+      }> = [];
+
+      if (
+        segments.length > 0 &&
+        segmentsMatchCumulative &&
+        !piDetachedSubagentIncompleteRunIds.has(runId)
+      ) {
+        for (const seg of segments) {
+          const identity = `${runId}:${seg.id}`;
+          if (piDetachedSubagentReceiptIds.has(identity)) continue;
+          piDetachedSubagentReceiptIds.add(identity);
+          const previous = piDetachedSubagentTotals.get(runId);
+          piDetachedSubagentTotals.set(runId, {
+            input: (previous?.input ?? 0) + seg.input,
+            output: (previous?.output ?? 0) + seg.output,
+            cacheRead: (previous?.cacheRead ?? 0) + seg.cacheRead,
+            cacheWrite: (previous?.cacheWrite ?? 0) + seg.cacheWrite,
+            cost: (previous?.cost ?? 0) + seg.cost,
+          });
+          ctx.requestUsageTracker.ingest({
+            model: seg.model,
+            inputTokens: seg.input,
+            outputTokens: seg.output,
+            cacheReadTokens: seg.cacheRead,
+            cacheCreateTokens: seg.cacheWrite,
+          });
+          newReceipts.push({
+            id: `pi-child:${taskId}:${seg.id}`,
+            ...(seg.model ? { model: seg.model } : {}),
+            inputTokens: seg.input,
+            outputTokens: seg.output,
+            cacheReadTokens: seg.cacheRead,
+            cacheCreateTokens: seg.cacheWrite,
+            ...(seg.cost > 0 ? { costUsd: seg.cost } : {}),
+            recordedAt,
+          });
+        }
+      } else {
+        if (segments.length > 0 && !segmentsMatchCumulative) {
+          piDetachedSubagentIncompleteRunIds.add(runId);
+        }
+        if (cumulative) {
+          const previous = piDetachedSubagentTotals.get(runId);
+          const delta = {
+            input: Math.max(0, cumulative.input - (previous?.input ?? 0)),
+            output: Math.max(0, cumulative.output - (previous?.output ?? 0)),
+            cacheRead: Math.max(0, cumulative.cacheRead - (previous?.cacheRead ?? 0)),
+            cacheWrite: Math.max(0, cumulative.cacheWrite - (previous?.cacheWrite ?? 0)),
+            cost: Math.max(0, cumulative.cost - (previous?.cost ?? 0)),
+          };
+          if (delta.input || delta.output || delta.cacheRead || delta.cacheWrite || delta.cost) {
+            piDetachedSubagentIncompleteRunIds.add(runId);
+            piDetachedSubagentTotals.set(runId, {
+              input: (previous?.input ?? 0) + delta.input,
+              output: (previous?.output ?? 0) + delta.output,
+              cacheRead: (previous?.cacheRead ?? 0) + delta.cacheRead,
+              cacheWrite: (previous?.cacheWrite ?? 0) + delta.cacheWrite,
+              cost: (previous?.cost ?? 0) + delta.cost,
+            });
+            ctx.requestUsageTracker.ingest({
+              inputTokens: delta.input,
+              outputTokens: delta.output,
+              cacheReadTokens: delta.cacheRead,
+              cacheCreateTokens: delta.cacheWrite,
+            });
+            const seq = (piDetachedSubagentFallbackSeq.get(runId) ?? 0) + 1;
+            piDetachedSubagentFallbackSeq.set(runId, seq);
+            newReceipts.push({
+              id: `pi-unattributed:${runId}:${seq}`,
+              model: 'unknown',
+              unpriced: true,
+              inputTokens: delta.input,
+              outputTokens: delta.output,
+              cacheReadTokens: delta.cacheRead,
+              cacheCreateTokens: delta.cacheWrite,
+              recordedAt,
+            });
+          }
+        }
+      }
+
+      if (newReceipts.length === 0) return;
+      const settlementId = `pi-subagent:${runId}`.slice(0, 128);
+      queue.push({
+        type: 'account_usage',
+        source: 'pi',
+        data: {
+          type: 'pi/request_usage',
+          usage: {
+            settlementId,
+            receipts: newReceipts,
+            inputTokens: newReceipts.reduce((sum, r) => sum + r.inputTokens, 0),
+            outputTokens: newReceipts.reduce((sum, r) => sum + r.outputTokens, 0),
+            cacheReadTokens: newReceipts.reduce((sum, r) => sum + r.cacheReadTokens, 0),
+            cacheCreationTokens: newReceipts.reduce((sum, r) => sum + r.cacheCreateTokens, 0),
+            segments: newReceipts.filter((r) => !r.unpriced),
+            segmentsComplete: newReceipts.every((r) => !r.unpriced),
+          },
+        },
+      });
+    };
     const piSubagentApprovalRequests = new Set<string>();
     const piSubagentApprovalDeliveries = new Set<string>();
     const piSubagentApprovalDecisions = new Map<string, PiPermissionResolution>();
@@ -5321,7 +5486,7 @@ export class PiAgent extends BaseAgent {
       let succeeded = false;
       try {
         const seenRunIds = new Set<string>();
-        for await (const status of scanPiSubagentRuns(subagentRunRoot, { latestPerTask: true })) {
+        for await (const status of scanPiSubagentRuns(subagentRunRoot, { latestPerTask: true, onRead: emitDetachedPiSubagentUsage })) {
           if (closed) break;
           seenRunIds.add(status.runId);
           const previous = piSubagentStatuses.get(status.taskId);
@@ -5336,6 +5501,7 @@ export class PiAgent extends BaseAgent {
             startedAt: status.startedAt, updatedAt: status.updatedAt,
             ...(!terminal ? { title: status.title, description: status.description } : {}),
           });
+          emitDetachedPiSubagentUsage(status);
           emitPiSubagentStatus(status);
           for (const task of status.tasks) dispatchPiSubagentApproval(status, task);
         }
@@ -5766,7 +5932,8 @@ export class PiAgent extends BaseAgent {
     let durableSpawnEnv: NodeJS.ProcessEnv = {};
     // Both model controls and the UI use the same durable resume path. Track it
     // before yielding so close/account-boundary teardown can await its lease.
-    const resumeSubagent = async (taskId: string, message: string, childId?: string): Promise<string> => {
+    const resumeSubagent = async (taskId: string, message: string, childId?: string,
+      assertWriteAuthority?: () => void): Promise<string> => {
       if (closed || accountBoundaryTeardown) throw new Error('PI session is closed');
       if (!localSubagentSupported) throw new Error('PI Subagent is available only in local PI sessions.');
       const operation = (async () => {
@@ -5798,6 +5965,7 @@ export class PiAgent extends BaseAgent {
           },
           runnerFallbackFile: subagentRunnerPath,
           runtimeSnapshot: { modelsJson, bridgeSource, runnerSource, cacheRulesJson, settingsJson },
+          assertWriteAuthority,
         }, childId);
         if (!runId) throw new Error('No terminal PI Subagent run is available to resume.');
         await requestPiSubagentRefresh();
@@ -6071,6 +6239,11 @@ export class PiAgent extends BaseAgent {
             providerTurnObservedAt = undefined;
             providerFirstOutputLogged = false;
           }
+          if (event.type === 'extension_ui_request' && event.method === 'notify' &&
+              typeof event.message === 'string' && event.message.startsWith('cindy:retry-history:')) {
+            receiveRetryHistory?.(event.message);
+            return;
+          }
           if (!remote && event.type === 'extension_ui_request' && event.method === 'notify' &&
               typeof event.message === 'string' && event.message.startsWith(CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX)) {
             const prefix = `${CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX}${runtimeInstanceId}:`;
@@ -6168,6 +6341,7 @@ export class PiAgent extends BaseAgent {
                   providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
                   model: sourceModel?.id ?? input.model,
                   ...(input.request ? { request: input.request } : {}),
+                  ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
                   ...(input.failure ? { failure: input.failure } : {}),
                 });
                 if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
@@ -6511,6 +6685,47 @@ export class PiAgent extends BaseAgent {
       } catch {
         return null;
       }
+    };
+
+    const readRetryHistory = async (compactHistory: boolean, entryId?: string) => {
+      if (compactHistory) {
+        const nonce = randomBytes(16).toString('hex');
+        const prefix = `cindy:retry-history:${nonce}:`;
+        const payload = encodeURIComponent(JSON.stringify({ nonce, entryId }));
+        let receipt: { leafId: string | null; branch: ReturnType<typeof piRetryBranch> } | undefined;
+        let rejected: string | undefined;
+        receiveRetryHistory = message => {
+          if (!message.startsWith(prefix) || message.length > prefix.length + 2048) return;
+          try {
+            const data = JSON.parse(message.slice(prefix.length));
+            if (data?.error === 'Pi retry would discard output or session state' || data?.error === 'Pi retry has no failed response') {
+              rejected = data.error;
+              return;
+            }
+            if ((data.leafId === null || typeof data.leafId === 'string') &&
+                (data.branch === null || ((data.branch?.parentId === null || typeof data.branch?.parentId === 'string') &&
+                  typeof data.branch.requestTooLarge === 'boolean'))) receipt = data;
+          } catch { /* A missing receipt rejects dispatch. */ }
+        };
+        try {
+          const result = await proc.request({ type: 'prompt', message: `/cindy-retry-history ${payload}` });
+          if (result.success && rejected) throw new Error(rejected);
+          if (result.success && receipt) return receipt;
+          throw new TurnDispatchRejectedError('Pi retry history unavailable', { diagnostic: 'pi-retry-history-unavailable' });
+        } finally {
+          receiveRetryHistory = undefined;
+        }
+      }
+      const response = await proc.request({ type: 'get_tree' });
+      if (!response.success) {
+        const oversized = response.error === PI_RPC_OVERSIZED_FRAME_ERROR;
+        throw new TurnDispatchRejectedError(
+          oversized ? `Pi retry history unavailable: ${PI_RPC_OVERSIZED_FRAME_ERROR}` : 'Pi retry history unavailable',
+          oversized ? { diagnostic: 'pi-retry-history-frame-too-large' }
+            : { diagnostic: 'pi-retry-history-unavailable', upstreamStatus: piUpstreamStatus(response.error) },
+        );
+      }
+      return { leafId: rawPiSessionTreeLeafId(response.data), branch: entryId ? piRetryBranch(response.data, entryId) : null };
     };
 
     const readPersistedPlanModeFromEntries = async (): Promise<boolean | null> => {
@@ -8306,16 +8521,14 @@ export class PiAgent extends BaseAgent {
           if (ctx.isStreaming) command.streamingBehavior = 'followUp';
           if (sendOpts?.retryTranscriptUserEntryId && !ctx.isStreaming) {
             await runExclusivePiRpc(async () => {
-              const before = await proc.request({ type: 'get_tree' });
-              if (!before.success) {
-                throw new TurnDispatchRejectedError(
-                  before.error === PI_RPC_OVERSIZED_FRAME_ERROR
-                    ? `Pi retry history unavailable: ${PI_RPC_OVERSIZED_FRAME_ERROR}`
-                    : 'Pi retry history unavailable',
-                  before.error === PI_RPC_OVERSIZED_FRAME_ERROR ? { diagnostic: 'pi-retry-history-frame-too-large' } : undefined,
-                );
-              }
-              const branch = piRetryBranch(before.data, sendOpts.retryTranscriptUserEntryId!);
+              // An unknown slash command becomes model input in Pi. Older bridges
+              // keep their native get_tree path and its explicit failure diagnostics.
+              const commands = await proc.request({ type: 'get_commands' });
+              const catalog = (commands.data as { commands?: { name?: string; source?: string }[] })?.commands;
+              const compactHistory = commands.success && Array.isArray(catalog) && catalog.some(
+                item => item.name === 'cindy-retry-history' && item.source === 'extension',
+              );
+              const { branch } = await readRetryHistory(compactHistory, sendOpts.retryTranscriptUserEntryId);
               if (!branch) {
                 if (expectedCompat) throw new TurnDispatchRejectedError('Pi cache recovery branch is not replayable');
                 return;
@@ -8325,13 +8538,8 @@ export class PiAgent extends BaseAgent {
               // transcript. Only the active model context is replaced by this retry.
               const payload = encodeURIComponent(JSON.stringify({ entryId: sendOpts.retryTranscriptUserEntryId }));
               const switched = await proc.request({ type: 'prompt', message: `/cindy-branch-switch ${payload}` });
-              const after = await proc.request({ type: 'get_tree' });
-              if (!after.success && after.error === PI_RPC_OVERSIZED_FRAME_ERROR) {
-                throw new TurnDispatchRejectedError(`Pi retry history unavailable: ${PI_RPC_OVERSIZED_FRAME_ERROR}`, {
-                  diagnostic: 'pi-retry-history-frame-too-large',
-                });
-              }
-              if (!switched.success || !after.success || rawPiSessionTreeLeafId(after.data) !== branch.parentId) {
+              const after = await readRetryHistory(compactHistory);
+              if (!switched.success || after.leafId !== branch.parentId) {
                 throw new TurnDispatchRejectedError('Pi retry branch navigation was not confirmed');
               }
               rejectIfCancelled(sendOpts, 'send');
@@ -8698,10 +8906,11 @@ export class PiAgent extends BaseAgent {
         await requestPiSubagentRefresh();
       },
 
-      async resumeBackgroundTask(taskId: string, message: string, childId?: string): Promise<void> {
+      async resumeBackgroundTask(taskId: string, message: string, childId?: string,
+        assertWriteAuthority?: () => void): Promise<void> {
         if (closed) throw new Error('PI session is closed');
         if (!localSubagentSupported) throw new Error('PI Subagent is available only in local PI sessions.');
-        await resumeSubagent(taskId, message, childId);
+        await resumeSubagent(taskId, message, childId, assertWriteAuthority);
       },
 
       listBackgroundTasks() {
@@ -9352,6 +9561,9 @@ export class PiAgent extends BaseAgent {
 
     // fork 始终走本地 stdio transport(session 文件在本地 agentHome;远端分支见
     // forkSdkSession 的 remote 化,暂未支持)。
+    // 这个一次性进程只读写会话历史，不跑回合：关掉技能与 prompt 模板的隐式发现，
+    // 免得用户目录等处的大量资源拖慢分叉(#14457)。之后恢复新分支的普通会话
+    // 仍按正常启动路径装配技能与模板，不受影响。
     const { transport: forkTransport } = await this.createTransport(
       {
         args: [
@@ -9367,6 +9579,8 @@ export class PiAgent extends BaseAgent {
           PI_PROVIDER_ID,
           '--model',
           forkModel,
+          '--no-skills',
+          '--no-prompt-templates',
           '--no-context-files',
           '--offline',
         ],
@@ -9555,7 +9769,8 @@ export class PiAgent extends BaseAgent {
       readNativeFast?: (provider: string, model: string) => boolean;
       controlToolLifecycle?: (input: Omit<import('../shared/tool-lifecycle.js').ToolLifecycleEvent, 'engine'>) => Promise<import('../shared/tool-lifecycle.js').ToolLifecycleVerdict>;
       controlModelRequest?: (input: { phase: 'select' | 'payload'; provider: string; model: string;
-        request?: Record<string, unknown>; failure?: 'request-too-large' }) => Promise<unknown>;
+        request?: Record<string, unknown>; retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
+        failure?: 'request-too-large' }) => Promise<unknown>;
       workspaceRoots: string[];
       readRoots: string[];
       writableRoots: string[];

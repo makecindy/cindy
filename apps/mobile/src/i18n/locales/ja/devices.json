@@ -53,7 +53,75 @@
       "memory": "メモリ",
       "lastSeen": "最終オンライン",
       "deviceId": "デバイス ID"
-    }
+    },
+    "quickActionsSection": "クイック操作",
+    "infoSection": "デバイス情報",
+    "manageSection": "管理",
+    "liveStatus": {
+      "sectionTitle": "リアルタイム状態",
+      "refreshA11y": "リアルタイム状態を更新",
+      "loading": "状態を読み込み中…",
+      "updateRequired": "リアルタイム状態を見るには、このパソコンの Cindy をアップデートしてください。",
+      "unavailable": "現在リアルタイム状態を取得できません。",
+      "cpuLabel": "CPU",
+      "memoryLabel": "メモリ",
+      "diskLabel": "ディスク",
+      "cpuValue": "{{percent}}% · {{cores}}コア",
+      "cpuCoresOnly": "{{cores}}コア",
+      "memoryValue": "空き {{available}} / {{total}}",
+      "diskValue": "空き {{free}} / {{total}}",
+      "activeNow": "使用中",
+      "idleMinutes": "{{count}}分アイドル",
+      "idleHours": "{{count}}時間アイドル",
+      "onBattery": "バッテリー駆動",
+      "onBatteryShort": "バッテリー",
+      "pluggedIn": "電源接続中",
+      "noRunningTasks": "待機中",
+      "runningTasksCount": "{{count}}件実行中",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "メモリ空き {{size}}",
+      "compactDiskFree": "ディスク空き {{size}}",
+      "availableShort": "空き",
+      "freeShort": "空き",
+      "totalAndUsed": "合計 {{total}} · 使用率 {{percent}}%",
+      "totalOnly": "合計 {{total}}",
+      "coresMeta": "{{cores}}コア",
+      "loadMeta": "負荷 {{load}}",
+      "refreshShort": "更新"
+    },
+    "peerUpdate": {
+      "sectionTitle": "アップデート",
+      "checking": "アップデートを確認中…",
+      "availableTitle": "バージョン {{version}} が利用可能",
+      "currentVersion": "現在のバージョン {{version}}",
+      "action": "更新",
+      "actionA11y": "Cindy を {{version}} に更新",
+      "downloading": "{{version}} をダウンロード中…",
+      "relaunching": "{{version}} へ再起動中…",
+      "updatingShort": "更新中",
+      "updatingFooter": "再起動後に自動で再接続されます。この画面を離れても構いません。",
+      "upToDate": "最新バージョンです",
+      "recheckA11y": "アップデートを再確認",
+      "checkFailed": "アップデートを確認できませんでした。",
+      "listBadgeA11y": "{{name}} の Cindy を {{version}} に更新",
+      "confirm": {
+        "title": "「{{name}}」の Cindy を更新しますか？",
+        "description": "Cindy を {{from}} から {{to}} に更新し、対象のパソコンで再起動します。リモート接続は一時的に切断されます。",
+        "busyWarning": "実行中のタスクやバックグラウンド処理は再起動により中断されます。",
+        "linuxPermissionHint": "Linux の管理対象インストールでは、対象パソコンでシステムパスワードの入力が必要な場合があります。",
+        "windowsPermissionHint": "保護されたフォルダーにインストールされている場合、対象パソコンで権限の確認が必要な場合があります。",
+        "action": "今すぐ更新"
+      },
+      "feedback": {
+        "started": "「{{name}}」を {{version}} に更新しています",
+        "relaunching": "「{{name}}」は {{version}} への更新のため再起動中です",
+        "versionChanged": "「{{name}}」の利用可能なバージョンが変わりました。再度ご確認ください。",
+        "noUpdate": "「{{name}}」にインストール可能なアップデートはありません。",
+        "busy": "「{{name}}」では別のアップデートが進行中です。しばらくしてから再試行してください。",
+        "failed": "「{{name}}」の Cindy を更新できませんでした。"
+      }
+    },
+    "systemSection": "システムとバージョン"
   },
   "common": {
     "cancel": "キャンセル",
@@ -366,7 +434,11 @@
       "close": "閉じる",
       "cancelRename": "名前の変更をキャンセル",
       "createdBy": "{{name}} が作成",
-      "ownedBy": "{{name}} に所属"
+      "ownedBy": "{{name}} に所属",
+      "orcaRemoteLead": "{{device}} からの協同",
+      "createdByTask": "他のタスクから作成",
+      "createdByTaskNamed": "タスク「{{title}}」から作成",
+      "unknownDevice": "別のコンピューター"
     },
     "accounts": {
       "title": "アカウントを切り替え",
@@ -389,6 +461,7 @@
       "sortHeading": "タスク順",
       "projectOrderHeading": "プロジェクトの並び順",
       "projectOrderManualTip": "プロジェクト行を長押ししてドラッグすると順番を変えられます。グループ内のタスクは上の並び替えに従います。",
+      "pinnedOrderManualTip": "ピン留めしたタスクを長押ししてドラッグすると順番を変えられます。",
       "statusHeading": "タスクの状態",
       "showDeviceTasks": "タスクを表示",
       "openDevice": "開く",
@@ -422,7 +495,8 @@
         "all": "すべて",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "プラグインエンジン"
       },
       "filterLastActivityHeading": "最終アクティビティ",
       "filterLastActivity": {
@@ -437,7 +511,8 @@
       "view": {
         "card": "カード",
         "text": "テキスト",
-        "list": "リスト"
+        "list": "リスト",
+        "avatars": "アバター"
       },
       "taskInfoHeading": "タスク情報",
       "taskInfo": {
@@ -468,6 +543,32 @@
         "restore": "タスクを復元",
         "process": "処理済みにする（アーカイブ）",
         "empty": "受信トレイは空です",
+        "cleared": {
+          "coffee": {
+            "title": "ぜんぶ片づきました",
+            "body": "未処理はもうありません。コーヒーでも飲んでひと息つきましょう。"
+          },
+          "sun": {
+            "title": "今日もおつかれさま",
+            "body": "あなたの対応が必要なものはすべて終わりました。少し外の空気を吸ってきましょう。"
+          },
+          "moon": {
+            "title": "ゆっくり休めます",
+            "body": "あなたを待っているタスクはありません。新しい結果はここに届きます。"
+          },
+          "sprout": {
+            "title": "すっきり",
+            "body": "深呼吸して、のびをして、少しだけ余白をつくりましょう。"
+          },
+          "armchair": {
+            "title": "受信トレイは空っぽ",
+            "body": "楽な姿勢でリラックスしてください。がんばった自分へのごほうびです。"
+          },
+          "music": {
+            "title": "ごほうびに一曲",
+            "body": "ひと区切りつきました。ヘッドホンをつけて楽しみましょう。"
+          }
+        },
         "snoozeFailed": "後で処理する時刻を保存できませんでした。接続を確認し、タスクがあるコンピューターを更新してください。",
         "hours": "{{count}} 時間後",
         "hours_one": "{{count}} 時間後",
@@ -477,11 +578,44 @@
         "nextWeek": "来週",
         "indefinite": "無期限",
         "custom": "カスタム…",
-        "invalidTime": "1年以内の未来の日時を選択してください。"
+        "invalidTime": "1年以内の未来の日時を選択してください。",
+        "pendingSync": "同期待ち",
+        "pendingArchiveSync": "コンピューターがオンラインになり次第アーカイブ",
+        "offlineCompleteRejectedDirty": "「{{title}}」を保留中に戻しました：worktree に未コミットの変更があるため、確認後にアーカイブしてください。",
+        "offlineCompleteRejectedNewActivity": "「{{title}}」を保留中に戻しました：オフライン中にこのタスクに新しい動きがありました。",
+        "offlineCompleteRejectedRunning": "「{{title}}」を保留中に戻しました：タスクは現在実行中です。",
+        "offlineCompleteRejectedAttached": "「{{title}}」を保留中に戻しました：接続中または共有中のため自動アーカイブできませんでした。",
+        "offlineCompleteRejectedPreflight": "「{{title}}」を保留中に戻しました：アーカイブ前に worktree の状態を確認できませんでした。"
       },
       "taskListMode": {
         "enterInbox": "受信トレイへ",
         "leaveInbox": "タスク一覧へ"
+      },
+      "sortByHeading": "並び替え",
+      "groupHint": {
+        "device": "最上位",
+        "dialogue": "プロジェクトのないセッション",
+        "automation": "自動化の実行"
+      },
+      "sortByHint": {
+        "priority": "要対応を先頭に",
+        "recency": "最近動いたものを先頭に",
+        "created": "新しく作成したものを先頭に"
+      },
+      "projectOrderHint": {
+        "custom": "プロジェクト行を長押しでドラッグ"
+      },
+      "filterSelectedHarnesses": "{{count}} 件選択",
+      "filterVendorPluginHeading": "プラグイン提供",
+      "hideHeading": "非表示",
+      "hideOptions": {
+        "automations": "自動化タスク",
+        "taskCreated": "他のタスクから作成されたタスク",
+        "teammates": "仲間のタスク"
+      },
+      "taskInfoSection": {
+        "identity": "セッションの目印",
+        "meta": "右側の情報 · 選択した順に表示"
       }
     },
     "search": {
@@ -512,7 +646,8 @@
           "all": "すべて",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "プラグインエンジン"
         },
         "lastActivity": {
           "1d": "1日",
@@ -521,7 +656,8 @@
           "30d": "30日",
           "all": "すべて"
         }
-      }
+      },
+      "partial": "結果が一部のみの可能性があります。キーワードを具体的にするか、プロジェクトを絞ってください。"
     },
     "renameDevice": {
       "title": "デバイス名を変更",
@@ -530,6 +666,8 @@
       "saveA11y": "デバイス名を保存"
     },
     "renameSession": {
+      "aiAction": "AI で名前を変更",
+      "aiGenerate": "AI で生成",
       "title": "セッションの名前を変更",
       "placeholder": "セッションのタイトル",
       "savingA11y": "セッションのタイトルを保存中",
@@ -815,7 +953,11 @@
     "offline": "続けるには {{deviceName}} に再接続してください。編集内容は保持されています。",
     "hostUpgrade": "{{deviceName}} の Cindy を更新して再試行するか、そのパソコンで仲間の設定を編集してください。",
     "readFailed": "最新の状態を確認できませんでした。更新してから再試行してください。操作は完了している可能性があります。編集内容は保持されています。",
-    "deleteFailed": "削除は完了しませんでした。",
+    "deleteFailed": "仲間を削除できませんでした",
+    "deleteUnconfirmed": "削除を確認できませんでした",
+    "deleteSucceeded": "仲間を削除しました",
+    "deleteReceiptMissing": "削除結果が届きませんでした。仲間はすでに削除されている可能性があります。",
+    "deleteCheckList": "一覧に戻って更新し、仲間がまだ表示されていることを確認してから再試行してください。",
     "artifactsEmpty": "成果物はまだありません。仲間に作成を頼んでみましょう。",
     "openSourceTask": "元のセッションを開く",
     "modelFollowsDefault": "現在のデフォルトモデル候補を使用",
@@ -828,9 +970,6 @@
     "connectionsEmpty": "スキルや接続は選択されていません",
     "largeProfileRecovery": "このプロフィールは長すぎるため、ここでは編集できません。{{deviceName}} で全文を編集してください。",
     "addModel": "予備モデルを追加",
-    "removeModel": "モデルを削除",
-    "moveModelUp": "モデルを上へ",
-    "backupModels": "予備のモデル（{{count}}）",
     "settingsTitle": "仲間の設定",
     "name": "名前",
     "portraitNumber": "アバター {{number}}",
@@ -851,7 +990,9 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "音声通話",
+    "wallpaper": "壁紙"
   },
   "companionImport": {
     "title": "仲間をインポート",
@@ -957,16 +1098,22 @@
     "timeout": "「{{device}}」の準備がまだ終わっていません。そのパソコンで Cindy が開いていてオンラインか確認して、もう一度お試しください。",
     "conflict": "{{name}} はすでに「{{device}}」に移っています。",
     "switchFailed": "メインのパソコンを変更できません。しばらくしてからもう一度お試しください。",
-    "skillTargetOutdated": "「{{name}}」には本文が 64 KB を超えるスキルがあるため、「{{device}}」の古い Cindy では受け取れません。先にそのパソコンの Cindy を更新してから移してください。仲間は元のパソコンに残っています",
-    "skillTargetOutdated_skill": "「{{device}}」の古い Cindy では、スキル「{{slug}}」を受け取れません。本文が {{bodyBytes, number}} バイトあり、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。移行先の Cindy を更新してから、もう一度お試しください。",
+    "skillTargetOutdated": "「{{device}}」は本文が 64 KB を超えるスキルを受け取れません。「{{name}}」は元のパソコンで引き続き動作しています。別のパソコンを選んでください。",
+    "skillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。別のパソコンを選んでください。",
     "unknownDevice": "別のパソコン",
     "runsOn": "「{{device}}」で実行中",
     "homeTitle": "メインのパソコン",
     "moveTo": "「{{device}}」に移す",
     "moveTitle": "{{name}} を「{{device}}」で実行しますか？",
     "moveDescription": "今後 {{name}} は「{{device}}」で実行され、チャット履歴も一緒に移ります。作業ディレクトリ、接続、ローカルのファイルは元のパソコンに残ります。",
+    "projectMoveRefused": "「{{device}}」はまだ「{{name}}」を受け取れません。別のパソコンを選んでください。",
+    "projectUnavailable": "プロジェクト機能に制限あり",
+    "projectUnavailableNote": "チャット履歴は引き続き同期されます。「{{device}}」ではプロジェクトのルールと自動化は適用されません。",
     "olderTarget": "旧バージョンの Cindy",
-    "olderTargetNote": "「{{device}}」の Cindy は旧バージョンのため、{{name}} はそこで従来どおりに動きます。チャット履歴は同期されますが、プロジェクトのルールと自動化はそこでは適用されません。",
+    "olderTargetNote": "チャット履歴は引き続き同期されます。「{{device}}」の Cindy を更新すると、プロジェクトのルールと自動化が適用されます。",
+    "targetOutdated": "「{{device}}」はまだ「{{name}}」を受け取れません。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
+    "desktopSkillTargetOutdated": "「{{device}}」は本文が 64 KB を超えるスキルを受け取れません。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
+    "desktopSkillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
     "moveAction": "「{{device}}」に移す",
     "moving": "{{name}} を「{{device}}」に移しています…",
     "busyTitle": "{{name}} はまだ返信中です",

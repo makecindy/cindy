@@ -11,10 +11,8 @@
  * detach source 标记为 `${channel}-slash`。
  */
 
+import { listImProviders, readImRuntimePorts } from './runtimePorts.js';
 import { imText } from './imText';
-import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService';
-import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog';
-import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../maker-host/model-visibility-mirror';
 import { getSessionProvider } from '../../maker-host/session-provider-store';
 import {
   buildProviderSections,
@@ -38,7 +36,7 @@ import {
   readSessionTitle,
 } from './controlProjects';
 import { startThreadControlFlow } from './controlFlow';
-import { enterControl } from './controlState';
+import { enterControl, enterDirectPicker } from './controlState';
 import { bindingStore, executeDetach } from '../binding';
 import type { IdentityKey, InteractiveCardSpec } from '@cindy/im';
 import type { ImChannelAdapter } from './types';
@@ -64,6 +62,7 @@ export function looksLikeSlashCommand(text: string): boolean {
 }
 
 export interface SlashCtx {
+  directChat?: { chatId: string; generation: number };
   botContextId: string;
   userId: string;
   /**
@@ -139,7 +138,7 @@ export function createSlashHandlers(
    * 返回是否送达(替换成功或发卡成功)— /ctr 等依赖「卡片确实可见」的调用方
    * 据此决定是否进入控制态。
    */
-  async function safeSendCard(ctx: SlashCtx, spec: InteractiveCardSpec): Promise<boolean> {
+  async function safeSendCard(ctx: SlashCtx, spec: InteractiveCardSpec): Promise<string | boolean> {
     try {
       if (ctx.consumePendingOpener) {
         try {
@@ -157,12 +156,10 @@ export function createSlashHandlers(
         return false;
       }
       const fallbackOpenerId = richIm.takeNotedFallbackOpenerId?.(ctx.userId, 'spec');
-      if (fallbackOpenerId) {
-        await richIm.sendInteractiveCard(ctx.userId, spec, { fallbackOpenerId });
-      } else {
-        await richIm.sendInteractiveCard(ctx.userId, spec);
-      }
-      return true;
+      const sent = fallbackOpenerId
+        ? await richIm.sendInteractiveCard(ctx.userId, spec, { fallbackOpenerId })
+        : await richIm.sendInteractiveCard(ctx.userId, spec);
+      return sent.messageId || true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log.warn(`safeSendCard failed (non-fatal): ${msg}`);
@@ -282,13 +279,13 @@ export function createSlashHandlers(
           return true;
         }
         // 连接已交给伙伴: 群 / 话题换一条新专线; 主人私聊不轮换伙伴主任务。
-        // 伙伴当前解析不出时('unbound')走下面原有的 `/new`, 与消息路由的回落一致。
+        // 伙伴当前解析不出时回「伙伴暂时不可用」, 不走下面原有的 `/new`(与消息路由同口径)。
         // `/ctr` 接管中仍按原有 `/new` 处理(它会顺带结束接管)。
         if (
           turnRunner.rotateCompanionLane &&
           !bindingStore.get({ channel, botContextId: ctx.botContextId, userId: ctx.userId })
         ) {
-          let companionNew: 'unbound' | 'owner-dm' | 'rotated';
+          let companionNew: 'unbound' | 'owner-dm' | 'rotated' | { unavailable: string };
           try {
             companionNew = await turnRunner.rotateCompanionLane(ctx.botContextId, ctx.userId);
           } catch (err) {
@@ -303,6 +300,10 @@ export function createSlashHandlers(
           }
           if (companionNew === 'rotated') {
             await safeSendText(ctx, ui.slash.companionLaneNew ?? ui.slash.new);
+            return true;
+          }
+          if (typeof companionNew === 'object') {
+            await safeSendText(ctx, companionNew.unavailable);
             return true;
           }
         }
@@ -406,9 +407,9 @@ export function createSlashHandlers(
         const agentKind = row.agentKind;
         const currentProviderId = getSessionProvider(row.id) ?? row.providerId;
         const providers = row.agentDeviceId
-          ? await readDeviceProviderViews((await import('../../device-link')).remoteBackgroundInvoke, row.agentDeviceId)
-          : await getDesktopProviderService().listProviders({ allowSideEffects: true });
-        if (!row.agentDeviceId) await waitForModelVisibilityMirror();
+          ? await readImRuntimePorts().readRemoteProviderViews(row.agentDeviceId)
+          : await listImProviders();
+        const visibilityOverride = row.agentDeviceId ? undefined : await readImRuntimePorts().prepareModelVisibility();
         const connected = connectedProvidersForAgent(providers, agentKind);
         const sections = buildProviderSections({
           providers: connected,
@@ -419,7 +420,7 @@ export function createSlashHandlers(
             const provider = connected.find((p) => p.id === pid);
             const model = provider ? getModel(provider, mid, agentKind) : undefined;
             return isModelVisible(
-              row.agentDeviceId ? undefined : getModelVisibilityOverride(agentKind, pid, mid),
+              visibilityOverride?.(agentKind, pid, mid),
               model?.defaultEnabled,
             );
           },
@@ -430,7 +431,7 @@ export function createSlashHandlers(
           sections,
           currentModelId: row.model,
           currentProviderId,
-          currentEffort: row.effort,
+          currentEffort: row.effort || null,
           defaultEffortByModel: target.attached
             ? Object.fromEntries(
                 sections.flatMap((s) => s.models.map((m) => [m.id, m.defaultEffort ?? row.effort])),
@@ -469,8 +470,7 @@ export function createSlashHandlers(
           return true;
         }
         // 结束当前 (bot, owner) 的接管, 让后续消息回到渠道默认 session。
-        // 不在 controlState lock 期间生效 — 那种状态走 /ctr 卡片的"退出"按钮。
-        // attached 期间 lock 是不生效的, 所以这里能正常走到。
+        // 飞书主人私聊可从尚未完成的选择菜单直接走到这里。
         const identity: IdentityKey = {
           channel,
           botContextId: ctx.botContextId,
@@ -525,8 +525,7 @@ export function createSlashHandlers(
 
         // 列出 desktop 端所有 active 工作区让用户选一个接管。
         // 卡片发出后立刻 enterControl —— 锁住该 (bot, owner) 的 message 入口,
-        // 任何后续输入会被 messageHandler 拦截, 必须走卡片按钮 (back/exit/
-        // session-pick) 才能退出该状态。详见 controlState.ts。
+        // 普通输入由 messageHandler 拦截；飞书主人私聊用发卡回执识别当前菜单。
         // 注意: 卡片 send 失败就不 enter, 否则用户会被锁死且看不到任何卡片。
         const projects = await listProjectsForControl();
         const spec = cards.buildControlPickerCard({
@@ -535,7 +534,9 @@ export function createSlashHandlers(
           currentAttachedTitle,
         });
         const sent = await safeSendCard(ctx, spec);
-        if (sent) {
+        if (ctx.directChat && typeof sent === 'string') {
+          enterDirectPicker(ctx.botContextId, ctx.userId, { ...ctx.directChat, messageId: sent, finishing: false });
+        } else if (sent && !ctx.directChat) {
           enterControl(ctx.botContextId, ctx.userId);
         } else {
           log.error('/ctr picker card send failed — control NOT entered (avoid locking the user)');
@@ -659,11 +660,18 @@ export function createSlashHandlers(
           ctx.botContextId,
           effective.workspaceKind,
         );
+        const effectiveAgentLabel =
+          effective.agentKind === 'acp'
+            ? ((await readImPluginEngine({
+                providerId: effective.providerId,
+                agentDeviceId: effective.agentDeviceId,
+              }))?.name ?? effective.agentKind)
+            : effective.agentKind;
         await safeSendText(
           ctx,
           ((companionRow && ui.slash.settingsCompanion) || render)({
             workspace,
-            agent: effective.agentKind,
+            agent: effectiveAgentLabel,
             model: effective.model,
             effort: effective.effort,
             permission: effective.permissionMode,

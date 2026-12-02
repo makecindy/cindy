@@ -11,11 +11,14 @@ import * as activeCatalogForHostParity from '../active-catalog.js';
 import { calibrateDraftModel } from '../../../shared/draftModelCalibration.js';
 import { resolveAutomaticImSettings } from '../../../shared/imAutomaticModel.js';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
+import { apiKeyMemberForConnection, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from '../../subscription-accounts/apiKeyMembers.js';
+import { mergeOpenAiPoolConnections } from '../../subscription-accounts/openAiPoolMerge.js';
 import { accountProviderId, readCreatedSubscriptionProviders } from '../../subscription-accounts/placement.js';
 import { remoteAccessProviderId } from '../mergedProviderPool.js';
 import { createHostProviderConfig } from '../../../../../host/src/agent/provider-config.js';
 import { projectSubscriptionPoolCatalog } from '../subscriptionPoolCatalog.js';
 import { createHostModelContext } from '../../../../../host/src/agent/model-context.js';
+import { resolvePiNativeProviders } from '../pi-host.js';
 
 const h = vi.hoisted(() => ({
   endpoint: 'https://model.cn.example',
@@ -51,6 +54,8 @@ const h = vi.hoisted(() => ({
   pool: null as import('../../../shared/subscriptionAccounts.js').SubscriptionPoolConfig | null,
   claudePool: null as import('../../../shared/subscriptionAccounts.js').SubscriptionPoolConfig | null,
   claudeModelRefresh: vi.fn<() => Promise<boolean>>(async () => false),
+  codexModelRefresh: vi.fn<() => Promise<void>>(async () => undefined),
+  poolRead: vi.fn<() => Promise<void>>(async () => undefined),
   legacyLoggedIn: new Set<string>(),
   /** `${kind}:${accountId}` -> provider the account belongs to (placement.ts); absent = built-in. */
   placement: {} as Record<string, string>,
@@ -64,6 +69,7 @@ const h = vi.hoisted(() => ({
   openAiSiblingHealthy: false,
   retainedOpenAiModels: null as import('@cindy/model-providers').CatalogModel[] | null,
   poolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
+  claudePoolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
   poolModelsByProvider: {} as Record<string, import('@cindy/model-providers').CatalogModel[]>,
   boundPoolModelsByProvider: {} as Record<string, import('@cindy/model-providers').CatalogModel[]>,
   boundAccountIdsByProvider: {} as Record<string, string[]>,
@@ -105,6 +111,12 @@ vi.mock('../../subscription-accounts/placement.js', async (importOriginal) => {
       if (h.placementError) throw h.placementError;
       return h.actualPlacement ? actual.readCreatedSubscriptionProvidersIfReadable() : h.created;
     },
+    // Same-module lexical calls in the actual resolver do not see the fixture's
+    // exported readCreatedSubscriptionProviders replacement above.
+    resolveSubscriptionPoolProvider: (id: string | null | undefined) =>
+      !h.actualPlacement && id && h.created[id]
+        ? { kind: h.created[id].kind, providerId: id, ownAccount: h.created[id].account, created: true }
+        : actual.resolveSubscriptionPoolProvider(id),
   };
 });
 vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
@@ -116,18 +128,20 @@ vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
       id === 'openai' && h.retainedOpenAiModels ? h.openAiSiblingHealthy || options?.includeLastConfirmed === true : h.poolConnectionByProvider[id]
       ? h.poolConnectionByProvider[id][options?.includeBoundAccounts ? 'bound' : 'serving']
       : (h.created[id] || h.pool?.legacyCodexAccounts?.[id]
-        ? h.refreshed.has(id) || h.legacyLoggedIn.has(id) : Boolean(h.pool && !h.pool.disconnected)),
+        ? h.refreshed.has(id) || h.legacyLoggedIn.has(id)
+        : Boolean(id === 'anthropic' ? h.claudePool && !h.claudePool.disconnected : h.pool && !h.pool.disconnected)),
     hasUnavailableSubscriptionPoolAccount: (id: string) => id === 'openai' && h.retainedOpenAiModels !== null,
     lastConfirmedSubscriptionModelsAt: (id: string) => id === 'openai' && h.retainedOpenAiModels ? 123 : undefined,
     // No real CLI homes here: a read only records which provider was read.
     refreshSubscriptionPool: async (id: string) => {
+      await h.poolRead();
       h.refreshed.add(id);
       if (h.poolRefreshError) throw h.poolRefreshError;
-      return { providerId: id, configured: true, strategy: 'least' as const, accounts: [] };
+      return { providerId: id, configured: true, strategy: 'expiring' as const, accounts: [] };
     },
-    refreshSubscriptionPoolCodexModels: async () => undefined,
+    refreshSubscriptionPoolCodexModels: h.codexModelRefresh,
     refreshSubscriptionPoolClaudeModels: h.claudeModelRefresh,
-    readSubscriptionPoolClaudeModels: () => null,
+    readSubscriptionPoolClaudeModels: () => h.claudePoolModels,
     readSubscriptionPoolCodexModels: (providerId = 'openai', options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) =>
       (providerId === 'openai' && h.retainedOpenAiModels ? [
         ...(options?.includeLastConfirmed ? h.retainedOpenAiModels : []),
@@ -234,6 +248,7 @@ vi.mock('../../ownerNamespaceMigration.js', () => ({
 }));
 vi.mock('../auth-adapters.js', () => ({
   readClaudeApiKey: () => null,
+  desktopClaudeAuthAdapter: { ensureSharedGlobalSkills: async () => {} },
   desktopCodexAuthAdapter: {
     hasCodexOAuthLogin: () => false,
     hasCodexOAuthLoginReadOnly: () => false,
@@ -241,6 +256,11 @@ vi.mock('../auth-adapters.js', () => ({
     readAccountPresentationState: async () => ({ authenticated: false }),
   },
 }));
+vi.mock('../anthropic-compat-proxy-host.js', () => ({
+  getClaudeEndpoint: () => 'http://127.0.0.1:18765',
+  isAnthropicCompatProxyHandleReady: () => true,
+}));
+vi.mock('../../agent-binaries/index.js', () => ({ getReadyBinaryPath: () => null }));
 vi.mock('../claude-native-auth.js', () => ({
   hasClaudeNativeLogin: () => false,
   hasClaudeNativeLoginUnbound: () => false,
@@ -387,10 +407,120 @@ function activeMarker(): string | undefined {
 }
 
 describe('provider catalog realm reload', () => {
+  // G7, unit. Real desktop provider-list wiring: earlier tests held only the Claude
+  // model probe, leaving account/read, Codex model/list and picker preflight uncovered.
+  // A single pending upstream read must leave all concurrent directory readers usable;
+  // draining it must make the next snapshot see the newly discovered models.
+  it.each([
+    { kind: 'openai', stage: 'account', picker: false },
+    { kind: 'openai', stage: 'models', picker: false },
+    { kind: 'openai', stage: 'account', picker: true },
+    { kind: 'openai', stage: 'models', picker: true },
+    { kind: 'anthropic', stage: 'account', picker: false },
+    { kind: 'anthropic', stage: 'models', picker: true },
+  ] as const)('returns snapshots while $kind $stage hangs (picker=$picker)', async ({ kind, stage, picker }) => {
+    const previous = getActiveCatalog();
+    const previousOwner = h.owner;
+    h.owner = `g7-${kind}-${stage}-${picker}`;
+    const pool = { strategy: 'expiring' as const, accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    if (kind === 'openai') h.pool = pool;
+    else h.claudePool = pool;
+    const model = { id: 'g7-known', name: 'Known', contextWindow: 100_000, efforts: [], defaultEffort: null };
+    if (kind === 'openai') h.poolModels = [model];
+    else h.claudePoolModels = [model];
+    let release!: () => void;
+    const upstream = new Promise<void>(resolve => { release = resolve; });
+    h.poolRead.mockClear();
+    h.codexModelRefresh.mockClear();
+    h.claudeModelRefresh.mockClear();
+    if (stage === 'account') h.poolRead.mockImplementation(() => upstream);
+    const publish = async () => {
+      if (stage === 'models') await upstream;
+      const next = [{ ...model, id: 'g7-updated' }];
+      if (kind === 'openai') h.poolModels = next;
+      else h.claudePoolModels = next;
+    };
+    if (kind === 'openai') h.codexModelRefresh.mockImplementation(publish);
+    else h.claudeModelRefresh.mockImplementation(async () => { await publish(); return true; });
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    let completed = 0;
+    const reads = Array.from({ length: 65 }, () => service.listProviders({
+      allowSideEffects: false, waitForDiscovery: true,
+      ...(picker ? { picker: { scope: 'available' as const } } : {}),
+    }).then(rows => { completed++; return rows; }));
+    // The same confirmed snapshot also keeps trusted warm-page reads fast.
+    reads.push(service.listProviders({ allowSideEffects: true }).then(rows => { completed++; return rows; }));
+    try {
+      await vi.waitFor(() => expect(completed).toBe(66));
+      const rows = await Promise.all(reads);
+      const agent = kind === 'openai' ? 'codex' : 'claude-code';
+      expect(rows[0].find(p => p.id === kind)?.models[agent]?.map(m => m.id)).toContain(model.id);
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      const modelRefresh = kind === 'openai' ? h.codexModelRefresh : h.claudeModelRefresh;
+      if (stage === 'models') expect(modelRefresh).toHaveBeenCalledTimes(1);
+      await service.listProviders({ snapshotOnly: true, picker: { scope: 'available' } });
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      release();
+      await service.discoverProviders!();
+      expect((await service.listProviders()).find(p => p.id === kind)?.models[agent]?.[0].id).toBe('g7-updated');
+    } finally {
+      release();
+      await Promise.all(reads);
+      h.poolRead.mockReset().mockResolvedValue(undefined);
+      h.codexModelRefresh.mockReset().mockResolvedValue(undefined);
+      h.claudeModelRefresh.mockReset().mockResolvedValue(false);
+      h.pool = null;
+      h.claudePool = null;
+      h.poolModels = null;
+      h.claudePoolModels = null;
+      h.owner = previousOwner;
+      setActiveCatalog(previous);
+    }
+  });
+  // G7, unit: a failed account read must not be amplified by guest retries, and an
+  // old owner's completed account read must not start model discovery as the next owner.
+  // Existing realm cases guard catalog downloads, not these chained pool probes.
+  it('backs off failed pool reads and retires old-owner discovery before its next phase', async () => {
+    const previousOwner = h.owner;
+    h.owner = 'g7-backoff';
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    h.poolRead.mockReset().mockRejectedValue(new Error('offline'));
+    h.codexModelRefresh.mockClear();
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    vi.useFakeTimers();
+    let release!: () => void;
+    try {
+      await service.listProviders();
+      await vi.advanceTimersByTimeAsync(0);
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await service.listProviders();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.poolRead).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(2);
+      h.owner = 'g7-pending-owner';
+      h.poolRead.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(3);
+      h.owner = 'g7-next-owner';
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.codexModelRefresh).not.toHaveBeenCalled();
+    } finally {
+      release?.();
+      vi.useRealTimers();
+      h.poolRead.mockReset().mockResolvedValue(undefined);
+      h.pool = null;
+      h.owner = previousOwner;
+    }
+  });
   // Unit: all task/provider consumers share this reader. A pending Claude SDK query
   // must not hold Codex/API/remote catalog reads; only explicit discovery waits for it.
   it('keeps ordinary provider reads responsive while Claude discovery is pending', async () => {
-    h.claudePool = { strategy: 'least', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
     let finish!: (value: boolean) => void;
     const discovery = new Promise<boolean>(resolve => { finish = resolve; });
     h.claudeModelRefresh.mockReturnValue(discovery);
@@ -398,7 +528,7 @@ describe('provider catalog realm reload', () => {
     let explicitDone = false;
     const service = getDesktopProviderService({ allowSideEffects: false });
     const ordinary = service.listProviders({ allowSideEffects: false }).then(result => { ordinaryDone = true; return result; });
-    const explicit = service.listProviders({ allowSideEffects: false, waitForDiscovery: true }).then(() => { explicitDone = true; });
+    const explicit = service.discoverProviders!({ allowSideEffects: false }).then(() => { explicitDone = true; });
     try {
       await vi.waitFor(() => expect(ordinaryDone).toBe(true));
       expect(h.claudeModelRefresh).toHaveBeenCalled();
@@ -422,7 +552,7 @@ describe('provider catalog realm reload', () => {
     const previous = getActiveCatalog();
     const model = { id: 'pool-inference-only', name: 'Pool inference only', contextWindow: 100_000,
       efforts: [], defaultEffort: null };
-    h.pool = { strategy: 'least', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
     h.poolModels = [model];
     let allowed = true;
     const binding = bindHostedSessionProvider('pool-inference', 'openai', () => allowed);
@@ -458,7 +588,7 @@ describe('provider catalog realm reload', () => {
     const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
       id, name: id, contextWindow: 272_000, efforts: [], defaultEffort: null,
     });
-    h.pool = { strategy: 'least', disconnected: state === 'builtin-disconnected',
+    h.pool = { strategy: 'expiring', disconnected: state === 'builtin-disconnected',
       accounts: [builtin ? 'default' : 'a1', 'a2', 'b', 'imported'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
       legacyCodexAccounts: { 'legacy-imported': 'imported' } };
     h.created = { ...(!builtin ? { [original]: { kind: 'openai' as const, name: 'A', account: 'a1' } } : {}),
@@ -513,7 +643,7 @@ describe('provider catalog realm reload', () => {
     const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
       id, name: id, contextWindow: 272_000, efforts: [], defaultEffort: null,
     });
-    h.pool = { strategy: 'least', accounts: ['a', 'b', 'legacy', 'imported'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    h.pool = { strategy: 'expiring', accounts: ['a', 'b', 'legacy', 'imported'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
       legacyCodexAccounts: { 'legacy-target': 'imported' } };
     h.created = {
       'openai-sub-a': { kind: 'openai', name: 'Account A', account: 'a' },
@@ -576,7 +706,7 @@ describe('provider catalog realm reload', () => {
   // run with a healthy account merged into it. Listing must refresh that target pool.
   it('refreshes legacy target pools and uses their aggregate connection state', async () => {
     const previous = getActiveCatalog();
-    h.pool = { strategy: 'least', accounts: ['imported', 'second'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    h.pool = { strategy: 'expiring', accounts: ['imported', 'second'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
       legacyCodexAccounts: { 'legacy-target': 'imported' } };
     h.placement = { 'openai:imported': 'legacy-target', 'openai:second': 'legacy-target' };
     const legacy: CustomProviderConfig = { id: 'legacy-target', name: 'Old OpenAI',
@@ -628,7 +758,7 @@ describe('provider catalog realm reload', () => {
     const openai = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
     const retained = { id: 'gpt-retained', name: 'Retained', contextWindow: 128_000, efforts: [], defaultEffort: null };
     const healthy = { ...retained, id: 'gpt-healthy' };
-    h.pool = { strategy: 'least', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
     h.retainedOpenAiModels = [retained];
     h.openAiSiblingHealthy = siblingHealthy;
     h.poolModels = [healthy];
@@ -689,7 +819,7 @@ describe('provider catalog realm reload', () => {
         providerId, id: modelId, name: 'GPT Image Gen', mode: 'image_generation',
         modalities: { input: ['text', 'image'], output: ['image'] },
       }] : []);
-    h.pool = { strategy: 'least', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
     h.created = { 'openai-sub-fixture': { kind: 'openai', name: 'OpenAI · second', account: 'second' } };
     h.poolModelsByProvider = { 'openai-sub-fixture': [{
       id: 'gpt-fixture', name: 'Fixture', contextWindow: 100_000, efforts: [], defaultEffort: null,
@@ -704,7 +834,7 @@ describe('provider catalog realm reload', () => {
       await refreshCustomProvidersIntoCatalog();
       const service = getDesktopProviderService({ allowSideEffects: false });
       const created = async (snapshotOnly: boolean) =>
-        (await service.listProviders({ snapshotOnly })).find(provider => provider.id === 'openai-sub-fixture');
+        (await service.listProviders({ allowSideEffects: true, snapshotOnly })).find(provider => provider.id === 'openai-sub-fixture');
       expect((await created(true))?.connected).toBe(false);
       activeCatalogForHostParity.setOpenAiImagesApiKeyConfigured(true);
       expect(await created(false)).toMatchObject({
@@ -734,12 +864,12 @@ describe('provider catalog realm reload', () => {
   // Unit regression: a revoked default login cleared the supplier catalog even
   // after the pool selected a healthy second account. Existing coverage only
   // projected legacy connection aliases, not ordinary pool accounts.
-  it('keeps healthy pooled membership at the guest startup entry after default auth invalidation', async () => {
+  it('keeps healthy pooled membership at guest and Pi startup after default auth invalidation', async () => {
     const previous = getActiveCatalog();
     const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
       id, name: id, contextWindow: 272_000, efforts: [], defaultEffort: null,
     });
-    h.pool = { strategy: 'least', accounts: ['default', 'second'].map(id => ({ id, paused: false, limit: 4, weight: 1 })) };
+    h.pool = { strategy: 'expiring', accounts: ['default', 'second'].map(id => ({ id, paused: false, limit: 4, weight: 1 })) };
     h.poolModels = [model('healthy-model')];
     try {
       setDiscoveredCodexModels([model('default-only')]);
@@ -750,6 +880,29 @@ describe('provider catalog realm reload', () => {
         expect(guestProviderModelIds(views, 'openai', 'codex')).toContain('healthy-model');
         expect(guestProviderModelIds(views, 'openai', 'codex')).not.toContain('default-only');
       }
+      // #10327 late P1: the picker/guest catalog was pooled but the actual Pi
+      // startup resolver still read the invalid default account. No real CLI/IO.
+      h.customProviderRead.mockResolvedValue([]);
+      for (const purpose of ['startup', 'live-refresh', 'preview'] as const) {
+        const native = await resolvePiNativeProviders({ workingDir: process.cwd(),
+          providerId: 'openai', model: 'chatgpt/healthy-model', purpose });
+        expect(native.providers.find(p => p.sourceProviderId === 'openai')).toMatchObject({
+          id: 'openai-codex', baseUrl: 'http://127.0.0.1:18765',
+          modelIdAliases: { 'healthy-model': 'chatgpt/healthy-model' },
+          models: expect.arrayContaining([expect.objectContaining({ id: 'chatgpt/healthy-model', wireId: 'healthy-model' })]),
+        });
+      }
+      // A separately named pool must use only its own account membership.
+      setSubscriptionPoolProviders([{ id: 'openai-secondary', kind: 'openai', name: 'Second pool' }]);
+      h.poolModelsByProvider = { 'openai-secondary': [model('secondary-only')] };
+      const named = await resolvePiNativeProviders({ workingDir: process.cwd(),
+        providerId: 'openai-secondary', model: 'chatgpt/secondary-only' });
+      expect(named.providers.find(p => p.sourceProviderId === 'openai-secondary')?.models.map(m => m.wireId))
+        .toContain('secondary-only');
+      expect(named.providers.find(p => p.sourceProviderId === 'openai-secondary')?.models.map(m => m.wireId))
+        .not.toContain('healthy-model');
+      expect(named.providers.find(p => p.sourceProviderId === 'openai')?.models.map(m => m.wireId))
+        .not.toContain('secondary-only');
       h.poolModels = ['healthy-model', 'unshared-model', 'disabled-model', 'other-group-model'].map(model);
       h.disabledModels = { 'openai:disabled-model': true };
       const binder = createGuestProviderRouteBinder({
@@ -776,9 +929,14 @@ describe('provider catalog realm reload', () => {
         .toEqual(['healthy-model', 'gpt-history[1m]']);
       h.poolModels = [];
       expect(guestProviderModelIds(await service.listProviders({ snapshotOnly: true }), 'openai', 'codex')).toEqual([]);
+      expect((await resolvePiNativeProviders({ workingDir: process.cwd(), providerId: 'openai',
+        model: 'chatgpt/healthy-model' })).providers.find(p => p.sourceProviderId === 'openai')?.models
+        .some(m => m.id === 'chatgpt/healthy-model') ?? false).toBe(false);
     } finally {
       h.pool = null;
       h.poolModels = null;
+      h.poolModelsByProvider = {};
+      setSubscriptionPoolProviders([]);
       h.disabledModels = {};
       setDiscoveredCodexModels([]);
       setActiveCatalog(previous);
@@ -796,7 +954,7 @@ describe('provider catalog realm reload', () => {
       auth: { method: 'apiKey', native: 'codex' },
       models: { codex: [model('gpt-order[1m]'), model('imported-order-fixture')] },
     });
-    h.pool = { strategy: 'least', accounts: [{ id: 'imported', paused: false, limit: 4, weight: 1 }],
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'imported', paused: false, limit: 4, weight: 1 }],
       legacyCodexAccounts: { 'legacy-order-fixture': 'imported' } };
     h.poolModels = null;
     h.legacyLoggedIn.add('legacy-order-fixture');
@@ -829,7 +987,7 @@ describe('provider catalog realm reload', () => {
     input.providers = [openai, { ...openai, id: 'openai-created', subscriptionPool: 'openai', models: { codex: [model('created-base')] } },
       { ...openai, id: 'borrower', models: { codex: [model('borrower-base')] } },
       imported('legacy-merged', 'merged-only'), imported('legacy-lent', 'lent-only'), imported('legacy-paused', 'paused-only')];
-    h.pool = { strategy: 'least', accounts: ['merged', 'lent', 'paused'].map(id => ({ id, paused: id === 'paused', limit: 4, weight: 1 })),
+    h.pool = { strategy: 'expiring', accounts: ['merged', 'lent', 'paused'].map(id => ({ id, paused: id === 'paused', limit: 4, weight: 1 })),
       legacyCodexAccounts: { 'legacy-merged': 'merged', 'legacy-lent': 'lent', 'legacy-paused': 'paused' } };
     h.placement = { 'openai:merged': 'openai-created', 'openai:lent': 'borrower', 'openai:paused': 'borrower' };
     h.created = { 'openai-created': { kind: 'openai', name: 'Created', account: 'merged' } };
@@ -854,8 +1012,8 @@ describe('provider catalog realm reload', () => {
       const projected = projectSubscriptionPoolCatalog(input, ports, routing);
       expect(ids(projected, 'openai-created')).toEqual(routing ? ['created-base', 'merged-only', 'paused-only'] : ['created-base', 'merged-only']);
       expect(ids(projected, 'borrower')).toEqual(['borrower-base', 'lent-only']);
-      // Host only consumes selectable=false; even in a routing test it must not
-      // absorb the paused historical model into its selectable list.
+      // Pi startup uses full routing, but the picker still excludes bound-only models.
+      expect(ids(host.getRoutingCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only', 'paused-only']);
       expect(ids(host.getSelectableCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only']);
       expect(host.getSelectableCatalog()).toEqual(getDesktopSelectableCatalog());
     } finally {
@@ -873,7 +1031,7 @@ describe('provider catalog realm reload', () => {
     h.created = { 'openai-discovery-created': { kind: 'openai', name: 'Created discovery', account: 'fixture' } };
     h.poolConnectionByProvider = { 'openai-discovery-created': { serving: true, bound: true } };
     const read = vi.spyOn(activeCatalogForHostParity, 'getActiveCatalog').mockReturnValue(input);
-    h.pool = { strategy: 'least', accounts: [{ id: 'fixture', paused: false, limit: 4, weight: 1 }] };
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'fixture', paused: false, limit: 4, weight: 1 }] };
     h.poolModels = [{ id: 'pool-discovered', name: 'Pool discovered', contextWindow: 100_000, efforts: [], defaultEffort: null }];
     try {
       const host = createHostModelContext({ readGatewayKey: () => null, hasCodexOAuthLogin: () => false,
@@ -945,7 +1103,7 @@ describe('provider catalog realm reload', () => {
     const previousOwner = h.owner;
     const previousPool = h.pool;
     h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
-    h.pool = { strategy: 'least', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
     const provider = 'openai-sub-1234abcd';
     const file = path.join(root, h.owner, 'subscription-account-placement.json');
     const image = (target: string) => JSON.stringify({ accounts: { 'openai:default': target },
@@ -1026,7 +1184,7 @@ describe('provider catalog realm reload', () => {
     const previousOwner = h.owner;
     const accountId = 'cindy-123456789abc-12345678-1234-1234-1234-123456789abc';
     h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
-    h.pool = { strategy: 'least', accounts: ['default', accountId].map(id => ({ id, paused: false, limit: 4, weight: 1 })) };
+    h.pool = { strategy: 'expiring', accounts: ['default', accountId].map(id => ({ id, paused: false, limit: 4, weight: 1 })) };
     h.customProviderRead.mockResolvedValue([]);
     h.copyAccountOverrides.mockClear();
     try {
@@ -1097,7 +1255,7 @@ describe('provider catalog realm reload', () => {
   // Codex connections to the restore of upgrade-merged accounts (subscription-account-pools.md).
   it('projects merged model membership under OpenAI while retaining compatibility routes', async () => {
     const previous = getActiveCatalog();
-    h.pool = { strategy: 'least', accounts: [{ id: 'imported', paused: false, limit: 4, weight: 1 }],
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'imported', paused: false, limit: 4, weight: 1 }],
       legacyCodexAccounts: { 'legacy-imported': 'imported' } };
     h.placement = { 'openai:imported': 'openai' };
     h.legacyLoggedIn.add('legacy-imported');
@@ -1166,6 +1324,73 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
+  // Unit: the real Desktop provider-list projection must distinguish retained historical
+  // membership from current group ownership. Merge/split/remerge the same connection in a temp profile.
+  it('projects an extracted API key like a new standalone connection without discarding its membership identity', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-api-standalone-'));
+    const previousOwner = h.owner;
+    const previousPool = h.pool;
+    const previous = getActiveCatalog();
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    const id = 'key-fixture';
+    const key = buildUserProvider({ id, name: 'OpenAI key', runtimes: { codex: {
+      baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+    } } });
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    const read = async () => (await service.listProviders({ catalog: { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, key] }, snapshotOnly: true })).find(view => view.id === id)!;
+    try {
+      const fresh = await read();
+      expect(fresh.subscriptionAccountPool).toBeUndefined();
+      await saveApiKeyPoolMembers('openai', [{ connectionId: id }], () => {});
+      const merged = apiKeyMemberForConnection(id)!;
+      expect(await read()).toMatchObject({ subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' });
+      await restoreStandaloneApiKeyMember(merged, () => {});
+      const extracted = await read();
+      expect(extracted.subscriptionPoolAlias).toBeUndefined();
+      expect(extracted.subscriptionAccountPool).toBe(fresh.subscriptionAccountPool);
+      expect(apiKeyMemberForConnection(id)).toMatchObject({ id: merged.id, providerId: id });
+      await saveApiKeyPoolMembers('openai', [{ connectionId: id }], () => {}, undefined, undefined, undefined, true);
+      expect(await read()).toMatchObject({ subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' });
+      await restoreStandaloneApiKeyMember(apiKeyMemberForConnection(id)!, () => {});
+      await saveApiKeyPoolMembers(id, [{ connectionId: 'second-key' }], () => {});
+      expect((await read()).subscriptionAccountPool).toBe('openai');
+    } finally {
+      h.pool = previousPool; h.profileRoot = null; h.owner = previousOwner; h.actualPlacement = false;
+      setActiveCatalog(previous); await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // Unit: a destination may become a merged native alias after the probe, before
+  // the account-management lock is acquired. Exercise the real canonical writer
+  // with a temporary owner and prove that it cannot place a Key behind the alias.
+  it('refuses a stale merged native destination at the canonical membership writer', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-merge-destination-'));
+    const previousOwner = h.owner;
+    const previousPool = h.pool;
+    const previous = getActiveCatalog();
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    h.pool = { strategy: 'expiring', accounts: ['default', 'imported'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+      legacyCodexAccounts: { 'legacy-target': 'imported' } };
+    const key = buildUserProvider({ id: 'key-fixture', name: 'OpenAI key', runtimes: { codex: {
+      baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+    } } });
+    const legacy = buildUserProvider({ id: 'legacy-target', name: 'Old OpenAI',
+      auth: { method: 'oauth', native: 'codex' }, runtimes: { codex: {
+        baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+      } } });
+    try {
+      setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, key, legacy] });
+      await expect(mergeOpenAiPoolConnections(key.id, legacy.id, () => {})).rejects.toThrow('Providers cannot be merged');
+      expect(apiKeyMemberForConnection(key.id)).toBeUndefined();
+      await mergeOpenAiPoolConnections(key.id, 'openai', () => {});
+      expect(apiKeyMemberForConnection(key.id)?.providerId).toBe('openai');
+    } finally {
+      h.pool = previousPool; h.profileRoot = null; h.owner = previousOwner; h.actualPlacement = false;
+      setActiveCatalog(previous); await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
   // Unit: real provider-list wiring must retain channel readiness after hiding a
   // standalone model, otherwise the user's OFF switch becomes impossible to re-enable.
   it.each(['evaluation', 'rerank'] as const)('keeps hidden %s models manageable but excludes them from calls', async mode => {
@@ -2310,7 +2535,7 @@ describe('provider catalog realm reload', () => {
   // Last in this describe because it restarts the process-wide first load.
   it('finishes the startup catalog load when the Claude pool read hits an owner boundary', async () => {
     __testing.resetStartupCatalogLoad();
-    h.claudePool = { strategy: 'least', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
     h.poolRefreshError = new Error('Subscription account owner changed');
     const loadsBefore = h.loads.length;
     try {

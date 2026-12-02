@@ -1,5 +1,8 @@
+import type { TFunction } from 'i18next';
+import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
+  isAcpAccountVerificationRequiredError,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -34,7 +37,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'host-shell-command-blocked': 'logic.errors.hostShellCommandBlocked',
   upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',
   bridge_upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',
-  codex_reconnect_stalled: 'logic.errors.upstreamResponseIdleTimeout',
+  codex_reconnect_stalled: 'logic.errors.codexReconnectStalled',
   codex_history_oversized: 'logic.errors.codexHistoryOversized',
   // Persisted error rows and the live reason both lack a reliable retirement
   // cause, so use copy that does not claim a location or authentication cause.
@@ -45,13 +48,23 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   codex_compaction_not_converging: 'logic.errors.codexCompactionNotConverging',
   codex_compaction_not_converging_model_switch:
     'logic.errors.codexCompactionNotConvergingModelSwitch',
-  session_event_loop_crashed: 'logic.errors.turnFailed',
+  // 这两个终态码说的都是「这一轮没拿到完成确认」，不是模型报错:
+  // - session_event_loop_crashed:事件循环意外结束。共用 turnFailed 会把未知原因
+  //   说成「模型未返回错误详情」,并默认劝重试 —— 断流与归档都不是模型能重试的问题。
+  // - session_closed_mid_turn:会话在轮次中途被关闭(归档、切换、退出等)。
+  //   此前没有任何映射,界面直接露出 maker-core 的英文原文。
+  // 文案只讲发生了什么,不猜原因、不默认劝重试;原始报错仍由错误详情保留。
+  session_event_loop_crashed: 'logic.errors.sessionInterrupted',
+  session_closed_mid_turn: 'logic.errors.sessionClosedMidTurn',
   turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   bridge_turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   'context-overflow': 'chat.errorBanner.contextOverflow',
   [REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON]: 'chat.errorBanner.remoteCompactEncryptedContent',
   [UPSTREAM_OVERLOAD_REASON]: 'chat.errorBanner.overloadBusyNoRetry',
   'UPSTREAM_OVERLOADED': 'chat.errorBanner.overloadBusyNoRetry',
+  'acp-usage-limit': 'chat.errorBanner.usageLimitReached',
+  'acp-overloaded': 'chat.errorBanner.overloadBusyNoRetry',
+  'acp-auth-required': 'chat.subscriptionAccountError.loginRequired',
   [UPSTREAM_STREAM_INTERRUPTED_REASON]: 'chat.errorBanner.streamInterruptedNoRetry',
   [CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON]: 'chat.errorBanner.claudeGatewayOpusPlanMismatch',
   [CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON]:
@@ -60,10 +73,23 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   [PROVIDER_SAFETY_REFUSAL_REASON]: 'chat.errorBanner.providerSafetyRefusal',
 };
 
+export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff): string {
+  const summary = t('logic.errors.codexReconnectStalled');
+  if (handoff === 'disabled') return `${summary} ${t('logic.errors.reconnectAutoResumeDisabled')}`;
+  if (handoff === 'exhausted') return `${summary} ${t('logic.errors.reconnectAutoResumeExhausted')}`;
+  return summary;
+}
+
 /** Also correct persisted failures from hosts that used the old overflow reason or lacked the safety reason. */
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
+    return 'chat.errorBanner.acpImagePromptTooLarge';
+  }
   if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_HISTORY_FRAME_TOO_LARGE] ')) {
     return 'chat.errorBanner.piRetryHistoryTooLarge';
+  }
+  if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_HISTORY_UNAVAILABLE] ')) {
+    return 'chat.errorBanner.piRetryHistoryUnavailable';
   }
   if (message.startsWith('provider-rejected-before-dispatch: Provider rejected the Session send before dispatch: ')) {
     return 'chat.errorBanner.messageNotSent';
@@ -73,6 +99,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (isProviderSafetyRefusalError(message, reason)) {
     return 'chat.errorBanner.providerSafetyRefusal';
+  }
+  if (isAcpAccountVerificationRequiredError(message, reason)) {
+    return 'chat.subscriptionAccountError.verificationRequired';
   }
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;
 }

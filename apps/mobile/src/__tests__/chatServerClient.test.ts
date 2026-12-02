@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveRemoteText } from '@cindy/device-link';
 import { i18n } from '@/i18n';
-import { botGroupNewMessageCount, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { createChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
 import { chatGroupView, chatRoomRow, chatReadAt, createChatServerClient, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -208,6 +209,21 @@ describe('direct group plans', () => {
     expect(chatGroupView(page, id(10)).round.speakers[0]).not.toHaveProperty('requesterName');
   });
 
+  // Unit regression (owner report 2026-11-27): in a direct group the group's own Cindy showed a grey
+  // initial among same-name personal Cindys. Desktop always uses Cindy's artwork; companions keep theirs.
+  it('shows the group Cindy with Cindy artwork whatever avatar the server sends', () => {
+    const base = snapshot();
+    const human = base.members[0]!;
+    const members = chatGroupView({ snapshot: { ...base, members: [human,
+      { ...human, id: id(12), kind: 'bot', name: 'Cindy', ownerActorId: '', assistant: true, avatar: null },
+      { ...human, id: id(13), kind: 'bot', name: 'Cindy', ownerActorId: '', assistant: true, groupAvatar: 'https://images.example.invalid/a.png' },
+      { ...human, id: id(14), kind: 'bot', name: 'Cindy', avatar: 'https://images.example.invalid/b.png' },
+    ] }, messages: [], before: null }, id(10)).members;
+    expect(members.filter(member => member.assistant).map(member => [member.avatar, member.avatarUrl]))
+      .toEqual([['cindy://avatar/preset/cindy', null], ['cindy://avatar/preset/cindy', null]]);
+    expect(members.find(member => member.botId === id(14))).toMatchObject({ avatar: '', avatarUrl: 'https://images.example.invalid/b.png' });
+  });
+
   it('projects the exact queued attempt and sends it with the displayed revision', async () => {
     const { client, state, request } = fixture();
     Object.assign(state.plan, { kind: 'talk', status: 'running', current_step: 0,
@@ -285,13 +301,13 @@ describe('group list activity', () => {
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'needs-interaction' });
   });
 
-  it('refreshes pending execution state without a new message and tolerates an older server', async () => {
+  it('keeps in-progress executions idle outside the group while surfacing needs_input and tolerating an older server', async () => {
     const request = vi.fn().mockResolvedValueOnce([{ status: 'running' }]).mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ status: 'needs_input' }]).mockResolvedValueOnce([])
       .mockRejectedValueOnce(Object.assign(new Error('NOT_FOUND'), { status: 404 })).mockResolvedValueOnce([]);
     const client = createChatServerClient(request);
     const value = snapshot();
-    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'running' });
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
     const awaiting = await client.rosterActivity(value.room.id, value);
     expect(chatRoomRow(value.room, value, undefined, awaiting).item.display.teammateActivity)
       .toEqual({ phase: 'needs-interaction' });
@@ -299,11 +315,87 @@ describe('group list activity', () => {
     expect(request.mock.calls.every(([path]) => /\/(executions|plans)$/.test(path))).toBe(true);
   });
 
-  it('places a newly created empty group and a group with a new topic ahead of an older main chat', () => {
+  it.each([
+    { label: 'peer-requested Cindy', execution: { status: 'running', bot_id: id(20), requester_id: id(12) } },
+    { label: 'self-requested Cindy', execution: { status: 'running', bot_id: id(20), requester_id: id(11) } },
+    { label: 'peer companion', execution: { status: 'running', bot_id: id(22), requester_id: id(11) } },
+    { label: 'own companion requested by peer', execution: { status: 'running', bot_id: id(21), requester_id: id(12) } },
+  ])('reports idle roster activity for $label', async ({ execution }) => {
+    const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? [execution] : []);
+    const client = createChatServerClient(request);
+    const value: ChatSnapshot = {
+      ...snapshot(),
+      members: [
+        { id: id(11), kind: 'human', name: 'Self', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'owner' },
+        { id: id(12), kind: 'human', name: 'Peer', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+        { id: id(20), kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', avatar: null, role: 'member' },
+        { id: id(21), kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'member' },
+        { id: id(22), kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+      ],
+    };
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
+  });
+
+  // bot-group-chat.md 第 9 节 (2026-11-28), unit regression shared with Desktop's getGroup: a group-Cindy request
+  // held for its requester's computer choice showed every member a public notice and a running Cindy nobody
+  // else could stop. Entry: chatGroupView / rosterActivity on the direct Chat Server path.
+  it.each([[id(11), true], [id(12), false]] as const)('keeps a request waiting for %s to choose a computer out of group activity', async (requester, own) => {
+    const source: ChatMessage = { ...message(30), authorId: requester, content: [{ type: 'text', text: 'Weekly report' }] };
+    const notice = (n: number, reason: 'unbound' | 'offline'): ChatMessage => ({ ...message(n), authorId: id(20), author: { kind: 'bot', name: 'Cindy' },
+      origin: 'bot', content: [{ type: 'card', namespace: 'cindy.group-assistant', schemaRevision: 1, fallback: 'notice',
+        data: { type: 'executor_unavailable', reason, requesterId: requester, sourceMessageId: source.id } }] });
+    const value: ChatSnapshot = { ...snapshot(), assistantComputers: [{ id: 'mac', name: 'Mac' }], messages: [source, notice(31, 'unbound'), notice(32, 'offline')], members: [
+      { id: id(11), kind: 'human', name: 'Self', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'owner' },
+      { id: id(12), kind: 'human', name: 'Peer', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+      { id: id(20), kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', avatar: null, role: 'member' },
+    ] };
+    const executions = [{ id: id(50), bot_id: id(20), requester_id: requester, source_message_id: source.id, epoch: 1, status: 'needs_input' }];
+    const view = chatGroupView({ snapshot: value, messages: value.messages, before: null, executions }, id(11), [], 'group');
+    expect(view.round).toMatchObject({ status: 'idle', speakers: [], othersActive: false });
+    // The requester keeps the offline notice; the unbound one becomes their own card. Others see neither.
+    expect(view.messages.map(m => m.id)).toEqual(own ? [source.id, id(32)] : [source.id]);
+    expect(view.assistantDeviceWaits).toEqual(own ? [{ executionId: id(50), sourceMessageId: source.id, requestText: 'Weekly report' }] : undefined);
+    // Another member's wait never marks the group row as waiting for this account.
+    if (!own) expect(await createChatServerClient(vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions : []))
+      .rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：手机直连的群投影 chatGroupView；未绑定时旧卡片的 executor_unavailable
+  //   要变成「选择电脑」提示并带可选动作，已绑定时不误报。
+  // - Bug／规则依据：2026-11-28 群里只剩一句「请在群设置中选择执行电脑」，没有可点的入口；旧 Chat
+  //   Server 的卡片没有 reason。bot-group-chat.md 第 9 节：谁问就在谁的电脑上跑。
+  // - 现有覆盖缺口：上面的用例都以 reason 存在为前提，没测无 reason + 绑定状态的分类。
+  // - 最小失败输入：assistant 成员发的 executor_unavailable 卡片不带 reason、房间未绑定、
+  //   requesterId 是自己；修复前提示码为 GROUP_ASSISTANT_UNAVAILABLE 且无 canChooseAssistantDevice。
+  // - tier：unit（纯投影，无网络、无组件挂载）。
+  // - 实测耗时：本文件 vitest run 2.5s（152 条）。
+  it.each([
+    { bound: null, choice: true, code: 'GROUP_ASSISTANT_DEVICE_REQUIRED' },
+    { bound: 'mac', choice: false, code: 'GROUP_ASSISTANT_UNAVAILABLE' },
+  ] as const)('resolves a notice without reason from the room binding (bound=$bound)', ({ bound, choice, code }) => {
+    const source: ChatMessage = { ...message(40), authorId: id(11), content: [{ type: 'text', text: 'Weekly report' }] };
+    const notice: ChatMessage = { ...message(41), authorId: id(20), author: { kind: 'bot', name: 'Cindy' }, origin: 'bot',
+      content: [{ type: 'card', namespace: 'cindy.group-assistant', schemaRevision: 1, fallback: 'notice',
+        data: { type: 'executor_unavailable', requesterId: id(11), sourceMessageId: source.id } }] };
+    const value: ChatSnapshot = { ...snapshot(), room: { ...snapshot().room, assistant_device_id: bound },
+      assistantComputers: [{ id: 'mac', name: 'Mac' }], messages: [source, notice], members: [
+        { id: id(11), kind: 'human', name: 'Self', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'owner' },
+        { id: id(20), kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', avatar: null, role: 'member' },
+      ] };
+    const view = chatGroupView({ snapshot: value, messages: value.messages, before: null }, id(11), [], 'group');
+    const shown = view.messages.find(m => m.id === id(41));
+    expect(shown).toMatchObject({ capabilityNoticeCode: code });
+    expect(shown?.canChooseAssistantDevice).toBe(choice ? true : undefined);
+  });
+
+  // Rule: bot-group-chat.md「群里显示什么」第 2 条 (2026-12-01): a topic reply no longer moves its group;
+  // before, teammates working in a task topic kept pushing the group up with their progress lines.
+  it('places a newly created empty group ahead of an older main chat, and never moves a group for a topic reply', () => {
     const old = chatRoomRow(room(1), { ...snapshot(), messages: [{ ...message(20), createdAt: '2026-10-10T12:00:00Z' }] });
     const fresh = chatRoomRow({ ...room(2), created_at: '2026-10-11T12:00:00Z' }, { ...snapshot(), messages: [] });
-    const topic = chatRoomRow(room(3), { ...snapshot(), messages: [{ ...message(21), threadRootId: id(20), createdAt: '2026-10-12T12:00:00Z' }] });
-    expect(orderedBotGroups([old, fresh, topic], '', 'zh-CN').map(row => row.item.ref.id)).toEqual([id(3), id(2), id(1)]);
+    const topic = chatRoomRow(room(3), { ...snapshot(), messages: [message(19), { ...message(21), threadRootId: id(19), createdAt: '2026-10-12T12:00:00Z' }] });
+    expect(orderedBotGroups([old, fresh, topic], '', 'zh-CN').map(row => row.item.ref.id)).toEqual([id(2), id(1), id(3)]);
   });
 
   it('orders a new empty group by creation, without inventing a creation message or bumping on edits', () => {
@@ -314,12 +406,41 @@ describe('group list activity', () => {
     expect(chatRoomRow(empty).item.display.timestamp).toBe(Date.parse(empty.created_at));
   });
 
-  it('uses the newest topic reply even when the snapshot is unordered, excluding deleted messages', () => {
+  // Regression (2026-12-01): an external group's row showed another member's teammate saying, in its task
+  // topic, "Bobo hasn't answered about the Firebase…" with no speaker. The row quotes the main chat and says who.
+  it('quotes the newest main-chat message with its speaker, skipping topic replies and deleted messages in any order', () => {
+    const main = { ...message(20), createdAt: '2026-10-10T12:00:00Z' };
+    const topic = { ...message(21), authorId: id(30), author: { kind: 'bot' as const, name: 'Abu' }, threadRootId: main.id,
+      createdAt: '2026-10-11T12:00:00Z', content: [{ type: 'text', text: "Bobo hasn't answered about the Firebase setup yet" }] };
+    const deleted = { ...message(22), deleted: true, createdAt: '2026-10-12T12:00:00Z' };
+    const row = chatRoomRow(room(), { ...snapshot(), messages: [topic, deleted, main] }, id(11));
+    expect(row.item.display.timestamp).toBe(Date.parse(main.createdAt));
+    expect(resolveRemoteText(row.item.display.preview!, 'en')).toBe('Other member: 20');
+    expect(resolveRemoteText(row.item.display.preview!, 'zh-CN')).toBe('Other member：20');
+    const own = chatRoomRow(room(), { ...snapshot(), messages: [{ ...main, authorId: id(11) }] }, id(11));
+    expect(resolveRemoteText(own.item.display.preview!, 'zh-CN')).toBe('你：20');
+  });
+
+  // Regression (#14252 review): the snapshot keeps the newest 100 messages, topic replies included, so a
+  // busy topic could leave the row empty and sorted by creation. The row then quotes the main-chat page,
+  // read once per room and only while the snapshot holds nothing said to the group.
+  it('quotes the main-chat page while a busy topic fills the snapshot, reading it once per room', async () => {
     const main = { ...message(20), createdAt: '2026-10-10T12:00:00Z' };
     const topic = { ...message(21), threadRootId: main.id, createdAt: '2026-10-11T12:00:00Z' };
-    const deleted = { ...message(22), deleted: true, createdAt: '2026-10-12T12:00:00Z' };
-    const row = chatRoomRow(room(), { ...snapshot(), messages: [main, deleted, topic] });
-    expect(row.item.display).toMatchObject({ timestamp: Date.parse(topic.createdAt), preview: '21' });
+    const request = vi.fn().mockImplementation(async (path: string) => path.includes('/messages?') ? [main] : []);
+    const client = createChatServerClient(request);
+    const busy = { ...snapshot(), messages: [topic] };
+    const reads = () => request.mock.calls.filter(([path]) => String(path).includes('/messages?')).map(([path]) => path);
+    const mainChat = await client.rowMainChat(id(1), busy);
+    await client.rowMainChat(id(1), busy);
+    expect(reads()).toEqual([`/conversations/${id(1)}/messages?limit=20`]);
+    const row = chatRoomRow(room(), busy, id(11), undefined, mainChat).item.display;
+    expect(row.timestamp).toBe(Date.parse(main.createdAt));
+    expect(resolveRemoteText(row.preview!, 'en')).toBe('Other member: 20');
+    // A main-chat message back in the snapshot needs no read and forgets the page.
+    expect(await client.rowMainChat(id(1), { ...busy, messages: [main, topic] })).toBeUndefined();
+    await client.rowMainChat(id(1), busy);
+    expect(reads()).toHaveLength(2);
   });
 
   it('localizes shared joins for every reader without adding unread replies, then yields to a new message', () => {
@@ -336,10 +457,12 @@ describe('group list activity', () => {
       expect(resolveRemoteText(display.preview!, 'zh-CN')).toBe('Taylor加入了群聊');
     }
     const later = { ...message(22), createdAt: '2026-10-12T12:00:00Z' };
-    expect(chatRoomRow(room(), { ...value, messages: [reply, joined, later] }).item.display)
-      .toMatchObject({ timestamp: Date.parse(later.createdAt), preview: '22' });
-    expect(chatRoomRow(room(), { ...value, messages: [{ ...joined, origin: 'user' }] }).item.display.preview)
-      .toBe('Taylor joined the group');
+    const afterJoin = chatRoomRow(room(), { ...value, messages: [reply, joined, later] }).item.display;
+    expect(afterJoin.timestamp).toBe(Date.parse(later.createdAt));
+    expect(resolveRemoteText(afterJoin.preview!, 'en')).toBe('Other member: 22');
+    // A person posting a look-alike card is an ordinary message: it names who posted it.
+    expect(resolveRemoteText(chatRoomRow(room(), { ...value, messages: [{ ...joined, origin: 'user' }] }).item.display.preview!, 'en'))
+      .toBe('Other member: Taylor joined the group');
   });
 });
 
@@ -430,6 +553,43 @@ describe('direct Chat Server client', () => {
     expect(view.members.find(m => m.actorId === bot.id)?.name).toBe(label);
     expect(chatRoomRow(source.room, source).groupMembers?.find(m => m.botId === bot.id)?.name).toBe(label);
   });
+  // bot-group-chat.md「群里显示什么」: only a companion someone else brought names its owner. The
+  // phone's direct projection labelled this account's own companions too. Minimal failure: an own
+  // and another member's companion read by the owner; a shared name keeps both labelled (unit tier).
+  it('shows my own companion plainly in the timeline, roster and list row while others keep the owner', () => {
+    const self = { ...snapshot().members[0], id: id(11), name: 'Me', ownerActorId: id(11) };
+    const mine = { ...self, id: id(12), kind: 'bot' as const, name: '蓝杉' };
+    const theirs = { ...snapshot().members[0], id: id(13), kind: 'bot' as const, name: '青禾' };
+    const source = { ...snapshot(), members: [...snapshot().members, self, mine, theirs] };
+    const messages = [mine, theirs].map((bot, n) => ({ ...message(20 + n), authorId: bot.id, author: { kind: 'bot', name: bot.name } }));
+    const view = chatGroupView({ snapshot: source, messages, before: null }, self.id);
+    expect(view.messages.map(m => m.authorName)).toEqual(['蓝杉', '青禾 (Other member)']);
+    expect(view.members.map(m => m.name)).toEqual(['Other member', 'Me', '蓝杉', '青禾 (Other member)']);
+    expect(chatRoomRow(source.room, source, self.id).item.display.subtitle).toBe('Other member · Me · 蓝杉 · 青禾 (Other member)');
+    const namesake = { ...source, members: [...source.members, { ...mine, id: id(14), name: '青禾' }] };
+    expect(chatGroupView({ snapshot: namesake, messages: [], before: null }, self.id).members.map(m => m.name).slice(-2))
+      .toEqual(['青禾 (Other member)', '青禾 (Me)']);
+  });
+  // PR #14308, unit: the mobile server projection used to drop the raw name when optional
+  // identity fields were absent. Two literal names with nested owner suffixes could then
+  // retarget an old full @; the modern-metadata and plain-name tests do not exercise this.
+  it('does not retarget legacy complete mentions when the server only sends member names', () => {
+    const self = { ...snapshot().members[0], name: 'Chris' };
+    const first = { ...self, id: id(12), kind: 'bot' as const, name: 'Pico (Chris)' };
+    const second = { ...first, id: id(13), name: 'Pico (Chris) (Chris)' };
+    const view = chatGroupView({ snapshot: { ...snapshot(), members: [self, first, second] }, before: null, messages: [] }, self.id);
+    expect(view.members.slice(1).map(member => member.name)).toEqual([first.name, second.name]);
+    const members = chatGroupMentionRoster(view.members);
+    const text = '@Pico (Chris) (Chris) 请检查';
+    const input = { members, allLabels: [] };
+    expect(resolveBotGroupMentions(text, input).botIds).toEqual([]);
+    expect(ambiguousBotGroupMentionLabels(text, input)).toEqual([second.name]);
+    expect(resolveBotGroupMentions(text, { ...input, members: members.filter(member => member.botId !== second.id) }).botIds)
+      .toEqual([first.id]);
+    expect(resolveBotGroupMentions(text, { ...input, tracked: [{ start: 0, botId: second.id, label: second.name }] }).botIds)
+      .toEqual([second.id]);
+  });
+
   it('preserves thread identity through projection into the history new-message counter', () => {
     const view = chatGroupView({ snapshot: snapshot(), before: null, messages: [message(20),
       { ...message(21), threadRootId: id(20) }, { ...message(22), threadRootId: id(99) }] }, id(11));
@@ -447,7 +607,7 @@ describe('direct Chat Server client', () => {
     expect(view.messages[1].quote?.originalDeleted).toBeUndefined();
     expect(view.messages[2].quote).toBeUndefined();
     expect(view.messages[2].content).toBe(`${card.fallback}\nLater`);
-    expect(chatRoomRow(room(), { ...snapshot(), messages: [replying] }, id(11)).item.display.preview).toBe('Agreed');
+    expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [replying] }, id(11)).item.display.preview!, 'en')).toBe('Other member: Agreed');
     const deleted = chatGroupView({ ...page, messages: [{ ...message(20), deleted: true, content: [] }, replying] }, id(11));
     expect(deleted.messages).toHaveLength(1);
     expect(deleted.messages[0].quote).toMatchObject({ messageId: id(20), originalDeleted: true });
@@ -489,13 +649,28 @@ describe('direct Chat Server client', () => {
       const single = chatGroupView({ snapshot: snapshot(), messages: [onlyCard], before: null }, id(11));
       expect(single.messages[0]).toMatchObject({ content: '', task: { state, title: 'Launch post' } });
       expect(single.lastMessage?.preview).toBe('Launch post');
-      expect(chatRoomRow(room(), { ...snapshot(), messages: [onlyCard] }, id(11)).item.display.preview).toBe('Launch post');
+      // A task card reads as 「名字：[任务] 标题」 (bot-group-chat.md「群里显示什么」第 2 条).
+      expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [onlyCard] }, id(11)).item.display.preview!, 'en')).toBe('Bot: [Task] Launch post');
       const quote = botGroupQuoteFromMessage(single.messages[0]);
       expect(quote.excerpt).toBe('Launch post');
       expect(resolveBotGroupQuote({ ...quote, excerpt: 'stale' }, single.messages)).toMatchObject({ state: 'live', excerpt: 'Launch post' });
       expect(resolveBotGroupQuote(quote, [])).toMatchObject({ state: 'snapshot', excerpt: 'Launch post' });
     }
     expect(botGroupQuoteFromMessage(view.messages[0]).excerpt).toBe('Started it.');
+  });
+
+  // Rule: bot-group-chat.md「群里显示什么」第 3 条. Before 2026-12-01 the direct phone path showed a live task
+  // card as its raw fallback line (with the teammate's English progress text) and a server 回复失败 line as
+  // the teammate speaking. Through a computer the same card arrived but was dropped, leaving an empty bubble.
+  it('reads a live task card as a card and a reply failure as a notice, never as the teammate speaking', () => {
+    const live = { type: 'card', namespace: 'cindy.task', schemaRevision: 2, fallback: "[Task] Fix login · Running · Bobo hasn't answered",
+      data: { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Lin', botName: 'Abu' } };
+    const card = { ...message(20), authorId: id(12), author: { kind: 'bot' as const, name: 'Abu' }, content: [live] };
+    const failed = { ...message(21), authorId: id(12), author: { kind: 'bot' as const, name: 'Abu' }, origin: 'integration',
+      content: [{ type: 'card', namespace: 'cindy.group-notice', schemaRevision: 1, fallback: 'Abu could not reply', data: { noticeCode: 'member-failed' } }] };
+    const [cardView, failedView] = chatGroupView({ snapshot: snapshot(), messages: [card, failed], before: null }, id(11)).messages;
+    expect(cardView).toMatchObject({ kind: 'message', content: '', liveTask: { title: 'Fix login', state: 'running', requesterName: 'Lin' } });
+    expect(failedView).toMatchObject({ kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', authorName: 'Abu' });
   });
 
   it('reconciles all loaded message pages in bounded requests and clears an old-source failure on refresh', async () => {
@@ -547,7 +722,7 @@ describe('direct Chat Server client', () => {
     const unnamed = { ...message(22), content: [{ type: 'media', mediaId: id(33) }] };
     const view = chatGroupView({ snapshot: snapshot(), messages: [unnamed], before: null }, id(11));
     expect(view.messages[0]!.attachments.map(attachment => attachment.name)).toEqual([untitled]);
-    expect(chatRoomRow(room(), { ...snapshot(), messages: [unnamed] }, id(11)).item.display.preview).toBe(untitled);
+    expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [unnamed] }, id(11)).item.display.preview!, 'en')).toBe(`Other member: ${untitled}`);
   });
   it('shows media as the message attachments, not as caption text, and keeps typed look-alike text', () => {
     const withText = { ...message(20), content: [{ type: 'text', text: '我写的 [附件: a.png]' }, { type: 'media', mediaId: id(30), caption: 'clipboard-1.png' }] };
@@ -557,9 +732,9 @@ describe('direct Chat Server client', () => {
       { content: '我写的 [附件: a.png]', names: ['clipboard-1.png'] },
       { content: '', names: ['a.png', 'b.pdf'] },
     ]);
-    expect(chatRoomRow(room(), { ...snapshot(), messages: [onlyMedia] }, id(11)).item.display.preview).toBe('a.png, b.pdf');
+    expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [onlyMedia] }, id(11)).item.display.preview!, 'en')).toBe('Other member: a.png, b.pdf');
     const blankText = { ...onlyMedia, content: [{ type: 'text', text: ' \n' }, ...onlyMedia.content] };
-    expect(chatRoomRow(room(), { ...snapshot(), messages: [blankText] }, id(11)).item.display.preview).toBe('a.png, b.pdf');
+    expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [blankText] }, id(11)).item.display.preview!, 'en')).toBe('Other member: a.png, b.pdf');
   });
   it.each(['AUTH_REQUIRED', 'RUNTIME_TIMEOUT', 'private diagnostic', undefined])('reads executions and projects a safe notice beside its visible source: %s', async failure_code => {
     const source = message(20);
@@ -963,7 +1138,9 @@ it('keeps process metadata out of the reply and preview, and exposes it only for
   const page = { snapshot: snapshot(), messages: [reply], before: null } as ChatPage;
   const [view] = chatGroupView(page, id(11)).messages;
   expect(view).toMatchObject({ content: 'Result', process: ref, threadRootId: id(15) });
-  expect(chatRoomRow(room(), { ...snapshot(), messages: [reply] }, id(11)).item.display.preview).toBe('Result');
+  // A topic reply never reaches the row; the same reply in the main chat names its speaker.
+  expect(chatRoomRow(room(), { ...snapshot(), messages: [reply] }, id(11)).item.display.preview).toBe('');
+  expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [{ ...reply, threadRootId: null }] }, id(11)).item.display.preview!, 'en')).toBe('Other member: Result');
   for (const changed of [{ ...reply, author: { kind: 'human' as const, name: 'Other' } }, { ...reply, deleted: true }]) {
     expect(chatGroupView({ ...page, messages: [changed] }, id(11)).messages[0]?.process).toBeUndefined();
   }
@@ -980,7 +1157,7 @@ describe('invitation preview and explicit acceptance', () => {
   it('creates a web share and preserves the server invitation lifetime', async () => {
     const link = `https://share.example.invalid/chat-invite/${'b'.repeat(32)}`;
     const request = vi.fn().mockResolvedValue({ token, expiresAt: null, reusable: true });
-    const shares = { create: vi.fn().mockResolvedValue(link), resolve: vi.fn(), revoked: vi.fn() };
+    const shares = { create: vi.fn().mockResolvedValue(link), resolve: vi.fn(), revoked: vi.fn(), publicAddress: vi.fn() };
     const client = createChatServerClient(request, undefined, undefined, shares);
     await expect(client.createInvite(id(1), id(10), 'create-operation')).resolves.toEqual({ link, expiresAt: null, reusable: true });
     expect(shares.create).toHaveBeenCalledExactlyOnceWith(id(1), token, id(10));
@@ -988,14 +1165,28 @@ describe('invitation preview and explicit acceptance', () => {
   });
   it('does not fall back to a native link when sharing fails', async () => {
     const request = vi.fn().mockResolvedValue({ token, expiresAt: null, reusable: true });
-    const shares = { create: vi.fn().mockRejectedValue(new Error('offline')), resolve: vi.fn(), revoked: vi.fn() };
+    const shares = { create: vi.fn().mockRejectedValue(new Error('offline')), resolve: vi.fn(), revoked: vi.fn(), publicAddress: vi.fn() };
     await expect(createChatServerClient(request, undefined, undefined, shares).createInvite(id(1), id(10), 'op')).rejects.toThrow('offline');
     await expect(createChatServerClient(request).createInvite(id(1), id(10), 'op')).rejects.toThrow('CHAT_ENDPOINT_UNAVAILABLE');
     expect(request).toHaveBeenCalledTimes(1);
   });
+  // Server contract docs/chat-server-public-addresses.md: a group's public address previews and joins by the address,
+  // on this account's Chat Server, and never asks the Share Server for a token. Minimal input: one pasted /g/ link.
+  it('previews and joins a group public address by the address itself', async () => {
+    const request = vi.fn().mockResolvedValueOnce({ groupId: id(1), name: 'Cindy', description: 'Feedback', joined: false, avatar: null, memberCount: 245, memberAvatars: [] })
+      .mockResolvedValueOnce({ groupId: id(1) });
+    const shares = { create: vi.fn(), resolve: vi.fn(), revoked: vi.fn(), publicAddress: vi.fn() };
+    const client = createChatServerClient(request, undefined, undefined, shares);
+    await expect(client.previewInvite('https://share.example.invalid/g/cindy')).resolves.toMatchObject({ groupId: id(1), name: 'Cindy', joined: false,
+      publicAddress: 'cindy', expiresAt: null, reusable: true, memberCount: 245 });
+    expect(request).toHaveBeenLastCalledWith('/public-addresses/preview', 'POST', { address: 'cindy' }, undefined, undefined);
+    await expect(client.acceptInvite('cindy://public-group/cindy', 'join-operation')).resolves.toEqual({ groupId: id(1) });
+    expect(request).toHaveBeenLastCalledWith('/public-addresses/join', 'POST', { address: 'cindy', operationId: 'join-operation' }, undefined, undefined);
+    expect(shares.resolve).not.toHaveBeenCalled();
+  });
   it('revokes the token behind a web link before notifying the share service', async () => {
     const request = vi.fn().mockResolvedValue({ revoked: true });
-    const shares = { create: vi.fn(), resolve: vi.fn().mockResolvedValue(token), revoked: vi.fn() };
+    const shares = { create: vi.fn(), resolve: vi.fn().mockResolvedValue(token), revoked: vi.fn(), publicAddress: vi.fn() };
     const shareId = 'b'.repeat(32);
     const client = createChatServerClient(request, undefined, undefined, shares);
     await client.revokeInvite(id(1), id(10), `https://share.example.invalid/chat-invite/${shareId}`, 'revoke-operation');
@@ -1232,20 +1423,32 @@ describe('personal mask transport', () => {
     const client = createChatServerClient(request as never);
     expect(await client.mask(id(2))).toBeNull();
     expect(await client.maskMentions(id(2))).toEqual({ mentions: [], hasMore: false });
+    await expect(client.maskMentions(id(2), undefined, undefined, undefined, true)).rejects.toThrow('UNSUPPORTED_OPERATION');
     expect(request.mock.calls.every(call => call[0] === '/me')).toBe(true);
   });
   it('pairs the original mention with its reply and acknowledges only the selected message', async () => {
     const companion = { id: id(3), name: 'Cindy', avatarUrl: null };
     const request = vi.fn(async (path: string, method?: string, body?: unknown) => {
-      if (path === '/me') return { actor: { id: id(1), kind: 'human' }, capabilities: { personalMask: 1 } };
+      if (path === '/me') return { actor: { id: id(1), kind: 'human' }, capabilities: { personalMask: 1, personalMentionHistory: 1 } };
       if (path.endsWith('/read')) return {};
       return { messages: [{ ...message(20), reply: { content: [{ type: 'text', text: 'Recorded' }], maskAttribution: { companion } } }], hasMore: false };
     });
     const client = createChatServerClient(request as never);
+    await expect(client.mask(id(2), { type: 'resume' })).rejects.toThrow('UNSUPPORTED_OPERATION');
     expect((await client.maskMentions(id(2))).mentions[0]).toMatchObject({ messageId: id(20), text: '20', reply: { companion, text: 'Recorded' } });
     expect(request.mock.calls.some(([, method]) => method === 'POST')).toBe(false);
+    await client.maskMentions(id(2), '20', undefined, undefined, true);
+    expect(request.mock.calls.map(([path]) => path)).toContain(`/conversations/${id(2)}/mentions?limit=100&scope=personal-history&before=20`);
     await client.maskMentions(id(2), undefined, [id(20)], 'read-one');
     expect(request.mock.calls.filter(([, method]) => method === 'POST')).toEqual([[`/conversations/${id(2)}/mentions/read`, 'POST', { operationId: 'read-one', messageIds: [id(20)] }]]);
+  });
+  // Unit: the old history row should read a single group message, never traverse pages
+  // or move the read watermark. A retracted source must not retain its body.
+  it('fetches the current original by ID without paging or acknowledging', async () => {
+    const request = vi.fn(async (_path: string) => ({ ...message(20), deleted: true }));
+    const original = await createChatServerClient(request as never).mentionOriginal(id(2), id(20));
+    expect(original).toMatchObject({ messageId: id(20), text: '', deleted: true });
+    expect(request.mock.calls).toEqual([[`/conversations/${id(2)}/messages/${id(20)}`]]);
   });
   it('keeps the human author and stand-in attribution in the actual mobile timeline', () => {
     const attribution = { self: { id: id(10), name: 'Chris', avatarUrl: null }, companion: { id: id(3), name: 'Cindy', avatarUrl: null }, sourceMessageId: id(19) };
@@ -1383,4 +1586,135 @@ it.each([10, 11].flatMap(requester => ['running', 'stopping'].map(status => ({ r
   const view = chatGroupView(page, id(11));
   expect(view.round.speakers.map(s => s.executionStatus)).toEqual([status, 'running']);
   expect(view.round.canStop).toBe(requester === 11 && status === 'running');
+});
+
+// Unit: bot-group-chat.md §10 in-group 话题 index on mobile direct groups.
+// Verifies participated, mentionedMe, lastMention, responders and unread projection survive read.
+it('projects group thread summaries with participation and persistent @mention targets', () => {
+  const root = { ...message(20), authorId: id(11), author: { kind: 'human', name: 'Peer' }, replyCount: 2, content: [{ type: 'text', text: 'Release checklist https://github.com/makecindy/cindy/issues/13022' }] };
+  const myReply = { ...message(21), authorId: id(10), author: { kind: 'human', name: 'Me' }, threadRootId: root.id, content: [{ type: 'text', text: 'I will check iOS https://github.com/makecindy/cindy/pull/13080' }] };
+  const mentionReply = { ...message(22), authorId: id(11), author: { kind: 'human', name: 'Peer' }, threadRootId: root.id, mentions: [id(10)], content: [{ type: 'text', text: '@Me ready to ship?' }] };
+  const snap = { ...snapshot(), messages: [mentionReply, myReply, root], reads: [{ thread_key: root.id, read_seq: mentionReply.seq, following: false }] };
+  const view = chatGroupView({ snapshot: snap, messages: [root], before: null }, id(10));
+  expect(view.threads).toEqual([expect.objectContaining({
+    rootId: root.id,
+    rootText: 'Release checklist https://github.com/makecindy/cindy/issues/13022',
+    replyCount: 2,
+    participated: true,
+    mentionedMe: true,
+    following: false,
+    unread: { count: 0, mentioned: false },
+    refs: [
+      expect.objectContaining({ kind: 'pr', number: 13080, url: 'https://github.com/makecindy/cindy/pull/13080' }),
+      expect.objectContaining({ kind: 'issue', number: 13022, url: 'https://github.com/makecindy/cindy/issues/13022' }),
+    ],
+    lastMention: expect.objectContaining({ messageId: mentionReply.id, text: '@Me ready to ship?' }),
+    lastReply: expect.objectContaining({ text: '@Me ready to ship?' }),
+  })]);
+  expect(view.threads?.[0]?.responders?.map(r => r.authorBotId)).toEqual([id(10), id(11)]);
+
+  // Broadcast @everyone / @humans replies do not mark mentionedMe in the thread index.
+  const broadcastReply = { ...message(23), authorId: id(11), author: { kind: 'human', name: 'Peer' }, threadRootId: root.id, mentions: [id(10)], mentionAudience: 'humans' as const, content: [{ type: 'text', text: '@所有人 check update' }] };
+  const broadcastSnap = { ...snapshot(), messages: [broadcastReply, root], reads: [{ thread_key: root.id, read_seq: broadcastReply.seq, following: false }] };
+  const broadcastView = chatGroupView({ snapshot: broadcastSnap, messages: [root], before: null }, id(10));
+  expect(broadcastView.threads?.[0]?.mentionedMe).toBeUndefined();
+  expect(broadcastView.threads?.[0]?.lastMention).toBeUndefined();
+
+  // Non-text task-card root messages resolve rootKind='task' + task title instead of empty text.
+  const taskRoot = {
+    ...message(24),
+    id: id(24),
+    seq: '24',
+    authorId: id(12),
+    author: { kind: 'bot', name: 'Helper' },
+    replyCount: 1,
+    content: [{
+      type: 'card',
+      namespace: 'cindy.task',
+      schemaRevision: 2,
+      fallback: '[任务] 修复 Windows 提示 · 空闲',
+      data: { taskId: 't-1', deviceId: null, title: '修复 Windows 提示', state: 'idle', requesterName: 'Peer', botName: 'Helper' },
+    }],
+  };
+  const taskReply = { ...message(25), id: id(25), seq: '25', authorId: id(10), author: { kind: 'human', name: 'Me' }, threadRootId: taskRoot.id, content: [{ type: 'text', text: 'Done' }] };
+  const taskSnap = { ...snapshot(), messages: [taskReply, taskRoot], reads: [] };
+  const taskView = chatGroupView({ snapshot: taskSnap, messages: [taskRoot], before: null }, id(10));
+  expect(taskView.threads?.[0]).toMatchObject({
+    rootId: taskRoot.id,
+    rootKind: 'task',
+    rootText: '修复 Windows 提示',
+  });
+});
+
+it('backfills historical threads from older pages and snapshot reads on mobile', async () => {
+  const oldRoot = { ...message(5), id: id(50), seq: '5', authorId: id(11), author: { kind: 'human', name: 'Peer' }, replyCount: 2, content: [{ type: 'text', text: 'Historical topic' }] };
+  const oldMyReply = { ...message(6), id: id(51), seq: '6', authorId: id(10), author: { kind: 'human', name: 'Me' }, threadRootId: oldRoot.id, content: [{ type: 'text', text: 'Joined earlier' }] };
+  const oldMention = { ...message(7), id: id(52), seq: '7', authorId: id(11), author: { kind: 'human', name: 'Peer' }, threadRootId: oldRoot.id, mentions: [id(10)], content: [{ type: 'text', text: '@Me confirm?' }] };
+  const filler = Array.from({ length: 100 }, (_, i) => ({ ...message(200 + i), id: id(300 + i), seq: String(200 + i), authorId: id(11) })).reverse();
+  const snap = { ...snapshot(), messages: filler, reads: [{ thread_key: 'main', read_seq: '300' }, { thread_key: oldRoot.id, read_seq: '7', following: true }] };
+  const client = createChatServerClient((async (route: string) => {
+    if (route === '/actors') return [{ id: id(10), kind: 'human', name: 'Me' }];
+    if (route.includes('before=200')) return [oldRoot];
+    if (route.includes(`threadRootId=${oldRoot.id}`)) return [oldMention, oldMyReply];
+    if (route.endsWith(`/messages/${oldRoot.id}`)) return oldRoot;
+    return [];
+  }) as unknown as Parameters<typeof createChatServerClient>[0]);
+  const backfilled = await client.backfillThreads(id(1), snap, filler);
+  const view = chatGroupView({ snapshot: snap, messages: filler, cachedMessages: backfilled.messages, threadRoots: backfilled.roots, before: null }, id(10));
+  expect(view.threads).toEqual([expect.objectContaining({
+    rootId: oldRoot.id,
+    rootText: 'Historical topic',
+    participated: true,
+    mentionedMe: true,
+    following: true,
+    lastMention: expect.objectContaining({ messageId: oldMention.id }),
+  })]);
+});
+
+it('uses the main-page cursor with an isolated cached lookup and retries missing replies without rescanning history', async () => {
+  const root = { ...message(6), replyCount: 2 };
+  const mention = { ...message(8), threadRootId: root.id, authorId: id(11), mentions: [id(10)] };
+  const reply = { ...message(7), threadRootId: root.id };
+  const page = Array.from({ length: 100 }, (_, i) => message(200 + i)).reverse();
+  const snap = { ...snapshot(), messages: page, reads: [] };
+  let attempts = 0;
+  const request = vi.fn(async (route: string) => {
+    if (route === '/me') return { actor: { id: id(10), kind: 'human' } };
+    if (route.includes('threadRootId=')) {
+      if (++attempts === 1) throw Object.assign(new Error('busy'), { status: 429 });
+      return [reply, mention];
+    }
+    return [];
+  });
+  const client = createChatServerClient(request as never, undefined, async () => ({
+    cachedMessages: () => [{ ...message(1), seq: '1' }],
+    lookup: async () => new Map([[root.id, { message: root }]]),
+  }) as never);
+  const partial = await client.backfillThreads(id(1), snap, page, undefined, [mention]);
+  expect(partial.retryRoots).toEqual([root.id]);
+  const completed = await client.backfillThreads(id(1), snap, page, undefined, [mention], partial);
+  expect(completed.retryRoots).toEqual([]);
+  expect(request.mock.calls.filter(([route]) => route.includes('before=')).map(([route]) => route))
+    .toEqual([`/conversations/${id(1)}/messages?limit=100&before=${page.at(-1)!.seq}`]);
+  expect(chatGroupView({ snapshot: snap, before: null, messages: page, cachedMessages: completed.messages }, id(10)).threads)
+    .toContainEqual(expect.objectContaining({ rootId: root.id, participated: true, mentionedMe: true }));
+});
+
+it('stops reactors pagination immediately when the caller aborts the signal', async () => {
+  const controller = new AbortController();
+  const fullPage = Array.from({ length: 100 }, (_, i) => ({ actor_id: id(300 + i) }));
+  const request = vi.fn(async (route: string, _method?: string, _body?: unknown, _actorId?: string, signal?: AbortSignal) => {
+    if (route === '/me') return { actor: { id: id(10), kind: 'human' } };
+    if (route.endsWith('/members')) return [];
+    if (route.includes('/reactions?')) {
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      return fullPage;
+    }
+    return [];
+  });
+  const client = createChatServerClient(request as never);
+  const result = await client.reactors(id(1), id(20), '👍', controller.signal);
+  expect(result).toEqual([]);
+  expect(request.mock.calls.filter(([route]) => route.includes('/reactions?'))).toHaveLength(1);
 });
