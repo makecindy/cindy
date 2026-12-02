@@ -1,7 +1,7 @@
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
-import { TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
+import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
@@ -1924,7 +1924,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // the owning task's authored requests at dispatch, including later revocations.
       // Never use the agent-authored schedule prompt as evidence of permission.
       const plannedModes = createOpts as Partial<CreateOpts> | undefined;
-      const expectedScheduledModes = so.origin?.kind === 'scheduler' ? routinePermissionSnapshot(undefined, {
+      const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
+      const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
         permissionMode: plannedModes?.permissionMode ?? sess.stablePermissionModeState?.mode,
         planModeEnabled: plannedModes?.planMode ?? sess.stablePlanModeState?.enabled,
       }) : null;
@@ -1938,7 +1939,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           throwIpcError('PRECONDITION_FAILED', 'Scheduled task modes changed before vendor dispatch');
         }
       };
-      const scheduledOrigin = so.origin?.kind === 'scheduler' ? so.origin : undefined;
       const resolveScheduledIntent = scheduledOrigin ? async () => {
         // A queued teammate routine is reviewed against its own instruction, exactly as
         // when it dispatches directly; never against unrelated main-task chat.
@@ -2249,7 +2249,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         uuid: so.messageUuid,
                         ...(persistUserMessage[FORWARDED_REQUEST_RECEIPT]
                           ? { autoReviewUserText: persistUserMessage[FORWARDED_REQUEST_RECEIPT] }
-                          : so.origin?.kind === 'scheduler'
+                          : scheduledOrigin
                           ? { autoReviewUserText: { kind: 'scheduled-continuation' } }
                           : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
                             ? { autoReviewUserText: { kind: 'delegated-continuation' } }
@@ -2336,7 +2336,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const desktopUser = mainOwnedSendContext?.origin.kind === 'desktop' ||
               (!!persistUserMessage?.clientId && !so.origin && !so.fromMobileClient);
             if (!persistUserMessage?.autoResume && desktopUser) deps.onUserProviderDispatch?.(sess.id);
-            if (sess.agentKind === 'pi' && !scheduledOrigin && !persistUserMessage?.autoResume &&
+            if (sess.agentKind === 'pi' && so.origin?.kind !== 'scheduler' && !persistUserMessage?.autoResume &&
                 (mainOwnedSendContext ? ['desktop', 'im'].includes(mainOwnedSendContext.origin.kind) : !!persistUserMessage?.clientId)) {
               deps.onManualPiDispatch?.(sess.id);
             }

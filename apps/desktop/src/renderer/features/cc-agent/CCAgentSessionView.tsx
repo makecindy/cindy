@@ -1,3 +1,4 @@
+import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
@@ -2106,6 +2107,7 @@ function CCAgentSessionContent({
     lastExpandedPlanViewerState,
     updatePlanContent,
     historyLoaded,
+    historyReadSource,
     fastMode,
     setFastMode,
     resetFastMode,
@@ -3191,7 +3193,9 @@ function CCAgentSessionContent({
         if (result) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
         return false;
       }
-      if (result.supportsDeferredSessionSelection) {
+      if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
+        agentKind: session?.agentKind, providerId: session?.providerId, agentDeviceId: session?.agentDeviceId,
+      }, result.route)) {
         const saved = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
           : await stageSessionModelGroup(sessionId, selection, context ?? {});
@@ -3235,7 +3239,7 @@ function CCAgentSessionContent({
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, t, modelGroupsTaskDeviceId]);
+  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, t, modelGroupsTaskDeviceId]);
   const taskModelGroups = useMemo(() => (modelGroupsInTask && modelGroupsConfig
     ? {
         config: modelGroupsConfig,
@@ -6799,6 +6803,7 @@ function CCAgentSessionContent({
       cindyMakeSessionId={session?.source === 'cindy-make' ? sessionId : undefined}
       cindyMakeCompletionInComposer={session?.source === 'cindy-make' && (remoteMakeCards.supported || (!remoteDeviceId && !readOnly && typeof window.electronAPI.cindyMakeTest === 'function'))}
       historyLoaded={historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed}
+      historyReadSource={historyReadSource}
       historyCleared={Boolean(session?.clearedAt)}
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
