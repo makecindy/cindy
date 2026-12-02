@@ -390,31 +390,53 @@ it('returns only valid file:// share container URIs from the native module', () 
 });
 
 // 测试价值：真实 discardSharedPayloads → getSharedPayloads → clearSharedPayloads；可观察结果是
-// 取消当场未能证明释放的批次，在墓碑被下一次读取处理后仍可完成确认。
-// Bug／规则依据：discardSnapshot 已写入持久墓碑、但槽位清理与回退回读都因锁竞争失败时，页面报告
-// 取消失败并保留批次；随后原生的墓碑读取会清空槽位并返回 null，却不更新适配器的释放序号，
-// 用户选择目的地时确认必然 ACK_FAILED，重新进入页面也无法领取。
-// 缺口：既有用例只覆盖取消当场证明释放的路径；最小失败输入：discardSnapshot 抛错 → 下一次读取为空。tier：unit。
-it('releases an interrupted cancel once a later read clears the slot through the tombstone', () => {
-  const bytes = '[{"type":"text","value":"cancelled"}]';
-  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
+// 取消当场未能证明释放的批次只在墓碑真正落盘后释放，而不是凭一次墓碑过滤后的空读取。
+// Bug／规则依据：discardSnapshot 已尝试但落盘失败时，原生读取仍会因进程内拒绝标记返回 null；
+// 若把这当成持久释放，Android commit 失败后冷启动会重放同一分享。
+// 缺口：既有用例把空读取当作释放证明；最小失败输入：discardSnapshot 抛错 → 下一次读取为空 → 重试成功。tier：unit。
+const cancelled = '[{"type":"text","value":"cancelled"}]';
+it('releases an interrupted cancel only once the tombstone flush is durably retried', () => {
+  native.readSnapshot.mockReturnValueOnce(cancelled).mockReturnValue(null);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
-  // Next read: the durable tombstone clears the slot and the read returns empty.
+  // A tombstone-filtered empty read proves nothing: the flush above failed.
   expect(getSharedPayloads()).toEqual([]);
-  native.clearSnapshot.mockReturnValue(false);
+  expect(() => clearSharedPayloads(raw)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  // Once the writer's lock frees up, a retried discard persists the tombstone.
+  native.discardSnapshot.mockReturnValue(false);
+  expect(getSharedPayloads()).toEqual([]);
   native.clearSnapshot.mockClear();
   expect(() => clearSharedPayloads(raw)).not.toThrow();
-  // The released fact, not a blind clear, proves the bytes are gone.
+  // The durable released fact, not a blind clear, proves the bytes are gone.
   expect(native.clearSnapshot).not.toHaveBeenCalled();
+});
+
+// Bug／规则依据：旧原生包没有 discardSnapshot，取消时 clearSnapshot 因锁竞争失败；之后的读取
+// 仍返回同一批字节，成功清空时必须把释放事实关联到原 capture，否则选择目的地永远 ACK_FAILED。
+// 最小失败输入：无 discardSnapshot、首次 clear 抛错、之后 clear 成功。tier：unit。
+it('releases an old-binary cancel once a later clear removes the exact bytes', () => {
+  native.readSnapshot.mockReturnValue(cancelled);
+  const raw = getSharedPayloads();
+  const discardSnapshot = native.discardSnapshot;
+  // Simulate an installed binary that predates the tombstone API.
+  (native as { discardSnapshot?: unknown }).discardSnapshot = undefined;
+  try {
+    native.clearSnapshot.mockImplementationOnce(() => { throw new Error('App Group locked'); });
+    native.clearSnapshot.mockReturnValue(true);
+    expect(() => discardSharedPayloads(raw)).toThrow();
+    expect(getSharedPayloads()).toEqual([]);
+    expect(() => clearSharedPayloads(raw)).not.toThrow();
+  } finally {
+    native.discardSnapshot = discardSnapshot;
+  }
 });
 
 // 同一失败输入下，若墓碑并未持久化、下一次读取仍返回原字节，取消必须保持可重试，
 // 不能因为一次读取就被当成已释放。
 it('keeps the interrupted cancel retryable when the fenced bytes reappear', () => {
-  const bytes = '[{"type":"text","value":"cancelled"}]';
+  const bytes = cancelled;
   native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(bytes);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
