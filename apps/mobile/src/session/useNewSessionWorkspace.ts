@@ -429,6 +429,24 @@ const NO_REGISTERED_PROJECTS: RegisteredProjectRow[] = [];
  */
 const REGISTERED_PROJECTS_MAX_ATTEMPTS = 3;
 
+/**
+ * 初始工作区最多空等这么久:清单空着时先等登记行,到点按老路径回落
+ * (打开目录浏览器)。被控端接了请求却一直不回时,这次读要等十几秒
+ * (默认 15s 超时 × 3 次重试),不能让它一直空等。
+ */
+export const INITIAL_WORKSPACE_WAIT_MS = 3000;
+
+/** 一台电脑上那次登记目录读的状态(在途/已落定/失败)。 */
+interface RegisteredProjectsRead {
+  promise: Promise<unknown>;
+  /** 这次读是否已经结束(成功或失败)。 */
+  done: boolean;
+  /** 这次读是否失败:失败后恢复补读要重新发一份。 */
+  failed: boolean;
+  /** 发这次读时的链路重连代次:重连过就补读一次拿新数据。 */
+  epoch: number;
+}
+
 /** 设备链路读取(与 DeviceLinkContextValue.invoke 同签名)。 */
 export type RegisteredProjectsInvoke = (
   deviceId: string,
@@ -486,12 +504,15 @@ export function useRegisteredProjects(
     rows: RegisteredProjectRow[];
     settled: boolean;
   } | null>(null);
-  // 可用性由「还没定论」翻转成「可达」时 effect 会重跑,但已经发出去的那次读取消不了。
-  // 同一台电脑的重跑接上在途读,不再向被控端发第二份(那份读要 stat 每条登记路径、
-  // 还会扫会话行)。
-  const inFlightRef = useRef<{ deviceId: string; promise: Promise<unknown> } | null>(
-    null,
-  );
+  // 同一台电脑的重跑接上在途读,不向被控端发第二份(那份读要 stat 每条登记路径、
+  // 还会扫会话行)。按电脑记:切走再切回同一台电脑时复用原来那次。
+  const readsRef = useRef(new Map<string, RegisteredProjectsRead>());
+  // 页面真的卸载了才停读:依赖变化引起的重跑不算(重跑要接上在途读)。
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => { unmountedRef.current = true; };
+  }, []);
   useEffect(() => {
     if (!deviceId) return;
     // 电脑不可达时这次读不会发生:标成已落定,别让调用方一直等(否则既不选目录
@@ -503,29 +524,46 @@ export function useRegisteredProjects(
       return;
     }
     let disposed = false;
-    const readRegisteredProjects = (): Promise<unknown> => {
-      const existing = inFlightRef.current;
-      if (existing?.deviceId === deviceId) return existing.promise;
-      const entry: { deviceId: string; promise: Promise<unknown> } = {
-        deviceId,
+    const cached = readsRef.current.get(deviceId);
+    // 在途的读接着用(可用性刚定论、链路重连都不能再发一份);上次失败的补读一次;
+    // 读到过的在链路没重连时直接复用,切回同一台电脑不重复读。
+    const reusable = cached
+      && !cached.failed
+      && (!cached.done || cached.epoch === (connectionEpoch ?? 0))
+      ? cached
+      : null;
+    let read = reusable;
+    if (!read) {
+      // 这次读刚发出去:还没落定,别让调用方把「这台电脑没有项目」当成结论。
+      // 只在真的要翻回去时改状态,否则这次 setState 是空转。
+      setState((previous) => (
+        previous?.deviceId === deviceId && previous.settled
+          ? { ...previous, settled: false }
+          : previous
+      ));
+      const created: RegisteredProjectsRead = {
         promise: Promise.resolve(),
+        done: false,
+        failed: false,
+        epoch: connectionEpoch ?? 0,
       };
-      inFlightRef.current = entry;
-      entry.promise = withTransientRemoteRetry(
+      created.promise = withTransientRemoteRetry(
         async () => {
-          // 换电脑时旧电脑的读要停下,别再打这条读通道。
-          if (inFlightRef.current !== entry) {
-            throw new Error("registered projects read superseded");
-          }
+          // 页面卸载后不再发新的 invoke:这条重试链到此为止(被控端那边这份读
+          // 要扫会话表、还 stat 每条登记路径,没人要了就不该再打)。
+          if (unmountedRef.current) throw new Error("registered projects read abandoned");
           return invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []);
         },
         { maxAttempts: REGISTERED_PROJECTS_MAX_ATTEMPTS },
-      ).finally(() => {
-        if (inFlightRef.current === entry) inFlightRef.current = null;
-      });
-      return entry.promise;
-    };
-    readRegisteredProjects().then(
+      );
+      created.promise.then(
+        () => { created.done = true; },
+        () => { created.done = true; created.failed = true; },
+      );
+      readsRef.current.set(deviceId, created);
+      read = created;
+    }
+    read.promise.then(
       (result) => {
         if (!disposed) {
           setState({ deviceId, rows: parseRegisteredProjects(result), settled: true });
@@ -558,7 +596,11 @@ export function useRegisteredProjects(
   return { rows: state.rows, settled: state.settled };
 }
 
-/** Apply the initial directory only after the default computer has settled. */
+/**
+ * 定下新建页的初始目录:有候选(记住的目录、会话推导或登记行里的项目)就直接用;
+ * 只有清单空着时等登记行一小会儿,最多等 INITIAL_WORKSPACE_WAIT_MS,到点回落成
+ * 打开目录浏览器——不能因为一次远端读一直空等。
+ */
 export function useNewSessionInitialWorkspace(
   input: NewSessionInitialWorkspaceInput,
 ): void {
@@ -577,6 +619,18 @@ export function useNewSessionInitialWorkspace(
     setBrowseOpen,
     loadBrowsePath,
   } = input;
+  // 空等上限用的计时器:同一个决定只等一次,不因为 effect 重跑而重新起表。
+  const waitTimerRef = useRef<{
+    key: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  useEffect(() => () => {
+    // 页面离开了就别再兜底:这个决定已经没有意义了。
+    const pending = waitTimerRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    waitTimerRef.current = null;
+  }, []);
   useEffect(() => {
     if (
       !selectedDeviceId ||
@@ -595,25 +649,48 @@ export function useNewSessionInitialWorkspace(
     const key = `${selectedDeviceId}:${initialWorkingDir ?? ""}`;
     if (initialWorkspaceKeyRef.current === key) return;
 
+    const clearWaitTimer = () => {
+      const pending = waitTimerRef.current;
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      waitTimerRef.current = null;
+    };
     // 先用该设备记住的上次显式选择(#4103),没有再取最近项目首项。
     const rememberedWorkingDir =
       newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null;
-    // 选项目要看清单:等被控端登记目录这次读落定。项目下的任务全归档时,会话推导的
-    // 清单是空的,此刻定案只会把用户推进目录浏览器,登记行到了也不会再选(#13362)。
-    // 记住目录不依赖清单,不用等。
-    if (!rememberedWorkingDir?.trim() && !registeredProjectsSettled) return;
-    initialWorkspaceKeyRef.current = key;
-
+    // 有候选就直接用(记住的目录、会话推导或登记行里的项目都算):不等清单落定,
+    // 这跟本次改动之前的行为一致,不会因为一次远端读把新建页卡住。
     const initialWorkspace = pickInitialNewSessionWorkspace(
       draft.workingDir,
       recentWorkspaces,
       rememberedWorkingDir,
     );
     if (initialWorkspace) {
+      clearWaitTimer();
+      initialWorkspaceKeyRef.current = key;
       selectWorkingDir(initialWorkspace);
       return;
     }
 
+    // 清单空着:登记目录可能还在路上,等它一小会儿,但有上限——被控端不回时这次读
+    // 要等十几秒,不能一直空等(否则既不选目录也不开浏览器,页面什么都不发生)。
+    if (!registeredProjectsSettled) {
+      const pending = waitTimerRef.current;
+      if (pending?.key !== key) {
+        if (pending) clearTimeout(pending.timer);
+        const timer = setTimeout(() => {
+          waitTimerRef.current = null;
+          if (initialWorkspaceKeyRef.current === key) return;
+          initialWorkspaceKeyRef.current = key;
+          setBrowseOpen(true);
+          void loadBrowsePath("~");
+        }, INITIAL_WORKSPACE_WAIT_MS);
+        waitTimerRef.current = { key, timer };
+      }
+      return;
+    }
+    clearWaitTimer();
+    initialWorkspaceKeyRef.current = key;
     setBrowseOpen(true);
     void loadBrowsePath("~");
   }, [

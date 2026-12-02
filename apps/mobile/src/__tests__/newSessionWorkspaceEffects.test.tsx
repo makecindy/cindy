@@ -15,7 +15,7 @@ import {
 } from '@/session/newSession';
 
 import { createInitialNewSessionDraft, patchNewSessionDraft, restoreNewSessionDraft } from '@/session/newSessionForm';
-import { useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
+import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
 import { readNewSessionPreferences, saveNewSessionPreferences } from '@/session/newSessionPreferenceStore';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 import type { OrcaWorkerFormValue } from '@/session/orcaTeam';
@@ -362,12 +362,13 @@ describe('new session workspace page effects', () => {
 describe('new task page reads the host project catalog', () => {
   async function mountRegisteredProjects(
     invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
-    initial: { availability?: boolean | null } = {},
+    initial: { availability?: boolean | null; deviceId?: string } = {},
   ) {
     let catalog = { rows: [] as RegisteredProjectRow[], settled: false };
     let availability = initial.availability ?? null;
+    let deviceId = initial.deviceId ?? 'a';
     function Harness() {
-      catalog = useRegisteredProjects('a', invoke, availability, 0);
+      catalog = useRegisteredProjects(deviceId, invoke, availability, 0);
       return null;
     }
     root = createRoot(document.createElement('div'));
@@ -377,6 +378,10 @@ describe('new task page reads the host project catalog', () => {
       get settled() { return catalog.settled; },
       async setAvailability(next: boolean | null) {
         availability = next;
+        await act(async () => { root!.render(createElement(Harness)); });
+      },
+      async setDevice(next: string) {
+        deviceId = next;
         await act(async () => { root!.render(createElement(Harness)); });
       },
     };
@@ -476,6 +481,41 @@ describe('new task page reads the host project catalog', () => {
     expect(page.settled).toBe(true);
   });
 
+  it('stops the retry chain once the page is gone', async () => {
+    // 页面离开后没人要这份清单了:重试链不能继续打被控端(那份读要扫会话表、
+    // 还 stat 每条登记路径)。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(async () => {
+        throw Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' });
+      });
+      await mountRegisteredProjects(invoke);
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { root!.unmount(); root = undefined; });
+      await act(async () => { await vi.runAllTimersAsync(); });
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not read the same computer again after switching back to it', async () => {
+    // A→B→A:切回 A 时接上 A 那次在途读,别让被控端把整份登记目录再扫一遍。
+    const invoke = vi.fn((deviceId: string) => deviceId === 'a'
+      ? new Promise<unknown>(() => {})
+      : Promise.resolve([]));
+    const page = await mountRegisteredProjects(invoke, { deviceId: 'a' });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await page.setDevice('b');
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await page.setDevice('a');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('waits for the catalog before choosing the initial workspace (#13362)', async () => {
     // 项目下的任务全归档 → 会话推导的清单是空的。登记行到达前不能定初始工作区,
     // 否则用户被推进目录浏览器,登记行到了也不会再选。
@@ -519,5 +559,54 @@ describe('new task page reads the host project catalog', () => {
 
     expect(selectWorkingDir).toHaveBeenCalledWith('/projects/archived');
     expect(setBrowseOpen).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting for a catalog that never arrives (#13362)', async () => {
+    // 被控端接了请求却一直不回:这次读要等十几秒(默认 15s 超时 × 3 次重试)。
+    // 初始工作区不能一直空等,到点按老路径回落:打开目录浏览器。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      const initialWorkspaceKeyRef = { current: null as string | null };
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        const recentWorkspaces = buildNewSessionProjectOptions({
+          sessions: [], deviceId: 'a', registered: catalog.rows,
+        });
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef,
+          recentWorkspaces,
+          registeredProjectsSettled: catalog.settled,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      // 登记行还没到:先不选目录,也不把用户推进目录浏览器。
+      expect(selectWorkingDir).not.toHaveBeenCalled();
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+
+      // 空等有上限:到点按老路径回落。
+      expect(setBrowseOpen).toHaveBeenCalledWith(true);
+      expect(selectWorkingDir).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
