@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Anpassen",
+    "chooseToAdjust": "Modell zum Anpassen wählen",
+    "useModel": "Modell verwenden",
+    "otherModels": "Weitere Modelle ({{count}})",
     "title": "Modell",
     "permissionTitle": "Berechtigungen",
     "searchAccessibility": "Modelle suchen",
