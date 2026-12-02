@@ -21,6 +21,7 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
@@ -32,6 +33,12 @@ export const MODEL_GROUP_SESSION_BINDINGS_MAX = 2000;
 const SESSION_ID_MAX = 256;
 /** 候选键 = 引擎、供应商连接 ID、模型，加上可选运行位置或本机账号槽位后缀；各段上限与配置相同。 */
 const PICKED_KEY_MAX = MODEL_GROUP_LIMITS.field * 4 + 32;
+
+export interface AppliedModelGroupBinding {
+  selection: ModelGroupSelection;
+  pickedKey: string;
+  options?: { taskEffort: boolean; taskEffortLevel?: string };
+}
 
 export interface ModelGroupSessionBinding {
   selection: ModelGroupSelection;
@@ -50,7 +57,7 @@ export interface ModelGroupSessionBinding {
 
 const VALID_EFFORT_RE = /^[a-z]{1,32}$/;
 
-function sanitizeTaskEffortLevel(value: unknown): string | undefined {
+export function sanitizeTaskEffortLevel(value: unknown): string | undefined {
   return typeof value === 'string' && VALID_EFFORT_RE.test(value) ? value : undefined;
 }
 
@@ -308,17 +315,28 @@ export function markModelGroupSessionTaskEffort(sessionId: string, effort?: stri
 
 /** 解除任务的智能路由托管绑定(保留当前模型，不再自动换源)；同时记下解除标记，避免伙伴会话回落主槽重新接管。 */
 export function unbindModelGroupSession(sessionId: string, now: number = Date.now()): boolean {
+  return persistDetachedSession(sessionId, now) === 'removed';
+}
+
+function persistDetachedSession(sessionId: string, now: number): 'failed' | 'removed' | 'detached' {
   const file = filePath();
-  if (!file || !validSessionId(sessionId)) return false;
+  if (!file || !validSessionId(sessionId)) return 'failed';
   const state = readFrom(file);
   const hadBinding = state.bindings.delete(sessionId);
-  const wasDetached = state.detached.has(sessionId);
+  if (!hadBinding && state.detached.has(sessionId)) return 'detached';
   state.detached.set(sessionId, now);
-  if (hadBinding || !wasDetached) {
-    if (!writeTo(file, state)) return false;
-    notifyBindingChanged(sessionId);
-  }
-  return hadBinding;
+  if (!writeTo(file, state)) return 'failed';
+  notifyBindingChanged(sessionId);
+  return hadBinding ? 'removed' : 'detached';
+}
+
+/** Throw on write failure so the runtime's applied receipt remains available for retry. */
+export function persistAppliedModelGroupBinding(sessionId: string, binding: AppliedModelGroupBinding | null): void {
+  const now = Date.now();
+  const saved = binding
+    ? bindModelGroupSession(sessionId, binding.selection, binding.pickedKey, now, binding.options)
+    : persistDetachedSession(sessionId, now) !== 'failed';
+  if (!saved) throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
 }
 
 /** 归档或删除任务时彻底清理托管绑定与解除标记，避免终态任务占用槽位。 */

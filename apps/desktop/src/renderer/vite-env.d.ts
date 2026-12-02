@@ -4972,6 +4972,12 @@ interface ElectronAPI {
       snapshot: import('../shared/worktreeProvisioning').WorktreeProvisioningSnapshot | null;
     }) => void,
   ) => () => void;
+  onWorktreeCreateProgress?: (
+    callback: (payload: {
+      sessionId: string;
+      progress: import('../shared/worktreeProvisioning').WorktreeProvisioningProgress;
+    }) => void,
+  ) => () => void;
 
   // ── Slack Hook(中心 slack-hook-server 接入) ── 类型正本在 shared/hookControlIpc.ts
   hookControl: {
