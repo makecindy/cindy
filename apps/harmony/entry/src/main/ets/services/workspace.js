@@ -66,7 +66,8 @@ export class Workspace {
     this.sessionWrite = Promise.resolve();
     this.state = { ...hostView, ...companionDisplayDefaults, shareLabel: '', shareText: '', shareFiles: [], pushStatus: '', pushEnabled: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '', relay: '', devices: [], error: '' };
   }
-  show(patch) {
+  show(patch, errorSource) {
+    if ('error' in patch) this.errorSource = errorSource;
     if ('model' in patch || 'provider' in patch || 'agent' in patch) {
       const model = patch.model ?? this.state.model, provider = patch.provider ?? this.state.provider;
       const agent = patch.agent ?? this.state.agent;
@@ -2543,7 +2544,9 @@ export class Workspace {
       const after = current === original ? to : current.length;
       return { voicePreview: current.slice(0, at) + text + current.slice(after), voiceCaret: at + text.length };
     };
-    this.show({ voice: '准备录音', ...insert('') });
+    const starting = { voice: '准备录音', ...insert('') };
+    if (this.errorSource === 'dictation') starting.error = '';
+    this.show(starting);
     this.recording = this.native.dictation(this.context, (voice, preview) => {
       if (v !== this.version || take !== this.voiceTake) return;
       if (preview !== undefined) partial = preview.trim();
@@ -2554,8 +2557,9 @@ export class Workspace {
       const final = text?.trim() || (error ? partial : '');
       const result = insert(final);
       if (final) this.editDraft(result.voicePreview);
-      this.show({ voice: '', voicePreview: '', voiceCaret: result.voiceCaret });
-      if (error) this.report(new Error(error));
+      const finished = { voice: '', voicePreview: '', voiceCaret: result.voiceCaret };
+      if (error) finished.error = error;
+      this.show(finished, 'dictation');
       this.settleVoice(!!final && !error);
     });
   }

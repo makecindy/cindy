@@ -1645,6 +1645,23 @@ test('route a notification, accept a share and recover one attachment-only messa
     return {finish(){}, cancel(){}};
   };
   app.editDraft('左旧右');
+  // Mate 90 Pro regression: a failed take left its banner over the next
+  // successful transcript. Exercise the real composer with only ASR replaced.
+  app.startVoice(1, 2);
+  complete('', '没有识别到语音');
+  assert.equal(app.state.error, '没有识别到语音');
+  app.startVoice(1, 2);
+  assert.equal(app.state.error, '');
+  complete('新', '');
+  assert.equal(app.state.draft, '左新右');
+  assert.equal(app.state.error, '');
+  app.startVoice();
+  complete('', '没有识别到语音');
+  app.report(new Error('电脑已断开连接'));
+  app.startVoice();
+  complete('好', '');
+  assert.equal(app.state.error, '电脑已断开连接');
+  app.editDraft('左旧右');
   app.startVoice(1, 2);
   partial('第一'); partial('第二');
   assert.equal(app.state.voicePreview, '左第二右');
