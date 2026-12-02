@@ -32,17 +32,20 @@ const { searchConversationsAcrossDevices: realSearch } = await vi.importActual<t
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let search: ReturnType<typeof useConversationSearch>;
-function Probe({ count = 1, reachable = true, retainedState, origins, pluginSources }: {
+function Probe({ count = 1, reachable = true, retainedState, origins, pluginSources, projectsReady, projects }: {
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   count?: number; reachable?: boolean; retainedState?: HomeViewSession;
   origins?: ConversationSearchDeviceOrigin[];
+  projectsReady?: boolean;
+  projects?: import('@/session/conversationSearch').ConversationSearchProjectOption[];
 }) {
   search = useConversationSearch({
     enabled: true,
     pluginSources,
     retainedState,
     origins: origins ?? [{ deviceId: 'mac', deviceName: 'Mac', reachable }],
-    projects: [
+    projectsReady,
+    projects: projects ?? [
       {
         deviceId: 'mac',
         deviceName: 'Mac',
@@ -109,6 +112,16 @@ async function start() {
     await vi.advanceTimersByTimeAsync(250);
   });
 }
+// #4605 review / unit: a temporarily empty directory is not evidence that a
+// retained project disappeared. Exercise the real search hook across readiness.
+it('retains a project selection until the Home directory is ready', async () => {
+  const retainedState = new HomeViewSession();
+  retainedState.write('search.projectSelection', ['mac:/repo']);
+  await act(async () => root.render(<Probe retainedState={retainedState} projects={[]} projectsReady={false} />));
+  expect(search.projectSelection).toEqual(['mac:/repo']);
+  await act(async () => root.render(<Probe retainedState={retainedState} projects={[]} projectsReady />));
+  expect(search.projectSelection).toBe('all');
+});
 // Review P1, unit: real mobile hook and fan-out, one uncached result behind the device's page limit.
 it('propagates a changed source before the executing device ranks and limits matches', async () => {
   vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);

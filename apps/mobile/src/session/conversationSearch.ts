@@ -4,11 +4,14 @@
  *
  * 纯函数 + 注入依赖,不直接碰 React / store。
  */
+import { isSharedTaskPeer, type SharedTaskListItem } from '@cindy/device-link';
+import { ownsSharedHomeSession } from './sharedHomeGroup';
 import {
   enforceExplicitConversationSearchResponse,
   matchExplicitConversationSearchText,
   parseConversationSearchQuery,
   conversationSearchResultKey,
+  createConversationSearchSessionFilter,
   emptyConversationSearchResponse,
   filterResultsByRequestFilters,
   mergeConversationSearchFanout,
@@ -38,6 +41,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { deviceMirrorCleanupDisposition } from '@/device-link/presenceDevices';
+import type { MobileHomeSessionLike } from '@cindy/maker-shared/mobile-home';
 import type { RemoteSession } from '@/session/types';
 
 export const CONVERSATION_SEARCH_LIMIT = 24;
@@ -86,6 +90,30 @@ export function conversationSearchOriginsFromDeviceModels(
     deviceName: item.name,
     reachable: item.canOpen && !unresponsiveDeviceIds?.has(item.deviceId),
   }));
+}
+
+/** Local-only origins for rows already in Home while its device directory is pending. */
+export function cachedHomeSearchOrigins(
+  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName'>[],
+  devices: readonly ConversationSearchDeviceModel[],
+  options: { directoryPending: boolean; selectedDeviceId?: string | null; revokedDeviceIds: ReadonlySet<string> },
+): ConversationSearchDeviceOrigin[] {
+  if (!options.directoryPending) return [];
+  const knownDevices = new Set(devices.map(device => device.deviceId));
+  const origins = new Map<string, ConversationSearchDeviceOrigin>();
+  for (const session of sessions) {
+    const physicalId = session.deviceLinkDeviceId;
+    const deviceId = session.canonicalDeviceId ?? physicalId;
+    if (!deviceId || isSharedTaskPeer(physicalId)) continue;
+    if (options.selectedDeviceId && options.selectedDeviceId !== deviceId) continue;
+    // A known but excluded device may have been revoked or had remote control disabled.
+    if (knownDevices.has(deviceId) || options.revokedDeviceIds.has(deviceId)
+      || (physicalId && (knownDevices.has(physicalId) || options.revokedDeviceIds.has(physicalId)))) continue;
+    if (!origins.has(deviceId)) origins.set(deviceId, {
+      deviceId, deviceName: session.deviceLinkDeviceName ?? null, reachable: false,
+    });
+  }
+  return [...origins.values()];
 }
 
 export interface SearchConversationsAcrossDevicesDeps {
@@ -505,6 +533,34 @@ export function scopedConversationSearchOrigins(
     if (!dirs?.length) return [];
     return [{ ...origin, workingDirs: dirs }];
   });
+}
+
+export function createHomeSearchSessionFilter(
+  origins: readonly ConversationSearchDeviceOrigin[],
+  filters: Pick<NonNullable<ConversationSearchRequest['filters']>, 'agentKind' | 'lastActivity' | 'status'>,
+  now: number,
+  sharing: {
+    owned?: readonly SharedTaskListItem[];
+    projects: ConversationSearchProjectSelection;
+    /** Already project-scoped and local only; never used for remote search. */
+    cachedOrigins?: readonly ConversationSearchDeviceOrigin[];
+  },
+): (session: MobileHomeSessionLike) => boolean {
+  const filtersByDevice = new Map([...origins, ...(sharing.cachedOrigins ?? [])].map(({ deviceId, workingDirs }) => [
+    deviceId, createConversationSearchSessionFilter({ ...filters, workingDirs }, now),
+  ]));
+  const sharedFilter = sharing.projects === 'all'
+    ? createConversationSearchSessionFilter(filters, now)
+    : null;
+  return (session) => {
+    const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
+    const deviceFilter = deviceId == null ? undefined : filtersByDevice.get(deviceId);
+    if (deviceFilter) return deviceFilter(session);
+    // Home already scopes shared rows by its authoritative projection and selected computer.
+    if (sharedFilter && (isSharedTaskPeer(session.deviceLinkDeviceId)
+      || sharing.owned?.some(task => ownsSharedHomeSession(session, task)))) return sharedFilter(session);
+    return false;
+  };
 }
 
 export function listConversationSearchProjects(
