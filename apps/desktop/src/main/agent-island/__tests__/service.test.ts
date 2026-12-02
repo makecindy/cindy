@@ -4806,6 +4806,45 @@ describe('AgentIslandService native publishing', () => {
     },
   );
 
+  // 同一 Bug 的另外两条放开路径(PR #14938 review):放开时条目本该被删掉,信号随条目一起丢失。
+  // - 静默完成(IM 发起的这一轮)没有完成停留,发布时清理不可见条目;
+  // - 收尾后仍挂着的交接输入被撤销,空闲条目直接删除。
+  // 最小失败输入：这一轮或交接输入占着任务时到来的后台工作信号，再放开；tier=unit。
+  it.each([
+    ['a silent IM turn end', (service: AgentIslandService, meta: { sessionId: string; agentKind: string }) => {
+      const turnOrigin = { kind: 'user', surface: 'im' } as const;
+      service.handleAgentEvent(meta, { type: 'status', data: { isRunning: true }, turnOrigin });
+      service.setSessionBackgroundWork(meta, true);
+      service.handleAgentEvent(meta, { ...doneEvent(), turnOrigin });
+    }],
+    ['an input handoff dismissed after the turn end', (service: AgentIslandService, meta: { sessionId: string; agentKind: string }) => {
+      service.handleUserPrompt(meta, 'Play chapter one');
+      service.handlePluginSetupInteraction(meta.sessionId, 'handoff', 'Sign in', 'input_handoff');
+      service.handleAgentEvent(meta, doneEvent());
+      service.setSessionBackgroundWork(meta, true);
+      service.handleInteractionDismissed(meta.sessionId, 'handoff');
+    }],
+  ] as const)('keeps held plugin engine work through %s', async (_label, release) => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((state: AgentIslandDisplayState) => state.visible);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    syncEnabledForTest(service, publish);
+    const meta = { sessionId: 'agy', agentKind: 'acp' };
+
+    release(service, meta);
+
+    expect(service.getSessionActivitySnapshots()).toEqual([
+      expect.objectContaining({ sessionId: 'agy', phase: 'running' }),
+    ]);
+    service.setSessionBackgroundWork(meta, false);
+    expect(service.getSessionActivitySnapshots()).not.toContainEqual(
+      expect.objectContaining({ sessionId: 'agy', phase: 'running' }),
+    );
+  });
+
   // Codex Micro lit only local tasks: other-device tasks the island shows never reached it.
   it('gives activity consumers the other-device tasks the island shows, without relaying them', async () => {
     const { AgentIslandService } = await import('../service.js');

@@ -1056,6 +1056,8 @@ function dismissPendingInteraction(
   // done 会先清死 turn 的 permission，再记 completed。这里若立刻 prune，
   // 后续 complete 只能改到已脱离 state.sessions 的孤儿对象，岛面丢完成态。
   if (options.pruneIfIdle === false) return;
+  // 插件引擎的后台工作信号还开着:留着条目,发布后由 resumeAgentIslandBackgroundWork 接管。
+  if (session.backgroundWorkSignal) return;
   state.sessions.delete(session.sessionId);
 }
 
@@ -1125,7 +1127,7 @@ export function acknowledgeAgentIslandSessionRead(
   if (session.phase === 'error') session.errorUntil = null;
 
   // 其它设备的任务只随同步输入增删;这里删掉的话,下一次同步会把它当作新条目重新挂回未读。
-  if (session.sourceDeviceId === null && !isSessionVisible(session, now)) {
+  if (session.sourceDeviceId === null && canDropIdleSession(session, now)) {
     state.sessions.delete(sessionId);
     return 'cleared';
   }
@@ -1235,7 +1237,7 @@ export function completeAgentIslandSessionWithoutAttention(
     preserveAttention: options.preserveAttention,
   });
 
-  if (!isSessionVisible(session, now)) {
+  if (canDropIdleSession(session, now)) {
     if (isUnreadTerminalLedger(session)) syncRemoteUnreadTerminal(state, session);
     state.sessions.delete(sessionId);
     removeQueuedTransientReveal(state, sessionId);
@@ -1699,7 +1701,7 @@ export function pruneAgentIslandSessions(state: AgentIslandState, now: number): 
     // 其它设备的任务不按岛面 TTL 删除:展示面已按 isSessionVisible 隐藏,删掉反而会在
     // 下一次同步时被当作新条目重新出现。
     if (session.sourceDeviceId !== null) continue;
-    if (isSessionVisible(session, now, preserveExpiredTransient)) continue;
+    if (!canDropIdleSession(session, now, preserveExpiredTransient)) continue;
     // 过了岛面 TTL 的未读终态先写入独立账本,再删岛 state。远程绿/红点订账本,
     // 不再跟完整 AgentIslandSessionState(含活动文本)绑在一起。
     if (isUnreadTerminalLedger(session)) syncRemoteUnreadTerminal(state, session);
@@ -3263,6 +3265,19 @@ function toRemoteUnreadSnapshot(unread: AgentIslandRemoteUnreadTerminal): AgentI
 
 function isUnreadTerminalWithinIslandTtl(session: AgentIslandSessionState, now: number): boolean {
   return isUnreadTerminalLedger(session) && now < terminalRetentionAt(session);
+}
+
+/**
+ * 不再展示的条目可以从 state 删掉 —— 除非插件引擎的后台工作信号还开着。信号只在变化时发一次,
+ * 删掉条目就丢了它;留到发布后由 resumeAgentIslandBackgroundWork 接管为运行中。只管删,不管展示:
+ * 静默完成等不可见条目照旧不上岛面。
+ */
+function canDropIdleSession(
+  session: AgentIslandSessionState,
+  now: number,
+  preserveExpiredTransient = false,
+): boolean {
+  return !session.backgroundWorkSignal && !isSessionVisible(session, now, preserveExpiredTransient);
 }
 
 function isSessionVisible(session: AgentIslandSessionState, now: number, preserveExpiredTransient = false): boolean {
