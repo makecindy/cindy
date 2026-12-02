@@ -2256,15 +2256,9 @@ function getCindyGhostsMcpDeps(
       pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
     } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost' | 'pluginOperationReceipt'> : {}),
     onGhostToolResult(receipt) {
+      if (sessionCtx?.agentKind !== 'claude-code') return;
       const ctx = resolveSessionContext();
-      if (!ctx?.sessionId) return;
-      // HTTP MCP callers (Codex, Pi, ACP, remote Claude Code) record receipts in
-      // `codexHttpBridge.ts`. Record here only for in-process Claude Code (which
-      // supplies `_meta["claudecode/toolUseId"]` or runs locally without an HTTP bridge).
-      const isInProcessClaude =
-        Boolean(receipt.toolUseId) ||
-        (ctx.agentKind === 'claude-code' && !ctx.remoteHostId);
-      if (!isInProcessClaude) return;
+      if (!ctx?.sessionId || ctx.agentKind !== 'claude-code' || ctx.remoteHostId) return;
       recordHostMcpPresentationReceipt({
         sessionId: ctx.sessionId,
         ...(receipt.toolUseId ? { toolUseId: receipt.toolUseId } : {}),
