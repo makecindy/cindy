@@ -1,6 +1,5 @@
-import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, HStack, Image, TextField, useNativeState } from '@expo/ui/swift-ui';
+import { Button, HStack, Image, TextField } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel,
   autocorrectionDisabled,
@@ -12,6 +11,7 @@ import {
   submitLabel,
   textInputAutocapitalization,
 } from '@expo/ui/swift-ui/modifiers';
+import { useNativeTextDraft } from './nativeTextDraft';
 import { iconSize, spacing, useTheme } from '@/theme';
 
 export interface WorkspaceSearchFieldProps {
@@ -25,12 +25,12 @@ export interface WorkspaceSearchFieldProps {
 export function WorkspaceSearchField(p: WorkspaceSearchFieldProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const text = useNativeState(p.value);
-  useEffect(() => {
-    if (text.get() !== p.value) text.set(p.value);
-  }, [p.value, text]);
+  // 组字输入(拼音/假名)期间 onTextChange 是异步的:原生控件已比 JS 值新,不能按
+  // 「JS 值不同就回写」同步 —— 会把旧文本塞回控件、提前提交组字。useNativeTextDraft
+  // 用 typed ref 区分输入回传与外部替换,输入中只由原生控件决定文本。
+  const draft = useNativeTextDraft(p.value, p.onChange);
   const clear = () => {
-    text.set('');
+    draft.text.set('');
     p.onChange('');
   };
   return (
@@ -38,8 +38,8 @@ export function WorkspaceSearchField(p: WorkspaceSearchFieldProps) {
       <Image systemName="magnifyingglass" size={iconSize.lg}
         modifiers={[foregroundStyle(colors.textSecondary)]} />
       <TextField
-        text={text}
-        onTextChange={p.onChange}
+        text={draft.text}
+        onTextChange={draft.onTextChange}
         placeholder={p.placeholder}
         modifiers={[
           accessibilityLabel(p.placeholder),

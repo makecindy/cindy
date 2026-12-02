@@ -149,9 +149,19 @@ function click(id: string) {
 }
 // #14657 / unit: older filtered projects must still select their original remote path;
 // existing sheet tests did not exercise search results or an empty result.
-it("selects a filtered project and shows an empty search result", () => {
-  render({ page: "workspace", workspaceQuery: "older", workspaceSearchPlaceholder: "Search", onWorkspaceSearchChange: vi.fn(),
+it("selects a filtered project and shows an empty search result", async () => {
+  const onWorkspaceSearchChange = vi.fn();
+  render({ page: "workspace", workspaceQuery: "older", workspaceSearchPlaceholder: "Search", onWorkspaceSearchChange,
     workspaces: [{ title: "Older", workingDir: "D:/original" }] });
+  // 搜索入口必须真实可输入:删掉搜索框或断开 onWorkspaceSearchChange 回调时这里会红。
+  const search = container.querySelector('input[aria-label="workspace search"]') as HTMLInputElement | null;
+  expect(search).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search!, "old");
+    search!.dispatchEvent(new Event("input", { bubbles: true }));
+    search!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(onWorkspaceSearchChange).toHaveBeenCalledWith("old");
   click("workspaceProjectOption");
   expect(props.onProject).toHaveBeenCalledWith("D:/original");
   render({ workspaces: [] });
