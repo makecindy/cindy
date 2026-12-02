@@ -98,6 +98,28 @@ describe('ModelGroupsOverview source quota', () => {
     expect(await screen.findAllByText('90%')).toHaveLength(2);
     expect(screen.queryByText('60%')).toBeNull();
   });
+
+  // #14738 (unit): a successful local read and an empty remote refresh used
+  // to leave the remote's cached 20% in the overview, averaging to 50%.
+  it('drops a remote reading missing from the refreshed route', async () => {
+    const remote = { ...SOL, agentDeviceId: 'my-laptop' };
+    const route = { ...config.routes[0]!, candidates: [SOL, remote] };
+    const entry = (candidate: typeof SOL, used: number) => ({
+      ...candidate, modelName: 'sol', sourceName: 'OpenAI', state: 'picked', why: 'order', quota: quota(used),
+    });
+    let finish!: (result: unknown) => void;
+    const resolve = vi.fn(({ cachedQuota }: { cachedQuota?: boolean }) => cachedQuota
+      ? Promise.resolve({ trace: [entry(remote, 80)] })
+      : new Promise((done) => { finish = done; }));
+    Object.assign(window, { electronAPI: { modelGroups: { resolve, decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={{ ...config, routes: [route] }} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('20%')).toBeNull();
+    finish({ trace: [entry(SOL, 20)] });
+    await waitFor(() => expect(screen.getAllByText('80%')).toHaveLength(2));
+    expect(screen.queryByText('20%')).toBeNull();
+  });
 });
 
 // Unit: the overview quota test does not navigate. Enter a route from a

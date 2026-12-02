@@ -71,6 +71,39 @@ beforeEach(() => {
 const HOUR = 3_600;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const t = ((key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key)) as unknown as TFunction;
+
+// #14738, unit: the settings graph used to count one login twice when
+// a local source and a remote pool overlapped. The newest reading can be on either device.
+it.each([
+  { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 60 },
+  { label: 'remote newer', remoteNewer: true, remoteKey: 'same', duration: 300, off: false, expected: 60 },
+  { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 55 },
+  { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 55 },
+  { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 55 },
+  { label: 'disabled source', remoteNewer: false, remoteKey: 'same', duration: 300, off: true, expected: 80 },
+])('aggregates OpenAI windows for $label', ({ remoteNewer, remoteKey, duration, off, expected }) => {
+  const reset = nowSec() + HOUR;
+  const slot = (id: string, accountKey: string | undefined, left: number, updatedAt: number, windowMinutes = 300): SubscriptionAccountView => ({
+    ...account(id, 0, HOUR), accountKey,
+    usage: { codex: { credits: null, buckets: { codex: {
+      limitId: 'codex', limitName: null, updatedAt, primary: { usedPercent: 100 - left, windowMinutes, resetsAt: reset }, secondary: null,
+    } } } },
+  });
+  const pool = (...accounts: SubscriptionAccountView[]): SubscriptionPoolView => ({
+    providerId: 'openai', configured: true, strategy: 'expiring', accounts,
+  });
+  const local = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
+  const remote = { ...local, agentDeviceId: 'laptop', off };
+  const graph = buildRelationGraph({
+    userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [local, remote] }], providerRoutes: [], standalone: [],
+    pools: new Map([['openai', pool(slot('one', 'same', remoteNewer ? 20 : 80, remoteNewer ? 1 : 2))]]),
+    remotePools: new Map([['laptop\u0000openai', pool(slot('two', remoteKey, remoteNewer ? 80 : 20, remoteNewer ? 2 : 1, duration), slot('three', 'other', 40, 2))]]),
+    shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+  });
+  expect(graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'))?.left).toBe(expected);
+});
 /** 一个 Claude 订阅账号：周限用了 weekUsed%，weekResetIn 秒后重置。 */
 const account = (id: string, weekUsed: number, weekResetIn: number, extra: Partial<SubscriptionAccountView> = {}): SubscriptionAccountView => ({
   id, identity: `${id}@example.com`, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0,
