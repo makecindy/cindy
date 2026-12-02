@@ -642,6 +642,18 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    权限、额度、容量、版本不支持和未知原因保留报告并沿用分类错误提示；`unknown` 不等于离线。
    恢复不重启 App、不拆共享 relay、不影响其他任务，不新增服务端接口或迁移。
 
+4b. **回合外定稿的回答沿现有通道补发（状态：不变量，2026-12-02）**<br>
+   插件引擎（ACP）Worker 派了子代理时，回合结束那一刻回报给 Lead 的只是中途消息；子代理返回后
+   写出的最终回答是回合外消息，落库后仍要补发给 Lead，否则 Lead 只拿得到「正在等待子代理」这条
+   中途回报（#12206）。判定沿用 #11776 的落库口径：插件引擎 + `turnScope='background'` + 定稿片段
+   （`isFinal` 且 `isFullText`）。补发走与轮末回报同一条通道（`sendAutoBridgeToLead`），带
+   `[Auto-bridged: worker 补充结果]` 标记；不重新置 pending、不触发一次回合结束、不重开 Lead 的
+   等待状态。每个定稿片段各补发一段（工具调用会把一段回答拆成多个定稿片段，只发第一段会丢内容）。
+   资格按 worker session 记：回合终止被观察到时登记，新一轮派单清掉，上一轮的旧结果不会算到新
+   派单上；Worker 已主动回报、或用户已手动停止的派单不再补发。实现指针：`orcaTeamService.ts` 的
+   `captureWorkerTerminalTurn` / `reportOutOfTurnWorkerText`，以及 `sessionEventStreamCore.ts` 的
+   text 分支；回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例。
+
 5. **手动中断不 auto-bridge（状态：不变量）**<br>
    用户手动 stop / abort worker 后，terminal turn 不应把最后消息 auto-bridge 给 Lead。实现指针：`register.ts` 的 stop / abort IPC handlers，以及 `orcaTeamService.ts` 的 `handleWorkerTerminalTurn`。
 

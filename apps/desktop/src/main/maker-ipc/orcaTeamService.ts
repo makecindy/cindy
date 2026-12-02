@@ -668,6 +668,11 @@ export interface OrcaTeamService {
     callerLeadSessionId: string;
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure>;
   captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
+  /**
+   * 回合外定稿的回答沿现有通道补发给 Lead（同一派单，不再触发一次回合结束）。
+   * 插件引擎的回合外回答是派活的最终结果，回合结束那一刻只回报了中途消息。
+   */
+  reportOutOfTurnWorkerText(sessionId: string, text: string): Promise<void>;
   clearAutoBridgeState(sessionId: string): void;
   /**
    * The receipt says how an accepted report was taken: delivered to the Lead now (direct send or
@@ -741,6 +746,15 @@ interface AutoBridgeState {
 const MAX_CAPTURED_TEXT = 8192;
 
 /**
+ * 回合外补发资格：按 worker session 记。回合终止被观察到后，插件引擎仍可能写出最终回答；
+ * 资格只在同一派单内有效，派单时清掉，旧结果不会算到新派单上。
+ */
+interface OutOfTurnReportTarget {
+  workerId: string;
+  leadSessionId: string;
+}
+
+/**
  * switch_focus 专用的 worker 解析：worker_id / session_id 优先精确匹配，label 兜底。
  * 与 resolveWorkerRef（send/idle/archive 等 mutation 工具，只认 worker_id / session_id）
  * 故意不同——focus 是纯 UI 操作，额外接受人类友好的 label。命中返回该 worker，否则 null。
@@ -758,6 +772,8 @@ export function findFocusTargetWorker<
 
 export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamService {
   const autoBridge = new Map<string, AutoBridgeState>();
+  /** 回合外补发资格（按 worker session 记）；见 reportOutOfTurnWorkerText。 */
+  const outOfTurnReportTargets = new Map<string, OutOfTurnReportTarget>();
   const queueControl = createSessionQueueControlService({
     getSnapshot: deps.getSessionQueueSnapshot,
     replaceQueuedMessage: deps.replaceQueuedMessage,
@@ -883,6 +899,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       retryAfterRejectedDelivery: false,
     };
     autoBridge.set(sessionId, state);
+    // 新一轮派单：上一轮留下的补发资格作废，旧结果不能算到新派单上。
+    outOfTurnReportTargets.delete(sessionId);
     return state;
   }
 
@@ -918,6 +936,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   function clearRuntimeState(sessionId: string): void {
     deletePendingReport(sessionId);
+    outOfTurnReportTargets.delete(sessionId);
     deps.clearManualInterrupt(sessionId);
     const provisional = provisionalDispatches.get(sessionId);
     if (provisional) {
@@ -1065,10 +1084,20 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   function captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture {
     const runtime = deps.getLiveSession(sessionId);
+    const manualInterrupt = deps.getManualInterrupt(sessionId);
+    const state = autoBridge.get(sessionId);
+    // 回合终止被观察到：同一派单之后的回合外回答仍要回传给 Lead（见 reportOutOfTurnWorkerText）。
+    // 已被用户手动停止的回合不补发；已主动回报过的派单也轮不到补发（pending 已结清）。
+    if (state?.pending && !manualInterrupt) {
+      outOfTurnReportTargets.set(sessionId, {
+        workerId: state.workerId,
+        leadSessionId: state.leadSessionId,
+      });
+    }
     return {
       sessionId,
-      manualInterrupt: deps.getManualInterrupt(sessionId),
-      autoBridgeIdentity: autoBridge.get(sessionId) ?? null,
+      manualInterrupt,
+      autoBridgeIdentity: state ?? null,
       ...(runtime?.getTurnGeneration ? { runtime, turnGeneration: runtime.getTurnGeneration() } : {}),
     };
   }
@@ -2452,6 +2481,26 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           ? text.slice(-MAX_CAPTURED_TEXT)
           : (state.capturedText + text).slice(-MAX_CAPTURED_TEXT);
     },
+    async reportOutOfTurnWorkerText(sessionId, text) {
+      const target = outOfTurnReportTargets.get(sessionId);
+      if (!target) return;
+      const body = text.trim();
+      if (!body) return;
+      // 用户主动停止后不再补发。
+      if (deps.getManualInterrupt(sessionId)) return;
+      try {
+        await deps.sendAutoBridgeToLead(
+          target.leadSessionId,
+          `[Auto-bridged: worker 补充结果]\n\n${body}`,
+          target.workerId,
+        );
+      } catch (err) {
+        deps.log.warn('orca out-of-turn worker report failed', {
+          sessionId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
     clearAutoBridgeState(sessionId) {
       clearRuntimeState(sessionId);
     },
@@ -2480,7 +2529,11 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         try {
           await withWorkerTransition(state.workerId, async () => {
             if (accepted && (autoBridge.get(sessionId) === state
-              || findProvisionalPrevious(sessionId, state))) settlePendingReport(state);
+              || findProvisionalPrevious(sessionId, state))) {
+              settlePendingReport(state);
+              // Worker 已主动回报：不再补发回合外结果。
+              outOfTurnReportTargets.delete(sessionId);
+            }
           });
         } finally {
           state.reportsInFlight.delete(settled);

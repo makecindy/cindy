@@ -13,7 +13,7 @@ import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import { type OrcaTeamService } from './orcaTeamService.js';
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 export interface PersistSessionStreamEventDeps {
-  readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'captureWorkerText'> | null;
+  readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'captureWorkerText' | 'reportOutOfTurnWorkerText'> | null;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
 }
 
@@ -77,6 +77,17 @@ export function persistSessionStreamEventCore(
       deps.orcaTeamServiceForEvents?.captureWorkerText(session.id, td.text, {
         isFinal: td.isFinal === true,
       });
+      // A plugin engine's reply between turns is the assignment's real result: the turn-end
+      // report only carried the mid-turn message. Send it through the same channel so the
+      // Lead receives it (#12206).
+      if (
+        session.agentKind === 'acp'
+        && event.turnScope === 'background'
+        && td.isFinal === true
+        && td.isFullText === true
+      ) {
+        void deps.orcaTeamServiceForEvents?.reportOutOfTurnWorkerText(session.id, td.text);
+      }
     }
     const progressInput = prepared.groupLaneInputClientId ?? '';
     const textPhase = (event.data as { phase?: unknown } | null)?.phase;
