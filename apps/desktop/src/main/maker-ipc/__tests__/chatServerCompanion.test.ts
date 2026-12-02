@@ -1206,4 +1206,335 @@ describe('Chat Server cloud companions', () => {
     expect(host.homes.homeOf('local-bot')).toBe('desk-1');
     expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
   });
+
+  // #11999 review (zqchris, 2026-12-01T23:28Z P1-1), unit tier through Desktop withChatServer:
+  // a mixed WS batch containing read.changed + actor.changed must synchronously revoke the in-flight
+  // register/reconcile pass BEFORE awaiting cache.readState, so resuming retireLocalCopy(Y) while
+  // readState persistence is still suspended cannot archive replacement X.
+  it('synchronously revokes in-flight Desktop reconcile authority on mixed read.changed + actor.changed frame while readState is suspended', async () => {
+    const actorY = '20000000-0000-4000-8000-000000000022';
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    const saved = new Map<string, ChatHistoryState>();
+    let suspendNextWrite = false;
+    let readStateWriteStarted!: () => void;
+    const onReadStateWriteStarted = new Promise<void>(resolve => { readStateWriteStarted = resolve; });
+    let releaseReadStateWrite!: () => void;
+    deps.chatHistoryStore = () => ({
+      read: async room => structuredClone(saved.get(room)),
+      write: async (room, state) => {
+        if (suspendNextWrite) {
+          suspendNextWrite = false;
+          readStateWriteStarted();
+          await new Promise<void>(resolve => { releaseReadStateWrite = resolve; });
+        }
+        if (state) saved.set(room, structuredClone(state));
+        else saved.delete(room);
+      },
+    });
+    let serverActors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null; disabled?: boolean }> = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: 'desk-1' },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    fixture.profiles = [
+      { id: 'bot-y', displayName: 'Y', avatar: null, status: 'active' },
+      { id: 'local-bot', displayName: 'Mia', avatar: null, status: 'active' },
+    ];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: serverActors };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (route === `/conversations/${roomId}/snapshot`) {
+        return { body: { room: { id: roomId, kind: 'direct', name: 'Mia', revision: 1 }, members: directMembers, messages: [], reads: [], cursor: '1' } };
+      }
+      if (route.includes('/messages?')) return { body: [] };
+      return respond(route, method, body);
+    });
+
+    let notifyArchiveY!: () => void;
+    const archiveYStarted = new Promise<void>(resolve => { notifyArchiveY = resolve; });
+    let releaseArchiveY!: () => void;
+    const archivedBots: string[] = [];
+    const postArchiveCallbacks: string[] = [];
+    host.retireLocalCopy = async (botId, isStillCurrent) => {
+      if (!isStillCurrent()) throw new Error('OWNER_CHANGED');
+      archivedBots.push(botId);
+      if (botId === 'bot-y') {
+        notifyArchiveY();
+        await new Promise<void>(resolve => { releaseArchiveY = resolve; });
+      }
+      if (isStillCurrent()) postArchiveCallbacks.push(botId);
+    };
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    // Prime the history cache for roomId so cache.readState hits store.write.
+    await companion!.transcript('local-bot');
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Trigger refresh #1 where both Y and old X are disabled.
+    serverActors = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: null, disabled: true },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: null, disabled: true },
+    ];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: actorY }],
+    }));
+    await archiveYStarted;
+
+    // Server replaces local-bot with active replacementX and sends a mixed frame: read.changed + actor.changed.
+    serverActors = [
+      { id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    suspendNextWrite = true;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '3',
+      changes: [
+        { type: 'read.changed', entityId: roomId, data: { threadRootId: null, readSeq: '2', following: false, muted: false } },
+        { type: 'actor.changed', entityId: replacementX },
+      ],
+    }));
+    await onReadStateWriteStarted;
+
+    // Release Y's archive WHILE readState write is STILL suspended: old pass must already be revoked.
+    releaseArchiveY();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(postArchiveCallbacks).toEqual([]);
+
+    // Now unblock readState write so the follow-up refresh activates replacementX.
+    releaseReadStateWrite();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.homeOf('local-bot')).toBe('desk-1');
+    expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
+  });
+
+  // #11999 review (zqchris, 2026-12-01T23:28Z P1-1), unit tier through Desktop withChatServer:
+  // RESET_REQUIRED on the actor scope must also synchronously revoke the in-flight register/reconcile
+  // pass BEFORE personalList.resync completes, so resuming retireLocalCopy(Y) while list resync is
+  // suspended cannot archive replacement X.
+  it('synchronously revokes in-flight Desktop reconcile authority on RESET_REQUIRED while personalList resync is suspended', async () => {
+    const actorY = '20000000-0000-4000-8000-000000000022';
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    me = { actor: { id: selfId }, deviceId: 'desk-1', capabilities: { companionHome: true, directRoomClaim: true, conversationListStateVersion: 1 } };
+    let serverActors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null; disabled?: boolean }> = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: 'desk-1' },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    fixture.profiles = [
+      { id: 'bot-y', displayName: 'Y', avatar: null, status: 'active' },
+      { id: 'local-bot', displayName: 'Mia', avatar: null, status: 'active' },
+    ];
+    let suspendListResync = false;
+    let notifyListResyncStarted!: () => void;
+    const listResyncStarted = new Promise<void>(resolve => { notifyListResyncStarted = resolve; });
+    let releaseListResync!: () => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: serverActors };
+      if (route.startsWith('/conversation-list-state') && method === 'GET') {
+        if (suspendListResync) {
+          suspendListResync = false;
+          notifyListResyncStarted();
+          return new Promise(resolve => { releaseListResync = () => resolve({ body: [] }); });
+        }
+        return { body: [] };
+      }
+      return respond(route, method, body);
+    });
+
+    let notifyArchiveY!: () => void;
+    const archiveYStarted = new Promise<void>(resolve => { notifyArchiveY = resolve; });
+    let releaseArchiveY!: () => void;
+    const archivedBots: string[] = [];
+    const postArchiveCallbacks: string[] = [];
+    host.retireLocalCopy = async (botId, isStillCurrent) => {
+      if (!isStillCurrent()) throw new Error('OWNER_CHANGED');
+      archivedBots.push(botId);
+      if (botId === 'bot-y') {
+        notifyArchiveY();
+        await new Promise<void>(resolve => { releaseArchiveY = resolve; });
+      }
+      if (isStillCurrent()) postArchiveCallbacks.push(botId);
+    };
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Trigger refresh #1 where both Y and old X are disabled.
+    serverActors = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: null, disabled: true },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: null, disabled: true },
+    ];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: actorY }],
+    }));
+    await archiveYStarted;
+
+    // Server replaces local-bot with active replacementX and emits RESET_REQUIRED on actor scope.
+    serverActors = [
+      { id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    suspendListResync = true;
+    socket.emit('message', JSON.stringify({
+      type: 'scope_error',
+      scope: `actor:${selfId}`,
+      error: { code: 'RESET_REQUIRED', details: { head: '10' } },
+    }));
+    await listResyncStarted;
+
+    // Release Y's archive WHILE personalList.resync is STILL suspended: old pass must already be revoked.
+    releaseArchiveY();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(postArchiveCallbacks).toEqual([]);
+
+    // Unblock list resync so the follow-up refresh activates replacementX.
+    releaseListResync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.homeOf('local-bot')).toBe('desk-1');
+    expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
+  });
+
+  // #11999 review (zqchris, 2026-12-01T23:28Z P1-2), unit tier through Desktop withChatServer:
+  // when actor.changed invalidates the registry while the replacement GET /actors is still blocked
+  // (keeping the old cached actors array and local state), releasing a paused in-flight materialize
+  // must abort immediately with zero profile or state writes, then retry cleanly once the new roster arrives.
+  it('revokes in-flight materialize synchronously on WS actor.changed even while the new GET /actors is blocked', async () => {
+    claimed = true;
+    home = 'laptop';
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia Cloud', description: 'desc', soul: 'soul', systemPrompt: 'prompt', user: 'user' },
+      revision: 1,
+    };
+    const stateFiles = new Map<string, string>();
+    let stateWrites = 0;
+    host.openState = (_endpoint, _human, current) => createCompanionCloudState({
+      filePath: 'state.json',
+      current,
+      io: {
+        read: filePath => stateFiles.get(filePath) ?? null,
+        write: (filePath, contents) => { stateWrites++; stateFiles.set(filePath, contents); },
+      },
+    });
+    const createProfile = vi.fn(async () => undefined);
+    const updateProfile = vi.fn(async () => undefined);
+    const writeSystemPrompt = vi.fn(async () => undefined);
+    let pauseFirstReadProfile = true;
+    let notifyReadProfilePaused!: () => void;
+    const readProfilePaused = new Promise<void>(resolve => { notifyReadProfilePaused = resolve; });
+    let releaseReadProfile!: () => void;
+    host.materializer = {
+      readProfile: vi.fn(async () => {
+        if (pauseFirstReadProfile) {
+          pauseFirstReadProfile = false;
+          notifyReadProfilePaused();
+          await new Promise<void>(resolve => { releaseReadProfile = resolve; });
+        }
+        return { id: 'local-bot', displayName: 'Mia', status: 'active', description: '', templateId: null };
+      }),
+      createProfile,
+      updateProfile,
+      writeSystemPrompt,
+      readMemory: async () => null,
+      restoreMemory: async () => undefined,
+      removeMemory: async () => undefined,
+      readSkill: async () => null,
+      saveSkill: async () => undefined,
+      removeSkill: async () => undefined,
+      ensureCanonicalSession: async () => 'canonical-1',
+      localMessageTimes: async () => [],
+      insertHistory: async () => undefined,
+      rebuildContext: async () => 'rebuilt' as const,
+    };
+
+    let blockNextActorsRead = false;
+    let notifyActorsBlocked!: () => void;
+    const actorsReadBlocked = new Promise<void>(resolve => { notifyActorsBlocked = resolve; });
+    let releaseBlockedActors!: (actors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null }>) => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') return { body: [profileRow] };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (route === '/actors' && method === 'GET' && blockNextActorsRead) {
+        blockNextActorsRead = false;
+        notifyActorsBlocked();
+        return new Promise(resolve => {
+          releaseBlockedActors = actors => resolve({ body: actors });
+        });
+      }
+      return respond(route, method, body);
+    });
+
+    // Initial pass sees local-bot homed on laptop and demotes the local copy.
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    expect(companion!.isShadowed('local-bot')).toBe(true);
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Server moves local-bot to desk-1; reconcile schedules automatic take-over and pauses in readProfile.
+    home = 'desk-1';
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: botActor }],
+    }));
+    await readProfilePaused;
+
+    const writesBeforeInvalidation = stateWrites;
+    expect(createProfile).not.toHaveBeenCalled();
+    expect(updateProfile).not.toHaveBeenCalled();
+    expect(writeSystemPrompt).not.toHaveBeenCalled();
+
+    // Another actor.changed arrives, invalidating the registry while the replacement GET /actors is blocked
+    // (old cached actors array and local state remain in memory).
+    blockNextActorsRead = true;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '3',
+      changes: [{ type: 'actor.changed', entityId: botActor }],
+    }));
+    await actorsReadBlocked;
+
+    // Release the paused readProfile while the new GET /actors is STILL blocked.
+    releaseReadProfile();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Cancelled materialize must not write profile, prompt, or state while roster is unconfirmed.
+    expect(createProfile).not.toHaveBeenCalled();
+    expect(updateProfile).not.toHaveBeenCalled();
+    expect(writeSystemPrompt).not.toHaveBeenCalled();
+    expect(stateWrites).toBe(writesBeforeInvalidation);
+    expect(companion!.isShadowed('local-bot')).toBe(true);
+
+    // Once the blocked GET /actors confirms desk-1 is still home, reconcile retries cleanly and completes.
+    releaseBlockedActors([{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updateProfile).toHaveBeenCalledTimes(1);
+    expect(writeSystemPrompt).toHaveBeenCalledTimes(1);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+  });
 });

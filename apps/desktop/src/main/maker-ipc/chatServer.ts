@@ -363,11 +363,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let companion: CompanionCloudRuntime | undefined;
   let companionSelf: string | null = null;
   let actorsStale = false;
+  let actorsInvalidated = false;
   let registerGeneration = 0;
-  /** Mark the actor registry stale and synchronously revoke write authority of any in-flight register/reconcile pass. */
+  let actorInvalidationEpoch = 0;
+  /** Mark the actor registry stale and synchronously revoke write authority of any in-flight register/reconcile/materialize pass. */
   function invalidateActors() {
     actorsStale = true;
+    actorsInvalidated = true;
     registerGeneration++;
+    actorInvalidationEpoch++;
   }
   // Companions the server reported disabled are not polled from the cached registry again until
   // /actors is re-read; a failing re-registration would otherwise repeat the probe every 2s.
@@ -1130,6 +1134,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const reread = [...disabledUntilRead];
       actors = await readChatActors(request);
       if (!isPassCurrent()) return;
+      actorsInvalidated = false;
       for (const actorId of reread) disabledUntilRead.delete(actorId);
       let skippedReadOnly = false;
       for (const profile of profiles.filter(p => p.status === 'active')) {
@@ -1223,6 +1228,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         && !companion?.isShadowed(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
       paused: botId => profiles.find(p => p.id === botId)?.status === 'paused',
       actors: () => actors,
+      actorsState: () => ({ valid: !actorsInvalidated, epoch: actorInvalidationEpoch }),
       refresh: refreshOptions => refreshHomes('background', refreshOptions),
       refreshForeground: refreshOptions => refreshHomes('foreground', refreshOptions),
       publish: publishHomes, syncProfile: syncActorProfiles,
@@ -1405,10 +1411,31 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         listRetry.unref?.();
       });
     };
-    ws.on('message', raw => { frames = frames.then(async () => {
+    ws.on('message', raw => {
+      if (!current() || socket !== ws) return;
+      // Revoke in-flight register/reconcile/materialize write authority synchronously before any
+      // queued frames, read-state persistence, or list resync await can delay invalidation.
+      let parsedEvent: any;
+      try {
+        parsedEvent = JSON.parse(String(raw));
+      } catch {
+        frames = frames.then(() => { if (current() && socket === ws) ws.close(); });
+        return;
+      }
+      if (parsedEvent?.scope === `actor:${selfId}`) {
+        const actorInvalidated = (parsedEvent.type === 'changes'
+            && Array.isArray(parsedEvent.changes)
+            && parsedEvent.changes.some((change: { type?: unknown }) => change?.type === 'actor.changed'))
+          || (parsedEvent.type === 'scope_error'
+            && parsedEvent.error?.code === 'RESET_REQUIRED'
+            && typeof parsedEvent.error?.details?.head === 'string'
+            && /^\d+$/.test(parsedEvent.error.details.head));
+        if (actorInvalidated) invalidateActors();
+      }
+      frames = frames.then(async () => {
       if (!current() || socket !== ws) return;
       try {
-        const event = JSON.parse(String(raw));
+        const event = parsedEvent;
         if (event.type === 'ready') {
           notificationBaselines.clear();
           // Receipts sent while disconnected are gone: lists and layered positions start over from the server.

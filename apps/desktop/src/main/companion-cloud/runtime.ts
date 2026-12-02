@@ -494,6 +494,8 @@ export function startCompanionCloud(input: {
   paused?: (botId: string) => boolean;
   /** The account's actors as last read by register(). */
   actors?: () => CompanionRuntimeActor[];
+  /** Whether the cached actor roster is currently valid (not invalidated pending reread) and its invalidation epoch. */
+  actorsState?: () => { valid: boolean; epoch: number };
   /** Re-read actors for passive reconciliation (forced register). */
   refresh?: (options?: CompanionRefreshOptions) => Promise<void>;
   /** Explicit actions refresh through their own channel, not passive admission. */
@@ -820,8 +822,13 @@ export function startCompanionCloud(input: {
   /** An owned home already holds the current files, even while paused. Replaying cloud data would erase local edits. */
   async function repairOwnProfile(actor: CompanionRuntimeActor, correction: ProfileCorrection & { actorId: string; home: string | null }) {
     const botId = actor.externalId;
+    const startRosterEpoch = input.actorsState?.().epoch;
     const repairFence: CompanionWriteFence = { ...fence, assertCurrent: () => {
       fence.assertCurrent();
+      const roster = input.actorsState?.();
+      if (roster && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch))) {
+        throw new CompanionProfileRepairError('changed');
+      }
       const current = actorOf(botId);
       if (current?.id !== correction.actorId || current.homeDeviceId !== correction.home
         || current.homeDeviceId !== input.selfDeviceId || state.isDemoted(botId) || installOwner(botId) !== 'mine') {
@@ -880,6 +887,7 @@ export function startCompanionCloud(input: {
     const actorId = actor.id;
     const pending = materializing.get(botId);
     if (pending && !options?.resilient && !options?.allowMissingProfile) return pending;
+    const startRosterEpoch = input.actorsState?.().epoch;
     const run = (async () => {
       if (pending) {
         try { return await pending; } catch { /* explicit resilient retry proceeds below */ }
@@ -889,6 +897,10 @@ export function startCompanionCloud(input: {
       const materializeFence: CompanionWriteFence = {
         assertCurrent: () => {
           fence.assertCurrent();
+          const roster = input.actorsState?.();
+          if (roster && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch))) {
+            throw new Error('COMPANION_CHANGED');
+          }
           const current = input.actors ? actorOf(botId) : undefined;
           const entry = state.bot(botId);
           if ((input.actors && (!current || current.disabled || current.id !== actorId || current.homeDeviceId !== input.selfDeviceId))
@@ -923,7 +935,9 @@ export function startCompanionCloud(input: {
         roomId: () => mirror.ensureRoom(botId, actorId, actor.name, materializeFence.assertCurrent) });
     })()
       .then(result => {
-        if (correction && stillActorFor(botId, actorId)) state.update(botId, actorId, entry => {
+        const roster = input.actorsState?.();
+        const rosterCurrent = !roster || (roster.valid && (startRosterEpoch === undefined || roster.epoch === startRosterEpoch));
+        if (correction && rosterCurrent && stillActorFor(botId, actorId)) state.update(botId, actorId, entry => {
           if (entry.profileCorrection?.version === correction.version) {
             delete entry.profileCorrection.fromHomeDeviceId;
             entry.profileCorrection.restored = {
@@ -933,7 +947,7 @@ export function startCompanionCloud(input: {
         });
         // Arrived (taken over, pulled down or no longer demoted): a teammate still on V1 here
         // becomes a project now, not only at the next start. Never holds up the arrival.
-        if (stillActorFor(botId, actorId) && input.host.upgradeArrived) {
+        if (rosterCurrent && stillActorFor(botId, actorId) && input.host.upgradeArrived) {
           void input.host.upgradeArrived(botId).catch(error => {
             input.log?.warn('Teammate upgrade after arrival will retry', { actorId: actorId, code: errorCode(error) });
           });
@@ -1028,7 +1042,13 @@ export function startCompanionCloud(input: {
     if ((repairingEntry && repairingEntry.actorId === actorId) || autoPending.has(botId) || materializing.has(botId) || Date.now() < (autoRetryAt.get(botId) ?? 0)) return;
     autoPending.add(botId);
     autoRetryAt.set(botId, Date.now() + AUTO_RETRY_MS);
+    const startRosterEpoch = input.actorsState?.().epoch;
+    let retryAfterInvalidation = false;
     const assertAutoActor = () => {
+      const roster = input.actorsState?.();
+      if (roster && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch))) {
+        throw new Error('COMPANION_CHANGED');
+      }
       if (!stillActorFor(botId, actorId) || (input.actors && actorOf(botId)?.homeDeviceId !== input.selfDeviceId)) {
         throw new Error('NOT_HOME');
       }
@@ -1071,13 +1091,26 @@ export function startCompanionCloud(input: {
       assertAutoActor();
       return materialize(actor, correction);
     })().then(result => {
-      if (!stillActorFor(botId, actorId)) return;
+      const roster = input.actorsState?.();
+      if ((roster && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch)))
+        || !stillActorFor(botId, actorId)) return;
       autoRetryAt.delete(botId);
       missingModelActors.delete(botId);
       profileFailures.delete(botId);
       input.log?.info?.('Companion moved to this computer', { actorId: actor.id, created: result.created, inserted: result.inserted, rebuild: result.rebuild });
       publish(); mirrors.kick(botId); uploads.kick(botId);
     }, error => {
+      const code = errorCode(error);
+      const roster = input.actorsState?.();
+      const invalidated = roster !== undefined && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch));
+      if (invalidated && (code === 'COMPANION_CHANGED' || code === 'NOT_HOME')) {
+        autoRetryAt.delete(botId);
+        // If a fresh roster already landed while this cancelled pass was unwinding, retry it right after cleanup.
+        if (live() && roster.valid && startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch) {
+          retryAfterInvalidation = true;
+        }
+        return;
+      }
       autoRetryAt.set(botId, Date.now() + AUTO_RETRY_MS);
       const current = actorOf(botId);
       if (live() && current?.id === actorId && current.homeDeviceId === input.selfDeviceId) {
@@ -1105,7 +1138,15 @@ export function startCompanionCloud(input: {
       }
       if (chatRejection(error, 409, 'HOME_DEVICE_CONFLICT')) { void input.refresh?.().catch(() => undefined); return; }
       input.log?.warn('Companion take-over will retry', { actorId: actor.id, code: errorCode(error) });
-    }).finally(() => { autoPending.delete(botId); });
+    }).finally(() => {
+      autoPending.delete(botId);
+      if (!retryAfterInvalidation || !live()) return;
+      const nextActor = actorOf(botId);
+      if (nextActor && !nextActor.disabled && nextActor.homeDeviceId === input.selfDeviceId && !input.paused?.(botId)
+        && state.isDemoted(botId)) {
+        scheduleAuto(nextActor);
+      }
+    });
   }
 
   /** Retire only from the installation that may run it: another Cindy on this computer may own it. */

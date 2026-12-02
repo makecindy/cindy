@@ -5,6 +5,7 @@
  * 不碰 Electron 真 userData —— 数据库那半由 botDurableNoteService 的同款判据覆盖。
  */
 
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,13 +34,17 @@ vi.mock('../botWorkspaceRuntime.js', () => ({
 }));
 
 import {
+  applyBotSkillFilesForBot,
   collectBotOwnSkillMounts,
   deleteBotSkillForBot,
   listBotSkillsForBot,
   listBotSkillsForSession,
   readBotSkillForBot,
+  readBotSkillSourceForBot,
   saveBotSkillForSession,
+  saveBotSkillSourceForBot,
 } from '../botSkillService';
+import { botSkillRootDir, withBotSkillWrite } from '../botSkillStore';
 
 // 文件级 temp 根 + 每例独立子目录：保持完整用例隔离，消除 15 轮 per-test mkdtemp / rm -rf hook I/O。
 let suiteRoot = '';
@@ -254,5 +259,89 @@ describe('设置页与会话挂载读的是同一份磁盘事实', () => {
   it('returns nothing to mount for a Bot that never learned anything', async () => {
     const mounts = await collectBotOwnSkillMounts('bot-fresh', { userDataDir });
     expect(mounts.skills).toEqual([]);
+  });
+});
+
+// #11999 review (zqchris, 2026-12-01T23:28Z P1-3), unit tier through botSkillService/botSkillStore/botSkillFiles:
+// a cancelled cloud companion restore must re-check assertCurrent after directory lookup, write-queue waits,
+// and attachment downloads so a rebound replacement companion's SKILL.md, scripts, and folder are never overwritten or deleted.
+describe('cloud companion write guard across botSkillService / botSkillStore / botSkillFiles', () => {
+  it('aborts attachment apply after fetch when actor rebinds, preserving replacement file contents and directory', async () => {
+    const skillDir = path.join(userDataDir, 'bots', 'bot-1', 'skills', 'deploy');
+    await saveBotSkillSourceForBot('bot-1', 'deploy', '---\nname: deploy\ndescription: Deploy\n---\ninitial', { enabled: true }, { userDataDir });
+    await fs.mkdir(path.join(skillDir, 'scripts'), { recursive: true });
+    await fs.writeFile(path.join(skillDir, 'scripts', 'run.sh'), '#!/bin/sh\necho initial\n', 'utf8');
+
+    const staleDownload = path.join(userDataDir, 'stale-download.sh');
+    const staleBody = '#!/bin/sh\necho stale-old-actor\n';
+    await fs.writeFile(staleDownload, staleBody, 'utf8');
+    const staleSha = createHash('sha256').update(staleBody).digest('hex');
+
+    let valid = true;
+    const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+    let notifyFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>(resolve => { notifyFetchStarted = resolve; });
+    let releaseFetch!: (downloadedPath: string) => void;
+
+    const applying = applyBotSkillFilesForBot(
+      'bot-1',
+      'deploy',
+      [{ path: 'scripts/run.sh', size: Buffer.byteLength(staleBody), sha256: staleSha, executable: true }],
+      async () => {
+        notifyFetchStarted();
+        return new Promise<string>(resolve => { releaseFetch = resolve; });
+      },
+      { removeOthers: false, assertCurrent },
+      { userDataDir },
+    );
+    await fetchStarted;
+
+    // Replacement actor writes its own script and extra file while the old attachment download is in flight.
+    await fs.writeFile(path.join(skillDir, 'scripts', 'run.sh'), '#!/bin/sh\necho replacement\n', 'utf8');
+    await fs.mkdir(path.join(skillDir, 'notes'), { recursive: true });
+    await fs.writeFile(path.join(skillDir, 'notes', 'keep.md'), 'replacement notes', 'utf8');
+    valid = false;
+
+    releaseFetch(staleDownload);
+    await expect(applying).rejects.toThrow('COMPANION_CHANGED');
+    expect(await fs.readFile(path.join(skillDir, 'scripts', 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho replacement\n');
+    expect(await fs.readFile(path.join(skillDir, 'notes', 'keep.md'), 'utf8')).toBe('replacement notes');
+    expect((await fs.readdir(path.join(skillDir, 'scripts'))).filter(name => name.startsWith('.skill-'))).toEqual([]);
+  });
+
+  it('aborts queued saveBotSkillSourceForBot and deleteBotSkillForBot when actor rebinds before write queue runs', async () => {
+    const replacementSource = '---\nname: deploy\ndescription: Replacement\n---\nreplacement body';
+    await saveBotSkillSourceForBot('bot-1', 'deploy', replacementSource, { enabled: true }, { userDataDir });
+
+    let releaseQueue!: () => void;
+    let notifyQueueHeld!: () => void;
+    const queueHeld = new Promise<void>(resolve => { notifyQueueHeld = resolve; });
+    const root = botSkillRootDir(userDataDir, 'bot-1');
+    const blocker = withBotSkillWrite(root, async () => {
+      notifyQueueHeld();
+      await new Promise<void>(resolve => { releaseQueue = resolve; });
+    });
+    await queueHeld;
+
+    let valid = true;
+    const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+    const staleSave = saveBotSkillSourceForBot(
+      'bot-1',
+      'deploy',
+      '---\nname: deploy\ndescription: Stale\n---\nstale overwrite',
+      { enabled: true, assertCurrent },
+      { userDataDir },
+    );
+    const staleDelete = deleteBotSkillForBot('bot-1', 'deploy', { userDataDir, assertCurrent });
+
+    // Wait a tick so both calls pass skillHomeOf and enter the store write queue.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    valid = false;
+    releaseQueue();
+    await blocker;
+
+    await expect(staleSave).rejects.toThrow('COMPANION_CHANGED');
+    await expect(staleDelete).rejects.toThrow('COMPANION_CHANGED');
+    expect(await readBotSkillSourceForBot('bot-1', 'deploy', { userDataDir })).toBe(replacementSource);
   });
 });

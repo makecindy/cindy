@@ -339,10 +339,19 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     restoreMemory: input.restoreMemory,
     removeMemory: input.removeMemory,
     readSkill: readSkillContent,
-    saveSkill: async (botId, slug, content, enabled, fence) => { fence.assertCurrent(); await saveBotSkillSourceForBot(botId, slug, content, { enabled }); },
-    removeSkill: async (botId, slug, fence) => { fence.assertCurrent(); await deleteBotSkillForBot(botId, slug); },
+    saveSkill: async (botId, slug, content, enabled, fence) => {
+      fence.assertCurrent();
+      await saveBotSkillSourceForBot(botId, slug, content, { enabled, assertCurrent: fence.assertCurrent });
+    },
+    removeSkill: async (botId, slug, fence) => {
+      fence.assertCurrent();
+      await deleteBotSkillForBot(botId, slug, { assertCurrent: fence.assertCurrent });
+    },
     readSkillFiles: (botId, slug) => readBotSkillFilesForBot(botId, slug),
-    applySkillFiles: (botId, slug, files, fetch, options, fence) => { fence.assertCurrent(); return applyBotSkillFilesForBot(botId, slug, files, fetch, options); },
+    applySkillFiles: (botId, slug, files, fetch, options, fence) => {
+      fence.assertCurrent();
+      return applyBotSkillFilesForBot(botId, slug, files, fetch, { ...options, assertCurrent: fence.assertCurrent });
+    },
     ensureCanonicalSession: input.ensureCanonicalSession,
     // Rewound and deleted rows are included (`removed`): removed here means never re-imported.
     localMessageTimes: async (sessionId, fromMs) => (await getDbClient().drizzle

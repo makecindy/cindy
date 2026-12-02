@@ -606,23 +606,29 @@ export async function listBotSkillSources(userDataDir: string, botId: string): P
  * where it lives (moving the whole skill folder); omitted, it keeps its current state.
  */
 export async function saveBotSkillSource(userDataDir: string, botId: string, slug: string, source: string,
-  options: { enabled?: boolean; expectedUpdatedAt?: string } = {}): Promise<void> {
+  options: { enabled?: boolean; expectedUpdatedAt?: string; assertCurrent?: () => void } = {}): Promise<void> {
+  options.assertCurrent?.();
   if (!normalizeBotSkillSlug(slug) || normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
   const key = botSkillRootDir(userDataDir, botId);
   const pending = (skillWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    options.assertCurrent?.();
     const previous = await readBotSkill(userDataDir, botId, slug);
+    options.assertCurrent?.();
     // Checked inside the write queue: a save based on an older read never overwrites a newer one.
     if (options.expectedUpdatedAt !== undefined && (previous?.updatedAt ?? null) !== options.expectedUpdatedAt)
       throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
     await ensureLayout(userDataDir, botId);
+    options.assertCurrent?.();
     const enabled = options.enabled ?? previous?.enabled !== false;
     const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
     if (previous && (previous.enabled !== false) !== enabled) {
       // Move the folder (scripts and templates included) to the other state.
       await fs.mkdir(path.dirname(skillDir), { recursive: true });
+      options.assertCurrent?.();
       await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
     }
     await fs.mkdir(skillDir, { recursive: true });
+    options.assertCurrent?.();
     await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
     invalidateBotSkillCaches(key);
   });
@@ -644,10 +650,13 @@ export async function readBotSkillFiles(userDataDir: string, botId: string, slug
 
 /** Restore a skill's files from the cloud, in the skill's write queue. A skill that is gone stays gone. */
 export async function applyBotSkillFiles(userDataDir: string, botId: string, slug: string, files: BotSkillFile[],
-  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[] }): Promise<string[]> {
+  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[]; assertCurrent?: () => void }): Promise<string[]> {
+  options.assertCurrent?.();
   const key = botSkillRootDir(userDataDir, botId);
   const pending = (skillWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    options.assertCurrent?.();
     const previous = await readBotSkill(userDataDir, botId, slug);
+    options.assertCurrent?.();
     if (!previous) return [];
     const missing = await applySkillFolderFiles(resolveSkillDir(userDataDir, botId, slug, previous.enabled !== false), files, fetch, options);
     invalidateBotSkillCaches(key);
@@ -862,16 +871,24 @@ export async function deleteBotSkill(
   userDataDir: string,
   botId: string,
   slug: string,
+  options: { assertCurrent?: () => void } = {},
 ): Promise<boolean> {
-  // Match read/edit precedence, including any pre-existing duplicate directories.
-  // Deleting one visible skill must never remove another directory implicitly.
-  for (const enabled of [true, false]) {
-    const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
-    try { if (!(await fs.stat(skillDir)).isDirectory()) continue; }
-    catch { continue; }
-    await fs.rm(skillDir, { recursive: true, force: true });
-    invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
-    return true;
-  }
-  return false;
+  options.assertCurrent?.();
+  const key = botSkillRootDir(userDataDir, botId);
+  return withBotSkillWrite(key, async () => {
+    options.assertCurrent?.();
+    // Match read/edit precedence, including any pre-existing duplicate directories.
+    // Deleting one visible skill must never remove another directory implicitly.
+    for (const enabled of [true, false]) {
+      options.assertCurrent?.();
+      const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
+      try { if (!(await fs.stat(skillDir)).isDirectory()) continue; }
+      catch { continue; }
+      options.assertCurrent?.();
+      await fs.rm(skillDir, { recursive: true, force: true });
+      invalidateBotSkillCaches(key);
+      return true;
+    }
+    return false;
+  });
 }

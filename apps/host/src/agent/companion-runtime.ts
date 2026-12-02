@@ -368,6 +368,7 @@ export function startHostCompanionRuntime(ports: {
           }
         }),
         current, actors: () => registry?.isFresh() ? registry.registeredActors : [],
+        actorsState: () => ({ valid: registryFresh(), epoch: revision }),
         bots: () => profiles.flatMap(profile => {
           const actor = registry?.actors.get(profile.id);
           return profile.status === 'active' && actor && canRun(profile.id)
