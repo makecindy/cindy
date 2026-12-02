@@ -23,7 +23,12 @@ import {
   isGhostInstallConsentRequiredError,
   obtainGhostInstallConsent,
   trackGhostInstallConsentPrompt,
+  verifyGhostPackageApproval,
 } from '../ghostInstallConsent.js';
+import {
+  resetPluginEngineSessionsForTests,
+  trackPluginEngineSession,
+} from '../pluginHarnesses.js';
 
 function manifest(hosts: string[], version = '1.0.0'): GhostManifest {
   const result = validateGhostManifest({
@@ -440,6 +445,81 @@ describe('obtainGhostInstallConsent', () => {
         reviewedDigest,
       ),
     ).resolves.toEqual({ mode: 'exempt', reason: 'server-default-install' });
+  });
+
+  // 生产入口与可观察结果：obtainGhostInstallConsent 与 verifyGhostPackageApproval 在目标插件引擎有运行中任务回合时，
+  // 即使更新无新增权限也必须要求用户确认并透传真实运行中任务数；拒绝则抛 MUTATION_CANCELLED，确认后不额外扩大权限；
+  // 后台自动更新（mode: 'automatic'）不受此影响（它走 isGhostBusy 静默延后，不误标「需确认新权限」）。
+  // Bug／规则依据：2026-12-02 实机故障（手动/批量更新 Antigravity 插件时直接强杀 22 个运行中引擎子进程）。
+  // 现有覆盖缺口：此前无权限变化的手动更新直接返回 unprompted，未覆盖活跃引擎任务确认路径。
+  // 最小失败输入与 tier：unit，无新增权限更新 + trackPluginEngineSession(running=true)。
+  it('requires user confirmation with active turn count when updating a plugin with running engine turns', async () => {
+    resetPluginEngineSessionsForTests();
+    const dsh = { id: 'dsh', name: 'DeepSeek', protocol: 'acp' as const, entry: 'engine.js' };
+    const engineManifest = (version: string): GhostManifest => {
+      const parsed = validateGhostManifest({
+        schemaVersion: 3,
+        minCindyVersion: '0.1.61',
+        id: 'weather-chip',
+        name: 'Weather',
+        version,
+        kind: 'chip',
+        entry: 'main.js',
+        node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+        harnesses: [dsh],
+      });
+      if (!parsed.ok) throw new Error(parsed.reason);
+      return parsed.manifest;
+    };
+    const current = { ...installed(engineManifest('1.0.0')), approvedHarnesses: ['dsh'] };
+    const next = engineManifest('1.0.1');
+    let runningA = true;
+    let runningB = true;
+    const stopA = trackPluginEngineSession('weather-chip', { isTurnRunning: () => runningA });
+    const stopB = trackPluginEngineSession('weather-chip', { isTurnRunning: () => runningB });
+    const stopIdle = trackPluginEngineSession('weather-chip', { isTurnRunning: () => false });
+    try {
+      const declinePrompt = vi.fn<GhostInstallConsentPrompt>(async () => false);
+      await expect(
+        obtainGhostInstallConsent(
+          { mode: 'prompt', prompt: declinePrompt, initiator: 'user', origin: 'market' },
+          current,
+          next,
+          reviewedDigest,
+        ),
+      ).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+      expect(declinePrompt).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runningEngineTurnCount: 2,
+          facts: expect.objectContaining({ kind: 'update', added: [], version: '1.0.1' }),
+        }),
+      );
+
+      // Background automatic updates still rely on busy deferral rather than marking "needs new permissions".
+      await expect(
+        obtainGhostInstallConsent({ mode: 'automatic' }, current, next, reviewedDigest),
+      ).resolves.toEqual({ mode: 'unprompted' });
+
+      const acceptPrompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+      const decision = await obtainGhostInstallConsent(
+        { mode: 'prompt', prompt: acceptPrompt, initiator: 'user', origin: 'market' },
+        current,
+        next,
+        reviewedDigest,
+      );
+      expect(decision).toMatchObject({ mode: 'confirmed', forced: true });
+      // Even if the running turns finish before entering the install lock, lock-time verification still succeeds
+      // without granting any unexpected permissions.
+      runningA = false;
+      runningB = false;
+      const verified = verifyGhostPackageApproval(decision, current, next, reviewedDigest);
+      expect(verified.approvedHarnesses).toEqual([]);
+    } finally {
+      stopA();
+      stopB();
+      stopIdle();
+      resetPluginEngineSessionsForTests();
+    }
   });
 });
 

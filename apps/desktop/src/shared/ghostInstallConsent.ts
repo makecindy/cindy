@@ -194,6 +194,8 @@ export interface GhostInstallConsentRequest {
   originSourceChanged?: true;
   /** Host-generated installation identity and account impact, never package-provided. */
   target?: { namespace: string | null; sourceChanged: boolean; otherCopies: number; organizationIdentityUnavailable?: true };
+  /** Host-counted active task turns currently running on this installed plugin's execution engine. */
+  runningEngineTurnCount?: number;
   facts: GhostInstallConsentFacts;
 }
 

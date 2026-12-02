@@ -33,7 +33,9 @@ import {
   type GhostInstallConsentRequest,
   type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent.js';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { countRunningPluginEngineTurns } from './pluginHarnesses.js';
 
 /** 向用户展示确认并等待回答；true = 用户确认安装。 */
 export type GhostInstallConsentPrompt = ((
@@ -62,6 +64,11 @@ export type GhostInstallConsentPolicy =
       trust?: GhostInstallConsentRequest['trust'];
       target?: GhostInstallConsentRequest['target'];
       force?: boolean;
+      /**
+       * Host-measured active task turns running on the installed plugin's execution engine.
+       * When omitted on an update, Main reads the live count from `countRunningPluginEngineTurns`.
+       */
+      runningEngineTurnCount?: number;
     }
   /** 后台自动更新：不能弹窗，需要确认时抛 `GhostInstallConsentRequiredError`。 */
   | { mode: 'automatic' }
@@ -248,7 +255,13 @@ export async function obtainGhostInstallConsent(
   packageSha256: string,
 ): Promise<GhostInstallConsentDecision> {
   if (policy.mode === 'exempt') return { mode: 'exempt', reason: policy.reason };
-  const forced = policy.mode === 'prompt' && policy.force === true;
+  const rawRunningEngineTurnCount = policy.mode === 'prompt' && installed
+    ? (policy.runningEngineTurnCount ?? countRunningPluginEngineTurns(installedGhostStoragePart(installed)))
+    : 0;
+  const runningEngineTurnCount = Number.isFinite(rawRunningEngineTurnCount) && rawRunningEngineTurnCount > 0
+    ? Math.floor(rawRunningEngineTurnCount)
+    : 0;
+  const forced = policy.mode === 'prompt' && (policy.force === true || runningEngineTurnCount > 0);
   const freshGrant = policy.mode === 'prompt' && policy.freshGrant === true;
   const facts = evaluateGhostInstallConsent(freshGrant ? null : installed, manifest, forced);
   if (!facts) return { mode: 'unprompted' };
@@ -272,6 +285,7 @@ export async function obtainGhostInstallConsent(
       ...((policy.origin === 'custom-market' || policy.origin === 'market') && policy.originSourceChanged
         ? { originSourceChanged: true as const } : {}),
       ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
+      ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
       facts: {
         ...facts,
         ...(summary ? { summary } : {}),

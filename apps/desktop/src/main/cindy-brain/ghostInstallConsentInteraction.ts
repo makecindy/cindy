@@ -103,9 +103,18 @@ export function renderGhostInstallConsentText(
   const source = ghostInstallConsentSourceText(translate, request);
   const lines: string[] = [];
   const targetLines = ghostInstallTargetText(translate, request.target);
+  const runningEngineTurnCount =
+    typeof request.runningEngineTurnCount === 'number' &&
+    Number.isSafeInteger(request.runningEngineTurnCount) &&
+    request.runningEngineTurnCount > 0
+      ? request.runningEngineTurnCount
+      : 0;
   if (facts.kind === 'install') {
     lines.push(consentText(translate, 'installMeta', { version: facts.version, source }));
     lines.push(...targetLines);
+    if (runningEngineTurnCount > 0) {
+      lines.push(consentText(translate, 'runningEngineTasksWarning', { count: String(runningEngineTurnCount) }));
+    }
     // 换源确认按首装展示（契约 V2.4b）：完整权限之前先说明来源变了、旧账号与数据隔离。
     const sourceChangedNotice = ghostInstallSourceChangedNoticeKey(request);
     if (sourceChangedNotice) lines.push(translate(sourceChangedNotice));
@@ -127,6 +136,9 @@ export function renderGhostInstallConsentText(
     consentText(translate, 'updateMeta', { from: facts.previousVersion, to: facts.version, source }),
   );
   lines.push(...targetLines);
+  if (runningEngineTurnCount > 0) {
+    lines.push(consentText(translate, 'runningEngineTasksWarning', { count: String(runningEngineTurnCount) }));
+  }
   const sourceChangedNotice = ghostInstallSourceChangedNoticeKey(request);
   if (sourceChangedNotice) lines.push(translate(sourceChangedNotice));
   lines.push(consentText(translate, 'updateDescription'));

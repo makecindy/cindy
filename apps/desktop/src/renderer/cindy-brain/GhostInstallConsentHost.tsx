@@ -203,7 +203,7 @@ function ConsentRisks({ risks, updating }: { risks: readonly GhostInstallConsent
   );
 }
 
-function ConsentOverview({ facts }: { facts: GhostInstallConsentFacts }) {
+function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInstallConsentFacts; hideEmptyUpdate?: boolean }) {
   const { t, i18n } = useTranslation();
   const updating = facts.kind === 'update';
   const authorSummary = facts.summary?.trim();
@@ -229,6 +229,9 @@ function ConsentOverview({ facts }: { facts: GhostInstallConsentFacts }) {
   const additionsText = summarize(additions);
   const removalsText = summarize(removals);
   const accountChanged = updating && facts.builtinOauthClientChanged;
+  if (updating && hideEmptyUpdate && !authorSummary && !additionsText && !removalsText && !accountChanged) {
+    return null;
+  }
   const compactSummary = authorSummary?.replace(/\s+/g, ' ');
   const expandSummary = compactSummary && compactSummary.length > 220;
   return (
@@ -275,7 +278,11 @@ function ConsentOverview({ facts }: { facts: GhostInstallConsentFacts }) {
   );
 }
 
-export function GhostInstallConsentContent({ facts, origin, communityMarket, capabilityOnly = false, replacement = false, sourceChanged = false, originSourceChanged = false, originSource }: {
+function validRunningEngineTurnCount(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+export function GhostInstallConsentContent({ facts, origin, communityMarket, capabilityOnly = false, replacement = false, sourceChanged = false, originSourceChanged = false, originSource, runningEngineTurnCount }: {
   facts: GhostInstallConsentFacts; origin?: GhostInstallConsentRequest['origin'];
   communityMarket?: GhostInstallConsentRequest['communityMarket'];
   capabilityOnly?: boolean; replacement?: boolean; sourceChanged?: boolean;
@@ -286,8 +293,11 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
   originSourceChanged?: boolean;
   /** 确认里的来源身份：只有展示了仓库时，换源提示才提「上面显示的仓库」。 */
   originSource?: GhostInstallConsentRequest['originSource'];
+  /** 当前使用此插件执行引擎的运行中任务数（宿主统计，> 0 时提示更新将重启引擎并中断任务）。 */
+  runningEngineTurnCount?: number;
 }) {
   const { t } = useTranslation();
+  const activeEngineTurns = validRunningEngineTurnCount(runningEngineTurnCount);
   const sourceChangedNotice = ghostInstallSourceChangedNoticeKey({
     origin, originSource, ...(originSourceChanged ? { originSourceChanged: true } : {}),
   });
@@ -304,10 +314,15 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
   const hasPermissionChanges = items.length > 0 || (updating && facts.removed.length > 0);
   return (
     <div className="space-y-4">
+      {activeEngineTurns > 0 ? (
+        <p className="text-13 font-medium text-[var(--warning-fg)]">
+          {t('settings.ghosts.installConsent.runningEngineTasksWarning', { count: activeEngineTurns })}
+        </p>
+      ) : null}
       {sourceChangedNotice ? (
         <p className="text-13 font-medium text-[var(--warning-fg)]">{t(sourceChangedNotice)}</p>
       ) : null}
-      {!capabilityOnly ? <ConsentOverview facts={facts} /> : null}
+      {!capabilityOnly ? <ConsentOverview facts={facts} hideEmptyUpdate={activeEngineTurns > 0} /> : null}
       {!capabilityOnly && facts.risks?.length ? <ConsentRisks risks={facts.risks} updating={updating} /> : null}
       {notices.length ? (
         <div className="space-y-2">
@@ -388,6 +403,7 @@ export function GhostInstallConsentHost() {
             const { facts } = request;
             const capabilityOnly = request.purpose === 'task-capability' || request.purpose === 'ui-capability';
             const replacement = request.purpose === 'share-replace' && facts.kind === 'update';
+            const activeEngineTurns = validRunningEngineTurnCount(request.runningEngineTurnCount);
             const source = ghostInstallConsentSourceLabel(t, request);
             confirmed = await confirm(
               {
@@ -418,7 +434,8 @@ export function GhostInstallConsentHost() {
                   </div>}
                   <GhostInstallConsentContent key={request.requestId} facts={facts} origin={request.origin} communityMarket={request.communityMarket} capabilityOnly={capabilityOnly}
                     replacement={replacement} sourceChanged={request.target?.sourceChanged}
-                    originSourceChanged={request.originSourceChanged === true} originSource={request.originSource} />
+                    originSourceChanged={request.originSourceChanged === true} originSource={request.originSource}
+                    runningEngineTurnCount={activeEngineTurns || undefined} />
                 </>,
                 maxWidth: 440,
                 // 来源行可能带最长 256 字符、无空格的仓库标识，必须可断行，不能撑宽弹窗。
@@ -429,7 +446,9 @@ export function GhostInstallConsentHost() {
                   capabilityOnly ? t('settings.ghosts.connections.confirmAllow') : replacement
                     ? t('sharing.localReplaceButton') : facts.kind === 'install'
                     ? t('settings.ghosts.installConsent.confirmInstall')
-                    : t('settings.ghosts.installConsent.confirmUpdate'),
+                    : activeEngineTurns > 0
+                      ? t('settings.ghosts.installConsent.confirmUpdateRunningEngine')
+                      : t('settings.ghosts.installConsent.confirmUpdate'),
                 cancelText: t('settings.ghosts.installConsent.cancel'),
               },
               abort.signal,

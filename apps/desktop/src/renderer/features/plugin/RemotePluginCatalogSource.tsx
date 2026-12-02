@@ -409,12 +409,14 @@ export function RemotePluginCatalogSource({
                 </p>}
                 <GhostInstallConsentContent facts={consent.facts} origin={consent.origin} communityMarket={consent.communityMarket}
                   capabilityOnly={consent.purpose === 'ui-capability'} originSourceChanged={consent.originSourceChanged === true}
-                  originSource={consent.originSource} />
+                  originSource={consent.originSource} runningEngineTurnCount={consent.runningEngineTurnCount} />
               </>,
               confirmText: t(
                 consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : consent.facts.kind === 'install'
                   ? 'settings.ghosts.installConsent.confirmInstall'
-                  : 'settings.ghosts.installConsent.confirmUpdate',
+                  : typeof consent.runningEngineTurnCount === 'number' && Number.isSafeInteger(consent.runningEngineTurnCount) && consent.runningEngineTurnCount > 0
+                    ? 'settings.ghosts.installConsent.confirmUpdateRunningEngine'
+                    : 'settings.ghosts.installConsent.confirmUpdate',
               ),
               cancelText: t('settings.ghosts.installConsent.cancel'),
               maxWidth: 460,
