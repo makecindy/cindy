@@ -770,7 +770,8 @@ function accountBlocked(state: RuntimeState, engineKey: string, account: PluginE
   if (accountCooling(state, engineKey, account.id, model)) return true;
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
-  if (snapshot && !snapshot.failed && (!signedInFor(snapshot, account) || needsVerification(snapshot))) return true;
+  if (snapshot && !snapshot.failed
+    && (!signedInFor(snapshot, account) || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
   return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
 }
 
@@ -827,6 +828,8 @@ function expirePendingStarts(state: RuntimeState): void {
 interface AcquireOptions {
   /** Resuming a native session: only its own account. */
   resuming?: boolean;
+  /** Keep a shared guest task within the share's published provider (never move into private split providers). */
+  stayOnProvider?: boolean;
   /** The local account chosen by Smart Routing; no account-pool fallback is allowed. */
   routedAccountId?: string;
   /** Accounts already tried in this start (each at most once). */
@@ -869,6 +872,12 @@ export async function acquirePluginEngineAccount(
   if (binding && (binding.via ?? pluginEngineProviderId(engineKey)) !== providerId
     && pluginEngineProviderId(engineKey, accountSuffix(pool, binding.accountId)) !== providerId) {
     if (options.resuming !== false) throw new Error('The task subscription account changed');
+    binding = undefined;
+  }
+  // A shared guest task stays on the share's published provider: a fresh start after its
+  // bound account moved into a private taken-out provider re-selects within ref.suffix.
+  if (options.stayOnProvider && options.resuming === false && binding
+    && accountSuffix(pool, binding.accountId) !== ref.suffix) {
     binding = undefined;
   }
   // A taken-out provider merged away keeps no accounts: only bound tasks still reach it.
@@ -981,13 +990,22 @@ export async function acquirePluginEngineAccount(
     if (pinned) {
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
-      if (!account || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
-        || readPluginEngineAccountBlocked(engineKey, choice, model))))
+      if (!account
+        || (options.stayOnProvider && (account.paused || accountSuffix(latest, choice) !== ref.suffix || !offersModel(member.snapshot, model)))
+        || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
+          || readPluginEngineAccountBlocked(engineKey, choice, model))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === choice))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       if (member.snapshot && !member.snapshot.failed && !signedInFor(member.snapshot, account))
         throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      if (options.stayOnProvider && member.snapshot && !member.snapshot.failed && needsVerification(member.snapshot))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (options.stayOnProvider && member.limited) {
+        const usage = pluginUsageState(state.usage.get(accountKey(engineKey, choice))?.usage, model, now);
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
+          + (usage.resetAtMs && Number.isFinite(usage.resetAtMs) && usage.resetAtMs > now ? `\nresetAtMs=${usage.resetAtMs}` : ''));
+      }
     } else if (!member.usable || member.paused) {
       throw new Error('No subscription account is available');
     }
@@ -1026,14 +1044,21 @@ export async function acquirePluginEngineAccount(
     accountDir,
     pinned,
     assertDispatchable() {
-      assertCurrent();
-      const account = effectivePluginEnginePool(engineKey).accounts.find(entry => entry.id === selected);
-      if (account?.paused) throw new Error('The task subscription account is disabled; retry to switch accounts');
+      assertOwner(state);
+      const latestPool = effectivePluginEnginePool(engineKey);
+      const account = latestPool.accounts.find(entry => entry.id === selected);
+      if (options.stayOnProvider && (!account || account.paused || accountSuffix(latestPool, selected) !== ref.suffix))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (!account) throw new Error('Subscription account was disconnected');
+      if (account.paused) throw new Error('The task subscription account is disabled; retry to switch accounts');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === selected))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       const snapshot = state.status.get(key);
-      if (account?.reloginIdentity && !signedInFor(snapshot, account))
+      if (account.reloginIdentity && !signedInFor(snapshot, account))
         throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      if (options.stayOnProvider && snapshot && !snapshot.failed
+        && (!offersModel(snapshot, model) || needsVerification(snapshot)))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     },
     observeFailure(error, failedModel, phase) {
       try { assertCurrent(); } catch { return false; }
@@ -1133,6 +1158,38 @@ export async function canSwitchPluginEngineAccount(
   try {
     await acquirePluginEngineAccount(pluginEngineProviderId(ref.engineKey, targetSuffix),
       model, [], { resuming: false, dryRun: true, exclude: new Set([binding.accountId]) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a shared guest plugin engine task whose bound account cannot resume can move to another
+ * healthy account within the share's published provider (never into private taken-out providers).
+ */
+export async function canSwitchHostedPluginEngineAccount(
+  providerId: string,
+  sessionId: string,
+  model: string | undefined,
+  nativeSessionId?: string,
+): Promise<boolean> {
+  const ref = parsePluginEngineProviderId(providerId);
+  if (!ref || ref.suffix !== null || !pluginEngineHasAccountPool(ref.engineKey)) return false;
+  const binding = readPluginEngineTaskAccount(ref.engineKey, sessionId, nativeSessionId)
+    ?? (nativeSessionId ? { accountId: 'default' } : undefined);
+  if (!binding) return false;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const published = providerAccounts(pool, ref.suffix);
+  const inPublished = published.some(account => account.id === binding.accountId);
+  const minimum = inPublished ? 2 : 1;
+  if (published.length < minimum) return false;
+  try {
+    await acquirePluginEngineAccount(ref.providerId, model, [], {
+      resuming: false,
+      dryRun: true,
+      exclude: new Set([binding.accountId]),
+    });
     return true;
   } catch {
     return false;

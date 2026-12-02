@@ -216,7 +216,7 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   提供对应的设置开关；能力表如实报告 `pdf: false`、`rawProtocol: false`，需要时告知用户可
   改用专用浏览器，由用户决定。大文件上传走分块，不依赖调试接口。新增权限不得改变 Chrome 的
   安装提示（`<all_urls>` 可加，`tabGroups` 只能做可选权限）。Agent 操作的页面显示红光边框与「Cindy 正在自动操作此页面」
-  标签，保持到最后一次动作后约 20 秒。新增 id 或新增 `pageControl` 视为权限变多，删减视为收权。
+  标签，保持到最后一次动作后约 20 秒；带任务归属时标签提供「查看任务」链接，点击可跳回 Cindy 中正在操作该页的任务。新增 id 或新增 `pageControl` 视为权限变多，删减视为收权。
 - 无配置的布尔能力只接受字面量 `true`：`notify`、`badge`、`confirm`、`form`、`fs`、`library`、
   `sessionContext`、`pick`、`workspace`。不用就省略，写 `false` 是无效清单。
 - `card: {}` 与 `agent: {}` 分别表示基础卡片能力和由真实用户点击触发 Agent 回合；
@@ -572,10 +572,12 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   调用 `ghost_market_install` 安装选定的缺失插件，用户在「迁移助理」中选择并确认的
   市场插件（[新电脑设置](../product-rules/new-device-setup-migration.md)），或服务端为当前
   owner 下发 `defaultInstall`。安装成功默认启用。
-- **后台更新不降级**：市场按客户端兼容性筛选出的 `currentRelease` 可能比已装版本旧，
-  release ID 不同不代表版本更高。普通市场更新、自定义来源更新、默认下发接管和种子交还
-  商店时，按实际已装 manifest 的 SemVer 比较；候选更旧则保留当前安装与账本，不下载覆盖。
-  同版本修复和显式安装沿用既有流程；非 SemVer 历史版本保留原有判法，不猜测大小。
+- **市场更新不降级**：市场按客户端兼容性筛选或线上回退返回的 `currentRelease` 可能比已装版本旧，
+  release ID 不同不代表版本更高。官方市场与自定义来源的状态投影、批量更新、已批准实例的同源显式更新、
+  后台自动更新、默认下发接管和种子交还商店时，按实际已装 manifest 的 SemVer 比较；候选更旧则投影为
+  `installed`（不展示更新提示、不进入「全部更新」），并保留当前安装与账本、拒绝同源覆盖降级。
+  显式换源替换（`conflict`／自定义来源 `sourceSwitch`）、未批准回执恢复、同版本修复与非 SemVer
+  历史版本沿用既有流程，不猜测大小。
   实现与回归见 `main/plugin-market/service.ts`、`__tests__/service.test.ts` 与
   `__tests__/service-custom-sources.test.ts`（均在 `apps/desktop/src/` 下）。
 - **安装／更新确认**（`shared/ghostInstallConsent.ts` 判据，`main/cindy-brain/ghostInstallConsent.ts`

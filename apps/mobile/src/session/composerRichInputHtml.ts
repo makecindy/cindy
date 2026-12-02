@@ -124,6 +124,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   let documentId = 0;
   let composing = false;
   let lastSignature = '';
+  let lastSelection = null;
   let pasteRequestSequence = 0;
   const pasteMarkers = new Map();
   const CARET_ANCHOR = '\\u200B';
@@ -133,6 +134,10 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   const SUPPORTED_PASTED_IMAGE_MIME_TYPES = new Set(${JSON.stringify(SUPPORTED_PASTED_IMAGE_MIME_TYPES)});
 
   const post = (payload) => {
+    // Native clears its atom selection when accepting a document, even when
+    // its text is unchanged (Send snapshots). Allow the next selection through.
+    if (payload.type === 'change' || payload.type === 'snapshot' || payload.type === 'hidden-snapshot'
+      || payload.type === 'focus' || payload.type === 'blur') lastSelection = null;
     if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(payload));
   };
   const isCaretAnchor = (node) =>
@@ -190,6 +195,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     composing = false;
     applying = true;
     reportUserSelection = false;
+    lastSelection = null;
     // Android WebView 85 lacks the modern child-replacement API; use legacy DOM primitives.
     const fragment = document.createDocumentFragment();
     flattenDomNodes(documentValue.nodes).forEach((node) => fragment.appendChild(node));
@@ -293,9 +299,17 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     if (!selection || !selection.rangeCount) return;
     const range = selection.getRangeAt(0);
     if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
-    post({ type: 'selection', documentId,
-      before: prefixAt(range.startContainer, range.startOffset),
-      through: prefixAt(range.endContainer, range.endOffset) });
+    const before = prefixAt(range.startContainer, range.startOffset);
+    // Typing normally has a collapsed caret: both endpoints share one prefix.
+    const through = range.startContainer === range.endContainer && range.startOffset === range.endOffset
+      ? before : prefixAt(range.endContainer, range.endOffset);
+    // input and selectionchange can describe the same selection. Compare the
+    // measured values, not DOM positions: edits can keep a node/offset in place.
+    if (lastSelection && lastSelection.documentId === documentId
+      && lastSelection.before.textLength === before.textLength && lastSelection.before.atomCount === before.atomCount
+      && lastSelection.through.textLength === through.textLength && lastSelection.through.atomCount === through.atomCount) return;
+    lastSelection = { type: 'selection', documentId, before, through };
+    post(lastSelection);
   };
   document.addEventListener('selectionchange', reportSelection);
   ['touchstart', 'mousedown', 'keydown', 'input'].forEach((name) => {

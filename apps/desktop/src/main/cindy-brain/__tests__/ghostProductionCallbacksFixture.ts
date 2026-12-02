@@ -12,6 +12,8 @@ import { clearStalePluginPageActivityOnKeyChange } from '../pluginSessionInstall
 import {
   parsePluginStoragePart,
   parsePluginInstallRelId,
+  isValidPluginInstallRelId,
+  pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
@@ -38,6 +40,8 @@ const productionIdentityDeps = {
   setPluginEnabled,
   parsePluginStoragePart,
   parsePluginInstallRelId,
+  isValidPluginInstallRelId,
+  pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
@@ -60,6 +64,8 @@ const productionIdentityDeps = {
   getPluginSessionCleanupKey: (): string | undefined => undefined,
   getPluginSessionInstallationKey: (): string | undefined => undefined,
   pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
+  // Broadcast refreshes the default-on snapshot the request path reads.
+  setRuntimePluginDefaultsFrom: (): void => {},
 };
 
 /**

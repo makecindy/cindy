@@ -11,6 +11,7 @@ import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistor
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
+import { pluginEngineFailureCause } from '../../plugin-engine-accounts/runtime.js';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLimitUsage } from '../../../shared/remoteAgentLimits.js';
 /**
  * 远程 Agent 运行服务(被控端：提供 Agent 登录、订阅与供应商的电脑)。
@@ -319,7 +320,12 @@ export interface RemoteAgentHostDeps {
    */
   groupRelay?: RemoteAgentGroupRelayDeps;
   /** Owner-side probe only: another account inside this exact shared provider can accept the task. */
-  canSwitchLocalAccount?(input: { providerId: string; hostSessionId: string; model: string }): Promise<boolean>;
+  canSwitchLocalAccount?(input: {
+    providerId: string;
+    hostSessionId: string;
+    model: string;
+    nativeSessionId?: string;
+  }): Promise<boolean>;
   groupContinuity?(): boolean;
   /** Group owner chooses an executor; executor accepts a bounded grant from its authenticated owner peer. */
   directGuestExecution?: {
@@ -581,6 +587,11 @@ interface Run {
    * 运行中失败时可以发凭证。
    */
   acceptsGroupSwitch?: boolean;
+  /**
+   * 直连分享的插件引擎任务：不进入供应商组，但在续接因原绑定账号不可用失败且同分享来源下另有健康账号时，
+   * 可下发一次性交接重开凭证，由受邀端交接上下文后新开会话。
+   */
+  pluginAccountSwitch?: boolean;
   /** 本机是组所在电脑、组选中了本机这一台来运行受邀者的任务：计入本机这一台的负载。 */
   groupLoad?: GroupRelayLoad;
   /**
@@ -682,6 +693,22 @@ function isAccountFailure(failure: RelayRunFailure): boolean {
 function isAccountSendFailure(failure: RemoteAgentErrorInfo): boolean {
   return isAccountUsageLimitError(failure) || failure.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
     || failure.message.startsWith('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]');
+}
+
+function isPluginAccountFailure(failure: RelayRunFailure): boolean {
+  return isAccountFailure(failure) || failure.message?.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]') === true;
+}
+
+function pluginAccountSendFailureOf(error: unknown, info: RemoteAgentErrorInfo): RelayRunFailure | null {
+  if (isAccountSendFailure(info)
+    || info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+    || info.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) {
+    return info;
+  }
+  const cause = pluginEngineFailureCause(error);
+  if (cause === error) return null;
+  const signals = providerGroupFailureSignals(cause);
+  return isAccountFailure(signals) ? signals : null;
 }
 
 /** 本机侧的任务 id：控制端设备 + 控制端任务 id 派生，避免与本机自己的任务撞 id。 */
@@ -2044,7 +2071,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       status = 'ok';
     } catch (error) {
       if (await relayAfterLocalStartFailure(run, payload, error)) return;
-      if (run.groupResumed && run.providerId) {
+      if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
         await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
       }
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
@@ -2061,9 +2088,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
    * 前面)。受邀者那边据此交接后作为全新任务重新打开，组换一台；不发凭证时受邀者照原来看到启动失败。
    */
   async function offerSwitchAfterResumeFailure(run: Run, member: GroupRelayMember, error: unknown, model: string): Promise<void> {
-    if (!run.acceptsGroupSwitch || run.closing) return;
+    if ((!run.acceptsGroupSwitch && !run.pluginAccountSwitch) || run.closing) return;
     const stopped = error instanceof AgentStartupStoppedError || error instanceof AgentNotAuthenticatedError;
-    const token = await groupSwitchOfferFor(run, member, providerGroupFailureSignals(error), model, 'start', stopped).catch(() => null);
+    const failureInput = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? pluginEngineFailureCause(error) : error;
+    const token = await groupSwitchOfferFor(run, member, providerGroupFailureSignals(failureInput), model, 'start', stopped).catch(() => null);
     if (token && !run.closing) append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: token } });
   }
 
@@ -2162,7 +2190,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           append(run, { t: 'event', event });
           continue;
         }
-        if (failure && isAccountFailure(failure)) {
+        if (failure && (isAccountFailure(failure) || (run.pluginAccountSwitch && isPluginAccountFailure(failure)))) {
           groupTurnFailed = true;
           await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), failure, handle.model, () => {
             append(run, { t: 'event', event });
@@ -2178,6 +2206,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               .catch(() => null);
             if (run.closing) break;
             if (token) append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: token } });
+          } else if (isProductTurnDoneEvent(event)) {
+            noteGroupSwitchTurnEnded(run, groupTurnFailed || !!run.accountFailure);
+            groupTurnFailed = false;
+          }
+        } else if (run.pluginAccountSwitch) {
+          if (failure) {
+            groupTurnFailed = true;
           } else if (isProductTurnDoneEvent(event)) {
             noteGroupSwitchTurnEnded(run, groupTurnFailed || !!run.accountFailure);
             groupTurnFailed = false;
@@ -2441,7 +2476,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (outcome === 'issued') deps.log?.info('remote agent group switch decision', details);
       else deps.log?.warn('remote agent group switch decision', details);
     };
-    if (!relayDeps || !run.providerId || !run.hostSessionId) {
+    const isPlugin = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
+    const acceptsSwitch = isPlugin ? run.pluginAccountSwitch === true : run.acceptsGroupSwitch === true;
+    if ((!isPlugin && !relayDeps) || !run.providerId || !run.hostSessionId) {
       logDecision('not-issued', 'not-group-routed');
       return null;
     }
@@ -2450,22 +2487,32 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // Reuse the guest/task switch token and round budget; never move an old native ID.
     const round = groupSwitchRounds.get(key(run.controller, run.hostSessionId));
     let unavailableReason: string | undefined;
-    if (!run.acceptsGroupSwitch) unavailableReason = 'not-accepted';
+    if (!acceptsSwitch) unavailableReason = 'not-accepted';
     else if (member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && !deps.canSwitchLocalAccount) unavailableReason = 'blocked';
     else if (round && now() - round.at <= GROUP_SWITCH_ROUND_MS && round.tried.has(member.memberKey)) unavailableReason = 'already-tried';
-    if (localAccountRecovery && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && run.acceptsGroupSwitch
-      && deps.canSwitchLocalAccount && decision.action === 'switch'
-      && (decision.cause === 'usage-limit' || decision.cause === 'auth')
+    const localAccountFailureCause = decision.action === 'switch'
+      && (decision.cause === 'usage-limit'
+        || decision.cause === 'auth'
+        || failureDescription.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    if (localAccountRecovery && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && acceptsSwitch
+      && deps.canSwitchLocalAccount && localAccountFailureCause
       && (!round || now() - round.at > GROUP_SWITCH_ROUND_MS || !round.tried.has(member.memberKey))) {
       const sendCallId = run.lastSendCallId;
       const authorizedModel = run.authorizedModel;
       const providerId = run.providerId;
+      const nativeSessionId = run.resumeSessionId
+        ?? (run.handle?.id && run.handle.id !== '<pending>' && run.handle.id !== '<failed>' ? run.handle.id : undefined);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let probeTimedOut = false;
       let available = false;
       try {
         available = await Promise.race([
-          deps.canSwitchLocalAccount({ providerId: run.providerId, hostSessionId: run.hostSessionId, model }),
+          deps.canSwitchLocalAccount({
+            providerId: run.providerId,
+            hostSessionId: run.hostSessionId,
+            model,
+            ...(isPlugin && nativeSessionId ? { nativeSessionId } : {}),
+          }),
           new Promise<false>(resolve => {
             timer = setTimeout(() => { probeTimedOut = true; resolve(false); }, 2_000);
           }),
@@ -2474,10 +2521,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       finally { if (timer) clearTimeout(timer); }
       // A stopped/replaced turn cannot issue a late token or consume the new
       // turn's local handoff. Model changes likewise invalidate the old probe.
+      const routeStillAllowed = isPlugin
+        ? deps.pluginEngines?.isOffered(run.providerId, run.controller, model) === true
+        : deps.providerAccess?.isAllowed(run.providerId, run.controller, model, run.sessionId) === true;
       if (run.closing || run.abortRequested || run.lastSendCallId !== sendCallId
         || run.authorizedModel !== authorizedModel || run.providerId !== providerId
         || !deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller)
-        || !deps.providerAccess?.isAllowed(run.providerId, run.controller, model, run.sessionId)) {
+        || !routeStillAllowed) {
         logDecision('not-issued', 'probe-invalidated');
         return null;
       }
@@ -2488,6 +2538,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return issueGroupSwitchToken(run, exclude);
       }
       unavailableReason = probeTimedOut ? 'probe-timeout' : 'blocked';
+    }
+    if (isPlugin || !relayDeps) {
+      logDecision('not-issued', !acceptsSwitch ? 'not-accepted'
+        : decision.action === 'switch' ? (unavailableReason ?? 'blocked') : 'failure-not-switchable', unavailableReason);
+      return null;
     }
     const canSwitch = phase === 'start'
       ? relayDeps.noteStartFailure(run.providerId, member, failure.message ?? '', model)
@@ -2543,7 +2598,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const pending = { delivery: Promise.resolve(), deliver };
     run.accountFailure = pending;
     pending.delivery = Promise.resolve().then(async () => {
-      const token = run.relay || run.acceptsGroupSwitch || run.groupLoad
+      const token = run.relay || run.acceptsGroupSwitch || run.groupLoad || run.pluginAccountSwitch
         ? await groupSwitchOfferFor(run, member, failure, model).catch(() => null)
         : null;
       if (run.closing || run.accountFailure !== pending) return;
@@ -3338,7 +3393,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const info = remoteAgentErrorInfo(error);
       if (error instanceof TurnDispatchRejectedError) info.code = error.code;
       if (method === 'send' && run.lastSendCallId === callId) {
-        const accountFailure = run.accountFailure !== undefined || isAccountSendFailure(info);
+        const pluginSendFailure = run.pluginAccountSwitch ? pluginAccountSendFailureOf(error, info) : null;
+        const sendFailure = isAccountSendFailure(info) ? info : pluginSendFailure;
+        const accountFailure = run.accountFailure !== undefined || sendFailure !== null;
         const previous = info.code === 'TURN_DISPATCH_REJECTED' && !accountFailure && !run.closing
           ? run.terminalOwnership?.rejectSend(callId) : undefined;
         if (previous) {
@@ -3348,8 +3405,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.activeTurn = false;
         }
         if (run.accountFailure) await run.accountFailure.delivery;
-        else if (isAccountSendFailure(info)) {
-          await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), info, handle?.model ?? run.authorizedModel ?? '');
+        else if (sendFailure) {
+          await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), sendFailure, handle?.model ?? run.authorizedModel ?? '');
         }
       }
       append(run, { t: 'result', callId, ok: false, error: info });
@@ -4235,6 +4292,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const groupRouted = !pluginEngine && controllerTrust === 'guest' && !relayKey && !payload.groupAssigned
           && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId)
           && !!deps.groupRelay;
+        // 直连分享的插件引擎不入供应商组，但支持同来源多账号失效时受控交接重开新会话。
+        const pluginGuestAccountRecovery = pluginEngine && controllerTrust === 'guest' && !relayKey
+          && !payload.groupAssigned
+          && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId);
         if (payload.requireGroupSwitchToken && (!groupRouted || payload.options.resumeSessionId)) {
           fail('REMOTE_AGENT_INVALID', 'this standby task cannot be handed off on this computer');
         }
@@ -4307,6 +4368,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               const { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount } = plan;
               relayTo = { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount };
             }
+          }
+        } else if (pluginGuestAccountRecovery && !payload.options.resumeSessionId && payload.groupSwitchToken) {
+          // Consume the one-time local-account handoff token on the fresh plugin engine reopen.
+          const hostSessionId = hostSessionIdFor(controller, payload.sessionId);
+          const entry = groupSwitchTokens.get(payload.groupSwitchToken);
+          if (entry && entry.controller === controller && entry.hostSessionId === hostSessionId) {
+            groupSwitchTokens.delete(payload.groupSwitchToken);
           }
         }
         if (!relayTo && !pluginEngine && !deps.isAgentAvailable(builtinKindOf(request.agentKind))) {
@@ -4405,6 +4473,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           pushParts: new Map(),
           ...(providerId ? { providerId } : {}),
           ...(groupRouted && payload.acceptsGroupSwitch === true ? { acceptsGroupSwitch: true } : {}),
+          ...(pluginGuestAccountRecovery && payload.acceptsGroupSwitch === true ? { pluginAccountSwitch: true } : {}),
           ...(reserved && !relayTo ? { groupLoad: reserved } : {}),
         };
         runs.set(key(controller, request.runId), run);

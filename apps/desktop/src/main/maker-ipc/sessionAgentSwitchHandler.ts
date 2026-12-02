@@ -71,6 +71,7 @@ import {
   makerToDbAgentKind,
   makerToDbEngineKind,
   normalizeDbAgentKind,
+  normalizeDbEngineKind,
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
@@ -795,6 +796,7 @@ export async function relocateForFreshStart(
     | 'readOwnerGeneration'
     | 'applyResumeFallbackAtomically'
     | 'describeAgentDevice'
+    | 'describePluginEngine'
     | 'log'
   >,
   params: {
@@ -815,20 +817,27 @@ export async function relocateForFreshStart(
   const { sessionId, agentDeviceId, providerId } = params;
   const row = await deps.getSessionRow(sessionId);
   if (!row || row.status === 'deleted') throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
-  if (!row.model) throwIpcError('PRECONDITION_FAILED', `Session ${sessionId} has no model to relocate`);
-  if (row.agentKind === 'acp') throwIpcError('PRECONDITION_FAILED', 'tasks running on a plugin engine run on this computer only');
-  const model = row.model;
-  const dbKind = normalizeDbAgentKind(row.agentKind);
+  const pluginEngine = isPluginEngineKind(row.agentKind);
+  if (pluginEngine && !params.sharedRelocation) {
+    throwIpcError('PRECONDITION_FAILED', 'tasks running on a plugin engine run on this computer only');
+  }
+  if (!row.model && !pluginEngine) throwIpcError('PRECONDITION_FAILED', `Session ${sessionId} has no model to relocate`);
+  const model = row.model ?? '';
+  const dbKind: DbEngineKind = normalizeDbEngineKind(row.agentKind);
+  const pluginEngineName = dbKind === 'acp' ? deps.describePluginEngine?.(providerId ?? row.providerId) ?? undefined : undefined;
+  const engineLabel = pluginEngineName ?? agentEngineLabel(dbKind);
   const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
   const source = await deps.listMessagesForHandoff(sessionId);
   const handoffOptions: BuildHandoffOptions = {
-    fromLabel: `${agentEngineLabel(dbKind)} (on a different computer)`,
-    toLabel: agentEngineLabel(dbKind),
+    fromLabel: `${engineLabel} (on a different computer)`,
+    toLabel: engineLabel,
     sessionId,
     reason: 'agent-switch',
-    targetContextWindow: await deps.resolveHandoffWindow?.({
-      sessionId, agent: dbToMakerAgentKind(dbKind), model, providerId, agentDeviceId,
-    }),
+    targetContextWindow: dbKind === 'acp'
+      ? null
+      : await deps.resolveHandoffWindow?.({
+          sessionId, agent: dbToMakerAgentKind(dbKind), model, providerId, agentDeviceId,
+        }),
     ...(await switchCompanionRecall(deps, sessionId)),
   };
   const full = buildHandoff(source, handoffOptions);
@@ -842,7 +851,7 @@ export async function relocateForFreshStart(
     }
   };
   let nativeId: string | null = null;
-  if (!params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
+  if (dbKind !== 'acp' && !params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
     try {
       nativeId = await deps.relocateNativeHistory({ sessionId, kind: dbToMakerAgentKind(dbKind),
         nativeId: row.sdkSessionId, workingDir: row.workingDir, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
@@ -862,8 +871,8 @@ export async function relocateForFreshStart(
   const boundaryContent: AgentSwitchBoundaryContent = {
     fromAgentKind: dbKind,
     toAgentKind: dbKind,
-    fromModel: row.model,
-    toModel: row.model,
+    fromModel: model,
+    toModel: model,
     fromProviderId,
     toProviderId: providerId,
     fromSdkSessionId: row.sdkSessionId,
@@ -876,6 +885,7 @@ export async function relocateForFreshStart(
     toAgentDeviceId: agentDeviceId,
     fromAgentDeviceName: params.sharedRelocation ? null : deps.describeAgentDevice?.(fromAgentDeviceId) ?? null,
     toAgentDeviceName: params.sharedRelocation ? null : deps.describeAgentDevice?.(agentDeviceId) ?? null,
+    ...(pluginEngineName ? { fromEngineName: pluginEngineName, toEngineName: pluginEngineName } : {}),
     attribution: relocationAttribution,
   };
   const deferred = params.sharedRelocation === true && params.deferSharedCommit === true;
@@ -897,7 +907,7 @@ export async function relocateForFreshStart(
         reason: relocationAttribution.reason,
         from: {
           agentKind: dbToMakerEngineKind(dbKind),
-          model: row.model,
+          model,
           providerId: fromProviderId,
           agentDeviceId: fromAgentDeviceId,
         },

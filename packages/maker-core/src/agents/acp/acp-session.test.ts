@@ -648,6 +648,35 @@ describe('AcpSession turns', () => {
     await session.close();
   });
 
+  // Tier 1, unit. 2026-12-01 Slack report: agy answered an unlicensed Google account (#3501) with a
+  // lone warning reply, so Cindy settled it as a normal answer with no account guidance and no pool
+  // cooling. The bare warning now fails the turn as an account error; a reply that only quotes the
+  // warning (an agent explaining the error) still settles as an answer.
+  const LICENSE_WARNING = '⚠ You do not have a valid license of this product. Please contact your administrator '
+    + 'to request a license. If you are not an enterprise user and believe you are receiving this message as an '
+    + 'error, please try using the latest version and logging in again. (#3501)';
+  it.each([
+    ['the warning alone', [LICENSE_WARNING], 'error'],
+    ['a reply quoting it', [`Google returned:\n${LICENSE_WARNING}`], 'done'],
+    ['a reply quoting it in a separate message', ['Google returned:', LICENSE_WARNING], 'done'],
+  ] as const)('treats an Antigravity license warning as an account failure (%s)', async (_label, segments, terminal) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    for (const [index, text] of segments.entries()) {
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: `message-${index}`, content: { type: 'text', text } });
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminal));
+    if (terminal === 'error') {
+      expect(events.at(-1)?.data).toMatchObject({
+        isTerminal: true, reason: 'acp-auth-required', message: 'The Google account has no valid license for this product.',
+      });
+    }
+    await session.close();
+  });
+
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -4200,7 +4229,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(seen).toEqual([
       {
         kind: 'ask_user_question',
-        requestId: 'acp-elicitation-1',
+        requestId: expect.stringMatching(/^acp-elicitation-[0-9a-f-]+$/i),
         toolUseId: 'call_ask_1',
         questions: [
           {
@@ -4299,6 +4328,76 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(aborted).toBe(true);
     agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
     await session.close();
+  });
+
+  // Bug #14791: Desktop indexes pending interactions globally by requestId across sessions.
+  // Minimal failing input: two concurrent AcpSession instances each open their first elicitation
+  // and permission request; per-session sequential IDs collided on `acp-elicitation-1` / `acp-permission-1`,
+  // clobbering the first session's resolver and routing its answer to the second session.
+  // Tier: unit.
+  it('assigns globally unique interaction requestIds across concurrent ACP sessions for elicitation and permission', async () => {
+    const agentA = createFakeAgent();
+    const agentB = createFakeAgent();
+    const { session: sessionA } = await open(agentA, { permissionMode: 'ask' });
+    const { session: sessionB } = await open(agentB, { permissionMode: 'ask' });
+
+    const pendingByRequestId = new Map<string, { session: 'A' | 'B'; resolve: (d: InteractionDecision) => void }>();
+    const idsA: string[] = [];
+    const idsB: string[] = [];
+    const attach = (session: typeof sessionA, tag: 'A' | 'B', ids: string[]) => {
+      session.setInteractionResolver((request) => {
+        ids.push(request.requestId);
+        return new Promise<InteractionDecision>((resolve) => {
+          pendingByRequestId.set(request.requestId, { session: tag, resolve });
+        });
+      });
+    };
+    attach(sessionA, 'A', idsA);
+    attach(sessionB, 'B', idsB);
+
+    const schema = {
+      type: 'object',
+      properties: { choice: { type: 'string', title: 'Pick one' } },
+      required: ['choice'],
+    };
+    const elicitA = agentA.requestElicitation({ mode: 'form', requestedSchema: schema });
+    const elicitB = agentB.requestElicitation({ mode: 'form', requestedSchema: schema });
+    await vi.waitFor(() => {
+      expect(idsA).toHaveLength(1);
+      expect(idsB).toHaveLength(1);
+    });
+    expect(idsA[0]).toMatch(/^acp-elicitation-/);
+    expect(idsB[0]).toMatch(/^acp-elicitation-/);
+    expect(idsA[0]).not.toBe(idsB[0]);
+    expect(pendingByRequestId.size).toBe(2);
+
+    pendingByRequestId.get(idsA[0]!)!.resolve({ kind: 'ask_user_question', answers: { choice: 'from-A' } });
+    pendingByRequestId.get(idsB[0]!)!.resolve({ kind: 'ask_user_question', answers: { choice: 'from-B' } });
+    expect(await elicitA).toMatchObject({ result: { action: 'accept', content: { choice: 'from-A' } } });
+    expect(await elicitB).toMatchObject({ result: { action: 'accept', content: { choice: 'from-B' } } });
+
+    const permA = agentA.requestPermission({
+      toolCall: { toolCallId: 'call-1', title: 'Write A', kind: 'edit' },
+      options: PERMISSION_OPTIONS,
+    });
+    const permB = agentB.requestPermission({
+      toolCall: { toolCallId: 'call-1', title: 'Write B', kind: 'edit' },
+      options: PERMISSION_OPTIONS,
+    });
+    await vi.waitFor(() => {
+      expect(idsA).toHaveLength(2);
+      expect(idsB).toHaveLength(2);
+    });
+    expect(idsA[1]).toMatch(/^acp-permission-/);
+    expect(idsB[1]).toMatch(/^acp-permission-/);
+    expect(idsA[1]).not.toBe(idsB[1]);
+
+    pendingByRequestId.get(idsA[1]!)!.resolve({ kind: 'permission', behavior: 'allow' });
+    pendingByRequestId.get(idsB[1]!)!.resolve({ kind: 'permission', behavior: 'deny', reason: 'no' });
+    expect(await permA).toMatchObject({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(await permB).toMatchObject({ outcome: { outcome: 'selected', optionId: 'no' } });
+
+    await Promise.all([sessionA.close(), sessionB.close()]);
   });
 
   // Rule: ACP `plan` and `plan_update` notifications emit Cindy's standard `update_plan` snapshot tool_use
