@@ -96,7 +96,7 @@ export function buildClaudeSubagentModelGuardHooks(
       try {
         wireModel = claudeSubagentModelWithContextWindow(
           modelToRewrite,
-          resolveContextWindow(normalizeClaudeSubagentModel(modelToRewrite)),
+          resolveContextWindow(modelToRewrite),
         );
       } catch {
         // Context metadata is advisory; an unavailable live resolver must not

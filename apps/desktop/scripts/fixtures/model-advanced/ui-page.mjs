@@ -36,6 +36,10 @@ export default {
       const btnMax = page.locator(`[data-context-limit-preset="${max}"]`);
       if (await btnDefault.getAttribute('aria-pressed') !== 'true') throw Error('Default preset is not active');
       if (await btnMid.count() !== 1 || await btnMax.count() !== 1) throw Error('Mid / Max presets missing');
+      const contextInput = section.getByRole('textbox', { name: await ui.t('settings.providers.models.advanced.contextLimitAria') });
+      await contextInput.fill('600000');
+      await btnDefault.click();
+      if (await contextInput.inputValue() !== first) throw Error('Default preset did not discard the pending input');
       await btnMax.click();
       await page.waitForFunction((target) => document.querySelector(`[data-context-limit-preset="${target}"]`)?.getAttribute('aria-pressed') === 'true', max);
       await ui.capture(`${ui.case}-section-max`, { locator: section });

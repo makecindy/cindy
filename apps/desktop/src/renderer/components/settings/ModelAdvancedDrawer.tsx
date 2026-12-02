@@ -976,7 +976,10 @@ export function ModelAdvancedDrawer({
                       )}
                     >
                       {contextTarget && (
-                        <>
+                        <div className="contents" onBlur={(event) => {
+                          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                          commitCtxDraft();
+                        }}>
                           {localConfigurationBlocked && <p className="text-12 text-[var(--text-secondary)]">{t('settings.providers.llamacpp.ownedElsewhere')}</p>}
                           {supportsMillionContext && (
                             <div className="mt-2 flex gap-2">
@@ -1042,10 +1045,10 @@ export function ModelAdvancedDrawer({
                                   ctxDirtyRef.current = true;
                                   setCtxDraft(event.target.value);
                                 }}
-                                onBlur={commitCtxDraft}
                                 onKeyDown={(event) => {
                                   if (event.key === 'Enter') {
                                     event.preventDefault();
+                                    commitCtxDraft();
                                     event.currentTarget.blur();
                                   }
                                 }}
@@ -1096,7 +1099,7 @@ export function ModelAdvancedDrawer({
                               {t('settings.providers.models.advanced.contextLimitOverWindow')}
                             </p>
                           )}
-                        </>
+                        </div>
                       )}
                       {ctx.compaction && (
                         <ModelCompactionSettings policy={ctx.compaction}
