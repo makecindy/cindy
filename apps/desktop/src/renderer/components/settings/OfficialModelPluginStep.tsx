@@ -68,7 +68,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
   }, [item, owner, identity, reload]);
   const detail = result?.identity === identity ? result.detail : undefined;
   const title = t('settings.ghosts.detail.settingsTitle', { name: detail?.name ?? item.name });
-  const description = detail?.description ?? item.description;
+  const description = detail ? detail.description : item.description;
   const installed = detail?.installState === 'installed' || detail?.installState === 'update-available';
   const ghost = installed ? local : undefined;
   const approved = ghost?.approval.state === 'approved' && !ghost.retirement;

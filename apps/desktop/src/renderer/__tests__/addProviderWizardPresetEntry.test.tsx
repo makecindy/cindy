@@ -830,12 +830,12 @@ describe('AddProviderWizard — preset 直达', () => {
   });
 
   // A successful detail read can replace cached text while the selected step stays mounted.
-  it('shows reviewed plugin metadata immediately on the configuration step', async () => {
+  it.each(['Updated description', null])('shows reviewed plugin metadata with description %s', async description => {
     const cached = { name: 'Listed engine', description: 'Listed description', ghostId: 'engine', pluginId: 'official-engine' };
     const officialModelPlugins = vi.fn().mockResolvedValue({
       items: [cached], officialIds: [cached.pluginId], totalOfficial: 1, nextCursor: null,
     });
-    const detail = vi.fn().mockResolvedValue({ ...cached, name: 'Renamed engine', description: 'Updated description',
+    const detail = vi.fn().mockResolvedValue({ ...cached, name: 'Renamed engine', description,
       scope: 'public', sourceType: 'server', publisherKind: 'official', installState: 'not-installed',
       manifest: { harnesses: [{ protocol: 'acp' }] } });
     Object.assign(window.electronAPI, { pluginMarket: { officialModelPlugins, detail,
@@ -844,7 +844,7 @@ describe('AddProviderWizard — preset 直达', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Listed engine/ }));
     await screen.findByRole('button', { name: 'settings.providers.wizard.installAndConfigure' });
     expect(screen.getByRole('heading', { name: 'Renamed engine' })).toBeTruthy();
-    expect(screen.getByText('Updated description')).toBeTruthy();
+    if (description) expect(screen.getByText(description)).toBeTruthy();
     expect(screen.queryByText('Listed description')).toBeNull();
     expect(detail).toHaveBeenCalledTimes(1);
   });
