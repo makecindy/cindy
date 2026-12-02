@@ -37,7 +37,6 @@ import type { BotGroupMemberView } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
 import {
   ambiguousBotGroupMentionLabels,
-  filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
   insertBotGroupMention,
   botGroupReplyMention,
@@ -46,7 +45,7 @@ import {
   type BotGroupTrackedMention,
 } from './botGroupMentions';
 import {
-  botGroupMentionMemberOptions,
+  botGroupMentionOptions,
   type BotGroupMentionOption as MentionOption,
   chatGroupMentionRoster,
   isActiveBotGroupMember,
@@ -58,7 +57,6 @@ const mentionHintKeys = {
   all: 'bots.groupChat.mention.allHint',
   allBots: 'bots.groupChat.mention.allBotsHint',
   buddy: 'bots.groupChat.server.settings.teammateTag',
-  yourBuddy: 'bots.groupChat.server.settings.yourTeammate',
   owner: 'bots.groupChat.server.settings.owner',
   admin: 'bots.groupChat.server.settings.admin',
 } as const;
@@ -130,14 +128,10 @@ export function useBotGroupMentionPicker({
   const queryText = query?.query;
   const options = useMemo<MentionOption[]>(() => {
     if (queryText === undefined || activeMembers.length === 0) return [];
-    const everyone: MentionOption[] =
-      allowMentionAll && filterBotGroupMentionCandidates(queryText, [{ name: allLabel }]).length > 0
-        ? [{ kind: 'all', label: allLabel }]
-        : [];
-    const people = botGroupMentionMemberOptions(searchMembers(queryText));
-    const allBots: MentionOption[] = allowMentionAllBots && filterBotGroupMentionCandidates(queryText, [{ name: allBotsLabel }]).length
-      ? [{ kind: 'allBots', label: allBotsLabel }] : [];
-    return [...everyone, ...allBots, ...people];
+    return botGroupMentionOptions(searchMembers(queryText), queryText, {
+      allBots: allowMentionAllBots ? allBotsLabel : undefined,
+      all: allowMentionAll ? allLabel : undefined,
+    });
   }, [activeMembers.length, allLabel, allBotsLabel, allowMentionAll, allowMentionAllBots, queryText, searchMembers]);
   const open = query !== null && options.length > 0 && dismissedStart !== query.start;
   const activeIndex = Math.min(highlight, Math.max(0, options.length - 1));
@@ -313,8 +307,8 @@ export function useBotGroupMentionPicker({
       {options.map((option, index) => {
         const hint = option.kind === 'member' ? option.badge : option.kind;
         return <Fragment key={option.kind !== 'member' ? option.kind : option.member.botId}>
-          {option.kind === 'member' && option.dividerBefore && (
-            <hr aria-hidden="true" className="mx-1 my-0.5 shrink-0 border-0 border-t border-[var(--cmd-palette-border)]" />
+          {option.dividerBefore && (
+            <hr aria-hidden="true" className="mx-1 my-1.5 shrink-0 border-0 border-t border-[var(--cmd-palette-border)]" />
           )}
           <div
             id={`${listboxId}-${index}`}

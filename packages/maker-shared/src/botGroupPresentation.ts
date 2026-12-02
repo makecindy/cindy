@@ -6,6 +6,7 @@
 import { deviceDisplayName, type DeviceNameSource } from './deviceList.js';
 import { RichAnswerStream, splitRichAnswer, richMarkdown, richString, richLabel, richResolvedValues, richChart, richOptions, richCalculationUnavailable } from './richAnswer.js';
 import { readBotGroupProcessCard } from './botGroupProcess.js';
+import { filterBotGroupMentionCandidates } from './botGroupMentions.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
@@ -109,30 +110,33 @@ export function chatGroupMentionRoster(
 
 /** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
 export function botGroupMentionMemberRoleBadge(
-  member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'isOwned' | 'role'>,
-): 'owner' | 'admin' | 'buddy' | 'yourBuddy' | null {
-  if (member.assistant) return 'buddy';
-  if (member.actorKind === 'bot') return member.isOwned ? 'yourBuddy' : 'buddy';
+  member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
+): 'owner' | 'admin' | 'buddy' | null {
+  if (member.assistant || member.actorKind === 'bot') return 'buddy';
   return member.role === 'owner' || member.role === 'admin' ? member.role : null;
 }
 
-type MentionMemberOption = {
-  kind: 'member';
-  label: string;
-  member: BotGroupMemberView;
-  badge?: ReturnType<typeof botGroupMentionMemberRoleBadge>;
-  dividerBefore?: boolean;
-};
+export type BotGroupMentionOption = { label: string; dividerBefore?: boolean } & (
+  | { kind: 'all' | 'allBots' }
+  | { kind: 'member'; member: BotGroupMemberView; badge?: ReturnType<typeof botGroupMentionMemberRoleBadge> }
+);
 
-export type BotGroupMentionOption = { kind: 'all' | 'allBots'; label: string } | MentionMemberOption;
-
-/** Search ranks exact, prefix and phonetic matches. Keep that rank within each visible section. */
-export function botGroupMentionMemberOptions(matches: readonly BotGroupMemberView[]): MentionMemberOption[] {
-  const buddies: MentionMemberOption[] = [];
-  const others: MentionMemberOption[] = [];
+/** Each section starts with its permitted broadcast, followed by members in search order. */
+export function botGroupMentionOptions(
+  matches: readonly BotGroupMemberView[], query: string, broadcasts: { all?: string; allBots?: string },
+): BotGroupMentionOption[] {
+  const buddies: BotGroupMentionOption[] = [];
+  const others: BotGroupMentionOption[] = [];
+  const { allBots, all } = broadcasts;
+  if (allBots && filterBotGroupMentionCandidates(query, [{ name: allBots }]).length) {
+    buddies.push({ kind: 'allBots', label: allBots });
+  }
+  if (all && filterBotGroupMentionCandidates(query, [{ name: all }]).length) {
+    others.push({ kind: 'all', label: all });
+  }
   for (const member of matches) {
     const badge = botGroupMentionMemberRoleBadge(member);
-    const section = badge === 'buddy' || badge === 'yourBuddy' ? buddies : others;
+    const section = badge === 'buddy' ? buddies : others;
     section.push({ kind: 'member', label: member.name, member, badge });
   }
   if (buddies.length && others[0]) others[0].dividerBefore = true;

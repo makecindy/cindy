@@ -1286,14 +1286,20 @@ describe('chat interaction controls', () => {
       mocks.reply.mockResolvedValue({ ok: true, messageId: 'reply' });
       const view = render(<ChatThreadPanel group={{ ...group, members: namesakes, supportsMentionAudiences: true, allowMentionAllBots: true }} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
-      type(input, '@');
+      type(input, '@all');
+      const everyone = 'bots.groupChat.mention.allbots.groupChat.mention.allHint';
+      expect(labels()).toEqual(['bots.groupChat.mention.allBotsbots.groupChat.mention.allBotsHint', everyone]);
+      const divider = () => screen.getByRole('listbox').querySelector('hr');
+      expect(divider()?.nextElementSibling?.textContent).toBe(everyone);
       fireEvent.click(screen.getByRole('option', { name: /bots.groupChat.mention.allBots.*allBotsHint/ }));
       fireEvent.click(screen.getByRole('button', { name: k('sendReply') }));
       await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
       expect(mocks.reply.mock.calls[0]![0].mentions).toEqual({ all: false, allBots: true, botIds: [] });
-      view.rerender(<ChatThreadPanel group={{ ...group, members: namesakes, supportsMentionAudiences: true, allowMentionAllBots: false }} rootId="root" onClose={vi.fn()} />);
-      type(input, '@');
-      expect(labels().some(label => label?.includes('allBots'))).toBe(false);
+      view.rerender(<Tooltip.Provider><ChatThreadPanel group={{ ...group, members: namesakes, supportsMentionAudiences: true, allowMentionAllBots: false }} rootId="root" onClose={vi.fn()} /></Tooltip.Provider>);
+      act(() => input.focus());
+      type(input, '@all');
+      expect(labels()).toEqual([everyone]);
+      expect(divider()).toBeNull();
     });
 
     it('hides @everyone from ordinary members when restricted to managers, while keeping it for owners and admins', () => {
@@ -1490,10 +1496,10 @@ describe('chat interaction controls', () => {
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
       const expectedOrder = [
-        'bots.groupChat.mention.allbots.groupChat.mention.allHint',
         'Kimibots.groupChat.server.settings.teammateTag',
-        '小满bots.groupChat.server.settings.yourTeammate',
+        '小满bots.groupChat.server.settings.teammateTag',
         'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
+        'bots.groupChat.mention.allbots.groupChat.mention.allHint',
         'Mebots.groupChat.server.settings.owner',
         'Kbots.groupChat.server.settings.owner',
         'Timonbots.groupChat.server.settings.admin',

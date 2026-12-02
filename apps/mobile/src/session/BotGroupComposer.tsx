@@ -27,7 +27,6 @@ import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUpl
 import { BOT_GROUP_MESSAGE_MAX_CHARS, type BotGroupMemberView, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import {
   ambiguousBotGroupMentionLabels,
-  filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
   insertBotGroupMention,
   botGroupReplyMention,
@@ -37,7 +36,7 @@ import {
 } from '@cindy/maker-shared/botGroupMentions';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import {
-  botGroupMentionMemberOptions,
+  botGroupMentionOptions,
   type BotGroupMentionOption as MentionOption,
   chatGroupMentionRoster,
   isActiveBotGroupMember,
@@ -84,7 +83,6 @@ const mentionHintKeys = {
   all: 'groupChat.mention.allHint',
   allBots: 'groupChat.mention.allBotsHint',
   buddy: 'groupChat.groupSettings.teammateTag',
-  yourBuddy: 'groupChat.groupSettings.yourTeammate',
   owner: 'groupChat.settings.roles.owner',
   admin: 'groupChat.settings.roles.admin',
 } as const;
@@ -193,13 +191,10 @@ export function BotGroupComposer({
   const queryText = query?.query;
   const options = useMemo<MentionOption[]>(() => {
     if (queryText === undefined || mentionCandidates.length === 0) return [];
-    const everyone: MentionOption[] = allowMentionAll && filterBotGroupMentionCandidates(queryText, [{ name: allLabel }]).length > 0
-      ? [{ kind: 'all', label: allLabel }]
-      : [];
-    const people = botGroupMentionMemberOptions(searchMembers(queryText));
-    const allBots: MentionOption[] = allowMentionAllBots && filterBotGroupMentionCandidates(queryText, [{ name: allBotsLabel }]).length
-      ? [{ kind: 'allBots', label: allBotsLabel }] : [];
-    return [...everyone, ...allBots, ...people];
+    return botGroupMentionOptions(searchMembers(queryText), queryText, {
+      allBots: allowMentionAllBots ? allBotsLabel : undefined,
+      all: allowMentionAll ? allLabel : undefined,
+    });
   }, [mentionCandidates.length, allLabel, allBotsLabel, allowMentionAll, allowMentionAllBots, queryText, searchMembers]);
   const pickerOpen = query !== null && options.length > 0;
 
@@ -425,7 +420,7 @@ export function BotGroupComposer({
           const hintText = hint ? t(mentionHintKeys[hint]) : undefined;
           return <CompanionFadeIn key={option.kind !== 'member' ? option.kind : option.member.botId} play distance={4}
             duration={motionDuration.fast} delay={index * 30}>
-            {option.kind === 'member' && option.dividerBefore &&
+            {option.dividerBefore &&
               <View testID="botGroup.mentionDivider" style={styles.pickerDivider} />}
             <Pressable accessibilityRole="button"
               accessibilityLabel={option.label} accessibilityHint={hintText} onPress={() => choose(option)}
@@ -561,7 +556,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   hint: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.xs },
   picker: { backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.container, paddingVertical: spacing.xs, overflow: 'hidden' },
-  pickerDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginHorizontal: spacing.md },
+  pickerDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginHorizontal: spacing.md, marginVertical: spacing.sm },
   pickerScroll: { maxHeight: PICKER_MAX_HEIGHT },
   pickerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingHorizontal: spacing.md },
   everyone: { width: BOT_GROUP_STEP_AVATAR_SIZE, height: BOT_GROUP_STEP_AVATAR_SIZE, borderRadius: radius.pill,

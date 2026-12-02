@@ -2225,11 +2225,11 @@ describe('group composer', () => {
     await type('@');
     const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
     const expectedOrder = [
-      'botGroup.mention.all',
       'botGroup.mention.allBots',
       'botGroup.mention.cindy',
       'botGroup.mention.bot-mine',
       'botGroup.mention.bot-other',
+      'botGroup.mention.all',
       'botGroup.mention.self-me',
       'botGroup.mention.owner-chris',
       'botGroup.mention.admin-timon',
@@ -2240,8 +2240,8 @@ describe('group composer', () => {
     expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
     expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
     expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.groupSettings.teammateTag');
-    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.yourTeammate');
-    expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.self-me'));
+    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.all'));
     expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');

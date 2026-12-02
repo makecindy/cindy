@@ -983,7 +983,7 @@ describe('group @ mention candidate sorting', () => {
       ['self-owner', 'owner'],
       ['other-bot', 'buddy'],
       ['admin-2', 'admin'],
-      ['my-bot', 'yourBuddy'],
+      ['my-bot', 'buddy'],
       ['cindy', 'buddy'],
       ['owner', 'owner'],
       ['admin-1', 'admin'],
