@@ -1509,3 +1509,56 @@ it('creates a Worker with the selected shared plugin even when the Lead uses ano
     catalogInvoke.mockReset();
   }
 });
+
+// 回归：Orca Worker 模型选择器透传 sourceRoutesPayload 并通过 onAttach 挂载合并供应商路由，创建时随 modelGroup 提交。tier: unit。
+it('exposes sourceRoutesPayload and attaches merged source routes for Orca Worker creation', async () => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  const createWorker = vi.fn(async () => ({ ok: true, workerSessionId: 'worker-sroute' }));
+  const maker = {
+    ...fakeMaker(),
+    getCapabilities: async () => ({ supportsOrcaWorkerModelGroup: true, supportsOrcaWorkerPermissionMode: true }),
+    orca: { ...oldComputer(), createWorker },
+    listPluginEngines: async () => [],
+    listModelGroups: vi.fn(async () => ({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }] }],
+      expandedRoutes: [{
+        id: 'auto:openai:gpt-6',
+        name: 'GPT-6',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }],
+      }],
+    })),
+  } as unknown as MobileMakerTransport;
+  setMobileAuthOwner('orca-sroute-owner');
+  resetHostModelGroupsCacheForTests();
+  try {
+    function ModelGroupProbe() {
+      latest = useOrcaWorkerForm({
+        maker,
+        prefsScope: null,
+        taskHostDeviceId: 'task-pc',
+        active: true,
+        setSheetOpen: () => undefined,
+        modelGroupSelectable: true,
+      });
+      return null;
+    }
+    await act(async () => { root.render(<ModelGroupProbe />); await flush(); });
+    await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
+    expect(latest!.modelPicker.modelGroups?.sourceRoutesPayload?.sourceRoutes).toHaveLength(1);
+    act(() => {
+      latest!.modelPicker.select({ agent: 'codex', modelId: 'gpt-6', providerId: 'openai', effort: 'high', fast: false });
+      latest!.modelPicker.modelGroups!.onAttach!('auto:openai:gpt-6');
+    });
+    expect(latest!.form.modelGroup).toEqual({ id: 'auto:openai:gpt-6', name: 'GPT-6' });
+    expect(latest!.valid).toBe(true);
+    await createOrcaWorker(maker, 'lead', latest!.submission, []);
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ modelGroup: 'auto:openai:gpt-6' }));
+  } finally {
+    resetHostModelGroupsCacheForTests();
+    act(() => { setMobileAuthOwner(null); });
+  }
+});

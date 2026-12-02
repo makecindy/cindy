@@ -37,6 +37,7 @@ import {
 } from 'lucide-react-native';
 import {
   ActivityIndicator,
+  Keyboard,
   Linking,
   Image,
   Pressable,
@@ -1719,10 +1720,14 @@ function AskUserQuestionForm({
       const text = answerTextRef.current;
       if (isMulti) {
         if (selectedLabels.size === 0 && !text.trim()) return;
+        Keyboard.dismiss();
         advance(encodeMultiSelectAnswer(options, selectedLabels, text));
       } else {
         const answer = customModeActive ? text.trim() : existingAnswer;
-        if (answer?.trim()) advance(answer);
+        if (answer?.trim()) {
+          Keyboard.dismiss();
+          advance(answer);
+        }
       }
     } finally {
       voiceSubmitRef.current = false;
@@ -2159,6 +2164,7 @@ function PlanReviewCard({
   const denyWithFeedback = () => {
     const trimmed = feedback.trim();
     if (!trimmed || resolveBusy) return;
+    Keyboard.dismiss();
     onDecision(buildPlanReviewDecision(false, planText, trimmed));
   };
 

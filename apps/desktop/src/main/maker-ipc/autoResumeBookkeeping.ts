@@ -80,8 +80,8 @@ export interface AutoResumeScheduleAttempt {
 }
 
 export interface AutoResumeBookkeepingDeps {
-  /** 把压住的 error 行补落进历史。**不负责横幅** —— 横幅由 abandonTakeover 决定。 */
-  persistSuppressedError: (sessionId: string, detail: SuppressedTurnError) => void;
+  /** 把压住的 error 行补落进历史。**不负责横幅** —— 横幅由 abandonTakeover 决定。返回落库行 clientId(若有)。 */
+  persistSuppressedError: (sessionId: string, detail: SuppressedTurnError) => string | undefined | void;
   /** 这条错误已确定需要呈现给用户；由 host 同步到聊天之外的错误表面（如 Agent Island）。 */
   surfaceSuppressedError?: (sessionId: string, detail: SuppressedTurnError) => void;
   /**
@@ -101,8 +101,8 @@ export interface AutoResumeBookkeepingDeps {
   markOutcome: (sessionId: string, clientId: string, outcome: AutoResumeOutcome) => void;
   /** 回滚守卫的 pendingResume（不回滚会让该会话之后的中断永远被判成「上一次还在路上」）。 */
   rollbackGuardPendingResume: (sessionId: string, attemptToken?: number) => void;
-  /** 清 coordinator 的接管态；带 message 时把红横幅回落出来。 */
-  abandonTakeover: (sessionId: string, message?: string, attemptToken?: number) => void;
+  /** 清 coordinator 的接管态；带 message 时把红横幅回落出来，同时透传已落库 error 行 id 绑定。 */
+  abandonTakeover: (sessionId: string, message?: string, attemptToken?: number, persistId?: string) => void;
   /** 已接管的自动续跑最终没能继续；Schedule runner 用它结束同一个逻辑 run。 */
   onAutoResumeFailed?: (sessionId: string, attemptToken?: number) => void;
   log?: (message: string, fields?: Record<string, unknown>) => void;
@@ -608,17 +608,24 @@ export class AutoResumeBookkeeping {
     const detail = ownsEntry ? entry?.detail : undefined;
     const orcaTerminal = ownsEntry ? (entry?.orcaTerminal ?? null) : null;
     const entryAttemptToken = ownsEntry ? (entry?.attemptToken ?? null) : null;
+    let persistedErrorId: string | undefined;
     if (ownsEntry) {
       this.suppressedErrors.delete(sessionId);
       this.suppressedErrorClients.delete(sessionId);
       if (detail) {
-        this.deps.persistSuppressedError(sessionId, detail);
+        const persisted = this.deps.persistSuppressedError(sessionId, detail);
+        if (typeof persisted === 'string' && persisted) persistedErrorId = persisted;
         if (surfaceError) this.deps.surfaceSuppressedError?.(sessionId, detail);
       }
       this.releaseOrcaSuppressedTerminal(sessionId, orcaTerminal, surfaceError, restoredRecovery);
       if (surfaceError && entry?.groupTerminal) this.deps.finalizeBotGroupSuppressedTerminal?.(entry.groupTerminal);
     }
-    this.deps.abandonTakeover(sessionId, surfaceError ? detail?.message : undefined, token);
+    this.deps.abandonTakeover(
+      sessionId,
+      surfaceError ? detail?.message : undefined,
+      token,
+      surfaceError ? persistedErrorId : undefined,
+    );
     this.deps.log?.('auto-resume bookkeeping failed', {
       sessionId,
       attemptToken: token ?? null,

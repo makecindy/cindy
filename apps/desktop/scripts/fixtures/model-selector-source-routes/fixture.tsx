@@ -70,6 +70,8 @@ function Draft({ hidden, sharedMembers, running }: { hidden: boolean; sharedMemb
   return (
     <div data-source-routes-trigger>
       <ModelSelector purpose="chat" modelId={draft.modelId} currentProviderId={draft.providerId} agentKind={draft.agentDeviceId ? 'claude-code' : 'codex'}
+        {...(running ? { actualRoute: true, currentSelection: { agentKind: 'codex' as const, model: draft.modelId,
+          providerId: draft.providerId, effort: 'medium' as const, fastMode: false } } : {})}
         effort={draft.effort as never} onModelChange={() => {}} onEffortChange={() => {}} useMorphPopover
         // As the composer does: the engines registered where the draft's Agent runs. A share only offers Claude Code.
         {...(draft.agentDeviceId ? { unifiedAgents: ['claude-code' as const] } : {})}
@@ -90,7 +92,13 @@ function Draft({ hidden, sharedMembers, running }: { hidden: boolean; sharedMemb
           onSelect: (route) => setDraft((current) => ({ ...current, route, pinned: false })),
           // A running task: the route picks the member where the task runs; the picker does not switch to a member first.
           ...(running ? {
-            onPickMerged: (route: ModelGroupSelection, context: unknown) => { calls.picked.push({ route, context }); },
+            managedMeta: draft.route ? { selection: draft.route, routeName: 'OpenAI', isSourceRoute: true,
+              autoSwitch: true, pendingSwitch: true } : null,
+            onPickMerged: (route: ModelGroupSelection, context: unknown) => {
+              calls.picked.push({ route, context });
+              setDraft((current) => ({ ...current, route }));
+              return true;
+            },
           } : {
             onAttach: (route: ModelGroupSelection) => {
               calls.attached.push(route);

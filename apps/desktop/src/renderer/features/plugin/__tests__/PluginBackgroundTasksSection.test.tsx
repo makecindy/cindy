@@ -3,7 +3,7 @@
  * 打开任务走 /cc-agent 路由、「显示到任务列表」调用宿主 IPC 并刷新。
  * @vitest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -99,6 +99,11 @@ describe('PluginBackgroundTasksSection', () => {
     listBackgroundTasks.mockResolvedValue({ items: [] });
     renderSection();
     expect(await screen.findByText('settings.ghosts.backgroundTasks.empty')).toBeTruthy();
+    // Unit / DESIGN.md §14.6: the empty state still offers a refresh action with a keyboard hint.
+    const refresh = screen.getByRole('button', { name: 'settings.ghosts.backgroundTasks.refresh' });
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => refresh.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.backgroundTasks.refresh');
   });
 
   it('refreshes when a hiddenAt patch arrives', async () => {
