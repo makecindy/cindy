@@ -46,6 +46,7 @@ export const PORTS_ONLY_CODEX_READS = {
   registerLocalCodexAppServerProcess: undefined,
   resolveCapabilityRouting: undefined,
   resolveCodexContextWindowInfo: undefined,
+  prepareCodexNativeRequestCatalog: undefined,
   supportsCodexNativeRequestTier: undefined,
   resolveCodexLocalAuthPolicy: undefined,
   resolveCodexSubagentRoutingSignature: undefined,

@@ -20,7 +20,7 @@ import {
   resolveVerifiedContextWindow,
 } from './catalog-to-descriptors.js';
 import { readCodexContextWindowInfo } from './codex-context-window.js';
-import { supportsCodexNativeRequestTier } from './codex-custom-context-catalog.js';
+import { prepareCodexNativeRequestCatalog, supportsCodexNativeRequestTier } from './codex-custom-context-catalog.js';
 import { needsOpenAiApiCodexFastDeclaration } from './codex-api-model-capabilities.js';
 import { resolveRouteModelEfforts, type ModelContextProviderResolver } from './routeModelEfforts.js';
 
@@ -77,6 +77,7 @@ export type CodexModelResolvers = Required<Pick<AgentDeps,
   | 'resolveModelCompactionPct'
   | 'resolveVerifiedContextWindow'
   | 'resolveCodexContextWindowInfo'
+  | 'prepareCodexNativeRequestCatalog'
   | 'supportsCodexNativeRequestTier'
   | 'resolveCodexThreadContextWindow'
   | 'needsCodexFastCatalog'
@@ -100,6 +101,7 @@ export function createCodexModelResolvers(ports: CodexModelResolverPorts): Codex
         resolveContextProviderId(getCatalog(), 'codex', providerId, modelId), modelId),
     resolveCodexContextWindowInfo: (modelId, config, reportedUsableWindow, codexHome) =>
       readCodexContextWindowInfo({ codexHome: codexHome ?? ports.getCodexHome(), binaryPath: ports.getCodexBinaryPath(), modelId, config, reportedUsableWindow }),
+    prepareCodexNativeRequestCatalog,
     supportsCodexNativeRequestTier: route =>
       supportsCodexNativeRequestTier({ ...route, binaryPath: ports.getCodexBinaryPath() }),
     needsCodexFastCatalog: (providerId, modelId) => {

@@ -11,6 +11,7 @@ import {
   prepareCodexGuestModelCatalog,
   patchCodexModelMaxContextWindow,
   readNativeCodexCatalog,
+  prepareCodexNativeRequestCatalog,
   supportsCodexNativeRequestTier,
   nativeCodexFallbackModel,
 } from '../codex-custom-context-catalog.js';
@@ -57,14 +58,26 @@ it('requires the selected native catalog to advertise the exact request tier', a
   expect(await supportsCodexNativeRequestTier({ ...route, model: 'legacy-model' })).toBe(false);
 
   const configured = { models: [{ slug: 'shared-model', service_tiers: [{ id: 'ultrafast' }] }] };
-  const modelCatalogPath = path.join(root, 'route.json');
-  await fs.writeFile(modelCatalogPath, JSON.stringify(configured));
-  expect(await supportsCodexNativeRequestTier({ ...route, modelCatalogPath })).toBe(false);
-  expect(await supportsCodexNativeRequestTier({ ...route, modelCatalogPath, tier: 'ultrafast' })).toBe(true);
+  const sourcePath = path.join(root, 'route.json');
+  await fs.writeFile(sourcePath, JSON.stringify(configured));
+  await fs.writeFile(path.join(root, 'config.toml'), 'model_catalog_json = "route.json"');
+  const pinned = await prepareCodexNativeRequestCatalog(root, []);
+  const pinnedCatalogPath = pinned!.catalogPath;
+  expect(pinned!.extraArgs).toEqual(['-c', 'model_catalog_json=' + JSON.stringify(pinnedCatalogPath)]);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath, tier: 'ultrafast' })).toBe(true);
 
   await fs.writeFile(path.join(root, 'models_cache.json'), JSON.stringify(configured));
   expect(await supportsCodexNativeRequestTier(route)).toBe(false);
   expect(await supportsCodexNativeRequestTier({ ...route, tier: 'ultrafast' })).toBe(false);
+  await fs.writeFile(sourcePath, JSON.stringify(bundled));
+  const replacement = await prepareCodexNativeRequestCatalog(root, ['-c', 'model_catalog_json=' + JSON.stringify(sourcePath)]);
+  const replacementPath = replacement!.catalogPath;
+  expect(replacementPath).not.toBe(pinnedCatalogPath);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath: replacementPath })).toBe(true);
+  await fs.writeFile(pinnedCatalogPath, JSON.stringify(bundled));
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
 });
 
 describe('Codex custom context model catalog', () => {

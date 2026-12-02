@@ -3574,6 +3574,12 @@ assertRouteCurrent();
         };
       }
     }
+    const nativeCatalog = !remoteHostId && !nativeStorageOnly
+      && (!hostPurpose || hostPurpose === 'custom-context')
+      && env.CODEX_HOME && this.deps.prepareCodexNativeRequestCatalog
+      ? await this.deps.prepareCodexNativeRequestCatalog(env.CODEX_HOME, extraArgs)
+      : undefined;
+    if (nativeCatalog) extraArgs = nativeCatalog.extraArgs;
     if (baseExtraArgs.length > 0) {
       this.deps.logger.info('Codex plugin runtime disabled for local app-server', {
         plugins: false,
@@ -3627,6 +3633,7 @@ assertRouteCurrent();
 
     const host = new AppServerHost({
       createTransport,
+      nativeRequestCatalogPath: nativeCatalog?.catalogPath,
       supportsModelProviderSelection: codexProxyActive && !remoteHostId,
       defaultModelProviderId,
       externalAuth,
@@ -7964,6 +7971,8 @@ assertRouteCurrent();
       const readTier = this.deps.supportsCodexNativeRequestTier;
       if (!sessionCodexHome || !readTier) return false;
       const checkedThread = threadId;
+      const checkedWriter = host.writerCandidate;
+      const pinnedCatalogPath = host.getNativeRequestCatalogPath();
       try {
         // config/read only reads this local app-server's effective configuration.
         // model/list can refresh the live supplier catalog, so never use it here.
@@ -7971,15 +7980,17 @@ assertRouteCurrent();
           Method.ConfigRead, { includeLayers: false, cwd: opts.workingDir }, { timeoutMs: 5_000 },
         );
         if (!config || (config.model_provider ?? 'openai') !== provider) return false;
-        const modelCatalogPath = hostedThreadModelCatalog ?? config.model_catalog_json;
-        if (modelCatalogPath != null && (typeof modelCatalogPath !== 'string' || !modelCatalogPath)) return false;
+        // Config reads can see changes made after process launch. Only trust a
+        // custom catalog passed to the process at spawn, never the current file.
+        if ((config.model_catalog_json ?? undefined) !== pinnedCatalogPath
+          || (hostedThreadModelCatalog != null && hostedThreadModelCatalog !== pinnedCatalogPath)) return false;
         const supported = await readTier({
           codexHome: sessionCodexHome,
           model,
-          ...(modelCatalogPath ? { modelCatalogPath } : {}),
+          ...(pinnedCatalogPath ? { pinnedCatalogPath } : {}),
           tier: speed === 'ultrafast' ? 'ultrafast' : 'priority',
         });
-        return supported && threadId === checkedThread && isCurrentHost();
+        return supported && threadId === checkedThread && host.writerCandidate === checkedWriter && isCurrentHost();
       } catch {
         return false;
       }

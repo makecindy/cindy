@@ -1097,11 +1097,16 @@ export interface AgentDeps {
     codexHome?: string,
   ) => Promise<CodexContextWindowInfo | null>;
 
+  /** Pin a configured model catalog in the native app-server startup arguments. */
+  prepareCodexNativeRequestCatalog?: (
+    codexHome: string, extraArgs: string[],
+  ) => Promise<{ catalogPath: string; extraArgs: string[] } | undefined>;
+
   /** Local evidence from the concrete Codex app-server's execution catalog. */
   supportsCodexNativeRequestTier?: (route: {
     codexHome: string;
     model: string;
-    modelCatalogPath?: string;
+    pinnedCatalogPath?: string;
     tier: 'priority' | 'ultrafast';
   }) => Promise<boolean>;
 

@@ -283,6 +283,8 @@ export interface ThreadSubscription {
 }
 
 export interface AppServerHostOptions {
+  /** Exact content-addressed model catalog used by this app-server launch. */
+  nativeRequestCatalogPath?: string;
   /** Applied before the host becomes ready, and reapplied after every transport restart. */
   externalAuth?: CodexExternalAuth;
   /** Required for every cross-home runtime, including gateway-only routes. */
@@ -474,6 +476,10 @@ export class AppServerHost {
 
   isCodexProxyActive(): boolean {
     return this.opts.codexProxyActive === true;
+  }
+
+  getNativeRequestCatalogPath(): string | undefined {
+    return this.opts.nativeRequestCatalogPath;
   }
 
   getDefaultModelProviderId(): string | undefined {
