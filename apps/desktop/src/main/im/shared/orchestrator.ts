@@ -183,6 +183,7 @@ onChannelTurn(async (session, phase, source, request) => {
       (!row.imUserId || row.imUserId !== orchestrator.adapter.replyFileTransport?.().getOwnerOpenId())) return;
   if (userId) orchestrator.turnRunner.attachSessionOutput(session, userId, {
     attached: binding !== null,
+    ...(binding === null ? { nativeChannel: true } : {}),
     scopeKey: binding?.scopeKey,
   }, source);
 });

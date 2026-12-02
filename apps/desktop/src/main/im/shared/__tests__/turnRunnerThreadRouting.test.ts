@@ -1123,6 +1123,39 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { await fileRunner.disposeAllSessions(); }
   });
 
+  // Unit, #14217 P1: a cold input-bound topic followed by a legacy schedule
+  // must recover native output ownership, not retain a borrowed-topic policy.
+  // Existing cases only restore each route in isolation, never transition between them.
+  it.each([false, true])('restores native output after an input-bound callback (replace runtime: %s)', async replace => {
+    activateImAccountBoundary();
+    const old = makeSessionHarness('native-topic-transition');
+    const transport = { getBotAppId: () => 'bot', getOwnerOpenId: () => 'owner',
+      sendReplyFile: vi.fn(async () => ({ ok: true, messageId: 'receipt' })) };
+    const fileRunner = createTurnRunner({ ...fakeAdapter,
+      im: { ...fakeAdapter.im, getStatus: () => ({ kind: 'connected' as const, appId: 'bot' }) },
+      replyFileTransport: () => transport,
+    }, fakeRepo, fakeCards);
+    const topic = 'feishu-topic:om_root:omt_topic:oc_chat';
+    try {
+      fileRunner.attachSessionOutput(old.session, 'owner', { attached: false, scopeKey: topic,
+        replyInputBound: true, replyRequest: { sessionId: old.session.id, clientId: 'input' } }, 'other-task');
+      expect(readFeishuReplyFileScope({ sessionId: old.session.id, sessionInstanceId: old.session.instanceId })).not.toBeNull();
+      fileRunner.noteChannelTurnSource(old.session, undefined);
+      const h = replace ? makeSessionHarness(old.session.id) : old;
+      fileRunner.attachSessionOutput(h.session, topic, { attached: false, nativeChannel: true }, 'scheduled-followup');
+      const lease = readFeishuReplyFileScope({ sessionId: h.session.id, sessionInstanceId: h.session.instanceId });
+      expect(lease).not.toBeNull();
+      expect(await lease!.sendFile('/report.md')).toMatchObject({ ok: true });
+      expect(transport.sendReplyFile).toHaveBeenCalledWith(topic, expect.anything(), expect.anything(), expect.anything(), undefined, expect.anything(), undefined);
+      const stub = streamingHandleStub();
+      mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+      h.emit({ type: 'text', data: { text: 'legacy result', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledWith('legacy result'));
+      expect(mocks.slackIm.startStreamingText).toHaveBeenCalledWith(topic, undefined, { threadTs: undefined });
+    } finally { await fileRunner.disposeAllSessions(); }
+  });
+
   // PR #14217 review, unit: an unbound legacy scheduler may compute locally but
   // even a previously attached output route and subsequent provider wake must stay
   // silent. Existing desktop-input tests did not exercise a scheduler-origin event.

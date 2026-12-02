@@ -225,7 +225,7 @@ describe('background output route recovery', () => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, feishuOpenId: topic, imUserId: owner }]);
     await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'));
     if (owner === 'ou_owner') {
-      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, topic, { attached: false, scopeKey: undefined }, 'other-task');
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, topic, { attached: false, nativeChannel: true, scopeKey: undefined }, 'other-task');
     } else {
       expect(mocks.attach).not.toHaveBeenCalled();
     }
@@ -241,14 +241,14 @@ describe('background output route recovery', () => {
   it.each(['feishu', 'telegram', 'wechat', 'wecom', 'dingtalk'])('falls back to native %s identity without a binding', async (source) => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, source, imBotContextId: 'bot', imUserId: 'native-user' }]);
     await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'));
-    expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, 'native-user', { attached: false, scopeKey: undefined }, 'other-task');
+    expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, 'native-user', { attached: false, nativeChannel: true, scopeKey: undefined }, 'other-task');
   });
 
   it('passes the other-task source of the send that starts the turn, only to that turn', async () => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, source: 'telegram', imBotContextId: 'bot', imUserId: 'native-user' }]);
     const other = { kind: 'session', senderSessionId: 'sender', displayText: 'hi' };
     await withChannelTurnSource(session.id, channelTurnSourceFor(other, false), () => publishChannelTurn(session, 'starting'));
-    expect(mocks.attach).toHaveBeenLastCalledWith(session, 'native-user', { attached: false, scopeKey: undefined }, 'other-task');
+    expect(mocks.attach).toHaveBeenLastCalledWith(session, 'native-user', { attached: false, nativeChannel: true, scopeKey: undefined }, 'other-task');
     mocks.attach.mockClear();
     await publishChannelTurn(session, 'starting');
     expect(mocks.attach).not.toHaveBeenCalled();
@@ -285,7 +285,7 @@ describe('background output route recovery', () => {
     if (attached) mocks.binding.mockReturnValue({ ...binding, channel: 'discord' });
     await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'));
     expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, attached ? 'group-user' : 'user', {
-      attached, scopeKey: attached ? 'topic' : undefined,
+      attached, ...(!attached ? { nativeChannel: true } : {}), scopeKey: attached ? 'topic' : undefined,
     }, 'other-task');
     mocks.attach.mockClear();
     mocks.botContextId.mockReturnValue('other-bot');

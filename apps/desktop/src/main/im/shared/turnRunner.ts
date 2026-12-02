@@ -685,7 +685,7 @@ export interface ImTurnRunner {
   attachSessionOutput(
     session: MakerSession,
     userId: string,
-    route?: { attached: boolean; scopeKey?: string; companionChannel?: boolean; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
+    route?: { attached: boolean; scopeKey?: string; nativeChannel?: boolean; companionChannel?: boolean; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
     source?: ChannelTurnSource,
   ): void;
   /**
@@ -5921,7 +5921,7 @@ export function createTurnRunner(
         // Finalization awaits network/file work after the provider has stopped. Do not
         // let a later input change the destination still used by that output.
         const changesDestination = existing.userId !== userId ||
-          ((route?.attached || route?.replyInputBound) && existing.scopeKey !== route.scopeKey);
+          ((route?.attached || route?.replyInputBound || route?.nativeChannel) && existing.scopeKey !== route.scopeKey);
         if (changesDestination && (existing.scheduledTranspond || existing.pendingTranspondFinals > 0 ||
             existing.queue.length > 0 || existing.makerSession.isTurnRunning())) {
           throw new ChannelReplyUnavailableError();
@@ -5933,6 +5933,15 @@ export function createTurnRunner(
         existing.replyInputGeneration = route?.replyInputBound ? captureImAccountGeneration() : undefined;
         existing.relayedTurn = isRelayedChannelTurnSource(source);
         const userChanged = existing.userId !== userId;
+        // Only the orchestrator's freshly verified native route can retire a
+        // temporary input-bound policy; shared notification tasks never gain ownership.
+        if (route?.nativeChannel) {
+          existing.preserveSessionConfig = false;
+          existing.attached = false;
+          existing.botLane = null;
+          existing.userId = userId;
+          existing.scopeKey = route.scopeKey;
+        }
         if (route?.companionChannel) {
           existing.botLane = 'channel';
           existing.preserveSessionConfig = true;
