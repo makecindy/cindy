@@ -181,6 +181,22 @@ describe('remoteRecentWorkdirs', () => {
 });
 
 describe('projectArchive', () => {
+  it('rejects project archive previews containing any malformed member instead of partially applying', async () => {
+    const invoke = vi.fn(async () => [
+      { id: 's1', blocked: null, hasWorktree: false },
+      { id: 's2', blocked: 'unknown-reason', hasWorktree: false },
+    ]) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
+
+    const preview = await previewRemoteProjectArchive({
+      invoke,
+      deviceId: 'dev-1',
+      directory: '/repo/app',
+      action: 'archive',
+    });
+    expect(preview.ok).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it('previews eligible/skipped counts and probes dirty worktrees when archiving', async () => {
     const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === 'local-db:sessions:project-archive') {

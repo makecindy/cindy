@@ -75,10 +75,10 @@ export async function previewRemoteProjectArchive(input: {
         },
       };
     }
-    if (!Array.isArray(raw)) {
+    if (!Array.isArray(raw) || !raw.every(isProjectArchiveMember)) {
       return { ok: false, error: new Error('Invalid project archive preview response') };
     }
-    const members = raw.filter(isProjectArchiveMember);
+    const members = raw;
     const eligible = members.filter((m) => m.blocked === null);
     const skippedPinned = members.filter((m) => m.blocked === 'pinned').length;
     const skippedRunning = members.filter((m) => m.blocked === 'running').length;
