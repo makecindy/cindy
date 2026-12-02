@@ -2712,16 +2712,13 @@ describe('confirmed provider deletion default recovery', () => {
     },
   );
 
-  it.each(['failure', 'confirmation', 'owner', 'generation', 'selection', 'other-window', 'remote'] as const)(
+  it.each(['failure', 'confirmation', 'owner', 'generation', 'selection', 'other-window'] as const)(
     'does not overwrite defaults after %s', async scenario => {
       const { store, owner, remove, deleteCustomProvider, scope } = await setup();
       let finish!: (result: { ok: true }) => void;
       remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
       if (scenario === 'failure') remove.mockRejectedValue(new Error('delete failed'));
       if (scenario === 'confirmation') remove.mockResolvedValue({ ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1 });
-      if (scenario === 'remote') store.patchDraft({ remoteModelChoice: {
-        deviceId: 'test-remote', vendor: 'pi', model: 'test-shared-model', providerId: 'test-source-a', effort: 'high', fastMode: false,
-      } });
       const result = deleteCustomProvider('test-source-a', scope);
       if (scenario === 'owner') { owner.setDataOwnerGeneration('other-owner', 11); store.setNewMakerDraftOwner('other-owner'); }
       if (scenario === 'generation') owner.setDataOwnerGeneration(scope.dataOwnerId, 11);
@@ -2741,6 +2738,144 @@ describe('confirmed provider deletion default recovery', () => {
       }
     },
   );
+
+  // Review #14634 P2 (unit): existing deletion tests only ran while a local built-in default was
+  // active or skipped remote drafts entirely. Minimal failure: local Codex source X is the saved
+  // fallback while a remote built-in or ACP default is active (or selected mid-deletion); deleting
+  // X must preserve the active remote/ACP default yet mark the local Codex slot pending so reload
+  // and returning to local never resurrect deleted source X.
+  it.each([
+    { mode: 'remote-builtin-active', timing: 'before' },
+    { mode: 'acp-active', timing: 'before' },
+    { mode: 'remote-builtin-mid-delete', timing: 'during' },
+    { mode: 'acp-mid-delete', timing: 'during' },
+  ] as const)(
+    'marks the independent local Codex fallback slot pending without clobbering active default ($mode)',
+    async ({ mode, timing }) => {
+      const { store, remove, deleteCustomProvider, scope } = await setup();
+      store.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'codex-source-x' });
+      store.switchVendor('codex');
+      let finish!: (result: { ok: true }) => void;
+      remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+
+      const activateNonLocalDefault = () => {
+        if (mode.startsWith('remote-builtin')) {
+          expect(store.applyAppDefaultModelSelection({
+            requestId: `remote-${mode}`,
+            expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+            route: {
+              harness: 'claude',
+              model: 'claude-sonnet-5',
+              providerId: 'remote-claude',
+              effort: 'high',
+              fastMode: false,
+              agentDeviceId: 'computer-b',
+            },
+            deviceName: 'Computer B',
+            ownerStamp: scope,
+            expiresAt: Date.now() + 5000,
+          })).toBe(true);
+        } else {
+          expect(store.applyAppDefaultModelSelection({
+            requestId: `acp-${mode}`,
+            expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+            route: {
+              harness: 'acp',
+              model: 'acp-model-1',
+              providerId: 'acp-plugin:demo:engine',
+              effort: '',
+              fastMode: false,
+              agentDeviceId: 'computer-b',
+            },
+            ownerStamp: scope,
+            expiresAt: Date.now() + 5000,
+          })).toBe(true);
+        }
+      };
+
+      if (timing === 'before') activateNonLocalDefault();
+      const deletion = deleteCustomProvider('codex-source-x', scope);
+      if (timing === 'during') activateNonLocalDefault();
+      finish({ ok: true });
+      await deletion;
+
+      // Active remote/ACP default stays intact while the local Codex fallback slot is invalidated.
+      const expectedActive = mode.startsWith('remote-builtin')
+        ? { harness: 'claude', providerId: 'remote-claude', model: 'claude-sonnet-5', agentDeviceId: 'computer-b' }
+        : { harness: 'acp', providerId: 'acp-plugin:demo:engine', model: 'acp-model-1', agentDeviceId: 'computer-b' };
+      expect(store.readAppDefaultModelRoute(store.getDraft())).toMatchObject(expectedActive);
+      expect(store.appDefaultModelRouteForDraft(store.getDraft())).toMatchObject(expectedActive);
+      expect(store.readLocalBuiltinFallbackRoute(store.getDraft())).toBeNull();
+      expect(store.getDraft().lastByVendor.codex).toMatchObject({ providerId: 'codex-source-x', modelSelectionPending: true });
+
+      // Reload and clear the remote/ACP selection: returning to local must not read back deleted X.
+      store.__reloadForTest();
+      store.setNewMakerDraftOwner(scope.dataOwnerId);
+      expect(store.readAppDefaultModelRoute(store.getDraft())).toMatchObject(expectedActive);
+      expect(store.readLocalBuiltinFallbackRoute(store.getDraft())).toBeNull();
+      if (mode.startsWith('remote-builtin')) {
+        store.patchDraft({ agentDeviceId: null, remoteModelChoice: undefined });
+      } else {
+        store.patchDraft({ pluginEngine: null });
+      }
+      expect(store.getDraft().vendor).toBe('codex');
+      expect(store.readAppDefaultModelRoute(store.getDraft())).toBeNull();
+      expect(store.appDefaultModelRouteForDraft(store.getDraft())).toBeUndefined();
+      expect(store.getPersistedVendorModel('codex')).toBe('');
+    },
+  );
+
+  // Review #14634 P1 (unit): existing cross-window default tuple tests did not cover sourcePinned.
+  // Minimal failure: an unpinned draft using a multi-computer provider route receives an explicit
+  // set_app_default_model write targeting computer A; sourcePinned must persist across reload and
+  // sync across windows via both storage events and rebase.
+  it('persists and cross-window syncs sourcePinned when set_app_default_model targets an explicit source', async () => {
+    const { store, scope } = await setup();
+    secondWindow.setNewMakerDraftOwner(scope.dataOwnerId);
+    store.patchDraft({
+      modelGroup: { type: 'route', id: 'src:multi-pc' },
+      sourcePinned: false,
+    });
+    expect(store.getDraft().sourcePinned).toBe(false);
+    expect(secondWindow.getDraft().sourcePinned).toBe(false);
+
+    expect(store.applyAppDefaultModelSelection({
+      requestId: 'pin-computer-a',
+      expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+      expectedOverlay: { modelGroupId: 'src:multi-pc', pluginModel: null },
+      route: {
+        harness: 'claude',
+        model: 'claude-sonnet-5',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: 'computer-a',
+      },
+      deviceName: 'Computer A',
+      ownerStamp: scope,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(store.getDraft().sourcePinned).toBe(true);
+    expect(store.getDraft().modelGroup).toBeNull();
+
+    // Another window rebasing on an unrelated write must adopt sourcePinned: true rather than wiping it.
+    secondWindow.patchDraft({ workingDir: '/tmp/other-window-project' });
+    expect(secondWindow.getDraft().sourcePinned).toBe(true);
+    expect(secondWindow.getDraft().remoteModelChoice?.deviceId).toBe('computer-a');
+
+    // Reload preserves sourcePinned: true.
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().sourcePinned).toBe(true);
+    expect(store.getDraft().modelGroup).toBeNull();
+    expect(store.getDraft().agentDeviceId).toBe('computer-a');
+
+    // Re-selecting a merged route clears sourcePinned and syncs false to other windows on storage event.
+    store.patchDraft({ modelGroup: { type: 'route', id: 'src:multi-pc' }, sourcePinned: false });
+    onStorage?.({ key: `${store.__STORAGE_KEY}:${scope.dataOwnerId}` } as StorageEvent);
+    secondWindow.patchDraft({ workingDir: '/tmp/after-unpin' });
+    expect(secondWindow.getDraft().sourcePinned).toBe(false);
+  });
 });
 
 // Agent 在同账号另一台电脑运行:任务、项目与命令仍在本机,只记下运行 Agent 的电脑。

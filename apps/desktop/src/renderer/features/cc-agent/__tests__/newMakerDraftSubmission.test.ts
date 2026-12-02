@@ -73,10 +73,15 @@ const callbacks: Record<string, ts.Expression> = {};
 const routeDeclarations: string[] = [];
 const worktreeDeclarations: string[] = [];
 const pluginEngineDeclarations: string[] = [];
+let sourceRoutesImplicitDecl = '';
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
     && ['wtEffectiveSourceBranch', 'wtSourceReady'].includes(node.name.text)) {
     worktreeDeclarations.push(`const ${node.getText(source)};`);
+  }
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+    && node.name.text === 'sourceRoutesImplicit') {
+    sourceRoutesImplicitDecl = `const ${node.getText(source)};`;
   }
   if (ts.isBinaryExpression(node) && node.left.getText(source) === 'wtRef.current') {
     worktreeDeclarations.push(`${node.getText(source)};`);
@@ -115,6 +120,10 @@ const worktreeSnapshotCode = ts.transpileModule(worktreeDeclarations.join('\n') 
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const pluginEngineSelectionCode = ts.transpileModule(pluginEngineDeclarations.join('\n') + '\nrememberedPluginEngineDeviceId;', {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText;
+if (!sourceRoutesImplicitDecl) throw new Error('sourceRoutesImplicit declaration missing');
+const sourceRoutesImplicitCode = ts.transpileModule(`${sourceRoutesImplicitDecl}\nsourceRoutesImplicit;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
@@ -224,6 +233,8 @@ async function submit(options: {
   routeTaskEffort?: { key: string; effort: string };
   /** 这台电脑的路由配置里有供应商路由展开出来的路由；草稿没有记着任何路由。 */
   sourceRoutes?: ModelGroupsConfig;
+  /** 用户或工具显式固定到单个来源时的 draft.sourcePinned 标记。 */
+  sourcePinned?: boolean;
   /** 草稿那台电脑的模型目录读到哪一步；默认 ready。 */
   remoteModelListStatus?: 'ready' | 'loading' | 'error';
   rememberedPluginEngineDeviceId?: string;
@@ -415,8 +426,14 @@ async function submit(options: {
     controlledModelRoute: { catalogHostDeviceId: options.catalogHostDeviceId },
     // 没选模型组的用例：发送路径不解析、不写说明、不记绑定。
     activeModelGroup: options.modelGroupRoute && !options.sourceRoutes ? { type: 'route', id: 'r1' } : null,
-    // 草稿直接选着供应商路由成员的模型、没记路由：发送时仍按那条路由选成员。
-    sourceRoutesImplicit: !!options.sourceRoutes && !options.deviceId,
+    // 草稿直接选着供应商路由成员的模型、没记路由：沿用生产 sourceRoutesImplicit 判据(含 draft.sourcePinned)。
+    sourceRoutesImplicit: runInNewContext(sourceRoutesImplicitCode, {
+      modelGroupsAllowed: !!options.sourceRoutes && !options.deviceId,
+      effectiveRemoteHostId: options.remoteHostId ?? null,
+      activePluginModel: options.pluginRoute ? { pluginId: 'router' } : null,
+      dlPluginEngine: options.dlPluginEngine ?? null,
+      draft: { sourcePinned: options.sourcePinned ?? false },
+    }),
     modelGroupsConfig: options.sourceRoutes ?? { routes: [] },
     implicitSourceRouteSelection,
     // 底栏给这个任务单独调过的推理强度(按路由记)；用例不传时为没调过。
@@ -1242,6 +1259,93 @@ describe('homepage submission to Main admission and first-message handoff', () =
     // 发送与目标都在首轮派发前先记下选中的路由(首轮失败也能立即接替)。
     expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'src:1' }, modelGroupRoute.route);
   });
+
+  // Review #14634 P1 (unit): existing source-route tests only covered unpinned drafts. Minimal
+  // failure: start from an unpinned draft on a multi-computer provider route that prefers B while
+  // A is a mergeable member, call set_app_default_model for A, reload, and submit both a normal
+  // first message and a goal task; both must stay pinned to A instead of implicitly routing to B.
+  it.each(['send', 'goal'] as const)(
+    'keeps %s pinned to computer A after reload when set_app_default_model overrides a route preferring computer B',
+    async (entry) => {
+      const storage = new Map<string, string>();
+      vi.stubGlobal('window', { localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      } });
+      const owner = await import('@/contexts/dataOwnerGeneration');
+      const ownerScope = { dataOwnerId: 'pin-owner', ownerGeneration: 31 };
+      owner.setDataOwnerGeneration(ownerScope.dataOwnerId, ownerScope.ownerGeneration);
+      draftStore.__resetForTest();
+      try {
+        draftStore.setNewMakerDraftOwner(ownerScope.dataOwnerId);
+        draftStore.patchDraft({
+          modelGroup: { type: 'route', id: 'src:multi-pc' },
+          sourcePinned: false,
+        });
+        expect(draftStore.getDraft().sourcePinned).toBe(false);
+
+        expect(draftStore.applyAppDefaultModelSelection({
+          requestId: `pin-a-${entry}`,
+          expectedRoute: draftStore.readAppDefaultModelRoute(draftStore.getDraft()),
+          expectedOverlay: { modelGroupId: 'src:multi-pc', pluginModel: null },
+          route: {
+            harness: 'pi',
+            model: modelId,
+            providerId,
+            effort: 'medium',
+            fastMode: false,
+            agentDeviceId: 'computer-a',
+          },
+          deviceName: 'Computer A',
+          ownerStamp: ownerScope,
+          expiresAt: Date.now() + 5000,
+        })).toBe(true);
+
+        draftStore.__reloadForTest();
+        draftStore.setNewMakerDraftOwner(ownerScope.dataOwnerId);
+        const reloaded = draftStore.getDraft();
+        expect(reloaded.sourcePinned).toBe(true);
+        expect(reloaded.modelGroup).toBeNull();
+        expect(reloaded.agentDeviceId).toBe('computer-a');
+
+        const sourceRoutes: ModelGroupsConfig = { routes: [{
+          id: 'src:multi-pc', name: modelId, strategy: 'order', parent: { id: 'merged', name: 'Merged' },
+          candidates: [
+            { agentKind: 'pi', providerId, model: modelId, agentDeviceId: 'computer-b' },
+            { agentKind: 'pi', providerId, model: modelId, agentDeviceId: 'computer-a' },
+          ],
+        }] };
+        const routePrefersB: ModelGroupResolveResult = {
+          outcome: 'routed', groupName: 'Merged', modelName: modelId, sourceName: 'Computer B',
+          route: { agentKind: 'pi', model: modelId, providerId, agentDeviceId: 'computer-b' },
+          why: 'order', quota: null, trace: [], decisionId: 'prefer-b',
+        };
+        const result = await submit({
+          entry,
+          sourceRoutes,
+          modelGroupRoute: routePrefersB,
+          sourcePinned: reloaded.sourcePinned,
+          agentDeviceId: reloaded.agentDeviceId ?? undefined,
+          providerId: reloaded.remoteModelChoice?.providerId ?? providerId,
+          model: reloaded.remoteModelChoice?.model ?? modelId,
+          backendProviders: [provider(providerId, ['medium'])],
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+        expect(result.environment.bindModelGroupSession).not.toHaveBeenCalled();
+        expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({
+          agentKind: 'pi',
+          model: modelId,
+          providerId,
+          agentDeviceId: 'computer-a',
+        });
+      } finally {
+        draftStore.__resetForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   // #13483 / unit：草稿选着 ACP 成员，混合路由实际选中内置引擎时，建任务和绑定都必须用同一次结果。
   it('creates and binds the routed builtin model when the draft points at an ACP member', async () => {

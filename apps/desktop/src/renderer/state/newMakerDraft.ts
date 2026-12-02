@@ -784,6 +784,7 @@ type StoredDefaultTuplePreference = Pick<
   | 'pluginEngine'
   | 'pluginModel'
   | 'modelGroup'
+  | 'sourcePinned'
   | 'modelChosenByVendor'
   | 'newChatDefaultPermissionMode'
   | 'permissionMode'
@@ -806,6 +807,7 @@ function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePrefe
     pluginEngine: draft.pluginEngine,
     pluginModel: draft.pluginModel,
     modelGroup: draft.modelGroup,
+    sourcePinned: draft.sourcePinned,
     modelChosenByVendor: draft.modelChosenByVendor,
     newChatDefaultPermissionMode: draft.newChatDefaultPermissionMode ?? null,
     permissionMode: draft.permissionMode ?? null,
@@ -1247,7 +1249,7 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   }
   const clearedRemoteDefault =
     (Boolean(currentDraft.remoteModelChoice) && !next.remoteModelChoice) ||
-    (Boolean(currentDraft.pluginEngine?.deviceId) && !next.pluginEngine);
+    (Boolean(currentDraft.pluginEngine) && !next.pluginEngine);
   if (clearedRemoteDefault && !('vendor' in normalizedPatch) && next.localBuiltinVendor) {
     next.vendor = next.localBuiltinVendor;
   }
@@ -1418,7 +1420,7 @@ export function appDefaultModelRouteForDraft(draft: NewMakerDraft): BotModelRout
   return readAppDefaultModelRoute(draft) ?? undefined;
 }
 
-/** Capture before the async deletion. Only its successful, current-owner result may invalidate the default. */
+/** Capture before the async deletion. Only its successful, current-owner result may invalidate the local default slot. */
 export function prepareAppDefaultProviderDeletion(providerId: string, ownerStamp: DataOwnerPushStamp): () => void {
   const owner = getDataOwnerGeneration();
   const isCurrent = () => owner.dataOwnerId === ownerStamp.dataOwnerId
@@ -1426,20 +1428,22 @@ export function prepareAppDefaultProviderDeletion(providerId: string, ownerStamp
     && isDataOwnerPushStampCurrent(ownerStamp) && activeDataOwnerId === ownerStamp.dataOwnerId;
   if (!isCurrent()) return () => {};
   const before = getDraftForPreferenceSync();
-  const vendor = before.vendor;
-  const prefs = before.lastByVendor[vendor];
-  if (before.pluginEngine || before.remoteModelChoice || prefs.providerId !== providerId || prefs.modelSelectionPending) return () => {};
+  const localVendor = before.localBuiltinVendor ?? before.vendor;
+  const prefs = before.lastByVendor[localVendor];
+  if (prefs.providerId !== providerId || prefs.modelSelectionPending) return () => {};
   return () => {
     if (!isCurrent()) return;
     const base = getDraftForPreferenceSync();
-    // Tuning is not a new model/source choice: retain the latest effort/Fast and still
-    // invalidate this deleted source. Only a different route identity cancels this write.
-    if (base.pluginEngine || base.remoteModelChoice || base.vendor !== vendor
-      || base.lastByVendor[vendor].providerId !== providerId
-      || base.lastByVendor[vendor].model !== prefs.model) return;
+    const baseLocalVendor = base.localBuiltinVendor ?? base.vendor;
+    // Tuning or switching the active app default to a remote/ACP engine is not a new choice for
+    // this local slot: retain the latest effort/Fast and any active remote/ACP default, and still
+    // invalidate this deleted local source. Only a different local slot identity cancels this write.
+    if (baseLocalVendor !== localVendor
+      || base.lastByVendor[localVendor].providerId !== providerId
+      || base.lastByVendor[localVendor].model !== prefs.model) return;
     const next = { ...base, defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
       lastByVendor: { ...base.lastByVendor,
-      [vendor]: { ...base.lastByVendor[vendor], modelSelectionPending: true as const } } };
+      [localVendor]: { ...base.lastByVendor[localVendor], modelSelectionPending: true as const } } };
     // Keep the exact source for diagnostics and older clients' fail-closed admission.
     // Never turn deletion into providerId=null (implicit gateway/default routing).
     try {
@@ -1447,7 +1451,7 @@ export function prepareAppDefaultProviderDeletion(providerId: string, ownerStamp
     } catch (error) {
       // The connection is already gone: retain the fail-closed state in this window,
       // even when persistence fails, and report the incomplete deletion cleanup.
-      unpersistedProviderDeletions.set(vendor, { ownerStamp, providerId, model: prefs.model });
+      unpersistedProviderDeletions.set(localVendor, { ownerStamp, providerId, model: prefs.model });
       currentDraft = mergeStoredTuple(defaultTuplePreferenceOf(next));
       preferenceSyncFallback = 'full-draft';
       emit();
@@ -1502,6 +1506,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       pluginEngine,
       pluginModel: null,
       modelGroup: null,
+      sourcePinned: true,
       remoteModelChoice: undefined,
       agentDeviceId: null,
       agentDeviceName: null,
@@ -1523,6 +1528,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       pluginEngine: null,
       pluginModel: null,
       modelGroup: null,
+      sourcePinned: true,
       agentDeviceId: base.remoteHostId ? null : deviceId,
       agentDeviceName: base.remoteHostId ? null : (deviceName ?? null),
       remoteModelChoice: {
@@ -1547,6 +1553,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       pluginEngine: null,
       pluginModel: null,
       modelGroup: null,
+      sourcePinned: true,
       remoteModelChoice: undefined,
       agentDeviceId: null,
       agentDeviceName: null,
