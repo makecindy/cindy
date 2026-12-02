@@ -72,7 +72,15 @@ const h = vi.hoisted(() => {
         calls.push(`created:${payload.sessionId}`);
       }
     }),
-    createMessage: vi.fn(async () => {
+    createMessage: vi.fn(async (
+      _sessionId?: string,
+      _body?: {
+        clientId: string;
+        role: string;
+        content: unknown;
+        agentMeta?: Record<string, unknown> | null;
+      },
+    ) => {
       calls.push('createMessage');
     }),
     listMessagesForAgentHandoff: vi.fn(async () => [] as Array<{
@@ -5916,7 +5924,8 @@ describe('official hook plugin engine (acp) sessions', () => {
         agentMeta: { autoReviewUserText: '1', delivery: 'turn' },
       },
     ];
-    h.createMessage.mockImplementationOnce(async (_sid: string, msg: { clientId: string; role: string; content: unknown; agentMeta?: Record<string, unknown> }) => {
+    h.createMessage.mockImplementationOnce(async (_sid, msg) => {
+      if (!msg) return;
       mockHookAutoReviewHistory?.push({
         clientId: msg.clientId,
         role: msg.role,
