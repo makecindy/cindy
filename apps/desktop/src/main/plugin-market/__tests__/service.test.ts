@@ -5891,17 +5891,17 @@ describe('Plugin review ownership and installation', () => {
   function reviewHarness(enabled = true) {
     const item = summary({ namespace: null });
     const raw = manifest(item.ghostId, '0.9.0');
-    installRuntimeGhost(raw, { enabled });
+    const dir = installRuntimeGhost(raw, { enabled });
     runtime.ghosts[0]!.namespace = null;
     const h = harness([item]);
     h.ledger.upsertInstallation(recordForTest(item, { namespace: null, version: '0.9.0', releaseId: 'old-release',
       manifestDigest: ghostManifestDigest(raw), serverRoot: runtime.pluginApiBaseUrl! }));
     h.api.putMyReview.mockImplementation(async (_id: string, body: { installedVersion: string }) => ({ review: { version: body.installedVersion }, summary: { count: 1 } }));
-    return h;
+    return { ...h, instanceId: installedGhostStoragePart({ manifest: raw, dir, namespace: null }) };
   }
   it.each([true, false])('submits the real older installed version even when enabled=%s', async enabled => {
     const h = reviewHarness(enabled);
-    const target = await h.service.reviewTarget({ instanceId: installedGhostStoragePart(runtime.ghosts[0]!) });
+    const target = await h.service.reviewTarget({ instanceId: h.instanceId });
     expect(target.installedVersion).toBe('0.9.0');
     await h.service.putMyReview(target, { anonymous: true, stars: 4, text: '' });
     expect(h.api.putMyReview.mock.calls[0]?.slice(0, 2)).toEqual([PLUGIN_ID,
@@ -5921,6 +5921,14 @@ describe('Plugin review ownership and installation', () => {
     expect(h.api.putMyReview).not.toHaveBeenCalled();
     await h.service.deleteMyReview(target);
     expect(h.api.deleteMyReview).toHaveBeenCalledOnce();
+  });
+  it('allows a signed-in author to read their own review after uninstall', async () => {
+    const h = reviewHarness();
+    runtime.ghosts = [];
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    expect(target).toMatchObject({ installedVersion: null, canReadOwnReview: true });
+    await h.service.myReview(target);
+    expect(h.api.myReview).toHaveBeenCalledWith(PLUGIN_ID, expect.objectContaining({ serverRoot: target.serverRoot }));
   });
   it('rejects invalid stars and stale owner targets without touching the service', async () => {
     const h = reviewHarness();

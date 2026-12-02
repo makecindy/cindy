@@ -9305,8 +9305,14 @@
         "projectReadFailed": "案之開關讀取未成，請再試。"
       },
       "reviews": {
+        "tab": "評",
+        "edit": "改評",
+        "noText": "暫無文評",
+        "moderationPending": "待審 · 惟己可見",
+        "moderationRejected": "審而未准 · 惟己可見",
+        "noPublicReviews": "尚無公開評語",
         "title": "星評",
-        "about": "簡介",
+        "view": "閱評",
         "mine": "吾評",
         "all": "眾評",
         "reviewPlugin": "評 {{name}}",

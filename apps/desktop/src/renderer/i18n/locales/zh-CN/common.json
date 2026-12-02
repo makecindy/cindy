@@ -9319,8 +9319,14 @@
         "projectReadFailed": "项目开关读取失败，请重试。"
       },
       "reviews": {
+        "tab": "评价",
+        "edit": "修改评价",
+        "noText": "暂无文字评论",
+        "moderationPending": "审核中 · 仅自己可见",
+        "moderationRejected": "未通过审核 · 仅自己可见",
+        "noPublicReviews": "暂无公开评价",
         "title": "评分与评价",
-        "about": "介绍",
+        "view": "查看评价",
         "mine": "我的评价",
         "all": "全部评价",
         "reviewPlugin": "评价 {{name}}",

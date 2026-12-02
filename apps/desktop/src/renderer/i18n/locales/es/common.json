@@ -9438,8 +9438,14 @@
         "projectReadFailed": "No se pudo leer la configuración de los proyectos. Vuelve a intentarlo."
       },
       "reviews": {
+        "tab": "Reseñas",
+        "edit": "Editar reseña",
+        "noText": "Aún no hay reseñas escritas",
+        "moderationPending": "En revisión · Solo tú puedes verla",
+        "moderationRejected": "No aprobada · Solo tú puedes verla",
+        "noPublicReviews": "Aún no hay reseñas públicas",
         "title": "Valoraciones y reseñas",
-        "about": "Información",
+        "view": "Ver reseñas",
         "mine": "Mi reseña",
         "all": "Todas las reseñas",
         "reviewPlugin": "Valorar {{name}}",

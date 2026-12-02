@@ -2,6 +2,7 @@ import { useUninstallPlugin } from './lib/useUninstallPlugin';
 import { CatalogDeviceScope, type CatalogDeviceControl } from './useCatalogDevice';
 import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
 import { PluginCatalogView } from './PluginCatalogView';
+import { PluginDetailEnableControl } from './PluginDetailHero';
 import { LocalPluginShareView } from './LocalPluginShareView';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { rememberContributionIntent, consumeContributionIntent, matchesContributionIntent } from './lib/contributionIntent';
@@ -2200,27 +2201,53 @@ function LocalPluginCatalogSource({
   />;
 
 
-  if (marketDetail) return (
-    <PluginCatalogView aside={panelAside} notice={recommendationNotice} detail={{ market: {
-      detail: marketDetail,
-      error: marketDetailError,
-      refreshing: marketDetailRefreshing,
-      onRetry: () => void handleSelectMarket(marketDetail, false, 'detail'),
-      onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
-      busy: marketBusyId === marketDetail.pluginId,
-      showInstallProgress: true,
-      onBack: handleMarketBack,
-      backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
-      relatedCatalog,
-      onOpenRelated: item => {
-        if (marketBusyLockRef.current) return;
-        relatedMarketTrail.current.items.push(marketItemSummary(marketDetail));
-        void handleSelectMarket(item, false, 'detail');
-      },
-      onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
-      onIconLoadError: handleMarketIconLoadError,
-    } }} />
-  );
+  if (marketDetail) {
+    // Only an authoritative server detail and the matching approved local
+    // package can supply controls. Unmatched or conflicting installs keep the
+    // original market actions; remote catalogs never call these local handlers.
+    const boundGhost = !marketDetailError && marketDetail.sourceType === 'server' && 'manifest' in marketDetail &&
+      (marketDetail.installState === 'installed' || marketDetail.installState === 'update-available')
+      ? ghosts.find(ghost => marketItemMatchesInstalledGhost(marketDetail, ghost)) : undefined;
+    const boundDetail = boundGhost && !boundGhost.retirement ? toGhostPluginDetail(boundGhost,
+      marketPresentationForInstalledGhost(boundGhost, marketDetail)) : undefined;
+    const approved = boundGhost && boundDetail?.approvalState === 'approved';
+    const enabled = approved ? effectiveEnabled(boundDetail.id, boundGhost.enabled) : false;
+    const action = boundDetail ? ghostPrimaryAction(boundDetail) : 'manage';
+    const installedControls = approved ? {
+      enable: <PluginDetailEnableControl name={boundDetail.name} enabled={enabled}
+        disabled={scopeDir !== null && !boundGhost.enabled}
+        onToggle={next => void handleToggle(boundDetail.id, next, boundDetail.name)} />,
+      use: action !== 'manage' ? <Button type="button"
+        variant={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || boundGhost.oauthScopeStale ? 'secondary' : 'cta'}
+        size="lg" disabled={!enabled} onClick={() => handlePrimaryAction(boundDetail)}>
+        {action === 'command' ? <MessageCircle size={14} aria-hidden="true" /> : null}
+        {t(action === 'panel' ? 'settings.ghosts.detail.useAction' : 'settings.ghosts.detail.chatAction')}
+      </Button> : undefined,
+    } : undefined;
+    return (
+      <PluginCatalogView aside={panelAside} notice={recommendationNotice} detail={{ market: {
+        detail: marketDetail,
+        installedVersion: boundGhost?.manifest.version,
+        installedControls,
+        error: marketDetailError,
+        refreshing: marketDetailRefreshing,
+        onRetry: () => void handleSelectMarket(marketDetail, false, 'detail'),
+        onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
+        busy: marketBusyId === marketDetail.pluginId,
+        showInstallProgress: true,
+        onBack: handleMarketBack,
+        backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
+        relatedCatalog,
+        onOpenRelated: item => {
+          if (marketBusyLockRef.current) return;
+          relatedMarketTrail.current.items.push(marketItemSummary(marketDetail));
+          void handleSelectMarket(item, false, 'detail');
+        },
+        onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
+        onIconLoadError: handleMarketIconLoadError,
+      } }} />
+    );
+  }
 
   if (selectedGhost?.retirement) {
     const target = featureRetirementById(selectedGhost.retirement.id)?.replacement;

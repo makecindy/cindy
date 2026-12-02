@@ -1,27 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { PluginReview } from '@cindy/plugin-protocol';
+import type { MyPluginReview, PluginReview } from '@cindy/plugin-protocol';
 import type { PluginReviewTargetRequest } from '../../../shared/pluginMarket';
 import { Button } from '@/components/ui/button';
 import { Collapse } from '@/components/ui/collapse';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
-import { PluginReviewEditor } from './PluginReviewEditor';
-import { GhostPluginIcon } from './GhostPluginIcon';
+import { PluginReviewEditor, PluginReviewModerationStatus } from './PluginReviewEditor';
 import { usePluginReviews } from './lib/usePluginReviews';
 import { useReviewScrollAnchor } from './lib/useReviewScrollAnchor';
 
-export function PluginReviewTabs({ active, onChange }: { active: 'about' | 'reviews'; onChange: (value: 'about' | 'reviews') => void }) {
-  const { t } = useTranslation();
-  return <div role="tablist" aria-label={t('settings.ghosts.reviews.title')} className="mt-6 flex flex-wrap gap-2 border-b border-[var(--border-default)] pb-3">
-    {(['about', 'reviews'] as const).map(tab => <Button key={tab} size="sm" variant={active === tab ? 'primary' : 'secondary'} tone={active === tab ? undefined : 'quiet'}
-      role="tab" aria-selected={active === tab} onClick={() => onChange(tab)}>{t(`settings.ghosts.reviews.${tab === 'about' ? 'about' : 'title'}`)}</Button>)}
-  </div>;
-}
-
-function ReviewContent({ review, own }: { review: PluginReview; own: boolean }) {
+function ReviewContent({ review, own, moderationStatus }: {
+  review: PluginReview;
+  own: boolean;
+  moderationStatus?: MyPluginReview['textModerationStatus'];
+}) {
   const { t, i18n } = useTranslation();
   const { anonymous } = review;
   return <>
@@ -42,19 +37,19 @@ function ReviewContent({ review, own }: { review: PluginReview; own: boolean }) 
       </span>
       <span className="break-all">v{review.version}</span>
     </div>
-    {review.text ? <p className="mt-2 max-w-prose whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-primary)]">{review.text}</p> : null}
+    {moderationStatus ? <div className="mt-2"><PluginReviewModerationStatus status={moderationStatus} /></div> : null}
+    {review.text ? <p dir="auto" className="mt-2 max-w-prose whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-14 leading-6 text-[var(--text-primary)]">{review.text}</p> : null}
   </>;
 }
 
-export function PluginReviewsSection({ request, name, iconId, iconDataUrl, onChanged }: {
+export function PluginReviewsSection({ request, name, installedVersion, onChanged }: {
   request: PluginReviewTargetRequest;
   name: string;
-  iconId?: string;
-  iconDataUrl?: string;
+  installedVersion?: string;
   onChanged?: () => void;
 }) {
   const { t } = useTranslation();
-  const state = usePluginReviews(request, true, onChanged);
+  const state = usePluginReviews(request, { includePublic: true, onChanged, installedVersion });
   const summary = state.summary;
   const average = summary?.average;
   const hasRating = summary && average != null && summary.count > 0;
@@ -86,65 +81,80 @@ export function PluginReviewsSection({ request, name, iconId, iconDataUrl, onCha
     setSaved(submitted);
     if (submitted) onChanged?.();
   };
-  return <section role="tabpanel" aria-label={t('settings.ghosts.reviews.title')} className="mt-6 min-w-0 space-y-4 [container-type:inline-size]">
-    {state.loading ? <p role="status" className="text-13 text-[var(--text-tertiary)]">{t('settings.ghosts.reviews.loading')}</p> : null}
-    {state.error ? <ErrorNotice role="alert" message={t(state.error)} actions={<Button size="sm" onClick={state.retry}>{t('settings.ghosts.remote.retry')}</Button>} /> : null}
-    <div className="grid min-w-0 items-start gap-x-[22px] gap-y-3.5 [@container(min-width:540px)]:grid-cols-[minmax(184px,220px)_minmax(0,1fr)]">
-      <div className="min-w-0 rounded-xl border border-[color:color-mix(in_srgb,var(--border-default)_94%,var(--text-secondary))] bg-[var(--surface-elevated)] px-4 py-3.5">
-        <div className="mb-3 flex min-w-0 items-center gap-2">
-          <GhostPluginIcon iconId={iconId ?? name} iconName={name} iconDataUrl={iconDataUrl}
-            size="sm" className="size-7 rounded-lg border-0 bg-[var(--surface-chip)]" />
-          <h3 className="min-w-0 break-words text-15 font-medium leading-tight text-[var(--text-primary)]">{name}</h3>
-        </div>
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          {summary ? <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-            {hasRating ? <p className="text-28 font-medium leading-none tracking-tight tabular-nums text-[var(--text-primary)]">
-              {average.toFixed(1)}
-            </p> : null}
-            <p className="text-12 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.count', { count: summary.count })}</p>
-          </div> : null}
-          {state.target?.installedVersion && !state.loading ? <Button ref={toggle} size="sm" variant="cta"
-            compact className="relative h-auto min-h-7 max-w-[50%] whitespace-normal py-1 leading-tight" aria-expanded={editing}
-            onClick={() => { if (editing) closeEditor(false); else { setSaved(false); setEditing(true); } }} disabled={!state.ready}>
-            {t('settings.ghosts.reviews.action')}
-            {saved ? <span aria-hidden="true" className="plugin-review-detail-saved" onAnimationEnd={() => setSaved(false)}><Check size={14} /></span> : null}
-          </Button> : null}
-        </div>
-        {summary ? <details open className="mt-2 text-[var(--text-secondary)]">
-          <summary className="cursor-pointer text-12">{t('settings.ghosts.reviews.distribution')}</summary>
-          <div className="mt-2 grid grid-cols-[max-content_minmax(0,1fr)_minmax(20px,max-content)] items-center gap-x-2 gap-y-1 text-11 tabular-nums">
-            {(['5', '4', '3', '2', '1'] as const).map(value => {
-              const label = t('settings.ghosts.reviews.stars', { count: Number(value) });
-              return <div key={value} className="contents">
-                <span>{label}</span>
-                <progress className="h-1.5 w-full appearance-none overflow-hidden rounded-full bg-[var(--surface-chip)] [&::-webkit-progress-bar]:bg-[var(--surface-chip)] [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-[var(--text-secondary)]"
-                  aria-label={label} max={Math.max(1, summary.count)} value={summary.distribution[value]} />
-                <span className="text-right">{summary.distribution[value]}</span>
-              </div>;
-            })}
+  const editableTarget = state.canWrite ? state.target : null;
+  const signInRequired = state.target?.installedVersion && state.target.canReadOwnReview === false;
+  const action = editableTarget && !state.loading ? <Button ref={toggle} size="sm" variant="cta"
+        compact className="relative h-auto min-h-7 max-w-full whitespace-normal py-1 leading-tight" aria-expanded={editing}
+        onClick={() => { if (editing) closeEditor(false); else { setSaved(false); setEditing(true); } }} disabled={!state.ready}>
+        {t(state.review ? 'settings.ghosts.reviews.edit' : 'settings.ghosts.reviews.action')}
+        {saved ? <span aria-hidden="true" className="plugin-review-detail-saved" onAnimationEnd={() => setSaved(false)}><Check size={14} /></span> : null}
+      </Button> : signInRequired ? <p className="text-12 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.signIn')}</p> : null;
+  const noReviews = state.page?.items.length === 0;
+  const ownReview = state.review;
+  const status = ownReview?.textModerationStatus;
+  const privateReview = ownReview && (status === 'pending' || status === 'rejected')
+    && !state.page?.items.some(item => item.id === ownReview.id && item.updatedAt === ownReview.updatedAt && item.text === ownReview.text)
+    ? ownReview : null;
+  const onlyRatings = Boolean(hasRating && state.page?.items.length &&
+    !state.page.nextCursor && state.page.items.length === summary.count &&
+    state.page.items.every(review => !review.text.trim()));
+  const compact = !hasRating && noReviews;
+  return <section aria-label={t('settings.ghosts.reviews.title')} className="min-w-0 pt-5 [container-type:inline-size]">
+    {!compact ? <h2 className="mb-3 text-16 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.title')}</h2> : null}
+    {state.loading ? <p role="status" className="mb-3 text-13 text-[var(--text-tertiary)]">{t('settings.ghosts.reviews.loading')}</p> : null}
+    {state.error ? <ErrorNotice className="mb-3" role="alert" message={t(state.error)} actions={<Button size="sm" onClick={state.retry}>{t('settings.ghosts.remote.retry')}</Button>} /> : null}
+    <div className={hasRating ? 'grid min-w-0 items-start gap-4 [@container(min-width:560px)]:grid-cols-[minmax(12rem,16rem)_minmax(0,1fr)]' : undefined}>
+      {hasRating ? <div className="row-start-1 min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
+        <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-28 font-medium leading-none tracking-tight tabular-nums text-[var(--text-primary)]">{average.toFixed(1)}</p>
+            <p className="mt-1 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.count', { count: summary.count })}</p>
           </div>
-        </details> : null}
-      </div>
-      <div className="min-w-0">
+          {action}
+        </div>
+        <div role="group" aria-label={t('settings.ghosts.reviews.distribution')}
+          className="grid min-w-0 grid-cols-[max-content_minmax(0,1fr)_minmax(20px,max-content)] items-center gap-x-2 gap-y-1 text-12 tabular-nums text-[var(--text-secondary)]">
+          {(['5', '4', '3', '2', '1'] as const).map(value => {
+            const label = t('settings.ghosts.reviews.stars', { count: Number(value) });
+            return <div key={value} className="contents">
+              <span>{label}</span>
+              <progress className="h-1.5 w-full appearance-none overflow-hidden rounded-full bg-[var(--surface-chip)] [&::-webkit-progress-bar]:bg-[var(--surface-chip)] [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-[var(--text-secondary)]"
+                aria-label={label} max={Math.max(1, summary.count)} value={summary.distribution[value]} />
+              <span className="text-right">{summary.distribution[value]}</span>
+            </div>;
+          })}
+        </div>
+      </div> : <div className="flex flex-wrap items-center gap-3">
+        {compact ? <p className="text-13 text-[var(--text-secondary)]">
+          {t(privateReview ? 'settings.ghosts.reviews.noPublicReviews' : 'settings.ghosts.reviews.noReviews')}
+        </p> : null}
+        {action}
+      </div>}
+      <div className={hasRating ? 'min-w-0 [@container(min-width:560px)]:col-start-2 [@container(min-width:560px)]:row-start-1' : undefined}>
+        {privateReview && !editing ? <article aria-label={t('settings.ghosts.reviews.mine')}
+          className={`min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 ${hasRating ? 'mb-3' : 'mt-3'}`}>
+          <ReviewContent review={privateReview} own moderationStatus={privateReview.textModerationStatus} />
+        </article> : null}
         <div ref={mine} className="plugin-review-motion" data-review-closing={!editing || undefined} data-reduced={reducedMotion || undefined}>
-          <Collapse open={editing && Boolean(state.target?.installedVersion)} className="plugin-review-collapse" aria-hidden={!editing || undefined} inert={!editing || undefined}>
-            {editing && state.target?.installedVersion ? <div className="pb-3">
+          <Collapse open={editing && Boolean(editableTarget)} className="plugin-review-collapse" aria-hidden={!editing || undefined} inert={!editing || undefined}>
+            {editing && editableTarget ? <div className="pb-3">
               <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
                 <h3 className="mb-2 text-14 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.mine')}</h3>
-                <PluginReviewEditor key={pluginEditorKey(state.target)} request={state.target} name={name} onSaved={() => closeEditor(true)} />
+                <PluginReviewEditor key={pluginEditorKey(editableTarget)} request={editableTarget}
+                  name={name} disabled={!state.ready} onSaved={() => closeEditor(true)} />
               </div>
             </div> : null}
           </Collapse>
         </div>
-        <h3 className="border-b border-[var(--border-default)] pb-2 text-14 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.all')}</h3>
-        <div ref={list} role="region" aria-label={t('settings.ghosts.reviews.all')} tabIndex={state.page?.items.length ? 0 : -1}
-          className="plugin-detail-reviews-scroll outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"
+        <div ref={list} role="region" hidden={compact} aria-label={t('settings.ghosts.reviews.all')} tabIndex={state.page?.items.length && !onlyRatings ? 0 : -1}
+          className="plugin-detail-reviews-scroll min-w-0 border-t border-[var(--border-default)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"
           aria-busy={loadingMore || undefined}
           onScroll={event => event.currentTarget.toggleAttribute('data-scrolled', event.currentTarget.scrollTop > 1)}>
-          {state.page?.items.map(review => <article key={review.id} className="border-t border-[var(--border-default)] py-3 first:border-t-0">
+          {!onlyRatings ? state.page?.items.filter(review => review.id !== privateReview?.id).map(review => <article key={review.id} className="border-t border-[var(--border-default)] py-3 first:border-t-0">
             <ReviewContent review={review} own={review.id === state.review?.id} />
-          </article>)}
-          {state.page?.items.length === 0 ? <p className="py-3 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.noReviews')}</p> : null}
+          </article>) : null}
+          {onlyRatings ? <p className="py-3 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.noText')}</p> : null}
+          {noReviews && !compact ? <p className="py-3 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.loadFailed')}</p> : null}
           {loadingMore ? <p role="status" className="flex items-center gap-2 py-2 text-12 text-[var(--text-secondary)]">
             <Spinner size={12} />{t('settings.ghosts.reviews.loading')}
           </p> : null}

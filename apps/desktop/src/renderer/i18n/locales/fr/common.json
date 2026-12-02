@@ -9438,8 +9438,14 @@
         "projectReadFailed": "Impossible de lire les paramètres du projet. Réessayez."
       },
       "reviews": {
+        "tab": "Avis",
+        "edit": "Modifier mon avis",
+        "noText": "Aucun avis écrit pour le moment",
+        "moderationPending": "En cours de modération · Visible uniquement par vous",
+        "moderationRejected": "Non approuvé · Visible uniquement par vous",
+        "noPublicReviews": "Aucun avis public pour le moment",
         "title": "Notes et avis",
-        "about": "Présentation",
+        "view": "Voir les avis",
         "mine": "Mon avis",
         "all": "Tous les avis",
         "reviewPlugin": "Évaluer {{name}}",

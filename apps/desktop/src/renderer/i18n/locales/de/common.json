@@ -9363,8 +9363,14 @@
         "projectReadFailed": "Projekteinstellungen konnten nicht gelesen werden. Versuche es erneut."
       },
       "reviews": {
+        "tab": "Bewertungen",
+        "edit": "Bewertung bearbeiten",
+        "noText": "Noch keine Textbewertungen",
+        "moderationPending": "In Prüfung · Nur für dich sichtbar",
+        "moderationRejected": "Nicht freigegeben · Nur für dich sichtbar",
+        "noPublicReviews": "Noch keine öffentlichen Bewertungen",
         "title": "Bewertungen und Rezensionen",
-        "about": "Überblick",
+        "view": "Rezensionen ansehen",
         "mine": "Meine Rezension",
         "all": "Alle Rezensionen",
         "reviewPlugin": "{{name}} bewerten",

@@ -9438,8 +9438,14 @@
         "projectReadFailed": "Não foi possível ler as definições dos projetos. Tente novamente."
       },
       "reviews": {
+        "tab": "Avaliações",
+        "edit": "Editar avaliação",
+        "noText": "Ainda não existem avaliações escritas",
+        "moderationPending": "Em análise · Visível só para si",
+        "moderationRejected": "Não aprovada · Visível só para si",
+        "noPublicReviews": "Ainda não existem avaliações públicas",
         "title": "Classificações e avaliações",
-        "about": "Sobre",
+        "view": "Ver avaliações",
         "mine": "A minha avaliação",
         "all": "Todas as avaliações",
         "reviewPlugin": "Avaliar {{name}}",

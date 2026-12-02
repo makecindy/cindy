@@ -27,6 +27,12 @@ describe('plugin review wire v1', () => {
     expect(parsePutMyPluginReview({ anonymous: true, stars: 5, text: ` ${'文'.repeat(500)} `, installedVersion: '1.0.0' }))
       .toEqual({ anonymous: true, stars: 5, text: '文'.repeat(500), installedVersion: '1.0.0' });
   });
+  it('keeps moderation status in the owner response without changing old or public responses', () => {
+    const review = { ...fixture.created.review, textModerationStatus: 'pending' };
+    expect(parsePutMyPluginReviewResponse({ ...fixture.created, review }).review).toEqual(review);
+    expect(parsePluginReviewsPage({ ...fixture.page, items: [review] }).items).toEqual([fixture.created.review]);
+    expect(parsePutMyPluginReviewResponse(fixture.created).review).not.toHaveProperty('textModerationStatus');
+  });
   it.each([0, 6, 1.5, '5', null])('rejects invalid stars %s', (stars) => {
     expect(() => parsePutMyPluginReview({ anonymous: true, stars, text: '', installedVersion: '1' })).toThrow();
   });

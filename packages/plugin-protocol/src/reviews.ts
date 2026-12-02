@@ -27,7 +27,9 @@ export interface PluginReviewsPage {
   nextCursor: string | null;
   summary: PluginRatingSummary;
 }
-export interface MyPluginReview extends PluginReview { anonymous: boolean }
+export interface MyPluginReview extends PluginReview {
+  textModerationStatus?: 'pending' | 'approved' | 'rejected';
+}
 export interface MyPluginReviewResponse { review: MyPluginReview | null; authorPreview: PluginReview['author'] }
 export interface PutMyPluginReviewResponse { review: MyPluginReview; summary: PluginRatingSummary }
 
@@ -98,13 +100,21 @@ export function parsePutMyPluginReview(value: unknown): PutMyPluginReview {
   return { anonymous: anonymous(raw.anonymous), stars: stars(raw.stars), text: text(raw.text), installedVersion: version(raw.installedVersion),
     ...(raw.installedReleaseId !== undefined ? { installedReleaseId: string(raw.installedReleaseId, 'installedReleaseId', 128) } : {}) };
 }
+function parseOwnedReview(value: unknown): MyPluginReview {
+  const raw = object(value, 'review');
+  const status = raw.textModerationStatus;
+  return {
+    ...parsePluginReview(raw),
+    ...(status === 'pending' || status === 'approved' || status === 'rejected' ? { textModerationStatus: status } : {}),
+  };
+}
 export function parseMyPluginReview(value: unknown): MyPluginReviewResponse {
   const raw = object(value, 'mine');
-  return { review: raw.review === null ? null : parsePluginReview(raw.review), authorPreview: parseReviewAuthor(raw.authorPreview) };
+  return { review: raw.review === null ? null : parseOwnedReview(raw.review), authorPreview: parseReviewAuthor(raw.authorPreview) };
 }
 export function parsePutMyPluginReviewResponse(value: unknown): PutMyPluginReviewResponse {
   const raw = object(value, 'result');
-  return { review: parsePluginReview(raw.review), summary: parsePluginRatingSummary(raw.summary) };
+  return { review: parseOwnedReview(raw.review), summary: parsePluginRatingSummary(raw.summary) };
 }
 export function parsePluginReviewsPage(value: unknown): PluginReviewsPage {
   const raw = object(value, 'reviews');

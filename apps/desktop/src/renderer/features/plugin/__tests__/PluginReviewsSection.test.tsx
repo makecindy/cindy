@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginReviewsSection } from '../PluginReviewsSection';
 import { PluginSharedUsage } from '../PluginSharedUsage';
@@ -10,6 +10,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () =>
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, values?: { count?: number; value?: string }) =>
   key.endsWith('.reviews.count') ? `ratings ${values?.count}` : values?.value ? `score ${values.value} (${values.count})` : values?.count ? `star ${values.count}` : key }) }));
 const summary = { average: 3, count: 1, distribution: { '1': 0, '2': 0, '3': 1, '4': 0, '5': 0 } };
+const emptySummary = { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } };
 const mine = { anonymous: true, id: 'review-1', stars: 3, text: '', version: '0.9.0', createdAt: '2026-11-17T00:00:00.000Z', updatedAt: '2026-11-17T00:00:00.000Z', author: { label: 'Anonymous', avatarUrl: null } };
 const target = { pluginId: 'plugin-1', serverRoot: 'https://plugins.invalid', ownerKey: 'owner', installedVersion: '1.0.0' };
 const detail = { pluginId: target.pluginId, sourceType: 'server', scope: 'public', ratingStatistics: summary, reviewSource: target } as unknown as PluginMarketItem;
@@ -33,10 +34,9 @@ describe('PluginReviewsSection', () => {
   it('opens an existing star-only review for editing without a withdrawal action', async () => {
     const onChanged = vi.fn();
     render(subject(onChanged));
-    const edit = await screen.findByRole('button', { name: 'settings.ghosts.reviews.action' });
+    const edit = await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' });
     expect(onChanged).not.toHaveBeenCalled();
-    expect(await screen.findByText('settings.ghosts.reviews.anonymousAuthor')).toBeTruthy();
-    expect(screen.getAllByRole('img', { name: 'star 3' })).toHaveLength(1);
+    expect(await screen.findByText('settings.ghosts.reviews.noText')).toBeTruthy();
     expect(screen.getAllByRole('progressbar')).toHaveLength(5);
     expect((screen.getByRole('progressbar', { name: 'star 3' }) as HTMLProgressElement).value).toBe(1);
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.withdraw' })).toBeNull();
@@ -51,6 +51,7 @@ describe('PluginReviewsSection', () => {
   it('reads public reviews while uninstalled without requesting or showing my review', async () => {
     reviewTarget.mockResolvedValue({ ...target, installedVersion: null });
     myReview.mockRejectedValue(new Error('[PLUGIN_NOT_INSTALLED] no installation'));
+    reviews.mockResolvedValue({ items: [{ ...mine, text: 'Public comment' }], nextCursor: null, summary });
     render(subject());
     await screen.findByText('settings.ghosts.reviews.anonymousAuthor');
     expect(screen.getByRole('group', { name: 'score 3.0 (1)' })).toBeTruthy();
@@ -60,6 +61,44 @@ describe('PluginReviewsSection', () => {
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.withdraw' })).toBeNull();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+  // Unit: an account-free install can read public comments without a signed-in author.
+  it('keeps an account-free installation read-only without a failed private review request', async () => {
+    reviewTarget.mockResolvedValue({ ...target, canReadOwnReview: false });
+    myReview.mockRejectedValue(new Error('[PERMISSION_DENIED] Sign in to review'));
+    reviews.mockResolvedValue({ items: [{ ...mine, text: 'Public comment' }], nextCursor: null, summary });
+    render(subject());
+    expect(await screen.findByText('Public comment')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.reviews.signIn')).toBeTruthy();
+    expect(myReview).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.action' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.remote.retry' })).toBeNull();
+  });
+  it.each(['pending', 'rejected'] as const)('shows the author’s %s review outside the public list and keeps its status while editing', async status => {
+    const privateReview = { ...mine, text: 'Author-only comment', textModerationStatus: status };
+    const label = `settings.ghosts.reviews.moderation${status === 'pending' ? 'Pending' : 'Rejected'}`;
+    myReview.mockResolvedValue({ review: privateReview, authorPreview: { label: 'Example User', avatarUrl: null } });
+    reviews.mockResolvedValue({ items: [], nextCursor: null, summary: emptySummary });
+    render(subject());
+    const card = await screen.findByRole('article', { name: 'settings.ghosts.reviews.mine' });
+    expect(within(card).getByText(privateReview.text)).toBeTruthy();
+    expect(within(card).getByText(label)).toBeTruthy();
+    expect(await screen.findByText('settings.ghosts.reviews.noPublicReviews')).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.edit' }));
+    expect((await screen.findByRole('textbox') as HTMLTextAreaElement).value).toBe(privateReview.text);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.queryByRole('article', { name: 'settings.ghosts.reviews.mine' })).toBeNull();
+  });
+  it('shows a signed-in author their private review after uninstall in read-only mode', async () => {
+    reviewTarget.mockResolvedValue({ ...target, installedVersion: null, canReadOwnReview: true });
+    myReview.mockResolvedValue({ review: { ...mine, text: 'My uninstalled plugin review', textModerationStatus: 'pending' } });
+    reviews.mockResolvedValue({ items: [], nextCursor: null, summary: emptySummary });
+    render(subject());
+    expect(await screen.findByText('My uninstalled plugin review')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.reviews.moderationPending')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.edit' })).toBeNull();
   });
   // The real detail observer can fire twice before React commits and pages can overlap after a review is updated.
   it('loads the visible next page once and merges reviews by id', async () => {
@@ -89,8 +128,8 @@ describe('PluginReviewsSection', () => {
     expect(screen.getByText('Next page').closest('article')?.textContent).toContain('settings.ghosts.reviews.anonymousAuthor');
     expect(screen.getByText('Signed').closest('article')?.querySelector('header')?.textContent).toContain('用户');
     expect(screen.getByText('settings.ghosts.reviews.mine')).toBeTruthy();
-    expect(screen.getByText('settings.ghosts.reviews.distribution').closest('details')?.open).toBe(true);
-    expect(screen.getAllByRole('progressbar')).toHaveLength(5);
+    const distribution = screen.getByRole('group', { name: 'settings.ghosts.reviews.distribution' });
+    expect(within(distribution).getAllByRole('progressbar')).toHaveLength(5);
     expect(list.getAttribute('aria-busy')).toBeNull();
   });
   it('keeps a real public-read failure visible while uninstalled', async () => {
@@ -108,10 +147,10 @@ describe('PluginReviewsSection', () => {
     const updatedSummary = { ...summary, average: 5, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 1 } };
     putMyReview.mockResolvedValue({ review: updated, summary: updatedSummary });
     render(subject(onChanged));
-    const editorToggle = await screen.findByRole('button', { name: 'settings.ghosts.reviews.action' });
+    const editorToggle = await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' });
     fireEvent.click(editorToggle);
     await screen.findByRole('textbox');
-    expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.action', expanded: true })).toBe(editorToggle);
+    expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.edit', expanded: true })).toBe(editorToggle);
     fireEvent.click(editorToggle);
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(putMyReview).not.toHaveBeenCalled();
@@ -140,14 +179,14 @@ describe('PluginReviewsSection', () => {
     await waitFor(() => expect(myReview).toHaveBeenCalledTimes(2));
     await act(async () => oldMine.resolve({ review: { ...mine, text: 'OLD ACCOUNT' }, authorPreview: { label: 'Old user', avatarUrl: null } }));
     expect(screen.queryByText('OLD ACCOUNT')).toBeNull();
-    await screen.findByText('ratings 0');
-    expect(screen.getAllByRole('progressbar').map(bar => (bar as HTMLProgressElement).value)).toEqual([0, 0, 0, 0, 0]);
+    await screen.findByText('settings.ghosts.reviews.noReviews');
+    expect(screen.queryByRole('progressbar')).toBeNull();
     expect(await screen.findByRole('button', { name: 'settings.ghosts.reviews.action' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.withdraw' })).toBeNull();
   });
   it('lets a refreshed catalog replace an older visible review summary without extra HTTP', async () => {
     const view = render(subject());
-    await screen.findByRole('button', { name: 'settings.ghosts.reviews.action' });
+    await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' });
     const reads = reviews.mock.calls.length;
     view.rerender(<><PluginSharedUsage detail={{ ...detail, ratingStatistics: { average: 4, count: 2 } }} />
       <PluginReviewsSection request={{ pluginId: target.pluginId }} name="Example" /></>);

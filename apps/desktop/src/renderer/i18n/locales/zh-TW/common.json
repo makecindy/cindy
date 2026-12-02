@@ -9319,8 +9319,14 @@
         "projectReadFailed": "專案開關讀取失敗，請重試。"
       },
       "reviews": {
+        "tab": "評價",
+        "edit": "修改評價",
+        "noText": "目前沒有文字評論",
+        "moderationPending": "審核中 · 僅自己可見",
+        "moderationRejected": "未通過審核 · 僅自己可見",
+        "noPublicReviews": "目前沒有公開評價",
         "title": "評分與評價",
-        "about": "介紹",
+        "view": "查看評價",
         "mine": "我的評價",
         "all": "全部評價",
         "reviewPlugin": "評價 {{name}}",

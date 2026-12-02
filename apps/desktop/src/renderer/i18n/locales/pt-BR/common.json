@@ -9438,8 +9438,14 @@
         "projectReadFailed": "Não foi possível ler as configurações dos projetos. Tente novamente."
       },
       "reviews": {
+        "tab": "Avaliações",
+        "edit": "Editar avaliação",
+        "noText": "Ainda não há avaliações escritas",
+        "moderationPending": "Em análise · Só você pode ver",
+        "moderationRejected": "Não aprovada · Só você pode ver",
+        "noPublicReviews": "Ainda não há avaliações públicas",
         "title": "Notas e avaliações",
-        "about": "Sobre",
+        "view": "Ver avaliações",
         "mine": "Minha avaliação",
         "all": "Todas as avaliações",
         "reviewPlugin": "Avaliar {{name}}",

@@ -55,14 +55,147 @@ export default {
     list: { about: 'Scores next to download counts; no per-row review request.' },
     market: { about: 'Uninstalled marketplace detail reads public reviews without allowing submission.' },
     installed: { about: 'Installed detail, previous review, explicit editing.' },
+    ...Object.fromEntries(['market', 'installed'].flatMap(mode => [
+      [`${mode}-detail`, { about: `${mode}: real detail hero and review tab round trip.` }],
+      [`${mode}-detail-narrow`, { about: `${mode}: same detail round trip at 320px.`, viewport: { width: 320, height: 1000 } }],
+    ])),
     'installed-paged': { about: 'Two-column detail with independent, automatic loading by cursor.' },
     'installed-paged-narrow': { about: 'Stacked detail and automatic loading at 320px.', viewport: { width: 320, height: 1000 } },
+    'account-free': { about: 'An installed plugin shows public reviews and a sign-in hint without a write form.' },
+    'account-free-narrow': { about: 'The same account-free review panel at 320px.', viewport: { width: 320, height: 860 } },
     empty: { about: 'No ratings: hide the top score and allow the installed plugin’s first review.' },
+    ...Object.fromEntries(['pending-review', 'rejected-review'].flatMap(mode => [
+      [mode, { about: 'Visible only to the author with its moderation status and a prefilled editor.' }],
+      [`${mode}-narrow`, { about: 'The same private review at 320px.', viewport: { width: 320, height: 860 } }],
+    ])),
   },
   async check(page, ui) {
-    const mode = ui.case === 'default' || ui.case === 'card-submit' ? 'card' : ui.case.replace(/-narrow$/, '').replace(/-(loading|motion|reduced)$/, '');
+    const mode = ui.case === 'default' || ui.case === 'card-submit' ? 'card' : ui.case.replace(/-narrow$/, '').replace(/-(loading|motion|reduced|detail)$/, '');
     if (ui.case === 'card-submit' || ui.case === 'installed') await page.emulateMedia({ reducedMotion: 'no-preference' });
     const counters = () => page.evaluate(() => window.__ratingFixture);
+    if (mode === 'account-free') {
+      const tab = await ui.t('settings.ghosts.reviews.tab');
+      await page.getByRole('tab', { name: tab, exact: true }).click();
+      const panel = page.getByRole('tabpanel', { name: tab, exact: true });
+      await panel.getByRole('article').waitFor();
+      await panel.getByText(await ui.t('settings.ghosts.reviews.signIn'), { exact: true }).waitFor();
+      assert.equal(await panel.getByRole('alert').count(), 0);
+      assert.equal(await panel.getByRole('button', { name: await ui.t('settings.ghosts.reviews.action'), exact: true }).count(), 0);
+      assert.equal((await counters()).mine, 0);
+      assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+      await ui.capture('public-reviews');
+      return;
+    }
+    if (mode === 'pending-review' || mode === 'rejected-review') {
+      const pending = mode === 'pending-review';
+      const tab = await ui.t('settings.ghosts.reviews.tab');
+      await page.getByRole('tab', { name: tab, exact: true }).click();
+      const panel = page.getByRole('tabpanel', { name: tab, exact: true });
+      const mine = panel.getByRole('article', { name: await ui.t('settings.ghosts.reviews.mine'), exact: true });
+      const status = await ui.t(pending ? 'settings.ghosts.reviews.moderationPending' : 'settings.ghosts.reviews.moderationRejected');
+      await mine.getByText(status, { exact: true }).waitFor();
+      const text = await mine.locator('p[dir="auto"]').textContent();
+      assert.ok(text);
+      const publicList = panel.getByRole('region', { name: await ui.t('settings.ghosts.reviews.all') });
+      if (pending) {
+        await publicList.getByRole('article').waitFor();
+        assert.equal(await publicList.getByText(text, { exact: true }).count(), 0);
+        assert.equal(await publicList.getByRole('article').count(), 1);
+      } else {
+        await panel.getByText(await ui.t('settings.ghosts.reviews.noPublicReviews'), { exact: true }).waitFor();
+        assert.equal(await publicList.count(), 0);
+      }
+      assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+      await ui.capture('my-review');
+      await panel.getByRole('button', { name: await ui.t('settings.ghosts.reviews.edit'), exact: true }).click();
+      const input = panel.getByRole('textbox');
+      await input.waitFor();
+      await panel.getByText(status, { exact: true }).waitFor();
+      assert.equal(await input.inputValue(), text);
+      assert.equal(await mine.count(), 0);
+      assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+      assert.equal((await counters()).writes, 0);
+      await ui.capture('editor');
+      return;
+    }
+    if (ui.case.includes('-detail')) {
+      const installed = mode === 'installed';
+      const hero = page.locator('.plugin-detail-hero-container');
+      const reviewTitle = await ui.t('settings.ghosts.reviews.title');
+      const reviewLabel = await ui.t('settings.ghosts.reviews.tab');
+      const reviewPage = page.getByRole('tabpanel', { name: reviewLabel, exact: true });
+      const entry = page.getByRole('tab', { name: reviewLabel, exact: true });
+      const details = page.getByRole('tab', { name: await ui.t('settings.ghosts.market.details'), exact: true });
+      const record = page.getByRole('heading', { name: await ui.t('settings.ghosts.detail.recordTitle'), exact: true });
+      const edit = page.getByRole('button', { name: await ui.t('settings.ghosts.reviews.edit'), exact: true });
+      const action = installed ? hero.getByRole('switch')
+        : hero.getByRole('button', { name: await ui.t('settings.ghosts.market.install'), exact: true });
+      const score = hero.getByRole('button', { name: await ui.t('settings.ghosts.reviews.score', { value: '3.0', count: 5 }) });
+      const permissions = page.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') });
+      const verifyFrame = async () => {
+        await page.getByRole('button', { name: await ui.t('settings.ghosts.detail.backToList'), exact: true }).waitFor();
+        await hero.getByRole('heading', { name: 'Search', exact: true }).waitFor();
+        assert.ok(await action.isEnabled());
+        assert.equal(await page.getByRole('main').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+        const facts = await hero.locator('dt').allTextContents();
+        const expected = await Promise.all(['heroDownloads', 'heroWeeklyUsage', 'infoVersion', 'heroLatestUpdate']
+          .map(key => ui.t('settings.ghosts.detail.' + key)));
+        if (!installed) expected.splice(1, 0, await ui.t('settings.ghosts.reviews.rating'));
+        assert.deepEqual(facts, expected);
+      };
+      await record.waitFor();
+      await verifyFrame();
+      const identity = await hero.locator('.plugin-detail-identity').elementHandle();
+      assert.equal(await page.getByRole('tablist').count(), 1);
+      assert.deepEqual(await counters(), { target: 0, mine: 0, writes: 0, public: 0 });
+      await ui.capture('about');
+      const permissionsOpen = () => permissions.evaluate(node => node.parentElement.open);
+      const previousChoice = await permissionsOpen();
+      await permissions.click();
+      assert.equal(await permissionsOpen(), !previousChoice);
+      const opener = installed ? entry : score;
+      const source = await page.getByRole('main').elementHandle();
+      const scrollTop = await opener.evaluate(node => {
+        const root = node.closest('main');
+        root.scrollTop = 24;
+        return root.scrollTop;
+      });
+      await opener.evaluate(node => node.click());
+      await reviewPage.waitFor();
+      await page.getByText(await ui.t('settings.ghosts.reviews.anonymousAuthor'), { exact: true }).waitFor();
+      assert.ok(await identity.evaluate(node => node.isConnected && node.getClientRects().length > 0));
+      assert.ok(await action.isEnabled());
+      const distribution = await reviewPage.getByRole('group', { name: await ui.t('settings.ghosts.reviews.distribution') }).boundingBox();
+      const reviews = await reviewPage.getByRole('region', { name: await ui.t('settings.ghosts.reviews.all') }).boundingBox();
+      if (ui.case.includes('narrow')) assert.ok(reviews.y >= distribution.y + distribution.height);
+      else assert.ok(reviews.x >= distribution.x + distribution.width);
+      assert.equal(await record.count(), 0);
+      assert.equal(await reviewPage.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+      assert.equal((await counters()).mine > 0, installed);
+      assert.equal((await counters()).public, 1);
+      assert.equal(await edit.count(), installed ? 1 : 0);
+      await ui.capture('reviews');
+      if (installed) {
+        await edit.click();
+        const form = page.getByRole('radiogroup');
+        await form.getByRole('radio', { checked: true }).waitFor();
+        await edit.click();
+      }
+      await details.click();
+      await record.waitFor();
+      await verifyFrame();
+      assert.ok(await details.evaluate(node => document.activeElement === node));
+      assert.equal(await source.evaluate(node => node.scrollTop), scrollTop);
+      assert.equal(await permissionsOpen(), !previousChoice);
+      await entry.focus();
+      await entry.press('Enter');
+      await reviewPage.waitFor();
+      await entry.press('ArrowLeft');
+      await record.waitFor();
+      assert.ok(await details.evaluate(node => document.activeElement === node));
+      assert.equal((await counters()).writes, 0);
+      return;
+    }
     if (mode === 'list') {
       assert.deepEqual(await counters(), { target: 0, mine: 0, writes: 0, public: 0 });
       return;
@@ -309,8 +442,8 @@ export default {
       }
       return;
     }
-    await page.getByRole('tab', { name: await ui.t('settings.ghosts.reviews.title'), exact: true }).click();
-    await page.getByRole('heading', { name: await ui.t('settings.ghosts.reviews.all'), exact: true }).waitFor();
+    await page.getByRole('tab', { name: await ui.t('settings.ghosts.reviews.tab'), exact: true }).click();
+    if (mode !== 'empty') await page.getByRole('region', { name: await ui.t('settings.ghosts.reviews.all'), exact: true }).waitFor();
     if (ui.case.startsWith('installed-paged')) {
       const list = page.getByRole('region', { name: await ui.t('settings.ghosts.reviews.all'), exact: true });
       await list.locator('article').nth(19).waitFor({ state: 'attached' });
@@ -333,7 +466,7 @@ export default {
     if (mode === 'installed') await page.getByRole('article').first().waitFor();
     await ui.capture('reviews');
     if (mode === 'installed') {
-      await page.getByRole('button', { name: await ui.t('settings.ghosts.reviews.action'), exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.ghosts.reviews.edit'), exact: true }).click();
       await page.locator('textarea').waitFor();
       await ui.capture('edit-mine');
       const row = page.getByRole('radiogroup');
@@ -350,13 +483,13 @@ export default {
       await page.getByRole('tooltip').filter({ hasText: await ui.t('settings.ghosts.reviews.publicName', { name: 'Example User' }) }).waitFor();
       await ui.capture('named-preview');
       if (ui.case === 'installed') {
-        const anchor = page.getByRole('heading', { name: await ui.t('settings.ghosts.reviews.all'), exact: true });
+        const anchor = page.getByRole('region', { name: await ui.t('settings.ghosts.reviews.all'), exact: true });
         const detailScroller = await anchor.evaluateHandle(node => {
           const scroller = node.closest('.plugin-motion-root');
           scroller.style.maxHeight = '380px';
           const tail = document.createElement('div');
           tail.style.height = '420px';
-          node.closest('[role="tabpanel"]').append(tail);
+          node.closest('section').append(tail);
           return scroller;
         });
         const frames = await submitTrace(row, anchor, detailScroller, () => page.locator('textarea').press('Enter'));

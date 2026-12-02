@@ -11,6 +11,7 @@ export interface PluginReviewTarget {
   serverRoot: string;
   ownerKey: string;
   installedVersion: string | null;
+  canReadOwnReview?: boolean;
 }
 
 export type PluginMarketScope = 'public' | 'organization' | 'personal';

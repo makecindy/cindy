@@ -9319,8 +9319,14 @@
         "projectReadFailed": "プロジェクト設定を読み込めませんでした。再試行してください。"
       },
       "reviews": {
+        "tab": "レビュー",
+        "edit": "レビューを編集",
+        "noText": "コメントはまだありません",
+        "moderationPending": "審査中 · 自分にのみ表示",
+        "moderationRejected": "審査を通過しませんでした · 自分にのみ表示",
+        "noPublicReviews": "公開されたレビューはまだありません",
         "title": "評価とレビュー",
-        "about": "紹介",
+        "view": "レビューを見る",
         "mine": "自分のレビュー",
         "all": "すべてのレビュー",
         "reviewPlugin": "{{name}} を評価",

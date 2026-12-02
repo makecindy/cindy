@@ -938,10 +938,12 @@ describe('plugin page return navigation', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toHaveProperty('disabled', false));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.market.install' })); });
     const heading = await screen.findByRole('heading', { level: 1, name: detail.name });
-    const header = heading.closest('header')!;
-    expect(header.textContent).toContain('Cindy');
-    expect(header.textContent).toContain('42');
-    expect(header.textContent).toContain('settings.ghosts.market.publisherKind.official');
+    const identity = heading.closest('[data-v5-detail-header]')!;
+    const hero = heading.closest('.plugin-detail-hero-container')!;
+    const header = hero.querySelector('header')!;
+    expect(identity.textContent).toContain('Cindy');
+    expect(hero.querySelector('.plugin-detail-hero-facts')?.textContent).toContain('42');
+    expect(identity.textContent).toContain('settings.ghosts.market.publisherKind.official');
     // The installation source is shown in the record only after confirmation.
     const source = 'settings.ghosts.detail.publicInstall';
     const information = screen.getByText('settings.ghosts.detail.infoTitle');
@@ -1512,9 +1514,14 @@ describe('plugin page return navigation', () => {
         'settings.ghosts.updateAll.statusDone',
       );
       act(() => __resetPluginInstallProgressForTest());
-      expect((screen.getByRole('button', {
-        name: 'settings.ghosts.market.installed',
-      }) as HTMLButtonElement).disabled).toBe(true);
+      // A Main-confirmed match must expose the approved local instance’s switch.
+      const toggle = screen.getByRole('switch', { name: 'settings.ghosts.enableAria' });
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      expect(screen.queryByRole('button', { name: 'settings.ghosts.market.installed' })).toBeNull();
+      const setEnabled = vi.fn().mockResolvedValue({ ok: true });
+      window.electronAPI.ghosts.setEnabled = setEnabled;
+      fireEvent.click(toggle);
+      expect(setEnabled.mock.calls[0]?.[1]).toBe(false);
     },
   );
 

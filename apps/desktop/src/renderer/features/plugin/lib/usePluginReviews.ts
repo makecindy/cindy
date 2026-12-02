@@ -80,50 +80,70 @@ export function usePluginRatingStatistics(item: PluginMarketItem | null | undefi
 }
 
 /** Mounted only inside an explicitly opened review surface. No persistent second source of truth. */
-export function usePluginReviews(request: PluginReviewTargetRequest | PluginReviewTarget, includePublic = false, onChanged?: () => void) {
+export function usePluginReviews(
+  request: PluginReviewTargetRequest | PluginReviewTarget,
+  { includePublic = false, onChanged, installedVersion }: {
+    includePublic?: boolean; onChanged?: () => void; installedVersion?: string;
+  } = {},
+) {
   const generation = useOptionalDataOwnerGeneration();
   const requestKey = JSON.stringify(request);
-  const [resolved, setResolved] = useState<{ requestKey: string; target: PluginReviewTarget; owner: DataOwnerGeneration } | null>(null);
+  const selectionKey = 'ownerKey' in request ? pluginReviewKey(request) : requestKey;
+  const [resolved, setResolved] = useState<{
+    requestKey: string; target: PluginReviewTarget; owner: DataOwnerGeneration; installedVersion?: string;
+  } | null>(null);
+  const loadedReview = useRef<{ scope: string; key: string; canReadMine: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
   const pageFlight = useRef<object | null>(null);
-  const [ready, setReady] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [reload, setReload] = useState(0);
   const target = resolved?.requestKey === requestKey && isDataOwnerGenerationCurrent(resolved.owner) ? resolved.target : null;
+  const ready = Boolean(target && loaded && resolved?.installedVersion === installedVersion);
+  const canWrite = Boolean(target?.installedVersion && target.canReadOwnReview !== false);
   const key = target ? pluginReviewKey(target) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
+    const scope = JSON.stringify([selectionKey, owner.dataOwnerId, owner.generation, generation, reload, includePublic]);
+    const previous = loadedReview.current?.scope === scope ? loadedReview.current : null;
     let active = true;
-    setLoading(true); setReady(false); setError(null); setResolved(null);
+    // Keep the same target mounted during refresh and retry so the open editor retains its draft.
+    if (!previous) setLoading(true);
+    setLoaded(false);
+    setError(null);
     const current = () => active && isDataOwnerGenerationCurrent(owner);
     void (async () => {
       try {
         const input = JSON.parse(requestKey) as typeof request;
         const next = 'ownerKey' in input ? input : await window.electronAPI.pluginMarket.reviewTarget(input);
         if (!current()) return;
-        if (includePublic) publish(next, { page: undefined }, owner);
-        setResolved({ requestKey, target: next, owner });
-        if (!next.installedVersion) {
-          publish(next, { review: null, authorPreview: undefined }, owner);
-          setReady(true);
-          return;
+        const key = pluginReviewKey(next);
+        const canReadMine = next.canReadOwnReview !== false && Boolean(next.installedVersion || (includePublic && next.canReadOwnReview));
+        const sameReview = previous?.key === key && previous.canReadMine === canReadMine;
+        if (includePublic && !sameReview) publish(next, { page: undefined }, owner);
+        setResolved({ requestKey, target: next, owner, installedVersion });
+        if (!sameReview) {
+          if (canReadMine) {
+            const revision = snapshot(key).revision;
+            const mine = await readOnce(`mine:${key}:${revision}`, () => window.electronAPI.pluginMarket.myReview(next));
+            if (!current()) return;
+            if (snapshot(key).revision === revision) publish(next, { review: mine.review, authorPreview: mine.authorPreview }, owner);
+          } else {
+            publish(next, { review: null, authorPreview: undefined }, owner);
+          }
         }
-        const revision = snapshot(pluginReviewKey(next)).revision;
-        const mine = await readOnce(`mine:${pluginReviewKey(next)}:${revision}`, () => window.electronAPI.pluginMarket.myReview(next));
-        if (current()) {
-          if (snapshot(pluginReviewKey(next)).revision === revision) publish(next, { review: mine.review, authorPreview: mine.authorPreview }, owner);
-          setReady(true);
-        }
+        loadedReview.current = { scope, key, canReadMine };
+        setLoaded(true);
       } catch (err) { if (current()) setError(pluginReviewErrorKey(err)); }
       finally { if (current()) setLoading(false); }
     })();
     return () => { active = false; };
-  }, [requestKey, generation, reload, includePublic]);
+  }, [requestKey, selectionKey, generation, reload, includePublic, installedVersion]);
 
   useEffect(() => {
     setLoadingMore(false);
@@ -158,7 +178,7 @@ export function usePluginReviews(request: PluginReviewTargetRequest | PluginRevi
   }, [includePublic, target, state.revision, state.page, loadPublic]);
 
   async function save(stars: PluginReviewStars, text: string, anonymous: boolean): Promise<boolean> {
-    if (!target || !resolved || !isDataOwnerGenerationCurrent(resolved.owner) || busy || !ready) return false;
+    if (!target || !canWrite || !resolved || !isDataOwnerGenerationCurrent(resolved.owner) || busy || !ready) return false;
     const owner = resolved.owner;
     setBusy(true); setError(null);
     try {
@@ -189,6 +209,6 @@ export function usePluginReviews(request: PluginReviewTargetRequest | PluginRevi
     }
   }, [target, nextCursor, busy, loadPublic]);
 
-  return { target, ...state, loading, ready, error, busy, loadingMore, pageError, save, loadMore,
+  return { target, ...state, loading, ready, canWrite, error, busy, loadingMore, pageError, save, loadMore,
     retry: () => setReload(value => value + 1) };
 }

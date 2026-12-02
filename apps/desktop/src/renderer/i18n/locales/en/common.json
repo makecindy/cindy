@@ -9363,8 +9363,14 @@
         "projectReadFailed": "Could not read project settings. Try again."
       },
       "reviews": {
+        "tab": "Reviews",
+        "edit": "Edit review",
+        "noText": "No written reviews yet",
+        "moderationPending": "Under review · Only you can see this",
+        "moderationRejected": "Not approved · Only you can see this",
+        "noPublicReviews": "No public reviews yet",
         "title": "Ratings and reviews",
-        "about": "About",
+        "view": "View reviews",
         "mine": "My review",
         "all": "All reviews",
         "reviewPlugin": "Review {{name}}",

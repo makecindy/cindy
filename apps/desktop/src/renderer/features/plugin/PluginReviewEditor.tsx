@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { PluginReviewStars } from '@cindy/plugin-protocol';
+import type { MyPluginReview, PluginReviewStars } from '@cindy/plugin-protocol';
 import type { PluginReviewTarget, PluginReviewTargetRequest } from '../../../shared/pluginMarket';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
@@ -19,9 +19,18 @@ export function PluginReviewStar({ filled, compact = false }: { filled: boolean;
     fill={filled ? 'currentColor' : 'transparent'} strokeWidth={1.7} />;
 }
 
+export function PluginReviewModerationStatus({ status }: { status: MyPluginReview['textModerationStatus'] }) {
+  const { t } = useTranslation();
+  if (status !== 'pending' && status !== 'rejected') return null;
+  return <p role="status" className={status === 'rejected' ? 'text-12 font-medium text-[var(--text-primary)]' : 'text-12 text-[var(--text-secondary)]'}>
+    {t(status === 'rejected' ? 'settings.ghosts.reviews.moderationRejected' : 'settings.ghosts.reviews.moderationPending')}
+  </p>;
+}
+
 interface PluginReviewEditorProps {
   request: PluginReviewTargetRequest | PluginReviewTarget;
   name: string;
+  disabled?: boolean;
   onSaved?: () => void;
   onRatingRow?: (row: HTMLDivElement | null) => void;
 }
@@ -30,7 +39,7 @@ export function PluginReviewEditor(props: PluginReviewEditorProps) {
   const owner = getDataOwnerGeneration();
   return <PluginReviewEditorForm key={JSON.stringify([owner.dataOwnerId, owner.generation, generation])} {...props} />;
 }
-function PluginReviewEditorForm({ request, name, onSaved, onRatingRow }: PluginReviewEditorProps) {
+function PluginReviewEditorForm({ request, name, disabled, onSaved, onRatingRow }: PluginReviewEditorProps) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
   const state = usePluginReviews(request);
@@ -45,7 +54,7 @@ function PluginReviewEditorForm({ request, name, onSaved, onRatingRow }: PluginR
   const dirty = useRef(false);
   const id = useId();
   const displayedStars = stars === 5 ? stars : previewStars ?? stars;
-  const editable = state.ready && !state.busy && Boolean(state.target?.installedVersion);
+  const editable = !disabled && state.ready && !state.busy && state.canWrite;
   const changed = !state.review || stars !== state.review.stars
     || text !== (state.review.text ?? '') || anonymous !== state.review.anonymous;
   const canSubmit = editable && changed && stars !== 0;
@@ -85,7 +94,10 @@ function PluginReviewEditorForm({ request, name, onSaved, onRatingRow }: PluginR
       {state.error ? <ErrorNotice role="alert" message={t(state.error)} actions={
         <Button size="sm" onClick={state.retry}>{t('settings.ghosts.remote.retry')}</Button>
       } /> : null}
-      {!state.loading && state.target && !state.target.installedVersion ? <p className="text-12 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.notInstalled')}</p> : null}
+      <PluginReviewModerationStatus status={state.review?.textModerationStatus} />
+      {!state.loading && state.target && !state.canWrite ? <p className="text-12 text-[var(--text-secondary)]">
+        {t(state.target.installedVersion ? 'settings.ghosts.reviews.signIn' : 'settings.ghosts.reviews.notInstalled')}
+      </p> : null}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
         <div ref={onRatingRow} role="radiogroup" aria-label={t('settings.ghosts.reviews.rating')} className="relative flex shrink-0"
           data-reduced={reducedMotion || undefined}

@@ -10,9 +10,15 @@ import { toGhostPluginDetail } from '../../../src/renderer/features/plugin/lib/g
 import contract from '../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json';
 
 const noop = () => {};
+const detailMode = (name: string) => name === 'default' ? 'card' : name.replace(/(?:-(?:narrow|loading|motion|reduced|submit|detail))+$/, '');
 const pluginId = `c${'a'.repeat(24)}`;
 const serverRoot = 'https://plugins.example.invalid';
 const reviewSource = { serverRoot, ownerKey: 'fixture-owner' };
+const noRatings = { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } };
+const moderatedReviewText = '这一版搜索结果更清楚了。切换仓库后，希望能保留刚才的筛选条件。';
+const publishedReview = { ...contract.created.review, id: 'fixture-published-review', stars: 4,
+  text: '查功能入口很方便，下载之后就能用。', anonymous: false, author: { label: 'Example User', avatarUrl: null } };
+const publishedSummary = { ...noRatings, average: 4, count: 1, distribution: { ...noRatings.distribution, '4': 1 } };
 const ghosts: InstalledGhost[] = ['example-search', 'example-repository'].map((id, index) => ({
   manifest: { schemaVersion: 3, id, name: index ? 'Repository' : 'Search', version: index ? '2.0.0' : '1.0.0', kind: 'chip', entry: 'main.js',
     description: '插件评分与评价的验收样本' },
@@ -24,15 +30,22 @@ const detail: PluginMarketDetail = {
   description: '插件评分与评价的验收样本', sourceType: 'server', sourceMarketName: null, scope: 'public', organizationId: null,
   defaultInstall: false, releaseId: 'fixture-release', version: '1.0.0', publishedAt: '2026-11-17T00:00:00.000Z', icon: null,
   installState: 'installed', enabled: false, manifest: ghosts[0].manifest, downloadStatistics: { requestCount: '1248' },
+  usageStatistics: { usageCount: '24', usageCountLast7Days: '7', asOf: '2026-11-17T00:00:00.000Z' },
   ratingStatistics: contract.created.summary, reviewSource,
 };
 setDataOwnerGeneration('fixture-owner', 1);
 
 void mountPage({
+  route: '/plugins',
   host: ctx => {
-    const mode = ctx.case === 'default' ? 'card' : ctx.case.replace(/(?:-(?:narrow|loading|motion|reduced|submit))+$/, '');
-    let review = mode === 'empty' ? null : contract.created.review;
-    let summary = mode === 'empty' ? { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } } : contract.created.summary;
+    const mode = detailMode(ctx.case);
+    const accountFree = mode === 'account-free';
+    const status = mode === 'pending-review' ? 'pending' : mode === 'rejected-review' ? 'rejected' : null;
+    let review = mode === 'empty' || accountFree ? null : status
+      ? { ...contract.created.review, text: moderatedReviewText, textModerationStatus: status }
+      : contract.created.review;
+    const otherReviews = status === 'pending' || accountFree ? [publishedReview] : [];
+    let summary = mode === 'empty' || status === 'rejected' ? noRatings : otherReviews.length ? publishedSummary : contract.created.summary;
     const counters = { target: 0, mine: 0, writes: 0, public: 0 };
     const paged = ctx.case.startsWith('installed-paged');
     const samples = paged ? Array.from({ length: 25 }, (_, index) => ({
@@ -50,7 +63,8 @@ void mountPage({
         reviewTarget: async (request: { instanceId?: string; pluginId?: string }): Promise<PluginReviewTarget> => {
           counters.target++;
           return { ...reviewSource, pluginId: request.pluginId ?? (request.instanceId?.includes('repository') ? `c${'b'.repeat(24)}` : pluginId),
-            installedVersion: mode === 'market' ? null : request.instanceId?.includes('repository') ? '2.0.0' : '1.0.0' };
+            installedVersion: mode === 'market' ? null : request.instanceId?.includes('repository') ? '2.0.0' : '1.0.0',
+            ...(accountFree ? { canReadOwnReview: false } : {}) };
         },
         myReview: async (target: PluginReviewTarget) => {
           counters.mine++;
@@ -61,6 +75,7 @@ void mountPage({
           counters.public++;
           if (paged) return { items: cursor ? samples.slice(19) : samples.slice(0, 20),
             nextCursor: cursor ? null : 'next-20', summary: { average: 5, count: 25, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 25 } } };
+          if (status || accountFree) return { items: otherReviews, nextCursor: null, summary };
           return { items: review ? [review] : [], nextCursor: null, summary };
         },
         putMyReview: async (target: PluginReviewTarget, input: { anonymous: boolean; stars: 1 | 2 | 3 | 4 | 5; text: string }) => {
@@ -78,7 +93,7 @@ void mountPage({
       },
     };
   },
-  render: ctx => { const mode = ctx.case === 'default' ? 'card' : ctx.case.replace(/(?:-(?:narrow|loading|motion|reduced|submit))+$/, ''); return <div className="h-full min-w-0 bg-[var(--surface)] text-[var(--text-primary)]">
+  render: ctx => { const mode = detailMode(ctx.case); return <div className="h-full min-w-0 bg-[var(--surface)] text-[var(--text-primary)]">
     <p className="px-4 pt-3 text-11 text-[var(--text-tertiary)]">验收样本 · 模拟评价数据</p>
     {['card', 'multi'].includes(mode) ? <div className="mx-auto max-w-[600px] p-4">
       <GhostFulfillmentContext.Provider value={new Map([['fixture-message', { ghostIds: new Set(mode === 'multi' ? ghosts.map(g => g.instanceKey!) : [ghosts[0].instanceKey!]),
@@ -87,8 +102,11 @@ void mountPage({
       </GhostFulfillmentContext.Provider>
     </div> : mode === 'list' ? <div className="grid gap-3 p-4 min-[640px]:grid-cols-2">
       {[detail, { ...detail, pluginId: 'without-rating', name: 'No ratings', ratingStatistics: undefined }].map(item => <MarketPluginCard key={item.pluginId} item={item} busy={false} onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
-    </div> : mode === 'market' ? <MarketPluginDetailView detail={{ ...detail, installState: 'not-installed' }} busy={false} onBack={noop} onIconLoadError={noop} />
-      : <GhostPluginDetailView ghost={ghosts[0]} detail={toGhostPluginDetail(ghosts[0])} marketItem={mode === 'empty' ? { ...detail, ratingStatistics: { average: null, count: 0 } } : detail}
+    </div> : mode === 'market' ? <MarketPluginDetailView detail={{ ...detail, installState: 'not-installed' }} busy={false}
+      onBack={noop} onInstall={ctx.case.includes('-detail') ? noop : undefined} onIconLoadError={noop} />
+      : <GhostPluginDetailView ghost={ghosts[0]} detail={toGhostPluginDetail(ghosts[0])}
+          marketItem={mode === 'empty' || mode === 'rejected-review' ? { ...detail, ratingStatistics: noRatings }
+            : mode === 'pending-review' || mode === 'account-free' ? { ...detail, ratingStatistics: publishedSummary } : detail}
           panelStatus={null} toggleDisabled={false} onBack={noop} onToggle={noop} onUse={noop} onUpdate={noop} onUpdateFromFile={noop} onUninstall={noop} />}
   </div>; },
 });

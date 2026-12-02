@@ -9319,8 +9319,14 @@
         "projectReadFailed": "프로젝트 설정을 읽지 못했습니다. 다시 시도하세요."
       },
       "reviews": {
+        "tab": "리뷰",
+        "edit": "리뷰 수정",
+        "noText": "아직 작성된 댓글이 없습니다",
+        "moderationPending": "심사 중 · 나만 볼 수 있음",
+        "moderationRejected": "심사 미통과 · 나만 볼 수 있음",
+        "noPublicReviews": "아직 공개된 리뷰가 없습니다",
         "title": "평점 및 리뷰",
-        "about": "소개",
+        "view": "리뷰 보기",
         "mine": "내 리뷰",
         "all": "모든 리뷰",
         "reviewPlugin": "{{name}} 평가",

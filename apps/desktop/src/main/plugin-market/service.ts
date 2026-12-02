@@ -2154,7 +2154,7 @@ export class PluginMarketService {
         throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
       }
       return { pluginId, serverRoot: context.serverRoot, ownerKey: this.reviewOwnerKey(owner),
-        installedVersion: installed ? binding.ghost!.manifest.version : null };
+        installedVersion: installed ? binding.ghost!.manifest.version : null, canReadOwnReview: Boolean(context.token) };
     });
   }
 
