@@ -19112,6 +19112,7 @@
           "title": "Excluir sessões selecionadas",
           "description": "Excluir {{count}} sessões selecionadas? Esta ação não pode ser desfeita.",
           "dirtyWorktreeWarning": "{{count}} delas têm worktrees com alterações sem commit; as alterações serão salvas como snapshots do git antes da exclusão.",
+          "gitOperationWorktreeWarning": "{{count}} delas têm Worktrees com uma operação do Git em andamento ou conflitos não resolvidos; esse estado será salvo como snapshot do git antes da exclusão.",
           "unverifiedWorktreeWarning": "Não foi possível verificar o status do Worktree de {{count}} delas; quaisquer alterações serão protegidas antes da exclusão.",
           "confirm": "Excluir",
           "cancel": "Cancelar"
@@ -19121,6 +19122,7 @@
           "description": "Arquivar {{count}} sessões selecionadas? Elas serão removidas da lista.",
           "descriptionWithSkip": "Arquivar {{count}} sessões selecionadas; {{skip}} serão ignoradas. As sessões arquivadas serão removidas da lista.",
           "dirtyWorktreeWarning": "{{count}} delas têm worktrees com alterações sem commit; as alterações serão salvas como snapshots do git antes do arquivamento e poderão ser restauradas pelas respectivas sessões depois.",
+          "gitOperationWorktreeWarning": "{{count}} delas têm Worktrees com uma operação do Git em andamento ou conflitos não resolvidos; esse estado será salvo como snapshot do git antes do arquivamento e poderá ser restaurado pelas respectivas sessões depois.",
           "unverifiedWorktreeWarning": "Não foi possível verificar o status do Worktree de {{count}} delas; o arquivamento mantém esses Worktrees protegidos por padrão.",
           "confirm": "Arquivar",
           "cancel": "Cancelar"

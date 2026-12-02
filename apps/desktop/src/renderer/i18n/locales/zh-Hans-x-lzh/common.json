@@ -18847,6 +18847,7 @@
           "title": "删除所择差事",
           "description": "将删所择 {{count}} 个差事。删之则不可复原。",
           "dirtyWorktreeWarning": "其中 {{count}} 个差事之 worktree 有未提交之改动，删除前将自存为 git 快照。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个差事之 worktree 有行中之 Git 事或未解之冲突，删除前将自存为 git 快照。",
           "unverifiedWorktreeWarning": "其中 {{count}} 个差事未能核定 worktree 状态，删除前将自护其中之内容。",
           "confirm": "删之",
           "cancel": "罢"
@@ -18856,6 +18857,7 @@
           "description": "将封存所择 {{count}} 个差事。封存后将自录中除去。",
           "descriptionWithSkip": "将封存所择 {{count}} 个差事，{{skip}}之差事将略过。封存后将自录中除去。",
           "dirtyWorktreeWarning": "其中 {{count}} 个差事之 worktree 有未提交之改动，封存前将自存为 git 快照，日后可于差事内一键复原。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个差事之 worktree 有行中之 Git 事或未解之冲突，封存前将自存为 git 快照，日后可于差事内一键复原。",
           "unverifiedWorktreeWarning": "其中 {{count}} 个差事未能核定 worktree 状态，封存时照例保全其内容。",
           "confirm": "封存",
           "cancel": "罢"

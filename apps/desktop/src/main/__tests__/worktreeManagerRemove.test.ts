@@ -23,6 +23,7 @@ vi.mock('../worktree/runtimeLeases', () => ({
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import path from 'node:path';
 import fsSync from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 
 import type { WorktreeMeta } from '../worktree/types';
@@ -1425,6 +1426,38 @@ describe('getRemovalPreview classification and budget', () => {
         state: 'timed-out',
       });
     } finally {
+      fsSync.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  // Protects path-existence probe inside OperationBudget (disconnected SMB/NFS mount stall vs ENOENT vs EACCES).
+  it('bounds the initial fs.access probe inside the removal budget and distinguishes ENOENT from access errors', async () => {
+    const { tmpRoot } = createTempLinkedWorktree();
+    const accessSpy = vi.spyOn(fsPromises, 'access');
+    try {
+      accessSpy.mockImplementationOnce(() => new Promise(() => {}));
+      await expect(getRemovalPreview('s-preview', { budgetMs: 30 })).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'timed-out',
+      });
+      expect(inspectWorktreeStatusMock).not.toHaveBeenCalled();
+
+      accessSpy.mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'check-failed',
+      });
+      expect(inspectWorktreeStatusMock).not.toHaveBeenCalled();
+
+      accessSpy.mockRejectedValueOnce(Object.assign(new Error('missing dir'), { code: 'ENOENT' }));
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: false,
+        dirty: false,
+      });
+    } finally {
+      accessSpy.mockRestore();
       fsSync.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });

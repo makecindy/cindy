@@ -109,7 +109,7 @@ describe('archive dirty-worktree warning', () => {
 
   it('keeps the delete confirm dialog — deletion is irreversible', () => {
     expect(sidebarSource).toMatch(
-      /if \(action === 'delete'\) \{[\s\S]*?resolveWorktreeRemovalPreflight\([\s\S]*?setConfirm\(\{ open: true, sessionId, action, dirtyWorktree \}\);/,
+      /if \(action === 'delete'\) \{[\s\S]*?resolveWorktreeRemovalPreflight\([\s\S]*?setConfirm\(\{ open: true, sessionId, action, worktreeWarningKey \}\);/,
     );
   });
 });

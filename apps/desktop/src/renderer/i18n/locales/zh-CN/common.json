@@ -18847,6 +18847,7 @@
           "title": "删除所选任务",
           "description": "将删除 {{count}} 个已选任务。删除后无法恢复。",
           "dirtyWorktreeWarning": "其中 {{count}} 个任务的 worktree 有未提交更改，删除前会自动保存为 git 快照。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个任务的 worktree 有进行中的 Git 操作或未解决的冲突，删除前会自动保存为 git 快照。",
           "unverifiedWorktreeWarning": "其中 {{count}} 个任务未能确认 worktree 状态，删除前会自动保护其中的工作内容。",
           "confirm": "删除",
           "cancel": "取消"
@@ -18856,6 +18857,7 @@
           "description": "将归档 {{count}} 个已选任务。归档后将从列表中移除。",
           "descriptionWithSkip": "将归档 {{count}} 个已选任务，{{skip}}的任务会被跳过。归档后将从列表中移除。",
           "dirtyWorktreeWarning": "其中 {{count}} 个任务的 worktree 有未提交更改，归档前会自动保存为 git 快照，之后可在任务内一键恢复。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个任务的 worktree 有进行中的 Git 操作或未解决的冲突，归档前会自动保存为 git 快照，之后可在任务内一键恢复。",
           "unverifiedWorktreeWarning": "其中 {{count}} 个任务未能确认 worktree 状态，归档时会默认保留其工作内容。",
           "confirm": "归档",
           "cancel": "取消"

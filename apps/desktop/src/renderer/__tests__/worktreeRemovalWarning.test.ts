@@ -113,10 +113,11 @@ describe('fetchDirtyWorktreeForRemoval', () => {
 
     localPreview
       .mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'dirty' })
+      .mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'git-operation' })
       .mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'timed-out' })
       .mockResolvedValueOnce({ hasWorktree: true, dirty: false, state: 'clean', orphanRebaseHead: true });
     await expect(
-      summarizeWorktreesForRemoval([{ id: 'a' }, { id: 'b' }, { id: 'c' }]),
-    ).resolves.toEqual({ dirtyCount: 1, unverifiedCount: 1 });
+      summarizeWorktreesForRemoval([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]),
+    ).resolves.toEqual({ dirtyCount: 1, gitOperationCount: 1, unverifiedCount: 1 });
   });
 });

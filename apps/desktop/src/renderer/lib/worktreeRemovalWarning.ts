@@ -197,10 +197,11 @@ export interface WorktreeRemovalTarget {
 
 export interface WorktreeRemovalSummary {
   dirtyCount: number;
+  gitOperationCount: number;
   unverifiedCount: number;
 }
 
-/** 批量删除/归档确认共用的 worktree 状态汇总，区分确认脏改动与未确认状态。 */
+/** 批量删除/归档确认共用的 worktree 状态汇总，区分未提交改动、进行中 Git 操作与未确认状态。 */
 export async function summarizeWorktreesForRemoval(
   targets: readonly WorktreeRemovalTarget[],
 ): Promise<WorktreeRemovalSummary> {
@@ -210,17 +211,24 @@ export async function summarizeWorktreesForRemoval(
     ),
   );
   let dirtyCount = 0;
+  let gitOperationCount = 0;
   let unverifiedCount = 0;
   for (const preflight of results) {
-    if (isDirtyWorktree(preflight)) dirtyCount += 1;
-    else if (isUnverifiedWorktree(preflight)) unverifiedCount += 1;
+    if (isGitOperationWorktree(preflight) || isUnmergedWorktree(preflight)) {
+      gitOperationCount += 1;
+    } else if (isDirtyWorktree(preflight)) {
+      dirtyCount += 1;
+    } else if (isUnverifiedWorktree(preflight)) {
+      unverifiedCount += 1;
+    }
   }
-  return { dirtyCount, unverifiedCount };
+  return { dirtyCount, gitOperationCount, unverifiedCount };
 }
 
 /** 批量删除/归档确认共用的 dirty worktree 计数，保持本机与远程路由口径一致。 */
 export async function countDirtyWorktreesForRemoval(
   targets: readonly WorktreeRemovalTarget[],
 ): Promise<number> {
-  return (await summarizeWorktreesForRemoval(targets)).dirtyCount;
+  const { dirtyCount, gitOperationCount } = await summarizeWorktreesForRemoval(targets);
+  return dirtyCount + gitOperationCount;
 }

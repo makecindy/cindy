@@ -73,7 +73,7 @@ export function useBulkSessionArchive({
     }
 
     const scheduleWarning = await archiveScheduleWarningMany(t, candidates);
-    const { dirtyCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
 
     const skipNotes: string[] = [];
     if (skippedRunning > 0)
@@ -96,6 +96,11 @@ export function useBulkSessionArchive({
       dirtyCount > 0
         ? t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
             count: dirtyCount,
+          })
+        : '',
+      gitOperationCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning', {
+            count: gitOperationCount,
           })
         : '',
       unverifiedCount > 0

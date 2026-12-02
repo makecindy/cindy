@@ -18929,6 +18929,7 @@
           "title": "Ausgewählte Sitzungen löschen",
           "description": "{{count}} ausgewählte Sitzungen löschen? Das kann nicht rückgängig gemacht werden.",
           "dirtyWorktreeWarning": "{{count}} davon haben Worktrees mit nicht committeten Änderungen. Die Änderungen werden vor dem Löschen als Git-Snapshots gespeichert.",
+          "gitOperationWorktreeWarning": "{{count}} davon haben Worktrees mit einer laufenden Git-Operation oder ungelösten Konflikten. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert.",
           "unverifiedWorktreeWarning": "Bei {{count}} davon konnte der Worktree-Status nicht überprüft werden. Eventuelle Änderungen werden vor dem Löschen geschützt.",
           "confirm": "Löschen",
           "cancel": "Abbrechen"
@@ -18938,6 +18939,7 @@
           "description": "{{count}} ausgewählte Sitzungen archivieren? Sie werden aus der Liste entfernt.",
           "descriptionWithSkip": "{{count}} ausgewählte Sitzungen archivieren; {{skip}} werden übersprungen. Archivierte Sitzungen werden aus der Liste entfernt.",
           "dirtyWorktreeWarning": "{{count}} davon haben Worktrees mit nicht committeten Änderungen. Die Änderungen werden vor dem Archivieren als Git-Snapshots gespeichert und können später über die jeweiligen Sitzungen wiederhergestellt werden.",
+          "gitOperationWorktreeWarning": "{{count}} davon haben Worktrees mit einer laufenden Git-Operation oder ungelösten Konflikten. Dieser Zustand wird vor dem Archivieren als Git-Snapshot gespeichert und kann später über die jeweiligen Sitzungen wiederhergestellt werden.",
           "unverifiedWorktreeWarning": "Bei {{count}} davon konnte der Worktree-Status nicht überprüft werden. Beim Archivieren bleiben diese Worktrees standardmäßig geschützt.",
           "confirm": "Archivieren",
           "cancel": "Abbrechen"

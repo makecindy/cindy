@@ -3741,8 +3741,8 @@ function ExpandedView({
       return;
     }
 
-    // P1 预检:汇总有未提交更改/进行中 Git 操作与未确认状态的 worktree 数
-    const { dirtyCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
+    // P1 预检:汇总有未提交更改、进行中 Git 操作与未确认状态的 worktree 数
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
@@ -3753,6 +3753,11 @@ function ExpandedView({
         dirtyCount > 0
           ? t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
               count: dirtyCount,
+            })
+          : '',
+        gitOperationCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.gitOperationWorktreeWarning', {
+              count: gitOperationCount,
             })
           : '',
         unverifiedCount > 0

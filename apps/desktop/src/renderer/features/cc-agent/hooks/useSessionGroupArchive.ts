@@ -335,7 +335,7 @@ export function useSessionGroupArchive({
           return;
         }
       } else {
-        const { dirtyCount, unverifiedCount } = await summarizeWorktreesForRemoval(
+        const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(
           deviceId ? projectEligible.filter((member) => member.hasWorktree) : candidates,
         );
         const summary = skipNotes.length
@@ -347,10 +347,13 @@ export function useSessionGroupArchive({
         const dirtyWarning = dirtyCount > 0
           ? t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', { count: dirtyCount })
           : '';
+        const gitOperationWarning = gitOperationCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning', { count: gitOperationCount })
+          : '';
         const unverifiedWarning = unverifiedCount > 0
           ? t('ccAgent.sidebar.bulkSelection.confirmArchive.unverifiedWorktreeWarning', { count: unverifiedCount })
           : '';
-        const description = [summary, dirtyWarning, unverifiedWarning, scheduleWarning].filter(Boolean).join(' ');
+        const description = [summary, dirtyWarning, gitOperationWarning, unverifiedWarning, scheduleWarning].filter(Boolean).join(' ');
         if (!isDataOwnerGenerationCurrent(owner)) return;
         const ok = await confirmDialog({
           title:

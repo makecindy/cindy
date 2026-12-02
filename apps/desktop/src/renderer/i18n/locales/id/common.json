@@ -18927,6 +18927,7 @@
           "title": "Hapus sesi terpilih",
           "description": "Akan menghapus {{count}} sesi terpilih. Tindakan ini tidak bisa dibatalkan.",
           "dirtyWorktreeWarning": "{{count}} di antaranya punya worktree dengan perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus.",
+          "gitOperationWorktreeWarning": "{{count}} di antaranya punya worktree dengan operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus.",
           "unverifiedWorktreeWarning": "Status worktree untuk {{count}} sesi di antaranya tidak dapat diverifikasi; perubahan yang ada akan dilindungi sebelum dihapus.",
           "confirm": "Hapus",
           "cancel": "Batal"
@@ -18936,6 +18937,7 @@
           "description": "Akan mengarsipkan {{count}} sesi terpilih. Setelah diarsipkan, sesi akan dihapus dari daftar.",
           "descriptionWithSkip": "Akan mengarsipkan {{count}} sesi terpilih; {{skip}} akan dilewati. Setelah diarsipkan, sesi dihapus dari daftar.",
           "dirtyWorktreeWarning": "{{count}} di antaranya punya worktree dengan perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum diarsipkan dan bisa dipulihkan dari sesinya nanti.",
+          "gitOperationWorktreeWarning": "{{count}} di antaranya punya worktree dengan operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum diarsipkan dan bisa dipulihkan dari sesinya nanti.",
           "unverifiedWorktreeWarning": "Status worktree untuk {{count}} sesi di antaranya tidak dapat diverifikasi; mengarsipkan tetap menjaga worktree tersebut dengan aman secara default.",
           "confirm": "Arsipkan",
           "cancel": "Batal"

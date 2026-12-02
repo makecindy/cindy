@@ -19112,6 +19112,7 @@
           "title": "Supprimer les sessions sélectionnées",
           "description": "Supprimer {{count}} sessions sélectionnées ? Cette action est irréversible.",
           "dirtyWorktreeWarning": "{{count}} d'entre elles ont des worktrees avec des modifications non commitées ; ces modifications seront enregistrées sous forme de snapshots git avant la suppression.",
+          "gitOperationWorktreeWarning": "{{count}} d’entre elles ont des worktrees avec une opération Git en cours ou des conflits non résolus ; cet état sera enregistré sous forme de snapshot git avant la suppression.",
           "unverifiedWorktreeWarning": "L’état du worktree n’a pas pu être vérifié pour {{count}} d’entre elles ; toute modification sera protégée avant la suppression.",
           "confirm": "Supprimer",
           "cancel": "Annuler"
@@ -19121,6 +19122,7 @@
           "description": "Archiver {{count}} sessions sélectionnées ? Elles seront retirées de la liste.",
           "descriptionWithSkip": "Archiver {{count}} sessions sélectionnées ; {{skip}} seront ignorées. Les sessions archivées sont retirées de la liste.",
           "dirtyWorktreeWarning": "{{count}} d'entre elles ont des worktrees avec des modifications non commitées ; ces modifications seront enregistrées sous forme de snapshots git avant l'archivage et pourront être restaurées plus tard depuis leurs sessions.",
+          "gitOperationWorktreeWarning": "{{count}} d’entre elles ont des worktrees avec une opération Git en cours ou des conflits non résolus ; cet état sera enregistré sous forme de snapshot git avant l’archivage et pourra être restauré plus tard depuis leurs sessions.",
           "unverifiedWorktreeWarning": "L’état du worktree n’a pas pu être vérifié pour {{count}} d’entre elles ; l’archivage préserve leurs worktrees par défaut.",
           "confirm": "Archiver",
           "cancel": "Annuler"

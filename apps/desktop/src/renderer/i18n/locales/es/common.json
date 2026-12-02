@@ -19112,6 +19112,7 @@
           "title": "Eliminar sesiones seleccionadas",
           "description": "¿Eliminar {{count}} sesiones seleccionadas? Esta acción no se puede deshacer.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de eliminarlas.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de eliminarlas.",
           "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; cualquier cambio quedará protegido antes de eliminar.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
@@ -19121,6 +19122,7 @@
           "description": "¿Archivar {{count}} sesiones seleccionadas? Se quitarán de la lista.",
           "descriptionWithSkip": "Archivar {{count}} sesiones seleccionadas; se omitirán {{skip}}. Las sesiones archivadas se quitarán de la lista.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de archivarlas y se podrán restaurar desde sus sesiones más adelante.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de archivarlas y se podrá restaurar desde sus sesiones más adelante.",
           "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; al archivar se mantienen protegidos de forma predeterminada.",
           "confirm": "Archivar",
           "cancel": "Cancelar"

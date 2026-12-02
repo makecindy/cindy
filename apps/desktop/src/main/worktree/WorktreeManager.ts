@@ -63,7 +63,7 @@ import {
   resolveWorktreeGitDirFast,
   type GitOperationStateKind,
 } from './conflictSnapshot';
-import { OperationBudget, SnapshotOperationDeadlineError } from '../utils/operationBudget';
+import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
 import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import { listRecycleRecords } from './recycleJournal';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
@@ -1680,8 +1680,13 @@ export interface RemovalPreviewOptions {
 function isPreviewTimeoutError(error: unknown): boolean {
   if (error instanceof SnapshotOperationDeadlineError) return true;
   if (!error || typeof error !== 'object') return false;
-  const candidate = error as { timedOut?: unknown; aborted?: unknown; name?: unknown };
-  return candidate.timedOut === true || candidate.aborted === true || candidate.name === 'AbortError';
+  const candidate = error as { timedOut?: unknown; aborted?: unknown; name?: unknown; code?: unknown };
+  return (
+    candidate.timedOut === true
+    || candidate.aborted === true
+    || candidate.name === 'AbortError'
+    || candidate.code === 'ETIMEDOUT'
+  );
 }
 
 /**
@@ -1697,12 +1702,6 @@ export async function getRemovalPreview(
   const meta = store.get(sessionId);
   if (!meta || meta.ephemeral) return { hasWorktree: false, dirty: false };
   const worktreePath = activeWorktreePath(meta);
-  try {
-    await fs.access(worktreePath);
-  } catch {
-    return { hasWorktree: false, dirty: false };
-  }
-
   const discardFlag = meta.quarantinePath ? {} : { canDiscardChanges: true as const };
   const rawBudget = options?.budgetMs;
   const budgetMs =
@@ -1712,12 +1711,23 @@ export async function getRemovalPreview(
 
   try {
     return await new OperationBudget(budgetMs).run(async (): Promise<WorktreeRemovalPreview> => {
+      try {
+        await operationWait(fs.access(worktreePath));
+      } catch (error) {
+        if (isPreviewTimeoutError(error)) throw error;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return { hasWorktree: false, dirty: false };
+        }
+        return { hasWorktree: true, dirty: true, state: 'check-failed' };
+      }
+
       // Fast path (~0.5-1ms): read `<worktreePath>/.git` and inspect operation markers
       // directly before spawning `git status --porcelain`.
-      const fastGitDir = await resolveWorktreeGitDirFast(worktreePath);
+      const fastGitDir = await operationWait(resolveWorktreeGitDirFast(worktreePath));
       let gitOpState: GitOperationStateKind | null = null;
       if (fastGitDir) {
-        gitOpState = await inspectGitOperationStateInDir(fastGitDir);
+        gitOpState = await operationWait(inspectGitOperationStateInDir(fastGitDir));
         if (gitOpState === 'active') {
           return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
         }
@@ -1735,9 +1745,11 @@ export async function getRemovalPreview(
       }
       if (status.status === 'dirty') {
         if (gitOpState === null) {
-          const resolvedState = await inspectGitOperationState(worktreePath, {
-            repairSafeDirectory: false,
-          });
+          const resolvedState = await operationWait(
+            inspectGitOperationState(worktreePath, {
+              repairSafeDirectory: false,
+            }),
+          );
           if (resolvedState === 'active') {
             return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
           }
@@ -1748,8 +1760,8 @@ export async function getRemovalPreview(
       // Working tree is clean: verify (or re-verify after `git status` to close concurrent
       // rebase/merge start races) that no active Git operation exists.
       const finalGitOpState = fastGitDir
-        ? await inspectGitOperationStateInDir(fastGitDir)
-        : await inspectGitOperationState(worktreePath, { repairSafeDirectory: false });
+        ? await operationWait(inspectGitOperationStateInDir(fastGitDir))
+        : await operationWait(inspectGitOperationState(worktreePath, { repairSafeDirectory: false }));
       if (finalGitOpState === 'active') {
         return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
       }
