@@ -5,6 +5,7 @@ import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+import { deleteWorktreeWarningKey } from '@/lib/worktreeRemovalWarning';
 
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadActiveBoundScheduleNames: vi.fn(),
@@ -46,6 +47,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
     loadActiveBoundScheduleNames: async () => new Map(),
     loadActiveBoundSchedules: async () => new Map(),
     isRemoteSessionWriteBlocked: () => false, resolveWorktreeRemovalPreflight: preflight,
+    deleteWorktreeWarningKey,
     archiveBlockedByRunning, confirmTaskArchive: confirmDialog,
     viewedSessionIdRef: { current: 'other' }, viewedSessionId: 'other',
     resolveSessionRemovalRedirect: vi.fn(), unarchiveSession: vi.fn(),
@@ -59,6 +61,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   return {
     account, runSessionAction, toast, setConfirm, archiveBlockedByRunning, preflight, confirmDialog,
     archive: () => callback('handleActionClick', { ...bindings, closeOwnedSharedTask })('task', 'archive', sharedTaskId),
+    requestDelete: () => callback('handleActionClick', { ...bindings, closeOwnedSharedTask })('task', 'delete', sharedTaskId),
     confirm: (action: string) => callback('handleConfirm', { ...bindings, closeOwnedSharedTask,
       confirm: { sessionId: 'task', action, sharedTaskId },
     })(),
@@ -129,6 +132,32 @@ describe('sidebar shared-task archive/delete guard', () => {
     expect(h.account).not.toHaveBeenCalled();
     expect(h.runSessionAction).toHaveBeenCalledTimes(2);
   });
+  // Production entry: CCAgentSidebarUpper handleActionClick('delete').
+  // Replaces the legacy regex scan in sidebarUpperSingleButton.test.ts; verifies deletion always
+  // opens the confirm dialog after preflight with the honest worktree warning key.
+  // Minimal failing input: handleActionClick('task', 'delete') across each preflight classification.
+  it.each([
+    ['clean', null],
+    ['dirty', 'ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning'],
+    ['git-operation', 'ccAgent.sidebar.confirmDelete.gitOperationWorktreeWarning'],
+    ['timed-out', 'ccAgent.sidebar.confirmDelete.unknownWorktreeWarning'],
+    ['unknown', 'ccAgent.sidebar.confirmDelete.unknownWorktreeWarning'],
+  ] as const)(
+    'always opens the delete confirm dialog with the honest warning key for %s preflight',
+    async (preflightState, expectedWarningKey) => {
+      const h = harness(undefined, false, '');
+      h.preflight.mockResolvedValueOnce(preflightState);
+      await h.requestDelete();
+      expect(h.preflight).toHaveBeenCalledWith('task', 'device-1');
+      expect(h.setConfirm).toHaveBeenCalledWith({
+        open: true,
+        sessionId: 'task',
+        action: 'delete',
+        worktreeWarningKey: expectedWarningKey,
+      });
+      expect(h.runSessionAction).not.toHaveBeenCalled();
+    },
+  );
 });
 
 // 2026-11-18 user decision: archiving recycled the worktree that each automation round rebuilt.
