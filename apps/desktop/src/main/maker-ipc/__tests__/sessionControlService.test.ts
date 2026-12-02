@@ -358,7 +358,8 @@ describe('session control domain service', () => {
     deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
     expect(await service.releaseQueueHold({ targetSessionId: 'target' }))
       .toMatchObject({ ok: true, released: true });
-    expect(deps.releaseQueueHold).toHaveBeenCalledWith('target');
+    // 插件权限断言随请求带进宿主持久化闸门,排队等压缩/发送让完之后重断言。
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith('target', { assertAuthorized: expect.any(Function) });
   });
 
   it('rechecks plugin installation after the queue read and before mutation', async () => {

@@ -26,6 +26,7 @@ import {
 import {
   createSessionQueueControlService,
   type QueuedSteerOutcome,
+  type SessionQueueHoldGate,
   type SessionQueueHoldReleaseResult,
   type SessionQueueMoveResult,
   type SessionQueueSteerResult,
@@ -200,8 +201,8 @@ export interface SessionControlServiceDeps {
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   steerStoredQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
-  holdQueuedMessage(sessionId: string, clientId: string): void | Promise<void>;
-  releaseQueueHold(sessionId: string): void | Promise<void>;
+  holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
   createId(): string;
 }
 

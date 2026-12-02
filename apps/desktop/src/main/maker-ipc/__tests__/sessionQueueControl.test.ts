@@ -209,7 +209,7 @@ describe('session queue control service', () => {
 
     await expect(service.releaseHold({ sessionId: 's' })).resolves.toEqual({ ok: true, released: true });
     expect(restored).toBe(true);
-    expect(releaseQueueHold).toHaveBeenCalledWith('s');
+    expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined });
   });
 
   // 宿主把停点写在持久化闸门里（先暂停、写快照、再放行）：服务必须等它收口
@@ -248,7 +248,17 @@ describe('session queue control service', () => {
     const params = { sessionId: 's', queuedMessageId: item.clientId, authorize: () => ({ ok: true as const }) };
     await expect(service.hold(params)).resolves.toEqual({ ok: true, queuedMessageId: item.clientId });
     await expect(service.releaseHold({ sessionId: 's' })).resolves.toEqual({ ok: true, released: true });
-    expect(releaseQueueHold).toHaveBeenCalledWith('s');
+    expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined });
+
+    // 权限守卫必须随停点请求传进宿主持久化闸门:入口断言拦不住「排队等压缩
+    // /发送让完之后再撤销」的窗口,闸门内重断言才是最后一道。
+    const gate = { assertAuthorized: vi.fn() };
+    await expect(service.hold({ ...params, beforeMutation: gate.assertAuthorized }))
+      .resolves.toEqual({ ok: true, queuedMessageId: item.clientId });
+    expect(holdQueuedMessage).toHaveBeenCalledWith('s', item.clientId, { assertAuthorized: gate.assertAuthorized });
+    await expect(service.releaseHold({ sessionId: 's', beforeMutation: gate.assertAuthorized }))
+      .resolves.toEqual({ ok: true, released: true });
+    expect(releaseQueueHold).toHaveBeenLastCalledWith('s', { assertAuthorized: gate.assertAuthorized });
 
     // 挂不上时必须判失败:coordinator 对「刚好开始投递」是静默无操作的。
     const stuck = createSessionQueueControlService({

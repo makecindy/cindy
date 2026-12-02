@@ -2399,6 +2399,42 @@ test('a rejected queue mutation does not strand the queue', async () => {
   await h.queue.dispose();
 });
 
+// Unit, deterministic authorization fence: while setHold waits behind another queue
+// command the caller's permission can be revoked. The gate must be re-asserted
+// inside the command that lands the hold (same shape as stop's assertAuthority),
+// and a rejected hold must leave the queue unchanged and unstuck.
+test('setHold re-asserts authorization inside the command that lands the hold', async () => {
+  let armed = false, releaseWrite;
+  const gate = new Promise(resolve => { releaseWrite = resolve; });
+  const h = createHarness({ persistQueueSnapshot: async () => { if (armed) await gate; } });
+  await enqueue(h, 'auth-fence', { clientId: 'a', text: 'first' });
+  await enqueue(h, 'auth-fence', { clientId: 'b', text: 'second' });
+  await waitFor(() => h.maker.sessions.get('auth-fence')?.sent.length === 1);
+  let revoked = false, gateCalls = 0;
+  const assertAuthorized = async () => {
+    gateCalls += 1;
+    if (revoked) throw new Error('PLUGIN_REVOKED');
+  };
+  armed = true;
+  const writing = h.queue.updateText('auth-fence', 'b', 'edited');
+  const holding = h.queue.setHold('auth-fence', 'b', { assertAuthorized });
+  // 入口断言已过、命令排在 updateText 后;此刻撤销权限,闸门内必须拦住。
+  revoked = true;
+  armed = false;
+  releaseWrite();
+  await writing;
+  await assert.rejects(holding, /PLUGIN_REVOKED/);
+  assert.equal(gateCalls, 2);
+  const row = h.queue.projection('auth-fence').pendingQueue.find(item => item.clientId === 'b');
+  assert.equal(row?.held, undefined);
+  // 拒绝路径不留下副作用:队列照常发完,不会被卡在暂停态。
+  const session = h.maker.getSession('auth-fence');
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'edited']);
+  await h.queue.dispose();
+});
+
 // Unit, real Host adapter with injected IO: a restored edited report must
 // wait for its next snapshot and remain sendable after that save.
 test('restored edited report waits for the Host persistence fence before sending', async t => {
