@@ -873,6 +873,40 @@ function shouldCopyPath(srcRoot: string, srcPath: string, opts?: CopyDirOptions)
   return !excluded.has(topLevel);
 }
 
+async function copyRelocatedSymlink(
+  srcPath: string,
+  destPath: string,
+  repoRoot: string,
+): Promise<boolean> {
+  const target = await fs.readlink(srcPath);
+  if (path.isAbsolute(target)) return false;
+
+  const srcParent = path.dirname(srcPath);
+  const destParent = path.dirname(destPath);
+  const resolvedTarget = path.resolve(srcParent, target);
+  const repoRelativeTarget = path.relative(repoRoot, resolvedTarget);
+  const outsideRepo =
+    repoRelativeTarget === '..' ||
+    repoRelativeTarget.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(repoRelativeTarget);
+  const copiedTarget = outsideRepo ? resolvedTarget : path.relative(srcParent, resolvedTarget) || '.';
+  if (!outsideRepo && path.resolve(destParent, target) === path.resolve(destParent, copiedTarget)) {
+    return false;
+  }
+
+  const existing = await fs.lstat(destPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (existing?.isSymbolicLink()) {
+    if ((await fs.readlink(destPath)) === copiedTarget) return true;
+    await fs.unlink(destPath);
+  }
+  if (!existing) await fs.mkdir(destParent, { recursive: true });
+  await fs.symlink(copiedTarget, destPath);
+  return true;
+}
+
 export async function copyDirIfExists(
   src: string,
   dest: string,
@@ -898,9 +932,6 @@ export async function copyDirIfExists(
       }
     }
   }
-  // dereference: false + verbatimSymlinks: true 保留相对软链目标本身，不把
-  // baseRepo 的相对软链（如 `.claude/skills/* -> ../../.agents/skills/*`）改写成
-  // 指向主仓库的绝对路径；errorOnExist: false 允许覆盖。
   await fs.cp(src, dest, {
     recursive: true,
     dereference: false,
@@ -918,15 +949,17 @@ export async function copyDirIfExists(
           if (!srcStat.isDirectory()) return false;
         }
       }
-      if (opts?.overwriteExisting !== false) return true;
+      if (!opts?.repoRoot && opts?.overwriteExisting !== false) return true;
       srcStat ??= await fs.lstat(srcPath);
       if (srcStat.isDirectory()) return true;
-      try {
-        await fs.lstat(destPath);
-        return false;
-      } catch {
-        return true;
+      if (opts?.overwriteExisting === false) {
+        const exists = await fs.lstat(destPath).then(() => true, () => false);
+        if (exists) return false;
       }
+      if (opts?.repoRoot && srcStat.isSymbolicLink()) {
+        return !(await copyRelocatedSymlink(srcPath, destPath, opts.repoRoot));
+      }
+      return true;
     },
   });
 }
