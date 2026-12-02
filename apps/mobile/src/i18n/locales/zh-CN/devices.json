@@ -571,6 +571,8 @@
       "saveA11y": "保存设备名"
     },
     "renameSession": {
+      "aiAction": "AI 重命名",
+      "aiGenerate": "AI 生成",
       "title": "重命名任务",
       "placeholder": "任务标题",
       "savingA11y": "正在保存任务标题",

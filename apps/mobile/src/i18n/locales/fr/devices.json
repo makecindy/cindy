@@ -575,6 +575,8 @@
       "saveA11y": "Enregistrer le nom de l'appareil"
     },
     "renameSession": {
+      "aiAction": "Renommer avec l’IA",
+      "aiGenerate": "Générer avec l’IA",
       "title": "Renommer la session",
       "placeholder": "Titre de la session",
       "savingA11y": "Enregistrement du titre de la session",

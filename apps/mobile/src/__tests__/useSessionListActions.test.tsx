@@ -18,7 +18,7 @@ import {
   takeInboxClear,
 } from '@/session/inboxClearCelebration';
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), online: true }));
 vi.mock('@react-native-async-storage/async-storage', () => {
   const values = new Map<string, string>();
   return { default: {
@@ -34,7 +34,7 @@ vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: mocks.invoke }) }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: mocks.invoke, getPresenceAvailability: () => mocks.online }) }));
 vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: (error: Error) => error.message }));
 vi.mock('@/session/newSessionCreation', () => ({ withNewSessionCreationRemoval: vi.fn() }));
 
@@ -58,6 +58,7 @@ async function markRead(session = task) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.online = true;
   resetScheduleIndexThrottleForTesting();
   resetInboxClearCelebrationForTest();
   remoteSessionStore.clear();
@@ -69,6 +70,83 @@ beforeEach(() => {
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => { act(() => root.unmount()); setMobileAuthOwner(null); });
+
+// Unit: the list and the rename dialog share a generation RPC but have different write contracts.
+// Two taps before a render, a cancelled request, and a host missing the channel exercise those boundaries.
+describe('home AI rename', () => {
+  const row = { ...task, title: 'Old title', status: 'active' as const };
+  function choose(action: 'rename' | 'aiRename', session = row) {
+    act(() => actions.showSessionOptions(session));
+    act(() => actions.handleSessionSheetAction(action));
+    act(() => actions.handleSessionSheetClosed());
+  }
+  it.each([false, true])('generates once and only fills a still-open draft (cancel=%s)', async cancel => {
+    let finish!: (value: { title: string }) => void;
+    mocks.invoke.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    mount();
+    choose('rename');
+    act(() => { actions.generateAiRename!(); actions.generateAiRename!(); });
+    expect(actions.aiRenameBusy).toBe(true);
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'maker:regenerate-title')).toHaveLength(1);
+    if (cancel) act(() => actions.closeRenameSession());
+    await act(async () => finish({ title: '  Draft title  ' }));
+    expect(actions.renameSessionDraft).toBe(cancel ? 'Old title' : 'Draft title');
+    expect(mocks.invoke.mock.calls.some(([, channel]) => channel === 'local-db:sessions:patch-meta')).toBe(false);
+    expect(actions.aiRenameBusy).toBe(false);
+  });
+  it('keeps a newer draft active when the cancelled generation returns', async () => {
+    const replies: ((value: { title: string }) => void)[] = [];
+    mocks.invoke.mockImplementation(() => new Promise(resolve => replies.push(resolve)));
+    mount();
+    choose('rename');
+    act(() => actions.generateAiRename!());
+    act(() => actions.closeRenameSession());
+    choose('rename');
+    act(() => actions.generateAiRename!());
+    await act(async () => replies[0]!({ title: 'Cancelled' }));
+    expect(actions.renameSessionDraft).toBe(row.title);
+    expect(actions.aiRenameBusy).toBe(true);
+    await act(async () => replies[1]!({ title: 'Latest' }));
+    expect(actions.renameSessionDraft).toBe('Latest');
+  });
+  it('writes the menu result to its host even while an unrelated task is edited', async () => {
+    let finish!: (value: { title: string }) => void;
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel) => channel === 'maker:regenerate-title'
+      ? new Promise(resolve => { finish = resolve; }) : { ...row, title: 'Generated title' });
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('aiRename');
+    choose('rename', { ...row, id: 'second', title: 'Second title' });
+    await act(async () => finish({ title: 'Generated title' }));
+    expect(actions.renameSessionDraft).toBe('Second title');
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Generated title' }]]]);
+    expect(remoteSessionStore.getSessions().find(item => item.id === 'task')?.title).toBe('Generated title');
+  });
+  it('keeps an offline task manually editable without offering a host generation', () => {
+    mocks.online = false;
+    mount();
+    act(() => actions.showSessionOptions(row));
+    expect(actions.allowMenuAiRename).toBe(false);
+    choose('rename');
+    expect(actions.renameSessionDraft).toBe(row.title);
+    expect(actions.generateAiRename).toBeUndefined();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+  it.each(['CHANNEL_NOT_ALLOWED', 'VERSION_MISMATCH'])('keeps manual rename available after %s', async code => {
+    mocks.invoke.mockRejectedValue(new Error(code));
+    mount();
+    choose('aiRename');
+    await act(async () => {});
+    expect(Alert.alert).toHaveBeenCalledWith('devices.list.alert.renameFailed', 'session.menu.aiRenameUnsupported');
+    act(() => actions.showSessionOptions(row));
+    expect(actions.allowMenuAiRename).toBe(false);
+    choose('rename');
+    expect(actions.renameSessionTarget?.id).toBe(row.id);
+    expect(actions.generateAiRename).toBeUndefined();
+  });
+});
 
 describe('task list mark-read', () => {
   it.each(['unchanged', 'error', 'completed', 'restart-and-complete'])('checks queued attention against the swipe snapshot (%s)', async (change) => {

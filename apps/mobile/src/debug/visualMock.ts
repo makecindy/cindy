@@ -636,8 +636,15 @@ async function visualMockInvoke<T = unknown>(
     }
     case 'maker:get-context-usage':
       return UI_MOCK_PI_CONTEXT_USAGE as T;
-    case 'maker:regenerate-title':
-      return { title: 'Visual rename draft' } as T;
+    case 'maker:regenerate-title': {
+      const id = (args[0] as { sessionId: string }).sessionId;
+      const title = id === 'visual-running' || id === 'ui-mock-rich-answer' ? '修复窄窗口登录表单'
+        : id === 'visual-pending' ? '清理构建目录中的旧缓存'
+        : id === 'visual-queue' ? '补齐设置页深色模式截图'
+        : visualMockMessages(id).find(message => message.role === 'user')?.content;
+      await new Promise(resolve => setTimeout(resolve, 480));
+      return { title: typeof title === 'string' ? title.trim().split('\n')[0]?.slice(0, 36) : null } as T;
+    }
     case 'maker:predict-prompt':
       return { prompt: (args[0] as { sessionId?: string } | undefined)?.sessionId === 'visual-prompt-recommendation'
         ? '继续跟进 PR #4670' : null } as T;
@@ -694,7 +701,7 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:get-capabilities':
       return visualMockCapabilities() as T;
     case 'maker:provider:list':
-      return { providers: [] } as T;
+      return realDataSnapshot ? { providers: [] } as T : visualPickerCatalog() as T;
     case 'maker:api-key:present':
       return { present: true } as T;
     case 'maker:usage:model-pricing':
@@ -1385,6 +1392,26 @@ function visualMockProjection(sessionId: string): InputProjection {
     error: null,
     errorRetryText: null,
     credentialSwitchWait: null,
+  };
+}
+
+function visualPickerCatalog() {
+  const model = (id: string, name: string, fast = false) => ({
+    id, name, contextWindow: 200_000, efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium', supportsFastMode: fast,
+  });
+  const source = { source: 'builtin', auth: { method: 'oauth' }, connected: true };
+  return {
+    providers: [
+      { ...source, id: 'anthropic', name: 'Anthropic', agents: ['claude-code'], routing: { 'claude-code': {} }, models: { 'claude-code': [
+        model('claude-sonnet-4-6', 'Claude Sonnet 4.6', true), model('claude-haiku-4-5', 'Claude Haiku 4.5'),
+      ] } },
+      { ...source, id: 'openai', name: 'OpenAI', agents: ['codex'], routing: { codex: {} }, models: { codex: [
+        model('gpt-5.5', 'GPT-5.5', true),
+      ] } },
+      { ...source, id: 'visual-studio', name: 'Studio', logoKind: 'openai', hidden: true, agents: ['codex'], routing: { codex: {} },
+        models: { codex: [model('studio-reasoning', 'Studio Reasoning', true), model('studio-code', 'Studio Code')] } },
+    ],
+    modelVisibilityOverrides: {},
   };
 }
 

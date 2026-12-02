@@ -66,6 +66,35 @@ async function mount(onSelect=vi.fn(async()=>true),extra={}) {
   } as any)));
   return {onSelect,onClose};
 }
+// Unit: a folded provider must be usable without enabling it. The quick controls stage a
+// single complete selection; a failed write leaves the editable choice on the same sheet.
+it('searches and previews a folded source then applies its complete configuration', async () => {
+  const hidden = { ...test.entries[0], providerId: 'studio', displayName: 'Studio Reasoning' };
+  test.entries.push(hidden);
+  const onSelect = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const { onClose } = await mount(onSelect, { providers: [
+    { id: 'account', name: 'Provider', connected: true, models: {} },
+    { id: 'studio', name: 'Studio', connected: true, hidden: true, models: {} },
+  ] });
+  expect(test.view.otherModels).toMatchObject({ count: 1, expanded: false, groups: [] });
+  expect(test.view.filters.map((f: any) => f.id)).not.toContain('studio');
+  await act(async () => test.view.onQuery('Studio'));
+  expect(test.view.otherModels.expanded).toBe(true);
+  await act(async () => test.view.onQuery(''));
+  await act(async () => test.view.otherModels.onToggle());
+  await act(async () => test.view.quick.onToggle());
+  const folded = test.view.otherModels.groups[0].rows[0];
+  await act(async () => test.view.onSelect(folded));
+  await act(async () => test.view.quick.onEffort('high'));
+  await act(async () => test.view.quick.onFast(true));
+  expect(onSelect).not.toHaveBeenCalled();
+  await act(async () => test.view.quick.onApply());
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => test.view.quick.onApply());
+  expect(onSelect).toHaveBeenLastCalledWith({ ...folded.config, effort: 'high', fast: true }, { deviceId: null });
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(test.save).not.toHaveBeenCalled();
+});
 it('keeps the sheet and preferences unchanged after cancelled selection',async()=>{
   const {onClose}=await mount(vi.fn(async()=>false));
   await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));

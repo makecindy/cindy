@@ -323,6 +323,23 @@ export interface UnifiedMobilePickerViewProps {
     remote?: { deviceId: string; deviceName: string; providerLabel: string };
   }[];
   groups: UnifiedMobileGroup[];
+  otherModels?: {
+    count: number;
+    expanded: boolean;
+    groups: UnifiedMobileGroup[];
+    onToggle(): void;
+  };
+  quick?: {
+    active: boolean;
+    onToggle(): void;
+    row?: UnifiedMobileRow;
+    efforts: readonly string[];
+    fastCapable: boolean;
+    ultrafastCapable: boolean;
+    onEffort(effort: string): void;
+    onFast(fast: MobileModelConfiguration["fast"]): void;
+    onApply(): void;
+  };
   /** 模型组(列在插件引擎与 groups 之前)；搜索时只列命中的。 */
   modelGroups?: {
     title: string;
@@ -402,6 +419,8 @@ export function UnifiedModelPickerSheet(
   useRemoteAgentModelMemoryVersion();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
+  const [otherExpanded, setOtherExpanded] = useState<boolean | null>(null);
+  const [quick, setQuick] = useState<{ key?: string; effort?: string; fast?: MobileModelConfiguration["fast"] } | null>(null);
   const [target, setTarget] = useState<{
     providerId: string;
     modelId: string;
@@ -476,6 +495,8 @@ export function UnifiedModelPickerSheet(
     opening.current += 1;
     setQuery("");
     setFilter("all");
+    setOtherExpanded(null);
+    setQuick(null);
     initialRemoteFilter.current = true;
     filterTouched.current = false;
     setTarget(null);
@@ -1189,6 +1210,30 @@ export function UnifiedModelPickerSheet(
           rows: group,
         });
     }
+  // Only fold providers hidden from the picker. The host has already excluded
+  // unavailable/individually switched-off models from the mobile catalog.
+  const otherGroups: UnifiedMobileGroup[] = [];
+  const collectOther = (sourceRows: UnifiedMobileRow[], listed: Set<UnifiedModelEntry>) => {
+    const bySource = new Map<string, UnifiedMobileGroup>();
+    for (const row of sourceRows) {
+      if (listed.has(row.entry)) continue;
+      const id = row.remoteDevice ? remoteFilterId(row.remoteDevice.deviceId, row.entry.providerId) : row.entry.providerId;
+      if (hiddenSources.has(id) || (!all && shownFilter !== id) || !matches(row)) continue;
+      let group = bySource.get(id);
+      if (!group) {
+        group = { key: `other:${id}`, title: rowProviderName(row), rows: [] };
+        bySource.set(id, group);
+      }
+      group.rows.push(row);
+    }
+    otherGroups.push(...bySource.values());
+  };
+  collectOther(allRows, listedLocal);
+  for (const device of allRemoteRows) {
+    if (!device.catalog.offline) collectOther(device.rows, device.listed);
+  }
+  const otherCount = otherGroups.reduce((count, group) => count + group.rows.length, 0);
+  const showOther = otherExpanded ?? !!query.trim();
   // 插件引擎(「全部」、搜索命中或来源筛选选中某个插件引擎时)：每个引擎一段，列在内置模型之前(与 Desktop 面板顺序一致)。
   const pluginEffortKey = (choice: { providerId: string; deviceId?: string | null }, modelId: string) =>
     `${pluginEngineChoiceKey(choice)}#${modelId}`;
@@ -1563,6 +1608,21 @@ export function UnifiedModelPickerSheet(
       }
     });
   };
+  // Re-resolve the draft against current capabilities and the visible list on each
+  // render. A removed device, source or favorite cannot be applied from stale state.
+  const quickRow = quick
+    ? (showOther ? [...groups, ...otherGroups] : groups).flatMap(group => group.rows)
+      .find(item => quick.key ? item.key === quick.key : item.selected)
+    : undefined;
+  const quickCap = quickRow?.entry.capabilities[quickRow.config.agent];
+  const quickFast = !!quickRow && !!quickCap?.supportsFastMode && (!!quickRow.remoteDevice || fastCapable(quickRow.config.agent));
+  const quickEfforts: readonly string[] = quickCap?.efforts ?? [];
+  const quickConfig = quickRow && quick ? {
+    ...quickRow.config,
+    effort: quick.effort && quickEfforts.includes(quick.effort) ? quick.effort : quickRow.config.effort,
+    fast: quickFast && (quick.fast !== "ultrafast" || quickCap?.supportsUltrafastMode)
+      ? quick.fast ?? quickRow.config.fast : false,
+  } : null;
   // 插件引擎行：选中模型时关闭选择器；只改思考深度时留在原地。
   const modelGroupRows = (modelGroupOptions?.rows ?? []).filter((row) => {
     const needle = query.trim().toLowerCase();
@@ -2030,12 +2090,13 @@ export function UnifiedModelPickerSheet(
       }
       testID={p.testID ?? "modelSheet"}
       query={query}
-      onQuery={setQuery}
+      onQuery={(value) => { setQuery(value); setOtherExpanded(null); }}
       filter={shownFilter}
       onFilter={(value) => {
         initialRemoteFilter.current = false;
         filterTouched.current = true;
         setFilter(value);
+        setOtherExpanded(null);
       }}
       filters={[
         { id: "all", label: t("models.unified.all") },
@@ -2067,6 +2128,26 @@ export function UnifiedModelPickerSheet(
         ...remotePluginFilters,
       ]}
       groups={groups}
+      otherModels={otherCount ? {
+        count: otherCount, expanded: showOther, groups: showOther ? otherGroups : [],
+        onToggle: () => setOtherExpanded(!showOther),
+      } : undefined}
+      quick={otherCount || groups.some(group => group.rows.length) ? {
+        active: !!quick,
+        onToggle: () => { if (!lock.current) setQuick(quick ? null : {}); },
+        row: quickRow && quickConfig ? { ...quickRow, config: quickConfig } : undefined,
+        efforts: quickEfforts,
+        fastCapable: quickFast,
+        ultrafastCapable: quickFast && !!quickCap?.supportsUltrafastMode,
+        onEffort: effort => {
+          if (!lock.current && quickRow && quickEfforts.includes(effort)) setQuick(current => current && { ...current, key: quickRow.key, effort });
+        },
+        onFast: fast => {
+          if (!lock.current && quickRow && quickFast && (fast !== "ultrafast" || quickCap?.supportsUltrafastMode))
+            setQuick(current => current && { ...current, key: quickRow.key, fast });
+        },
+        onApply: () => { if (quickRow && quickConfig) select({ ...quickRow, config: quickConfig }); },
+      } : undefined}
       {...(modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported
         ? {
             modelGroups: {
@@ -2097,7 +2178,10 @@ export function UnifiedModelPickerSheet(
       emptyHint={!query.trim() && offlineShareFilterIds.has(shownFilter)
         ? t("providerShare.picker.offlineNote")
         : (p.emptyHint ?? t("models.picker.noResults"))}
-      onSelect={select}
+      onSelect={(value) => {
+        if (!quick) select(value);
+        else if (!value.disabled && !lock.current && value.key !== quickRow?.key) setQuick({ key: value.key });
+      }}
       onOptions={(row) => {
         if (lock.current) return;
         setPluginTarget(null);

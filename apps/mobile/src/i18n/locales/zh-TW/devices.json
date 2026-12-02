@@ -571,6 +571,8 @@
       "saveA11y": "儲存裝置名"
     },
     "renameSession": {
+      "aiAction": "AI 重新命名",
+      "aiGenerate": "AI 產生",
       "title": "重新命名任務",
       "placeholder": "任務標題",
       "savingA11y": "正在儲存任務標題",

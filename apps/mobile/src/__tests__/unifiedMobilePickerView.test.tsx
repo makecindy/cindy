@@ -44,6 +44,8 @@ vi.mock('react-native', async () => {
     useWindowDimensions: () => ({ width: 400, height: 800 }),
   };
 });
+vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => undefined }));
+vi.mock('@/components/QuietSyncIndicator', () => ({ QuietSyncIndicator: () => null }));
 vi.mock('@/components/AppText', async () => {
   const { createElement: el } = await import('react');
   return { Text: ({ children }: any) => el('span', null, children), TextInput: ({ onChangeText }: any) => el('input', { 'aria-label': 'Model search', onInput: (event: any) => onChangeText(event.target.value) }) };
@@ -66,7 +68,7 @@ vi.mock('@expo/ui/swift-ui', async () => {
   }, children);
   return {
     ...Object.fromEntries(['Form', 'BottomSheet', 'Group', 'ZStack', 'Image', 'Spacer', 'HStack', 'Picker', 'ProgressView', 'RNHostView', 'VStack', 'Text', 'TextField', 'Toggle'].map(key => [key, Container])),
-    Button: ({ children, onPress, modifiers }: any) => createElement('button', {onClick:onPress, 'aria-label':modifiers?.find((m:any)=>m.accessibilityLabel)?.accessibilityLabel}, children),
+    Button: ({ children, label, onPress, modifiers, testID }: any) => createElement('button', {onClick:onPress, 'data-testid': testID, 'aria-label':modifiers?.find((m:any)=>m.accessibilityLabel)?.accessibilityLabel}, children ?? label),
     useNativeState: (initial: string) => useRef({ value: initial, get() { return this.value; }, set(value: string) { this.value = value; } }).current,
   };
 });
@@ -109,6 +111,25 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
+// Unit: both native and virtualized lists expose the same inline controls and folded rows.
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'exposes the disclosure and applies inline settings from the model list on %s', async (_platform, Component) => {
+    const row = { key: 'studio', entry: { displayName: 'Studio Reasoning', modelId: 'studio-reasoning' },
+      config: { agent: 'codex', effort: 'medium', fast: true }, providerMark: {} };
+    const onToggle = vi.fn(), onApply = vi.fn();
+    await act(async () => root.render(createElement(Component, {
+      visible: true, title: 'Models', testID: 'picker', query: '', filter: 'all', filters: [], groups: [],
+      otherModels: { count: 1, expanded: true, groups: [{ key: 'folded', title: 'Studio', rows: [row] }], onToggle },
+      quick: { active: true, row, efforts: ['low', 'medium', 'high', 'max'], fastCapable: true, onApply },
+    } as any)));
+    expect(host.querySelector('[data-testid="picker.model.studio"]')).toBeTruthy();
+    expect(host.textContent).toContain('models.options.effortLevels.max');
+    await act(async () => (host.querySelector('[data-testid="picker.otherModels"]') as HTMLElement).click());
+    await act(async () => (host.querySelector('[data-testid="picker.quick.apply"]') as HTMLElement).click());
+    expect(onToggle).toHaveBeenCalledOnce();
+    expect(onApply).toHaveBeenCalledOnce();
+  },
+);
 // A pool is not one synthetic progress bar. Exercise both platform renderers,
 // including the native iOS source row, with separate known and unknown quotas.
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(

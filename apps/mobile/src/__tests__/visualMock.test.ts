@@ -19,6 +19,21 @@ vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
 beforeEach(() => { vi.resetModules(); config.MOBILE_VISUAL_MOCK_REALDATA_URL = ''; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
+// Unit: use the mock transport and the production picker catalog together. A hidden
+// provider without a routable harness would make the simulator's disclosure impossible to demo.
+it('offers a callable folded source with its supported settings in the visual mock', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { mobileUnifiedEntries, listedMobileEntries } = await import('@/session/unifiedMobileModels');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  const { providers, modelVisibilityOverrides } = await invoke<import('@/device-link/deviceProvidersCache').DeviceProvidersPayload>('maker:provider:list');
+  const entries = mobileUnifiedEntries(providers, ['claude-code', 'codex'], modelVisibilityOverrides, false);
+  const visible = new Set(listedMobileEntries(entries, providers, null));
+  expect(entries.filter(entry => !visible.has(entry)).map(entry => entry.displayName)).toEqual(['Studio Reasoning', 'Studio Code']);
+  const studio = entries.find(entry => entry.displayName === 'Studio Reasoning');
+  expect(studio?.capabilities.codex).toMatchObject({ efforts: ['low', 'medium', 'high', 'max'], supportsFastMode: true });
+});
+
 it('serves showcase files without replacing legacy Markdown and media regression fixtures', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();

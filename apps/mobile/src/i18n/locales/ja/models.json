@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "調整",
+    "chooseToAdjust": "調整するモデルを選択",
+    "useModel": "このモデルを使う",
+    "otherModels": "その他のモデル（{{count}}）",
     "title": "モデル",
     "permissionTitle": "権限",
     "searchAccessibility": "モデルを検索",

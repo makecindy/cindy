@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "조정",
+    "chooseToAdjust": "조정할 모델 선택",
+    "useModel": "모델 사용",
+    "otherModels": "기타 모델 ({{count}})",
     "title": "모델",
     "permissionTitle": "권한",
     "searchAccessibility": "모델 검색",

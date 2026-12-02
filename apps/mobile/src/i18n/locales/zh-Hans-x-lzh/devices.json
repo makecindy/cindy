@@ -571,6 +571,8 @@
       "saveA11y": "存器名"
     },
     "renameSession": {
+      "aiAction": "使 AI 更名",
+      "aiGenerate": "使 AI 拟题",
       "title": "为差事易名",
       "placeholder": "差事标题",
       "savingA11y": "方存差事标题",

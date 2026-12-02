@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Brain,
   ChevronRight,
+  ChevronDown,
   ChevronsUpDown,
   Check,
   LayoutGrid,
@@ -31,6 +32,7 @@ import { Pressable, FlatList, Platform, StyleSheet, View, useWindowDimensions } 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
+import { MainWindowOptionButton } from "@/components/MobilePrimitives";
 import { MobileAgentMark } from "@/components/MobileAgentMark";
 import {
   NativePullDownMenu,
@@ -67,6 +69,15 @@ import type {
 } from "./UnifiedModelPickerSheet";
 import { PluginEngineMark } from "./PluginEngineMark";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
+
+function modelGroupItems(group: UnifiedMobilePickerViewProps["groups"][number]) {
+  return [
+    { kind: "header" as const, key: `header:${group.key}`, group },
+    ...group.rows.map((row, index) => ({
+      kind: "model" as const, key: `${group.key}:${row.key}`, row, separator: index > 0,
+    })),
+  ];
+}
 
 type Page = "sources" | "harness" | null;
 
@@ -213,6 +224,8 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
     () => p.groups.filter((group) => group.key !== "favorites"),
     [p.groups],
   );
+  const otherModels = p.otherModels;
+  const quick = p.quick;
   const modelItems = useMemo(
     () => [
       // 收藏区恒置顶(混排内置模型与插件引擎收藏)。
@@ -265,17 +278,10 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
           separator: index > 0,
         })),
       ]),
-      ...otherGroups.flatMap((group) => [
-        { kind: "header" as const, key: `header:${group.key}`, group },
-        ...group.rows.map((row, index) => ({
-          kind: "model" as const,
-          key: `${group.key}:${row.key}`,
-          row,
-          separator: index > 0,
-        })),
-      ]),
+      ...otherGroups.flatMap(modelGroupItems),
+      ...(otherModels ? [{ kind: "otherModels" as const, key: "otherModels" }, ...otherModels.groups.flatMap(modelGroupItems)] : []),
     ],
-    [favoritesGroup, otherGroups, pluginEngineGroupList, modelGroupList],
+    [favoritesGroup, otherGroups, otherModels, pluginEngineGroupList, modelGroupList],
   );
   useEffect(() => {
     modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
@@ -365,7 +371,17 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
       icon(LayoutGrid)
     );
 
+  const choices = (label: string, values: readonly string[], selected: string, onChange: (value: string) => void, labelOf: (value: string) => string) => (
+    <View accessibilityRole="tablist" accessibilityLabel={label} style={styles.quickChoices}>
+      {values.map(value => (
+        <MainWindowOptionButton key={value} label={labelOf(value)} accessibilityLabel={`${label}, ${labelOf(value)}`}
+          accessibilityRole="tab" selected={value === selected} disabled={p.busy} onPress={() => onChange(value)}
+          style={styles.quickChoice} variant="segmented" />
+      ))}
+    </View>
+  );
   const searchHeader = (
+    <View>
     <View style={styles.searchRow}>
       <View style={styles.searchField}>
         <Search
@@ -428,6 +444,27 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
           strokeWidth={iconStroke.regular}
         />
       </Pressable>
+      {quick && <Pressable accessibilityRole="button" accessibilityState={{ expanded: quick.active, disabled: p.busy }}
+        disabled={p.busy} onPress={() => { if (!quick.active) setSnap("full"); quick.onToggle(); }} style={styles.quickButton} testID={`${p.testID}.quick.toggle`}>
+        <Text style={styles.sourceLabel}>{t(quick.active ? "devices.common.cancel" : "models.picker.adjust")}</Text>
+      </Pressable>}
+    </View>
+    {quick?.active && <View style={styles.quickPanel}>
+      <View style={styles.quickLine}>
+        <Text numberOfLines={1} style={[styles.rowTitle, styles.rowMain]}>{quick.row?.entry.displayName ?? t("models.picker.chooseToAdjust")}</Text>
+        {quick.row && <Pressable accessibilityRole="button" disabled={p.busy || quick.row.disabled} onPress={quick.onApply}
+          style={styles.quickButton} testID={`${p.testID}.quick.apply`}><Text style={styles.rowTitle}>{t("models.picker.useModel")}</Text></Pressable>}
+      </View>
+      {quick.row && quick.efforts.length > 1 && choices(t("models.options.reasoningEffort"), quick.efforts, quick.row.config.effort, quick.onEffort, level)}
+      {quick.row && (quick.ultrafastCapable ? choices(t("models.options.speed.label"), ["standard", "fast", "ultrafast"],
+        quick.row.config.fast === "ultrafast" ? "ultrafast" : quick.row.config.fast ? "fast" : "standard",
+        value => quick.onFast(value === "ultrafast" ? "ultrafast" : value === "fast"), value => t(`models.options.speed.${value}`))
+        : quick.fastCapable ? <View style={styles.quickLine}>
+          <Text style={styles.rowTitle}>{t("models.options.fastMode")}</Text>
+          <NativeSwitch accessibilityLabel={t("models.options.fastMode")} disabled={p.busy} onValueChange={quick.onFast}
+            seedColor={colors.cta} testID={`${p.testID}.quick.fast`} value={!!quick.row.config.fast}/>
+        </View> : null)}
+    </View>}
     </View>
   );
 
@@ -1029,6 +1066,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
 
   const modelRow = (row: UnifiedMobileRow) => {
     const agentLabel = mobileAgentLabel(row.config.agent);
+    const marked = quick?.active ? quick.row?.key === row.key : row.selected;
     const disabled = p.busy || row.disabled;
     return (
       <View key={row.key} style={styles.modelRow}>
@@ -1045,7 +1083,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             .filter(Boolean)
             .join(", ")}
           accessibilityRole="button"
-          accessibilityState={{ selected: row.selected, disabled }}
+          accessibilityState={{ selected: marked, disabled }}
           disabled={disabled}
           onPress={() => p.onSelect(row)}
           style={({ pressed }) => [
@@ -1113,7 +1151,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               strokeWidth={iconStroke.regular}
             />
           ) : null}
-          {row.selected ? (
+          {marked ? (
             <Check
               color={colors.textPrimary}
               size={iconSize.lg}
@@ -1249,6 +1287,18 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
     </View>
   );
 
+  const renderModelGroup = (group: UnifiedMobilePickerViewProps["groups"][number]) => (
+    <Group key={group.key} testID={`${p.testID}.group.${group.key}`} heading={groupHeading(group)}>
+      {group.rows.map(modelRow)}
+    </Group>
+  );
+  const otherDisclosure = otherModels && (
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: otherModels.expanded }} onPress={otherModels.onToggle}
+      style={styles.row} testID={`${p.testID}.otherModels`}>
+      <Text style={[styles.rowTitle, styles.rowMain]}>{t("models.picker.otherModels", { count: otherModels.count })}</Text>
+      {icon(otherModels.expanded ? ChevronDown : ChevronRight)}
+    </Pressable>
+  );
   const listPage =
     Platform.OS === "android" ? null : (
       <>
@@ -1277,16 +1327,10 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             {group.rows.map(pluginEngineRow)}
           </Group>
         ))}
-        {otherGroups.map((group) => (
-          <Group
-            key={group.key}
-            testID={`${p.testID}.group.${group.key}`}
-            heading={groupHeading(group)}
-          >
-            {group.rows.map(modelRow)}
-          </Group>
-        ))}
-        {!p.groups.length && !pluginEngineGroups.length && !p.modelGroups?.rows.length ? (
+        {otherGroups.map(renderModelGroup)}
+        {otherDisclosure}
+        {otherModels?.groups.map(renderModelGroup)}
+        {!otherModels && !p.groups.length && !pluginEngineGroups.length && !p.modelGroups?.rows.length ? (
           <Text style={styles.empty} testID={`${p.testID}.empty`}>
             {p.loading ? t("models.picker.loadingDefault") : p.emptyHint}
           </Text>
@@ -1354,7 +1398,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                       </Text>
                     }
                     renderItem={({ item }) =>
-                      item.kind === "modelGroupManaged" ? (
+                      item.kind === "otherModels" ? otherDisclosure : item.kind === "modelGroupManaged" ? (
                         modelGroupManagedRow
                       ) : item.kind === "modelGroupHeader" ? (
                         <View style={styles.group} testID={`${p.testID}.group.model-groups`}>
@@ -1452,6 +1496,11 @@ function makeStyles(colors: ThemeColors) {
       gap: spacing.sm,
       paddingBottom: spacing.sm,
     },
+    quickPanel: { gap: spacing.xs, paddingBottom: spacing.sm },
+    quickLine: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm, minHeight: 44 },
+    quickButton: { minHeight: 44, minWidth: 44, justifyContent: "center", alignItems: "center" },
+    quickChoices: { flexDirection: "row", flexWrap: "wrap", backgroundColor: colors.surfaceChip, borderRadius: radius.control, padding: spacing.xs },
+    quickChoice: { flexGrow: 1, minHeight: 44 },
     searchField: {
       alignItems: "center",
       backgroundColor: colors.surfaceElevated,

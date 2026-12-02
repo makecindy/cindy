@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "調校",
+    "chooseToAdjust": "擇模型以調校",
+    "useModel": "用此模型",
+    "otherModels": "其餘模型（{{count}}）",
     "title": "模型",
     "permissionTitle": "權柄",
     "searchAccessibility": "尋模型",
