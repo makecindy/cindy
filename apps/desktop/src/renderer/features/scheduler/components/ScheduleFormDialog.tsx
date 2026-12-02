@@ -39,9 +39,17 @@ import {
 } from '@cindy/model-providers';
 import type { UtilityTextAttemptReason, UtilityTextFailure } from '../../../../shared/utilityTextResult';
 import { useFeishuBot } from '@/hooks/useFeishuBot';
+import { useAutomationNotificationSettings } from '@/hooks/useAutomationNotificationSettings';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import { useWecomGroupNotificationSettings } from '@/hooks/useWecomGroupNotificationSettings';
-import type { Schedule, CreateScheduleInput, ScheduleTemplate, UpdateScheduleInput } from '@cindy/maker-scheduler';
+import {
+  effectiveScheduleCindyNotifyMode,
+  type CreateScheduleInput,
+  type Schedule,
+  type ScheduleCindyNotifyMode,
+  type ScheduleTemplate,
+  type UpdateScheduleInput,
+} from '@cindy/maker-scheduler';
 import { applyTemplateParams } from '@cindy/maker-scheduler/template-engine';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScriptCapabilityMultiSelect } from './ScriptCapabilityMultiSelect';
@@ -749,6 +757,7 @@ export function ScheduleFormDialog({
       setField('notifyDesktop', template.notify.desktop);
       setField('notifyFeishu', template.notify.feishu);
       setField('notifyWecomGroup', template.notify.wecomGroup === true);
+      setField('notifyCindy', effectiveScheduleCindyNotifyMode(template.notify));
     }
     const initParams: Record<string, string> = {};
     for (const parameter of template.parameters ?? []) {
@@ -787,6 +796,7 @@ export function ScheduleFormDialog({
 
   const feishuBotReady = useFeishuBot().status === 'connected';
   const wecomGroupSettings = useWecomGroupNotificationSettings();
+  const { enabled: globalAutomationNotifyEnabled } = useAutomationNotificationSettings();
   const wecomGroupReady = wecomGroupSettings.configured && wecomGroupSettings.enabled;
   const navigate = useNavigate();
   const openReferencedSession = useCallback(
@@ -2130,98 +2140,148 @@ export function ScheduleFormDialog({
                         </div>
                       )}
                     </section>
-                    {!isScriptMode && (
-                      <section
-                        aria-label={t('scheduler.editor.layout.notifications')}
-                        className="flex shrink-0 flex-col gap-1.5 border-t border-[var(--border-default)] pt-4"
-                      >
+                    <section
+                      aria-label={t('scheduler.editor.layout.notifications')}
+                      className="flex shrink-0 flex-col gap-3 border-t border-[var(--border-default)] pt-4"
+                    >
+                      {!isScriptMode && (
                         <div className="flex flex-wrap items-start gap-2.5">
-                          <span className={cn(FIELD_LABEL, 'flex min-h-[34px] items-center')}>
-                            {t('scheduler.editor.layout.notifications')}
+                          <span className={cn(FIELD_LABEL, 'flex min-h-[28px] items-center')}>
+                            {t('scheduler.editor.fields.reportTiming')}
                           </span>
-                          <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                        <div className="inline-flex h-[34px] items-center gap-1.5">
-                          <label
-                            className={cn(
-                              'inline-flex h-full cursor-pointer items-center gap-2 rounded-full px-1.5',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                            )}
-                          >
-                            <Checkbox
-                              checked={form.silentWhenIdle}
-                              onChange={() => setField('silentWhenIdle', !form.silentWhenIdle)}
+                          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                            <SegmentedControl<'always' | 'idle'>
+                              density="sm"
+                              value={form.silentWhenIdle ? 'idle' : 'always'}
+                              options={[
+                                {
+                                  value: 'always',
+                                  label: t('scheduler.editor.fields.reportTimingAlways'),
+                                },
+                                {
+                                  value: 'idle',
+                                  label: t('scheduler.editor.fields.reportTimingOnNeed'),
+                                },
+                              ]}
+                              onValueChange={(next) => setField('silentWhenIdle', next === 'idle')}
+                              aria-label={t('scheduler.editor.fields.reportTiming')}
                             />
-                            {t('scheduler.editor.fields.silentRun')}
-                          </label>
-                        </div>
-                        {feishuBotReady ? (
-                          <label
-                            className={cn(
-                              'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                            )}
-                          >
-                            <Checkbox
-                              checked={form.notifyFeishu}
-                              onChange={() => setField('notifyFeishu', !form.notifyFeishu)}
-                            />
-                            {t('scheduler.editor.fields.finishSendToFeishu')}
-                          </label>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={goConfigFeishuBot}
-                            className={cn(
-                              'inline-flex h-[34px] items-center rounded-full px-2',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                              'focus:outline-none underline-offset-2 hover:underline',
-                            )}
-                          >
-                            {t('scheduler.editor.fields.configFeishu')}
-                          </button>
-                        )}
-                        {wecomGroupReady ? (
-                          <label
-                            className={cn(
-                              'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                            )}
-                          >
-                            <Checkbox
-                              checked={form.notifyWecomGroup === true}
-                              onChange={() =>
-                                setField('notifyWecomGroup', form.notifyWecomGroup !== true)
-                              }
-                            />
-                            {t('scheduler.editor.fields.finishSendToWecomGroup')}
-                          </label>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={goConfigWecomGroup}
-                            className={cn(
-                              'inline-flex h-[34px] items-center rounded-full px-2',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                              'focus:outline-none underline-offset-2 hover:underline',
-                            )}
-                          >
-                            {t('scheduler.editor.fields.configWecomGroup')}
-                          </button>
-                        )}
-                      </div>
+                            <p className="text-xs leading-[1.45] text-[var(--text-secondary)]">
+                              {form.silentWhenIdle
+                                ? t('scheduler.editor.fields.reportTimingOnNeedHint')
+                                : t('scheduler.editor.fields.reportTimingAlwaysHint')}
+                            </p>
                           </div>
                         </div>
-                        <p className="pl-[calc(4.5rem+0.625rem)] text-xs leading-[1.45] text-[var(--text-secondary)]">
-                          {t('scheduler.editor.fields.silentRunTooltip')}
-                        </p>
-                      </section>
-                    )}
+                      )}
+                      <div className="flex flex-wrap items-start gap-2.5">
+                        <span className={cn(FIELD_LABEL, 'flex min-h-[28px] items-center')}>
+                          {t('scheduler.editor.fields.cindyNotify')}
+                        </span>
+                        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                          <SegmentedControl<ScheduleCindyNotifyMode>
+                            density="sm"
+                            value={form.notifyCindy ?? 'inherit'}
+                            options={[
+                              {
+                                value: 'inherit',
+                                label: t('scheduler.editor.fields.cindyNotifyFollowGlobal', {
+                                  state: globalAutomationNotifyEnabled
+                                    ? t('scheduler.editor.fields.cindyNotifyStateOn')
+                                    : t('scheduler.editor.fields.cindyNotifyStateOff'),
+                                }),
+                              },
+                              {
+                                value: 'on',
+                                label: t('scheduler.editor.fields.cindyNotifyOn'),
+                              },
+                              {
+                                value: 'off',
+                                label: t('scheduler.editor.fields.cindyNotifyOff'),
+                              },
+                            ]}
+                            onValueChange={(next) => setField('notifyCindy', next)}
+                            aria-label={t('scheduler.editor.fields.cindyNotify')}
+                          />
+                          <p className="text-xs leading-[1.45] text-[var(--text-secondary)]">
+                            {(form.notifyCindy ?? 'inherit') === 'on'
+                              ? t('scheduler.editor.fields.cindyNotifyOnHint')
+                              : (form.notifyCindy ?? 'inherit') === 'off'
+                                ? t('scheduler.editor.fields.cindyNotifyOffHint')
+                                : globalAutomationNotifyEnabled
+                                  ? t('scheduler.editor.fields.cindyNotifyInheritOnHint')
+                                  : t('scheduler.editor.fields.cindyNotifyInheritOffHint')}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-start gap-2.5">
+                        <span className={cn(FIELD_LABEL, 'flex min-h-[34px] items-center')}>
+                          {t('scheduler.editor.fields.externalNotify')}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                            {feishuBotReady ? (
+                              <label
+                                className={cn(
+                                  'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                )}
+                              >
+                                <Checkbox
+                                  checked={form.notifyFeishu}
+                                  onChange={() => setField('notifyFeishu', !form.notifyFeishu)}
+                                />
+                                {t('scheduler.editor.fields.finishSendToFeishu')}
+                              </label>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={goConfigFeishuBot}
+                                className={cn(
+                                  'inline-flex h-[34px] items-center rounded-full px-2',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                  'focus:outline-none underline-offset-2 hover:underline',
+                                )}
+                              >
+                                {t('scheduler.editor.fields.configFeishu')}
+                              </button>
+                            )}
+                            {wecomGroupReady ? (
+                              <label
+                                className={cn(
+                                  'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                )}
+                              >
+                                <Checkbox
+                                  checked={form.notifyWecomGroup === true}
+                                  onChange={() =>
+                                    setField('notifyWecomGroup', form.notifyWecomGroup !== true)
+                                  }
+                                />
+                                {t('scheduler.editor.fields.finishSendToWecomGroup')}
+                              </label>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={goConfigWecomGroup}
+                                className={cn(
+                                  'inline-flex h-[34px] items-center rounded-full px-2',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                  'focus:outline-none underline-offset-2 hover:underline',
+                                )}
+                              >
+                                {t('scheduler.editor.fields.configWecomGroup')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </section>
                   </div>
               </div>
             </div>

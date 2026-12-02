@@ -553,6 +553,12 @@ describe('iOS native automations views', () => {
       promptField.onTextChange('Summarize daily commits');
     });
 
+    // Configure report timing and per-schedule Cindy completion alert via native Pickers.
+    await act(async () => {
+      h.props.get('automations.form.reportTiming').onSelectionChange('idle');
+      h.props.get('automations.form.cindyNotify').onSelectionChange('off');
+    });
+
     await act(async () => {
       h.props.get('automations.form.submit').onPress();
       await Promise.resolve();
@@ -565,6 +571,8 @@ describe('iOS native automations views', () => {
         name: 'Evening Digest',
         prompt: 'Summarize daily commits',
         cronExpr: '37 18 * * 1-5',
+        silentWhenIdle: true,
+        notify: expect.objectContaining({ cindy: 'off' }),
       }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);

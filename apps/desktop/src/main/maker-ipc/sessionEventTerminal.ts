@@ -54,7 +54,7 @@ import { withGhostAssistantHookModel } from '../cindy-brain/subscriptionGateway.
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionDeliveryResult } from './sessionEventDelivery.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
-import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import { isAppCompletionSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import {
   captureProductTurnFailureOwner,
   type ProductTurnFailureOwner,
@@ -503,7 +503,7 @@ export function finishSessionTerminalEvent(
         if (
           event.type === 'done' &&
           !isTerminalTurnErrorEvent(event) &&
-          isSilencedSchedulerTurn(event.turnOrigin)
+          isAppCompletionSilencedSchedulerTurn(event.turnOrigin)
         ) {
           // 静默调度轮正常结束不推进列表活动时间；清掉可能已由 status(false) 排队的 statusOnly 兜底。
           deps.sessionListActivityTracker.deleteSession(session.id);

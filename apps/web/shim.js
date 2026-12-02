@@ -471,6 +471,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'voiceInput.cancel': () => undefined,
     'rightSidebarWindow.setContext': () => undefined,
     'notificationSetDesktopEnabled': () => undefined,
+    'notificationGetAutomationCompletionEnabled': () => ({ enabled: true }),
+    'notificationSetAutomationCompletionEnabled': (args) => ({ ok: true, enabled: Boolean(args?.[0]) }),
+    'onNotificationAutomationCompletionEnabledChanged': () => () => {},
     'takePendingDeepLink': () => null,
     'safeStorageRead': () => null,
     'providerGroup.command': (args) => {

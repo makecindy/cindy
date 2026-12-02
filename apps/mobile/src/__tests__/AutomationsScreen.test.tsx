@@ -632,6 +632,21 @@ describe('AutomationsScreen', () => {
       promptInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
+    // Configure report timing and per-schedule Cindy completion alert via dropdown selectors.
+    const reportTimingDropdown = container.querySelector('[data-testid="automations.form.reportTiming"]') as HTMLDivElement;
+    expect(reportTimingDropdown).not.toBeNull();
+    await act(async () => reportTimingDropdown.click());
+    const reportOnNeedOption = container.querySelector('[data-testid="automations.form.reportTimingOption.idle"]') as HTMLDivElement;
+    expect(reportOnNeedOption).not.toBeNull();
+    await act(async () => reportOnNeedOption.click());
+
+    const cindyNotifyDropdown = container.querySelector('[data-testid="automations.form.cindyNotify"]') as HTMLDivElement;
+    expect(cindyNotifyDropdown).not.toBeNull();
+    await act(async () => cindyNotifyDropdown.click());
+    const cindyOffOption = container.querySelector('[data-testid="automations.form.cindyNotifyOption.off"]') as HTMLDivElement;
+    expect(cindyOffOption).not.toBeNull();
+    await act(async () => cindyOffOption.click());
+
     const submitBtn = container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement;
     await act(async () => submitBtn.click());
     await flush();
@@ -643,6 +658,8 @@ describe('AutomationsScreen', () => {
       name: 'Daily Digest',
       prompt: 'Summarize yesterday commits',
       cronExpr: '30 18 * * 1-5',
+      silentWhenIdle: true,
+      notify: expect.objectContaining({ cindy: 'off' }),
     });
   });
 

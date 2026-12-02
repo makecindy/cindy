@@ -2510,7 +2510,15 @@
         "reply": "Respondeu a você",
         "threadReply": "Resposta no tópico",
         "thread": "Tópico"
-      }
+      },
+      "automationCompletionLabel": "Alertas de conclusão de automações",
+      "automationCompletionHint": "Notifique no Cindy quando automações agendadas forem concluídas com sucesso (notificação na área de trabalho, Agent Notch, push móvel, ponto de não lida e selo). Falhas, solicitações, canais externos (Feishu/Telegram) e arquivamento não são afetados.",
+      "automationCompletionAria": "Alternar alertas de conclusão de automações",
+      "automationOverridesSummary": "{{count}} automação(ões) com configuração própria",
+      "automationOverrideOn": "Sempre alertar",
+      "automationOverrideOff": "Silenciada",
+      "automationOverrideEdit": "Editar",
+      "automationOverrideReset": "Seguir global"
     },
     "windowBehavior": {
       "trayCard": {
@@ -19865,7 +19873,9 @@
         "deleteAutomation": "Excluir automação"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Evento de plugin"
+      "tagPluginEvent": "Evento de plugin",
+      "tagNotifyOn": "Sempre alertar",
+      "tagNotifyOff": "Alertas off"
     },
     "detail": {
       "manualTrigger": "Acionamento manual",
@@ -20024,7 +20034,23 @@
         "finishSendToFeishu": "Enviar ao FeishuBot ao concluir",
         "finishSendToWecomGroup": "Enviar resultado ao grupo do WeCom",
         "configWecomGroup": "Configurar notificações do grupo do WeCom",
-        "configFeishu": "Configurar FeishuBot"
+        "configFeishu": "Configurar FeishuBot",
+        "reportTiming": "Quando relatar",
+        "reportTimingAlways": "A cada execução",
+        "reportTimingOnNeed": "Somente quando necessário",
+        "reportTimingAlwaysHint": "Relata os resultados após cada execução concluída.",
+        "reportTimingOnNeedHint": "Fica silenciosa quando nada precisa de atenção; a IA só relata quando encontra algo importante. Falhas continuam notificando.",
+        "cindyNotify": "Alertas do Cindy",
+        "cindyNotifyFollowGlobal": "Seguir global ({{state}})",
+        "cindyNotifyStateOn": "Ativado",
+        "cindyNotifyStateOff": "Desativado",
+        "cindyNotifyOn": "Ativado",
+        "cindyNotifyOff": "Desativado",
+        "cindyNotifyInheritOnHint": "Segue a configuração global — atualmente alerta no Cindy ao concluir com sucesso.",
+        "cindyNotifyInheritOffHint": "Segue a configuração global — conclusões comuns ficam silenciosas; relatos da IA e falhas continuam notificando sem arquivar.",
+        "cindyNotifyOnHint": "Sempre alerta no Cindy ao concluir, mesmo com o ajuste global desativado.",
+        "cindyNotifyOffHint": "Silencia alertas e selos do Cindy em conclusões bem-sucedidas; falhas, solicitações, canais externos e arquivamento não mudam.",
+        "externalNotify": "Canais externos"
       },
       "runSession": {
         "label": "Sessão de execução",

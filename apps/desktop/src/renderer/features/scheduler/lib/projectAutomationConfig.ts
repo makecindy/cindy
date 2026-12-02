@@ -1,4 +1,4 @@
-import type { Schedule } from '@cindy/maker-scheduler';
+import type { Schedule, ScheduleCindyNotifyMode } from '@cindy/maker-scheduler';
 import { parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 
@@ -41,7 +41,7 @@ export interface ProjectScheduleConfig {
    * ⚠️ 与 main 侧 project-automation-loader.ts 的 ProjectScheduleConfig 保持同形。
    */
   preRunHook?: { command: string; timeoutMs?: number };
-  notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean };
+  notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean; cindy?: ScheduleCindyNotifyMode };
 }
 
 export function generateProjectScheduleId(): string {
@@ -125,9 +125,15 @@ export function formToProjectConfig(
     // 类型上抹掉 null——那是 update patch 的清空语义,config 文件里用"字段缺席"表达)
     preRunHook: buildPreRunHook(form) ?? undefined,
     notify: {
-      desktop: form.notifyDesktop,
+      desktop:
+        form.notifyCindy === 'inherit' || form.notifyCindy === 'on'
+          ? true
+          : form.notifyDesktop,
       feishu: form.notifyFeishu,
       wecomGroup: form.notifyWecomGroup === true,
+      ...(form.notifyCindy === 'on' || form.notifyCindy === 'off'
+        ? { cindy: form.notifyCindy }
+        : {}),
     },
   };
 }

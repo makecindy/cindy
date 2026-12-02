@@ -887,6 +887,32 @@ it.each([true, false])('filters stale catalog defaults through capabilities (rem
   }), false));
 });
 
+it('submits report timing (silentWhenIdle) and per-schedule Cindy alert override in agent mode', async () => {
+  const form = mount(schedule());
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.fields.reportTimingOnNeed' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyOff' }));
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    silentWhenIdle: true,
+    notify: expect.objectContaining({ desktop: true, feishu: false, cindy: 'off' }),
+  }), true));
+});
+
+it('hides report timing in script mode while keeping per-schedule Cindy alert override', async () => {
+  const form = mount(schedule({
+    executionMode: 'script',
+    workspaceKind: 'project',
+    workingDir: '/test-project',
+    scriptConfig: { command: 'node check.cjs', capabilities: [] },
+  }));
+  expect(screen.queryByRole('radiogroup', { name: 'scheduler.editor.fields.reportTiming' })).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyOn' }));
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    notify: expect.objectContaining({ cindy: 'on' }),
+  }), true));
+});
+
 it.each([true, false])('tries another Agent when all preferred models lack capabilities (alternative=%s)', async (alternative) => {
   state.localCapabilities.codex = [];
   state.localCapabilities['claude-code'] = [{ id: 'claude-supported', efforts: ['low'] }];

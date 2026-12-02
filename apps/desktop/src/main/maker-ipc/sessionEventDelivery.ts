@@ -18,7 +18,7 @@ import {
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionStreamResult } from './sessionEventStream.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
-import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import { isAppCompletionSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 export interface DeliverSessionEventDeps {
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly attemptBotCompactRuntimeRefresh: (session: Session, reason: string) => void;
@@ -189,7 +189,7 @@ export function deliverSessionEvent(
     if (
       wasInTurn &&
       event.turnOrigin?.kind !== 'goal' &&
-      !isSilencedSchedulerTurn(event.turnOrigin)
+      !isAppCompletionSilencedSchedulerTurn(event.turnOrigin)
     ) {
       deps.sessionListActivityTracker.end(session.id, {
         identity: event.sessionTurnGeneration === undefined ? undefined

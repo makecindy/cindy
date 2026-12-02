@@ -19,7 +19,8 @@ import { ProjectAutomationLoader } from './project-automation-loader';
 import type { TeammateProjectState } from './ownTeammateProject';
 import type { MakerScheduleRunner, SchedulerQueueDeps } from './runner';
 import type { ScriptScheduleRunner } from './script-runner';
-import { setSilencedRunProbe } from './silent-output';
+import { setAppCompletionSilencedRunProbe, setSilencedRunProbe } from './silent-output';
+import { isAutomationCompletionNotificationsEnabled } from '../maker-host/automation-notification-settings-store.js';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
 import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
@@ -202,6 +203,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,
       passive,
+      isCindyCompletionNotifyEnabled: isAutomationCompletionNotificationsEnabled,
       instanceId: `${process.pid}:${randomUUID()}`,
       processId: process.pid,
       // 对话工作区根目录(userData/dialogues)下的路径都是 app 内部分配的会话 cwd。
@@ -312,6 +314,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _scheduler = scheduler;
     _promptRunner = promptRunner;
     setSilencedRunProbe((runId) => scheduler.isRunSilenced(runId));
+    setAppCompletionSilencedRunProbe((runId) => scheduler.isRunCindyCompletionSilenced(runId));
     _loader = loader;
     runtime.onStarted(scheduler, deps, passive);
     deps.logger.info?.(`[scheduler-host] started${passive ? ' (passive: auto-fire disabled)' : ''}`);
@@ -387,6 +390,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       }
     }
     setSilencedRunProbe(null);
+    setAppCompletionSilencedRunProbe(null);
     if (_scheduler) {
       await _scheduler.stop(options);
     }

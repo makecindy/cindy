@@ -160,6 +160,10 @@ export function registerScheduleUpdateTool(
         .object({
           desktop: z.boolean(),
           feishu: z.boolean(),
+          cindy: z
+            .enum(['inherit', 'on', 'off'])
+            .optional()
+            .describe('Cindy 端内完成提醒覆盖：inherit（跟随全局）、on（始终提醒）、off（关闭成功完成提醒）'),
         })
         .optional(),
       expireAt: z.number().int().nullable().optional().describe('Unix ms 截止时间戳；省略保留，null 清除。到期后不再自动触发，已开始的运行继续完成。'),

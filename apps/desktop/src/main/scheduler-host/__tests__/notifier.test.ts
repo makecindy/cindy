@@ -44,6 +44,8 @@ function createNotifier(opts?: {
   sendFeishuSessionNotification?: (sessionId: string, text: string) => Promise<void>;
   sendMarkdownText?: ReturnType<typeof vi.fn>;
   shouldNotifyDesktop?: () => boolean;
+  shouldNotifyCindyOnCompletion?: () => boolean;
+  isRunExplicitlyReported?: (runId: string) => boolean;
   isRunAlertShownElsewhere?: () => boolean;
   publishMarkdown?: ReturnType<typeof vi.fn>;
 }): {
@@ -65,6 +67,8 @@ function createNotifier(opts?: {
     } as unknown as FeishuIM,
     logger: { warn },
     shouldNotifyDesktop: opts?.shouldNotifyDesktop ?? (() => true),
+    shouldNotifyCindyOnCompletion: opts?.shouldNotifyCindyOnCompletion,
+    isRunExplicitlyReported: opts?.isRunExplicitlyReported,
     isRunAlertShownElsewhere: opts?.isRunAlertShownElsewhere ?? (() => false),
     wecomGroupPublisher: { publishMarkdown },
   });
@@ -334,4 +338,84 @@ it('does not notify a replacement account after the failure history read crosses
   expect(showDesktopSessionEvent).not.toHaveBeenCalled();
   expect(sendMarkdownText).not.toHaveBeenCalled();
   expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+});
+
+describe('Cindy automation completion notification policy (global + per-schedule + Rule 1B)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isSessionNotificationsMutedSync.mockReset().mockReturnValue(false);
+  });
+
+  it('suppresses desktop toast and mobile push on success when global is OFF while keeping Feishu and WeCom group active', async () => {
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier({
+      shouldNotifyCindyOnCompletion: () => false,
+    });
+    const combined = {
+      ...schedule,
+      notify: { desktop: true, feishu: true, wecomGroup: true, cindy: 'inherit' as const },
+    } as Schedule;
+
+    await notifier.notify(combined, run('success'));
+
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(sendMarkdownText).toHaveBeenCalledTimes(1);
+    expect(publishMarkdown).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps failures fail-safe on desktop and mobile even when global or single-schedule Cindy alerts are OFF', async () => {
+    const { notifier } = createNotifier({
+      shouldNotifyCindyOnCompletion: () => false,
+    });
+
+    await notifier.notify(
+      { ...schedule, notify: { desktop: true, feishu: false, cindy: 'off' } } as Schedule,
+      run('failed'),
+    );
+
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ kind: 'error' }),
+    );
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'error' }),
+    );
+  });
+
+  it('honors per-schedule cindy=on override under global OFF and cindy=off under global ON', async () => {
+    const offGlobal = createNotifier({ shouldNotifyCindyOnCompletion: () => false });
+    await offGlobal.notifier.notify(
+      { ...schedule, notify: { desktop: true, feishu: false, cindy: 'on' } } as Schedule,
+      run('success'),
+    );
+    expect(showDesktopSessionEvent).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+
+    vi.clearAllMocks();
+    const onGlobal = createNotifier({
+      shouldNotifyCindyOnCompletion: () => true,
+      isRunExplicitlyReported: () => true,
+    });
+    await onGlobal.notifier.notify(
+      { ...schedule, notify: { desktop: true, feishu: true, cindy: 'off' } } as Schedule,
+      run('success'),
+    );
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(onGlobal.sendMarkdownText).toHaveBeenCalledTimes(1);
+  });
+
+  it('implements Rule 1B: AI explicit escalation alerts in Cindy under global OFF when task inherits', async () => {
+    const { notifier } = createNotifier({
+      shouldNotifyCindyOnCompletion: () => false,
+      isRunExplicitlyReported: (runId) => runId === 'run-1',
+    });
+    await notifier.notify(
+      { ...schedule, notify: { desktop: true, feishu: false, cindy: 'inherit' } } as Schedule,
+      run('success'),
+    );
+
+    expect(showDesktopSessionEvent).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+  });
 });

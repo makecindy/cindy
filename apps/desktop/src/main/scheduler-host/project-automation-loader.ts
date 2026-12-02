@@ -8,6 +8,7 @@ import type {
   CreateScheduleInput,
   Logger,
   Schedule,
+  ScheduleCindyNotifyMode,
   ScheduleNotifyConfig,
   Scheduler,
   UpdateScheduleInput,
@@ -76,7 +77,7 @@ export interface ProjectScheduleConfig {
    * 删掉即清空 DB 里的 hook。与 renderer projectAutomationConfig.ts 同形。
    */
   preRunHook?: { command: string; timeoutMs?: number };
-  notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean };
+  notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean; cindy?: ScheduleCindyNotifyMode };
 }
 
 export interface ReconcileResult {
@@ -718,7 +719,8 @@ export function schedulesDiffer(
     (schedule.preRunHook?.timeoutMs ?? undefined) !== (expected.preRunHook?.timeoutMs ?? undefined) ||
     schedule.notify.desktop !== expected.notify?.desktop ||
     schedule.notify.feishu !== expected.notify?.feishu ||
-    !!schedule.notify.wecomGroup !== !!expected.notify?.wecomGroup
+    !!schedule.notify.wecomGroup !== !!expected.notify?.wecomGroup ||
+    (schedule.notify.cindy ?? 'inherit') !== (expected.notify?.cindy ?? 'inherit')
   );
 }
 
@@ -732,6 +734,7 @@ function normalizeNotify(
     desktop: supportsDesktopNotification && (notify?.desktop ?? true),
     feishu: notify?.feishu ?? false,
     wecomGroup: notify?.wecomGroup ?? false,
+    ...(notify?.cindy !== undefined ? { cindy: notify.cindy } : {}),
   };
 }
 
@@ -851,12 +854,17 @@ function optionalAgentKind(value: unknown): boolean {
 function optionalNotify(value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== 'object') return false;
-  const notify = value as { desktop?: unknown; feishu?: unknown; wecomGroup?: unknown };
+  const notify = value as { desktop?: unknown; feishu?: unknown; wecomGroup?: unknown; cindy?: unknown };
   return (
     optionalBoolean(notify.desktop) &&
     optionalBoolean(notify.feishu) &&
-    optionalBoolean(notify.wecomGroup)
+    optionalBoolean(notify.wecomGroup) &&
+    optionalCindyNotifyMode(notify.cindy)
   );
+}
+
+function optionalCindyNotifyMode(value: unknown): boolean {
+  return value === undefined || value === 'inherit' || value === 'on' || value === 'off';
 }
 
 function isNodeError(err: unknown): err is NodeJS.ErrnoException {
