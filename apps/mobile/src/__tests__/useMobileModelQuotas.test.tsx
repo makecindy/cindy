@@ -534,7 +534,10 @@ it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an o
       sevenDay: { utilization: 20, resetsAt: 10 },
       scoped: [{ modelId: 'claude-opus', utilization: 10, resetsAt: 2 }],
     } } },
-    { id: 'b', usage: { claude: { fiveHour: { utilization: 40, resetsAt: 10 } } } },
+    { id: 'b', usage: { claude: {
+      fiveHour: { utilization: 40, resetsAt: 10 },
+      sevenDay: { utilization: 40, resetsAt: 86_410 },
+    } } },
   ] };
   const payload = {
     groups: [],
@@ -575,10 +578,14 @@ it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an o
   expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 10 }] });
   await advance(1_000);
   expect(balance!.left).toBe(70);
+  await advance(7_000);
+  expect(balance!.expiring).toEqual([expect.objectContaining({ resetsAt: 86_410, level: 'warn' })]);
+  await advance(18 * 3_600_000);
+  expect(balance!.expiring).toEqual([expect.objectContaining({ resetsAt: 86_410, level: 'crit' })]);
   h.app = 'background';
   await act(async () => { for (const listener of h.listeners) listener(h.app); });
   expect(vi.getTimerCount()).toBe(0);
-  await advance(7_000);
+  await advance(6 * 3_600_000);
   expect(h.invoke).toHaveBeenCalledTimes(1);
   h.app = 'active';
   await act(async () => { for (const listener of h.listeners) listener(h.app); });

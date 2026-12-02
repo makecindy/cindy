@@ -16,6 +16,7 @@ import {
   accountRemainingPercent,
   accountResetSoon,
   averageRemainingPercent,
+  earliestExpiringPerAccount,
   type BalanceAccountUsage,
   type ExpiringQuota,
 } from '@cindy/maker-shared/mixed-balance';
@@ -120,7 +121,7 @@ function filterSourcesForExpanded(
 }
 
 /** 这一轮里每个路由、每个多账号供应商的混合余额；键见 mixedBalanceKeyOf*。读不到数的不在结果里。 */
-export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, MobileMixedBalance> {
+export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?: (atMs: number) => void): Map<string, MobileMixedBalance> {
   const { payload, nowMs, model: defaultModel = null } = input;
   const out = new Map<string, MobileMixedBalance>();
   const leftOfAccount = (account: BalancePoolAccount, model: PluginQuotaModelRef | null): number | null =>
@@ -154,7 +155,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
       const name = account.identity?.trim() || input.accountName(index + 1);
       const off = !single && (!!account.paused || picked?.get(account.id ?? '') === true);
       const key = account.accountKey ?? `${deviceId ?? ''}\u0000${providerId}\u0000${account.id ?? index}`;
-      const soon = off ? null : accountResetSoon(account.usage, nowMs, model);
+      const soon = off ? null : accountResetSoon(account.usage, nowMs, model, onRefreshAt);
       return { key, name, off, left: leftOfAccount(account, model), soon };
     });
     return {
@@ -164,7 +165,6 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
     };
   };
 
-  const unique = (items: readonly ExpiringQuota[]): ExpiringQuota[] => [...new Map(items.map((item) => [item.key, item])).values()];
   const computeMembers = (
     sources: readonly HostSourceRouteMember[],
     model: PluginQuotaModelRef | null,
@@ -217,7 +217,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
   const settle = (key: string, name: string, members: MixedBalanceMember[], expiring: readonly ExpiringQuota[]): MobileMixedBalance | null => {
     const left = averageRemainingPercent(members.filter((member) => !member.off).map((member) => member.left));
     if (left === null) return null;
-    const balance = { name, left, members, expiring: unique(expiring) };
+    const balance = { name, left, members, expiring: earliestExpiringPerAccount(expiring) };
     out.set(key, balance);
     return balance;
   };
@@ -295,7 +295,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
   return out;
 }
 
-/** 与余额计算看同一批账号；取下一次窗口过期或 Codex 重新选桶的时刻。 */
+/** 与余额计算看同一批账号；取下一次提醒变化、窗口过期或 Codex 重新选桶的时刻。 */
 export function buildMobileMixedBalanceSnapshot(input: MixedBalanceInput) {
   const { nowMs } = input;
   let nextResetAtMs: number | null = null;
@@ -327,7 +327,7 @@ export function buildMobileMixedBalanceSnapshot(input: MixedBalanceInput) {
       }
       return pool;
     },
-  });
+  }, consider);
   return { balances, nextResetAtMs };
 }
 

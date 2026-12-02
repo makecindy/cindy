@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { TFunction } from 'i18next';
 import { Monitor, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
@@ -1096,9 +1097,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       }
       const parts = membersOf(id).filter((item) => !item.off);
       const own = current?.resetSoon ?? [];
-      const merged = new Map<string, ResetSoonAccount>();
-      for (const item of parts.length > 0 ? parts.flatMap((part) => resetSoonAt(part.node.id)) : own) merged.set(item.key, item);
-      const value = [...merged.values()];
+      const value = earliestExpiringPerAccount(parts.length > 0 ? parts.flatMap((part) => resetSoonAt(part.node.id)) : own);
       soonSettled.set(id, value);
       return value;
     };

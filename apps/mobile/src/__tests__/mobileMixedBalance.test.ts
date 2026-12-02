@@ -260,6 +260,27 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
     expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:antigravity'))?.left).toBe(0);
   });
 
+  it.each([false, true])('同一账号多模型时只提醒最早重置的一份（反序：%s）', (reverse) => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const parent = { id: 'auto:anthropic', name: 'Anthropic' };
+    const models = reverse ? ['sonnet', 'opus'] : ['opus', 'sonnet'];
+    const candidates = models.map((model) => ({ agentKind: 'acp' as const, providerId, model }));
+    const payload = payloadOf({
+      sourceRoutes: [{ ...parent, sources: [{ providerId, sameModelsOnly: true }] }],
+      expandedRoutes: candidates.map((candidate) => ({ id: candidate.model, name: candidate.model, parent, candidates: [candidate] })),
+      userRoutes: [{ id: 'daily', name: 'Daily', candidates }],
+    });
+    const balances = build(payload, { [
+      '/' + providerId
+    ]: { accounts: [{ id: 'a', usage: { plugin: { windows: [
+      { label: 'Opus', models: ['opus'], remainingPercent: 65, windowMinutes: 10_080, resetsAt: NOW + HOUR },
+      { label: 'Sonnet', models: ['sonnet'], remainingPercent: 30, windowMinutes: 10_080, resetsAt: NOW + 20 * HOUR },
+    ] } } }] } });
+    for (const key of [mixedBalanceKeyOfSourceRoute(parent.id), mixedBalanceKeyOfUserRoute('daily')]) {
+      expect(balances.get(key)?.expiring).toEqual([expect.objectContaining({ resetsAt: seconds(NOW + HOUR), remaining: 65 })]);
+    }
+  });
+
   it('分别读取路由引用的模型，同一分享的两个模型保留各自的余额', () => {
     const payload = payloadOf({
       sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', sources: [{ providerId: 'anthropic', agentDeviceId: SHARE }] }],

@@ -10,7 +10,7 @@
  */
 import { matchCodexBucketForModel, type BucketSnapshotLike } from './codexUsageBuckets';
 import { effectivePluginWindowMinutes, selectPluginWindowsForModel, type PluginQuotaModelRef, type PluginQuotaWindow } from './pluginEngineQuota';
-import { resetTimeLevel, willLeaveQuotaUnused, type QuotaLevel } from './quotaLevel';
+import { QUOTA_RESET_CRIT_MS, QUOTA_RESET_MIN_WINDOW_MS, QUOTA_RESET_WARN_MS, resetTimeLevel, type QuotaLevel } from './quotaLevel';
 import { claudeModelFamily, matchScopedWindowForModel, scopedWindowBelongsToFamily, type ClaudeScopedUsageWindow } from './subscriptionUsage';
 
 const percent = (value: number): number => Math.round(Math.max(0, Math.min(100, value)));
@@ -201,6 +201,7 @@ export interface AccountResetSoon {
  */
 export function accountResetSoon(
   usage: BalanceAccountUsage | null | undefined, nowMs: number, model?: PluginQuotaModelRef | null,
+  onRefreshAt?: (atMs: number) => void,
 ): AccountResetSoon | null {
   const codex = usage?.codex ? matchCodexBucketForModel(usage.codex.buckets, codexModelIdOf(model), nowMs) : null;
   const claude = usage?.claude;
@@ -224,11 +225,18 @@ export function accountResetSoon(
     if (!finite(window.resetsAtMs) || !window.minutes) continue;
     const leftMs = window.resetsAtMs - nowMs;
     const windowMs = window.minutes * 60_000;
-    // 「一定量」：照现在的速度用到重置，估计还会剩下不到 RESET_SOON_MIN_UNUSED 个百分点的不提醒——差不多正好用完，不值得打扰。
-    const elapsedMs = windowMs - leftMs;
-    const projectedUnused = elapsedMs > 0 ? 100 - window.usedPercent - (window.usedPercent / elapsedMs) * leftMs : 0;
-    if (projectedUnused < RESET_SOON_MIN_UNUSED) continue;
-    const level = resetTimeLevel(leftMs, willLeaveQuotaUnused({ usedPercent: window.usedPercent, windowMs, leftMs }));
+    if (leftMs <= 0 || windowMs <= QUOTA_RESET_MIN_WINDOW_MS) continue;
+    // 剩余至少 10% 等价于：已用百分比 / 已经过的窗口比例 ≤ 90%。
+    const paceAt = window.resetsAtMs - windowMs * (1 - Math.max(0, window.usedPercent) / (100 - RESET_SOON_MIN_UNUSED));
+    const warnAt = Math.ceil(Math.max(window.resetsAtMs - QUOTA_RESET_WARN_MS, paceAt));
+    if (warnAt >= window.resetsAtMs) continue;
+    if (nowMs < warnAt) {
+      onRefreshAt?.(warnAt);
+      continue;
+    }
+    const critAt = window.resetsAtMs - QUOTA_RESET_CRIT_MS;
+    if (nowMs < critAt) onRefreshAt?.(critAt);
+    const level = resetTimeLevel(leftMs, true);
     const resetsAt = window.resetsAtMs / 1000;
     if (level === 'normal' || (found && found.resetsAt <= resetsAt)) continue;
     found = { level, remaining: percent(100 - window.usedPercent), resetsAt };
@@ -240,6 +248,16 @@ export function accountResetSoon(
 export interface ExpiringQuota extends AccountResetSoon {
   key: string;
   name: string;
+}
+
+/** 同一个账号有多个合格窗口时，只保留最早重置的一份。 */
+export function earliestExpiringPerAccount<T extends { key: string; resetsAt: number }>(items: readonly T[]): T[] {
+  const byAccount = new Map<string, T>();
+  for (const item of items) {
+    const current = byAccount.get(item.key);
+    if (!current || item.resetsAt < current.resetsAt) byAccount.set(item.key, item);
+  }
+  return [...byAccount.values()];
 }
 
 /** 快过期的那一块最多逐个列几份；再多的折成一句「另有 N 份」。 */

@@ -1501,6 +1501,7 @@ describe('plugin engine favorites', () => {
       const cancel = vi.spyOn(globalThis, 'clearTimeout');
       try {
         const view = renderDraftPicker({ engines: [leveled], active: null, onSelect: vi.fn() });
+        fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
         const group = screen.getByRole('group', { name: 'DeepSeek Harness' });
         const row = within(group).getByRole('option', { name: /Pro/ });
         fireEvent.click(within(row).getByRole('button', { name: 'Add favorite' }));
@@ -1530,6 +1531,7 @@ describe('plugin engine favorites', () => {
     vi.useFakeTimers();
     try {
       renderDraftPicker({ engines: [leveled], active: null, onSelect: vi.fn() });
+      fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
       const group = screen.getByRole('group', { name: 'DeepSeek Harness' });
       const row = within(group).getByRole('option', { name: /Pro/ });
       const starFill = () => within(row).getByRole('button', { name: 'Add favorite' }).querySelector('svg')?.getAttribute('fill');
