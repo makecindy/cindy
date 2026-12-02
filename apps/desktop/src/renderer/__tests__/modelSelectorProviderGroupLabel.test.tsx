@@ -242,6 +242,7 @@ describe('模型列表里供应商组的标题', () => {
 
   it('本机建的组：标题与左栏带台数，每行的来源名不带', async () => {
     renderLocalTaskPanel();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
     // 「全部」视图：当前模型收进推荐小节，行上的来源名是普通供应商名。
     expect(list().textContent).not.toContain('供应商组');
     await browse('A Local · 供应商组 · 2 台电脑');
