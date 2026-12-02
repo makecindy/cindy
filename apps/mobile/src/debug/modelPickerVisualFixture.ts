@@ -105,6 +105,14 @@ export function visualPickerProviders(): ProviderView[] {
         model('grok-build-0.1', 'Grok Build 0.1', plain),
       ] },
     },
+    {
+      id: 'visual-studio', name: 'Studio', source: 'user', connected: true, logoKind: 'openai', hidden: true,
+      auth: { method: 'apiKey' }, agents: ['codex'], routing: { codex: {} },
+      models: { codex: [
+        model('studio-reasoning', 'Studio Reasoning', { efforts: ['low', 'medium', 'high', 'max'] }),
+        model('studio-code', 'Studio Code', { supportsFastMode: false }),
+      ] },
+    },
   ] as unknown as ProviderView[];
 }
 
