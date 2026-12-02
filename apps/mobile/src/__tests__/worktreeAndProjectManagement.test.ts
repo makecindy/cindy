@@ -179,6 +179,7 @@ describe('projectArchive', () => {
   it('bounds concurrent worktree:removal-preview calls to at most 4 in flight', async () => {
     let inFlight = 0;
     let peakInFlight = 0;
+    const pending: Array<() => void> = [];
     const members = Array.from({ length: 10 }, (_, idx) => ({
       id: `s-${idx}`,
       blocked: null,
@@ -189,7 +190,9 @@ describe('projectArchive', () => {
       if (channel === 'worktree:removal-preview') {
         inFlight += 1;
         peakInFlight = Math.max(peakInFlight, inFlight);
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise<void>((resolve) => {
+          pending.push(resolve);
+        });
         inFlight -= 1;
         const id = String(args[0]);
         return { hasWorktree: true, dirty: Number(id.slice(2)) % 2 === 0 };
@@ -197,12 +200,23 @@ describe('projectArchive', () => {
       return { hasWorktree: false, dirty: false };
     }) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
 
-    const preview = await previewRemoteProjectArchive({
+    const previewPromise = previewRemoteProjectArchive({
       invoke,
       deviceId: 'dev-1',
       directory: '/repo/app',
       action: 'archive',
     });
+
+    let settled = false;
+    void previewPromise.finally(() => {
+      settled = true;
+    });
+    for (let guard = 0; !settled && guard < 100; guard += 1) {
+      await Promise.resolve();
+      const next = pending.shift();
+      if (next) next();
+    }
+    const preview = await previewPromise;
 
     expect(preview.ok).toBe(true);
     if (preview.ok) {
