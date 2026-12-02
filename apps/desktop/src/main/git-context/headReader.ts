@@ -16,7 +16,7 @@
 
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { realpathWorkingDirectory } from '../workdir-probe-host/index.js';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 
 /** 当前 HEAD 指向的解析结果。 */
 export interface GitHeadInfo {
@@ -105,38 +105,49 @@ export async function mayBeInsideLinkedWorktree(workdir: string): Promise<boolea
   ) {
     return true;
   }
-  let dir: string;
   try {
-    // 复用受控并发与 5s 硬超时的 workdir-probe-host,避免卡死网络盘阻塞 libuv 线程池。
-    dir = await realpathWorkingDirectory(workdir);
+    // 将 realpath 与祖先 .git lstat 整段放入共享受控并发池(maxInFlight=2, 5s 硬超时,
+    // 超时后保留槽位直到 I/O 落定),避免卡死网络盘堆积 libuv 线程。
+    return await runBoundedWorkdirOperation(
+      workdir,
+      `linked-worktree-precheck:${path.resolve(workdir)}`,
+      5_000,
+      async () => {
+        let dir: string;
+        try {
+          dir = await fs.realpath(workdir);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') {
+            return false;
+          }
+          // EACCES/ELOOP 等非确定错误保守交由 detectCwd,不回退逻辑路径以免软链误判。
+          return true;
+        }
+        for (let i = 0; i < MAX_WALK_UP; i++) {
+          const dotGit = path.join(dir, '.git');
+          try {
+            const stat = await fs.lstat(dotGit);
+            if (stat.isDirectory()) return false;
+            return true;
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException | undefined)?.code;
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
+          }
+          const parent = path.dirname(dir);
+          if (parent === dir) return false;
+          dir = parent;
+        }
+        return true;
+      },
+    );
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (
-      code === 'ENOENT' ||
-      code === 'ENOTDIR' ||
-      code === 'WORKDIR_PROBE_TIMEOUT' ||
-      code === 'WORKDIR_PROBE_UNAVAILABLE'
-    ) {
+    if (code === 'WORKDIR_PROBE_TIMEOUT' || code === 'WORKDIR_PROBE_UNAVAILABLE') {
       return false;
     }
-    // EACCES/ELOOP 等非确定错误保守交由 detectCwd,不回退逻辑路径以免软链误判。
     return true;
   }
-  for (let i = 0; i < MAX_WALK_UP; i++) {
-    const dotGit = path.join(dir, '.git');
-    try {
-      const stat = await fs.lstat(dotGit);
-      if (stat.isDirectory()) return false;
-      return true;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | undefined)?.code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return false;
-    dir = parent;
-  }
-  return true;
 }
 
 /**

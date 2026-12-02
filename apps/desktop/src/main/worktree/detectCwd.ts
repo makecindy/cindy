@@ -3,7 +3,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { currentOperationBudget, operationWait } from '../utils/operationBudget.js';
 import { createCwdProbeScheduler } from './cwdProbeScheduler.js';
-import { realpathWorkingDirectory, statWorkingDirectory } from '../workdir-probe-host/index.js';
+import {
+  realpathWorkingDirectory,
+  runBoundedWorkdirOperation,
+  statWorkingDirectory,
+} from '../workdir-probe-host/index.js';
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
 import { gitPathOutput } from './gitPathOutput.js';
@@ -194,9 +198,10 @@ const MAX_DOT_GIT_FILE_BYTES = 4_096;
 interface DotGitStatIdentity {
   isDirectory: boolean;
   isFile: boolean;
-  ino: number;
-  size: number;
-  mtimeMs: number;
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
 }
 
 type DetectCwdValidation =
@@ -263,16 +268,18 @@ function listAncestorDirs(dir: string): string[] | null {
 function toDotGitStatIdentity(stat: {
   isDirectory(): boolean;
   isFile(): boolean;
-  ino: number;
-  size: number;
-  mtimeMs: number;
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
 }): DotGitStatIdentity {
   return {
     isDirectory: stat.isDirectory(),
     isFile: stat.isFile(),
+    dev: stat.dev,
     ino: stat.ino,
     size: stat.size,
-    mtimeMs: stat.mtimeMs,
+    mtimeNs: stat.mtimeNs,
   };
 }
 
@@ -280,9 +287,10 @@ function sameDotGitStatIdentity(a: DotGitStatIdentity, b: DotGitStatIdentity): b
   return (
     a.isDirectory === b.isDirectory &&
     a.isFile === b.isFile &&
+    a.dev === b.dev &&
     a.ino === b.ino &&
     a.size === b.size &&
-    a.mtimeMs === b.mtimeMs
+    a.mtimeNs === b.mtimeNs
   );
 }
 
@@ -301,35 +309,17 @@ function listIntermediateDirsToRepoRoot(physicalCwd: string, repoRoot: string): 
 }
 
 function runBoundedValidation<T>(
+  dir: string,
   work: () => Promise<T>,
   deadlineAtMs: number,
   fallback: T,
 ): Promise<T> {
   const remaining = Math.min(DETECT_CWD_VALIDATION_TIMEOUT_MS, Math.ceil(deadlineAtMs - performance.now()));
   if (remaining <= 0) return Promise.resolve(fallback);
-  return new Promise<T>((resolve) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      resolve(fallback);
-    }, remaining);
-    timer.unref?.();
-    void work().then(
-      (value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(fallback);
-      },
-    );
-  });
+  // 复用共享 workdir-probe-host 并发池:超时后保留槽位直到 I/O 落定,避免卡死卷堆积线程。
+  return runBoundedWorkdirOperation(dir, Symbol('detect-cwd-validation'), remaining, work).catch(
+    () => fallback,
+  );
 }
 
 async function allDotGitAbsent(dirs: readonly string[]): Promise<boolean> {
@@ -370,15 +360,16 @@ async function captureRepoValidation(
   const dotGitPath = path.join(repoRoot, '.git');
   const headPath = path.join(resolvedGitDir, 'HEAD');
   return runBoundedValidation(
+    physicalCwd,
     async () => {
       const cwdStat = await fs.lstat(physicalCwd);
       if (!cwdStat.isDirectory()) return null;
-      const dotGitStat = await fs.lstat(dotGitPath);
+      const dotGitStat = await fs.lstat(dotGitPath, { bigint: true });
       if (resp.isInsideWorktree && !dotGitStat.isFile()) return null;
       if (!dotGitStat.isDirectory() && !dotGitStat.isFile()) return null;
       let dotGitFileContent: string | undefined;
       if (dotGitStat.isFile()) {
-        if (dotGitStat.size > MAX_DOT_GIT_FILE_BYTES) return null;
+        if (dotGitStat.size > BigInt(MAX_DOT_GIT_FILE_BYTES)) return null;
         dotGitFileContent = await fs.readFile(dotGitPath, 'utf8');
       }
       const headContent = await fs.readFile(headPath, 'utf8');
@@ -407,6 +398,7 @@ async function captureNonGitValidation(
   const ancestors = listAncestorDirs(physicalCwd);
   if (!ancestors) return null;
   return runBoundedValidation(
+    physicalCwd,
     async () => {
       const cwdStat = await fs.lstat(physicalCwd);
       if (!cwdStat.isDirectory()) return null;
@@ -423,11 +415,12 @@ async function isDetectCwdCacheEntryFresh(
   deadlineAtMs: number,
 ): Promise<boolean> {
   return runBoundedValidation(
+    entry.validation.cwdPath,
     async () => {
       const cwdStat = await fs.lstat(entry.validation.cwdPath);
       if (!cwdStat.isDirectory()) return false;
       if (entry.validation.kind === 'repo') {
-        const dotGitStat = await fs.lstat(entry.validation.dotGitPath);
+        const dotGitStat = await fs.lstat(entry.validation.dotGitPath, { bigint: true });
         if (!sameDotGitStatIdentity(entry.validation.dotGitStat, toDotGitStatIdentity(dotGitStat))) {
           return false;
         }

@@ -51,6 +51,7 @@ const runtime = vi.hoisted(() => ({
   spawnError: null as Error | null,
   spawns: [] as Array<{ args: string[]; env: Record<string, string | undefined>; detached?: boolean }>,
   holdMutationCommand: false,
+  holdListCommand: false,
   pendingClose: null as null | ((code: number) => void),
   spawnHook: null as null | ((args: string[]) => void),
 }));
@@ -175,6 +176,7 @@ vi.mock('node:child_process', () => ({
       if (stderr) {
         for (const handler of stderrHandlers) handler(Buffer.from(stderr));
       }
+      if (runtime.holdListCommand && args.includes('list')) return;
       for (const handler of closeHandlers) handler((outcome?.exitCode ?? runtime.exitCode) as number);
     });
     return child;
@@ -251,6 +253,7 @@ beforeEach(async () => {
   runtime.version = '0.83.0';
   runtime.spawns = [];
   runtime.holdMutationCommand = false;
+  runtime.holdListCommand = false;
   runtime.pendingClose = null;
   runtime.spawnHook = null;
   loggerRuntime.warn.mockReset();
@@ -5783,11 +5786,49 @@ describe('Pi package executable-code boundary', () => {
     const store = await import('../pi-package-store.js');
 
     const allocSpy = vi.spyOn(Buffer, 'allocUnsafe');
+    let statSpy: ReturnType<typeof vi.spyOn> | undefined;
     try {
-      const [listed, nativePaths] = await Promise.all([
-        store.listPiPackages(),
-        store.resolveManagedPiNativePackagePaths(),
-      ]);
+      // Hold the first `pi list` child open until the concurrent caller has
+      // finished its pre-list token stats and attached to inFlightPackageList,
+      // avoiding OS-dependent microtask races on fast Linux tmpfs.
+      runtime.holdListCommand = true;
+      let onListSpawned!: () => void;
+      const listSpawned = new Promise<void>((resolve) => {
+        onListSpawned = resolve;
+      });
+      runtime.spawnHook = (args) => {
+        if (args[0] === 'list') onListSpawned();
+      };
+      const listPromise = store.listPiPackages();
+      await listSpawned;
+
+      let settledTokenStats = 0;
+      let onTokensChecked!: () => void;
+      const tokensChecked = new Promise<void>((resolve) => {
+        onTokensChecked = resolve;
+      });
+      const origStat = fs.stat.bind(fs);
+      statSpy = vi.spyOn(fs, 'stat').mockImplementation(((...args: Parameters<typeof fs.stat>) => {
+        const result = origStat(...args);
+        if (String(args[0]).includes('change-token')) {
+          void result.catch(() => undefined).finally(() => {
+            settledTokenStats += 1;
+            if (settledTokenStats === 3) onTokensChecked();
+          });
+        }
+        return result;
+      }) as typeof fs.stat);
+
+      const nativePathsPromise = store.resolveManagedPiNativePackagePaths();
+      await tokensChecked;
+      statSpy.mockRestore();
+      statSpy = undefined;
+      // Drain microtasks so resolveManagedPiNativePackagePaths joins inFlightPackageList.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      runtime.holdListCommand = false;
+      runtime.pendingClose?.(0);
+      const [listed, nativePaths] = await Promise.all([listPromise, nativePathsPromise]);
       expect(listed.available).toBe(true);
       expect(nativePaths).toEqual([root]);
       expect(runtime.spawns.filter(({ args }) => args[0] === 'list')).toHaveLength(1);
@@ -5795,6 +5836,8 @@ describe('Pi package executable-code boundary', () => {
       // None of the tiny fixture files (< 1 KiB) should trigger a 256 KiB allocUnsafe.
       expect(allocSpy.mock.calls.some(([size]) => size >= 256 * 1024)).toBe(false);
     } finally {
+      runtime.holdListCommand = false;
+      statSpy?.mockRestore();
       allocSpy.mockRestore();
     }
   });
