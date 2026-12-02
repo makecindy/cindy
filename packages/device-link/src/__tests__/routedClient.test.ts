@@ -888,4 +888,110 @@ describe('RoutedDeviceLinkClient', () => {
       client.stop();
     },
   );
+
+  // 依据：PR #14634 第十一轮复审 P2 回归（接收端冷启动证书未就绪触发的独立认证探测须保留原有重试预算，即使共用队列中最后一条待发 link-open 已撤权）。
+  // 覆盖缺口：此前 pruneRelayChallengeQueue 在 frames 为空时无条件清掉队列，导致独立探测在首次重试即终止。
+  // 最小失败输入（unit）：冷启动验签失败且证书延迟就绪、无其他流量时，验证独立探测在定时重试后恢复认证，且已撤权 link-open 仍不写出。
+  it.each(['standalone-cold-start', 'shared-with-revoked-openLink', 'frames-only-revoked'] as const)(
+    'retains standalone relay auth probe retries across delayed cert readiness while still blocking revoked openLink (%s)',
+    async (mode) => {
+      const sockets: FakeWs[] = [];
+      let certReady = false;
+      let ready = false;
+      const session = {};
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => certReady,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      const authProbes = () =>
+        ws.sent.filter(
+          (frame) =>
+            frame.kind === 'push'
+            && frame.dst === 'peer-cold'
+            && (frame.payload as { channel?: unknown; payload?: { type?: unknown } } | undefined)?.channel === RELAY_AUTH_CHANNEL
+            && (frame.payload as { payload?: { type?: unknown } } | undefined)?.payload?.type === 'request',
+        );
+
+      let authorized = true;
+      let openingOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | undefined;
+      if (mode !== 'standalone-cold-start') {
+        openingOutcome = client.openLink('peer-cold', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+          preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+        }).then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      if (mode !== 'frames-only-revoked') {
+        // Inbound frame arrives before peer certificate is ready -> rejected verify triggers standalone probe.
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'inbound-cold-1',
+          src: 'peer-cold',
+          payload: { controllerName: 'peer', protocolVersion: 1, appVersion: '1' },
+        });
+      }
+      expect(authProbes().length).toBeGreaterThanOrEqual(1);
+      const initialProbeCount = authProbes().length;
+
+      if (mode !== 'standalone-cold-start') {
+        authorized = false;
+      }
+
+      // Advance past the first retry timer (~1000ms) while cert is still not ready and no other traffic arrives.
+      await vi.advanceTimersByTimeAsync(1_100);
+      if (openingOutcome) {
+        expect(await openingOutcome).toMatchObject({ ok: false, error: expect.objectContaining({ message: 'PLUGIN_REVOKED' }) });
+      }
+
+      if (mode === 'frames-only-revoked') {
+        expect(authProbes().length).toBe(initialProbeCount);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(authProbes().length).toBe(initialProbeCount);
+      } else {
+        // Standalone probe must continue retrying across timer ticks even with 0 queued frames.
+        expect(authProbes().length).toBeGreaterThan(initialProbeCount);
+        const afterFirstRetry = authProbes().length;
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(authProbes().length).toBeGreaterThan(afterFirstRetry);
+
+        // Delayed certificate becomes ready and peer answers the retried probe -> auth recovers cleanly.
+        certReady = true;
+        ready = true;
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          id: 'auth-resp-delayed',
+          src: 'peer-cold',
+          payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+        });
+        const settledProbeCount = authProbes().length;
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(authProbes().length).toBe(settledProbeCount);
+      }
+
+      // Revoked outbound openLink was never written to the socket.
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'peer-cold')).toHaveLength(0);
+      client.stop();
+    },
+  );
 });

@@ -359,6 +359,8 @@ interface RelayChallengeQueue {
   startedMonotonicAt: number;
   lastProbeAt: number;
   timer: ReturnType<typeof setTimeout> | null;
+  /** True when created or shared by a standalone probe (cold-start verify failure, reliable pending, or probe-only send). */
+  standaloneProbe: boolean;
   frames: Map<string, { env: Envelope; bytes: number; pending?: PendingRequest }>;
 }
 
@@ -3643,7 +3645,7 @@ export class DeviceLinkClient {
         // 与设备证书相同的短 ID 边界，避免任意长来源占据探测队列。
         if (parsed.src.length > 0 && parsed.src.length <= 256 && frameAuth.peerChallenge
           && frameAuth.peerChallenge.state(parsed.src) !== 'ready') {
-          try { this.probeRelayChallenge(parsed.src, this.ensureRelayChallenge(parsed.src, frameAuth)); }
+          try { this.probeRelayChallenge(parsed.src, this.ensureRelayChallenge(parsed.src, frameAuth, { standaloneProbe: true })); }
           catch { /* 认证重试有界；失败不触发共享 socket 重连。 */ }
         }
         return;
@@ -5147,7 +5149,7 @@ export class DeviceLinkClient {
     if (frameAuth?.peerChallenge && frameAuth.peerChallenge.state(pending.envelope.dst!) !== 'ready') {
       // 逻辑消息保留在已有可靠 pending；分片不能挤进认证队列或被误记为物理已发送。
       const dst = pending.envelope.dst!;
-      this.probeRelayChallenge(dst, this.ensureRelayChallenge(dst, frameAuth));
+      this.probeRelayChallenge(dst, this.ensureRelayChallenge(dst, frameAuth, { standaloneProbe: true }));
       pending.lastBlockedBy = 'link';
       return 0;
     }
@@ -5646,7 +5648,7 @@ export class DeviceLinkClient {
         this.rejectPendingPreSend(dst, env.id, pending, error);
       }
     }
-    if (queue.frames.size === 0 && this.relayChallenges.get(dst) === queue) {
+    if (!queue.standaloneProbe && queue.frames.size === 0 && this.relayChallenges.get(dst) === queue) {
       this.clearRelayChallenge(dst);
       return false;
     }
@@ -5680,17 +5682,24 @@ export class DeviceLinkClient {
     }
   }
 
-  private ensureRelayChallenge(dst: string, auth: DeviceLinkFrameAuth): RelayChallengeQueue {
+  private ensureRelayChallenge(
+    dst: string,
+    auth: DeviceLinkFrameAuth,
+    options?: { standaloneProbe?: boolean },
+  ): RelayChallengeQueue {
     const session = auth.peerChallenge!.session;
     let queue = this.relayChallenges.get(dst);
     if (queue && queue.session !== session) {
       this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
       queue = undefined;
     }
-    if (queue) return queue;
+    if (queue) {
+      if (options?.standaloneProbe) queue.standaloneProbe = true;
+      return queue;
+    }
     if (this.relayChallenges.size >= 32) throw new DeviceLinkError('BACKPRESSURE', 'relay authentication queue is full');
     queue = { session, id: createRequestId(), startedAt: Date.now(), startedMonotonicAt: this.monotonicNow(),
-      lastProbeAt: -Infinity, timer: null, frames: new Map() };
+      lastProbeAt: -Infinity, timer: null, standaloneProbe: options?.standaloneProbe === true, frames: new Map() };
     this.relayChallenges.set(dst, queue);
     const retry = () => {
       queue!.timer = null;
@@ -5831,7 +5840,7 @@ export class DeviceLinkClient {
       if (frameAuth?.peerChallenge && !relayAuthHandshake(wire) && frameAuth.peerChallenge.state(wire.dst) !== 'ready') {
         const bytes = byteLength(JSON.stringify(wire));
         if (bytes > MAX_FRAME_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'frame exceeds relay authentication budget');
-        const queue = this.ensureRelayChallenge(wire.dst, frameAuth);
+        const queue = this.ensureRelayChallenge(wire.dst, frameAuth, !allowAuthenticationQueue ? { standaloneProbe: true } : undefined);
         if (!allowAuthenticationQueue) {
           this.probeRelayChallenge(wire.dst, queue);
           return false;
