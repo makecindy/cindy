@@ -59,6 +59,7 @@ vi.mock('../runners/_shared', () => ({
 
 import { MakerScheduleRunner } from '../runner.desktop';
 import { projectQuietScheduledOutput, revealScheduledOutput, hasVisibleScheduledOutput } from '../silent-output.js';
+import { isUnattendedTurn, noteUnattendedAsyncQuestionOpened } from '../../mcp-integrations/unattendedTurn';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SendImpl = (
@@ -1363,5 +1364,44 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
       ownerRunner.fire(baseSchedule({ targetSessionId: 'bound-sess', silentWhenIdle: true }), ownerChangedCtx),
     ).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
     expect(ownerNotifier.notify).not.toHaveBeenCalled();
+  });
+
+  it('direct-send silent run unsilences and notifies when an async question opens mid-turn', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, { silenced: true });
+    let silenced = true;
+    const notifyRun = vi.fn((runId: string) => {
+      if (runId !== 'run-async-direct') return false;
+      silenced = false;
+      return true;
+    });
+    runner.attachScheduler({
+      isRunSilenced: () => silenced,
+      notifyRun,
+      isRunAbandoned: () => false,
+    } as unknown as Scheduler);
+
+    const firePromise = runner.fire(
+      baseSchedule({ silentWhenIdle: true }),
+      createFireContext('run-async-direct'),
+    );
+    await vi.waitFor(() => {
+      expect(mocks.createMessage).toHaveBeenCalled();
+      expect(isUnattendedTurn(h.session.id)).toBe(true);
+    });
+
+    noteUnattendedAsyncQuestionOpened(h.session.id);
+    expect(notifyRun).toHaveBeenCalledTimes(1);
+    expect(notifyRun).toHaveBeenCalledWith('run-async-direct');
+
+    h.emit({ type: 'text', data: 'Need confirmation on packaging.' });
+    h.emit({ type: 'done', data: {} });
+    await firePromise;
+
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-async-direct',
+      status: 'success',
+    });
   });
 });

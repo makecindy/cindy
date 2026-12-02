@@ -232,8 +232,12 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       const source = say(bot ?? human, '', { conversationId: room.id, content: body.content, ...(body.threadRootId ? { threadRootId: body.threadRootId } : {}) });
       const receipt = { id: source.id, revision: 1 };
       receipts.set(body.operationId, receipt);
-      if (!bot && !body.deferExecution && body.mentions?.includes(botActor)) enqueue(source);
-      if (!bot && !body.deferExecution && body.mentions?.includes(assistantId)) enqueue(source, { bot_id: assistantId });
+      if (!bot && !body.deferExecution) {
+        for (const mentioned of body.mentions ?? []) {
+          if (mentioned === assistantId || actors.some(a => a.id === mentioned && a.kind === 'bot' && a.homeDeviceId === hostId))
+            enqueue(source, { bot_id: mentioned });
+        }
+      }
       if (body.operationId?.startsWith('task-reply:')) lose('task-reply');
       if (body.operationId?.startsWith('task-card:')) lose('task-card');
       return receipt;
@@ -382,7 +386,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, requests, sockets, messages, members, failures, executions, plans, waiting,
+  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
@@ -396,6 +400,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       actors.find(actor => actor.id === id).homeDeviceId = homeDeviceId;
       push(sockets.at(-1), null, [{ type: 'actor.changed', entityId: id }]);
     },
+    refreshExecution: () => bound.refreshExecution(),
     queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
     executionReady: () => bound.executionReady(), stopExecution: () => bound.stopExecution(),
     async restart() { await closeRuntime(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
@@ -939,4 +944,70 @@ test('keeps old Chat Server capabilities at G1 without idle probes', async t => 
   await f.advance(60_000);
   assert.equal(f.requests.length, reads);
   assert.equal(f.requests.filter(req => req.route.startsWith('/executions/')).length, 0);
+});
+
+// Integration (G2 live-acceptance P1 #1): during a WAN companion move, actor.changed
+// reaches group-executor before materializeCompanion inserts the bot_profiles row.
+// When materialization later finishes and calls refreshExecution(), the companion must
+// become mentionable by local botId and claimable without waiting for another actor.changed.
+test('refreshes local bot_profiles on companion materialization after actor.changed', async t => {
+  const f = await fixture(t);
+  const lateActorId = randomUUID();
+  const lateBotId = 'late-cloud-buddy';
+  const lateActor = { id: lateActorId, kind: 'bot', externalId: lateBotId, name: 'Late buddy', homeDeviceId: hostId };
+  f.actors.push(lateActor);
+  f.members.push({ ...lateActor, state: 'joined', role: 'member', ownerActorId: f.human.id, guestAccess: 'chat', accessRevision: 1 });
+  // actor.changed arrives while bot_profiles does not yet contain lateBotId.
+  f.push(f.sockets[0], null, [{ type: 'actor.changed', entityId: lateActorId }]);
+  await f.advance(500);
+  // Before materialization, mentioning by local botId fails because bot_profiles has no row yet.
+  await assert.rejects(f.send('Too early by botId', [lateBotId]), /MENTION_UNAVAILABLE/);
+  // Queue work directly by actorId before materialization completes, mirroring a mention sent mid-move.
+  await f.send('Wait for materialize', [lateActorId]);
+  await f.advance(500);
+  const queued = [...f.executions.values()].find(row => row.bot_id === lateActorId);
+  assert.equal(queued?.status, 'queued', 'unmaterialized companion must stay unclaimed');
+  // Materialize completes and companionAssembly fires changed() -> refreshExecution().
+  await f.database.drizzle.insert(botProfiles).values({ id: lateBotId, displayName: 'Late buddy', createdAt: t0, updatedAt: t0 }).run();
+  await f.database.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: lateBotId, version: 1, createdAt: t0 }).run();
+  f.refreshExecution();
+  // Mentioning by local botId must resolve immediately (no MENTION_UNAVAILABLE) without another actor.changed.
+  await f.send('Mention by local botId', [lateBotId]);
+  await f.advance(250);
+  await f.advance(250);
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'late companion claims work after refreshExecution');
+  done(session, 'Claimed after materialize');
+  await until(() => queued.status === 'succeeded', 'queued execution settles after materialize');
+  // Settle the second message triggered by the botId mention.
+  await f.advance(250);
+  await f.advance(250);
+  const second = await until(() => [...f.executions.values()].find(row => row.bot_id === lateActorId && row.id !== queued.id && row.status === 'running'), 'second execution claimed');
+  done(session, 'Second reply after materialize');
+  await until(() => second.status === 'succeeded', 'second execution completes');
+  // Drain post-turn claim check, then verify a no-op refreshExecution() triggers no Chat Server reads.
+  await f.advance(500);
+  const reqsBefore = f.requests.length;
+  f.refreshExecution();
+  await f.advance(1_000);
+  assert.equal(f.requests.length, reqsBefore, 'no-op refreshExecution must not re-fetch /actors or /availability');
+});
+
+// Integration (reverse race): local bot_profiles materializes before actor.changed arrives
+// on the group socket. A single refreshExecution() discovers the new actor from /actors.
+test('discovers newly materialized local companion even before actor.changed arrives', async t => {
+  const f = await fixture(t);
+  const earlyActorId = randomUUID();
+  const earlyBotId = 'early-materialized-buddy';
+  const earlyActor = { id: earlyActorId, kind: 'bot', externalId: earlyBotId, name: 'Early buddy', homeDeviceId: hostId };
+  f.actors.push(earlyActor);
+  f.members.push({ ...earlyActor, state: 'joined', role: 'member', ownerActorId: f.human.id, guestAccess: 'chat', accessRevision: 1 });
+  await f.database.drizzle.insert(botProfiles).values({ id: earlyBotId, displayName: 'Early buddy', createdAt: t0, updatedAt: t0 }).run();
+  await f.database.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: earlyBotId, version: 1, createdAt: t0 }).run();
+  f.refreshExecution();
+  await f.advance(500);
+  await f.send('Reach early materialized buddy', [earlyBotId]);
+  await f.advance(500);
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'early companion claims work');
+  done(session, 'Done from reverse race');
+  await until(() => [...f.executions.values()].some(row => row.bot_id === earlyActorId && row.status === 'succeeded'), 'early execution completes');
 });

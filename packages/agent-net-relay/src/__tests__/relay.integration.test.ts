@@ -470,6 +470,9 @@ describe('independent V2 relay', () => {
     expect(limited).toBe(true); expect(accepted).toBeGreaterThan(0);
     const directory = await f.client.request<{ delegations: unknown[] }>('GET', '/directory');
     expect(directory.delegations).toHaveLength(accepted);
+    const snapshot = await f.client.directorySnapshot();
+    expect(snapshot.delegations).toHaveLength(accepted);
+    expect(snapshot.devices.length).toBeGreaterThan(0);
     expect(Buffer.byteLength(JSON.stringify(directory))).toBeLessThan(MAX_CONTROL_BYTES);
     await f.restart();
     expect((await f.client.request<{ delegations: unknown[] }>('GET', '/directory')).delegations).toHaveLength(accepted);

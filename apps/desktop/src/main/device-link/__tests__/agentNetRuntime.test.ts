@@ -7,8 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { AgentNetWorkerSocket } from '@cindy/agent-net';
-import { DeviceLinkRegistrationRemovedError } from '@cindy/device-link';
+import { AgentNetWorkerSocket, type AgentNetAppSocket } from '@cindy/agent-net';
+import { DeviceLinkRegistrationRemovedError, providerShareHostPeer } from '@cindy/device-link';
 import { generateIdentity, issueCertificate, publicBytes } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
@@ -35,7 +35,8 @@ vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
   isAgentNetActive, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
-  useDeviceLinkDeviceList } from '../agentNetRuntime.js';
+  useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
+  setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
 import { AGENT_NET_UDP_PORT_ENV, resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery.js';
 import { projectAgentNetDevice, readCurrentDeviceDirectory } from '../agentNetDeviceDirectory.js';
 
@@ -646,4 +647,76 @@ it.each(['unit', ''])('never queries official STUN endpoints on a self-hosted re
     expect(open.mock.calls[0][0].stunServers).toEqual(['self-hosted.example.test:3479']);
     expect(open.mock.calls[0][0].bindPort).toBe(credential === 'unit' ? 41641 : undefined);
   } finally { socket.close(); vi.mocked(outboundFetch).mockReset(); }
+});
+
+// 测试价值：覆盖 connectAgentNetSessionPeer 与 agentNetPeerState 的事件驱动唤醒、挂起分享连接桥接、400ms 有界目录刷新，
+// 以及未迁移旧分享/旧执行机（落到 primary）的 0ms 快速失败，防止 1.5s 盲等轮询导致高峰期误退老 DL 或拖慢旧端首包。tier: unit。
+it('wakes connectAgentNetSessionPeer via pending-socket and delegation events, refreshes after 400ms, and fails fast on primary-routed scoped peers', async () => {
+  vi.useFakeTimers();
+  state.official = true; state.enabled = true; state.onlyEncrypted = false; state.owner = 'scoped-connect-account';
+  const scopedPeer = providerShareHostPeer('share-1', 'builder13');
+  const legacyPeer = providerShareHostPeer('share-legacy', 'old-exec');
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+
+  let targetReady = false;
+  const scopedFake = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    scopedPeerTarget: vi.fn((peer: string) => (peer === scopedPeer && targetReady ? { relayId: 'builder13', transportKey: 'k', delegation: {} } : null)),
+    connectSession: vi.fn(async () => true),
+    refreshDirectory: vi.fn(),
+  });
+  scopedFake.close.mockImplementation(() => scopedFake.emit('close', 1000));
+  const openSpy = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValueOnce(scopedFake as unknown as AgentNetWorkerSocket);
+  const fakeApi = { delegation: { id: 'grant-1' } } as unknown as AgentNetClient;
+
+  let liveScoped: AgentNetAppSocket | null = null;
+  let pending = true;
+  let settlePending!: (socket: AgentNetAppSocket | null) => void;
+  const wait = (_peer: string, maxWaitMs: number) => new Promise<AgentNetAppSocket | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), maxWaitMs);
+    settlePending = (socket) => { clearTimeout(timer); resolve(socket); };
+  });
+  setAgentNetScopedSessionRoute((peer) => (peer === scopedPeer ? liveScoped : peer === legacyPeer ? 'primary' : null));
+  setAgentNetPendingScopedSocket({
+    isConnecting: (peer) => peer === scopedPeer && pending && !liveScoped,
+    wait,
+  });
+
+  try {
+    // Legacy/unapproved scoped peer routed to primary fails fast in 0ms without polling.
+    expect(agentNetPeerState(legacyPeer)).toBeNull();
+    await expect(connectAgentNetSessionPeer(legacyPeer)).resolves.toBe(false);
+
+    // A two-second startup exceeds the old 1.5s window; the shared waiter still allows proof to arrive.
+    expect(agentNetPeerState(scopedPeer)).toBe('online');
+    const connecting = connectAgentNetSessionPeer(scopedPeer);
+    await vi.advanceTimersByTimeAsync(2_000);
+    liveScoped = await openScopedAgentNetAppSocket(fakeApi, () => {});
+    settlePending(liveScoped);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(399);
+    expect(scopedFake.refreshDirectory).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scopedFake.refreshDirectory).toHaveBeenCalledTimes(1);
+    targetReady = true;
+    scopedFake.emit('delegations', []);
+    await expect(connecting).resolves.toBe(true);
+    expect(scopedFake.connectSession).toHaveBeenCalledWith(scopedPeer);
+
+    // If pending socket fails terminally before opening, connectAgentNetSessionPeer aborts wait immediately.
+    scopedFake.close();
+    liveScoped = null;
+    pending = true;
+    const failedConnect = connectAgentNetSessionPeer(scopedPeer);
+    pending = false;
+    settlePending(null);
+    await expect(failedConnect).resolves.toBe(false);
+  } finally {
+    scopedFake.close();
+    setAgentNetScopedSessionRoute(() => null);
+    setAgentNetPendingScopedSocket(null);
+    openSpy.mockRestore();
+    vi.useRealTimers();
+  }
 });

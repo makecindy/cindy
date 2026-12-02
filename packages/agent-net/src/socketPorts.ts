@@ -24,7 +24,8 @@ export interface SocketClient {
   readonly identity: { deviceId: string; signingKey: string; transportKey: string };
   readonly delegation?: Delegation;
   connect(): Promise<SocketUplink>;
-  directory?(): Promise<DeviceView[]>;
+  directory?(signal?: AbortSignal): Promise<DeviceView[]>;
+  directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
 }
 export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
 /**
