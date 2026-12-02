@@ -30,13 +30,14 @@ describe('buildAutomationResolvePrompt', () => {
       sessionId: 'sess-1',
       reasonCategory: 'subscription-limited',
       resetAtMs: Date.UTC(2026, 11, 4, 7, 0, 0),
-      errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] token sk-ant-secret12345678901234567890',
+      errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] token: fixture-only',
     };
     const singlePrompt = buildAutomationResolvePrompt(fakeT, [single], 'en');
     expect(singlePrompt).toContain('scheduler.aiResolve.singlePrompt');
     expect(singlePrompt).toContain('sched-1');
     expect(singlePrompt).toContain('cindy://session/sess-1');
-    expect(singlePrompt).not.toContain('sk-ant-secret12345678901234567890');
+    expect(singlePrompt).toContain('token: [REDACTED]');
+    expect(singlePrompt).not.toContain('fixture-only');
 
     const multiPrompt = buildAutomationResolvePrompt(
       fakeT,
