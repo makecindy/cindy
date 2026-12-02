@@ -102,6 +102,7 @@ const documentReferences = new WeakMap<MobileMarkdownParseResult, {
   active: boolean;
 }>();
 const REFERENCE_DEFINITION_CANDIDATE = /^ {0,3}\[(?!\^)[^\n]*\]:/m;
+const REFERENCE_ATX_BOUNDARY = /^ {0,3}#{1,6}(?=[\t ]|$)/;
 const REFERENCE_THEMATIC_BREAK = /^ {0,3}(?:-(?:[\t ]*-){2,}|\*(?:[\t ]*\*){2,}|_(?:[\t ]*_){2,})[\t ]*$/;
 const REFERENCE_CONTAINER_PROBE_DEPTH = 8;
 
@@ -350,7 +351,7 @@ export function parseMobileMarkdownDocument(
   let referenceBlockComment = false;
   let containerParagraphEnd = -1;
   let listHtmlIndent: number | undefined;
-  let listReferenceFence: { column: number; fence: ParsedOpeningCodeFence } | undefined;
+  let listReferenceFence: { column: number; fence: ParsedOpeningCodeFence | '$$' } | undefined;
 
   const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean, contentIndent?: number) => {
     // Lazy paragraph continuation still belongs to the Markdown container,
@@ -496,7 +497,7 @@ export function parseMobileMarkdownDocument(
           paragraphHtmlLine = 0;
         }
         paragraph.push(line);
-        if (indent - column <= 3 && isClosingCodeFence(line, fence)) {
+        if (indent - column <= 3 && (fence === '$$' ? line.trim() === '$$' : isClosingCodeFence(line, fence))) {
           flushParagraph(index + 1);
           listReferenceFence = undefined;
         }
@@ -683,7 +684,8 @@ export function parseMobileMarkdownDocument(
     // Keep the existing rendering of separators; only end reference collection
     // before a valid root definition on the next physical line.
     const endsAtReferenceBlock = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
-      && (REFERENCE_THEMATIC_BREAK.test(line) || (paragraph.length > 0 && /^ {0,3}=+[\t ]*$/.test(line)))
+      && (REFERENCE_ATX_BOUNDARY.test(line) || REFERENCE_THEMATIC_BREAK.test(line)
+        || (paragraph.length > 0 && /^ {0,3}=+[\t ]*$/.test(line)))
       && !(referenceListColumns[0] !== undefined && leadingIndentColumns(line) >= referenceListColumns[0])
       && readMarkdownReferenceDefinition(lines[index + 1] ?? '') !== null;
 
@@ -804,11 +806,14 @@ export function parseMobileMarkdownDocument(
       const listRawEnd = canOpenListLiteral ? referenceRawHtmlEnd(list[3]) : undefined;
       const opensListHtml = canOpenListLiteral && !listRawEnd && startsReferenceHtmlBlock(list[3], true);
       const itemFence = canOpenListLiteral && !listRawEnd && !opensListHtml ? parseOpeningCodeFence(list[3]) : null;
-      if (itemFence && itemFence.markerLength >= 3) listReferenceFence = { column: contentColumn, fence: itemFence };
+      const itemMath = canOpenListLiteral && !listRawEnd && !opensListHtml && parseReferenceMathFence(list[3]);
+      if (itemMath === 'open' || (itemFence && itemFence.markerLength >= 3)) {
+        listReferenceFence = { column: contentColumn, fence: itemMath === 'open' ? '$$' : itemFence! };
+      }
       if (listRawEnd && !listRawEnd.test(list[3])) referenceHtmlEnd = listRawEnd;
       if (opensListHtml) referenceHtmlBlock = true;
       if ((listRawEnd && referenceHtmlEnd === listRawEnd) || opensListHtml) listHtmlIndent = contentColumn;
-      const opensListLiteral = Boolean(listRawEnd || opensListHtml || listReferenceFence);
+      const opensListLiteral = Boolean(listRawEnd || opensListHtml || listReferenceFence || itemMath);
       if (!endsAtReferenceBlock && !opensListLiteral) rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
       pushBlock({
         type: 'list_item',
@@ -2405,79 +2410,79 @@ function startsReferenceHtmlBlock(line: string, atParagraphStart: boolean): bool
 function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: number, trimOffset: number,
   startsInComment: boolean, initialEnd?: RegExp): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
+  type Literal = { start: number; depth: number } & (
+    { kind: 'html' | 'math' } | { kind: 'raw'; end: RegExp } | { kind: 'code'; fence: ParsedOpeningCodeFence }
+  );
+  const outerEnd = skipUntil > 0 ? undefined : initialEnd ?? (startsInComment ? /-->/ : undefined);
+  let literal: Literal | undefined = outerEnd ? { kind: 'raw', start: 0, depth: 0, end: outerEnd } : undefined;
   let offset = 0;
+  let previousDepth = 0;
   let paragraphStart = true;
-  let htmlStart: number | undefined;
-  let rawEnd = skipUntil > 0 ? undefined : initialEnd ?? (startsInComment ? /-->/ : undefined);
-  let fence: ParsedOpeningCodeFence | null = null;
-  let fenceStart = 0;
-  let mathStart: number | undefined;
-  const addRange = (start: number, end: number) => spans.push([Math.max(0, start - trimOffset), end - trimOffset]);
+  const marker = / {0,3}>[\t ]?/y;
+  const addRange = (start: number, end: number) => {
+    if (end > Math.max(start, trimOffset)) spans.push([Math.max(0, start - trimOffset), end - trimOffset]);
+  };
   for (const line of lines) {
     const start = offset;
     offset += line.length + 1;
     if (start < skipUntil) continue;
-    if (htmlStart !== undefined && !line.trim()) {
-      addRange(htmlStart, start);
-      htmlStart = undefined;
+    marker.lastIndex = 0;
+    let depth = 0;
+    let contentStart = 0;
+    while ((!literal || depth < literal.depth) && marker.test(line)) {
+      contentStart = marker.lastIndex;
+      depth++;
     }
-    if (htmlStart !== undefined) continue;
+    const content = line.slice(contentStart);
+    const trimmed = content.trim();
+    if (literal && (depth < literal.depth || (literal.kind === 'html' && !trimmed))) {
+      addRange(literal.start, start);
+      literal = undefined;
+      paragraphStart = true;
+    }
+    if (depth !== previousDepth) paragraphStart = true;
+    previousDepth = depth;
+    if (literal) {
+      const closes = literal.kind === 'raw' ? literal.end.test(content)
+        : literal.kind === 'code' ? isClosingCodeFence(content, literal.fence)
+        : literal.kind === 'math' && trimmed === '$$';
+      if (closes) {
+        addRange(literal.start, offset);
+        literal = undefined;
+        paragraphStart = true;
+      }
+      continue;
+    }
+    const rawEnd = /^ {0,3}<!--/.test(content) ? /-->/ : referenceRawHtmlEnd(content);
+    const fence = rawEnd ? null : parseOpeningCodeFence(content);
+    const math = rawEnd || fence ? null : parseReferenceMathFence(content);
     if (rawEnd) {
-      if (rawEnd.test(line)) {
-        rawEnd = undefined;
-        paragraphStart = true;
-      }
-      continue;
-    }
-    if (fence) {
-      if (isClosingCodeFence(line, fence)) {
-        addRange(fenceStart, offset);
-        fence = null;
-      }
-      continue;
-    }
-    const trimmed = line.trim();
-    if (mathStart !== undefined) {
-      if (trimmed === '$$') {
-        addRange(mathStart, offset);
-        mathStart = undefined;
-      }
-      continue;
-    }
-    fence = parseOpeningCodeFence(line);
-    if (fence) {
-      fenceStart = start;
-      paragraphStart = true;
-      continue;
-    }
-    if (trimmed.startsWith('$$')) {
-      if (/^\$\$(?:(?!\$\$).)+\$\$$/.test(trimmed)) {
-        addRange(start, offset);
-        paragraphStart = true;
-        continue;
-      }
-      if (!trimmed.slice(2).includes('$$')) {
-        mathStart = start;
-        paragraphStart = true;
-        continue;
-      }
-    }
-    const opener = /^ {0,3}<!--/.test(line) ? /-->/ : referenceRawHtmlEnd(line);
-    if (opener) {
-      if (!opener.test(line)) rawEnd = opener;
-      paragraphStart = true;
-    } else if (startsReferenceHtmlBlock(line, paragraphStart)) {
-      htmlStart = start;
+      if (rawEnd.test(content)) addRange(start, offset);
+      else literal = { kind: 'raw', start, depth, end: rawEnd };
+    } else if (fence) {
+      literal = { kind: 'code', start, depth, fence };
+    } else if (math) {
+      if (math === 'single') addRange(start, offset);
+      else literal = { kind: 'math', start, depth };
+    } else if (startsReferenceHtmlBlock(content, paragraphStart)) {
+      literal = { kind: 'html', start, depth };
     } else {
-      paragraphStart = !trimmed || REFERENCE_THEMATIC_BREAK.test(line)
-        || /^ {0,3}#{1,6}(?:[\t ]|$)/.test(line)
-        || (!paragraphStart && /^ {0,3}(?:=+|-+)[\t ]*$/.test(line));
+      paragraphStart = !trimmed || REFERENCE_THEMATIC_BREAK.test(content) || REFERENCE_ATX_BOUNDARY.test(content)
+        || (!paragraphStart && /^ {0,3}(?:=+|-+)[\t ]*$/.test(content));
+      continue;
     }
+    paragraphStart = true;
   }
-  if (htmlStart !== undefined) addRange(htmlStart, offset);
-  if (fence) addRange(fenceStart, offset);
-  if (mathStart !== undefined) addRange(mathStart, offset);
+  if (literal) addRange(literal.start, offset);
   return spans;
+}
+
+// Inspect existing math delimiters for reference exclusion only.
+function parseReferenceMathFence(line: string): 'open' | 'single' | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('$$')) return null;
+  if (/^\$\$(?:(?!\$\$).)+\$\$$/.test(trimmed)) return 'single';
+  return trimmed.slice(2).includes('$$') ? null : 'open';
 }
 
 function referenceRawHtmlEnd(line: string): RegExp | undefined {

@@ -2784,6 +2784,11 @@ describe('root reference links and images', () => {
     '> $$\n> [hidden][s]\n> $$\n> [after][s]',
     '> # Heading\n> <span>\n> [hidden][s]\n> </span>\n>\n> [after][s]',
     '> Heading\n> ===\n> <span>\n> [hidden][s]\n> </span>\n>\n> [after][s]',
+    '- $$\n  [hidden][s]\n  $$\n[after][s]',
+    '> <pre>raw</pre> [hidden][s]\n> [after][s]',
+    '> <!-- note --> [hidden][s]\n> [after][s]',
+    '> > <div>\n> > [hidden][s]\n> > </div>\n> >\n> > [after][s]',
+    '> > <div>\n> > [hidden][s]\n> [after][s]',
   ])('keeps reference syntax literal within a list or quote boundary: %s', container => {
     const source = '[s]: https://example.com/\n\n' + container;
     const full = parseMobileMarkdownDocument(source);
@@ -2796,6 +2801,13 @@ describe('root reference links and images', () => {
       expect(previous.blocks).toEqual(fresh.blocks);
       expect(previous.ranges).toEqual(fresh.ranges);
     }
+  });
+  it.each(['  # title', '#'])('collects a root definition immediately after a valid ATX boundary: %s', heading => {
+    const source = '[site][s]\n\n' + heading + '\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(full.ranges.at(-1)).toEqual({ startLine: 2, endLineExclusive: 3 });
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(parseMobileMarkdown(source));
   });
   it('ignores comment-like markup in equal-length code runs before resolving references', () => {
     const source = '``<!-- ` literal`` [site][s]\n\n[s]: https://example.com/';
