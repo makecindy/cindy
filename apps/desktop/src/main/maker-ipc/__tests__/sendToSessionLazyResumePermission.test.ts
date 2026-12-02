@@ -36,7 +36,7 @@ import ts from 'typescript';
 
 import { describe, expect, it, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { isHookSchedulerOrigin } from '@cindy/maker-shared/message-source';
+import { isIndependentSchedulerOrigin } from '../queuedInputOrigin.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
@@ -284,7 +284,7 @@ function botTaskDispatchHarness(
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
-    isHookSchedulerOrigin,
+    isIndependentSchedulerOrigin,
     toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,

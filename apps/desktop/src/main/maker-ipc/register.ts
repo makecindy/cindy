@@ -1395,7 +1395,8 @@ import {
   prependHandoffToUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import { captureMessageDispatchRoute, isHookSchedulerOrigin, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { registerSessionHandoffIpc, type SessionHandoffControlDeps } from './sessionHandoffIpc.js';
 import { verifyTaskActionReceiptRemotely } from './remoteTaskActionReceipt.js';
 import {
@@ -2072,7 +2073,7 @@ async function isSavedUsageLimitWaitValid(record: SavedUsageLimitWait): Promise<
   if (!row || row.status !== 'active' || (row.clearedAt ?? 0) >= record.savedAt ||
     (row.userSendAt ?? 0) > record.savedAt || usageLimitSavedRoute(row) !== record.route) return false;
   const origin = record.item.origin;
-  if (origin?.kind === 'scheduler') {
+  if (origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(origin)) {
     const [schedule] = await getDbClient().drizzle.select({ status: schedules.status, targetSessionId: schedules.targetSessionId })
       .from(schedules).where(eq(schedules.id, origin.scheduleId)).limit(1);
     if (!isQuotaScheduleCurrent(schedule, record.sessionId)) return false;
@@ -2102,7 +2103,8 @@ export async function flushUsageLimitWaits(): Promise<void> { await usageLimitRe
 export async function reconcileScheduledUsageLimitWaits(scheduleId: string): Promise<void> {
   const scope = activeOwnerScopeKey();
   for (const [sessionId, pending] of savedUsageLimitWaits) {
-    if (pending.record.item.origin?.kind !== 'scheduler' || pending.record.item.origin.scheduleId !== scheduleId) continue;
+    const origin = pending.record.item.origin;
+    if (origin?.kind !== 'scheduler' || isIndependentSchedulerOrigin(origin) || origin.scheduleId !== scheduleId) continue;
     const valid = await isSavedUsageLimitWaitValid(pending.record);
     if (usageLimitRecoverySuspended || scope !== activeOwnerScopeKey()) return;
     if (!valid && savedUsageLimitWaits.get(sessionId) === pending) {
@@ -2115,7 +2117,8 @@ export async function reconcileScheduledUsageLimitWaits(scheduleId: string): Pro
 export async function findSchedulerUsageLimitWait(scheduleId: string): Promise<string | null> {
   const scope = activeOwnerScopeKey();
   for (const [sessionId, pending] of savedUsageLimitWaits) {
-    if (pending.record.item.origin?.kind !== 'scheduler' || pending.record.item.origin.scheduleId !== scheduleId) continue;
+    const origin = pending.record.item.origin;
+    if (origin?.kind !== 'scheduler' || isIndependentSchedulerOrigin(origin) || origin.scheduleId !== scheduleId) continue;
     const valid = await isSavedUsageLimitWaitValid(pending.record);
     if (usageLimitRecoverySuspended || scope !== activeOwnerScopeKey()) return null;
     if (valid && savedUsageLimitWaits.get(sessionId) === pending &&
@@ -13373,8 +13376,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourcePlugin,
       autoReviewUserText: params.autoReviewUserText,
       persistedText: extractPlainText(persistedContent ?? message),
-      ...((queuedOrigin?.kind === 'session'
-        || (queuedOrigin?.kind === 'scheduler' && !queuedOrigin.runId && !isHookSchedulerOrigin(queuedOrigin)))
+      ...((queuedOrigin?.kind === 'session' || isIndependentSchedulerOrigin(queuedOrigin))
         && typeof params.autoReviewUserText === 'object'
         && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
         recoveryItem: async (session: Session, clientId: string) => {
@@ -22314,7 +22316,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // manual/usage-limit recovery path instead.
       // Ordinary inputs already claim in the coordinator's switch hold. Live
       // scheduler inputs skip that hold, so claim their shared budget here.
-      const groupBudgetExhausted = item.origin?.kind === 'scheduler'
+      const groupBudgetExhausted = schedulerPending
         ? interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action !== 'allow'
         : interruptedTurnAutoResumeGuard.isBudgetExhausted(sessionId);
       if (groupBudgetExhausted) {
