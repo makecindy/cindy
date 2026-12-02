@@ -175,7 +175,13 @@ export function BotAvatar({ bot, size = 'md', className, preview }: BotAvatarPro
           aria-label={preview.label}
           title={preview.label}
           className="absolute inset-0 cursor-zoom-in rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-          onClick={(event) => preview.open(previewSource, event.currentTarget)}
+          onClick={(event) => {
+            const trigger = event.currentTarget;
+            // Pointer clicks do not focus buttons on every platform. The
+            // lightbox restores the focused element when it unmounts.
+            trigger.focus({ preventScroll: true });
+            preview.open(previewSource, trigger);
+          }}
         />
       )}
     </span>

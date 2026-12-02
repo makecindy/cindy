@@ -102,6 +102,26 @@ describe('Managed Bot avatar images', () => {
     expect(screen.queryByRole('button', { name: 'View larger' })).toBeNull();
   });
 
+  // macOS pointer activation can leave focus in the composer. The production
+  // lightbox restores its previously focused element after closing, so the
+  // trigger must receive focus before the preview opens. Unit tier.
+  it('focuses the portrait before opening it when a click leaves the composer focused', () => {
+    const open = vi.fn();
+    const { container } = render(
+      <>
+        <input aria-label="Composer" />
+        <BotAvatar bot={{ name: 'Nova', avatar: managed }} preview={{ label: 'View larger', open }} />
+      </>,
+    );
+    fireEvent.load(container.querySelector('img')!);
+    screen.getByRole('textbox', { name: 'Composer' }).focus();
+    const trigger = screen.getByRole('button', { name: 'View larger' });
+    open.mockImplementation(() => expect(document.activeElement).toBe(trigger));
+    fireEvent.click(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(open).toHaveBeenCalledWith(managed, trigger);
+  });
+
   it('renders a managed image address as artwork', () => {
     render(<BotAvatar bot={{ name: 'Nova', avatar: managed, avatarColor: 'teal' }} />);
     expect(document.querySelector('img')?.getAttribute('src')).toBe(managed);
