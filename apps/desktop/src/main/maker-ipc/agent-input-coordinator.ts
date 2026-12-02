@@ -8577,8 +8577,8 @@ export class AgentInputCoordinator {
    * "上一条消息失败了 → 新消息 = 不重试",Stop/派发失败同属"没执行成功")。
    */
   private abandonActiveTurnRecoveryForUserAction(state: SessionInputState): void {
+    this.revokeOwnerManualCompanionFailover(state);
     if (state.recovery?.kind !== 'active-turn') return;
-    this.ownerManualCompanionFailoverItems.delete(state.recovery.item);
     state.workerRecoveryAbandonment += 1;
     state.error = null;
     clearErrorProjectionSignals(state);

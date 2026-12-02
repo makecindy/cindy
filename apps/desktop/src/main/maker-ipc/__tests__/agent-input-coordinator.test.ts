@@ -21008,6 +21008,8 @@ describe('provider group computer switch hold', () => {
     'clearError',
     'model save',
     'autoRetryLastError',
+    'new owner input while retry active',
+    'new owner input while retry queued',
   ] as const)('companion manual-retry failover enforces boundary: %s', async scenario => {
     const sid = `companion-manual-boundary-${scenario.replace(/\s+/g, '-')}`;
     const forwardedOrigin = { kind: 'session' as const, senderSessionId: 'sender', displayText: 'forwarded' };
@@ -21153,6 +21155,30 @@ describe('provider group computer switch hold', () => {
       await expect(h.coordinator.autoRetryLastError(sid, INFO.sessionTotal)).resolves.toBe('resumed');
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(false);
+    } else if (scenario === 'new owner input while retry active') {
+      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.coordinator.enqueue(sid, makeItem('owner-newer-active', 'owner takes over'));
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'new owner input while retry queued') {
+      h.coordinator.setInteractionLock(sid, 'retry-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('owner-newer-queued', 'owner takes over while queued'));
+      h.coordinator.setInteractionLock(sid, 'retry-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     }
     h.coordinator.onSessionClosed(sid);
   });
