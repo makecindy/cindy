@@ -939,6 +939,20 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       await mobileDurableOutbox.update(row, { state: 'queued', error: undefined });
     }
   }, [pending, valid]);
+  const loadReadingPage = useCallback(async (cursor: string, direction: 'after' | 'before' = 'after') => {
+    const entry = page.current;
+    const generation = accessGeneration.current;
+    if (!entry || entry.identity !== identity || !valid()) throw new Error('CHAT_UNAVAILABLE');
+    try {
+      const result = await api.client.readingPage(groupId, entry.page, cursor, direction);
+      if (!valid() || accessGeneration.current !== generation || !page.current || page.current.page.historyRevision !== entry.page.historyRevision) throw new Error('STALE_HISTORY');
+      const shown = view(result.page, entry.self, entry.actors);
+      return { messages: shown.messages, plans: shown.plans, next: result.next };
+    } catch (error) {
+      if (valid() && generation === accessGeneration.current && chatAccessLost(error)) loseAccess();
+      throw error;
+    }
+  }, [api, groupId, identity, valid, view, loseAccess]);
   const loadOlder = useCallback(() => {
     const previous = page.current;
     if (!previous || previous.identity !== identity || olderPending.current) return Promise.resolve();
@@ -1207,5 +1221,5 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     online: state.identity === identity && state.online, verified: state.identity === identity && state.verified, reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
     backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
     canQueue: enabled && api.enabled && state.identity === identity && state.value.kind === 'ready' && !api.client.personalList.hidden(groupId),
-    acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment };
+    acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment };
 }

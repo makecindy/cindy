@@ -8,6 +8,7 @@ import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/dev
 import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
+import { GROUP_READING_PAGE_SIZE } from '@cindy/maker-shared/bot-group-unread-window';
 import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, latestBotGroupMessage, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -1635,6 +1636,13 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (unknownRequester) throw new Error('STOP_OWNERSHIP_UNKNOWN');
       if (!stopped) throw new Error(executions.some(execution => ['queued', 'running', 'needs_input'].includes(execution.status))
         || plans.some(plan => ['proposed', 'running', 'waiting'].includes(plan.status)) ? 'ROLE_REQUIRED' : 'NOTHING_TO_STOP');
+    },
+    async readingPage(roomId: string, page: ChatPage, cursor: string, direction: 'after' | 'before') {
+      const room = chatId(roomId);
+      const messages = await messagePage(room, `limit=${GROUP_READING_PAGE_SIZE}&${direction}=${chatCursor(cursor)}`);
+      const next = messages.length === GROUP_READING_PAGE_SIZE ? chatCursor(messages.at(-1)!.seq) : null;
+      const [pagePlans, pageFailures] = await Promise.all([readPlans(room, messages), failures(room, messages)]);
+      return { page: { ...page, messages, plans: pagePlans, failures: pageFailures }, next };
     },
     async older(roomId: string, page: ChatPage): Promise<ChatPage> {
       if (!page.before) return page;

@@ -1,3 +1,4 @@
+import { clearBotGroupDetails, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
 /**
  * 伙伴群聊列表的 renderer 镜像，以及分工（安排）操作的调用入口。
  *
@@ -161,6 +162,19 @@ export function refreshBotGroups(): void {
       if (result.ok) { readFailures = 0; listReadVersion++; }
       else scheduleRetryRefresh();
       if (result.ok) seedBotGroupReadState(visibleGroups(result.groups));
+      if (result.ok && snapshot.loaded) {
+        const listed = new Map(visibleGroups(result.groups).map(group => [group.id, group]));
+        let newestUnread: BotGroupSummary | undefined;
+        for (const previous of snapshot.groups) {
+          const group = listed.get(previous.id);
+          if (!group) forgetBotGroupDetail(previous.id);
+          else if (group.serverBacked && group.serverUnread?.count && group.lastMessage?.messageId
+            && group.lastMessage.messageId !== previous.lastMessage?.messageId
+            && group.lastMessage.createdAt > (newestUnread?.lastMessage?.createdAt ?? -Infinity)) newestUnread = group;
+        }
+        // Reconnect may update many summaries together. Speculate on one room per list read.
+        if (newestUnread) void preloadBotGroupDetail(newestUnread.id, newestUnread.conversationKind === 'direct');
+      }
       // An unchanged list keeps its snapshot: subscribers (sidebar, Dock badge) do not re-render.
       if (result.ok && snapshot.loaded && JSON.stringify(visibleGroups(result.groups)) === JSON.stringify(snapshot.groups)) return;
       // 失败时保留上一份列表：侧栏不因一次读失败把所有群清空。
@@ -298,6 +312,7 @@ async function settlePlanMutation(
 
 /** Test-only reset of the module state. */
 export function resetBotGroupStoreForTests(): void {
+  clearBotGroupDetails();
   hydratedOwner = ''; listReadVersion++;
   unsubscribePush?.();
   unsubscribePush = null;

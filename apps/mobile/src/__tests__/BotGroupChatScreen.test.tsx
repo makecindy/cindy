@@ -251,7 +251,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: any) => children }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, readRemoteResourceReadAt: h.localReadAt }));
+vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, peekRemoteResourceReadAt: () => undefined, readRemoteResourceReadAt: h.localReadAt }));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
 vi.mock('@/platform/chrome/NativeSwitch', () => ({ NativeSwitch: ({ testID, value, disabled, onValueChange }: any) =>
@@ -4437,6 +4437,32 @@ it.each([undefined, 'topic-a'])('keeps group stopping when only topic work exist
 });
 
 describe('main group timeline unread divider', () => {
+  // Unit: a user with 1,000 unread can skip directly to the latest page while another page is in flight.
+  it('starts at unread and keeps the latest page after a delayed forward read completes', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const nextPage = { messages: rows(251, 50), plans: [], next: '300' };
+    let complete!: (value: typeof nextPage) => void;
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const markRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta: { shares: {}, readSeq: '200' } });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('200');
+    expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+    expect(byId('botGroup.row.msg1200')).toBeNull();
+    await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1800 },
+      contentSize: { height: 2400 }, layoutMeasurement: { height: 600 } } }));
+    expect(loadForward).toHaveBeenLastCalledWith('250');
+    expect(markRead).not.toHaveBeenCalled();
+    await click('botGroup.jumpToLatest');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    await act(async () => complete(nextPage));
+    expect(byId('botGroup.row.msg251')).toBeNull();
+    expect(loadForward).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),
@@ -4451,6 +4477,13 @@ describe('main group timeline unread divider', () => {
     expect(divider?.textContent).toBe('groupChat.newMessagesBoundary');
     expect(divider?.children).toHaveLength(3);
     expect(divider?.children[1]?.textContent).toBe('groupChat.newMessagesBoundary');
+
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } });
+      h.scroll.onContentSizeChange(400, 2400);
+    });
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
 
     // Staying on the same screen after server read catches up keeps the divider fixed for this visit.
     h.chat.threadMeta = { shares: {}, readSeq: '2' };
@@ -4503,14 +4536,17 @@ describe('main group timeline unread divider', () => {
     h.localReadAt.mockImplementationOnce(() => new Promise(resolve => { restore = resolve; }));
     const messages = [message('read', 1, { createdAt: 1000 }), message('unread', 2, { createdAt: 2000 })];
     await render(group({ messages }));
-    await act(async () => {
-      h.scroll.onLayout({ nativeEvent: { layout: { height: 700 } } });
-      h.scroll.onContentSizeChange(400, 300);
-    });
+    expect(byId('botGroup.timeline')).toBeNull();
     expect(h.markRead).not.toHaveBeenCalled();
     await act(async () => restore(1000));
     expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
-    await act(async () => h.scroll.onContentSizeChange(400, 300));
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+    await act(async () => {
+      h.scroll.onLoad();
+      h.scroll.onScroll({ nativeEvent: {
+        contentOffset: { y: 0 }, contentSize: { height: 300 }, layoutMeasurement: { height: 700 },
+      } });
+    });
     expect(h.markRead).toHaveBeenCalledWith('owner', 'mac', 'g1', 2000);
   });
 
