@@ -2255,6 +2255,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     }
     // 区间含停点时整次拒绝:合并后停点归属歧义,由 Lead 先处理停点。
     const beforeMerge = await deps.getSessionQueueSnapshot(found.worker.sessionId);
+    if ('errorCode' in beforeMerge) return beforeMerge;
     if (
       beforeMerge.pendingQueue.some(
         (item) => item.held === true && params.queuedMessageIds.includes(item.clientId),

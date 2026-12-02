@@ -202,7 +202,9 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       // 必须在**实际移动**这一步按最新队列判定:权限复核是异步的,期间用户可能刚设好
       // 或移动了停点,用复核前的副本会放行一次真正越界的移动。
       if (resolved.item.held !== true) {
-        const queue = (await deps.getSnapshot(params.sessionId)).pendingQueue;
+        const snapshot = await deps.getSnapshot(params.sessionId);
+        if ('errorCode' in snapshot) return snapshot;
+        const queue = snapshot.pendingQueue;
         const stopIndex = queue.findIndex((candidate) => candidate.held === true);
         const movingIndex = queue.findIndex(
           (candidate) => candidate.clientId === params.queuedMessageId,
@@ -262,7 +264,9 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       deps.holdQueuedMessage(params.sessionId, params.queuedMessageId);
       // coordinator 对「刚好开始投递」的那一帧是静默拒绝的，回读确认，别让调用方
       // 以为挂上了停点、实际队列还在往前跑。
-      const row = (await deps.getSnapshot(params.sessionId)).pendingQueue.find(
+      const latest = await deps.getSnapshot(params.sessionId);
+      if ('errorCode' in latest) return latest;
+      const row = latest.pendingQueue.find(
         (candidate) => candidate.clientId === params.queuedMessageId,
       );
       if (!row) return classifyLostRace(params.sessionId, params.queuedMessageId);
@@ -277,7 +281,8 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     }): Promise<SessionQueueHoldReleaseResult> {
       // 先按真实队列判:重启后还没装载的队列在内存里是空的,直接清会报成功却
       // 什么都没清,快照一装载旧停点又回来(插件能解尚未打开的任务)。
-      await deps.getSnapshot(params.sessionId);
+      const snapshot = await deps.getSnapshot(params.sessionId);
+      if ('errorCode' in snapshot) return snapshot;
       await params.beforeMutation?.();
       deps.releaseQueueHold(params.sessionId);
       return { ok: true, released: true };
