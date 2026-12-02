@@ -12,6 +12,8 @@ const captured = vi.hoisted(() => ({
   texts: [] as { children: unknown; style: Captured }[],
   official: undefined as Record<string, unknown> | undefined,
   readDeviceSettings: vi.fn(),
+  push: vi.fn(),
+  remoteControlEnabled: true,
 }));
 
 function flatten(style: unknown): Captured {
@@ -149,7 +151,7 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("@/device-link/DeviceManagementDialogs", () => ({ DeviceManagementDialogs: () => null }));
 vi.mock("@/device-link/useDeviceManagement", () => ({
   useDeviceManagement: () => ({
-    devices: [{ deviceId: 'target', name: 'Test computer', online: true, platform: 'linux', remoteControlEnabled: true }],
+    devices: [{ deviceId: 'target', name: 'Test computer', online: true, platform: 'linux', remoteControlEnabled: captured.remoteControlEnabled }],
   }),
 }));
 vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => new Set() }));
@@ -159,7 +161,7 @@ vi.mock("@/session/useRemoteCompanionQuery", () => ({
     return { online: true, error: false, value: { result: { value: { officialTelegram: captured.official } } } };
   },
 }));
-vi.mock("@/utils/useGuardedPush", () => ({ useGuardedPush: () => vi.fn() }));
+vi.mock("@/utils/useGuardedPush", () => ({ useGuardedPush: () => captured.push }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("@/platform/chrome", () => ({ SimpleStackHeader: () => null, simpleScreenSafeAreaEdges: () => [] }));
 vi.mock("@/session/SettingsGroupRows", () => ({
@@ -292,6 +294,27 @@ describe("Android device management follows iOS interactions", () => {
     );
     const row = captured.listItems.find(item => item.testID === 'deviceInformation.field.officialTelegram');
     expect(row).toBeDefined();
+  });
+
+  // 这台电脑分享出去的供应商(provider-sharing.md §7.6)：能远程打开时设备详情里有入口，进「我分享的供应商」只看这一台；
+  // 打不开(没开远程控制)时不给入口。
+  it('links a computer that can be opened to the providers it shares', () => {
+    captured.official = undefined;
+    captured.remoteControlEnabled = true;
+    renderToStaticMarkup(createElement(DeviceInformationScreen));
+    const entry = captured.pressables.find((p) => p.testID === 'deviceInformation.providerShares');
+    expect(entry).toMatchObject({ label: 'providerShare.manage.list.title' });
+    (entry?.onPress as () => void)();
+    expect(captured.push).toHaveBeenLastCalledWith({ pathname: '/provider-shares', params: { deviceId: 'target' } });
+
+    captured.pressables = [];
+    captured.remoteControlEnabled = false;
+    try {
+      renderToStaticMarkup(createElement(DeviceInformationScreen));
+      expect(captured.pressables.find((p) => p.testID === 'deviceInformation.providerShares')).toBeUndefined();
+    } finally {
+      captured.remoteControlEnabled = true;
+    }
   });
 
   it('keeps healthy online rows calm while surfacing high-load alerts and tappable remote update badges', () => {
