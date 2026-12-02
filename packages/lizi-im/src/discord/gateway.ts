@@ -17,7 +17,9 @@ import type { IMStatus } from '../types.js';
 const DEDUP_CAPACITY = 512;
 const log = defaultLogger('im:discord:gateway');
 
-const makeDiscordRequest = (request: typeof DefaultRestOptions.makeRequest): typeof DefaultRestOptions.makeRequest => async (url, init) => {
+type DiscordRestRequest = typeof DefaultRestOptions.makeRequest;
+
+const makeDiscordRequest = (request: DiscordRestRequest): DiscordRestRequest => async (url, init) => {
   if (!(init.body instanceof FormData)) return request(url, init);
 
   // The SDK's native FormData crosses undici versions via the shared dispatcher
@@ -46,7 +48,8 @@ export interface DiscordGateway {
 }
 
 export interface DiscordGatewayOptions {
-  makeRequest?: typeof DefaultRestOptions.makeRequest;
+  /** Override REST transport with the option to use the SDK's original request. */
+  makeRequest?: (...args: [...Parameters<DiscordRestRequest>, sdkRequest: DiscordRestRequest]) => ReturnType<DiscordRestRequest>;
   createWebSocket?: (...args: [...Parameters<WebSocketFactory>, isCurrent: () => boolean]) => ReturnType<WebSocketFactory>;
   /** A headless host can record the fixed event label without SDK error text. */
   warn?: (label: string) => void;
@@ -122,6 +125,7 @@ class DiscordJsGateway implements DiscordGateway {
   #appId = '';
   #botTag = '';
   #dedup = createDedup(DEDUP_CAPACITY);
+  #terminalGatewayCode: 4004 | 4013 | 4014 | null = null;
 
   constructor(private readonly ev: DiscordGatewayEvents, private readonly options: DiscordGatewayOptions) {}
 
@@ -141,8 +145,11 @@ class DiscordJsGateway implements DiscordGateway {
     if (this.#connectPromise) return this.#connectPromise;
     if (this.#client?.isReady()) return;
 
+    this.#terminalGatewayCode = null;
     this.ev.onStatus({ kind: 'connecting' });
     const createWebSocket = this.options.createWebSocket;
+    const makeRequest = this.options.makeRequest;
+    const sdkRequest: DiscordRestRequest = (url, init) => DefaultRestOptions.makeRequest(url, init);
     const client: Client = new Client({
       // GuildMessages 是标准 intent（不要 MessageContent 特权 intent）：服务器里只有
       // @ 到机器人的消息才带正文，正好对应「@ 召唤」，其余消息不会被收集。
@@ -154,7 +161,7 @@ class DiscordJsGateway implements DiscordGateway {
       partials: [Partials.Channel],
       // 频道里是公共场合：模型或用户文本里的 @everyone / @here / 角色 / 用户都不得真的提醒别人。
       allowedMentions: { parse: [], repliedUser: false },
-      rest: { makeRequest: makeDiscordRequest(this.options.makeRequest ?? ((url, init) => DefaultRestOptions.makeRequest(url, init))) },
+      rest: { makeRequest: makeDiscordRequest(makeRequest ? (url, init) => makeRequest(url, init, sdkRequest) : sdkRequest) },
       ...(createWebSocket && { ws: {
         buildStrategy: manager => {
           // discord.js forwards buildStrategy but filters custom options before constructing its manager.
@@ -194,6 +201,7 @@ class DiscordJsGateway implements DiscordGateway {
     const client = this.#client;
     this.#client = null;
     this.#connectPromise = null;
+    this.#terminalGatewayCode = null;
     this.#appId = '';
     this.#botTag = '';
     if (client) {
@@ -204,6 +212,7 @@ class DiscordJsGateway implements DiscordGateway {
   #bindClient(client: Client): void {
     client.once(Events.ClientReady, (readyClient) => {
       if (this.#client !== client) return;
+      this.#terminalGatewayCode = null;
       this.#appId = readyClient.application?.id ?? readyClient.user.id;
       this.#botTag = readyClient.user.tag;
       this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
@@ -248,11 +257,15 @@ class DiscordJsGateway implements DiscordGateway {
     });
     client.on(Events.ShardDisconnect, (event) => {
       if (this.#client !== client) return;
+      this.#terminalGatewayCode = event.code === 4004 || event.code === 4013 || event.code === 4014
+        ? event.code : null;
       this.ev.onStatus(mapDiscordCloseCodeToStatus(event.code));
     });
     client.on(Events.ShardReconnecting, () => {
       if (this.#client !== client) return;
-      this.ev.onStatus({ kind: 'connecting' });
+      this.ev.onStatus(this.#terminalGatewayCode
+        ? mapDiscordCloseCodeToStatus(this.#terminalGatewayCode)
+        : { kind: 'connecting' });
     });
     client.on(Events.ShardResume, () => {
       if (this.#client !== client) return;
@@ -275,7 +288,8 @@ class DiscordJsGateway implements DiscordGateway {
     }
 
     try {
-      this.ev.onStatus({ kind: 'connecting' });
+      this.ev.onStatus(terminalDiscordGatewayStatus(error) ??
+        (this.#terminalGatewayCode ? mapDiscordCloseCodeToStatus(this.#terminalGatewayCode) : { kind: 'connecting' }));
     } catch {
       // Keep transient Discord client errors non-fatal even if the host callback fails.
     }
@@ -288,6 +302,17 @@ function errorCode(error: unknown): string | number {
     return typeof code === 'number' || typeof code === 'string' ? code : Number(code);
   }
   return 0;
+}
+
+function terminalDiscordGatewayStatus(error: unknown): IMStatus | null {
+  const code = errorCode(error);
+  if (code === 4004 || code === 'TokenInvalid') {
+    return { kind: 'error', reason: 'Discord authentication failed: invalid bot token' };
+  }
+  if (code === 4013 || code === 4014 || code === 'InvalidIntents' || code === 'DisallowedIntents') {
+    return { kind: 'error', reason: 'Discord gateway rejected configured intents' };
+  }
+  return null;
 }
 
 function errorMessage(error: unknown): string {

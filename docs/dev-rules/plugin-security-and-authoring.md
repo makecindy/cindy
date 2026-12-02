@@ -37,6 +37,11 @@ MCP Apps 交互页面的 iframe 使用 `allow-scripts allow-same-origin allow-fo
 Desktop 本机、远程查看与 Mobile 的页面 CSP 始终保留 `form-action 'none'`，原生提交到任何地址均被禁止，
 不增加网络或凭证权限。依赖此行为的页面要求执行端与查看端均为 `0.1.122-beta` 或更新版本。
 
+已安装插件可沿 `ui/open-link` 在当前查看端打开任务链接和 `get_settings_link` 返回的设置链接。
+宿主校验目标并复用应用内导航，同时沿用 View 的账号、配置和一次性链接授权。共享任务访客、
+自定义 MCP 及其余 `cindy://` 链接不在授权范围内。Desktop 本机、同账号远程电脑和 Mobile
+支持这两类链接。远程执行端或查看端缺少支持时只返回该次请求失败，页面及原 HTTP(S) 行为保留。
+
 ## 事实来源
 
 用量与供应商组读取（2026-11-16）：独立 `agent.hostTools:['usage']` 工具组提供
@@ -150,7 +155,11 @@ Google 直连仅使用确切的 Google token endpoint，Atlassian 仅使用原 j
 面板关闭请求携带用户确认时的批准版本，Main 在停止运行时前及安装变更队列内复核；
 迟到的确认不得停用替代安装。
 
-同来源更新延续原实例与数据。真正换源时，安装事务把旧密钥、OAuth、连接、KV、私有文件、
+同来源更新延续原实例与数据。自定义市场同一配置被改写到另一个仓库，且已装与候选的来源标识在同一密钥下都
+可核实且不同，用户确认后同样按真正换源处理；市场里显式的跨路由替换也一样。这两类「是否换源」只判定一次，
+同时决定确认、授予与归档：确认按首装展示新来源的完整权限，旧批准不继承，新 receipt 的授予与确认用同一份事实，
+提交锁内判定不一致即拒绝；无法核实（旧记录无绑定、候选无记录、密钥重建）一律按同来源
+更新，不能隔离数据。真正换源时，安装事务把旧密钥、OAuth、连接、KV、私有文件、
 Library、媒体、卡片归属、偏好、亲选目录、errand 会话映射及普通任务回执隔离归档；新来源不能自动继承。
 任务回执的实例键在既有任务写入队列中归档，保留原任务、消息、成果和请求身份，并增加修订号使旧写入失效。
 换源不继承旧任务能力批准；新来源即使重新获批也不能读取归档任务。同来源更新和原位 namespace 确认保留原归属。
@@ -237,7 +246,7 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   批准后，插件创建的任务及 Worker 中的 Agent 按普通任务的权限使用已连接工具；
   创建回执仅约束插件直接管理该任务，不参与任务内 Agent 的工具权限判定。
   插件直接调用 `cindy.tasks` 仍只管理本插件的任务。
-- `agent.hostTools: string[]` 直接声明 `history` / `control` / `handoff` / `settings` / `scheduler` / `terminal` / `files` / `storage` / `browser` / `computer` / `ssh` / `docs` / `discovery` / `usage` 工具组，安装/更新确认中展示各项声明。
+- `agent.hostTools: string[]` 直接声明 `history` / `control` / `handoff` / `settings` / `scheduler` / `terminal` / `files` / `storage` / `browser` / `computer` / `ssh` / `docs` / `discovery` / `usage` / `github` 工具组，安装/更新确认中展示各项声明。
   安装/更新确认是整体决定：接受即授予该版本 manifest 的全部已知声明能力，拒绝则不安装或不更新。整体安装批准有效、已启用且 manifest 声明对应组即放行，不另存分项批准，也不提供补批入口。
   旧 receipt 的 `approvedHostToolGroups` / `approvedEventTopics` 字段读取时忽略，不迁移或清理数据，不建立替代许可。新增声明随整体更新确认，移除声明、停用、卸载或撤销整体安装批准立即失效。
   `cindy.host.call(server, tool, args)` 的 UI 与 Node 请求共用 `hostToolSlot`，通过同一 provider / registry 调用 Agent 工具处理器，禁止另写插件业务实现。
@@ -247,7 +256,16 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   调用方显式为插件实例与请求时 owner 快照，不绑定任务；整体安装批准授予的已声明能力直接进入共享 Host 处理器，不套用 Agent MCP Full/Auto/Ask 逐次策略，不自动弹原生框或插件权限卡，也不另加逐次许可或固定拒绝。真实 Agent 执行继续走自己的既有权限机制。
   每次调用及现有写入、返回和投递边界仍复核账号、安装目录与批准版本、启用状态、声明组和整体安装批准；保留 Host 业务准入，停用、卸载、批准失效与账号变化继续拒绝。
   每次批准查询均重新读取和验证 receipt，不使用授权缓存或同步段去重。
-  依赖当前任务的工具必须显式指定目标，缺省保留 `NO_SESSION_CONTEXT`；插件管理、主人代输入、应用更新、反馈不经此入口开放。
+  需要目标任务的工具要求插件显式指定目标。插件用 `history` 读取标签、用 `control` 写入标签，省略必填的 `session_ids` 返回 `INVALID_ARGS`；按任务读取或修改标签时沿用 Agent 的伙伴任务过滤，标签删除确认绑定插件实例标识与账号快照。
+  项目管理和应用默认模型以当前账号作用域执行。任务移动和批量改名使用显式 ID 并复用既有写入守卫。
+  `set_current_session_title`、`create_task_worktree`、`get_shared_task_state` 和 `create_shared_task_invitation` 仅作用于调用任务，插件调用返回 `UNSUPPORTED_CAPABILITY`。
+  插件管理、主人代输入、应用更新、反馈不经此入口开放。
+  `github` 允许读取 PR 状态、变化和详情，以及在本机或同账号已连接电脑上查询、管理任务的 PR 关联。
+  插件调用 `manage_session_prs` 须提供 `session_id`，缺失时返回 `SESSION_REQUIRED`。
+  发起宿主从已准入的插件实例取得来源，调用参数不能指定来源。目标宿主在账号边界内提交关联并保留 `plugin:<id>`，
+  不支持带来源写入的旧目标在修改前拒绝。反查只返回目标 owner 的可见普通任务及有效关联，沿用相同的权限核对。
+  带来源写入只能由执行宿主发送，接收端在已确认的同账号连接上校验其来源能力，通用 Renderer 转发不能代填。
+  这组能力限定为 Desktop 执行宿主，Node Host 当前未装配。跨电脑回执见 [平台协议](protocol-compatibility/plugin-host-tools-platform.md)。
   浏览器插件调用没有任务归属：选中 `rsb-webview` 时返回现有结构化错误 `BROWSER_RUNTIME_ACTION_FAILED`，
   明确说明不支持侧边栏浏览器，不回退到界面焦点、不伪造任务或新建归属；专用浏览器、我的浏览器与原 Agent/UI 行为保持。
   外部 AI 工具历史的 `scan_importable_sessions`、`get_session_import_status`、`import_sessions` 在共享 handler 中对插件返回 `UNSUPPORTED_CAPABILITY`，不进入扫描、状态或导入回调；前两者会触发既有中断导入恢复，不能作为纯读取开放。Agent 和设置页不变。
@@ -401,7 +419,11 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   `createUtilityNodeWorkerProcess`。浏览器沙箱与 Host 能力守门继续生效。`node.inheritEnv`
   省略或 `false` 时保留原有基础环境和代理兼容；显式 `true` 时按整包批准的声明，全量复制
   执行宿主在进程启动时已有的环境，不增设变量过滤，只覆盖当前插件的 `CINDY_GHOST_ID`。
-  主入口、额外入口、宿主代启子进程和插件执行引擎一致；普通任务终端、定时前置脚本不变。
+  主入口、额外入口、宿主代启子进程和插件执行引擎共用上述继承规则。桌面本机 ACP 入口另有一项
+  出站适配：宿主未设置 HTTP、HTTPS 或 ALL 代理环境变量时，在子进程环境中补入指向本机
+  CONNECT 桥的 `HTTPS_PROXY` / `https_proxy`，保留有效绕行项并补齐回环地址。桥按目标
+  解析系统代理与 PAC，普通插件进程、远程工作区和 Node Host 不注入此桥。显式代理继续走原继承
+  规则，单设 `ALL_PROXY` 只在全环境继承时透传，CLI 是否使用它由 CLI 自身决定。普通任务终端、定时前置脚本不变。
   `node:inherit-env` 单列详情与安装权限；普通扩权更新确认、服务端默认下发免确认均复用原流程。
   不增加分项批准记录、旧声明特殊处理或额外最低版本要求。环境中的凭据也可能交给插件；
   此模式的 Worker/引擎原始 stderr 沿用现有凭据日志保护，仅留 `[REDACTED]` 标记，
@@ -529,6 +551,10 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   的关闭／退出／启动失败清理，不写入历史；内容参与 SSH 启动指纹，设备托管 Pi 暂不支持。
   不可用时遵守任务指定的出错策略；变更片段后通过既有运行时关闭／恢复流程在下一次输入应用。
   历史插件曾携带不合法的同名未知字段时，只丢弃新能力，保留已装插件原有功能与批准状态。
+- **跨 Harness 基准能力与风险提示**（方向见[核心产品原则](../product-rules/core-product-principles.md#清楚的分工让能力持续生长)）：
+  新增运行时插件能力走跨 Harness 基准接口（控制点、宿主能力），不为单一引擎开进程内注入旁路；
+  高风险能力进 `ghostPermissionItems` 投影并在安装／扩权更新时如实提示风险；高权限通道由宿主按
+  owner、安装代次与会话归属守门，共用主体同步 `apps/host`。
 - 安装／更新确认只决定这次落位是否进行，不以弹窗点击作为运行期能力授权事实；
   **prompt 和前端展示都不构成运行期安全边界**。确认结论由 Main 在安装锁内按真实包复核，
   不能由 Renderer 或 Agent 自报（第 3.1 节）。
@@ -622,12 +648,22 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   清除只来自显式市场安装／更新成功、历史断开路由的恢复与上述「已安装 + opt-out」修复；
   换源落位前失败的回滚只恢复原有 opt-out 状态。
 - 仍匹配稳定来源的已装插件自动更新，不限 public／organization；更新保持现有启用状态，
-  不弹成功 toast；插件正有调用、派活、Cindy 工作，或它的任务执行引擎上有任务回合或回合间后台工作正在运行时跳过，下一轮重试
+  不弹成功 toast；插件正有调用、派活、Cindy 工作、文件/网络/交接/Node 在途请求、打开中的 MCP Apps
+  视图或实时屏幕流，或它的任务执行引擎上有任务回合或回合间后台工作正在运行时跳过
   （会话建立中、消息准备发送中、回合运行中与回合间后台工作进行中都算忙；任务空闲时保留的引擎进程不算忙，以免更新被无限期推迟；`hasRunningPluginEngineTurn`）。
-  最终忙碌复核紧贴引擎停止，中间不得等待浏览器任务或插件连接；这些等待期间新开始的任务须延后本轮更新。权限没变多的更新
+  Desktop 运行期后台自动更新统一经闲时更新门禁（`plugin-market/idleUpgradePolicy.ts`）：除冷启动
+  `owner-ready` 仅守单插件与全局任务忙闲外，运行期自动更新须同时满足全局无在跑任务且过静默冷却期、
+  休眠唤醒冷却期已过、单插件近 5 分钟无活跃，常驻／引擎／扩展桥／实时屏幕／订阅／IM 类有状态插件另须
+  系统空闲或锁屏达阈值；不满足时登记到进程内待更新队列（不下载、不计失败退避），进入空闲窗口后仅按
+  已登记条目自动补做落位（不重复全量拉目录），账号切换或用户显式安装／卸载即清空对应条目。
+  最终忙碌与闲时复核紧贴引擎停止，中间不得等待浏览器任务或插件连接；这些等待期间新开始的任务须延后本轮更新。权限没变多的更新
   静默完成；新版本权限变多时（按下载后的真实包判定，策略 `automatic`）放弃本轮、不记失败、
   不退避，同一 release 在当前进程内不再重复下载，旧版本照常可用；市场条目带
-  `updateRequiresConsent`，插件页标出「需确认新权限」，用户点更新时再弹确认。Renderer
+  `updateRequiresConsent`，插件页标出「需确认新权限」，用户点更新时再弹确认。自定义市场
+  里已装实例与候选版本的实际来源都可核实且 `sourceId` 不同（如同一配置被改写到另一仓库）
+  时，即使权限没变多也按同一机制暂停、带同一字段，显式更新强制确认并提示来源变化与数据隔离，
+  确认后按真正换源落位（见下方换源数据规则）并改绑新来源；旧记录没有来源绑定、任一侧无法核实或
+  标识由不同密钥算出时不拦，也不隔离数据。Renderer
   目录走延后对账时，记下新 hold 后立即通知重投影，不等无关前台刷新。自定义
   市场暂停记录同时钉住 release 与包内容指纹，同版本包被改掉后必须重新判定。仍具备
   默认下发资格的服务端 `defaultInstall` 插件不受此限，权限变多也静默更新。
@@ -747,7 +783,8 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   头注释并保持上述不变量；`approvalStateRoot` 是必填项——漏给会让指向快照的活链接被
   判成外来链接而永不撤链，停用／卸载后技能仍对主 Agent 生效。
 - 收敛方向不对称：**启用需要有效批准状态，停用必须永远能成功**。停用是安全方向，不
-  能因为快照缺失之类的环境问题把插件卡在"既不能用也不能关"。
+  能因为快照缺失之类的环境问题把插件卡在"既不能用也不能关"。停用写入不启动 Skill
+  快照子进程，保留已有快照并由对账撤链；重新启用仍须按批准指纹验证或重建快照。
 - **「插件内容目录怎么读」只有一份判据：`ghostContentTree.ts`。** 条目类型判定
   （`classifyGhostDirEntry`，一律 `lstat`、链接与非普通条目显式归类，**不信 Dirent 的
   类型位**）、清单相对路径的逐段解析（`resolveGhostContentPath`，中间段是链接一律拒）、
@@ -822,7 +859,7 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   逐跳只发往 `network.hosts` / 连接地址中已声明的主机，插件自带的同名头（不区分大小写）一律剥除；版本无关
   （0.0.0）或找不到内置手册时不带。Node 工作进程的请求不带，只剥除同名头。
 - `source: "gh-cli"` 是按声明开放的宿主凭证来源；已批准且身份已确认的实例可使用。Host 优先读取
-  本机 `gh auth token`，不可用时才回落到同 key 经 `/secrets` 保存的 PAT，再回落到当前 Cindy 数据所有者的 GitHub App 用户令牌。三种 token
+  本机 `gh auth token`，不可用时依次回落到当前 Cindy 数据所有者的 GitHub App 用户令牌与同 key 经 `/secrets` 保存的备用 PAT。三种 token
   均只在 Main 的 networkSlot 或受信本机账号检查中注入 `api.github.com` 的
   `Authorization: Bearer` 请求头，不得进入插件、Renderer、Agent、KV、日志或 Node
   Worker。App 用户令牌按本机所有者与服务端点加密隔离，续期与旧版本兼容见
@@ -1620,9 +1657,10 @@ App 双向同步，**不另建存储**：Main 复用 device-link 同一条 owner
 ### 宿主统一模型选择器（新增接口，尚未发布）
 
 桌面插件的 settings / panel / mainView / taskView WebView 可调用
-`window.cindyUI.pickModel({anchor:{x,y,width,height},initial?,allowRemote?})`，锚点使用按钮
-`getBoundingClientRect()` 的页面 CSS 坐标；默认包含其他电脑与分享供应商。
-Main 只向通过安装／owner 附加校验的 guest 注入页面选模桥（原生 tabView 与普通页面共用），只暴露这一个方法，
+`window.cindyUI.pickModel({anchor:{x,y,width,height},initial?,allowRemote?,clearOption?})`，锚点使用按钮
+`getBoundingClientRect()` 的页面 CSS 坐标；默认包含其他电脑与分享供应商。可选 `clearOption`
+（`{label,selected?}`，经 `window.cindyUI.supportsClearOption === true` 探测）在浮层顶部渲染与卡片下拉框一致的恢复默认项（如「跟随当前任务」），用户点击后返回 `{ok:true,route:null,cleared:true}`；未传 `clearOption` 的调用方与 `device-link` 协议均不暴露清空回执。
+Main 只向通过安装／owner 附加校验的 guest 注入页面选模桥（原生 tabView 与普通页面共用），只暴露 `pickModel` 与只读 `supportsClearOption`，
 逐次核对真实 sender 和顶层 frame，绑定原 guest、宿主窗口与批准代次。
 Renderer 在原宿主窗口定位该 guest，把按钮坐标换算到宿主；不存在、隐藏或锚点越界时取消。
 模型目录、搜索、收藏、最近使用、说明、档位与 Fast 复用 `ModelRouteSelectorContent`，

@@ -40,6 +40,7 @@ import { sessions, messages } from '../../../desktop/src/main/localDb/schema.ts'
 import { estimateHandoffTokens } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
 import { setSessionProvider, getSessionProvider, clearSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { createHostSessionUpdate } from './session-update.ts';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { createHostService } from '../service.mjs';
 import { createInputQueue } from './input-queue.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -148,6 +149,7 @@ async function fixture(t, opts = {}) {
   setLiveCcSessionBridge(sessionMove.liveCcSessionBridge);
   t.after(() => setLiveCcSessionBridge(null));
   const update = createHostSessionUpdate({
+    isBusyForArchive: opts.isBusyForArchive ?? (id => settling.has(id) || Boolean(live.get(id)?.isTurnRunning())),
     restoreTaskToActive,
     persistSessionFields: (...args) => selection.persistSessionFields(...args),
     publish: event => events.push(event),
@@ -1156,6 +1158,44 @@ test('soft delete releases the route lock before draining and isolates parent cl
   ]);
 });
 
+// Busy archive guard: archiving a running or settling task must fail with the canonical
+// PRECONDITION_FAILED before any move, model intent, title write, or terminal DB transition.
+test('archive refuses busy tasks without side effects while allowing idle archive and busy delete', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const movedDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-busy-archive-move-'));
+  t.after(() => rmSync(movedDir, { recursive: true, force: true }));
+  await f.task('busy-turn');
+  await f.task('busy-settling');
+  await f.task('idle-task');
+  const session = f.runtime('busy-turn', { inTurn: true });
+  f.settling.add('busy-settling');
+
+  await assert.rejects(
+    f.update('busy-turn', { status: 'archived', title: 'Should Not Persist', workingDir: movedDir, model: 'small' }),
+    error => error?.code === 'PRECONDITION_FAILED' && error.message.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE),
+  );
+  await assert.rejects(
+    f.update('busy-settling', { status: 'archived' }),
+    error => error?.code === 'PRECONDITION_FAILED' && error.message.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE),
+  );
+
+  for (const id of ['busy-turn', 'busy-settling']) {
+    const row = await f.row(id);
+    assert.equal(row.status, 'active');
+    assert.equal(row.title, 'Window fixture');
+    assert.equal(path.normalize(row.workingDir), path.normalize(f.root));
+    assert.equal(row.model, 'big');
+    assert.deepEqual(movedEvents(f, id), []);
+  }
+  assert.deepEqual(session.setModelCalls, []);
+  assert.deepEqual(f.closedByExecutor, []);
+
+  assert.equal((await f.update('idle-task', { status: 'archived' })).status, 'archived');
+  assert.equal((await f.row('idle-task')).status, 'archived');
+  assert.equal((await f.update('busy-turn', { status: 'deleted' })).status, 'deleted');
+  assert.equal((await f.row('busy-turn')).status, 'deleted');
+});
+
 // SQLite and Device Link integration: the real patch-meta transaction on a
 // migrated profile used to write a Stop marker after deletion and leave live
 // tasks open. Cold ordinary tasks, an active turn with queued work, and a Worker
@@ -1163,9 +1203,13 @@ test('soft delete releases the route lock before draining and isolates parent cl
 test('soft delete receipts settle through the Host and Device Link without replay', { timeout: 15_000 }, async t => {
   const hub = createEventHub();
   let input;
+  let maker;
   let enteringUpdate;
-  const f = await fixture(t, { onSoftDelete: id => input.disposeSession(id, { deleted: true }) });
-  const maker = createFakeMaker();
+  const f = await fixture(t, {
+    onSoftDelete: id => input.disposeSession(id, { deleted: true }),
+    isBusyForArchive: id => input.isTurnRunning(id) || Boolean(maker.getSession(id)?.isTurnRunning()),
+  });
+  maker = createFakeMaker();
   const loaded = [];
   const saved = [];
   input = createInputQueue({
@@ -1183,6 +1227,7 @@ test('soft delete receipts settle through the Host and Device Link without repla
   const ids = ['cold-delete', 'live-delete', 'worker-mirror', 'invalid-delete', 'lost-reply', 'revoked-delete', 'owner-delete',
     'pending-follow-up-close', 'attached-follow-up'];
   for (const id of ids) await f.task(id);
+  await archivedTask(f, 'companion-main', { source: 'bot', lane: 'canonical', status: 'active' });
   await f.database.drizzle.update(sessions).set({ status: 'archived', orcaRole: 'worker',
     orcaRemoteLead: 'desktop::fixture-lead' }).where(eq(sessions.id, 'worker-mirror'));
   await f.database.drizzle.update(sessions).set({
@@ -1287,6 +1332,21 @@ test('soft delete receipts settle through the Host and Device Link without repla
       assertCurrent,
     });
   };
+  await assert.rejects(remove(desktop, 'companion-main'), {
+    message: '[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls',
+  });
+  assert.equal((await f.row('companion-main')).status, 'active');
+  assert.deepEqual(trace, [{ target: 'host', channel: patch, args: ['companion-main', { status: 'deleted' }] }]);
+  const busyArchiveReply = await desktop.invoke('host', { channel: patch, args: ['live-delete', { status: 'archived' }] }, 3500);
+  assert.deepEqual(busyArchiveReply, {
+    ok: false,
+    error: { code: 'IPC_ERROR', message: `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}` },
+  });
+  assert.equal((await f.row('live-delete')).status, 'active');
+  assert.equal(maker.getSession(live.id), live);
+  assert.equal(input.isTurnRunning(live.id), true);
+  assert.equal(input.hasPendingQueuedWork(live.id), true);
+
   for (const [client, id] of [[desktop, 'cold-delete'], [ios, 'live-delete'], [desktop, 'worker-mirror']]) {
     trace.length = 0;
     const result = await remove(client, id);

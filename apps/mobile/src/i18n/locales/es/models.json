@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Ajustar",
+    "chooseToAdjust": "Elige el modelo que quieres ajustar",
+    "useModel": "Usar modelo",
+    "otherModels": "Otros modelos ({{count}})",
     "title": "Modelo",
     "permissionTitle": "Permisos",
     "searchAccessibility": "Buscar modelos",
@@ -112,24 +116,46 @@
     "quotaResetSoon": "Se restablece pronto",
     "quotaResetIn": "Se restablece en {{duration}}",
     "quotaAverageHint": "Cuota semanal · Mismo peso por cuenta",
-    "quotaResetHint": "Al ritmo actual, puede quedar cuota al restablecerse: amarillo si faltan hasta 24 horas y rojo si faltan hasta 6 horas."
+    "quotaResetHint": "Al ritmo actual, puede quedar cuota al restablecerse: amarillo si faltan hasta 24 horas y rojo si faltan hasta 6 horas.",
+    "mixed": {
+      "current": "En uso",
+      "sources": "Todas las fuentes",
+      "expiringShort": "Por vencer",
+      "expiringTitle_one": "{{count}} cuota a punto de reiniciarse sin usar",
+      "expiringTitle_many": "{{count}} cuotas a punto de reiniciarse sin usar",
+      "expiringTitle_other": "{{count}} cuotas a punto de reiniciarse sin usar",
+      "expiringMore_one": "{{count}} más",
+      "expiringMore_many": "{{count}} más",
+      "expiringMore_other": "{{count}} más",
+      "expiringHint": "Lo que no se use se pierde al reiniciarse. Úsalo ahora.",
+      "memberNote": "{{name}}: {{note}}",
+      "off": "Sin usar",
+      "unreadable": "No se puede leer la cuota"
+    },
+    "brandTabs": "Filtrar por fabricante"
   },
   "modelGroups": {
     "title": "Grupos de modelos",
+    "routing": "Enrutamiento inteligente",
     "sourceCount_one": "{{count}} fuente",
     "sourceCount_many": "{{count}} fuentes",
     "sourceCount_other": "{{count}} fuentes",
     "strategy": {
-      "expiring": "Primero lo que caduca",
+      "expiring": "Automático",
       "order": "En orden",
       "rotate": "Por turnos",
       "cheapest": "Lo más barato",
-      "drain": "Agotar y pasar",
+      "drain": "Agotar una y pasar",
       "headroom": "Más cuota restante",
-      "weighted": "Por peso"
+      "weighted": "Repartir por proporción"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Desactivada en esta ruta",
+      "unavailable": "Sin conexión, o este modelo no se puede elegir ahora",
+      "limited": "Cuota agotada",
+      "tight": "Su cuota de 5 horas está casi llena, así que se omite por ahora",
+      "noVision": "El mensaje tiene imágenes y esta fuente no puede verlas",
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
       "expiring": "Primera por cuota",
       "order": "La primera fuente disponible",
@@ -143,7 +169,7 @@
       "drainNext": "La fuente anterior se agotó o dejó de estar disponible, así que pasó a esta",
       "headroom": "Le queda la mayor cuota",
       "headroomQuota": "Le queda un {{left}} % de cuota, más que a cualquier otra fuente",
-      "weighted": "Le toca según su peso",
+      "weighted": "Le toca según su proporción",
       "exceptionImage": "El mensaje tiene imágenes, así que solo se consideraron las fuentes que pueden verlas",
       "exceptionImageFallback": "El mensaje tiene imágenes, pero ninguna fuente puede verlas, así que se eligió como siempre",
       "exceptionHours": "En este horario usa «{{name}}»",
@@ -158,10 +184,15 @@
     "picker": {
       "switched": "«{{name}}» cambió esta tarea a {{model}}",
       "switchUnavailable": "«{{name}}» no tiene ahora ninguna fuente que esta tarea pueda usar. No se cambió el modelo.",
+      "selectedRouteUnavailable": "La ruta seleccionada no tiene fuentes disponibles por ahora. No se ha enviado el mensaje.",
       "chooseUnavailable": "«{{name}}» no tiene ahora ninguna fuente utilizable, así que no se seleccionó.",
       "managedBy": "Gestionado por «{{name}}»",
       "detach": "Desvincular",
-      "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual."
+      "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
+      "autoTab": "Auto",
+      "routeDefault": "Predet. de ruta",
+      "taskEffortHint": "Solo para esta tarea; la ruta «{{name}}» mantiene su valor predeterminado",
+      "draftEffortHint": "Solo para esta nueva tarea; la ruta «{{name}}» mantiene su valor predeterminado"
     },
     "anotherDevice": "Otro equipo",
     "sourceRouteTitle_one": "{{name}} · Ruta inteligente ({{count}} fuente)",

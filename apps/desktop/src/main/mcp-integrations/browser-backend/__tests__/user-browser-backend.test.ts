@@ -249,6 +249,30 @@ describe('UserBrowserBackend task tab cleanup', () => {
     expect(jobs.some(([action, payload]) => action === 'closeTaskTab' && payload.release === true)).toBe(true);
   });
 
+  // #11275, unit: the dispose snapshot misses open receipts that arrive after
+  // a backend switch. The extension must get a release for that exact token.
+  it.each(['same boot', 'new boot'] as const)('handles a task-tab open receipt after dispose with %s', async boot => {
+    const { b, connection, responses, jobs } = setup();
+    const open = responses.get('open')!;
+    const accepted = Promise.withResolvers<Record<string, unknown>>();
+    const receipt = Promise.withResolvers<Record<string, unknown>>();
+    responses.set('open', payload => {
+      accepted.resolve(payload);
+      return receipt.promise;
+    });
+    const pending = call(b, { action: 'open', __mcpSessionId: 'task', url: 'https://example.test/new' });
+    const payload = await accepted.promise;
+    const opened = await open(payload);
+    await b.dispose();
+    if (boot === 'new boot') connection.boot = 'second';
+    receipt.resolve(opened);
+    const result = await pending;
+    expect(jobs.filter(([action]) => action === 'closeTaskTab')).toEqual(boot === 'same boot' ? [
+      ['closeTaskTab', { browser: 'client-aaaaaaaa', tabId: 8, taskOwner: payload.taskOwner, release: true }],
+    ] : []);
+    expect(result.data).not.toHaveProperty('targetId');
+  });
+
   it('drops host ownership when the extension releases a changed tab', async () => {
     const { b, open, tabs, responses, jobs } = setup();
     await open('task');
@@ -282,7 +306,7 @@ describe('UserBrowserBackend task tab cleanup', () => {
       .toContain(8);
   });
 
-  it('keeps a task tab first used by another task while open is pending', async () => {
+  it.each([false, true])('keeps a task tab used by another task before the open receipt (owner used it again: %s)', async ownerUsedAgain => {
     const { b, tabs, responses, jobs } = setup();
     const accepted = Promise.withResolvers<void>();
     const receipt = Promise.withResolvers<Record<string, unknown>>();
@@ -300,6 +324,7 @@ describe('UserBrowserBackend task tab cleanup', () => {
       .find(tab => tab.url === 'https://example.test/new')?.targetId;
     expect(target).toBeTruthy();
     await call(b, { action: 'focus', targetId: target!, __mcpSessionId: 'task-b' });
+    if (ownerUsedAgain) await call(b, { action: 'focus', targetId: target!, __mcpSessionId: 'task-a' });
     receipt.resolve({ ok: true, tabId: 8, url: 'https://example.test/new', taskTabOwned: true });
     expect((await pending).ok).toBe(true);
     await b.closeTaskTabs('task-a');

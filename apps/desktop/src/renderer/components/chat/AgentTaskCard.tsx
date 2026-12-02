@@ -1,3 +1,4 @@
+import { reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
 import type { TFunction } from 'i18next';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { Fragment, useEffect, useMemo, useCallback, useState } from 'react';
@@ -49,6 +50,8 @@ import { canManageBackgroundTasks, stopBackgroundTask } from '@/lib/backgroundTa
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import { getWorkflowProgressFor, isRemoteSessionSticky } from '@/lib/makerTransport';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
+import { isScopedPeer } from '@cindy/device-link';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { extractWorkflowTaskId } from '@/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { WorkflowAgentStrip } from '@/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip';
@@ -306,7 +309,7 @@ export function AgentTaskCard({
   const provider = update?.provider
     ?? (toolCall?.toolName?.startsWith('collab:')
       ? 'codex'
-      : toolCall?.toolName === PI_SUBAGENT_TOOL_NAME ? 'pi' : 'claude-code');
+      : toolCall?.toolName === 'acp:subagent' ? 'acp' : toolCall?.toolName === PI_SUBAGENT_TOOL_NAME ? 'pi' : 'claude-code');
   // `<tool_use_error>` 是 Claude SDK 协议级标记,只对 Claude 子任务(Agent/Task)的
   // 结果有意义。后台 Bash、PI subagent 与 Codex `collab:*` 的成功产物可能合法地以
   // 该前缀开头,无条件判定会把成功任务误标成 failed。工具名已知时按工具名收窄,
@@ -327,6 +330,7 @@ export function AgentTaskCard({
           || subagentSpawnResultIndicatesRunning(toolCall?.toolName, result),
         resultIsError: claudeProtocolResult && isSubagentResultError(result),
       });
+  const reportedStatus = reportedActivityLabel(update?.reportedActivity, t);
   const StatusIcon = statusIcon(status);
   const statusIconClassName = cn(
     'text-[var(--text-secondary)]',
@@ -404,7 +408,7 @@ export function AgentTaskCard({
         ? t('chat.agentTask.provider.codex')
         : provider === 'pi'
           ? t('chat.agentTask.provider.pi')
-          : t('chat.agentTask.provider.claude');
+          : provider === 'acp' ? 'ACP' : t('chat.agentTask.provider.claude');
 
   // 停止按钮:Claude 后台任务沿用 SDK stopTask；PI 只开放 Cindy durable runner
   // 明确标成 taskType=pi_subagent 的异步任务。普通 PI 前台委派没有 durable 控制面，
@@ -442,9 +446,10 @@ export function AgentTaskCard({
   const panelReachable = useSidebarPanelReachable(sessionId);
   const canOpenInPanel = Boolean(sessionId) && Boolean(workflowTaskId) && panelReachable;
   const subagentFocusId = update?.taskId ?? toolCall?.toolUseId;
+  const readOnlyDetailAvailable = provider !== 'pi' && isSubagent && sessionId
+    && !isScopedPeer(getStickySessionDeviceId(sessionId) ?? '');
   const canOpenSubagentInPanel =
-    isPiDurableSubagent &&
-    sessionAgentKind === 'pi' &&
+    ((isPiDurableSubagent && sessionAgentKind === 'pi') || readOnlyDetailAvailable) &&
     Boolean(sessionId) &&
     Boolean(subagentFocusId) &&
     panelReachable;
@@ -560,9 +565,10 @@ export function AgentTaskCard({
         <div className="flex w-full items-start gap-2">
         <button
           type="button"
-          onClick={isWorkflow && canOpenInPanel ? openInPanel : toggle}
+          onClick={canOpenSubagentInPanel ? openSubagentInPanel : isWorkflow && canOpenInPanel ? openInPanel : toggle}
+          data-agent-task-open-subagents={canOpenSubagentInPanel ? 'true' : undefined}
           className="flex min-w-0 flex-1 items-start gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          {...(isWorkflow && canOpenInPanel
+          {...(canOpenSubagentInPanel || isWorkflow && canOpenInPanel
             ? { 'aria-label': t('chat.agentTask.openInPanel') }
             : {
                 'aria-expanded': expanded,
@@ -581,8 +587,8 @@ export function AgentTaskCard({
                 {title}
               </span>
               <span className={cn('inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-12 leading-[1.333333]', statusIconClassName)}>
-                <Spinner icon={StatusIcon} size={12} spinning={status === 'running'} />
-                {t(`chat.agentTask.status.${status}`)}
+                <Spinner icon={StatusIcon} size={12} spinning={!reportedStatus && status === 'running'} />
+                {reportedStatus ?? t(`chat.agentTask.status.${status}`)}
               </span>
             </span>
             <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-12 leading-[1.333333] text-[var(--text-tertiary)]">
@@ -643,7 +649,7 @@ export function AgentTaskCard({
               </span>
             )}
           </span>
-          {isWorkflow && canOpenInPanel ? (
+          {canOpenSubagentInPanel || isWorkflow && canOpenInPanel ? (
             <PanelRight
               size={14}
               className="mt-1 shrink-0 text-[var(--text-tertiary)]"
@@ -664,17 +670,17 @@ export function AgentTaskCard({
         {canOpenSubagentInPanel && (
           <button
             type="button"
-            onClick={openSubagentInPanel}
-            title={t('chat.agentTask.openInPanel')}
-            aria-label={t('chat.agentTask.openInPanel')}
-            data-agent-task-open-subagents="true"
+            onClick={toggle}
+            title={t(expanded ? 'chat.agentTask.hideDetails' : 'chat.agentTask.showDetails')}
+            aria-label={t(expanded ? 'chat.agentTask.hideDetails' : 'chat.agentTask.showDetails')}
+            aria-expanded={expanded}
             className={cn(
               'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
               'text-[var(--text-secondary)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
               'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             )}
           >
-            <PanelRight size={12} aria-hidden="true" />
+            <ChevronRight size={14} className={cn(expanded && 'rotate-90')} aria-hidden="true" />
           </button>
         )}
         {canStop && (

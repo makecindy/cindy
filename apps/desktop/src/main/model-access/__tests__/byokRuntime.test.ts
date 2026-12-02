@@ -101,7 +101,7 @@ describe('BYOK Main runtime', () => {
     await runtime.sync();
     for (const [index, endpoint] of ['providers', 'credentials'].entries()) {
       const path = `/api/model-access/byok/${endpoint}`;
-      expect(state.fetch).toHaveBeenNthCalledWith(index + 1, `${path}?schemaVersion=${endpoint === 'providers' ? 2 : 1}`, expect.objectContaining({
+      expect(state.fetch).toHaveBeenNthCalledWith(index + 1, `${path}?schemaVersion=${endpoint === 'providers' ? 3 : 1}`, expect.objectContaining({
         logLabel: path,
         redactErrorDetails: true,
         allowedRedactedErrorCodes: expect.arrayContaining(['ORG_AI_GATEWAY_ERROR', 'BYOK_UNAVAILABLE']),
