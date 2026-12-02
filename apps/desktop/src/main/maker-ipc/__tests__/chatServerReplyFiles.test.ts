@@ -50,6 +50,28 @@ describe('group reply file delivery', () => {
     await expect(result.attachments[0]!.readBytes!()).rejects.toThrow('STALE_EXECUTOR');
   });
 
+  it('omits a file removed during collection or emptied just before opening', async () => {
+    const markdown = `[report](${pathToFileURL(pdf).href})`;
+    const prepared = await prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true);
+    const open = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      await fs.truncate(pdf);
+      return open(...args);
+    });
+    try { await expect(prepared.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable); }
+    finally { openSpy.mockRestore(); }
+    await fs.writeFile(pdf, 'report');
+    const original = fs.realpath.bind(fs);
+    const realpathSpy = vi.spyOn(fs, 'realpath').mockImplementation(async source => {
+      if (source === pdf) await fs.unlink(pdf);
+      return original(source);
+    });
+    try {
+      expect(await prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true))
+        .toMatchObject({ text: 'report', attachments: [], unavailableFiles: 1 });
+    } finally { realpathSpy.mockRestore(); }
+  });
+
   it('supports angle-bracket paths, relative and reference links without consuming images or examples', async () => {
     const body = `[报告](<${pdf}>)\n[再次][r]\n\n[r]: <${pdf}>\n\n\`[example](./x.pdf)\`\n![picture](./x.png)\n[web](https://example.test/r.pdf)`;
     const result = await prepareChatReplyFiles(body, 'lane', () => {});

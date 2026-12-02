@@ -183,9 +183,10 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   try {
     const before = await handle.stat({ bigint: true });
     const checked = await fs.realpath(source);
-    if (!before.isFile() || before.nlink !== 1n || before.size <= 0n || before.size > BigInt(MAX_BYTES)) throw unavailable();
+    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(MAX_BYTES)) throw unavailable();
     if (before.ino === 0n || expected.ino !== before.ino || expected.dev !== before.dev || checked !== real) throw unavailable();
     assertCurrent();
+    if (before.size === 0n) throw new ReplyFileUnavailable();
     const buffer = Buffer.alloc(Number(before.size));
     let offset = 0;
     while (offset < buffer.length) {
@@ -298,7 +299,18 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     }
     if (!symbolic && seen.has(identity)) continue;
     // Metadata only: bytes still require the live authority and descriptor checks below.
-    const candidate = singleFile || symbolic ? await fs.realpath(canonicalSource).catch(() => undefined) : undefined;
+    let candidate: string | undefined;
+    if (singleFile || symbolic) {
+      try { candidate = await fs.realpath(canonicalSource); }
+      catch (error) {
+        if (omitOutsideWorkingDir && singleFile && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+          await verifyUnavailablePath(canonicalSource, root);
+          assertCurrent();
+          unavailableFiles++;
+          continue;
+        }
+      }
+    }
     assertCurrent();
     if (symbolic && candidate && isPathWithin(root, candidate)) {
       // Both existing readers accept in-root symlinks. Reconcile only a real,
