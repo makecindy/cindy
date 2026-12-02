@@ -200,6 +200,12 @@ describe('remote agent installer', () => {
     const { probe, install, outputs } = await runReadinessScenario(complete, version);
     expect(probe.installed).toBe(ready);
     expect(install.ready).toBe(ready);
+    if (complete && !ready) {
+      // A runnable stale release needs an upgrade, not binary-failure diagnostics.
+      expect(outputs[1]).toContain(`version codex-cli ${version} does not match managed pin`);
+      expect(outputs[1]).not.toContain('[verify-fail file]');
+      expect(outputs[1]).not.toContain('[verify-fail head]');
+    }
     if (!ready) expect(outputs[1]).toContain('INSTALL_START codex-package');
     else expect(outputs[1]).not.toContain('INSTALL_START');
   });

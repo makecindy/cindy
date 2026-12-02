@@ -10,7 +10,7 @@ import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ip
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
-import { createProjectToolCallbacks } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
+import { createProjectToolCallbacks, type ProjectToolPorts } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
 import { createProject } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
 import { readCurrentSessionProject, renameProject, removeProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { scheduleRefusalLabel } from '../../../desktop/src/main/mcp-integrations/scheduleRefusalLabelsCore.js';
@@ -45,7 +45,7 @@ interface Options {
   getGhost(id: string): InstalledGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
-  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript'>;
+  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
   getPluginPendingCallLookup?: () => {
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
     pendingCallSessionIdsFor(ghostId: string): readonly string[];
@@ -112,17 +112,22 @@ export function createHostToolService(options: Options) {
     } };
   };
   const services = new HostServiceCatalog();
-  const withAccountDataAccess: NonNullable<SchedulerMcpDeps['withAccountDataAccess']> = async (sessionId, operation) => {
+  const withAccountDataAccess: ProjectToolPorts['withAccountDataAccess'] = async (sessionId, operation) => {
     const database = current() ? getCurrentDbClientSnapshot() : null;
-    const assertCurrent = async () => {
+    const plugin = sessionId ? undefined : getPluginHostToolCaller();
+    const assertCurrentSync = () => {
+      plugin?.assertCurrent();
       if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
+    };
+    const assertCurrent = async () => {
+      assertCurrentSync();
       const db = tryGetDbClient();
-      if (!db || !sessionId || await resolveHelperSurface(db, sessionId) === 'restricted')
+      if (!db || (!sessionId && !plugin) || (sessionId && await resolveHelperSurface(db, sessionId) === 'restricted'))
         throw new Error('Account data is unavailable for this task');
-      if (!current() || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
+      assertCurrentSync();
     };
     await assertCurrent();
-    const result = await operation(assertCurrent);
+    const result = await operation(assertCurrent, assertCurrentSync);
     await assertCurrent();
     return result;
   };
@@ -130,7 +135,7 @@ export function createHostToolService(options: Options) {
     deviceId: () => options.deviceId?.() ?? 'local',
     withAccountDataAccess,
     invokeRemote: async (device, channel, args, request) => {
-      await request?.preSend?.();
+      request?.preSend?.();
       if (!options.invokeRemote) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
       return options.invokeRemote(device, channel, args);
     },
