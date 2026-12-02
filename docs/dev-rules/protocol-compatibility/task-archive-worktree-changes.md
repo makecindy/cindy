@@ -14,6 +14,25 @@
 目录成功回收后从恢复记录移除该快照，并释放其 Git 引用。目录回收仍受任务归属、
 运行时、目录身份及其他活跃引用的保护。如果回收前检出内容有变化，则保存新内容供恢复。
 
+## 归档预检结构化状态与旧端降级
+
+`worktree:removal-preview` 响应体在原有 `{ hasWorktree, dirty, unmerged?, canDiscardChanges? }`
+基础上向后兼容追加可选字段 `state?: 'clean' | 'dirty' | 'git-operation' | 'timed-out' | 'check-failed'`
+与 `orphanRebaseHead?: true`：
+
+- 仅有孤立 `REBASE_HEAD`（无 `rebase-merge/` 或 `rebase-apply/`）且工作区干净时返回
+  `{ hasWorktree: true, dirty: false, state: 'clean', orphanRebaseHead: true }`，不删盘上标记，
+  回收快照仍保留 `REBASE_HEAD` 供还原。
+- 预检超时或失败（`state: 'timed-out' | 'check-failed'`）必须继续携带旧字段 `dirty: true`
+  且省略 `canDiscardChanges`，确保只读旧字段的旧桌面端与手机端保持 fail-closed、不静默归档，
+  且不向用户提供丢弃勾选项。
+- 新控制端（桌面单条/批量归档与删除、Agent Island、离线收件箱回放、手机自动归档与离线回放）
+  优先按 `state` 区分未提交改动、进行中 Git 操作/冲突与未确认状态，并对 `null`、`undefined`、
+  非对象、缺少布尔 `hasWorktree`/`dirty` 或未识别 `state` 一律 fail-closed 为未确认，仅在显式
+  `hasWorktree === false`、`state === 'clean'` 或旧端 `dirty === false` 时判定干净。
+- 旧控制端忽略未知可选字段；新控制端连旧被控端时回退读取 `{ dirty, unmerged, canDiscardChanges }`。
+  通道复用既有 `worktree:removal-preview` 白名单，官方与自建中转原样透传加密载荷，无需升级。
+
 ## 远程桌面任务的工作树恢复
 
 桌面控制端通过 `worktree:restore-status` 查询任务所在设备，点击恢复或应用快照时调用
