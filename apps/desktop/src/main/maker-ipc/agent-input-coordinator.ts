@@ -4505,15 +4505,8 @@ export class AgentInputCoordinator {
     const head = state.pendingQueue[0];
     if (head) {
       this.queuedRemoteCompatRefusals.delete(head);
-      this.ownerManualCompanionFailoverItems.delete(head);
     }
-    if (state.recovery?.kind === 'active-turn') {
-      this.ownerManualCompanionFailoverItems.delete(state.recovery.item);
-    } else if (state.recovery?.kind === 'queue-head') {
-      const recoveryClientId = state.recovery.clientId;
-      const recoveryHead = state.pendingQueue.find(item => item.clientId === recoveryClientId);
-      if (recoveryHead) this.ownerManualCompanionFailoverItems.delete(recoveryHead);
-    }
+    this.revokeOwnerManualCompanionFailover(state);
     if (state.autoResumePending) this.deps.onUserEnqueue?.(sessionId);
     this.cancelPreparedAutoResume(sessionId, state);
     const shouldDrainTail = state.recovery?.kind === 'active-turn';

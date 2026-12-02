@@ -1682,7 +1682,9 @@ export function createMobileMakerTransport({
       resume: (sessionId) => call("maker:input:resume", [sessionId]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
       retryLastError: (sessionId, opts) => {
-        const confirmedRecoveryClientId = opts?.confirmedRecoveryClientId?.trim();
+        const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
         return call(
           "maker:input:retry-last-error",
           opts?.ownerConfirmed === true && confirmedRecoveryClientId

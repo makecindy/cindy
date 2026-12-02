@@ -9316,16 +9316,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null;
   }, [inputProjection.recovery]);
 
-  const retryQueueError = (capturedRecoveryClientId?: string | null) => {
+  const retryQueueErrorWithRecovery = (capturedRecoveryClientId?: string | null) => {
     if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
-    const confirmedRecoveryClientId = (capturedRecoveryClientId !== undefined
-      ? capturedRecoveryClientId
-      : readCurrentRecoveryClientId()) ?? undefined;
+    const confirmedRecoveryClientId = (
+      typeof capturedRecoveryClientId === 'string' || capturedRecoveryClientId === null
+        ? capturedRecoveryClientId
+        : readCurrentRecoveryClientId()
+    ) ?? undefined;
     invalidateHistoryRecoveryNavigation();
     void runQueueAction(() => maker.input.retryLastError(
       sessionId,
       confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
     ));
+  };
+  // Wrap zero-arg Pressable handler so React Native's GestureResponderEvent is never treated as a recovery clientId.
+  const retryQueueError = () => {
+    retryQueueErrorWithRecovery();
   };
 
   const canContinueError = canContinueFailedTurn({
@@ -10633,12 +10639,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (source === 'tail') {
       await continueTailBanner();
     } else if (inputProjection.errorRetryText) {
-      retryQueueError(capturedRecoveryClientId);
+      retryQueueErrorWithRecovery(capturedRecoveryClientId);
     } else if (canContinueError) {
       continueQueueError();
     }
   }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
-    continueTailBanner, inputProjection.errorRetryText, retryQueueError, canContinueError, continueQueueError]);
+    continueTailBanner, inputProjection.errorRetryText, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
   const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => (
     t('models.modelGroups.switchOffer.button', {
       model: `${offer.modelName} · ${offer.sourceName}`,

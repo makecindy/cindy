@@ -21011,6 +21011,7 @@ describe('provider group computer switch hold', () => {
     'shared-task authored item',
     'stop with keepQueue',
     'clearError',
+    'clearError while retry active',
     'model save',
     'autoRetryLastError',
     'new owner input while retry active',
@@ -21169,6 +21170,21 @@ describe('provider group computer switch hold', () => {
       h.coordinator.enqueue(sid, makeItem('ui-cont', CONTINUE_AFTER_ERROR_PROMPT, { originalSyntheticTrigger: 'continue' }));
       await flush();
       expect(beforeSendEligible).toEqual([false, true, false]);
+    } else if (scenario === 'clearError while retry active') {
+      // PR #14854 / r4773846460: clearError after a confirmed retry has already entered
+      // activeTurn must still revoke all in-flight failover markers immediately.
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.coordinator.clearError(sid);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     } else if (scenario === 'model save') {
       await h.coordinator.retryLastError(sid, undefined, undefined, {
         ownerConfirmed: true,
