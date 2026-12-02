@@ -666,6 +666,8 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    `restoreOutOfTurnWorkerTarget`，以及 `sessionEventStreamCore.ts` 的 text 分支、
    `sessionEventTerminal.ts` 的终态抑制分支、`register.ts` 与 Host `auto-resume.ts` 的
    surface 路径；回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例。
+   这条不变量已经被同一块代码连补过三轮，以后再出脱节，先查**哪条路径绕过了它**（自己判
+   `autoBridge.get()`、自己读写 `reportsInFlight`、或在收口/抑制/回滚里另起一套），而不是再补一个点。
 
 5. **手动中断不 auto-bridge（状态：不变量）**<br>
    用户手动 stop / abort worker 后，terminal turn 不应把最后消息 auto-bridge 给 Lead。实现指针：`register.ts` 的 stop / abort IPC handlers，以及 `orcaTeamService.ts` 的 `handleWorkerTerminalTurn`。
