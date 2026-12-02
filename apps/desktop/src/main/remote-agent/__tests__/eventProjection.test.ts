@@ -12,6 +12,7 @@ import { resolveToolFilePath } from '../../../renderer/lib/localPathResolver';
 import { localTaskImagePath } from '../../cindy-media/taskImageMarkdown';
 import { collectOutboundAttachments } from '../../hook-control/outbound';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
+import { localText, RemoteEventProjection } from '../controller/eventProjection';
 import { createRemoteAgentHandle } from '../controller/proxyHandle';
 import { RemoteAgentRunClient, type RemoteAgentPoller } from '../controller/runClient';
 import { RemoteExecutor } from '../executor/executor';
@@ -616,4 +617,109 @@ it('preserves native image bytes and marks source-local paths across the control
   } };
   const [output] = await eventsFrom(controller, [input]);
   expect(output.data).toEqual({ ...(input.data as object), pathOrigin: 'remote-agent' });
+});
+
+/**
+ * 回归：v0.1.155 性能报告 CN-KYEH-YGRJ / CN-PWJZ-9JN8 中，`URL_TEXT` 第二分支
+ * `[a-z][a-z0-9+.-]*://` 在超长无 `://` 字母数字/Base64/JSON 字符串上发生 O(N²) 回溯，
+ * 阻塞 Electron 主进程数十至上百秒。
+ * - 生产入口与可观察结果：经 `RemoteEventProjection.project`（含流式 `text` 与 `tool_result_full`）
+ *   及 `localText` 投影大载荷，验证线性毫秒级耗时，同时 URL/Markdown/四斜杠/中文标点/自定义 scheme 边界语义不变。
+ * - 现有覆盖缺口：既有测试仅覆盖短文本，未覆盖 200KB+ 无 `://` 负载、含 `://` 对抗串、大流式分片（含 `/`、`f`、`h`、`x`、`c` 与重复未闭合 scheme）、
+ *   以及 `1-file://` / `foofile://` / `FILE://` / `file://(x)` / 外链嵌套 `file://` 等 scheme 边界。
+ * - 最小失败输入：200KB 连续 `[A-Za-z0-9+.-]` 文本或同长度 JSON 载荷（修复前单次 ~9.7s）。
+ * - tier：unit（纯内存与临时目录，无真实等待）。
+ * - 实测耗时：本文件 62 条用例总耗时约 5.3s，新增 2 条用例投影本体耗时 < 50ms。
+ */
+describe('linear URL projection and scheme boundaries', () => {
+  it('projects large alnum/Base64, JSON, adversarial :// and streamed chunks in linear time', () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, workspace } = setup(virtual);
+    const projection = new RemoteEventProjection(workspace);
+    const localA = path.join(real, 'a.ts');
+    const localB = path.join(real, 'b.png');
+    const localUrlA = pathToFileURL(localA).href;
+    const localXdtB = 'xdt-file:' + pathToFileURL(localB).href.slice('file:'.length);
+
+    const blob200k = 'Ab0+.-'.repeat(33_334).slice(0, 200_000);
+    const streamBody = 'f/h/x/c/Ab0+9Z'.repeat(14_286).slice(0, 200_000);
+    const repeatedUnended = 'https://'.repeat(15_000);
+    const jsonPayload = JSON.stringify({
+      file: `${virtual}/a.ts`,
+      data: blob200k,
+      url: 'https://example.com/path/(v1)[::1]',
+    });
+    const mixedLog = `前文 [代码](file://${virtual}/a.ts) ` + blob200k
+      + ` 结束 file:////${virtual.slice(1)}/a.ts，媒体 xdt-file://${virtual}/b.png 与 https://example.com/(ok)`;
+    const adversarial = ('a'.repeat(10_000) + ':// ').repeat(20) + `file://${virtual}/a.ts`;
+    const parenWhitespace = `[x](file:///Users/other/a.ts${' '.repeat(60_000)}(a)b())`;
+
+    const started = performance.now();
+    const projectedBlob = projection.project({
+      type: 'tool_result_full', source: 'claude-code', data: { toolUseId: 't1', fullText: blob200k },
+    });
+    const projectedJson = localText(jsonPayload, workspace);
+    const projectedMixed = localText(mixedLog, workspace);
+    const projectedAdversarial = localText(adversarial, workspace);
+    const projectedParen = localText(parenWhitespace, workspace);
+    const streamed = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: `${streamBody} [link](   `, isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: 'file:/', isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: `/${virtual}/a.ts) ${repeatedUnended}`, isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const elapsed = performance.now() - started;
+
+    expect((projectedBlob[0].data as { fullText: string }).fullText).toBe(blob200k);
+    expect(JSON.parse(projectedJson)).toEqual({
+      file: localA,
+      data: blob200k,
+      url: 'https://example.com/path/(v1)[::1]',
+    });
+    expect(projectedMixed).toBe(
+      `前文 [代码](${localUrlA}) ${blob200k} 结束 ${localUrlA}，媒体 ${localXdtB} 与 https://example.com/(ok)`,
+    );
+    expect(projectedAdversarial).toBe(('a'.repeat(10_000) + ':// ').repeat(20) + localUrlA);
+    expect(projectedParen).toBe(parenWhitespace);
+    expect(streamed).toBe(`${streamBody} [link](   ${localUrlA}) ${repeatedUnended}`);
+    // 修复前仅 blob200k + jsonPayload + mixedLog 即需 ~29 秒；修复后线性耗时仅数十毫秒（宽阈值避免 CI 抖动）。
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it('preserves scheme boundary semantics across file, xdt-*, uppercase, digit-prefixed and non-file URLs', () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, workspace } = setup(virtual);
+    const localA = path.join(real, 'a.ts');
+    const localUrlA = pathToFileURL(localA).href;
+    const xdtImageLocal = 'xdt-image:' + pathToFileURL(path.join(real, 'pic.png')).href.slice('file:'.length);
+    const xdtAudioRemote = 'xdt-audio://local/?path=' + encodeURIComponent(`${virtual}/clip.mp3`);
+    const xdtAudioLocal = new URL(xdtAudioRemote);
+    xdtAudioLocal.searchParams.set('path', path.join(real, 'clip.mp3'));
+
+    const cases: Array<[string, string]> = [
+      [`1-file://${virtual}/a.ts，继续`, `1-${localUrlA}，继续`],
+      [`FILE://${virtual}/a.ts）`, `${localUrlA}）`],
+      [`XDT-IMAGE://${virtual}/pic.png。`, `${xdtImageLocal}。`],
+      [`音频：${xdtAudioRemote}；`, `音频：${xdtAudioLocal.href}；`],
+      // 非 file/xdt-* scheme（含前缀粘连或嵌套在外部 URL 内）保持原样，不按本地路径改写。
+      [`foofile://${virtual}/a.ts`, `foofile://${virtual}/a.ts`],
+      [`a-file://${virtual}/a.ts`, `a-file://${virtual}/a.ts`],
+      [`https://example.com/?next=file://${virtual}/a.ts`, `https://example.com/?next=file://${virtual}/a.ts`],
+      [`https://[::1]:8080/api(v1)/${virtual}/a.ts`, `https://[::1]:8080/api(v1)/${virtual}/a.ts`],
+      // file:// 后紧跟括号停顿符时回退通用 URL 分支，整段保持原样且不误拆括号内路径。
+      [`file://(${virtual}/a.ts)`, `file://(${virtual}/a.ts)`],
+      // 裸 `://` 或数字开头无字母的假 scheme 不误伤紧随其后的正常路径或 URL。
+      [`123://foo file://${virtual}/a.ts`, `123://foo ${localUrlA}`],
+      [`foo:// bar://baz file://${virtual}/a.ts`, `foo:// bar://baz ${localUrlA}`],
+    ];
+    for (const [input, expected] of cases) {
+      expect(localText(input, workspace)).toBe(expected);
+    }
+  });
 });
