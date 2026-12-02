@@ -198,9 +198,12 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
     return out;
   };
   const before = snapshot();
+  const sharedLoginBefore = fs.readFileSync(systemAuth);
   // auth-state, then status: both read the state without options.
   await auth.getState();
+  assert.deepEqual(fs.readFileSync(systemAuth), sharedLoginBefore);
   await auth.getState();
+  assert.deepEqual(fs.readFileSync(systemAuth), sharedLoginBefore);
   assert.equal(reconciles, 0, 'no reconciliation while held');
   assert.deepEqual(snapshot(), before, 'nothing under the profile changed');
   assert.equal(isNativeProviderAuthBound('openai'), false, 'the login was not bound to the account');

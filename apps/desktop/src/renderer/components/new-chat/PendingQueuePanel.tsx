@@ -47,6 +47,7 @@ import { cn } from '@/lib/utils';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 import { QueueSourceDeviceTag } from '@/components/chat/MessageSourceLabels';
 import { messageSourceIdEntries } from '@cindy/maker-shared/message-source';
+import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
 import {
   activatePendingQueueRowFocus,
   activatePendingQueueRowHover,
@@ -203,15 +204,19 @@ export function PendingQueuePanel({
   const interactionLockOwnerRef = useRef<QueueInteractionLockOwner | null>(null);
   const onInteractionLockRef = useRef(onInteractionLock);
 
+  const displayQueue = useMemo(
+    () => queue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
+    [queue],
+  );
   const visibleQueue = useMemo(
     () =>
-      expanded || queue.length <= COLLAPSE_THRESHOLD_ROWS
-        ? queue
-        : queue.slice(0, COLLAPSED_VISIBLE_ROWS),
-    [expanded, queue],
+      expanded || displayQueue.length <= COLLAPSE_THRESHOLD_ROWS
+        ? displayQueue
+        : displayQueue.slice(0, COLLAPSED_VISIBLE_ROWS),
+    [displayQueue, expanded],
   );
-  const hiddenCount = Math.max(0, queue.length - visibleQueue.length);
-  const hasCollapsibleTail = queue.length > COLLAPSE_THRESHOLD_ROWS;
+  const hiddenCount = Math.max(0, displayQueue.length - visibleQueue.length);
+  const hasCollapsibleTail = displayQueue.length > COLLAPSE_THRESHOLD_ROWS;
   const showFooter = hasCollapsibleTail || paused;
 
   useEffect(() => {
@@ -311,12 +316,12 @@ export function PendingQueuePanel({
       const currentVisibleIds = visibleQueue.map(getQueuedMessageId);
       const move = resolveSingleMove(currentVisibleIds, nextVisibleIds);
       if (!move) return;
-      onReorder(move.clientId, move.targetIndex);
+      onReorder(move.clientId, mapVisibleQueueTargetIndex(queue, displayQueue, move.targetIndex));
     },
-    [onReorder, visibleQueue],
+    [displayQueue, onReorder, queue, visibleQueue],
   );
 
-  if (queue.length === 0) return null;
+  if (displayQueue.length === 0) return null;
 
   return (
     <div
@@ -447,22 +452,22 @@ export function PendingQueuePanel({
           const handleDragHandleKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
             if (isPendingQueueSteerShortcut(e)) return;
             if (dragDisabled || !onReorder) return;
-            const fullIndex = queue.findIndex((item) => item.clientId === entry.clientId);
-            if (fullIndex < 0) return;
+            const visibleIndex = displayQueue.findIndex((item) => item.clientId === entry.clientId);
+            if (visibleIndex < 0) return;
 
             let targetIndex: number | null = null;
             switch (e.key) {
               case 'ArrowUp':
-                if (fullIndex > 0) targetIndex = fullIndex - 1;
+                if (visibleIndex > 0) targetIndex = visibleIndex - 1;
                 break;
               case 'ArrowDown':
-                if (fullIndex < queue.length - 1) targetIndex = fullIndex + 2;
+                if (visibleIndex < displayQueue.length - 1) targetIndex = visibleIndex + 2;
                 break;
               case 'Home':
-                if (fullIndex > 0) targetIndex = 0;
+                if (visibleIndex > 0) targetIndex = 0;
                 break;
               case 'End':
-                if (fullIndex < queue.length - 1) targetIndex = queue.length;
+                if (visibleIndex < displayQueue.length - 1) targetIndex = displayQueue.length;
                 break;
               case 'Enter':
               case ' ':
@@ -480,7 +485,7 @@ export function PendingQueuePanel({
             e.preventDefault();
             e.stopPropagation();
             setRowActivity((activity) => activatePendingQueueRowFocus(activity, entry.clientId));
-            onReorder(entry.clientId, targetIndex);
+            onReorder(entry.clientId, mapVisibleQueueTargetIndex(queue, displayQueue, targetIndex));
           };
 
           return (
