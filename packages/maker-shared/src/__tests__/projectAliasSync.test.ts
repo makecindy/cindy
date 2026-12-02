@@ -9,8 +9,10 @@ import {
   parseHostProjectAliasesSnapshot,
   projectAliasComparisonKey,
   resolveProjectAliasForSessions,
+  resolveProjectSettingsNamePatch,
   type HostProjectAliasesSnapshot,
   type ProjectAliasSessionLike,
+  type ProjectSettingsNamePatchInput,
 } from '../projectAliasSync';
 
 function snapshot(alias: string | null, owner = 'owner-a'): HostProjectAliasesSnapshot {
@@ -376,4 +378,109 @@ it('publishes icon changes and restoration without renaming the project', async 
   await mirror.invalidate('host', async () => ({...base, icons:{}}));
   expect(mirror.getSnapshot().get('host')?.icons).toEqual({});
   expect(listener).toHaveBeenCalledTimes(4);
+});
+
+describe('resolveProjectSettingsNamePatch', () => {
+  const cases: readonly [string, ProjectSettingsNamePatchInput, string | undefined][] = [
+    [
+      'preserves explicit folder basename when renaming a disambiguated project',
+      {
+        create: false,
+        directory: '/home/ubuntu/source/smg',
+        name: 'smg',
+        initialName: 'ubuntu/source/smg',
+        defaultName: 'smg',
+        nameEdited: true,
+      },
+      'smg',
+    ],
+    [
+      'preserves explicit folder basename when renaming an aliased colliding project',
+      {
+        create: false,
+        directory: '/home/ubuntu/source/smg',
+        name: '  smg  ',
+        initialName: 'smg-host',
+        defaultName: 'smg',
+        nameEdited: true,
+      },
+      'smg',
+    ],
+    [
+      'clears alias when the user empties the name field',
+      {
+        create: false,
+        directory: '/home/ubuntu/source/smg',
+        name: '   ',
+        initialName: 'smg-host',
+        defaultName: 'smg',
+        nameEdited: false,
+      },
+      '',
+    ],
+    [
+      'omits name when unchanged',
+      {
+        create: false,
+        directory: '/home/ubuntu/source/smg',
+        name: 'smg',
+        initialName: 'smg',
+        defaultName: 'smg',
+        nameEdited: true,
+      },
+      undefined,
+    ],
+    [
+      'omits untouched auto-filled folder name when creating on an existing directory without a saved alias',
+      {
+        create: true,
+        directory: '/home/ubuntu/source/smg',
+        name: 'smg',
+        initialName: '',
+        defaultName: 'smg',
+        nameEdited: false,
+      },
+      undefined,
+    ],
+    [
+      'preserves explicitly edited folder basename when creating on an existing directory',
+      {
+        create: true,
+        directory: '/home/ubuntu/source/smg',
+        name: 'smg',
+        initialName: '',
+        defaultName: 'smg',
+        nameEdited: true,
+      },
+      'smg',
+    ],
+    [
+      'preserves name when creating without a chosen directory (automatic creation root)',
+      {
+        create: true,
+        directory: '',
+        name: 'smg',
+        initialName: '',
+        defaultName: '',
+        nameEdited: true,
+      },
+      'smg',
+    ],
+    [
+      'omits blank name when creating without a chosen directory',
+      {
+        create: true,
+        directory: '',
+        name: '   ',
+        initialName: '',
+        defaultName: '',
+        nameEdited: false,
+      },
+      undefined,
+    ],
+  ];
+
+  it.each(cases)('%s', (_label, input, expected) => {
+    expect(resolveProjectSettingsNamePatch(input)).toBe(expected);
+  });
 });
