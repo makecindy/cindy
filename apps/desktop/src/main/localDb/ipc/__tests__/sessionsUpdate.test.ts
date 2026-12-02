@@ -640,6 +640,29 @@ it('recovers route attribution through single-session read after restart', async
   expect(await read()).toMatchObject({ runtimeLastRouteChange: null });
 });
 
+// #12680 (db): a detail read exposes a live ACP reading separately from the
+// persisted/catalog pair. A zero-used reading and an owner change exercise
+// the paths that the existing turn clock and attribution cases do not cover.
+it('returns only the active owner’s live ACP usage in a task detail', async () => {
+  h.sqlite!.exec(`
+    UPDATE sessions SET agent_kind = 'acp', context_tokens = 9000, context_window = 16000
+      WHERE id = 'cc-local';
+  `);
+  const readPluginContextUsage = vi.fn(() => ({ contextTokens: 0, contextWindow: 8000 }));
+  registerSessionIpc(undefined, { readPluginContextUsage });
+  const read = (sessionId: string) => h.handlers.get('local-db:sessions:get')!({}, sessionId);
+  h.captureOwnerScope = true;
+  expect(await read('cc-local')).toMatchObject({
+    contextTokens: 9000,
+    contextWindow: 16000,
+    pluginContextUsage: { contextTokens: 0, contextWindow: 8000 },
+  });
+  expect(await read('codex-local')).not.toHaveProperty('pluginContextUsage');
+  h.ownerCurrent = false;
+  expect(await read('cc-local')).not.toHaveProperty('pluginContextUsage');
+  expect(readPluginContextUsage).toHaveBeenCalledTimes(1);
+});
+
 // DB tier: the remote preview must cover the owning project even when only one task
 // is visible, and a confirmed ID can move or become protected before the host writes.
 it('archives only still-eligible project members from a complete project preview', async () => {

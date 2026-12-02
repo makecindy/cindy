@@ -94,6 +94,7 @@ export interface RegisterLocalDbIpcOpts {
   isSessionTurnPendingCompletion?: (sessionId: string) => boolean;
   readHistoryLiveMessages?: (sessionId: string) => import('../../../renderer/lib/ccAgent.types').Message[];
   resolveContextWindow?: RegisterSessionIpcOpts['resolveContextWindow'];
+  readPluginContextUsage?: RegisterSessionIpcOpts['readPluginContextUsage'];
   /** Current stable app-session owner. False makes queued/in-flight work stale. */
   isOwnerCurrent?: (userId: string, recovery?: DataOwnerPushStamp) => boolean;
   /** Dispose any secondary DB client committed by a stale onReady callback. */
@@ -229,6 +230,7 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
     isBusyForArchive: isTaskBusyForArchive,
     isBusyForProjectArchive: isTaskBusyForArchive,
     resolveContextWindow: opts.resolveContextWindow,
+    readPluginContextUsage: opts.readPluginContextUsage,
     closeIdleSessionForMove: opts.closeIdleSessionForMove,
     applyContextWindowBudget: opts.applyContextWindowBudget,
     localPluginWorktrees: opts.localPluginWorktrees,

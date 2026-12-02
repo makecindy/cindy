@@ -159,6 +159,14 @@ Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[�
 `pluginEngineSessionAdmission.test.ts`、`PluginEngineProviders.test.tsx`、`providersSectionDeepLink.test.tsx`、
 `PluginEnginesSection.test.tsx` 与 mobile `pluginEngines.test.ts`。
 
+## 桌面任务上下文用量
+
+`local-db:sessions:get` 可附带 `pluginContextUsage`，由 Desktop 执行端采样当前 ACP 实例在同一
+模型、供应商和执行设备下的内存快照。对象含 `contextTokens` 和 `contextWindow`，窗口未知或
+无法核对当前实例时为 `null`。桌面控制端只接收当前任务、路由和读取代次的结果，
+在途收到新读数或路由变更时丢弃旧样本。旧执行端的普通窗口字段仍可能是目录值，控制端靠实时
+用量状态确认。旧控制端忽略可选字段。现有隧道透明转发，无需更新中转。
+
 ## 引擎账号用量
 
 执行引擎通过 `PUT /harnesses` 的可选布尔标志 `reportsUsage: true` 表示其主 JSON-RPC worker

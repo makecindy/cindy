@@ -343,6 +343,7 @@ import {
   pluginEngineAgentSwitchIntent,
   remoteErrorMessageForBanner,
   makerChatStore,
+  type AgentStatus,
   type AgentTaskUpdate,
   type MessageDeliveryMode,
   type QueuedMessage,
@@ -528,6 +529,12 @@ import {
 } from '../../../shared/conversationSearchJump';
 
 const log = createLogger('CCAgentSessionView');
+
+function reportedPluginContext(status: AgentStatus) {
+  const { contextTokens, contextWindow, contextWindowFromRuntime } = status;
+  return contextWindowFromRuntime && Number.isFinite(contextTokens) && contextTokens >= 0 &&
+    Number.isFinite(contextWindow) && contextWindow > 0 ? { contextTokens, contextWindow } : null;
+}
 /**
  * 子代理页签只登记、不抢占。
  *
@@ -1585,9 +1592,6 @@ function CCAgentSessionContent({
           prev?.id === patchedId ? patchBuffer.merge(patchedId, prev) : prev,
         );
       }
-      // 被控端本机:控制端远程切的 fastMode 经 persistSessionFields 广播到这里 → 镜像进 chat
-      // in-memory,让本机打开的 fast 开关也即时跟随(以被控端为准;幂等,不碰本机乐观路径)。
-      makerChatStore.mirrorSessionFields(patchedId, patch);
     });
     return unsub;
   }, [sessionId]);
@@ -2378,6 +2382,7 @@ function CCAgentSessionContent({
   // 插件引擎任务(agent_kind = 'acp',docs/plans/acp-plugin-bridge.md)：上面两个映射会回落成
   // Claude Code，所以凡是按内置 Harness 取能力、做登录检查、改模型或压缩的地方都先看这一位。
   const pluginEngineTask = isPluginEngineKind(session?.agentKind);
+  const pluginContext = pluginEngineTask ? reportedPluginContext(agentStatus) : null;
   const pluginEngineDeviceId = rightSidebarDeviceLinkDeviceId ?? undefined;
   // 插件引擎在任务所属电脑上运行。Device Link 控制端使用该电脑的目录与现有的切换通道。
   // Agent 被挪到另一台电脑(例如供应商组按额度挪过去)的任务照样可以选：选插件引擎时 Agent 回到任务所属电脑。
@@ -4847,44 +4852,50 @@ function CCAgentSessionContent({
         });
         return true;
       }
-      // 插件引擎：实时 usage_update 已带回上下文窗口时直接查 live 会话或用当前快照展示，不拿内置引擎的 createOpts 去冷启动。
       if (isPluginEngineKind(session?.agentKind)) {
-        const snapshotWindow = agentStatus.contextWindow;
-        const snapshotTokens = agentStatus.contextTokens;
-        const cardClientId = insertSystemCard('context', { usage: undefined });
+        const initial = makerChatStore.getSnapshot(sessionId);
+        const initialDeviceId = getStickySessionDeviceId(sessionId);
+        const cardData = (usage: { contextTokens: number; contextWindow: number } | null, model: string) =>
+          usage ? {
+            summaryOnly: true,
+            usage: {
+              totalTokens: usage.contextTokens,
+              maxTokens: usage.contextWindow,
+              rawMaxTokens: usage.contextWindow,
+              percentage: Math.min(100, (usage.contextTokens / usage.contextWindow) * 100),
+              categories: [],
+              model,
+            },
+          } : { usage: null, error: t('chat.systemCard.context.noReportedUsage') };
+        const initialUsage = reportedPluginContext(initial.agentStatus);
+        const cardClientId = insertSystemCard('context', initialUsage
+          ? cardData(initialUsage, session.model)
+          : { usage: undefined });
         if (!cardClientId) return true;
-        void makerApiFor(sessionId)
-          .getContextUsage(sessionId, undefined)
+        const useCurrentSnapshot = () => {
+          const current = makerChatStore.getSnapshot(sessionId);
+          updateSystemCardData(cardClientId, cardData(
+            reportedPluginContext(current.agentStatus), current.sessionPluginModel ?? session.model,
+          ));
+        };
+        // Query the existing live session without starting an engine. A reply
+        // from before a route or usage change must not replace newer facts.
+        void makerApiForSticky(sessionId).getContextUsage(sessionId, undefined)
           .then((usage) => {
-            updateSystemCardData(cardClientId, { usage });
-          })
-          .catch(() => {
-            if (snapshotWindow > 0) {
-              updateSystemCardData(cardClientId, {
-                usage: {
-                  categories: [],
-                  totalTokens: snapshotTokens,
-                  maxTokens: snapshotWindow,
-                  rawMaxTokens: snapshotWindow,
-                  percentage: Math.min(100, (snapshotTokens / snapshotWindow) * 100),
-                  gridRows: [],
-                  model: session?.model ?? '',
-                  memoryFiles: [],
-                  mcpTools: [],
-                  agents: [],
-                  isAutoCompactEnabled: true,
-                  apiUsage: null,
-                },
-              });
+            const current = makerChatStore.getSnapshot(sessionId);
+            if (current.pluginRouteRev !== initial.pluginRouteRev ||
+                current.contextSnapshotRev !== initial.contextSnapshotRev ||
+                getStickySessionDeviceId(sessionId) !== initialDeviceId ||
+                !Number.isFinite(usage.totalTokens) || usage.totalTokens < 0 ||
+                !Number.isFinite(usage.maxTokens) || usage.maxTokens <= 0) {
+              useCurrentSnapshot();
               return;
             }
-            updateSystemCardData(cardClientId, {
-              usage: null,
-              error: t('chat.systemCard.context.unsupportedAgent', {
-                agent: pluginEngine?.name ?? t('newChat.pluginEngines.genericName'),
-              }),
-            });
-          });
+            // ACP can also report the previous API request's token usage;
+            // keep that detail even though it has no context breakdown.
+            updateSystemCardData(cardClientId, { summaryOnly: true, usage });
+          })
+          .catch(useCurrentSnapshot);
         return true;
       }
       const createOpts = session?.workingDir
@@ -4925,7 +4936,7 @@ function CCAgentSessionContent({
         });
       return true;
     },
-    [agentStatus.contextTokens, agentStatus.contextWindow, fastMode, insertSystemCard, remoteDeviceId, session, sessionId, t, updateSystemCardData, pluginEngine?.name],
+    [fastMode, insertSystemCard, remoteDeviceId, session, sessionId, t, updateSystemCardData],
   );
 
   type DeferredCreationSend = {
@@ -7807,10 +7818,10 @@ function CCAgentSessionContent({
                       providerId={agentSwitchIntent ? agentSwitchIntent.providerId : session?.providerId}
                       providers={{ providers }}
                       disabled={readOnly || !session}
-                      contextTokens={agentStatus.contextTokens}
+                      contextTokens={pluginEngineTask ? pluginContext?.contextTokens ?? 0 : agentStatus.contextTokens}
                       model={agentSwitchIntent?.model ?? session?.model ?? ''}
                       vendorKey={normalizeDbAgentKind(displayAgentKind)}
-                      sdkContextWindow={agentStatus.contextWindow}
+                      sdkContextWindow={pluginEngineTask ? pluginContext?.contextWindow ?? 0 : agentStatus.contextWindow}
                       // 插件引擎的上下文窗口只来自它上报的用量(sdkContextWindow)，不查内置目录。
                       verifiedContextWindow={pluginEngineTask ? undefined : resolveSessionContextWindow(
                         { providers },

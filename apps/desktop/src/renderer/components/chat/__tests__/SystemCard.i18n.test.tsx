@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { SystemCard } from '../SystemCard';
@@ -16,6 +16,27 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => n
 afterEach(async () => {
   cleanup();
   await i18n.changeLanguage('en');
+});
+
+// Rule: a plugin's context total is a summary, but its last API request can
+// still have useful details. Minimal failing input: an ACP summary with
+// apiUsage. Tier: renderer unit, using the production card.
+it('expands a plugin context summary only when API usage is available', async () => {
+  await i18n.changeLanguage('en');
+  const usage = {
+    totalTokens: 0, maxTokens: 8000, rawMaxTokens: 8000, percentage: 0,
+    categories: [], model: 'fixture-model',
+  };
+  const { rerender } = render(<SystemCard cardType="context" data={{ summaryOnly: true, usage }} />);
+  expect(screen.getByText(/0 \/ 8k.*0%/i)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: i18n.t('chat.systemCard.context.expand') })).toBeNull();
+
+  rerender(<SystemCard cardType="context" data={{ summaryOnly: true, usage: {
+    ...usage, apiUsage: { input_tokens: 1200, output_tokens: 123, cache_creation_input_tokens: 0, cache_read_input_tokens: 400 },
+  } }} />);
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.systemCard.context.expand') }));
+  expect(screen.getByText(i18n.t('chat.systemCard.context.apiUsage'))).toBeTruthy();
+  expect(screen.getByText('1.2K')).toBeTruthy();
 });
 
 it('shows a model-only boundary without inventing a Harness change', () => {

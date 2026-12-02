@@ -2228,10 +2228,15 @@ export class AcpSession {
     this.armOpenToolCap();
   }
 
-  private emitRunningStatus(now = this.now()): void {
+  private emitRunningStatus(now = this.now(), contextSnapshotAuthoritative = false): void {
     this.emit([{
       type: 'status',
-      data: { status: 'running', ...this.generationTiming.statusData(this.usage, now), isRunning: true },
+      data: {
+        status: 'running',
+        ...this.generationTiming.statusData(this.usage, now),
+        isRunning: true,
+        ...(contextSnapshotAuthoritative ? { contextSnapshotAuthoritative: true } : {}),
+      },
     }]);
   }
 
@@ -2386,15 +2391,17 @@ export class AcpSession {
     }
     const cost = asRecord(update.cost);
     const compaction = this.turn?.compaction;
-    if (compaction) compaction.reportedUsed = used;
+    if (compaction && selectionStable) compaction.reportedUsed = used;
     this.usage = {
       ...this.usage,
       // A reading taken while compacting is judged when the compaction ends (settleCompaction).
-      contextTokens: compaction ? this.usage.contextTokens : used,
-      contextWindow: size,
+      ...(selectionStable ? {
+        contextTokens: compaction ? this.usage.contextTokens : used,
+        contextWindow: size,
+      } : {}),
       ...(cost.currency === 'USD' && typeof cost.amount === 'number' ? { costUsd: cost.amount } : {}),
     };
-    if (this.turn && !this.turn.compaction) this.emitRunningStatus(now);
+    if (this.turn && !compaction) this.emitRunningStatus(now, selectionStable);
   }
 
   private applyPermissionMode(mode: PermissionMode): void {
@@ -3172,6 +3179,12 @@ export class AcpSession {
     if (selection !== this.reportedSelection) {
       this.reportedSelection = selection;
       this.reportedContextWindow = undefined;
+      if (this.usage.contextWindow > 0) {
+        this.usage = { ...this.usage, contextTokens: 0, contextWindow: 0 };
+        this.emit([{ type: 'status', turnScope: 'background', data: {
+          ...this.usage, contextSnapshotAuthoritative: true,
+        } }]);
+      }
       this.publishReportedModelDetails();
     }
     this.capabilitiesSnapshot = this.buildCapabilities();

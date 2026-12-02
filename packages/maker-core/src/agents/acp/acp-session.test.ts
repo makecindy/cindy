@@ -1698,8 +1698,10 @@ describe('AcpSession model and effort', () => {
     const switching = session.setModel('v4-pro');
     agent.update({ sessionUpdate: 'usage_update', size: 128000, used: 100 });
     expect(report).toHaveBeenCalledTimes(2);
+    expect(session.getUsageSnapshot()).toMatchObject({ contextTokens: 40, contextWindow: 524288 });
     choice.resolve({ configOptions: next });
     await switching;
+    expect(session.getUsageSnapshot()).toMatchObject({ contextTokens: 0, contextWindow: 0 });
     expect(report).toHaveBeenLastCalledWith({ modelId: 'v4-pro', imageInput: false });
     agent.update({ sessionUpdate: 'usage_update', size: 256000, used: 130 });
     expect(report).toHaveBeenLastCalledWith({ modelId: 'v4-pro', imageInput: false, contextWindow: 256000 });
@@ -1712,6 +1714,53 @@ describe('AcpSession model and effort', () => {
     agent.exit();
     await ended;
     expect(report).toHaveBeenLastCalledWith(undefined);
+  });
+
+  // Rule: an unlabelled ACP reading during a model switch cannot be attributed
+  // to either model. Minimal failing input: a compaction-sized usage drop while
+  // set_config_option is pending. Tier: unit, real ACP session with fake agent.
+  it('does not treat a pending model switch reading as a compaction', async () => {
+    const choice = deferred<AcpRecord>();
+    const next = configOptions.map(option =>
+      option.id === 'model' ? { ...option, currentValue: 'v4-pro' } : option);
+    const agent = createFakeAgent({
+      configOptions, handlers: { 'session/set_config_option': () => choice.promise },
+    });
+    const refreshDurableBriefing = vi.fn(async () => ({ text: 'RESTORED_MEMORY' }));
+    const onContextWatermarkChange = vi.fn();
+    const { session } = await open(agent, {
+      briefing: 'INITIAL_BRIEFING', refreshDurableBriefing, onContextWatermarkChange,
+    });
+    try {
+      await session.send({ type: 'user', content: 'start' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 510_000 });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+
+      const watermarkCalls = onContextWatermarkChange.mock.calls.length;
+      const switching = session.setModel('v4-pro');
+      agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 24_000 });
+      expect(session.getUsageSnapshot()).toMatchObject({ contextTokens: 510_000, contextWindow: 1_000_000 });
+      expect(onContextWatermarkChange).toHaveBeenCalledTimes(watermarkCalls);
+      expect(refreshDurableBriefing).not.toHaveBeenCalled();
+
+      choice.resolve({ configOptions: next });
+      await switching;
+      expect(session.getUsageSnapshot()).toMatchObject({ contextTokens: 0, contextWindow: 0 });
+      agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 600_000 });
+      agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 24_000 });
+      await vi.waitFor(() => expect(refreshDurableBriefing).toHaveBeenCalledTimes(1));
+      expect(onContextWatermarkChange).toHaveBeenLastCalledWith('sess-1', {
+        peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true,
+      });
+      await session.send({ type: 'user', content: 'continue' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_MEMORY');
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
   });
 
   it('does not present omitted image support as an explicit no', async () => {
