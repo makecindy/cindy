@@ -406,6 +406,7 @@ import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelectio
 import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
 import { resolveNewMakerDraftEffort, savedDraftModelIssue } from './newMakerDraftModelPrefs';
 import { loadSshSessionModelSelection, SshModelSelectionError } from './sshSessionModelSelection';
+import { projectEngineRestorePatch } from './newMakerDraftProjectEngine';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 import { useSshCodexDraftSelection } from './useSshCodexDraftSelection';
@@ -3655,6 +3656,24 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         // 换设备 → 上一台的路径全失效;进「对话」→ 单次授权不该跨上下文延续。
         // 同机换项目时不传(store 保持原值):那些目录在这台机器上仍然有效。
         ...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),
+        // #14669:换项目时按目标项目最近会话恢复引擎/模型,避免全局草稿的本地选择
+        // 被带进 SSH 项目(root + 完全访问时首轮即失败)。无历史时保持当前选择。
+        ...(req.workingDir != null
+          ? projectEngineRestorePatch(
+              {
+                vendor: draft.vendor,
+                model: currentPrefs.model,
+                workingDir: draft.workingDir,
+                remoteHostId: effectiveRemoteHostId,
+              },
+              { workingDir: req.workingDir, remoteHostId: req.remoteHostId ?? null },
+              [
+                ...(sessionsStore.getByFilter('active') ?? []),
+                ...(sessionsStore.getByFilter('archived') ?? []),
+                ...(sessionsStore.getByFilter('all') ?? []),
+              ],
+            )
+          : null),
       });
     },
     [
@@ -3662,6 +3681,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveRemoteHostId,
       effectiveAgentDeviceId,
       draft.workingDir,
+      draft.vendor,
+      draft.lastByVendor,
       capabilityAgentKind,
       stripProjectRelativeMentions,
     ],
