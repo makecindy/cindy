@@ -60,6 +60,8 @@ import {
   TurnPermissionPolicyUnsupportedError,
   TurnDispatchRejectedError,
   type AgentSessionHandle,
+  type AppliedRemoteRuntimeSelection,
+  type RemoteRuntimeAxes,
   type AgentDeps,
   type CodexDownshiftModelRejection,
   type CodexUpstreamCapacitySignal,
@@ -337,6 +339,7 @@ import {
   type ThreadTurnsListResponse,
   type ThreadResumeParams,
   type ThreadResumeResponse,
+  type ThreadSettings,
   type ThreadSettingsUpdateParams,
   type ThreadSettingsUpdateResponse,
   type ThreadStartParams,
@@ -417,7 +420,7 @@ function statusTextForItem(item: { type?: string; command?: string; tool?: strin
  * 把 minimal 收敛到 low。max / ultra 直接透传，不再静默降级为 xhigh(issue #352)。
  * 某模型是否真支持某档位由目录 efforts 与 UI/reconcile 门控保证。
  */
-function clampEffortForCodex(model: string, e: Effort): CodexEffort | undefined {
+function clampEffortForCodex(model: string, e: Effort | null): CodexEffort | undefined {
   // Desktop's persisted no-effort sentinel is an empty string, not a Codex enum.
   // Keep it in session state, but let app-server use its default on the wire.
   if (!e) return undefined;
@@ -442,9 +445,9 @@ function isStoredCodexEffort(value: unknown): value is Effort {
 }
 
 function reconcileMutableEffortFromThreadSettings(
-  current: Effort,
+  current: Effort | null,
   reported: unknown,
-): Effort {
+): Effort | null {
   // null / '' / 'none' / anything outside the stored levels: keep the task's level.
   if (!isStoredCodexEffort(reported)) return current;
   // A persisted no-effort choice stays empty; a server default must not fill it.
@@ -917,6 +920,16 @@ function normalizeServiceTier(serviceTier: ServiceTier | null | undefined): Serv
 
 function fastModeFromServiceTier(serviceTier: ServiceTier | null | undefined): boolean | 'ultrafast' {
   return serviceTier === 'ultrafast' ? 'ultrafast' : normalizeServiceTier(serviceTier) === 'fast';
+}
+
+function readNativeRuntimeSelection(
+  model: unknown, effort: unknown, serviceTier: unknown,
+): AppliedRemoteRuntimeSelection | undefined {
+  if (typeof model !== 'string' || !model) return;
+  if (effort !== null && effort !== 'none' && !isStoredCodexEffort(effort)) return;
+  if (serviceTier !== null && serviceTier !== 'default' && serviceTier !== 'fast'
+    && serviceTier !== 'priority' && serviceTier !== 'flex' && serviceTier !== 'ultrafast') return;
+  return { model, effort: effort === 'none' ? null : effort, fastMode: fastModeFromServiceTier(serviceTier) };
 }
 
 function skillDescription(skill: SkillMetadata): string | undefined {
@@ -5526,7 +5539,9 @@ assertRouteCurrent();
     // is registered onto this thread's smart subagent routes, which would
     // override a subagent's own low and make "never stored" look chosen.
     let hasSelectedEffort = opts.effort !== undefined;
-    let mutableEffort: Effort = opts.effort ?? 'high';
+    let mutableEffort: Effort | null = opts.effort ?? 'high';
+    const currentWireEffort = () =>
+      clampEffortForCodex(hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel, mutableEffort);
     let mutablePermissionMode: PermissionMode =
       reviewMode ? 'ask' : opts.permissionMode ?? 'ask';
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
@@ -7377,6 +7392,9 @@ assertRouteCurrent();
         ...(reviewMode ? {} : readSessionMcpConfig()),
         ...capabilityRoutingConfig,
         ...customProviderThreadConfig,
+        ...(opts.confirmHostedRuntimeSelection ? {
+          model_reasoning_effort: clampEffortForCodex(mutableCatalogModel ?? mutableModel, opts.effort ?? null) ?? 'none',
+        } : {}),
         // Install while the thread is created/resumed: a later switch to Auto
         // changes the turn reviewer without rebuilding this thread config.
         ...nativeContinuationConfig,
@@ -7562,7 +7580,7 @@ assertRouteCurrent();
           mode: 'plan',
           settings: {
             model: mutableModel,
-            reasoning_effort: clampEffortForCodex(mutableModel, mutableEffort) ?? null,
+            reasoning_effort: currentWireEffort() ?? null,
             developer_instructions: null,
           },
         };
@@ -7573,7 +7591,7 @@ assertRouteCurrent();
           mode: 'default',
           settings: {
             model: mutableModel,
-            reasoning_effort: clampEffortForCodex(mutableModel, mutableEffort) ?? null,
+            reasoning_effort: currentWireEffort() ?? null,
             developer_instructions: developerInstructions,
           },
         };
@@ -7780,7 +7798,7 @@ assertRouteCurrent();
         ...(smartSubagentRoutes
           ? {
               smartSubagentRoutes,
-              ...(hasSelectedEffort ? { reasoningEffort: mutableEffort } : {}),
+              ...(hasSelectedEffort ? { reasoningEffort: mutableEffort ?? undefined } : {}),
             }
           : {}),
       });
@@ -7938,11 +7956,22 @@ assertRouteCurrent();
       eventQueue.push({ type: 'text', data: { code, text: message, isFinal: true }, standaloneText: true, source: 'codex' });
     };
 
+    let appliedHostedStartupSelection: AppliedRemoteRuntimeSelection | undefined;
+    const captureHostedStartupSelection = (reply: ThreadStartResponse | ThreadResumeResponse) => {
+      if (!opts.confirmHostedRuntimeSelection) return;
+      appliedHostedStartupSelection = reply.modelProvider && (!threadModelProvider || reply.modelProvider === threadModelProvider)
+        ? readNativeRuntimeSelection(reply.model, reply.reasoningEffort, reply.serviceTier)
+        : undefined;
+      if (appliedHostedStartupSelection) {
+        mutableModel = appliedHostedStartupSelection.model;
+        mutableEffort = appliedHostedStartupSelection.effort;
+        hasSelectedEffort = mutableEffort !== null;
+      }
+    };
     /**
      * Start a replacement thread after the exact provider proof that the
-     * persisted thread has no rollout. This is intentionally narrower than a
-     * generic resume retry: historical threads must continue to resume, while
-     * a thread/start id created before its first accepted turn is not resumable.
+     * persisted thread has no rollout. A thread/start id created before its
+     * first accepted turn is not resumable.
      */
     const startFreshThread = async (): Promise<void> => {
       const params: ThreadStartParams = {
@@ -7982,6 +8011,7 @@ assertRouteCurrent();
         mutableModel = resp.model;
         mutableCatalogModel = resp.model;
       }
+      captureHostedStartupSelection(resp);
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
       refreshCodexAutoReviewerRoute(threadId);
@@ -8030,6 +8060,52 @@ assertRouteCurrent();
      * 返回本次入队任务的 promise；队列本身恢复后续任务，不吞必须执行的失败。
      */
     let settingsUpdateChain: Promise<void> = Promise.resolve();
+    let hostedSettingsConfirmation: ((threadId: string, settings: ThreadSettings | undefined) => void) | undefined;
+    let unconfirmedHostedSettingsWrite = false;
+    const applyHostedThreadSettings = (patch: Omit<ThreadSettingsUpdateParams, 'threadId'>) => {
+      const operation = settingsUpdateChain.then(async () => {
+        const selectedThread = threadId;
+        if (!selectedThread || closed || !codexThreadModelProviderId || unconfirmedHostedSettingsWrite
+          || isTurnStartPending || handle.isTurnRunning?.()) {
+          throw new Error('Codex cannot confirm settings on the current native thread');
+        }
+        const nativeProvider = codexThreadModelProviderId;
+        const confirmation = Promise.withResolvers<ThreadSettings | undefined>();
+        let rejectedTier = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await host.request<ThreadSettingsUpdateResponse>(Method.ThreadSettingsUpdate, { threadId: selectedThread, ...patch }, {
+            timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+            beforeDispatch: () => {
+              assertCurrentHost('hosted thread/settings/update');
+              if (closed || threadId !== selectedThread) throw new Error('Codex native thread changed');
+              hostedSettingsConfirmation = (id, settings) => {
+                if (id !== selectedThread) return;
+                if (!settings) rejectedTier = true;
+                confirmation.resolve(settings);
+              };
+            },
+          });
+          // The RPC acknowledges submission. Only the native thread snapshot
+          // proves application. Older engines may ACK without emitting one.
+          timer = setTimeout(() => confirmation.resolve(undefined), 2_000);
+          const settings = await confirmation.promise;
+          assertCurrentHost('hosted thread/settings/updated');
+          const applied = settings?.modelProvider === nativeProvider && nativeProvider === codexThreadModelProviderId
+            ? readNativeRuntimeSelection(settings.model, settings.effort, settings.serviceTier)
+            : undefined;
+          if (!applied || rejectedTier || closed || threadId !== selectedThread || isTurnStartPending || handle.isTurnRunning?.()) {
+            throw new Error('Codex did not confirm the requested native settings');
+          }
+          return applied;
+        } finally {
+          hostedSettingsConfirmation = undefined;
+          clearTimeout(timer);
+        }
+      });
+      settingsUpdateChain = operation.then(() => undefined, () => undefined);
+      return operation;
+    };
     const pushThreadSettings = (patch: Omit<ThreadSettingsUpdateParams, 'threadId'>, requireApplied = false): Promise<void> => {
       if (!threadId || closed) return Promise.resolve();
       const run = settingsUpdateChain.then(async () => {
@@ -8037,6 +8113,9 @@ assertRouteCurrent();
         if (skipIfStaleHost('thread/settings/update')) return;
         try {
           const effectivePatch = opts.fastModePolicy?.isAllowed() === false ? { ...patch, serviceTier: null } : patch;
+          // This ACK-only legacy write may still emit an untagged notification.
+          // Future confirmed changes must use a fresh native thread binding.
+          if (hosted) unconfirmedHostedSettingsWrite = true;
           await host.request<ThreadSettingsUpdateResponse>(Method.ThreadSettingsUpdate, { threadId, ...effectivePatch });
         } catch (e) {
           const mustApplyNative = requireApplied && !hostUsesCodexProxy;
@@ -8198,6 +8277,7 @@ assertRouteCurrent();
           }
         }
         threadId = resp.thread.id;
+        captureHostedStartupSelection(resp);
         await recordNativeThreadLocation(resp.thread);
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         refreshCodexAutoReviewerRoute(threadId);
@@ -14361,6 +14441,7 @@ assertRouteCurrent();
         // 时 server 会把它降级, 这里第一时间感知, getFastMode() 立刻反映正确值, 不必等
         // 某个 turn 的响应推断。通知恒带完整 ThreadSettings, 故 serviceTier 总是 present。
         const s = params.threadSettings;
+        hostedSettingsConfirmation?.(params.threadId, s);
         const before = serviceTierState.value ?? null;
         const beforeModel = mutableModel;
         serviceTierState.value = normalizeServiceTier(s.serviceTier) ?? null;
@@ -14417,6 +14498,11 @@ assertRouteCurrent();
         log.warn('Codex Guardian warning', { threadId: params.threadId, message: params.message });
       },
       warning: (params) => {
+        // App-server can keep the configured tier in its snapshot while
+        // explicitly dropping it from requests for an unsupported model.
+        if (params.threadId && /^Configured service tier .+ will be omitted from requests\.$/.test(params.message)) {
+          hostedSettingsConfirmation?.(params.threadId, undefined);
+        }
         if (params.message.startsWith(CODEX_HTTPS_FALLBACK_WARNING_PREFIX)) {
           log.info('codex fell back to HTTPS transport; reconnect deadline cleared', { threadId });
           clearReconnectStall();
@@ -14922,6 +15008,29 @@ assertRouteCurrent();
       get id() { return sdkSessionId ?? '<pending>'; },
       agentKind: 'codex',
       get model() { return mutableModel; },
+      get appliedHostedStartupSelection() { return appliedHostedStartupSelection; },
+      async applyHostedRuntimeSelection(model, { providerId, effort, fastMode }) {
+        if (reviewMode || manualCompact || (fastMode && opts.fastModePolicy?.isAllowed() === false)
+          || await modelSwitchRequiresRebuild(model, { providerId })) {
+          throw new Error('Codex cannot apply the selection on the current native thread');
+        }
+        const nativeEffort = effort === null ? undefined : clampEffortForCodex(model, effort);
+        if (effort !== null && nativeEffort !== effort) throw new Error('Codex cannot apply the requested effort');
+        const applied = await applyHostedThreadSettings({
+          model,
+          effort: nativeEffort ?? 'none',
+          serviceTier: fastMode === 'ultrafast' ? 'ultrafast' : fastMode ? 'fast' : null,
+        });
+        if (applied.effort === effort && applied.fastMode === fastMode) {
+          mutableCatalogModel = model;
+          mutableProviderId = providerId;
+          mutableModel = applied.model;
+          mutableEffort = applied.effort;
+          hasSelectedEffort = applied.effort !== null;
+          refreshCodexAutoReviewerRoute(threadId);
+        }
+        return applied;
+      },
       get codexProxyActive() { return hostUsesCodexProxy; },
       get codexHostKey() { return currentHostKey; },
       get codexThreadModelProviderId() { return codexThreadModelProviderId; },
@@ -15141,7 +15250,7 @@ assertRouteCurrent();
           threadId,
           input: turnInput,
           ...turnWorkspaceConfig,
-          effort: clampEffortForCodex(mutableModel, mutableEffort),
+          effort: currentWireEffort(),
           // 强制 reasoning summary='auto' — 不依赖用户 ~/.codex/config.toml 写没写
           // model_reasoning_summary, 让 thinking 文本在所有用户机器上一致流式出。
           // (v2.rs:5801-5803 turn/start 的 summary 会 override server config)
@@ -15580,7 +15689,7 @@ assertRouteCurrent();
               } else if (resumeServiceTierGeneration !== serviceTierMutationGeneration) {
                 void pushThreadSettings({ serviceTier: serviceTierState.value ?? null });
               }
-              turnParams.effort = clampEffortForCodex(mutableModel, mutableEffort);
+              turnParams.effort = currentWireEffort();
               if (mutableModel && mutableModel !== 'gpt-5') {
                 turnParams.model = mutableModel;
               } else {
@@ -15601,7 +15710,7 @@ assertRouteCurrent();
               if (turnParams.collaborationMode) {
                 turnParams.collaborationMode.settings.model = mutableModel;
                 turnParams.collaborationMode.settings.reasoning_effort =
-                  clampEffortForCodex(mutableModel, mutableEffort) ?? null;
+                  currentWireEffort() ?? null;
               }
               workspacePermissionProfileActive = 'permissions' in turnThreadWorkspaceConfig;
               workspacePermissionProfileFingerprint = workspacePermissionProfileActive
@@ -16128,7 +16237,10 @@ assertRouteCurrent();
         interactionResolver = resolver;
       },
 
-      requiresModelSwitchRebuild: modelSwitchRequiresRebuild,
+      async requiresModelSwitchRebuild(model, target?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes }) {
+        return (target?.remoteRuntimeAxes !== undefined && unconfirmedHostedSettingsWrite)
+          || modelSwitchRequiresRebuild(model, target);
+      },
 
       // ── Phase 3: 运行时切换 (下一 turn 才生效, 内部已是 mutable 闭包) ──
       async setModel(

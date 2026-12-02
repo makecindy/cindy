@@ -66,7 +66,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
@@ -168,6 +168,7 @@ const MAX_REMEMBERED_CALLS = 256;
 export type PluginEngineHostedStartInput = Omit<HostedStartInput, 'kind'>;
 
 export interface HostedStartInput {
+  confirmRuntimeSelection?: true;
   /** Host-derived path, scoped to controller/relay/application; never from wire. */
   localApplicationStorage?: string;
   groupProviderId?: string;
@@ -797,19 +798,31 @@ function describeHandle(handle: AgentSessionHandle, shadowDir: string, mirrorRoo
 
 export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const now = deps.now ?? Date.now;
-  async function confirmRuntimeSelection(run: Run, handle: AgentSessionHandle, requestedModel: string,
+  function snapshotAppliedSelection(handle: AgentSessionHandle): AppliedRemoteRuntimeSelection {
+    return { model: handle.model, effort: handle.getEffort?.() || null, fastMode: handle.getFastMode?.() ?? false };
+  }
+  async function applyNativeRuntimeSelection(handle: AgentSessionHandle, model: string, providerId: string,
+    axes: NonNullable<ReturnType<typeof readRemoteRuntimeAxes>>) {
+    try {
+      return await handle.applyHostedRuntimeSelection?.(model, { ...axes, providerId });
+    } catch {
+      fail('REMOTE_AGENT_RUNTIME_UNCONFIRMED', 'The execution computer could not apply the requested runtime settings.');
+    }
+  }
+  async function confirmRuntimeSelection(run: Run, handle: AgentSessionHandle,
+    applied: AppliedRemoteRuntimeSelection | undefined, requestedModel: string,
     providerId: string | undefined, runtimeAxes: NonNullable<ReturnType<typeof readRemoteRuntimeAxes>>,
     deviceId: string | null | undefined) {
-    const model = handle.model;
-    const effort = handle.getEffort?.() ?? null;
-    const fastMode = handle.getFastMode?.() ?? false;
+    const { model, effort, fastMode } = applied ?? {};
     if (!model || !providerId || !deviceId || effort !== runtimeAxes.effort || fastMode !== runtimeAxes.fastMode) {
       fail('REMOTE_AGENT_PROVIDER_NOT_ALLOWED', 'The execution computer did not apply the requested runtime settings.');
     }
+    const state = snapshotAppliedSelection(handle);
     const selected = await deps.providerAccess?.resolve(builtinKindOf(run.kind), requestedModel,
       providerId, run.controller, run.sessionId, { runtimeAxes: { effort, fastMode }, actualModel: model });
     if (selected !== providerId || run.ownerRoute?.currentProvider() !== providerId || run.closing || run.handle !== handle ||
-        handle.model !== model || (handle.getEffort?.() ?? null) !== effort || (handle.getFastMode?.() ?? false) !== fastMode ||
+        handle.model !== model || (handle.getEffort?.() || null) !== state.effort ||
+        (effort !== null && state.effort !== effort) || (handle.getFastMode?.() ?? false) !== fastMode ||
         deps.runtimeSelectionDeviceId?.() !== deviceId || !deps.isOwnerCurrent(run.owner) ||
         !deps.isControllerAuthorized(run.controller) || !deps.providerAccess?.isAllowed(providerId, run.controller, requestedModel, run.sessionId)) {
       fail('REMOTE_AGENT_PROVIDER_NOT_ALLOWED', 'The execution computer could not confirm the requested model and source.');
@@ -2021,6 +2034,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       const handle = await timing.measure('agent-session', () =>
         startHostedRun(run, {
+          ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
           ...(run.groupProviderId ? { groupProviderId: run.groupProviderId } : {}),
           requireGroupFastPolicy: payload.groupAssigned === true || !!payload.relay
             || !!deps.directGuestExecution?.sessionDelegated(run.controller, payload.sessionId),
@@ -2075,9 +2089,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       run.runtimeSelectionPending = runtimeAxes !== undefined;
       run.handle = handle;
-      const runtimeSelectionReceipt = runtimeAxes
-        ? await confirmRuntimeSelection(run, handle, payload.options.model, run.providerId, runtimeAxes, runtimeDeviceId)
-        : undefined;
+      let runtimeSelectionReceipt;
+      if (runtimeAxes && run.providerId) {
+        const applied = run.kind === 'codex'
+          ? handle.appliedHostedStartupSelection
+          : run.kind === 'claude-code'
+            ? await applyNativeRuntimeSelection(handle, payload.options.model, run.providerId, runtimeAxes)
+            : snapshotAppliedSelection(handle);
+        runtimeSelectionReceipt = await confirmRuntimeSelection(
+          run, handle, applied, payload.options.model, run.providerId, runtimeAxes, runtimeDeviceId,
+        );
+      }
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
       if (run.trust === 'guest' || run.forkWorkspaceIds.length) {
         await timing.measure('session-registration', () =>
@@ -3393,11 +3415,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const runtimeDeviceId = runtimeAxes ? deps.runtimeSelectionDeviceId?.() : undefined;
         runtimeSelectionMutated = method === 'setModel' && runtimeAxes !== undefined;
         if (runtimeSelectionMutated) run.runtimeSelectionPending = true;
-        value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
         if (method === 'setModel' && runtimeAxes) {
-          if (runtimeAxes.effort !== null) await handle.setEffort?.(runtimeAxes.effort);
-          await handle.setFastMode?.(runtimeAxes.fastMode);
-          value = await confirmRuntimeSelection(run, handle, String(args[0]), nextProviderId, runtimeAxes, runtimeDeviceId);
+          if (!nextProviderId) failProviderNotAllowed();
+          const model = String(args[0]);
+          let applied;
+          if (run.kind === 'claude-code' || run.kind === 'codex') {
+            applied = await applyNativeRuntimeSelection(handle, model, nextProviderId, runtimeAxes);
+          } else {
+            await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
+            if (runtimeAxes.effort !== null) await handle.setEffort?.(runtimeAxes.effort);
+            await handle.setFastMode?.(runtimeAxes.fastMode);
+            applied = snapshotAppliedSelection(handle);
+          }
+          value = await confirmRuntimeSelection(run, handle, applied, model, nextProviderId, runtimeAxes, runtimeDeviceId);
+        } else {
+          value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
         }
         if (method === 'send') run.terminalOwnership?.acceptSend(callId);
       } catch (error) {

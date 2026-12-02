@@ -2141,7 +2141,14 @@ export interface RemoteRuntimeAxes {
   fastMode: boolean | 'ultrafast';
 }
 
+/** Engine-owned result of this operation, independent of optimistic session state. */
+export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
+  model: string;
+}
+
 export interface StartSessionOptions {
+  /** Execution-side opt-in to collecting native evidence for the initial thread. */
+  confirmHostedRuntimeSelection?: true;
   requireRemoteRuntimeSelection?: true;
   remoteRuntimeWireModelId?: string;
   /** Host-owned task instructions, appended after the native fixed prompt. */
@@ -2721,6 +2728,12 @@ export interface AgentMcpServerToolsReport {
 }
 
 export interface AgentSessionHandle {
+  /** Native startup reply for a hosted selection that requested confirmation. */
+  readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
+  /** Apply and confirm the complete configuration on the current native session. */
+  applyHostedRuntimeSelection?(
+    model: string, options: RemoteRuntimeAxes & { providerId: string },
+  ): Promise<AppliedRemoteRuntimeSelection>;
   /** The sharing computer confirmed that it reclaimed this idle native run. */
   hasReclaimedSharedRun?(): boolean;
   /** Canonical physical Skill identities frozen at native runtime startup. */

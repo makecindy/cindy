@@ -1950,7 +1950,8 @@ function installFakeHost(
     ...(opts.codexHome ? { codexHome: opts.codexHome } : {}),
   }));
   let threadHandlers: LooseThreadEventHandlers | null = null;
-  const request = vi.fn(async (method: string, params: unknown): Promise<unknown> => {
+  const request = vi.fn(async (method: string, params: unknown, options?: { beforeDispatch?: () => void }): Promise<unknown> => {
+    if (method === Method.ThreadSettingsUpdate) options?.beforeDispatch?.();
     if (requestImpl) {
       const response = await requestImpl(method, params);
       if (response !== undefined) return response;
@@ -7651,6 +7652,74 @@ describe('CodexAgent fast mode service tier', () => {
       expect.objectContaining({ inputTokens: 20, outputTokens: 10, priceVariant: 'standard' }),
     ]);
     await handle.close();
+  });
+});
+
+describe('hosted Codex native runtime confirmation', () => {
+  // Unit regression for #14827. The production adapter must use the reply to
+  // this particular start/resume, including its model and explicitly disabled Fast.
+  it.each([Method.ThreadStart, Method.ThreadResume])('reports the applied model from %s', async nativeMethod => {
+    const agent = new CodexAgent(createDeps());
+    const threadId = '11111111-1111-4111-8111-111111111111';
+    const host = installFakeHost(agent, (method) => method === nativeMethod ? {
+      thread: { id: threadId }, model: 'gpt-5.4-wire', modelProvider: 'openai',
+      cwd: '/repo', reasoningEffort: 'high', serviceTier: null,
+    } : undefined);
+    const handle = await agent.startSession({
+      workingDir: '/repo', model: 'gpt-5.4', effort: 'high', fastMode: false,
+      confirmHostedRuntimeSelection: true,
+      ...(nativeMethod === Method.ThreadResume ? { resumeSessionId: threadId } : {}),
+    });
+    try {
+      expect(host.request.mock.calls.find(([method]) => method === nativeMethod)?.[1])
+        .toMatchObject({ model: 'gpt-5.4', config: { model_reasoning_effort: 'high' } });
+      expect(handle.appliedHostedStartupSelection).toEqual({ model: 'gpt-5.4-wire', effort: 'high', fastMode: false });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  // Unit regression for #14827. A rejected native Fast mutation used to leave
+  // the optimistic getter enabled. The same update must still work on success.
+  it.each(['refused', 'applied', 'ack only', 'tier omitted'])('checks a hosted Fast update with native result %s', async result => {
+    const agent = new CodexAgent(createDeps());
+    const settings = { model: 'gpt-5.4', modelProvider: 'openai', effort: 'high', serviceTier: 'priority' };
+    const host = installFakeHost(agent, (method) => {
+      if (method !== Method.ThreadSettingsUpdate) return undefined;
+      if (result === 'refused') throw new Error('native Fast update refused');
+      if (result === 'ack only') return {};
+      if (result === 'tier omitted') {
+        host.getThreadHandlers()!.warning!({ threadId: 'start-thread-id',
+          message: 'Configured service tier priority is not advertised as supported for model gpt-5.4 and will be omitted from requests.' });
+      }
+      host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'another-thread', threadSettings: { ...settings, serviceTier: null } });
+      host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'start-thread-id', threadSettings: settings });
+      return {};
+    });
+    const handle = await agent.startSession({ workingDir: '/repo', model: 'gpt-5.4', effort: 'high', fastMode: false });
+    try {
+      if (result === 'ack only') {
+        // A snapshot seen before dispatch cannot confirm this new write.
+        host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'start-thread-id', threadSettings: settings });
+        vi.useFakeTimers();
+      }
+      const operation = handle.applyHostedRuntimeSelection!('gpt-5.4', { providerId: 'fp', effort: 'high', fastMode: true });
+      if (result === 'applied') {
+        await expect(operation).resolves.toEqual({ model: 'gpt-5.4', effort: 'high', fastMode: true });
+      } else if (result === 'refused') {
+        await expect(operation).rejects.toThrow('native Fast update refused');
+        expect(handle.getFastMode?.()).toBe(false);
+      } else {
+        const rejected = expect(operation).rejects.toThrow('Codex did not confirm');
+        if (result === 'ack only') await vi.advanceTimersByTimeAsync(2_000);
+        await rejected;
+      }
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadSettingsUpdate).map(([, params]) => params))
+        .toEqual([{ threadId: 'start-thread-id', model: 'gpt-5.4', effort: 'high', serviceTier: 'fast' }]);
+    } finally {
+      if (result === 'ack only') vi.useRealTimers();
+      await handle.close();
+    }
   });
 });
 

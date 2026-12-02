@@ -288,6 +288,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return {
         ...handle,
         get model() { return model; },
+        get appliedHostedStartupSelection() { return { model, effort: effort ?? null, fastMode }; },
+        async applyHostedRuntimeSelection(newModel, settings) {
+          await this.setModel(newModel);
+          if (runtimeCase === 'native Fast rejected') throw new Error('Fixture native Fast update refused');
+          if (settings.effort !== null) await this.setEffort(runtimeCase === 'native effort downgraded' ? 'high' : settings.effort);
+          await this.setFastMode(settings.fastMode);
+          return { model, effort: effort ?? null, fastMode };
+        },
         async setModel(newModel) { model = appliedModel(newModel); changeAfterApply(newModel); },
         async setEffort(value) { effort = value; },
         async setFastMode(value) { fastMode = executorRejectsFast ? false : value; },
@@ -1164,6 +1172,7 @@ setInterval(() => {}, 1000);
     for (const [boundary, scenario] of [
       ['live', 'verified alias'], ['cold', 'verified alias'],
       ['live', 'wrong model'], ['cold', 'wrong model'],
+      ['live', 'native effort downgraded'], ['live', 'native Fast rejected'],
       ['live', 'source revoked after apply'], ['cold', 'Fast withdrawn after apply'],
       ['live', 'wrong receipt device'], ['cold', 'wrong receipt device'],
     ]) {
@@ -1176,7 +1185,7 @@ setInterval(() => {}, 1000);
       if (boundary === 'cold') await maker.closeSession(id);
       runtimeCase = scenario;
       runtimeReceipts.length = 0;
-      const requested = { effort: 'low', fastMode: scenario === 'Fast withdrawn after apply' };
+      const requested = { effort: 'low', fastMode: scenario === 'Fast withdrawn after apply' || scenario === 'native Fast rejected' };
       await call('maker:set-model', id, selectionModel, 'remote-provider', undefined, requested);
       const sent = remoteSends.length;
       await queue.enqueue(id, { clientId: 'runtime-receipt', text: 'Use only a confirmed selection' }, undefined, {});
