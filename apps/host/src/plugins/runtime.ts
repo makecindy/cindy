@@ -502,6 +502,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     broadcastGhostWindowPush: (channel, payload, stamp) => {
       if (current() && (!stamp || stampCurrent(stamp))) publish(channel, payload);
     },
+    warmNodeWorker: ghost => node.warmOnDemand(ghost),
     modelRouteSources: options.modelRouteSources,
     log,
   });

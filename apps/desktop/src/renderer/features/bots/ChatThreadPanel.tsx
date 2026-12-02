@@ -1,5 +1,5 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { extractOwnRecentBotGroupMentions, interleaveBotGroupWork, mergeBotGroupMentionRecency, type BotGroupMentionRecency } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, extractOwnRecentBotGroupMentions, interleaveBotGroupWork, mergeBotGroupMentionRecency, type BotGroupMentionRecency } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
@@ -561,7 +561,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
 
   const members = group.members;
   const mentionLabels = useMemo(
-    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name])],
+    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])],
     [members, t],
   );
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);
@@ -715,22 +715,23 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   };
 
   // Follow new replies while the reader is at the bottom, including content that grows later.
+  const { pinToBottom } = processScroll;
   const lastKey = replyRows[replyRows.length - 1]?.id ?? '';
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (element && stickToBottomRef.current) element.scrollTop = element.scrollHeight;
-  }, [lastKey, replyRows.length, root]);
+    if (element && stickToBottomRef.current) pinToBottom(element);
+  }, [lastKey, replyRows.length, root, pinToBottom]);
   useEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!scroller || !content || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) scroller.scrollTop = scroller.scrollHeight;
+      if (stickToBottomRef.current) pinToBottom(scroller);
     });
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, []);
+  }, [pinToBottom]);
 
   const renderRow = (message: BotGroupTimelineMessage, continued: boolean) => {
     const member = message.authorBotId ? memberById.get(message.authorBotId) : undefined;
@@ -860,8 +861,15 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               }} />
           </div>
         </div>
-        {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="100%"
-          getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 400} /> : <>
+        {sharing ? (
+          <div className="shrink-0 pb-5">
+            <ShareSelectionBar sessionId={shareScope} barWidth="100%"
+              getContentWidth={() => {
+                const article = contentRef.current?.querySelector('article');
+                return article?.parentElement?.getBoundingClientRect().width ?? article?.getBoundingClientRect().width ?? 400;
+              }} />
+          </div>
+        ) : <>
           {error && <div role="alert" className="flex items-center gap-2 px-4 pt-3 text-13 text-[var(--error-fg)]">
             <span className="min-w-0 flex-1">{error}</span>
             <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>{t('commonUi.retry')}</Button>

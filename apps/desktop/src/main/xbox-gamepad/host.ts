@@ -13,6 +13,8 @@ const log = createLogger('xbox-gamepad-host');
 
 const MAC_HELPER_SOURCE = path.join('native', 'xbox-gamepad', 'macos-xbox-gamepad-helper.swift');
 const MAC_HELPER_RESOURCE = path.join('tools', 'xbox-gamepad', 'cindy-macos-xbox-gamepad-helper');
+const LINUX_HELPER_SOURCE = path.join('native', 'xbox-gamepad', 'linux-xbox-gamepad-helper.c');
+const LINUX_HELPER_RESOURCE = path.join('tools', 'xbox-gamepad', 'cindy-linux-xbox-gamepad-helper');
 
 /** Skip recompiling the same broken helper source on every 2s probe. */
 let failedHelperSourceMtime = 0;
@@ -221,7 +223,63 @@ function defaultSpawnHelper(command: string): ChildProcessWithoutNullStreams {
 export async function resolveXboxGamepadHelperPath(platform = process.platform): Promise<string> {
   if (platform === 'darwin') return resolveMacHelperPath();
   if (platform === 'win32') return resolveWindowsInputHelper('gamepad');
+  if (platform === 'linux') return resolveLinuxHelperPath();
   throw new Error(`Xbox gamepad helper is not available on ${platform}`);
+}
+
+async function resolveLinuxHelperPath(): Promise<string> {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, LINUX_HELPER_RESOURCE);
+  }
+  const source = resolveLinuxHelperSource();
+  const binary = path.join(
+    app.getPath('userData'),
+    'xbox-gamepad',
+    'cindy-linux-xbox-gamepad-helper',
+  );
+  let sourceStat: fs.Stats;
+  try {
+    sourceStat = await fs.promises.stat(source);
+  } catch {
+    throw new Error(`Linux Xbox gamepad helper source missing at ${source}`);
+  }
+  const sourceMtime = sourceStat.mtimeMs;
+  try {
+    const binStat = await fs.promises.stat(binary);
+    if (binStat.mtimeMs >= sourceMtime) {
+      failedHelperSourceMtime = 0;
+      return binary;
+    }
+  } catch {
+    /* not built yet */
+  }
+  if (failedHelperSourceMtime === sourceMtime) {
+    throw new Error('Linux Xbox gamepad helper compile failed; waiting for source change');
+  }
+  await fs.promises.mkdir(path.dirname(binary), { recursive: true });
+  const temp = `${binary}.${process.pid}.tmp`;
+  try {
+    await execFilePromise(
+      'cc',
+      ['-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', source, '-lm', '-o', temp],
+      { timeout: 30_000 },
+    );
+    await fs.promises.chmod(temp, 0o755);
+    await fs.promises.rename(temp, binary);
+  } catch (error) {
+    await fs.promises.rm(temp, { force: true }).catch(() => {});
+    failedHelperSourceMtime = sourceMtime;
+    throw error;
+  }
+  failedHelperSourceMtime = 0;
+  log.info('built Linux Xbox gamepad helper', { path: binary });
+  return binary;
+}
+
+function resolveLinuxHelperSource(): string {
+  const fromApp = path.join(app.getAppPath(), LINUX_HELPER_SOURCE);
+  if (fs.existsSync(fromApp)) return fromApp;
+  return path.join(__dirname, '..', '..', LINUX_HELPER_SOURCE);
 }
 
 async function resolveMacHelperPath(): Promise<string> {

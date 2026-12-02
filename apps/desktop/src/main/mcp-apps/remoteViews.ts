@@ -2,12 +2,13 @@ import { confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation, McpAppWin
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { McpAppSdkCache } from '../../shared/mcpApps.js';
+import { MCP_APP_CINDY_LINKS, McpAppSdkCache } from '../../shared/mcpApps.js';
 import type { McpAppSandboxView } from '../../shared/mcpApps.js';
 import { isMcpAppLinkAuthorizationCurrent } from '../../shared/mcpApps.js';
 import { MCP_APPS_MAX_BYTES, MCP_APPS_MAX_REMOTE_BYTES, safeAppLink } from './protocol.js';
 import { mcpAppOperationSchema } from './operations.js';
 import { assertMcpAppDocumentCaller, mountRemoteAppDocument, unmountRemoteAppDocument } from './sandboxProtocol.js';
+import type { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 
 const id = z.string().min(1).max(256);
 const documentSchema = z.object({
@@ -33,6 +34,7 @@ interface RemoteViewDeps {
   closeEpoch(deviceId: string): number;
   invoke(deviceId: string, sessionId: string, input: Record<string, unknown>, preSend: () => void, options?: { noResultCache?: boolean }): Promise<unknown>;
   openLink(url: string): Promise<void>;
+  cindyLinks?: { parse: typeof parseMcpAppCindyLink; open: typeof openMcpAppCindyLink };
 }
 interface Opening {
   owner: object; caller: string; deviceId: string; sessionId: string; openId?: string;
@@ -145,7 +147,8 @@ export class RemoteMcpAppViews {
         this.assertLink(entry);
         if (entry.cancelled || this.deps.owner() !== owner) throw new Error('MCP_APP_OPEN_CANCELLED');
       };
-      const document = await this.sdkCache.open(owner, deviceId, { ...input, openId: entry.remoteOpenId }, async request => {
+      const context = { ...input.context, [MCP_APP_CINDY_LINKS]: this.deps.cindyLinks && !isSharedTaskPeer(deviceId) ? true : undefined };
+      const document = await this.sdkCache.open(owner, deviceId, { ...input, context, openId: entry.remoteOpenId }, async request => {
         const opening = request.op === 'open' || request.op === 'open-session';
         const raw = await this.call(entry, request, opening ? assertCurrent : undefined);
         if (!opening) {
@@ -197,10 +200,13 @@ export class RemoteMcpAppViews {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES) throw new Error('MCP_APP_INVALID_REQUEST');
     const value = raw as Record<string, unknown>;
+    const cindy = isSharedTaskPeer(view.deviceId) ? undefined : this.deps.cindyLinks;
     if (value.op === 'open-link') {
       if (view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
-      if (typeof value.linkId !== 'string' || typeof value.url !== 'string' ||
-          view.links.get(value.linkId) !== safeAppLink(value.url)) throw new Error('MCP_APP_INVALID_LINK');
+      if (typeof value.linkId !== 'string' || typeof value.url !== 'string') throw new Error('MCP_APP_INVALID_LINK');
+      const target = cindy?.parse(value.url);
+      const url = target?.url ?? safeAppLink(value.url);
+      if (view.links.get(value.linkId) !== url) throw new Error('MCP_APP_INVALID_LINK');
       view.links.delete(value.linkId);
       const linkEpoch = view.linkEpoch;
       const requestedAt = performance.now();
@@ -210,7 +216,8 @@ export class RemoteMcpAppViews {
       if (view.linkEpoch !== linkEpoch) throw new Error('MCP_APP_DOCUMENT_CHANGED');
       if (!isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt))
         throw new Error('MCP_APP_LINK_NOT_AUTHORIZED');
-      await this.deps.openLink(safeAppLink(value.url));
+      if (target && cindy) cindy.open(target, view.deviceId);
+      else await this.deps.openLink(url);
       return {};
     }
     const parsed = mcpAppOperationSchema.safeParse({ ...value, viewId: view.localId });
@@ -232,7 +239,7 @@ export class RemoteMcpAppViews {
       for (const event of result) {
         if (event?.openLink && typeof event.openLink.id === 'string' && typeof event.openLink.url === 'string') {
           if (view.links.size >= 256 && !view.links.has(event.openLink.id)) throw new Error('MCP_APP_BACKPRESSURE');
-          view.links.set(event.openLink.id, safeAppLink(event.openLink.url));
+          view.links.set(event.openLink.id, cindy?.parse(event.openLink.url)?.url ?? safeAppLink(event.openLink.url));
         }
       }
     }
