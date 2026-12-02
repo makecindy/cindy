@@ -648,6 +648,32 @@ describe('AcpSession turns', () => {
     await session.close();
   });
 
+  // Tier 1, unit. 2026-12-01 Slack report: agy answered an unlicensed Google account (#3501) with a
+  // lone warning reply, so Cindy settled it as a normal answer with no account guidance and no pool
+  // cooling. The bare warning now fails the turn as an account error; a reply that only quotes the
+  // warning (an agent explaining the error) still settles as an answer.
+  const LICENSE_WARNING = '⚠ You do not have a valid license of this product. Please contact your administrator '
+    + 'to request a license. If you are not an enterprise user and believe you are receiving this message as an '
+    + 'error, please try using the latest version and logging in again. (#3501)';
+  it.each([
+    ['the warning alone', LICENSE_WARNING, 'error'],
+    ['a reply quoting it', `Google returned:\n${LICENSE_WARNING}`, 'done'],
+  ] as const)('treats an Antigravity license warning as an account failure (%s)', async (_label, text, terminal) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminal));
+    if (terminal === 'error') {
+      expect(events.at(-1)?.data).toMatchObject({
+        isTerminal: true, reason: 'acp-auth-required', message: 'The Google account has no valid license for this product.',
+      });
+    }
+    await session.close();
+  });
+
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);

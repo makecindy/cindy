@@ -171,6 +171,12 @@ export class AcpUpdateTranslator {
     return /^⚠\uFE0F?\s+Verification Required$/.test((this.segmentText || this.lastText).trim());
   }
 
+  /** Antigravity answers a Google account without a product license with this lone warning (Google #3501). */
+  licenseWarning(): boolean {
+    const text = (this.segmentText || this.lastText).trim();
+    return text.length <= 1000 && /^⚠\uFE0F?\s+You do not have a valid license\b[\s\S]*\(#3501\)$/.test(text);
+  }
+
   finishVerificationWarning(): AgentEvent[] {
     const events = this.flushPending();
     this.lastText = '';
