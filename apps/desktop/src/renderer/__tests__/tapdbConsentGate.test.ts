@@ -27,7 +27,13 @@ const tapdb = vi.hoisted(() => ({
   optOutTracking: vi.fn(),
 }));
 
-const billingSdk = vi.hoisted(() => ({ setUser: vi.fn(), logout: vi.fn(), setSuperProperties: vi.fn() }));
+const billingSdk = vi.hoisted(() => ({
+  login: vi.fn(),
+  track: vi.fn<(event: string, properties: object, time: undefined, onSuccess: () => void) => void>(),
+  deviceUpdate: vi.fn(),
+  logout: vi.fn(),
+  setSuperProperties: vi.fn(),
+}));
 const workingStore = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   let snapshot: ReadonlyMap<string, { isRunning: boolean }> = new Map();
@@ -271,7 +277,7 @@ describe('TapDB consent gate', () => {
     client.registerTapdbChargeAliasForCheckout();
 
     expect(tapdb.init).not.toHaveBeenCalled();
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
   });
 
   it('initializes as soon as the user consents without registering the payment alias', async () => {
@@ -287,9 +293,9 @@ describe('TapDB consent gate', () => {
     settingsListener?.(ALLOWED);
 
     expect(tapdb.init).toHaveBeenCalledTimes(1);
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
     client.registerTapdbChargeAliasForCheckout();
-    expect(billingSdk.setUser).toHaveBeenCalledWith('pay1_' + '1'.repeat(48));
+    expect(billingSdk.login).toHaveBeenCalledWith('pay1_' + '1'.repeat(48));
   });
 
   it('clears the legacy account before the first device event and never substitutes an account ID for a missing charge alias', async () => {
@@ -302,12 +308,13 @@ describe('TapDB consent gate', () => {
     expect(tapdb.logout.mock.invocationCallOrder[0]).toBeLessThan(tapdb.track.mock.invocationCallOrder[0]!);
     authListener?.({ isAuthenticated: true, user: { id: 'legacy-member' } });
     fireWindowEvent('focus');
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
   });
 
   // unit · 2026-12-02 回归:登录/启动即用 pay1_ 登录,TapDB 每日活跃把每个账号多算一人。
-  // TapDB 只要求 charge 的 user_id 曾登录过一次,所以只在发起结算时登记,并跨重启去重。
-  it('registers the payment alias once at checkout, never on login, and remembers it across restarts', async () => {
+  // 评审回归:结算请求失败时提前写入去重记录,之后的结算一直跳过 user_login。
+  it('retries unconfirmed payment registration at checkout and remembers success across restarts', async () => {
+    const time = vi.spyOn(performance, 'now').mockReturnValue(0);
     installElectronApi(ALLOWED);
     let client = await importClient();
     client.initTapdb(authObserver);
@@ -318,23 +325,32 @@ describe('TapDB consent gate', () => {
     authListener?.({ isAuthenticated: true, user });
     fireWindowEvent('focus');
     expect(tapdb.setUser.mock.calls).toEqual([[usage]]);
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
 
     client.registerTapdbChargeAliasForCheckout();
     client.registerTapdbChargeAliasForCheckout();
-    expect(billingSdk.setUser.mock.calls).toEqual([[payment]]);
+    expect(window.localStorage.getItem('cindy_tapdb_billing_registered_v1')).toBeNull();
+    expect(billingSdk.login.mock.calls).toEqual([[payment]]);
     expect(tapdb.initInstance).toHaveBeenCalledWith('billingRegistration', expect.objectContaining({
       persistenceEnabled: true, persistencePrefix: 'cindy_tapdb_billing_v1_', isInitDeviceLogin: false,
     }));
-    expect(billingSdk.logout.mock.invocationCallOrder.at(-1)).toBeGreaterThan(billingSdk.setUser.mock.invocationCallOrder.at(-1)!);
+    expect(billingSdk.track).toHaveBeenCalledExactlyOnceWith('user_login', {}, undefined, expect.any(Function));
+    expect(billingSdk.logout.mock.invocationCallOrder[0]).toBeGreaterThan(billingSdk.track.mock.invocationCallOrder[0]!);
 
-    // 重启后再次结算:本机已登记过,不再产生 user_login。
+    time.mockReturnValue(60_000);
+    client.registerTapdbChargeAliasForCheckout();
+    expect(billingSdk.login.mock.calls).toEqual([[payment], [payment]]);
+    const [, , , confirmRegistration] = billingSdk.track.mock.calls[1]!;
+    confirmRegistration();
+    expect(window.localStorage.getItem('cindy_tapdb_billing_registered_v1')).toBe(JSON.stringify([payment]));
+
+    // 重启后再次结算:登录事件已有成功响应,不再产生 user_login。
     authSeed = { isAuthenticated: true, user } as AuthState;
     client = await importClient();
     client.initTapdb(authObserver);
     await flush();
     client.registerTapdbChargeAliasForCheckout();
-    expect(billingSdk.setUser.mock.calls).toEqual([[payment]]);
+    expect(billingSdk.track).toHaveBeenCalledTimes(2);
   });
 
   it('opts out of tracking when the user turns the toggle off', async () => {
@@ -506,11 +522,11 @@ describe('TapDB consent gate', () => {
       throw new Error('localStorage unavailable');
     });
     settingsListener?.({ privacyConsentAccepted: true, analyticsEnabled: false, allowed: false });
-    billingSdk.setUser.mockClear();
+    billingSdk.login.mockClear();
 
     authListener?.({ isAuthenticated: true, user: { id: 'user-2', tapdbChargeAlias: 'pay1_' + '2'.repeat(48) } });
 
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
   });
 
   it('fails closed when the settings read rejects', async () => {
@@ -710,12 +726,12 @@ describe('engagement-driven activity reporting', () => {
     vi.setSystemTime(new Date(2026, 6, 28, 23, 59, 0));
     await initAllowed();
     tapdb.trackEvent.mockClear();
-    billingSdk.setUser.mockClear();
+    billingSdk.login.mockClear();
 
     vi.advanceTimersByTime(2 * 60 * 1000); // 23:59 → 次日 00:01,期间无交互
 
     expect(tapdb.trackEvent).not.toHaveBeenCalled();
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
   });
 
   it('uses a rolling working timer across midnight instead of firing at 00:00', async () => {
@@ -724,16 +740,16 @@ describe('engagement-driven activity reporting', () => {
     authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
     workingStore.setRunning(true);
     tapdb.trackEvent.mockClear();
-    billingSdk.setUser.mockClear();
+    billingSdk.login.mockClear();
 
     vi.advanceTimersByTime(2 * 60 * 1000); // 00:01
     workingStore.setRunning(true); // 0 点后的 progress notify 也不能绕过滚动窗口
     expect(tapdb.trackEvent).not.toHaveBeenCalled();
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(28 * 60 * 1000); // 00:29,距上次 app_start 30 分钟
     expect(tapdb.trackEvent).toHaveBeenCalledWith('cindy_desktop_page_view_v1', { cindy_activity_trigger: 'app_engaged' });
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
   });
 
   it('daily activity uses the device without registering the billing alias', async () => {
@@ -745,7 +761,7 @@ describe('engagement-driven activity reporting', () => {
     fireWindowEvent('pointerdown');
 
     expect(tapdb.trackEvent).toHaveBeenLastCalledWith('cindy_desktop_page_view_v1', { cindy_activity_trigger: 'app_engaged' });
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
   });
 
   it('reads an existing identity without initializing auth or misreading a later refresh as login', async () => {
@@ -758,12 +774,12 @@ describe('engagement-driven activity reporting', () => {
     const client = await importClient();
     client.initTapdb(authObserver);
     await flush();
-    billingSdk.setUser.mockClear();
+    billingSdk.login.mockClear();
 
     vi.setSystemTime(new Date(2026, 6, 29, 3, 0, 0));
     authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
 
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
     expect(initialize).not.toHaveBeenCalled();
   });
 
@@ -780,14 +796,14 @@ describe('engagement-driven activity reporting', () => {
       const initializing = service.initialize();
       client.initTapdb(service);
       await flush();
-      billingSdk.setUser.mockClear();
+      billingSdk.login.mockClear();
       finish({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) }, mode: 'cloud' } as AuthState);
       await initializing;
-      expect(billingSdk.setUser).not.toHaveBeenCalled();
+      expect(billingSdk.login).not.toHaveBeenCalled();
       vi.advanceTimersByTime(30 * 60 * 1_000);
       fireWindowEvent('pointerdown');
       authListener?.({ isAuthenticated: true, user: { id: 'user-2', tapdbChargeAlias: 'pay1_' + '2'.repeat(48) }, mode: 'cloud' });
-      expect(billingSdk.setUser).not.toHaveBeenCalled();
+      expect(billingSdk.login).not.toHaveBeenCalled();
     } finally {
       service.dispose();
     }
@@ -800,13 +816,13 @@ describe('engagement-driven activity reporting', () => {
     await initAllowed(); // app_start 消耗窗口至次日 00:25
     authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
     tapdb.trackEvent.mockClear();
-    billingSdk.setUser.mockClear();
+    billingSdk.login.mockClear();
 
     vi.setSystemTime(new Date(2026, 6, 29, 0, 3, 0));
     fireWindowEvent('keydown');
 
     expect(tapdb.trackEvent).toHaveBeenCalledWith('cindy_desktop_page_view_v1', { cindy_activity_trigger: 'app_engaged' });
-    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    expect(billingSdk.login).not.toHaveBeenCalled();
   });
 
   it('a recent report from another window suppresses this window’s app_engaged (shared throttle)', async () => {

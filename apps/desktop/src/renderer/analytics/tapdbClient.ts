@@ -45,9 +45,9 @@
  * 充值假名(pay1_)登记(2026-12-02 起):
  *   TapDB 只要求 charge 的 user_id 在本项目「登录过一次」,不要求当天登录;服务端在
  *   登记确认前保留订单并自动补报。但每次 user_login 都会让 pay1_ 进入当天活跃人数,
- *   此前随启动/登录登记,导致每个活跃账号被多算一人(pay1_ + 当日 use1_)。因此只在
- *   用户发起结算时登记一次(registerTapdbChargeAliasForCheckout,本机持久化去重),
- *   随后立即解绑;启动、登录和跨日活跃都不再登记。
+ *   此前随启动/登录登记,可能让同一账号被多算一人(pay1_ + use1_)。因此只在
+ *   用户发起结算时登记,随后立即解绑。采集请求成功后才在本机持久化去重,否则后续
+ *   结算可以重试;启动、登录和跨日活跃都不登记。
  *
  *   刻意不做的事:
  *   - 不监听 mousemove(高频)与 wheel(高频且涉及滚动合成路径);纯滚动阅读
@@ -131,6 +131,8 @@ let currentUsageAlias: string | null = null;
 let lastUsageLoginDate: string | null = null;
 let currentChargeAlias: string | null = null;
 let registeredChargeAlias: string | null = null;
+let lastChargeRegistrationAttempt: { alias: string; time: number } | null = null;
+const BILLING_REGISTRATION_RETRY_AFTER_MS = 60_000;
 /** 本机已登记过的充值假名(最近几个账号),跨重启去重,避免重复 user_login。 */
 const BILLING_REGISTERED_ALIASES_KEY = 'cindy_tapdb_billing_registered_v1';
 const BILLING_REGISTERED_ALIASES_MAX = 8;
@@ -597,7 +599,7 @@ function reportUsageLogin(): void {
 }
 
 // The bundled SDK exposes named instances on the master after initInstance().
-type RegistrationSdk = Pick<typeof TapDBAPI, 'setUser' | 'logout' | 'setSuperProperties'>;
+type RegistrationSdk = Pick<typeof TapDBAPI, 'login' | 'track' | 'deviceUpdate' | 'logout' | 'setSuperProperties'>;
 const sdkInstances = TapDBAPI as typeof TapDBAPI & { billingRegistration?: RegistrationSdk };
 
 function readRegisteredChargeAliases(): string[] {
@@ -635,14 +637,16 @@ export function registerTapdbChargeAliasForCheckout(): void {
       registeredChargeAlias = alias;
       return;
     }
-    reportSetUser(alias);
-    rememberRegisteredChargeAlias(alias);
+    const now = performance.now();
+    if (lastChargeRegistrationAttempt?.alias === alias &&
+        now - lastChargeRegistrationAttempt.time < BILLING_REGISTRATION_RETRY_AFTER_MS) return;
+    reportChargeLogin(alias, now);
   } catch (err) {
     log.error('billing alias registration failed (non-fatal)', err);
   }
 }
 
-function reportSetUser(chargeAlias: string): void {
+function reportChargeLogin(chargeAlias: string, now: number): void {
   if (!sdkInstances.billingRegistration) {
     TapDBAPI.initInstance('billingRegistration', {
       uuid: crypto.randomUUID(),
@@ -656,12 +660,19 @@ function reportSetUser(chargeAlias: string): void {
   if (!billing) return;
   billing.setSuperProperties({ '#utm': '{}' });
   try {
-    billing.setUser(chargeAlias);
+    billing.login(chargeAlias);
+    lastChargeRegistrationAttempt = { alias: chargeAlias, time: now };
+    // setUser() 没有成功回调;拆开同一组 SDK 调用,只在登录事件收到成功响应后去重。
+    billing.track('user_login', {}, undefined, () => {
+      if (!reportingAllowed || currentChargeAlias !== chargeAlias) return;
+      registeredChargeAlias = chargeAlias;
+      rememberRegisteredChargeAlias(chargeAlias);
+      log.info('billing alias accepted by TapDB transport');
+    });
+    billing.deviceUpdate({ has_user: true });
   } finally {
     billing.logout();
   }
-  registeredChargeAlias = chargeAlias;
-  log.info('registered billing alias (checkout)');
 }
 
 function getLocalDateKey(date = new Date()): string {
@@ -689,6 +700,7 @@ export const __testing = {
     currentUsageAlias = null;
     lastUsageLoginDate = null;
     registeredChargeAlias = null;
+    lastChargeRegistrationAttempt = null;
     visibleSinceMs = null;
     nextEngagedReportAt = 0;
     engagedDayEndsAt = 0;
