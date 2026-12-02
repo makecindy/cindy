@@ -1401,6 +1401,41 @@ it.each(['directory', undefined] as const)('retries a repaired memory directory 
   expect(await storage.list()).toHaveLength(4);
 });
 
+// Unit, PR #14873: a deferred Grok import can retry from a selected-only
+// checkpoint. Ordinary setup fixtures don't have an editable review document
+// or a credential known only from an unselected connector.
+it('keeps the Grok review checkpoint redacted and preserves edits when setup retries', async () => {
+  const { continueCompanionImport } = await import('../host.js');
+  const secret = 'fixture-opaque-value';
+  const url = `https://example.test/reports?api_key=${secret}`;
+  h.snapshot.source.kind = 'grok-bot';
+  h.snapshot.items = [
+    { view: { id: 'memory', name: 'Preferences', category: 'memory', selected: true }, text: 'Prefers short notes.' },
+    { view: { id: 'mcp', name: 'Reports', category: 'connections', selected: false }, mcp: { name: 'Reports', url, enabled: true } },
+  ];
+  h.snapshot.grokBotReview = { botName: 'Ada', memories: [], routines: [], workspaceFiles: [],
+    apps: [{ name: 'Reports', url, entryId: 'mcp' }] };
+  h.importDocument.mockRejectedValueOnce(new Error('IMPORT_ITEM_FAILED'));
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const result = await importFinished(await startCompanionImport({
+    requestId: 'fixture-grok-review-retry', previewId: preview.id, name: 'Ada', entryIds: ['memory'], takeover: false, deferSetup: true,
+  }, 'fixture'));
+  expect(result.status).toBe('needs-attention');
+  const filePath = path.join(h.root, 'bots', result.botId, 'workspace', 'grok-bot-migration-review.md');
+  const draft = await fs.readFile(filePath, 'utf8');
+  expect(draft).toContain('Reports');
+  expect(draft).not.toContain(secret);
+  const environment = (await h.store.read(h.root, result.botId, () => {}))!;
+  expect(environment.pendingImport?.snapshotJson).not.toContain(secret);
+  const edited = draft + '\nKeep the reporting connector out of this project.\n';
+  await fs.writeFile(filePath, edited);
+  await continueCompanionImport(result.botId, h.root, () => {});
+  await withBotProfileLocks([result.botId], async () => {});
+  expect(h.importDocument).toHaveBeenCalledTimes(2);
+  expect(await fs.readFile(filePath, 'utf8')).toBe(edited);
+});
+
 it.each([false, true])('publishes completion after deferred setup without duplicate notices (legacy setup: %s)', async legacySetup => {
   const requestId = 'fixture-setup-to-ready';
   const rows = new Map<string, string>();

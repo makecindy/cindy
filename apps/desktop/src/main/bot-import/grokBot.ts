@@ -294,7 +294,11 @@ interface NormalizedGrokSkill {
   name: string;
   description: string;
   files: ImportFile[];
+  issue?: 'SKILL_ATTACHMENT_UNSUPPORTED' | 'IMPORT_ITEM_FAILED';
 }
+
+/** Null means the archive listed this resource but policy excludes its bytes. */
+type GrokZipFiles = Map<string, { bytes: Buffer; executable: boolean } | null>;
 
 interface NormalizedGrokRoutine {
   name: string;
@@ -320,6 +324,7 @@ interface NormalizedGrokMemory {
 interface NormalizedGrokApp {
   name: string;
   url?: string;
+  transport?: 'http' | 'sse';
   notes?: string;
 }
 
@@ -443,6 +448,7 @@ function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
     let name = '';
     let url: string | undefined;
     let notes: string | undefined;
+    let transport: NormalizedGrokApp['transport'];
     if (typeof entry === 'string') {
       name = sanitizeGrokBotText(entry).trim();
     } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
@@ -450,13 +456,16 @@ function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
       name = sanitizeGrokBotText(string(rec.name) || string(rec.id) || string(rec.app)).trim();
       const rawUrl = sanitizeGrokBotText(string(rec.url) || string(rec.mcp_url) || string(rec.mcpUrl)).trim();
       if (rawUrl && /^https:\/\/[^\s]+$/i.test(rawUrl)) url = rawUrl;
+      const declared = string(rec.transport).trim().toLowerCase().replace(/[-_]/g, '');
+      if (declared === 'sse') transport = 'sse';
+      else if (!declared || declared === 'http' || declared === 'streamablehttp') transport = 'http';
       notes = sanitizeGrokBotText(string(rec.notes) || string(rec.description) || string(rec.purpose)).trim() || undefined;
     }
     if (!name) continue;
     const dedupeKey = `${name.toLowerCase()}::${url ?? ''}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    result.push({ name: name.slice(0, 100), url, notes });
+    result.push({ name: name.slice(0, 100), url, notes, transport });
   }
   return result;
 }
@@ -536,7 +545,7 @@ function convertScheduleToTrigger(routine: NormalizedGrokRoutine, defaultTimezon
   return { summary: JSON.stringify(sched).slice(0, 80), unsupported: true };
 }
 
-function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudget, zipFiles?: Map<string, Buffer>): NormalizedGrokBot[] {
+function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudget, zipFiles?: GrokZipFiles): NormalizedGrokBot[] {
   assertNoSecretKeys(doc);
   const format = string(doc.format).trim().toLowerCase();
   const exportedAt = sanitizeGrokBotText(string(doc.exported_at) || string(object(doc.source).exportedAt)).trim() || undefined;
@@ -584,7 +593,7 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
     const avatarField = string(raw.avatar).trim();
     if (avatarField && zipFiles) {
       const normalizedAvatar = normalizePosixZipPath(avatarField);
-      const bytes = zipFiles.get(normalizedAvatar);
+      const bytes = zipFiles.get(normalizedAvatar)?.bytes;
       if (bytes && bytes.length > 0 && bytes.length <= MAX_AVATAR_BYTES) {
         try {
           validateBotAvatarBuffer(bytes);
@@ -599,12 +608,12 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
     const filesFolder = string(raw.files).trim();
     if (filesFolder && zipFiles) {
       const prefix = `${normalizePosixZipPath(filesFolder).replace(/\/+$/, '')}/`;
-      for (const [entryPath, bytes] of zipFiles.entries()) {
+      for (const [entryPath, file] of zipFiles) {
         if (!entryPath.startsWith(prefix)) continue;
         const rel = entryPath.slice(prefix.length);
         if (!rel) continue;
-        if (rel === 'INSTRUCTIONS.md') {
-          const full = sanitizeGrokBotResource(rel, bytes).toString('utf8').trim();
+        if (rel === 'INSTRUCTIONS.md' && file) {
+          const full = sanitizeGrokBotResource(rel, file.bytes).toString('utf8').trim();
           if (full.length > instructions.length) instructions = full;
         } else {
           workspaceFiles.push(sanitizeGrokBotText(rel));
@@ -619,26 +628,28 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
       if (typeof entry === 'string' && zipFiles) {
         const prefix = `${normalizePosixZipPath(entry).replace(/\/+$/, '')}/`;
         const files: ImportFile[] = [];
-        for (const [entryPath, bytes] of zipFiles.entries()) {
+        let issue: NormalizedGrokSkill['issue'];
+        for (const [entryPath, file] of zipFiles) {
           if (!entryPath.startsWith(prefix)) continue;
           const rel = entryPath.slice(prefix.length);
           if (!rel) continue;
           if (sanitizeGrokBotText(rel) !== rel) throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
-          budget.reserveFile(bytes.length);
+          if (!file) { issue = 'SKILL_ATTACHMENT_UNSUPPORTED'; continue; }
+          budget.reserveFile(file.bytes.length);
           files.push({
             name: rel,
-            bytes: sanitizeGrokBotResource(rel, bytes),
-            executable: rel.endsWith('.sh'),
+            bytes: sanitizeGrokBotResource(rel, file.bytes),
+            executable: file.executable,
           });
         }
-        const skillMd = files.find(file => file.name === 'SKILL.md');
-        if (!skillMd) continue;
+        if (!files.some(file => file.name === 'SKILL.md' && file.bytes.length)) issue ??= 'IMPORT_ITEM_FAILED';
         const folderName = sanitizeGrokBotText(path.posix.basename(prefix.slice(0, -1))) || `skill-${skillIndex + 1}`;
         skills.push({
           key: slugify(folderName, `skill-${skillIndex + 1}`),
           name: folderName.slice(0, 80),
           description: '',
-          files,
+          files: issue ? [] : files,
+          issue,
         });
       } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
         const inline = normalizeInlineSkill(entry as Record<string, unknown>, skillIndex);
@@ -701,7 +712,7 @@ async function readBoundedZipEntry(entry: JSZip.JSZipObject, available: number, 
   return bytes;
 }
 
-async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<{ doc: Record<string, unknown>; zipFiles: Map<string, Buffer> }> {
+async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<{ doc: Record<string, unknown>; zipFiles: GrokZipFiles }> {
   if (buffer.length > MAX_ZIP_FILE_BYTES) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
   let archive: JSZip;
   try {
@@ -728,27 +739,30 @@ async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<
     ? `${[...topSegments][0]}/`
     : '';
 
-  const zipFiles = new Map<string, Buffer>();
+  const zipFiles: GrokZipFiles = new Map();
   let totalBytes = 0;
   for (const item of realEntries) {
     const rel = stripPrefix ? item.path.slice(stripPrefix.length) : item.path;
     if (!rel) continue;
+    if (zipFiles.has(rel)) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
     if (FORBIDDEN_ZIP_ENTRY_RE.test(rel)) {
       if (/(?:^|\/)\.env(?:\.[^/]+)?$|(?:^|\/)[^/]*private[^/]*key[^/]*$|(?:^|\/)(?:id_rsa|id_ed25519|id_ecdsa|cookies?)(?:\.[^/]+)?$|\.(?:pem|p12|pfx|key)$/i.test(rel)) {
         throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
       }
+      zipFiles.set(rel, null);
       continue;
     }
-    if (zipFiles.has(rel)) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
     const bytes = await readBoundedZipEntry(item.entry, MAX_ZIP_UNCOMPRESSED_BYTES - totalBytes, budget);
     totalBytes += bytes.length;
-    zipFiles.set(rel, bytes);
+    const mode = item.entry.unixPermissions;
+    zipFiles.set(rel, { bytes, executable: typeof mode === 'number' ? (mode & 0o111) !== 0 : rel.endsWith('.sh') });
   }
 
   const manifestName = ['cindy-import.json', 'cindy-grok-bot-export.json', 'openbot-import.json', 'grok-bot-export.json']
     .find(name => zipFiles.has(name));
   if (!manifestName) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
-  const manifestBytes = zipFiles.get(manifestName)!;
+  const manifestBytes = zipFiles.get(manifestName)?.bytes;
+  if (!manifestBytes) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   const doc = extractJsonDocument(manifestBytes.toString('utf8'));
   return { doc, zipFiles };
 }
@@ -895,10 +909,10 @@ export async function inspectGrokBotSource(
   // 2. Skills (selected by default; validated against Cindy's skill file rules)
   for (const skill of bot.skills) {
     const slug = normalizeBotSkillSlug(skill.key) || `skill-${fingerprint(skill.key).slice(0, 8)}`;
-    try {
-      validateBotSkillFiles(slug, skill.files);
-    } catch {
-      continue;
+    let issue = skill.issue;
+    if (!issue) {
+      try { validateBotSkillFiles(slug, skill.files); }
+      catch { issue = 'IMPORT_ITEM_FAILED'; }
     }
     items.push({
       view: {
@@ -906,11 +920,13 @@ export async function inspectGrokBotSource(
         category: 'skills',
         name: skill.name,
         description: skill.description || undefined,
-        selected: true,
+        selected: !issue,
+        ...(issue ? { issues: [issue] } : {}),
       },
       sourceAlias: slug,
       files: skill.files,
-      filesComplete: true,
+      filesComplete: !issue,
+      ...(issue ? { captureIssue: 'IMPORT_ITEM_FAILED' } : {}),
     });
   }
 
@@ -943,7 +959,7 @@ export async function inspectGrokBotSource(
   // 4. Remote MCP apps (unselected by default) + full connector checklist for review draft
   for (const app of bot.apps) {
     let appEntryId: string | undefined;
-    if (app.url) {
+    if (app.url && app.transport) {
       appEntryId = entryId('mcp', [bot.key, app.name, app.url]);
       items.push({
         view: {
@@ -953,7 +969,7 @@ export async function inspectGrokBotSource(
           description: app.notes || app.url,
           selected: false,
         },
-        mcp: { name: app.name, url: app.url, transport: 'http', enabled: true },
+        mcp: { name: app.name, url: app.url, transport: app.transport, enabled: true },
       });
     }
     reviewApps.push({ name: app.name, entryId: appEntryId, url: app.url, notes: app.notes });

@@ -171,6 +171,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
           description: 'Short summary',
           avatar: 'agents/ops/avatar.png',
           skills: ['agents/ops/skills/release-check'],
+          connectors: [{ name: 'Legacy reports', url: 'https://example.test/reports', transport: 'sse' }],
           routines: [
             { name: 'Weekday standup', instruction: 'Summarize blockers', active: true, timezone: 'UTC', schedule: { kind: 'weekdays', time: '09:30' } },
           ],
@@ -187,9 +188,10 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     zip.file('wrapped/agents/ops/avatar.png', tinyPng);
     zip.file('wrapped/agents/ops/skills/release-check/SKILL.md', '---\nname: release-check\ndescription: Check releases\n---\nVerify changelog.');
     zip.file('wrapped/agents/ops/skills/release-check/notes.md', 'Checklist');
+    zip.file('wrapped/agents/ops/skills/release-check/check.py', '#!/usr/bin/env python3\n', { unixPermissions: 0o100755 });
     zip.file('wrapped/agents/ops/files/INSTRUCTIONS.md', 'Full release helper instructions verbatim from file.');
     zip.file('wrapped/agents/ops/files/runbook.md', '# Runbook');
-    await fs.writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }));
+    await fs.writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' }));
 
     const { sources } = await parseGrokBotExportFromFile(zipPath);
     expect(sources).toHaveLength(1);
@@ -197,10 +199,21 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(snapshot.avatarImageBase64).toBe(tinyPng.toString('base64'));
     expect(snapshot.items.find(item => item.view.category === 'personality')?.text).toContain('Full release helper instructions verbatim from file.');
     const skill = snapshot.items.find(item => item.view.category === 'skills');
-    expect(skill?.files?.map(file => file.name).sort()).toEqual(['SKILL.md', 'notes.md']);
+    expect(skill?.files?.map(file => [file.name, file.executable])).toEqual(expect.arrayContaining([
+      ['SKILL.md', false], ['notes.md', false], ['check.py', true],
+    ]));
+    expect(snapshot.items.find(item => item.view.category === 'connections')?.mcp?.transport).toBe('sse');
     const routine = snapshot.items.find(item => item.view.category === 'automations');
     expect(routine?.automation?.input?.triggers).toEqual([{ id: 'time', kind: 'cron', expression: '30 9 * * 1-5', timezone: 'UTC' }]);
     expect(snapshot.grokBotReview?.workspaceFiles).toEqual(['runbook.md']);
+
+    // A policy-excluded dependency must not make this Skill look publishable.
+    zip.file('wrapped/agents/ops/skills/release-check/assets/table.json.gz', 'placeholder archive resource');
+    await fs.writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' }));
+    const incomplete = (await inspectGrokBotSource(sources[0]!)).items.find(item => item.view.category === 'skills');
+    expect(incomplete).toMatchObject({
+      view: { selected: false, issues: ['SKILL_ATTACHMENT_UNSUPPORTED'] }, filesComplete: false, captureIssue: 'IMPORT_ITEM_FAILED',
+    });
   });
 
   it('blocks exports containing secret keys, .env files, or ZIP path traversal', async () => {
