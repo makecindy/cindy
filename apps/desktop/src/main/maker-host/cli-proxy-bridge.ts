@@ -14,7 +14,7 @@
  *   11–26 秒；若桥与主进程共用事件循环，所有子 Agent 的外网 CONNECT 隧道都会撞上
  *   15 秒建连超时，被桥主动打回 `HTTP/1.1 502 Bad Gateway`。
  *   放进独立 Worker 后，TCP 监听、建连计时与双向转发完全脱离主进程事件循环；Worker 内
- *   只缓存已解析到的代理出口（含 stale-while-revalidate）；未命中缓存时解析超时仍按直连兜底。
+ *   只缓存已解析到的代理出口（含 stale-while-revalidate）；没有可复用出口时，解析超时即拒绝隧道。
  *
  * 纯 TCP 转发，TLS 在客户端与目标之间端到端，这里看不到请求内容与凭证。明文 HTTP 请求
  * 一律 405，不做正向代理。只监听回环地址，按需启动，整个进程生命周期复用一个端口。
@@ -34,7 +34,7 @@ const DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_ROUTE_CACHE_TTL_MS = 60_000;
 /** 缓存过期后等待主进程刷新出口的上限；超时直接复用上次有效缓存（stale-while-revalidate）。 */
 const DEFAULT_RESOLVE_STALE_WAIT_MS = 1_500;
-/** 首次冷查等待主进程解析出口的上限；主进程卡死时 fail-open 直连（不写缓存），避免拖满 15s 报 502。 */
+/** 首次冷查等待主进程解析出口的上限；超时不建立上游连接。 */
 const DEFAULT_RESOLVE_COLD_TIMEOUT_MS = 2_500;
 /** 关闭 Worker 时等待优雅退出的上限，超时后强制 terminate。 */
 const CLOSE_GRACE_TIMEOUT_MS = 2_000;
@@ -415,11 +415,7 @@ async function resolveTarget(targetUrl) {
       });
       return cached.proxy;
     }
-    postLog('warn', 'proxy route resolution timed out; falling back to direct connection', {
-      targetUrl,
-      waitMs,
-    });
-    return null;
+    throw new Error('proxy route resolution timed out after ' + waitMs + 'ms');
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -477,14 +473,19 @@ const srv = http.createServer((_req, res) => {
 srv.on('connect', handleConnect);
 srv.on('clientError', (_err, socket) => socket.destroy());
 
+function rejectPendingResolves(message) {
+  for (const pending of pendingResolves.values()) pending.reject(new Error(message));
+  pendingResolves.clear();
+  inFlightResolves.clear();
+}
+
 parentPort.on('message', (msg) => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'reset-cache') {
-    if (typeof msg.epoch === 'number' && msg.epoch > currentEpoch) {
-      currentEpoch = msg.epoch;
-    }
+    if (typeof msg.epoch !== 'number' || msg.epoch <= currentEpoch) return;
+    currentEpoch = msg.epoch;
     routeCache.clear();
-    inFlightResolves.clear();
+    rejectPendingResolves('proxy route resolver changed');
     return;
   }
   if (msg.type === 'resolve-result') {
@@ -514,9 +515,7 @@ parentPort.on('message', (msg) => {
     closed = true;
     for (const socket of sockets) socket.destroy();
     sockets.clear();
-    for (const [, pending] of pendingResolves) pending.reject(new Error('proxy bridge closed'));
-    pendingResolves.clear();
-    inFlightResolves.clear();
+    rejectPendingResolves('proxy bridge closed');
     routeCache.clear();
     srv.close(() => {
       parentPort.close();
@@ -562,7 +561,7 @@ function postToWorker(w: Worker, message: MainToWorkerMessage): void {
 function handleResolveRequest(w: Worker, id: number, targetUrl: string, epoch: number): void {
   const fn = resolveRoute;
   if (!fn || epoch !== resolverEpoch) {
-    postToWorker(w, { type: 'resolve-result', id, epoch, ok: true, proxy: null });
+    postToWorker(w, { type: 'resolve-result', id, epoch, ok: false, error: 'proxy route resolver is no longer current' });
     return;
   }
   Promise.resolve()

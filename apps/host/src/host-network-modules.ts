@@ -5,7 +5,7 @@
  * "Opens network connections itself": a value import of node:http, https, net, tls, http2 or dgram, of undici or
  * ws (or a require / dynamic import of them), references to global fetch, direct calls to a local fetch
  * parameter, or WebSocket construction. Counts cover fetch uses, WebSocket constructions and calls through
- * statically imported network APIs so adding a call in an already classified module also needs review.
+ * statically imported network APIs and static eval Worker source so adding a call in an already classified module also needs review.
  *
  * Guard: hostDesktopSourceContracts.guard.test.ts ("network modules the Host loads") collects them over the Host's
  * import graph (the entries of scripts/build.mjs and the acceptance scripts) and fails on a module missing here, an
@@ -35,6 +35,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/desktop/src/main/host-settings/managementAuthorization.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'Delivers a forwarded sign-in callback to the local redirect listener on loopback; runs only on a managed cloud instance' },
   'apps/desktop/src/main/im/discord/gatewaySocket.ts': { uses: ['imports http', 'imports https', 'imports ws', 'network API calls ×3', 'new WebSocket ×1'], route: 'injected', reason: 'Each Discord Gateway socket resolves its route before dialing. Host supplies createHostWebSocketAgent.' },
   'apps/desktop/src/main/input-handoff/askpass/host.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The askpass server on loopback' },
+  'apps/desktop/src/main/maker-host/cli-proxy-bridge.ts': { uses: ['imports http', 'imports net', 'network API calls ×7'], route: 'resolver', reason: 'The CLI CONNECT Worker uses resolveHostOutboundProxy, injected by provider-config.ts and agent/runtime.ts; without a route on cold lookup timeout it rejects the tunnel rather than dialing direct.' },
   'apps/desktop/src/main/maker-host/generic-oauth.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The OAuth redirect listener on loopback; token requests use the injected fetch (provider-config.ts passes hostOutbound)' },
   'apps/desktop/src/main/maker-host/grok-oauth-login.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The Grok sign-in redirect listener on loopback; token requests use the injected outboundFetch (provider-config.ts passes hostOutbound)' },
   'apps/desktop/src/main/maker-host/outbound-fetch.ts': { uses: ['fetch ×2', 'imports undici', 'network API calls ×8'], route: 'resolver', reason: 'The outbound transport itself: it goes direct only where the resolver says direct' },

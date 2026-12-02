@@ -271,7 +271,7 @@ describe('cli-proxy-bridge', () => {
     expect(await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'a', 'a')).toContain('a');
     expect(first.requests).toHaveLength(1);
 
-    // 等缓存过期，此时第二次解析会卡住，Worker 应在 60ms 后复用 first 而不是报 502。
+    // real-wait: 路由 TTL 在真实 Worker 内计时，主线程假时钟不会让缓存过期。
     await new Promise((r) => setTimeout(r, 60));
     expect(await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'b', 'b')).toContain('b');
     expect(first.requests).toHaveLength(2);
@@ -279,34 +279,55 @@ describe('cli-proxy-bridge', () => {
 
     // 后台刷新完成返回 second，后续请求应命中新缓存走 second。
     releaseRefresh!(`socks5://127.0.0.1:${second.port}`);
-    await new Promise((r) => setTimeout(r, 30));
     expect(await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'c', 'c')).toContain('c');
     expect(second.requests).toHaveLength(1);
   });
 
-  it('首次冷查超时时 fail-open 直连且不写缓存', async () => {
+  it('首次冷查超时不拨号，同一目标获得代理裁决后恢复', async () => {
+    const onDirectConnection = vi.fn((socket: Socket) => socket.pipe(socket));
+    const targetPort = await listen(createServer(onDirectConnection));
     const echoPort = await startEchoServer();
     const stub = await startStub({ tunnelToPort: echoPort });
-    let hang = true;
-    const resolver = vi.fn(async () => {
-      if (hang) return await new Promise<string>(() => {});
-      return `socks5://127.0.0.1:${stub.port}`;
-    });
+    const route = Promise.withResolvers<string>();
+    const resolver = vi.fn(() => route.promise);
 
     const url = await ensureCliProxyBridge(resolver, {
-      routeCacheTtlMs: 30_000,
       resolveColdTimeoutMs: 60,
     });
 
-    const cold = await exchange(bridgePort(url), connectTo(`127.0.0.1:${echoPort}`), 'cold', 'cold');
-    expect(cold).toContain('HTTP/1.1 200 Connection Established');
-    expect(cold).toContain('cold');
+    const request = connectTo(`127.0.0.1:${targetPort}`);
+    expect(await exchange(bridgePort(url), request, '502 Bad Gateway')).toContain('502 Bad Gateway');
+    expect(onDirectConnection).not.toHaveBeenCalled();
     expect(stub.requests).toHaveLength(0);
 
-    // 冷查超时结果未写入缓存；换一个目标验证恢复后的 resolver 能正常走代理。
-    hang = false;
-    const next = await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'next', 'next');
+    route.resolve(`socks5://127.0.0.1:${stub.port}`);
+    const next = await exchange(bridgePort(url), request, 'next', 'next');
     expect(next).toContain('next');
+    expect(onDirectConnection).not.toHaveBeenCalled();
+    expect(stub.requests).toEqual([expect.objectContaining({ host: '127.0.0.1', port: targetPort })]);
+  });
+
+  it('切换解析器后，旧解析器迟到的直连裁决不能建立隧道', async () => {
+    const onDirectConnection = vi.fn((socket: Socket) => socket.pipe(socket));
+    const targetPort = await listen(createServer(onDirectConnection));
+    const echoPort = await startEchoServer();
+    const stub = await startStub({ tunnelToPort: echoPort });
+    const oldResolutionStarted = Promise.withResolvers<void>();
+    const oldRoute = Promise.withResolvers<null>();
+    const url = await ensureCliProxyBridge(() => {
+      oldResolutionStarted.resolve();
+      return oldRoute.promise;
+    });
+    const port = bridgePort(url);
+    const request = connectTo(`127.0.0.1:${targetPort}`);
+    const oldTunnel = exchange(port, request, '502 Bad Gateway');
+    await oldResolutionStarted.promise;
+
+    expect(await ensureCliProxyBridge(() => `socks5://127.0.0.1:${stub.port}`)).toBe(url);
+    oldRoute.resolve(null);
+    expect(await oldTunnel).toContain('502 Bad Gateway');
+    expect(await exchange(port, request, 'current', 'current')).toContain('current');
+    expect(onDirectConnection).not.toHaveBeenCalled();
     expect(stub.requests).toHaveLength(1);
   });
 
