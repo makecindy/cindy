@@ -2874,7 +2874,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     agent?: AgentKind;
   } | null>(null);
   const [providerImportId, setProviderImportId] = useState<string | string[] | null>(null);
-  const closeProviderImport = useCallback(() => setProviderImportId(null), []);
   const addProviderButtonRef = useRef<HTMLButtonElement>(null);
   const [detections, setDetections] = useState<LocalCliDetection[]>([]);
   const [rediscovering, setRediscovering] = useState(false);
@@ -2944,6 +2943,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     selectProvider(providerId);
     void readbackSavedProvider();
   }, [readbackSavedProvider, selectProvider]);
+  const closeProviderImport = useCallback((savedProviderId?: string) => {
+    // Authorization can be cancelled after the import already committed.
+    // Transfer the dialog guard to readback before exposing alias writers.
+    if (savedProviderId) finishProviderImport(savedProviderId);
+    else setProviderImportId(null);
+  }, [finishProviderImport]);
   // A newer refresh supersedes the previous prompt; its list may already be stale.
   const withdrawnToastIdRef = useRef<string | null>(null);
 

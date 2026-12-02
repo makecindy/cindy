@@ -317,7 +317,14 @@ describe('ProvidersSection — 双栏管理', () => {
   // review. Main's in-place import preserves config (providerHandlers), so that
   // case checks admission, not hypothetical route/model replacement. Prior
   // dialog cases missed mutation admission and a late old-owner completion.
-  it.each(['rename', 'import', 'owner-changed', 'disconnect', 'oauth-disconnect', 'oauth-login', 'oauth-cancel'] as const)('locks aliases through the %s mutation and superseded readback', async source => {
+  // PRRT_kwDOTgdRUs6-xNLc, component/unit: existing import cases only covered
+  // onDone. Minimal gap: commit an in-place import, cancel its pending authorization,
+  // then save an alias before a superseded readback publishes. Real page/dialog,
+  // simulated IPC only; no credentials or OAuth implementation changes.
+  it.each(['rename', 'import', 'owner-changed', 'disconnect', 'oauth-disconnect', 'oauth-login', 'oauth-cancel', 'import-oauth-cancel'] as const)('locks aliases through the %s mutation and superseded readback', async source => {
+    const isImport = source.startsWith('import');
+    let finishAuthorization!: () => void;
+    const authorization = new Promise<void>(resolve => { finishAuthorization = resolve; });
     const scrollIntoView = HTMLElement.prototype.scrollIntoView;
     // jsdom has no scrolling; the real Select still handles focus and selection.
     HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -348,6 +355,7 @@ describe('ProvidersSection — 双栏管理', () => {
     });
     const login = vi.fn(async () => {
       await mutation;
+      if (source === 'import-oauth-cancel') await authorization;
       if (source === 'oauth-cancel') return { ok: false as const, reason: 'login_cancelled' as const };
       delete stored.runtimes.codex!.models[0]!.discoveredSource;
       return { ok: true as const };
@@ -355,14 +363,14 @@ describe('ProvidersSection — 双栏管理', () => {
     const confirmImport = vi.fn(async (_id: string, target?: string) => {
       await mutation;
       expect(target).toBe(stored.id);
-      return { ok: true as const, providerId: stored.id, authMethod: 'apiKey' as const };
+      return { ok: true as const, providerId: stored.id, authMethod: source === 'import-oauth-cancel' ? 'oauth' as const : 'apiKey' as const };
     });
     Object.assign(window.electronAPI.maker, {
       updateCustomProvider: persist, setProviderPresentation: rename,
       disconnectCustomProvider: disconnect, providerOAuthLogout: disconnect,
       providerOAuthLogin: login, providerOAuthCancel: vi.fn(async () => undefined),
       previewProviderImport: vi.fn(async (_id: string, target?: string) => ({
-        importId: 'draft-existing', kind: 'custom', name: 'Import', authMethod: 'apiKey',
+        importId: 'draft-existing', kind: 'custom', name: 'Import', authMethod: source === 'import-oauth-cancel' ? 'oauth' : 'apiKey',
         action: target ? 'update' : 'create', providerId: target || 'new', runtimes: [],
         updateTargets: [{ id: stored.id, name: 'Old provider' }],
       })),
@@ -373,7 +381,7 @@ describe('ProvidersSection — 双栏管理', () => {
     const actual = await vi.importActual<typeof import('@/lib/customProviders')>('@/lib/customProviders');
     vi.mocked(updateCustomProvider).mockImplementation(actual.updateCustomProvider);
     refetchProvidersSpy.mockImplementation(async () => { await readback; return false; });
-    const page = () => <MemoryRouter initialEntries={[source === 'import' ? '/?import=draft-existing' : '/']}><ProvidersSection /></MemoryRouter>;
+    const page = () => <MemoryRouter initialEntries={[isImport ? '/?import=draft-existing' : '/']}><ProvidersSection /></MemoryRouter>;
     const view = render(page());
     try {
       if (source === 'oauth-login' || source === 'oauth-cancel') {
@@ -383,22 +391,22 @@ describe('ProvidersSection — 双栏管理', () => {
         confirmSpy.mockResolvedValue(true);
         fireEvent.click(screen.getByRole('button', { name: 'settings.providers.button.disconnect' }));
         await waitFor(() => expect(disconnect).toHaveBeenCalledOnce());
-      } else if (source !== 'import') {
+      } else if (!isImport) {
         fireEvent.doubleClick(screen.getByRole('button', { name: /Old provider/ }));
         fireEvent.change(await screen.findByRole('textbox', { name: 'settings.providers.wizard.nameLabel' }), { target: { value: 'New provider' } });
         fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
         await waitFor(() => expect(rename).toHaveBeenCalledOnce());
       } else {
-        await screen.findByRole('button', { name: 'settings.providers.import.create' });
+        await screen.findByRole('button', { name: source === 'import-oauth-cancel' ? 'settings.providers.import.addAndAuthorize' : 'settings.providers.import.create' });
         fireEvent.click(screen.getByRole('combobox', { name: 'settings.providers.import.destination' }));
         fireEvent.click(await screen.findByRole('option', { name: /Old provider/ }));
-        fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.import.replaceKey' }));
+        fireEvent.click(await screen.findByRole('button', { name: source === 'import-oauth-cancel' ? 'settings.providers.import.addAndAuthorize' : 'settings.providers.import.replaceKey' }));
         await waitFor(() => expect(confirmImport).toHaveBeenCalledOnce());
       }
       if (source === 'rename' || source === 'owner-changed') {
         expect((screen.getByRole('button', { name: 'settings.providers.custom.save' }) as HTMLButtonElement).disabled).toBe(true);
         expect(persist).not.toHaveBeenCalled();
-      } else if (source !== 'import') {
+      } else if (!isImport) {
         fireEvent.click(screen.getByRole('button', { name: 'settings.providers.models.advanced.openAria' }));
         const input = screen.getByRole('textbox', { name: 'settings.providers.models.advanced.displayName' });
         fireEvent.change(input, { target: { value: 'Work alias' } });
@@ -418,6 +426,10 @@ describe('ProvidersSection — 双栏管理', () => {
         expect((screen.getByRole('button', { name: 'settings.providers.models.advanced.saveName' }) as HTMLButtonElement).disabled).toBe(false);
         return;
       }
+      if (source === 'import-oauth-cancel') {
+        await waitFor(() => expect(login).toHaveBeenCalledOnce());
+        fireEvent.click(screen.getByRole('button', { name: 'settings.providers.import.cancel' }));
+      }
       await waitFor(() => expect(refetchProvidersSpy).toHaveBeenCalledOnce());
       const committed = structuredClone(stored);
       if (source === 'oauth-login') {
@@ -426,7 +438,7 @@ describe('ProvidersSection — 双栏管理', () => {
       }
       expect(committed.name).toBe(source === 'rename' ? 'New provider' : 'Old provider');
       if (source.endsWith('disconnect') || source === 'oauth-login') expect(committed.runtimes.codex!.models[0]).not.toHaveProperty('discoveredSource');
-      if (source === 'import' || source === 'rename') fireEvent.click(screen.getByRole('button', { name: 'settings.providers.models.advanced.openAria' }));
+      if (isImport || source === 'rename') fireEvent.click(screen.getByRole('button', { name: 'settings.providers.models.advanced.openAria' }));
       const input = screen.getByRole('textbox', { name: 'settings.providers.models.advanced.displayName' }) as HTMLInputElement;
       fireEvent.change(input, { target: { value: 'Work alias' } });
       const save = screen.getByRole('button', { name: 'settings.providers.models.advanced.saveName' }) as HTMLButtonElement;
@@ -444,7 +456,7 @@ describe('ProvidersSection — 双栏管理', () => {
       committed.runtimes.codex!.models[0]!.name = 'Work alias';
       expect(stored).toEqual(committed);
     } finally {
-      finishMutation(); finishReadback();
+      finishMutation(); finishReadback(); finishAuthorization();
       HTMLElement.prototype.scrollIntoView = scrollIntoView;
       vi.mocked(updateCustomProvider).mockReset(); refetchProvidersSpy.mockReset();
     }
