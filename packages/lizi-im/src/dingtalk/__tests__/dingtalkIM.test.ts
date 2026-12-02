@@ -285,6 +285,24 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it.each(["*", "_"])("bounds long literal %s runs in Markdown replies", async (marker) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# title\n${marker.repeat(4000)}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("")).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([
     ["bold formatting", `**${"long text".repeat(401)}**`],
     ["combined star emphasis", `***${"x".repeat(4000)}***`],

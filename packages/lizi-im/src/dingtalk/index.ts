@@ -1108,12 +1108,16 @@ function safeMarkdownChunkBoundary(
     if ((marker === "*" || marker === "_") && text[result - 1] === marker) {
       let runStart = result - 1;
       while (runStart > 0 && text[runStart - 1] === marker) runStart -= 1;
-      if (runStart > chunkStart) {
-        result = runStart;
-      } else {
-        while (text[result] === marker) result += 1;
+      let runEnd = result;
+      while (text[runEnd] === marker) runEnd += 1;
+      const isFormattingRun = formatting.some((span) =>
+        (span.start >= runStart && span.start < runEnd) ||
+        (span.end > runStart && span.end <= runEnd),
+      );
+      if (isFormattingRun) {
+        result = runStart > chunkStart ? runStart : runEnd;
+        continue;
       }
-      continue;
     }
     const link = links.find((span) => span.start < result && result < span.end);
     if (link) {
