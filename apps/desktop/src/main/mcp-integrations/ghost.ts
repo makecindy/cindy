@@ -9,16 +9,17 @@ import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConse
 import type { HostPermissionRequester } from '../cindy-brain/ghostInstallConsentInteraction.js';
 
 import type { PluginMarketService } from '../plugin-market/service.js';
+import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
 
 /**
  * ghost.ts — cindy-tools ghost 总机的 host 侧接线(docs/dev-rules/plugin-security-and-authoring.md)。
  * ---------------------------------------------------------------------------
- * 网关模式:agent 工具箱里的插件发现/调用入口固定为
- * ghost_list / ghost_info / ghost_manual / ghost_call。工具面(名称/schema/基线描述)版本内
- * 恒定;完整描述(含花名册快照)会话内恒定,内容现查现报——本文件就是
- * "现查"的真身:
+ * 网关模式由 ghost_list / ghost_info / ghost_manual / ghost_call 按需发现和调用。
+ * 普通本机任务可在同一网关挂载显式声明的少量具名工具。目录和花名册在会话启动时固定，
+ * 插件可用性和调用资格仍由宿主现查。
  *
  *   - listAwakeGhosts / getAwakeGhost:每次调用都重新扫 GhostManager(不缓存),
  *     装/卸/唤醒/沉睡对新老会话"下一次查询即生效";
@@ -39,7 +40,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 
-import { buildGhostRosterPrompt } from 'cindy-tools';
+import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema } from 'cindy-tools';
 
 import type {
   CindyForgeInstallResult,
@@ -93,6 +94,7 @@ import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.
 import { toolNotFoundMessage } from '../cindy-brain/pipeDispatcher.js';
 
 import {
+  activeOwnerScopeKey,
   getActiveAppSession,
   isAppSessionBoundaryPending,
   type ActiveAppSession,
@@ -138,6 +140,7 @@ import { GhostInstallTargetRequiredError } from '../cindy-brain/ghostInstallTarg
 import { getGhostSetupCoordinator as desktopSetupCoordinator } from '../cindy-brain/ghostSetupCoordinator.js';
 
 import { createGhostVisibility } from '../cindy-brain/ghostVisibility.js';
+import { registerStartupGhostToolTarget, STARTUP_GHOST_TOOLS_OWNER_KEY, startupGhostToolName } from '../cindy-brain/startupGhostTool.js';
 
 import { readInstalledGhostManual } from '../cindy-brain/ghostManual.js';
 
@@ -202,9 +205,19 @@ export interface GhostGrantLiveSessionState {
 
 export interface CindyGhostsHostDeps {
   pluginMarket?: Pick<PluginMarketService, 'query' | 'detail' | 'install'>;
+  pluginDevices?: {
+    getLocalDeviceId(): string;
+    deviceLabel(id: string): string;
+    captureCaller(context: LiziMcpSessionContext): () => void;
+    captureTarget(id: string): () => void;
+    invoke: Parameters<typeof import('./remotePluginAgent.js').createRemotePluginAgent>[0]['invoke'];
+    withAccountAccess<T>(sessionId: string | undefined, work: () => Promise<T>): Promise<T>;
+  };
   createMediaDownloadContext?: (sessionId: string, sessionInstanceId: string) => MediaDownloadContext | undefined;
   /** 当前 Desktop 版本；Forge scaffold 用它生成具体插件包的默认最低版本。 */
   getAppVersion?: () => string;
+  /** Runtime owner for a startup tool call; the task must have finished starting. */
+  isStartupToolSessionCurrent?: (sessionId: string, instanceId: string, workdir: string) => boolean;
   /**
    * 现读活跃 Maker Session 的运行时状态。不得回退 DB:权限热切换先作用于
    * runtime、后持久化,DB 在合法窗口内会滞后;缺失/异常必须 fail closed。
@@ -238,7 +251,12 @@ export interface GhostGatewayPorts {
   publishImage: typeof import('../cindy-media/publishImage.js').publishImage;
   getSessionFsSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionFsSnapshot;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
+  /** GitHub device login of a managed cloud instance; absent or null keeps Cindy's GitHub sign-in. */
+  connectGhostGithubAccount?: typeof import('../cindy-brain/index.js').connectGhostGithubAccount;
   getGhostManager: typeof import('../cindy-brain/index.js').getGhostManager;
+  observeLoadedPluginVersion?: typeof import('../cindy-brain/index.js').observeLoadedPluginVersion;
+  executeAgentPluginOperation?: typeof import('../cindy-brain/index.js').executeAgentPluginOperation;
+  createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   getGhostSetupAssessment: typeof import('../cindy-brain/index.js').getGhostSetupAssessment;
@@ -250,6 +268,7 @@ export interface GhostGatewayPorts {
   getGhostHandoffStore: typeof import('../cindy-brain/index.js').getGhostHandoffStore;
   writeForgeScaffoldWithStableParent: typeof import('../cindy-brain/forgeScaffoldCapability.js').writeForgeScaffoldWithStableParent;
   currentPublisherIdentity: typeof import('../plugin-publisher/host.js').currentPublisherIdentity;
+  currentPublishTargets: typeof import('../plugin-publisher/host.js').currentPublishTargets;
   getPluginPublisherOrchestrator: typeof import('../plugin-publisher/host.js').getPluginPublisherOrchestrator;
   startPluginPublish: typeof import('../plugin-publisher/host.js').startPluginPublish;
   blobStore: typeof import('../cindy-media/blobStore.desktop.js');
@@ -262,25 +281,51 @@ export interface GhostGatewayPorts {
   readGithubConnection: typeof import('../git-context/githubSetupIpc.js').readGithubConnection;
 }
 
+/** Internal binding for settings calls from an already verified local task. */
+interface LocalSettingsToolCall {
+  target: InstalledGhost;
+  context: LiziMcpSessionContext;
+  isCurrent(): boolean;
+  timeoutMs?: number;
+}
+
 /** Shared plugin discovery, authorization and tool execution. The launchers supply
  * their real platform services; all consent, identity and grant rules stay here. */
-type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
+type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
   /** Host waits may follow tool cancellation; desktop setup cards retain their own lifetime. */
   setupFollowsToolCancellation?: boolean;
+  /** Optional read-only Goal activity probe injected by launchers that run GoalController. */
+  isSessionGoalActive?: (sessionId: string) => Promise<boolean>;
 };
+
+/**
+ * Publish targets reported to the Agent (#1541). Only the launcher knows the auth state: a
+ * personal identity is public-only, so the Agent must not ask. A Host without the port (the
+ * headless Node Host) reports null ("unknown"), and so does a launcher that is signed out or has
+ * an unusable organization identity — never public-only (MagicLizi review on #12495).
+ */
+export function publishTargetsFromPort(
+  port: (() => Array<'organization' | 'public'> | null) | undefined,
+): Array<'organization' | 'public'> | null {
+  return port?.() ?? null;
+}
 
 export function createGhostGateway(ports: PluginGatewayPorts) {
 const { classifyGhostVisibility, classifyInstalledGhostVisibility, preferLatestLocalOrPublicGhosts } = createGhostVisibility(ports.t);
-const { publishPluginAppResult, pluginModelResult, getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot, getGhostCardService, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, isGhostAvailableForActiveSession, getGhostHandoffStore, blobStore, commitMessageMediaRefs, resolveGhostAttachmentUrl, t } = ports;
+const { publishPluginAppResult, pluginModelResult, getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot, getGhostCardService, connectGhostGithubAccount, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, isGhostAvailableForActiveSession, getGhostHandoffStore, blobStore, commitMessageMediaRefs, resolveGhostAttachmentUrl, t } = ports;
 const getGhostGrantConfirmBridge = ports.getGhostGrantConfirmBridge ?? desktopGrantBridge;
 const getGhostSetupCoordinator = ports.getGhostSetupCoordinator ?? desktopSetupCoordinator;
 function requireService<K extends PlatformService>(key: K): GhostGatewayPorts[K] {
   const service = ports[key];
   if (!service) throwIpcError('UNSUPPORTED_CAPABILITY', 'The execution Host has not connected this service: ' + key);
   return service as GhostGatewayPorts[K];
+}
+
+function forgePublishTargets(): Array<'organization' | 'public'> | null {
+  return publishTargetsFromPort(ports.currentPublishTargets);
 }
 
 
@@ -682,7 +727,12 @@ async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
 ): Promise<GhostSessionContextInjected> {
-  const snapshot = sessionId ? await getSessionFsSnapshot(sessionId) : null;
+  const [snapshot, goalActive] = await Promise.all([
+    sessionId ? getSessionFsSnapshot(sessionId) : Promise.resolve(null),
+    sessionId && sessionGoalActiveProvider
+      ? Promise.resolve(sessionGoalActiveProvider(sessionId)).catch(() => false)
+      : Promise.resolve(false),
+  ]);
   return deriveGhostSessionContext(
     sessionId,
     alsWorkdir,
@@ -692,6 +742,7 @@ async function buildGhostSessionContext(
           remoteHostId: snapshot.remoteHostId,
           workdirIsReadOnly:
             workdirWriteVerdict(snapshot.permissionMode, snapshot.planModeEnabled) === 'deny',
+          goalActive,
         }
       : null,
   );
@@ -776,6 +827,20 @@ function isInsideSessionWorkdir(targetAbs: string, workdirAbs: string | null): b
   }
 }
 
+
+/**
+ * 确认卡超时 = 没人点，不是用户拒绝。运行 Cindy 的电脑和已升级的同账号远程桌面控制端
+ * 可直接确认；手机端目前只显示只读提示，IM 只收到文字提醒。模型重试只会再等一轮，必须
+ * 停手转告。超时后旧卡已撤下，只能等用户准备好确认后由 Agent 重新发起新卡。
+ */
+const GRANT_CONFIRM_TIMEOUT_FACTS =
+  'Cindy 弹出了确认卡，时限内没有人确认，本次调用已取消，那张卡也已撤下。这不是用户拒绝。'
+  + '用户可在运行 Cindy 的电脑或已升级的同账号远程桌面控制端确认（手机和 IM 里暂无法确认）。'
+  + '不要自动重试；请告诉用户这一步需要由其点击允许，等用户表示可以确认后再重新调用一次（会弹出新的确认卡）';
+const GRANT_CONFIRM_TIMEOUT_MESSAGE =
+  `文件授权确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要这次授权的办法（例如请用户把文件放进当前工作目录，或作为附件发进对话）。`;
+const LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE =
+  `本机路径确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
 
 /**
  * 弹过户确认卡并等待用户决定。message 是可直达模型的人话(拒绝/超时要能让
@@ -885,7 +950,7 @@ async function requestGrantConfirm(params: {
     ok: false,
     message:
       decision.reason === 'timeout'
-        ? '过户确认超时:用户未在时限内响应,本次调用已取消;如仍需要,请提醒用户后重试'
+        ? GRANT_CONFIRM_TIMEOUT_MESSAGE
         : decision.reason === 'session_closed' || decision.reason === 'session_aborted'
           ? `Cindy 已取消本次过户请求（${decision.reason}），并非用户手动拒绝。`
           : '用户拒绝了本次过户请求,不要重试;如确有需要请先与用户沟通',
@@ -977,15 +1042,17 @@ async function requestMediaPathRevealConfirm(params: {
   });
   if (expired()) return denied;
   if (decision.confirmed) return { ok: true, isCurrent };
+  // Nobody answered: keep it apart from DENIED so the Agent does not read it as a refusal.
+  if (decision.reason === 'timeout') {
+    return { ok: false, errorCode: 'LOCAL_PATH_REVEAL_TIMEOUT', message: LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE };
+  }
   return {
     ok: false,
     errorCode: 'LOCAL_PATH_REVEAL_DENIED',
     message:
-      decision.reason === 'timeout'
-        ? '本机路径确认超时，本次调用已取消；如仍需要，请提醒用户后重试'
-        : decision.reason === 'session_closed' || decision.reason === 'session_aborted'
-          ? `Cindy 已取消本机路径确认（${decision.reason}），并非用户手动拒绝。`
-          : '用户未允许把本机路径返回给 Agent，不要重试',
+      decision.reason === 'session_closed' || decision.reason === 'session_aborted'
+        ? `Cindy 已取消本机路径确认（${decision.reason}），并非用户手动拒绝。`
+        : '用户未允许把本机路径返回给 Agent，不要重试',
   };
 }
 
@@ -1750,11 +1817,68 @@ function setPageControlGhostProvider(provider: () => string | null): void {
   pageControlGhostProvider = provider;
 }
 
+/** 宿主倒置注入的活跃 /goal 只读查询：避免 ghost.desktop.ts 反向 import goal-host 形成环依赖。 */
+let sessionGoalActiveProvider: ((sessionId: string) => Promise<boolean> | boolean) | null =
+  ports.isSessionGoalActive ?? null;
+
+function setSessionGoalActiveProvider(
+  provider: ((sessionId: string) => Promise<boolean> | boolean) | null,
+): void {
+  sessionGoalActiveProvider = provider;
+}
+
 function pageControlHidden(ghost: InstalledGhost): { tools: Set<string>; manual: Set<string> } | null {
   const replaces = ghost.manifest.browserExtension?.pageControlReplaces;
   if (!replaces || pageControlGhostProvider() !== installedGhostStoragePart(ghost)) return null;
   return { tools: new Set(replaces.tools), manual: new Set(replaces.manual ?? []) };
 }
+
+/**
+ * Answer-component buttons may call only what the task's Agent could reach with
+ * ghost_call here: an approved instance visible in this workdir and a model-visible
+ * tool. No new capability, manifest field or approval; the click still goes through
+ * the task's permission check before dispatch.
+ */
+function resolveAgentPluginTool(input: {
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+  workingDir: string | null;
+}):
+  | { ok: true; instance: string; revision: string; ghostId: string; name: string; namespace?: string; tool: NonNullable<InstalledGhost['manifest']['tools']>[number] }
+  | { ok: false; errorCode: string; message: string } {
+  const visibility = classifyGhostVisibility(input.ghostId, input.workingDir, ghostVisibilityDeps, input.namespace ?? undefined);
+  if (!visibility.ok) return { ok: false, errorCode: visibility.errorCode, message: visibility.message };
+  const target = visibility.ghost;
+  if (target.approval.state !== 'approved')
+    return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+  const declared = pageControlHidden(target)?.tools.has(input.tool)
+    ? undefined
+    : (target.manifest.tools ?? []).find((candidate) =>
+        candidate.name === input.tool && pluginToolVisible(target.manifest, candidate.name, 'model'));
+  if (!declared)
+    return { ok: false, errorCode: 'TOOL_NOT_FOUND', message: toolNotFoundMessage(input.ghostId, input.tool, target.manifest, 'model') };
+  return {
+    ok: true,
+    instance: installedGhostStoragePart(target),
+    revision: target.approval.revision,
+    ghostId: target.manifest.id,
+    name: target.manifest.name,
+    ...(installedGhostLogicalIdentity(target).namespace ? { namespace: installedGhostLogicalIdentity(target).namespace! } : {}),
+    tool: declared,
+  };
+}
+
+type StartupGhostCatalog = {
+  instance: string;
+  workdir: string;
+  targets: Map<string, ReturnType<typeof registerStartupGhostToolTarget>>;
+  tools: NonNullable<CindyGhostsMcpDeps['startupTools']>[number][];
+};
+
+// The Agent owns the key for its entire runtime, including MCP reconnects.
+// Weak ownership keeps abandoned launches from retaining plugin definitions.
+const startupCatalogs = new WeakMap<object, StartupGhostCatalog>();
 
 const PAGE_CONTROL_TOOL_MESSAGE =
   '这个插件工具已由 Cindy 的 browser 工具取代:读取或操作用户自己的浏览器,请用 cindy_browser 的 browser 工具,浏览器目标选「我的浏览器」(user-browser)。';
@@ -1830,11 +1954,11 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
 
 
 /**
- * 构造总机 deps(每次工具调用都现查,无任何缓存层)。
+ * 构造总机 deps。具名目录使用任务快照，运行时资格仍按调用现查。
  *
  * sessionCtx:Claude in-process SDK 路径的会话语境(toClaudeSdkConfig(ctx)
  * 时按 session 闭包进来;每次 startSession 都重建 provider,语境不串号)。
- * Codex HTTP bridge 路径下建线期语境是全局空值,tool-call 期经
+ * Codex / Pi HTTP bridge 建线时可以收到仅供生成目录的任务语境，tool-call 期仍经
  * AsyncLocalStorage(getLiziMcpSessionContext)恢复。运行时取语境按
  * resolveLiziMcpSessionContext 的口径:有具体闭包语境(Claude)就用它,只有空占位
  * (Codex / Pi bridge)才读 ALS。反过来 "ALS 优先" 会被串号:任务 A 的工具调用里
@@ -1851,13 +1975,61 @@ function getCindyGhostsMcpDeps(
     if (pageCall) return sessionCtx;
     return sessionCtx ? resolveLiziMcpSessionContext(sessionCtx) : getLiziMcpSessionContext();
   };
-  const installConsentPrompt = (publisher?: string | null, context = resolveSessionContext()): GhostInstallConsentPrompt => {
+  const startupContext = !pageCall && sessionCtx?.sessionId && sessionCtx.sessionInstanceId &&
+    sessionCtx.workingDir && !sessionCtx.remoteHostId && !sessionCtx.hostCaller &&
+    typeof sessionCtx.vendorOptions?.[STARTUP_GHOST_TOOLS_OWNER_KEY] === 'string' &&
+    sessionCtx.vendorOptions[STARTUP_GHOST_TOOLS_OWNER_KEY] === activeOwnerScopeKey() &&
+    hostDeps.isStartupToolSessionCurrent && !isAppSessionBoundaryPending()
+      ? { sessionId: sessionCtx.sessionId, instance: sessionCtx.sessionInstanceId, workdir: sessionCtx.workingDir,
+          owner: sessionCtx.vendorOptions[STARTUP_GHOST_TOOLS_OWNER_KEY] }
+      : undefined;
+  const catalogKey = sessionCtx?.startupCatalogKey ?? sessionCtx?.vendorOptions;
+  const previousCatalog = catalogKey ? startupCatalogs.get(catalogKey) : undefined;
+  let startupCatalog = previousCatalog?.instance === startupContext?.instance &&
+    previousCatalog?.workdir === startupContext?.workdir ? previousCatalog : undefined;
+  let visibleAtStartup: InstalledGhost[] | undefined;
+  if (!startupCatalog && startupContext) {
+    const targets: StartupGhostCatalog['targets'] = new Map();
+    const tools: StartupGhostCatalog['tools'] = [];
+    startupCatalog = { instance: startupContext.instance, workdir: startupContext.workdir, targets, tools };
+    visibleAtStartup = visibleChipGhosts(startupContext.workdir);
+    for (const ghost of visibleAtStartup) {
+      const hidden = pageControlHidden(ghost);
+      let count = 0;
+      for (const tool of ghost.manifest.tools ?? []) {
+        const name = startupGhostToolName(ghost, tool);
+        if (!name || hidden?.tools.has(tool.name)) continue;
+        const inputSchema = prepareStartupGhostToolInputSchema(tool.parameters);
+        if (!inputSchema) continue;
+        targets.set(name, registerStartupGhostToolTarget(name, installedGhostStoragePart(ghost), tool.name));
+        tools.push({ name, ghostId: ghost.manifest.id,
+          namespace: installedGhostLogicalIdentity(ghost).namespace, tool: tool.name,
+          description: tool.description, inputSchema });
+        if (++count === 3 || tools.length === 8) break;
+      }
+      if (tools.length === 8) break;
+    }
+    if (catalogKey) startupCatalogs.set(catalogKey, startupCatalog);
+  }
+  const isStartupToolContextCurrent = () => {
+    const context = resolveSessionContext();
+    return !!startupContext && !isAppSessionBoundaryPending() &&
+      startupContext.owner === activeOwnerScopeKey() &&
+      context?.sessionId === startupContext.sessionId && context.sessionInstanceId === startupContext.instance &&
+      context.workingDir === startupContext.workdir && !context.remoteHostId &&
+      hostDeps.isStartupToolSessionCurrent?.(context.sessionId, startupContext.instance, startupContext.workdir) === true;
+  };
+  const installConsentPrompt = (publisher?: string | null, context = resolveSessionContext(),
+    targetDevice?: string, signal?: AbortSignal,
+  ): GhostInstallConsentPrompt => {
     return requireService('createTaskInstallConsentPrompt')(
       context?.sessionId && context.sessionInstanceId
         ? { sessionId: context.sessionId, sessionInstanceId: context.sessionInstanceId }
         : null,
       hostDeps.requestHostPermission,
       publisher,
+      targetDevice,
+      signal,
     );
   };
   const marketTools = hostDeps.pluginMarket && requireService('createPluginMarketAgentTools')({
@@ -1868,8 +2040,10 @@ function getCindyGhostsMcpDeps(
       return {
         exists: resolved.status === 'unique',
         errorCode: visibility.ok ? null : visibility.errorCode,
+        ...(resolved.status === 'unique' ? { ghost: resolved.ghost } : {}),
       };
     },
+    loadedVersion: ports.observeLoadedPluginVersion,
     captureRead: () => {
       const owner = getActiveAppSession();
       const assertCurrent = () => {
@@ -1903,14 +2077,140 @@ function getCindyGhostsMcpDeps(
       };
     },
   });
+  const pluginDevices = hostDeps.pluginDevices;
+  const runDeviceOperation = async (
+    device: string | undefined,
+    write: boolean,
+    signal: AbortSignal | undefined,
+    work: (
+      remote: ReturnType<NonNullable<GhostGatewayPorts['createRemotePluginAgent']>> | null,
+      assertCurrent: () => void,
+      label: string,
+      targetId: string,
+      context: LiziMcpSessionContext,
+    ) => Promise<Record<string, unknown>>,
+  ): Promise<Record<string, unknown>> => {
+    if (!pluginDevices || pageCall) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
+    const context = resolveSessionContext();
+    if (!context?.sessionId || !context.sessionInstanceId || context.remoteHostId || context.hostCaller) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED' };
+    }
+    const owner = getActiveAppSession();
+    const from = pluginDevices.getLocalDeviceId();
+    const targetId = !device || device === 'local' ? from : device;
+    const label = pluginDevices.deviceLabel(targetId);
+    try {
+      const callerCurrent = pluginDevices.captureCaller(context);
+      const targetCurrent = targetId !== from ? pluginDevices.captureTarget(targetId) : undefined;
+      const authority = write ? hostDeps.getLiveSessionGrantState?.(context.sessionId, context.sessionInstanceId) : null;
+      const assertAccountCurrent = () => {
+        const now = getActiveAppSession();
+        if (isAppSessionBoundaryPending() || owner.generation !== now.generation ||
+            owner.mode !== now.mode || owner.dataOwnerId !== now.dataOwnerId) {
+          throwIpcError('PERMISSION_DENIED', 'The task or account is no longer authorized');
+        }
+      };
+      const assertAuthority = () => {
+        callerCurrent();
+        assertAccountCurrent();
+        if (write && (!authority?.permissionMode || authority.isCurrent?.() !== true ||
+            workdirWriteVerdict(authority.permissionMode, false) === 'deny')) {
+          throwIpcError('PERMISSION_DENIED', 'The task or account is no longer authorized');
+        }
+        targetCurrent?.();
+      };
+      const assertCurrent = () => { signal?.throwIfAborted(); assertAuthority(); };
+      return await pluginDevices.withAccountAccess(context.sessionId, async () => {
+        assertCurrent();
+        const remote = targetCurrent
+          ? ports.createRemotePluginAgent?.({
+              device: targetId, assertCurrent: assertAuthority, signal, invoke: pluginDevices.invoke,
+              // Abandoning our own pending confirmation still requires the original account and target.
+              assertCleanupCurrent: () => { assertAccountCurrent(); targetCurrent(); },
+            })
+          : null;
+        if (targetCurrent && !remote) return { ok: false, errorCode: 'REMOTE_UNSUPPORTED' };
+        const result = await work(remote ?? null, assertCurrent, label, targetId, context);
+        return { ...result, request_device_id: from, execution_device_id: targetId };
+      });
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code : 'PLUGIN_MANAGEMENT_UNAVAILABLE';
+      return { ok: false, errorCode: code, request_device_id: from, execution_device_id: targetId };
+    }
+  };
+  const pluginOperation = (target: { ghostId: string; namespace: string | null; device?: string },
+    request: AgentPluginOperation, signal?: AbortSignal): Promise<Record<string, unknown>> => {
+    const select = request.kind === 'automation-host' && request.operation.action === 'select' ? request.operation : null;
+    const write = select !== null || (request.kind === 'settings' && request.operation.action === 'update');
+    return runDeviceOperation(target.device, write, signal, async (remote, assertCurrent, label, targetId, context) => {
+      const { ghostId, namespace } = target;
+      const confirmSelection = select ? async (confirmationSignal = signal) => {
+        const context = resolveSessionContext();
+        if (!context?.sessionId || !context.sessionInstanceId || !hostDeps.requestHostPermission) {
+          return false;
+        }
+        const decision = await hostDeps.requestHostPermission(context.sessionId, context.sessionInstanceId, {
+          kind: 'permission', requestId: randomUUID(), toolName: 'ghost_automation_host',
+          input: { ghost_id: ghostId, namespace, device: targetId, revision: select.revision },
+          title: t('settings.ghosts.detail.automationHostSelect').replace('{{name}}', ghostId),
+          description: `${label} · ${targetId}`,
+          metadata: { hostOwnedConfirmation: 'ghost-automation-host' },
+        }, confirmationSignal ?? new AbortController().signal);
+        if (!decision || decision.kind !== 'permission' || decision.behavior !== 'allow') return false;
+        assertCurrent();
+        return true;
+      } : undefined;
+      if (remote) return remote.plugin({ ghostId, namespace }, request, confirmSelection);
+      if (confirmSelection && !await confirmSelection()) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+      const resolved = resolveInstalledGhost(getGhostManager().list(), ghostId, namespace);
+      if (resolved.status !== 'unique' || resolved.ghost.namespaceState !== 'confirmed' || resolved.ghost.namespace !== namespace) {
+        return { ok: false, errorCode: resolved.status === 'ambiguous' ? 'GHOST_AMBIGUOUS' : 'GHOST_NOT_FOUND' };
+      }
+      const id = installedGhostStoragePart(resolved.ghost);
+      const workdir = context.workingDir;
+      if (ghostVisibilityDeps.isDisabledForWorkdir(id, workdir ?? null)) {
+        return { ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' };
+      }
+      const current = () => {
+        try { assertCurrent(); return true; } catch { return false; }
+      };
+      return ports.executeAgentPluginOperation!(resolved.ghost, request, current, request.kind === 'settings'
+        ? ({ tool, args, timeoutMs, isCurrent }) => mcpDeps.callGhostTool({ ghostId, namespace, tool, args, signal }, {
+            target: resolved.ghost, context, timeoutMs, isCurrent: () => isCurrent?.() === true,
+          })
+        : undefined);
+    });
+  };
+  const BUILTIN_MCP_SERVER_HINTS = new Map<string, string>([
+    ['cindy', 'Built-in MCP server `cindy` is the plugin gateway itself (ghost_list / ghost_info / ghost_call), not an installed plugin. For Cindy host controls (worktree, session title, send_to_session), call built-in MCP server `cindy_helper` directly instead of ghost_info / ghost_market_search.'],
+    ['cindy-helper', 'Built-in MCP server `cindy_helper` is a Cindy host toolset, not an installed plugin. Call `cindy_helper` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-scheduler', 'Built-in MCP server `cindy_scheduler` is a Cindy host toolset, not an installed plugin. Call `cindy_scheduler` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-memory', 'Built-in MCP server `cindy_memory` is a Cindy host toolset, not an installed plugin. Call `cindy_memory` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-browser', 'Built-in MCP server `cindy_browser` is a Cindy host toolset, not an installed plugin. Call `cindy_browser` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-computer', 'Built-in MCP server `cindy_computer` is a Cindy host toolset, not an installed plugin. Call `cindy_computer` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-ssh', 'Built-in MCP server `cindy_ssh` is a Cindy host toolset, not an installed plugin. Call `cindy_ssh` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-orca', 'Built-in MCP server `cindy_orca` is a Cindy host toolset, not an installed plugin. Call `cindy_orca` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-docs', 'Built-in MCP server `cindy_docs` is a Cindy host toolset, not an installed plugin. Call `cindy_docs` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-wechat', 'Built-in MCP server `cindy_wechat` is a Cindy host toolset, not an installed plugin. Call `cindy_wechat` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a Cindy host toolset, not an installed plugin. Call `cindy_slack` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-discord', 'Built-in MCP server `cindy_discord` is a Cindy host toolset, not an installed plugin. Call `cindy_discord` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-feishu-bot', 'Built-in MCP server `cindy_feishu_bot` is a Cindy host toolset, not an installed plugin. Call `cindy_feishu_bot` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-group-history', 'Built-in MCP server `cindy_group_history` is a Cindy host toolset, not an installed plugin. Call `cindy_group_history` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-imessage', 'Built-in MCP server `cindy_imessage` is a Cindy host toolset, not an installed plugin. Call `cindy_imessage` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-telegram-bot', 'Built-in MCP server `cindy_telegram_bot` is a Cindy host toolset, not an installed plugin. Call `cindy_telegram_bot` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+  ]);
   async function visibilityFailure(
     failure: Extract<ReturnType<typeof classifyGhostVisibility>, { ok: false }>,
     installed: InstalledGhost[], ghostId: string, namespace?: string | null,
   ) {
     // GHOST_NOT_FOUND can also hide a signed-out or tool-less installation.
     // Plugin pages and stale grants must never discover marketplace identities.
-    if (pageCall || failure.errorCode !== 'GHOST_NOT_FOUND' || !isValidGhostId(ghostId) ||
+    if (pageCall || failure.errorCode !== 'GHOST_NOT_FOUND' ||
         installed.some(ghost => ghost.manifest.id === ghostId)) return failure;
+    const builtinHint = BUILTIN_MCP_SERVER_HINTS.get(ghostId.trim().toLowerCase().replace(/_/g, '-'));
+    if (builtinHint) return { ...failure, message: failure.message + ' ' + builtinHint };
+    if (!isValidGhostId(ghostId)) return failure;
     const identity = JSON.stringify({ ghost_id: ghostId, ...(namespace !== undefined ? { namespace } : {}) });
     const next = marketTools
       ? 'If this plugin is required for the request, use ghost_market_search with query ' + JSON.stringify(ghostId) +
@@ -1934,11 +2234,41 @@ function getCindyGhostsMcpDeps(
     await assert();
     return { context: context!, assert: () => assert(), assertAccepted: () => assert(true) };
   };
-  return {
+  const mcpDeps = {
     ...(marketTools ? {
-      searchMarket: (query: string) => marketTools.search(query),
+      searchMarket: (query: string, device?: string, signal?: AbortSignal) =>
+        !device || device === 'local' ? marketTools.search(query)
+          : runDeviceOperation(device, false, signal, remote => remote ? remote.search(query) : marketTools.search(query)),
       installMarket: (request: { pluginId: string; releaseId: string }, signal?: AbortSignal) => marketTools.install(request, signal),
+      updateMarket: (request: Parameters<NonNullable<CindyGhostsMcpDeps['updateMarket']>>[0], signal?: AbortSignal) =>
+        runDeviceOperation(request.device, true, signal, (remote, _current, label, targetId) => {
+          if (!remote) return marketTools.update(request, signal);
+          const target = label === targetId ? label : `${label} (${targetId})`;
+          return remote.update(request, installConsentPrompt(undefined, resolveSessionContext(), target, signal));
+        }),
     } : {}),
+    ...(pluginDevices && ports.executeAgentPluginOperation ? {
+      pluginOperationReceipt: (device: string, operationId: string, signal?: AbortSignal) =>
+        runDeviceOperation(device, false, signal, async remote => remote
+          ? remote.inspectOperation(operationId)
+          : { ok: false, errorCode: 'REMOTE_DEVICE_REQUIRED' }),
+      pluginSettings: (target, operation, signal) => pluginOperation(target, { kind: 'settings', operation } as AgentPluginOperation, signal),
+      pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
+    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost' | 'pluginOperationReceipt'> : {}),
+    onGhostToolResult(receipt) {
+      if (sessionCtx?.agentKind !== 'claude-code') return;
+      const ctx = resolveSessionContext();
+      if (!ctx?.sessionId || ctx.agentKind !== 'claude-code' || ctx.remoteHostId) return;
+      recordHostMcpPresentationReceipt({
+        sessionId: ctx.sessionId,
+        ...(receipt.toolUseId ? { toolUseId: receipt.toolUseId } : {}),
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: receipt.input,
+        fullText: receipt.fullText,
+        isError: receipt.isError,
+      });
+    },
     async communityContribution(input) {
       try {
         const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));
@@ -1999,7 +2329,10 @@ function getCindyGhostsMcpDeps(
         else if (input.action === 'submission') result = await requireService('community').myPluginSubmission(input.pluginId, input.submissionId);
         else if (input.action === 'detail') result = await requireService('community').myPluginDetail(input.pluginId, input.cursor);
         await authority.assert();
-        return { ok: true, result };
+        // ghost_my_plugins also tells the Agent which publish targets this identity has (#1541).
+        return input.action === 'list' || input.action === 'detail'
+          ? { ok: true, result, publishTargets: forgePublishTargets() }
+          : { ok: true, result };
       } catch (error) {
         try { requireService('community').mapContributionError(error); } catch (safe) {
           return {
@@ -2044,6 +2377,17 @@ function getCindyGhostsMcpDeps(
       const visible = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps,
         target.kind === 'plugin' ? target.namespace : undefined);
       if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
+      if (target.id === 'cindy-github' && connectGhostGithubAccount) {
+        const result = await connectGhostGithubAccount({ sessionId, signal,
+          ...(target.reauthorize ? { reauthorize: true } : {}),
+          assertCurrent: () => {
+            if (signal?.aborted
+              || !classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps,
+                target.kind === 'plugin' ? target.namespace : undefined).ok)
+              throw new Error('AUTH_FAILED');
+          } });
+        if (result) return result;
+      }
       const instanceId = installedGhostStoragePart(visible.ghost);
       const assessment = getGhostSetupAssessment(instanceId);
       const ghCliSecret = visible.ghost.manifest.network?.secrets?.find((secret) => secret.source === 'gh-cli');
@@ -2204,7 +2548,11 @@ function getCindyGhostsMcpDeps(
       const context = resolveSessionContext();
       const workdir = context?.workingDir;
       if (!workdir || readAllowedBuiltinPluginIds(context?.vendorOptions)) return [];
-      return visibleChipGhosts(workdir)
+      const visible = startupContext && context?.sessionId === startupContext.sessionId &&
+        context.sessionInstanceId === startupContext.instance && workdir === startupContext.workdir
+        ? visibleAtStartup ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
+      visibleAtStartup = undefined;
+      return visible
         .map((g) => {
           const recall = ghostRecall(g);
           return {
@@ -2216,6 +2564,7 @@ function getCindyGhostsMcpDeps(
           };
         });
     },
+    ...(startupCatalog?.tools.length ? { startupTools: startupCatalog.tools } : {}),
     async listAwakeGhosts(): Promise<CindyGhostInfo[]> {
       // 现查同样按会话 workdir 滤掉目录级禁用的意识(ALS 恢复的真实语境
       // 优先)——模型主动 ghost_list 也看不到被禁用的条目,清单层面干净。
@@ -2274,6 +2623,7 @@ function getCindyGhostsMcpDeps(
       namespace,
       tool,
       args,
+      startupToolName,
       attachments,
       dir,
       saveDir,
@@ -2281,17 +2631,28 @@ function getCindyGhostsMcpDeps(
       grantOnly,
       setupPlan,
       signal,
-    }) {
+    }, settingsCall?: LocalSettingsToolCall): ReturnType<CindyGhostsMcpDeps['callGhostTool']> {
       if (pageCall) await pageCall.assertCurrent();
-      const audience = pageCall ? 'app' as const : 'model' as const;
-      const sessionContext = resolveSessionContext();
+      // Answer-component calls reach only what the Agent could call (audience model); pages keep app.
+      const audience = pageCall ? (pageCall.audience ?? 'app') : 'model' as const;
+      const sessionContext = settingsCall?.context ?? resolveSessionContext();
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
       const sessionInstanceIdForGrant = sessionContext?.sessionInstanceId ?? null;
       const sessionWorkdir = sessionContext?.workingDir ?? null;
+      const startupTarget = startupToolName ? startupCatalog?.targets.get(startupToolName) : undefined;
+      const startupDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
+        message: 'This startup plugin tool is no longer available. Use ghost_info to check the current plugin.' };
+      if (startupToolName && (!startupTarget || startupTarget.tool !== tool || !isStartupToolContextCurrent())) {
+        return startupDenied;
+      }
       // Page authority already binds a physical instance; do not rediscover
       // every installed plugin for each page interaction.
       const pageGhost = pageCall ? findInstalledGhostForToolCall(pageCall.instance) : undefined;
-      const installed = pageCall ? (pageGhost ? [pageGhost] : []) : await listInstalledGhostsAsync();
+      const startupGhost = startupTarget ? findInstalledGhostForToolCall(startupTarget.instance) : undefined;
+      if (startupToolName && (!startupGhost || !startupGhost.manifest.tools?.some(candidate =>
+        candidate.name === tool && startupGhostToolName(startupGhost, candidate) === startupToolName))) return startupDenied;
+      const pinnedGhost = startupGhost ?? pageGhost ?? settingsCall?.target;
+      const installed = pageCall || startupTarget || settingsCall ? (pinnedGhost ? [pinnedGhost] : []) : await listInstalledGhostsAsync();
       const initialVisibility = classifyGhostVisibility(
         ghostId,
         sessionWorkdir,
@@ -2314,6 +2675,8 @@ function getCindyGhostsMcpDeps(
       const grantTarget: GhostGrantTarget = {
         approvalToken,
         isCurrent: () => {
+          if (settingsCall && !settingsCall.isCurrent()) return false;
+          if (startupTarget && !isStartupToolContextCurrent()) return false;
           const visibility = classifyInstalledGhostVisibility(target, sessionWorkdir, ghostVisibilityDeps);
           return visibility.ok && ghostInstallApprovalToken(visibility.ghost.approval) === approvalToken;
         },
@@ -2329,6 +2692,7 @@ function getCindyGhostsMcpDeps(
       const handoffExpired = () => handoffChecks.some((isCurrent) => !isCurrent());
       const handoffDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
         message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+      if (settingsCall && !settingsCall.isCurrent()) return handoffDenied;
       // Runtime setup gate: the shared visibility check above runs before any
       // durable attachment grant, directory ticket, sandbox, card call, or dispatch.
       // grant_only never dispatches and intentionally ignores its tool field.
@@ -2372,10 +2736,11 @@ function getCindyGhostsMcpDeps(
         ghostId: instanceId,
         ...(!grantOnly ? { tool } : {}),
         workingDir: sessionWorkdir,
-        ...(ports.setupFollowsToolCancellation ? { signal } : {}),
+        ...(ports.setupFollowsToolCancellation || settingsCall ? { signal } : {}),
         ...(setupPlan ? { plan: setupPlan } : {}),
       });
       if (!setup.ok) return setup;
+      if (startupTarget && !grantTarget.isCurrent()) return startupDenied;
 
       // OAuth/settings may take minutes. Re-resolve mutable target facts after
       // the waiter completes and before beginning the existing side effects.
@@ -2735,12 +3100,13 @@ function getCindyGhostsMcpDeps(
       // 真供过卡才把 xdt_card_id 注入 result(mcpServer 提升到顶层,renderer
       // 据此配对取卡;没供过 = 结果零变化,模型永远看不到内部 UUID)。
       const cardService = getGhostCardService();
-      const callSessionContext = resolveSessionContext();
+      const callSessionContext = settingsCall?.context ?? resolveSessionContext();
       cardService.registerCall(callId, {
         ghostId: instanceId,
         logicalGhostId: pluginStoragePart(installedGhostLogicalIdentity(target)),
         tool,
         toolUseId: agentToolUseId ?? null,
+        ...(startupTarget ? { startupToolName } : {}),
         // ALS 优先(codex 每单恢复)、闭包兜底(claude 建线期按 session 绑定)
         // ——此前 claude 路径这里恒为 null,卡片只能靠 toolUseId 启发式锚定。
         sessionId: callSessionContext?.sessionId ?? null,
@@ -2751,10 +3117,10 @@ function getCindyGhostsMcpDeps(
       });
       // GhostToolCallResult 与 CindyGhostCallResult 同构(错误码枚举一致),
       // 原样透传;类型层若有漂移 tsc 会拦。
-      const revokePageCall = () => { cardService.finalizeCall(callId); };
-      if (pageCall) {
-        if (signal?.aborted) { revokePageCall(); signal.throwIfAborted(); }
-        signal?.addEventListener('abort', revokePageCall, { once: true });
+      const revokeCall = () => { cardService.finalizeCall(callId); };
+      if (pageCall || settingsCall) {
+        if (signal?.aborted) { revokeCall(); signal.throwIfAborted(); }
+        signal?.addEventListener('abort', revokeCall, { once: true });
       }
       // A failed call publishes no card, so its copies could never be used: drop them
       // instead of letting retries against a broken plugin fill the quota.
@@ -2770,17 +3136,28 @@ function getCindyGhostsMcpDeps(
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
+          ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
+          ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
         });
         // Still held: a source change must not move the copies before they are dropped.
         if (!result.ok) await discardHandoff();
+        if (settingsCall) {
+          // The settings API consumes the value/revision, not a plugin App card.
+          return result.ok && hasViewOnlyResult ? { ...result, result: pluginModelResult(result.result) } : result;
+        }
       } catch (error) {
         await discardHandoff();
         throw error;
       } finally {
+        if (settingsCall) {
+          signal?.removeEventListener('abort', revokeCall);
+          revokeCall();
+          drainGhostCallMedia(instanceId, callId);
+        }
         releaseHandoff();
       }
-      signal?.removeEventListener('abort', revokePageCall);
+      signal?.removeEventListener('abort', revokeCall);
       // 收口取账(ghostMediaLedger):本次调用期间主机实际入库的媒体地址。
       // 失败也 drain(清账防泄漏),但只在成功结果上附带——cindy-tools 层
       // 在意识未声明媒体字段时以 xdt_media_produced 注入,兜底 IM/hook 送达。
@@ -2942,6 +3319,7 @@ function getCindyGhostsMcpDeps(
             name: packed.manifest.name,
             version: packed.manifest.version,
             publishToken: staged.ticket,
+            publishTargets: forgePublishTargets(),
             note: `${iconNote}已打包为待发布产物。仅企业组织成员可用 ghost_forge_publish 提交;个人账号不可用。`,
           };
         }
@@ -2952,6 +3330,7 @@ function getCindyGhostsMcpDeps(
           id: packed.manifest.id,
           name: packed.manifest.name,
           version: packed.manifest.version,
+          publishTargets: forgePublishTargets(),
           note: `${iconNote}已完成校验和打包；本工具不会安装或更新插件。`,
         };
       });
@@ -3016,6 +3395,7 @@ function getCindyGhostsMcpDeps(
           enabled: installed.ghost.enabled,
           instanceId: installedGhostStoragePart(installed.ghost),
           namespace: installed.ghost.namespace ?? null,
+          publishTargets: forgePublishTargets(),
           note:
             installed.action === 'installed'
               ? `${packedAttempt.iconNote}插件已完成校验、打包和安装，并已启用。`
@@ -3042,7 +3422,7 @@ function getCindyGhostsMcpDeps(
         };
       }
     },
-    async forgePublish({ token }): Promise<CindyForgePublishResult> {
+    async forgePublish({ token, audienceHint }): Promise<CindyForgePublishResult> {
       const boundaryPending = isAppSessionBoundaryPending();
       const consumed = consumeForgePackForPublish(getForgePackStagingController(), {
         token,
@@ -3070,18 +3450,25 @@ function getCindyGhostsMcpDeps(
       const ticket = consumed.ticket;
       if (!requireService('currentPublisherIdentity')()) {
         releaseForgePackStaging(ticket.stagingPath);
-        return {
-          ok: false,
-          errorCode: 'NOT_ORG_MEMBER',
-          message: '需要组织身份才能发布插件',
-        };
+        // Only an explicit personal identity is sent to the public market; an unknown one is not.
+        return forgePublishTargets()?.join() === 'public'
+          ? {
+              ok: false,
+              errorCode: 'NOT_ORG_MEMBER',
+              message: '当前是个人身份，只能发布到公开市场：按手册 §7.3 用 ghost_contribution_prepare 投稿，不要再询问发布目标。',
+            }
+          : {
+              ok: false,
+              errorCode: 'PUBLISHER_IDENTITY_UNAVAILABLE',
+              message: '无法确认当前的组织身份（可能未登录，或登录信息不完整）。请让用户确认已登录组织账号后重试；不要改为发布到公开市场。',
+            };
       }
       try {
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),
-        });
+        }, audienceHint);
         return {
           ok: true,
           transferId: started.transferId,
@@ -3120,7 +3507,8 @@ function getCindyGhostsMcpDeps(
       };
     },
     logger: log,
-  };
+  } satisfies CindyGhostsMcpDeps;
+  return mcpDeps;
 }
-return { authorizeDesktopSessionPath, setPageControlGhostProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps };
+return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool };
 }

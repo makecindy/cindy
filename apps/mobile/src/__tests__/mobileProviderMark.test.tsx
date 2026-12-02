@@ -191,3 +191,18 @@ it("falls back to the same remote spectrum mark when expo-image reports an error
     vi.unstubAllGlobals();
   }
 });
+
+// 2026-12-01：Cindy AI 厂商二级菜单补齐小米、Meta、阶跃星辰图标（与桌面共享 PROVIDER_LOGO_PATHS）。
+it("renders vector SVG marks for Xiaomi MiMo, Meta, and StepFun brands", () => {
+  for (const [logoKind, name] of [
+    ["xiaomimimo", "Xiaomi"],
+    ["meta", "Meta"],
+    ["stepfun", "StepFun"],
+  ] as const) {
+    const providerMarkup = render(<MobileProviderMark name={name} logoKind={logoKind} />);
+    const modelMarkup = render(<MobileModelIconMark name={name} logoKind={logoKind} />);
+    expect(firstPath(providerMarkup)).toBeTruthy();
+    expect(firstPath(modelMarkup)).toBe(firstPath(providerMarkup));
+    expect(providerMarkup).not.toContain("<span");
+  }
+});

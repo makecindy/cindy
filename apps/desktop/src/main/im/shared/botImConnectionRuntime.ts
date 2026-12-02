@@ -34,6 +34,7 @@ import { ownerScopedImSecrets } from '../ownerScopedStorage';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../wechat/channelSettings';
 import {
   BOT_IM_CONNECTION_CHANGED_EVENT,
+  BOT_IM_CONNECT_TIMEOUT_REASON,
   isBotImGroupChatId,
   type BotImChannel,
   type BotImConnectionAddInput,
@@ -66,6 +67,7 @@ import {
 import { companionConnectionRouteKeyPrefix } from './imBotBindingRoute';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
 import type { ImOrchestrator } from './orchestrator';
+import { readPersonalChannelChoice } from './personalChannelStore';
 
 const log = createLogger('im:bot-connections');
 
@@ -95,6 +97,8 @@ export interface BotImConnectionRuntimeDeps {
   settingsIdentity(): BotImSettingsIdentity;
   /** 这个机器人进过的群(群窗口表里出现过的 chat); 没有群参与模式的渠道返回空。 */
   listKnownGroups(record: BotImConnectionRecord): Promise<Array<{ chatId: string; chatName: string | null }>>;
+  /** 设置页那份个人飞书机器人(通过「谁来回复」交给伙伴时供该伙伴主对话出站使用)。 */
+  personalFeishuIm?: () => FeishuIM | null;
 }
 
 interface LiveInstance {
@@ -274,18 +278,21 @@ async function releaseInstance(live: LiveInstance): Promise<void> {
   instances.delete(live.record.id);
 }
 
-/** 账号 IM 连接启动: 按记录起全部伙伴连接(各自失败只记日志, 不挡其它)。 */
+/**
+ * 账号 IM 连接启动: 按记录并行起全部伙伴连接, 一条慢或失败不推迟其它(各自失败只记日志)。
+ * 连接之间没有顺序依赖: 同一平台身份添加时已拒绝重复, 凭证与传输层状态按连接前缀隔离。
+ */
 export async function startBotImConnections(): Promise<void> {
   if (!deps) return;
-  for (const record of listBotImConnections()) {
-    if (instances.has(record.id)) continue;
+  await Promise.all(listBotImConnections().map(async (record) => {
+    if (instances.has(record.id)) return;
     try {
       const live = instantiate(record);
       await live.transport.im.init();
     } catch (err) {
       log.error(`bot im connection ${record.id} (${record.channel}) start failed: ${String(err)}`);
     }
-  }
+  }));
 }
 
 /** 账号 IM 连接停止: 释放全部实例, 记录保留。 */
@@ -295,6 +302,28 @@ export async function stopBotImConnections(): Promise<void> {
 
 /** Match an existing session link against the verified, currently connected direct chat. */
 export function getBotIMessageDirectTarget(botId: string, routeKey: string | null) {
+  const target = resolveBotIMessageTarget(botId, routeKey);
+  return target && /^(?:any|iMessage);-;/.test(target.chat) && !target.im.isGroup(target.chat) ? target : null;
+}
+
+/**
+ * The connected iMessage chat a teammate's channel lane (private chat or group) talks in. A group
+ * handed to this teammate stays on its original connection (only its group route names the
+ * teammate), so every live connection is considered and its adapter checks the lane's ownership.
+ */
+export function getBotIMessageLaneTarget(botId: string, routeKey: string) {
+  const matches = [];
+  for (const [id, live] of instances) {
+    if (live.transport.kind !== 'imessage') continue;
+    const { im, orchestrator } = live.transport;
+    if (im.getStatus().kind !== 'connected' || !im.connectedOrigin) continue;
+    const chat = orchestrator.adapter.connectedChatForLane?.(botId, routeKey);
+    if (chat) matches.push({ im, chat, connection: id, origin: im.connectedOrigin });
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function resolveBotIMessageTarget(botId: string, routeKey: string | null) {
   const connections = listBotImConnectionsForBot(botId).filter(record => record.channel === 'imessage');
   // The canonical task has no connection identity of its own.
   if (routeKey === null && connections.length !== 1) return null;
@@ -305,9 +334,7 @@ export function getBotIMessageDirectTarget(botId: string, routeKey: string | nul
     const { im, orchestrator } = live.transport;
     if (im.getStatus().kind !== 'connected' || !im.connectedOrigin) continue;
     const chat = routeKey === null ? im.getOwnerUserId() : orchestrator.adapter.connectedChatForLane?.(botId, routeKey);
-    if (chat && /^(?:any|iMessage);-;/.test(chat) && !im.isGroup(chat)) {
-      matches.push({ im, chat, connection: record.id, origin: im.connectedOrigin });
-    }
+    if (chat) matches.push({ im, chat, connection: record.id, origin: im.connectedOrigin });
   }
   return matches.length === 1 ? matches[0] : null;
 }
@@ -337,10 +364,18 @@ export function getBotFeishuTransport(botId: string, ownerOpenId?: string): Feis
     if (ownerOpenId && owner !== ownerOpenId) continue;
     return im;
   }
+  // 设置 → IM 机器人 → 飞书 里通过「谁来回复」交给这位伙伴的个人飞书机器人。
+  if (readPersonalChannelChoice('feishu').companionBotId === botId) {
+    const im = deps?.personalFeishuIm?.() ?? null;
+    const owner = im?.getOwnerOpenId();
+    if (im && im.getStatus().kind === 'connected' && owner && (!ownerOpenId || owner === ownerOpenId)) {
+      return im;
+    }
+  }
   return null;
 }
 
-async function readBotProfileStatus(botId: string): Promise<string | null> {
+export async function readBotProfileStatus(botId: string): Promise<string | null> {
   const [row] = await getDbClient()
     .drizzle.select({ status: botProfiles.status })
     .from(botProfiles)
@@ -419,6 +454,11 @@ export interface BotImConnectionAddOptions {
   ownerUserId?: string;
   /** Telegram 群参与模式(chatId → always), 建连前写进记录。 */
   groupActivation?: Record<string, 'always'>;
+  /**
+   * 排队等待期间可能失效(取消授权 / 切换服务): 轮到执行时先复核, 不满足就不建
+   * 记录、不碰凭证。传输层一旦启动就会处理入站消息, 事后删连接撤不掉这些副作用。
+   */
+  shouldProceed?: () => boolean;
   /**
    * 连上后这么久内转成 conflict(同一个 token 另有进程在轮询, 例如原来的网关还开着)
    * 就当没连上, 整条撤销。缺省不等。
@@ -513,6 +553,9 @@ async function addBotImConnectionNow(
   input: BotImConnectionAddInput,
   options: BotImConnectionAddOptions,
 ): Promise<BotImConnectionAddResult> {
+  if (options.shouldProceed && !options.shouldProceed()) {
+    throw throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
+  }
   await assertBotImConnectionAddable(input, options);
 
   let record = await addBotImConnectionRecord({
@@ -548,6 +591,9 @@ async function addBotImConnectionNow(
     return throwIpcError('PRECONDITION_FAILED', `CONNECT_FAILED: ${reason}`);
   };
 
+  // 建记录 / 起实例之间还有 await: 交接凭证和启动连接前再复核一次。
+  if (options.shouldProceed && !options.shouldProceed()) return rollback('CANCELLED');
+
   const transport = live.transport;
   if (transport.kind !== input.channel) return rollback('channel mismatch');
   try {
@@ -561,7 +607,8 @@ async function addBotImConnectionNow(
         if (input.channel !== 'telegram') return rollback('channel mismatch');
         const state = await transport.im.setConfig({ token: input.token, ownerUserId: input.ownerUserId });
         const failed = state.saveErrorStatus ?? (state.status.kind === 'connected' ? null : state.status);
-        if (failed) return rollback(describeStatusFailure(failed));
+        // 只是握手超时: 用稳定原因, 页面据此保留输入、提示用原输入重试。
+        if (failed) return rollback(state.saveTimedOut ? BOT_IM_CONNECT_TIMEOUT_REASON : describeStatusFailure(failed));
         break;
       }
       case 'feishu': {
@@ -858,17 +905,21 @@ export async function removeBotImConnection(id: string): Promise<BotImConnection
 export async function setWechatCompanionBinding(
   botId: string | null,
   apply: (commit: () => void) => Promise<void>,
+  options?: { allowReassign?: boolean },
 ): Promise<void> {
+  const allowReassign = options?.allowReassign === true;
   const run = async () => {
     if (botId) {
       if (await readBotProfileStatus(botId) !== 'active') throw new Error('BOT_INACTIVE');
       const current = readWechatChannelSettings().companionBotId;
-      if (current && current !== botId) throw new Error('WECHAT_COMPANION_IN_USE');
+      if (!allowReassign && current && current !== botId) throw new Error('WECHAT_COMPANION_IN_USE');
     }
     await apply(() => { writeWechatCompanionBinding(botId); });
   };
   // Match deletion lock order: profile first, then the WeChat transport lifecycle.
-  await withBotProfileLocks(botId ? [botId] : [], run);
+  const current = allowReassign ? readWechatChannelSettings().companionBotId : undefined;
+  const lockIds = [...new Set([botId, current].filter((id): id is string => Boolean(id)))].sort();
+  await withBotProfileLocks(lockIds, run);
 }
 
 /** 伙伴被删除 / 归档时带走它的全部连接。 */

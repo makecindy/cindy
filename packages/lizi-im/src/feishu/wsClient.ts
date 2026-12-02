@@ -77,6 +77,7 @@ function createWsState() {
     currentStatus: 'idle' as FeishuConnectionStatus,
     currentError: undefined as string | undefined,
     connectionRetry: new ConnectionRetry(),
+    botOpenIdRetry: new ConnectionRetry(),
     retryStart: null as (() => void) | null,
     acceptingInbound: false,
     lifecycleGeneration: 0,
@@ -226,10 +227,17 @@ export function setLifecycleAnnouncement(enabled: boolean): void {
  * 拉取 bot 自身 open_id(判群 @ 用)。SDK 无专用封装, 走 Client.request 通用
  * 通道。失败只 log warn — 群功能惰性失效(群消息全丢), 私聊不受影响。
  */
-async function fetchBotOpenId(): Promise<void> {
+async function fetchBotOpenId(generation = S().lifecycleGeneration, appId = S().currentBotAppId): Promise<void> {
+  if (!appId || !isActiveConnection(generation, appId)) return;
   const log = getLog();
   const c = outbound.getBoundClient();
   if (!c) return;
+  const retry = () => {
+    if (!isActiveConnection(generation, appId)) return;
+    S().botOpenIdRetry.schedule(() => {
+      if (isActiveConnection(generation, appId)) void fetchBotOpenId(generation, appId);
+    });
+  };
   try {
     const res = await c.request<{ bot?: { open_id?: string } }>({
       method: 'GET',
@@ -237,14 +245,21 @@ async function fetchBotOpenId(): Promise<void> {
     });
     const openId = res?.bot?.open_id;
     if (typeof openId === 'string' && openId) {
+      if (!isActiveConnection(generation, appId)) return;
       S().botOpenId = openId;
+      S().botOpenIdRetry.reset();
       log.info(`[feishu/wsClient] bot open_id resolved ...${openId.slice(-8)}`);
     } else {
-      log.warn('[feishu/wsClient] bot/v3/info returned no open_id — group messages disabled');
+      log.warn('[feishu/wsClient] bot/v3/info returned no open_id (reason=no_open_id)');
+      retry();
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`[feishu/wsClient] fetchBotOpenId failed (group messages disabled): ${msg}`);
+    if (!isActiveConnection(generation, appId)) return;
+    const reason = err instanceof Error && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : 'request_failed';
+    log.warn(`[feishu/wsClient] fetchBotOpenId failed (reason=${reason})`);
+    retry();
   }
 }
 
@@ -259,6 +274,24 @@ const FEISHU_CONFLICT_ERROR = 'exceed_conn_limit';
 function isConflictSignal(message: string): boolean {
   const normalized = message.toLowerCase();
   return normalized.includes('1000040350') || normalized.includes('exceed_conn_limit');
+}
+
+function isAuthFailureSignal(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return /code=514\b/.test(normalized) || normalized.includes('auth_failed');
+}
+
+function isRetryableSignal(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return normalized.includes('system busy') ||
+    /code\s*[=:]\s*1\b/.test(normalized) ||
+    /\bcode\s*=\s*403\b/.test(normalized) ||
+    /(?:status|http)\s*[=:]?\s*403\b/.test(normalized) ||
+    normalized.includes('websocket reconnect exhausted') ||
+    normalized.includes('socket closed') || normalized.includes('socket error') ||
+    normalized.includes('socket hang up') || normalized.includes('network') ||
+    normalized.includes('timeout') || normalized.includes('timed out') ||
+    normalized.includes('unable to connect') || normalized.includes('connect etimeout');
 }
 
 function isActiveConnection(generation: number, appId: string): boolean {
@@ -294,7 +327,7 @@ function handleReadySignal(
   if (activeDetector.getVerdict()?.kind !== 'conflict' && S().currentStatus !== 'connected') {
     S().connectionRetry.reset();
     setStatus('connected');
-    void fetchBotOpenId();
+    void fetchBotOpenId(generation, appId);
   }
 }
 
@@ -336,8 +369,10 @@ function handleErrorSignal(
   }
   activeDetector.markError(error);
   setStatus('error', error.message);
-  // The SDK owns ordinary reconnects. Only restart when that loop has stopped.
-  if (/WebSocket reconnect exhausted/i.test(error.message) && S().retryStart) {
+  // The SDK stops its loop for several provider errors (including system busy and
+  // 403). Keep the logical connection alive and let the shared 1–30s backoff
+  // restart it. Authentication failures and connection conflicts are terminal.
+  if (!isAuthFailureSignal(error.message) && isRetryableSignal(error.message) && S().retryStart) {
     S().connectionRetry.schedule(S().retryStart!);
   }
 }
@@ -595,6 +630,7 @@ export async function stop(opts: StopOptions = {}): Promise<void> {
 
 async function stopCurrentClient(opts: StopOptions): Promise<void> {
   S().connectionRetry.reset();
+  S().botOpenIdRetry.reset();
   S().retryStart = null;
   const log = getLog();
   const stoppedGeneration = S().lifecycleGeneration;
@@ -878,7 +914,7 @@ async function processClaimedMessage(
     }
     // 非 owner @bot → 礼貌回应(per-user 冷却), 不起 turn; 对外开放的实例
     // (伙伴自有连接)放行, 带非主人标记进业务层。
-    if (!ownerGuard.check(senderOpenId) && !getScope().guests) {
+    if (!ownerGuard.check(senderOpenId) && !getScope().guestsFor(chatId)) {
       const last = S().strangerNoticeAt.get(senderOpenId) ?? 0;
       if (Date.now() - last >= STRANGER_NOTICE_COOLDOWN_MS) {
         S().strangerNoticeAt.set(senderOpenId, Date.now());

@@ -68,6 +68,26 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.appearance.sidebarAndPanels',
     sectionKey: 'settings.appearance.sidebarAndPanels',
   },
+  chatLayout: {
+    id: 'appearance.chatLayout',
+    tab: 'appearance',
+    targetId: 'settings-chat-layout',
+    titleKey: 'settings.appearance.chatLayout.label',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    options: [
+      { value: 'standard', labelKey: 'settings.appearance.chatLayout.standard' },
+      { value: 'wide', labelKey: 'settings.appearance.chatLayout.wide' },
+    ],
+  },
+  chatWidth: {
+    id: 'appearance.chatWidth',
+    tab: 'appearance',
+    targetId: 'settings-chat-width',
+    fallbackTargetId: 'settings-chat-layout',
+    titleKey: 'settings.appearance.chatLayout.width',
+    descriptionKey: 'settings.appearance.chatLayout.hint',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+  },
   wallpaperCustomChoose: {
     id: 'settings.appearance.wallpaper.customChoose',
     fallbackTargetId: 'settings-search-target-appearance-wallpaper',
@@ -261,6 +281,29 @@ export const appearanceSettings = defineSettings({
     sectionKey: 'settings.sections.streamFade',
     aliases: ['fade in', '流式淡入'],
     descriptionKey: 'settings.streamFade.hint',
+  },
+  runningIndicatorLabel: {
+    id: 'settings.streamFade.runningIndicator.label',
+    fallbackTargetId: 'settings-search-target-appearance-stream-fade',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-running-indicator',
+    titleKey: 'settings.streamFade.runningIndicator.label',
+    sectionKey: 'settings.sections.streamFade',
+    descriptionKey: 'settings.streamFade.runningIndicator.hint',
+    // 颜色控件(色块 + 取色器)随样式切换显示,名称与预设名并入这一项的搜索词。
+    keywordKeys: [
+      'settings.streamFade.sparkleColor.label',
+      'settings.streamFade.orbColor.label',
+      ...['orange', 'crimson', 'ocean', 'aurora', 'violet', 'silver'].map((id) => `settings.streamFade.sparkleColor.presets.${id}`),
+      ...['crimson', 'aurora', 'ocean', 'sunset', 'mint', 'silver'].map((id) => `settings.streamFade.orbColor.presets.${id}`),
+      'settings.streamFade.colorPicker.custom',
+    ],
+    aliases: ['orb', 'orb color', 'sparkle color', 'pixel cat', 'thinking animation', '光球', '光球颜色', '闪光颜色', '像素猫', '运行动画', '思考动画'],
+    options: [
+      { value: 'sparkle', labelKey: 'settings.streamFade.runningIndicator.options.sparkle' },
+      { value: 'orb', labelKey: 'settings.streamFade.runningIndicator.options.orb' },
+      { value: 'cat', labelKey: 'settings.streamFade.runningIndicator.options.cat' },
+    ],
   },
 });
 

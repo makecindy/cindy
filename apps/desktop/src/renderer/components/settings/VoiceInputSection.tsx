@@ -1,15 +1,17 @@
 import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
 import { voiceInputSettings } from './VoiceInputSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import { SearchInput } from '@/components/ui/search-input';
 import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { VoiceSpeakerFilterCard } from './VoiceSpeakerFilterCard';
+import { VoiceOfflineAsrCard } from './VoiceOfflineAsrCard';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Check, ChevronDown, Copy, Keyboard, Loader2, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Copy, Keyboard, Loader2, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
@@ -70,6 +72,7 @@ import {
   voiceInputShortcutNeedsMacNativeListener,
   type VoiceInputShortcut,
 } from '@/voice-input/shortcut';
+import { resolveVoiceInputReadinessRecovery } from '@/voice-input/readinessRecovery';
 import { requestRendererMicrophonePermission } from '@/voice-input/startGuards';
 import {
   canReuseVoiceInputCustomAsrCredential,
@@ -85,7 +88,9 @@ const log = createLogger('VoiceInputSection');
 // Recognition-language availability is independent of UI localization.
 // Keep the established languages plus the dictation languages added upstream.
 const AUTO_MICROPHONE_VALUE = '__auto__';
-const DICTIONARY_FILTERS = ['all', 'automatic', 'manual'] as const;
+const DICTIONARY_FILTERS = ['all', 'automatic', 'manual', 'candidates'] as const;
+const HISTORY_PAGE_SIZE = 10;
+const HISTORY_PAGE_INCREMENT = 20;
 
 type DictionaryFilter = (typeof DICTIONARY_FILTERS)[number];
 type VoiceInputSystemPermissions = ReturnType<typeof window.electronAPI.voiceInput.getSystemPermissionsCached>;
@@ -373,7 +378,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
 
   const modeOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<VoiceInputServiceModeData>>>(() => voiceInputSettings.serviceSource.options.filter((option) => !localMode || option.value === 'byok').map(({ value, labelKey, descriptionKey }) => ({ value, label: t(labelKey), description: t(descriptionKey) })), [localMode, t]);
 
-  const credentialSourceLabel = useCallback((profile: { id: string; auth: 'api-key' | 'codex' }): string => {
+  const credentialSourceLabel = useCallback((profile: { id: string; auth: 'api-key' | 'codex' | 'local' }): string => {
     if (profile.auth === 'codex') return t('settings.voiceInput.serviceSource.credential.codexLogin');
     if (profile.id.startsWith('elevenlabs')) return t('settings.voiceInput.serviceSource.credential.elevenlabsKey');
     return t('settings.voiceInput.serviceSource.credential.gatewayKey');
@@ -436,7 +441,9 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     && Boolean(customAsrModel.trim())
     && (!customAsrEndpointRequiresNewKey || Boolean(customAsrApiKey.trim()));
   const credentialRecoveryInVoiceSettings = customAsrSelected
-    || readiness?.failureReason === 'codex-realtime-unsupported';
+    || readiness?.failureReason === 'codex-realtime-unsupported'
+    || Boolean(byok && readiness && !readiness.ok
+      && resolveVoiceInputReadinessRecovery(readiness, 'byok').settingsTab === 'voice-input');
 
   const handleSaveCustomAsr = useCallback(async () => {
     const saved = await saveCustomAsr({
@@ -727,6 +734,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
                 </div>
               </div>
             ) : null}
+
           </SettingsBlock>
           ) : null}
 
@@ -935,7 +943,9 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const { t, i18n } = useTranslation();
   const supportsGlobalShortcutSetting = window.electronAPI.platform !== 'linux';
   const supportsSystemAudioMuteSetting =
-    window.electronAPI.platform === 'darwin' || window.electronAPI.platform === 'win32';
+    window.electronAPI.platform === 'darwin' ||
+    window.electronAPI.platform === 'win32' ||
+    window.electronAPI.platform === 'linux';
   const {
     settings,
     setLanguage,
@@ -949,10 +959,14 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     setDictionarySyncEnabled,
     resetDictionarySyncEnabled,
     setSpeakerFilterEnabled,
+    setOfflineAsrEnabled,
+    setOfflineAsrAlwaysLocal,
     setSpeakerFilterStrictness,
     resetSpeakerFilterStrictness,
     addDictionaryEntry: addDictionarySettingEntry,
     importDictionaryEntries: importDictionarySettingEntries,
+    promoteDictionaryCandidate: promoteDictionarySettingCandidate,
+    deleteDictionaryCandidate: deleteDictionarySettingCandidate,
     editDictionaryEntry: editDictionarySettingEntry,
     deleteDictionaryEntry: deleteDictionarySettingEntry,
     setShortcut,
@@ -966,6 +980,9 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   // 但裸修饰键和普通组合键仍然正常。所以这不是错误，只在提示区说明，不弹 toast。
   const [fnRecordingBlocked, setFnRecordingBlocked] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyVisibleCount, setHistoryVisibleCount] = useState(HISTORY_PAGE_SIZE);
+  const [expandedHistoryDiffIds, setExpandedHistoryDiffIds] = useState<Record<string, boolean>>({});
   const [refinementRulesExpanded, setRefinementRulesExpanded] = useState(false);
   const [customDictionaryExpanded, setCustomDictionaryExpanded] = useState(false);
   useLayoutEffect(() => {
@@ -1672,22 +1689,52 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       all: settings.dictionaryEntries.length,
       automatic,
       manual,
+      candidates: settings.dictionaryCandidates.length,
     };
-  }, [settings.dictionaryEntries]);
+  }, [settings.dictionaryCandidates.length, settings.dictionaryEntries]);
 
-  const filteredDictionaryEntries = useMemo(
-    () =>
-      settings.dictionaryEntries
-        .filter((entry) =>
-          voiceInputDictionaryEntryMatches(entry, dictionaryFilter, dictionarySearch),
-        )
-        .sort((a, b) => {
-          if (a.source !== b.source) return a.source === 'manual' ? -1 : 1;
-          if (a.source === 'automatic') return b.frequency - a.frequency || b.updatedAt - a.updatedAt;
-          return b.updatedAt - a.updatedAt;
-        }),
-    [dictionaryFilter, dictionarySearch, settings.dictionaryEntries],
+  const filteredDictionaryEntries = useMemo(() => {
+    if (dictionaryFilter === 'candidates') return [];
+    return settings.dictionaryEntries
+      .filter((entry) =>
+        voiceInputDictionaryEntryMatches(entry, dictionaryFilter, dictionarySearch),
+      )
+      .sort((a, b) => {
+        if (a.source !== b.source) return a.source === 'manual' ? -1 : 1;
+        if (a.source === 'automatic') return b.frequency - a.frequency || b.updatedAt - a.updatedAt;
+        return b.updatedAt - a.updatedAt;
+      });
+  }, [dictionaryFilter, dictionarySearch, settings.dictionaryEntries]);
+
+  const filteredDictionaryCandidates = useMemo(() => {
+    if (dictionaryFilter !== 'candidates') return [];
+    const query = dictionarySearch.trim().toLocaleLowerCase();
+    return settings.dictionaryCandidates
+      .filter((candidate) => {
+        if (!query) return true;
+        return candidate.text.toLocaleLowerCase().includes(query)
+          || candidate.aliases.some((alias) => alias.text.toLocaleLowerCase().includes(query));
+      })
+      .sort((a, b) => b.evidenceCount - a.evidenceCount || b.updatedAt - a.updatedAt);
+  }, [dictionaryFilter, dictionarySearch, settings.dictionaryCandidates]);
+
+  const filteredHistoryEntries = useMemo(() => {
+    const query = historySearch.trim().toLocaleLowerCase();
+    if (!query) return historyEntries;
+    return historyEntries.filter((entry) =>
+      entry.text.toLocaleLowerCase().includes(query)
+      || (entry.rawText?.toLocaleLowerCase().includes(query) ?? false),
+    );
+  }, [historyEntries, historySearch]);
+
+  const visibleHistoryEntries = useMemo(
+    () => filteredHistoryEntries.slice(0, historyVisibleCount),
+    [filteredHistoryEntries, historyVisibleCount],
   );
+
+  const toggleHistoryDiff = useCallback((entryId: string) => {
+    setExpandedHistoryDiffIds((prev) => ({ ...prev, [entryId]: !prev[entryId] }));
+  }, []);
 
   const addDictionaryEntry = useCallback(() => {
     const text = normalizeVoiceInputDictionaryEntryText(newDictionaryEntryText);
@@ -1786,6 +1833,16 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     settings.dictionaryEntries,
     t,
   ]);
+
+  const promoteDictionaryCandidate = useCallback((term: string) => {
+    void promoteDictionarySettingCandidate(term).then((ok) => {
+      if (ok) toast.success(t('settings.voiceInput.refinement.dictionary.candidates.promotedToast', { term }));
+    });
+  }, [promoteDictionarySettingCandidate, t]);
+
+  const deleteDictionaryCandidate = useCallback((term: string) => {
+    void deleteDictionarySettingCandidate(term);
+  }, [deleteDictionarySettingCandidate]);
 
   const startEditingDictionaryEntry = useCallback((entry: VoiceInputDictionaryEntry) => {
     setEditingDictionaryEntryId(entry.id);
@@ -2124,8 +2181,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                       aria-label={t('settings.voiceInput.refinement.dictionary.ariaLabel')}
                       value={dictionaryFilter}
                       onValueChange={setDictionaryFilter}
-                      height={40}
-                      optionHeight={32}
                       options={DICTIONARY_FILTERS.map((filter) => ({
                         value: filter,
                         label: (
@@ -2184,26 +2239,14 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                   </div>
 
                   {dictionarySearchExpanded ? (
-                    <div className="relative">
-                      <Search
-                        size={14}
-                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--settings-section-sublabel)]"
-                      />
-                      <input data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
-                        ref={dictionarySearchInputRef}
-                        value={dictionarySearch}
-                        onChange={(event) => setDictionarySearch(event.currentTarget.value)}
-                        aria-label={t('settings.voiceInput.refinement.dictionary.searchAriaLabel')}
-                        placeholder={t('settings.voiceInput.refinement.dictionary.searchPlaceholder')}
-                        className={cn(
-                          'h-10 w-full rounded-full pl-9 pr-4',
-                          'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
-                          'text-13 text-[var(--settings-input-text)] outline-none transition-colors',
-                          'placeholder:text-[var(--settings-input-placeholder)]',
-                          'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
-                        )}
-                      />
-                    </div>
+                    <SearchInput
+                      data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
+                      inputRef={dictionarySearchInputRef}
+                      value={dictionarySearch}
+                      onChange={setDictionarySearch}
+                      aria-label={t('settings.voiceInput.refinement.dictionary.searchAriaLabel')}
+                      placeholder={t('settings.voiceInput.refinement.dictionary.searchPlaceholder')}
+                    />
                   ) : null}
 
                   <Dialog.Root
@@ -2307,7 +2350,77 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                     </Dialog.Portal>
                   </Dialog.Root>
 
-                  {filteredDictionaryEntries.length > 0 ? (
+                  {dictionaryFilter === 'candidates' ? (
+                    filteredDictionaryCandidates.length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
+                          {t('settings.voiceInput.refinement.dictionary.candidates.hint')}
+                        </p>
+                        <div className="grid gap-2 md:grid-cols-2">
+                          {filteredDictionaryCandidates.map((candidate) => (
+                            <div
+                              key={candidate.text}
+                              className={cn(
+                                'group flex min-w-0 items-start gap-2 rounded-xl border border-[var(--settings-input-border)]',
+                                'bg-[var(--settings-input-bg)] px-3 py-2.5 transition-colors',
+                                'hover:bg-[var(--settings-menu-bg-hover)]',
+                              )}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="truncate text-13 font-medium text-[var(--settings-section-title)]">
+                                    {candidate.text}
+                                  </p>
+                                  <span className="shrink-0 rounded-full border border-[var(--settings-input-border)] px-1.5 py-0.5 text-11 leading-none text-[var(--text-secondary)]">
+                                    {t('settings.voiceInput.refinement.dictionary.candidates.evidenceCount', {
+                                      count: candidate.evidenceCount,
+                                    })}
+                                  </span>
+                                </div>
+                                {candidate.aliases.length > 0 ? (
+                                  <p className="mt-0.5 line-clamp-2 text-11 leading-[1.35] text-[var(--text-secondary)]">
+                                    {t('settings.voiceInput.refinement.dictionary.aliases', {
+                                      aliases: candidate.aliases
+                                        .map((alias) => alias.text)
+                                        .join(t('settings.voiceInput.refinement.dictionary.aliasSeparator')),
+                                    })}
+                                  </p>
+                                ) : null}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <Tip text={t('settings.voiceInput.refinement.dictionary.candidates.promoteTooltip')} side="top">
+                                  <Button data-settings-search-action="Promote dictionary candidate to formal entry"
+                                    variant="secondary"
+                                    size="sm"
+                                    compact
+                                    type="button"
+                                    onClick={() => promoteDictionaryCandidate(candidate.text)}
+                                  >
+                                    <ArrowUpRight size={13} />
+                                    {t('settings.voiceInput.refinement.dictionary.candidates.promote')}
+                                  </Button>
+                                </Tip>
+                                <Tip text={t('settings.voiceInput.refinement.dictionary.delete')} side="top">
+                                  <button data-settings-search-action="Delete this dictionary candidate"
+                                    type="button"
+                                    onClick={() => deleteDictionaryCandidate(candidate.text)}
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--settings-section-sublabel)] transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)] hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
+                                    aria-label={t('settings.voiceInput.refinement.dictionary.delete')}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </Tip>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
+                        {t('settings.voiceInput.refinement.dictionary.candidates.empty')}
+                      </p>
+                    )
+                  ) : filteredDictionaryEntries.length > 0 ? (
                     <div className="grid gap-2 md:grid-cols-2">
                       {filteredDictionaryEntries.map((entry) => {
                         const editing = editingDictionaryEntryId === entry.id;
@@ -2589,6 +2702,13 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
         onStrictnessReset={resetSpeakerFilterStrictness}
       />
 
+      <VoiceOfflineAsrCard
+        enabled={settings.offlineAsrEnabled}
+        alwaysLocal={settings.offlineAsrAlwaysLocal}
+        onEnabledChange={setOfflineAsrEnabled}
+        onAlwaysLocalChange={setOfflineAsrAlwaysLocal}
+      />
+
       <VoiceInputCard
         id={voiceInputSettings.sectionsUsageData.targetId}
         title={t(voiceInputSettings.sectionsUsageData.titleKey)}
@@ -2681,64 +2801,151 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
           </button>
 
           {historyExpanded ? (
-            <div id="voice-input-history-panel" className="mt-3">
+            <div id="voice-input-history-panel" className="mt-3 flex flex-col gap-3">
               {historyEntries.length > 0 ? (
-                <div className="flex flex-col gap-2">
-                  {historyEntries.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className={cn(
-                        'flex items-start gap-3 rounded-xl p-3',
-                        'border border-[var(--settings-theme-card-border)]',
-                        'bg-[var(--settings-input-bg)]',
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="max-h-[92px] overflow-y-auto whitespace-pre-wrap break-words text-13 leading-[1.45] text-[var(--settings-section-title)]">
-                          {entry.text}
-                        </p>
-                        <p className="mt-1 text-11 leading-[1.3] text-[var(--text-tertiary)]">
-                          {formatHistoryTime(entry.createdAt, i18n.resolvedLanguage ?? i18n.language)}
-                        </p>
-                      </div>
+                <>
+                  <SearchInput
+                    data-setting-id={voiceInputSettings.historyLabel.id}
+                    value={historySearch}
+                    onChange={(next) => {
+                      setHistorySearch(next);
+                      setHistoryVisibleCount(HISTORY_PAGE_SIZE);
+                    }}
+                    aria-label={t('settings.voiceInput.history.searchAriaLabel')}
+                    placeholder={t('settings.voiceInput.history.searchPlaceholder')}
+                  />
+                  {visibleHistoryEntries.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      {visibleHistoryEntries.map((entry) => {
+                        const hasRawDiff = Boolean(entry.rawText && entry.rawText !== entry.text);
+                        const diffExpanded = Boolean(expandedHistoryDiffIds[entry.id]);
+                        return (
+                          <div
+                            key={entry.id}
+                            className={cn(
+                              'flex flex-col gap-2 rounded-xl p-3',
+                              'border border-[var(--settings-theme-card-border)]',
+                              'bg-[var(--settings-input-bg)]',
+                            )}
+                          >
+                            <div className="flex items-start gap-3">
+                              <div className="min-w-0 flex-1">
+                                <p className="max-h-[92px] overflow-y-auto whitespace-pre-wrap break-words text-13 leading-[1.45] text-[var(--settings-section-title)]">
+                                  {entry.text}
+                                </p>
+                                <div className="mt-1 flex flex-wrap items-center gap-2">
+                                  <p className="text-11 leading-[1.3] text-[var(--text-tertiary)]">
+                                    {formatHistoryTime(entry.createdAt, i18n.resolvedLanguage ?? i18n.language)}
+                                  </p>
+                                  {hasRawDiff ? (
+                                    <button data-settings-search-action="Toggle raw ASR vs refined comparison"
+                                      type="button"
+                                      onClick={() => toggleHistoryDiff(entry.id)}
+                                      className="inline-flex items-center gap-1 rounded-full border border-[var(--settings-input-border)] px-2 py-0.5 text-11 leading-none text-[var(--settings-section-sublabel)] transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)] hover:text-[var(--settings-section-title)]"
+                                    >
+                                      <Sparkles size={11} aria-hidden />
+                                      {t(
+                                        diffExpanded
+                                          ? 'settings.voiceInput.history.hideRawComparison'
+                                          : 'settings.voiceInput.history.showRawComparison',
+                                      )}
+                                    </button>
+                                  ) : null}
+                                </div>
+                              </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Tip text={t('settings.voiceInput.history.copy')} side="top">
-                          <button data-settings-search-action="Copy this voice-input history entry"
+                              <div className="flex shrink-0 items-center gap-1">
+                                <Tip text={t('settings.voiceInput.history.copy')} side="top">
+                                  <button data-settings-search-action="Copy this voice-input history entry"
+                                    type="button"
+                                    onClick={() => {
+                                      void handleCopyHistoryEntry(entry.text);
+                                    }}
+                                    className={cn(
+                                      'inline-flex h-8 w-8 items-center justify-center rounded-full',
+                                      'border border-[var(--settings-btn-secondary-border)]',
+                                      'bg-[var(--settings-btn-secondary-bg)] text-[var(--settings-btn-secondary-text)]',
+                                      'transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
+                                    )}
+                                    aria-label={t('settings.voiceInput.history.copyAria')}
+                                  >
+                                    <Copy size={13} />
+                                  </button>
+                                </Tip>
+                                <Tip text={t('settings.voiceInput.history.delete')} side="top">
+                                  <button data-settings-search-action="Delete this voice-input history entry"
+                                    type="button"
+                                    onClick={() => deleteHistoryEntry(entry.id)}
+                                    className={cn(
+                                      'inline-flex h-8 w-8 items-center justify-center rounded-full',
+                                      'border border-[var(--settings-btn-secondary-border)]',
+                                      'bg-[var(--settings-btn-secondary-bg)] text-[var(--settings-btn-secondary-text)]',
+                                      'transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
+                                    )}
+                                    aria-label={t('settings.voiceInput.history.deleteAria')}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </Tip>
+                              </div>
+                            </div>
+
+                            {hasRawDiff && diffExpanded ? (
+                              <div className="grid gap-2 rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-theme-card-bg)] p-2.5 sm:grid-cols-2">
+                                <div className="min-w-0">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-11 font-medium text-[var(--text-secondary)]">
+                                      {t('settings.voiceInput.history.rawLabel')}
+                                    </span>
+                                    <button data-settings-search-action="Copy raw ASR transcript"
+                                      type="button"
+                                      onClick={() => void handleCopyHistoryEntry(entry.rawText!)}
+                                      className="text-11 text-[var(--text-tertiary)] transition-colors hover:text-[var(--settings-section-title)]"
+                                    >
+                                      {t('settings.voiceInput.history.copy')}
+                                    </button>
+                                  </div>
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-12 leading-[1.45] text-[var(--text-secondary)]">
+                                    {entry.rawText}
+                                  </p>
+                                </div>
+                                <div className="min-w-0 border-t border-[var(--settings-input-border)] pt-2 sm:border-l sm:border-t-0 sm:pl-2.5 sm:pt-0">
+                                  <span className="text-11 font-medium text-[var(--settings-section-title)]">
+                                    {t('settings.voiceInput.history.refinedLabel')}
+                                  </span>
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-12 leading-[1.45] text-[var(--settings-section-title)]">
+                                    {entry.text}
+                                  </p>
+                                </div>
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                      {filteredHistoryEntries.length > visibleHistoryEntries.length ? (
+                        <div className="flex justify-center pt-1">
+                          <Button data-settings-search-action="Load more voice-input history entries"
+                            variant="secondary"
+                            size="sm"
+                            compact
                             type="button"
-                            onClick={() => {
-                              void handleCopyHistoryEntry(entry.text);
-                            }}
-                            className={cn(
-                              'inline-flex h-8 w-8 items-center justify-center rounded-full',
-                              'border border-[var(--settings-btn-secondary-border)]',
-                              'bg-[var(--settings-btn-secondary-bg)] text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
-                            )}
-                            aria-label={t('settings.voiceInput.history.copyAria')}
+                            onClick={() =>
+                              setHistoryVisibleCount((count) => count + HISTORY_PAGE_INCREMENT)
+                            }
                           >
-                            <Copy size={13} />
-                          </button>
-                        </Tip>
-                        <Tip text={t('settings.voiceInput.history.delete')} side="top">
-                          <button data-settings-search-action="Delete this voice-input history entry"
-                            type="button"
-                            onClick={() => deleteHistoryEntry(entry.id)}
-                            className={cn(
-                              'inline-flex h-8 w-8 items-center justify-center rounded-full',
-                              'border border-[var(--settings-btn-secondary-border)]',
-                              'bg-[var(--settings-btn-secondary-bg)] text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
-                            )}
-                            aria-label={t('settings.voiceInput.history.deleteAria')}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </Tip>
-                      </div>
+                            {t('settings.voiceInput.history.loadMore', {
+                              count: filteredHistoryEntries.length - visibleHistoryEntries.length,
+                            })}
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
-                  ))}
-                </div>
+                  ) : (
+                    <p className="rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
+                      {t('settings.voiceInput.history.noSearchResults')}
+                    </p>
+                  )}
+                </>
               ) : (
                 <p className="rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
                   {t('settings.voiceInput.history.empty')}

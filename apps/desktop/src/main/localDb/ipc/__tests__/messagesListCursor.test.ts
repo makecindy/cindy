@@ -100,10 +100,12 @@ vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: () => ({ client: { drizzle: h.db, query: h.query, tx: h.tx }, clientEpoch: 1 }),
 }));
 
+import { readLatestAgentSwitchAttribution } from '../../agentSwitchRows';
 import {
   findParkedEngineSession,
   findPendingAgentHandoff,
   listMessagesForAgentHandoff,
+  readAutoReviewHistoryPage,
   findForkParentSessionId,
   findPendingForkOrigin,
   getMessageDeletionTarget,
@@ -384,6 +386,23 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
+  it('detects omitted authority before filtering markers and pages replay before the rewind target', async () => {
+    const sqlite = createDb();
+    try {
+      for (let i = 0; i < 400; i++) {
+        insertCostMessage(sqlite, { id: String(i), role: 'user', createdAt: 1 });
+      }
+      expect((await readAutoReviewHistoryPage('s1')).complete).toBe(true);
+      insertCostMessage(sqlite, { id: 'marker', role: 'user', createdAt: 2, agentMeta: { contextRebuild: {} } });
+      const page = await readAutoReviewHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages).toHaveLength(399);
+      const target = sqlite.prepare("SELECT rowid FROM messages WHERE id = '3'").get() as { rowid: number };
+      const kept = await listMessagesForAgentHandoff('s1', 2, undefined, 'replay', { createdAt: 1, rowid: target.rowid });
+      expect(kept.map(row => row.clientId)).toEqual(['1', '2']);
+    } finally { sqlite.close(); }
+  });
+
   // Side-chat fork boundary: inherited history remains readable but cannot authorize new actions.
   // This real SQLite fixture covers the query predicate missing from ordinary history tests (unit).
   it.each([0, 1])('keeps inherited context out of side-chat authorization (promoted=%s)', async promoted => {
@@ -483,6 +502,93 @@ describe('local-db:messages:list cursor', () => {
       insertCostMessage(sqlite, { id: 'tool-noise', role: 'assistant', createdAt: 1002 });
       const rows = await listMessagesForAgentHandoff('s1', 2, undefined, 'user');
       expect(rows.map((row) => row.clientId)).toEqual(['grant', 'revocation']);
+    } finally { sqlite.close(); }
+  });
+
+  // PR #14735 review / db: IM & official hook persist plain text directly via safeStringify, so replies
+  // like "1", "true", '{"ok":true}', '[1,2]', or literal envelope-like JSON are stored as raw TEXT.
+  // readHistoryPage must keep plain-text JSON as strings (never losing prior intent on persisted-row replay)
+  // while still parsing genuine structured envelopes ({text,...}, {orcaSource,content}, SDK content blocks).
+  it('distinguishes plain-text JSON user rows from structured envelopes in authorization and handoff history', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+      const insertRaw = sqlite.prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at)
+         VALUES (?, ?, 's1', 'user', ?, NULL, ?, ?, NULL)`,
+      );
+      insertRaw.run('m1', 'm1', '帮我给 Ricky 发消息，不要发群里', JSON.stringify({ autoReviewUserText: '帮我给 Ricky 发消息，不要发群里', delivery: 'turn' }), 1);
+      insertRaw.run('m2', 'm2', '1', JSON.stringify({ autoReviewUserText: '1', delivery: 'turn' }), 2);
+      insertRaw.run('m3', 'm3', '{"ok":true}', JSON.stringify({ autoReviewUserText: '{"ok":true}', delivery: 'turn' }), 3);
+      insertRaw.run('m4', 'm4', '[1,2]', JSON.stringify({ autoReviewUserText: '[1,2]', delivery: 'turn' }), 4);
+      insertRaw.run(
+        'm5',
+        'm5',
+        '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
+        JSON.stringify({ autoReviewUserText: '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}', delivery: 'turn' }),
+        5,
+      );
+      const { restoreAutoReviewUserIntent } = await import('../../../maker-ipc/autoReviewUserIntent');
+      const preAttachmentPage = await readAutoReviewHistoryPage('s1');
+      expect(preAttachmentPage.messages.map((m) => m.content)).toEqual([
+        '帮我给 Ricky 发消息，不要发群里',
+        '1',
+        '{"ok":true}',
+        '[1,2]',
+        '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
+      ]);
+      // Replay of the already-persisted current row (Session.send runs onAccepted before resolveAutoReviewUserIntent).
+      expect(
+        restoreAutoReviewUserIntent(preAttachmentPage, {
+          clientId: 'm5',
+          content: { text: '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}' },
+          authoredText: '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
+        }),
+      ).toEqual({
+        earlierUserMessages: ['帮我给 Ricky 发消息，不要发群里', '1', '{"ok":true}', '[1,2]'],
+        currentUserMessage: '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
+      });
+
+      // Genuine structured envelopes (attachment object, Orca object, SDK block array) still parse as structured.
+      insertRaw.run(
+        'm6',
+        'm6',
+        JSON.stringify({ text: '看图', images: [{ url: 'cindy-media://blobs/a.png' }], files: [] }),
+        JSON.stringify({ autoReviewUserText: '看图', delivery: 'turn' }),
+        6,
+      );
+      insertRaw.run(
+        'm7',
+        'm7',
+        JSON.stringify({ orcaSource: 'worker', content: 'done' }),
+        JSON.stringify({ autoReviewUserText: { kind: 'agent-request', request: { userText: null } }, delivery: 'turn' }),
+        7,
+      );
+      insertRaw.run(
+        'm8',
+        'm8',
+        JSON.stringify([{ type: 'image', url: 'cindy-media://blobs/b.png' }]),
+        JSON.stringify({ autoReviewUserText: 'legacy image', delivery: 'turn' }),
+        8,
+      );
+      insertRaw.run('m9', 'm9', '{"unreceipted":1}', null, 9);
+
+      const page = await readAutoReviewHistoryPage('s1');
+      expect(page.messages.slice(5).map((m) => m.content)).toEqual([
+        { text: '看图', images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
+        { orcaSource: 'worker', content: 'done' },
+        [{ type: 'image', url: 'cindy-media://blobs/b.png' }],
+        '{"unreceipted":1}',
+      ]);
+      const hostRows = await listMessagesForAgentHandoff('s1', null, undefined, 'authorization');
+      expect(hostRows.map((m) => m.content)).toEqual(page.messages.map((m) => m.content));
+      expect(
+        restoreAutoReviewUserIntent(page.messages.slice(0, 6), {
+          clientId: 'm6',
+          content: { text: '看图', images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
+          authoredText: '看图',
+        }),
+      ).toBe('看图');
     } finally { sqlite.close(); }
   });
 
@@ -1437,6 +1543,72 @@ describe('findParkedEngineSession context rebuild boundary', () => {
 
     await expect(findParkedEngineSession('same-device', 'codex', 'device-a')).resolves.toMatchObject({
       sdkSessionId: 'parked-same-device',
+    });
+  });
+
+  // Value: readLatestAgentSwitchAttribution restores last_route_change after app restart from
+  // existing agent_switch boundary JSON (zero schema change), honoring /clear, rewind, and legacy rows.
+  // Gap: new read path; no existing tests exercised attribution deserialization or boundary filtering.
+  // Minimal input: attributed switch, rewound switch, cleared session, legacy switch, unsafe reason; tier: unit.
+  it('reads latest un-rewound post-clear agent_switch attribution and sanitizes reasons', async () => {
+    const sqlite = createDb();
+    const insertBoundary = sqlite.prepare(
+      `
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, 'codex', ?, ?)
+    `,
+    );
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('attr-s1');
+    insertBoundary.run('b1', 'b1', 'attr-s1', JSON.stringify({
+      fromAgentKind: 'cc',
+      toAgentKind: 'codex',
+      fromModel: 'claude-opus-4-6',
+      toModel: 'gpt-5.6',
+      fromProviderId: 'anthropic',
+      toProviderId: 'openai',
+      fromAgentDeviceId: null,
+      toAgentDeviceId: 'mac-studio',
+      attribution: { at: '2026-11-28T10:00:00.000Z', by: 'model-group', reason: 'provider_safety_refusal' },
+    }), 1000, null);
+    // Rewound later switch must be ignored.
+    insertBoundary.run('b2', 'b2', 'attr-s1', JSON.stringify({
+      fromAgentKind: 'codex',
+      toAgentKind: 'pi',
+      fromModel: 'gpt-5.6',
+      toModel: 'pi-1',
+      attribution: { at: '2026-11-28T10:05:00.000Z', by: 'user', reason: 'explicit' },
+    }), 2000, 2500);
+
+    await expect(readLatestAgentSwitchAttribution('attr-s1')).resolves.toEqual({
+      at: '2026-11-28T10:00:00.000Z',
+      by: 'model-group',
+      reason: 'provider_safety_refusal',
+      from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+      to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'mac-studio' },
+    });
+
+    // After /clear past the boundary, attribution is null.
+    sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(1500, 'attr-s1');
+    await expect(readLatestAgentSwitchAttribution('attr-s1')).resolves.toBeNull();
+
+    // Legacy boundary without attribution falls back honestly to by='unknown' and drops unsafe reasons.
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('legacy-attr');
+    insertBoundary.run('b3', 'b3', 'legacy-attr', JSON.stringify({
+      fromAgentKind: 'cc',
+      toAgentKind: 'codex',
+      fromModel: 'claude-sonnet',
+      toModel: 'gpt-5',
+      fromAgentDeviceId: 'dev-a',
+      attribution: { by: 'invalid-actor', reason: 'Bearer sk-secret /Users/a/b' },
+    }), 3000, null);
+    await expect(readLatestAgentSwitchAttribution('legacy-attr')).resolves.toEqual({
+      at: new Date(3000).toISOString(),
+      by: 'unknown',
+      reason: null,
+      from: { agentKind: 'claude-code', model: 'claude-sonnet', providerId: null, agentDeviceId: 'dev-a' },
+      to: { agentKind: 'codex', model: 'gpt-5', providerId: null, agentDeviceId: 'dev-a' },
     });
   });
 });

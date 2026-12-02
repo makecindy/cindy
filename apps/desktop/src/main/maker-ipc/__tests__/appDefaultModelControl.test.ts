@@ -1,7 +1,7 @@
 import type { ModelRoute } from '@cindy/maker-shared/model-route';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changeAppDefaultModel, configureAppDefaultModelSelection, inspectAppDefaultModel, validateTaskModel, resolveAvailableTaskModels, resolveTaskModelSelection } from '../appDefaultModelControl';
+import { changeAppDefaultModel, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, inspectTeammateModelChoices, validateTaskModel, resolveAvailableTaskModels, resolveTaskModelSelection } from '../appDefaultModelControl';
 import { setNewMakerDraftCache, syncNewMakerDraftCache } from '../../maker-host/newMakerDefaultsCache';
 
 const host = vi.hoisted(() => ({ owner: 'owner:1', enabled: true, connected: true, agents: ['codex'],
@@ -38,7 +38,7 @@ beforeEach(() => {
       efforts: ['low', 'medium'], defaultEffort: 'medium', supportsFastMode: true })) } }] as ProviderView[]);
   mirror();
 });
-afterEach(() => { configureAppDefaultModelSelection(null); vi.useRealTimers(); });
+afterEach(() => { configureAppDefaultModelSelection(null); configureTaskModelGroupPreview(null); vi.useRealTimers(); });
 
 // Companion creation validates the chosen plugin model even on a computer with no built-in account.
 it('validates the offered companion model on its host without adding it to application defaults', async () => {
@@ -50,6 +50,36 @@ it('validates the offered companion model on its host without adding it to appli
   expect(await inspectAppDefaultModel()).toMatchObject({ current: route, available: [] });
   host.pluginEngines.mockReturnValue([]);
   expect(await validateTaskModel(plugin)).toBe(false);
+});
+
+// 依据：用户反馈伙伴自己改模型（update_teammate_profile，id 来自 get_app_default_model）选不到插件引擎，设置页却能选。
+// 覆盖缺口：伙伴工具的可选列表只来自应用默认模型目录，从不含插件引擎。最小失败输入（unit）：本机一个可用引擎
+// （有模型与只有默认模型各一）、一个已隐藏、一个不可用；再用插件引擎 id 改应用默认。
+it('offers this computer\'s plugin engines to a teammate chain, never to the application default', async () => {
+  host.pluginEngines.mockReturnValue([
+    { providerId: 'acp-plugin:agy:agy', name: 'Antigravity', availability: { state: 'available' },
+      models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['low', 'high', 'bogus'] }] },
+    { providerId: 'acp-plugin:dsh:dsh', name: 'DSH', availability: { state: 'unknown' }, models: [] },
+    { providerId: 'acp-plugin:shared:x', name: 'Shared', defaultModelAllowed: false, availability: { state: 'available' }, models: [{ id: 'only', displayName: 'Only' }] },
+    { providerId: 'acp-plugin:hidden:x', name: 'Hidden', hidden: true, availability: { state: 'available' }, models: [{ id: 'm', displayName: 'M' }] },
+    { providerId: 'acp-plugin:off:x', name: 'Off', availability: { state: 'unavailable' }, models: [{ id: 'm', displayName: 'M' }] },
+  ]);
+  const { available } = await inspectTeammateModelChoices();
+  const engines = available.filter(item => item.route.harness === 'acp');
+  expect(engines).toEqual([
+    // Review (#12295): the engine default stays offered after the engine reports models, so a chain
+    // saved with it can still be edited.
+    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:agy:agy', 'default']), teammateOnly: true }),
+    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:agy:agy', 'gemini-3-pro']), teammateOnly: true, engine: 'Antigravity',
+      displayName: 'Gemini 3 Pro', efforts: ['low', 'high'], supportsFastMode: false,
+      route: { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: '', fastMode: false } }),
+    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:dsh:dsh', 'default']), teammateOnly: true,
+      route: { harness: 'acp', providerId: 'acp-plugin:dsh:dsh', model: 'default', effort: '', fastMode: false } }),
+    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:shared:x', 'only']), teammateOnly: true }),
+  ]);
+  expect(available.some(item => item.id === id)).toBe(true);
+  expect((await inspectAppDefaultModel()).available.map(item => item.route.harness)).toEqual(['codex']);
+  await expect(changeAppDefaultModel(engines[0]!.id)).rejects.toThrow();
 });
 
 // 依据：伙伴允许选择同账号远程电脑或好友分享的插件供应商，不要求本机安装同名插件。
@@ -275,4 +305,43 @@ it('excludes disabled catalog models and validates explicit Fast requests', asyn
   configureAppDefaultModelSelection(selection => mirror(selection.route, selection.requestId));
   expect((await changeAppDefaultModel(id, 'low', () => {}, true)).current).toMatchObject({ effort: 'low', fastMode: true });
   await expect(changeAppDefaultModel(id, undefined, () => {}, 'ultrafast')).rejects.toThrow('Fast');
+});
+
+// 依据：用户把伙伴切回跟随全局默认（模型组）或选可用模型组时提示「伙伴的模型没有保存，请重试」。
+// 覆盖缺口：resolveAvailableTaskModels / validateTaskModel 忽略 modelGroup，只校验存下的具体兜底模型，
+// 兜底源断开或模型在单供应商里隐藏时误拒。最小失败输入（unit）：带 modelGroup 的路由（兜底源断开/隐藏 + 组预览返回可用源、
+// 组预览为 null/抛错、预览期间切换账号）。
+describe('model-group route validation for teammates', () => {
+  const picked = { harness: 'pi' as const, providerId: 'xd', model: 'group-live', effort: 'high', fastMode: false as const };
+  const grouped = { ...route, modelGroup: 'buddy-group' };
+
+  it.each([
+    { name: 'disconnected saved fallback with usable group', fallbackState: 'disconnected' as const, preview: async () => picked, expected: { ...picked, modelGroup: 'buddy-group' } },
+    { name: 'provider-hidden saved fallback with usable group', fallbackState: 'hidden' as const, preview: async () => picked, expected: { ...picked, modelGroup: 'buddy-group' } },
+    { name: 'unusable group falls back to available concrete model', fallbackState: 'available' as const, preview: async () => null, expected: grouped },
+    { name: 'unusable group with disconnected fallback is rejected', fallbackState: 'disconnected' as const, preview: async () => null, expected: null },
+    { name: 'throwing preview falls back to available concrete model', fallbackState: 'available' as const, preview: async () => { throw new Error('preview failed'); }, expected: grouped },
+  ])('$name', async ({ fallbackState, preview, expected }) => {
+    host.connected = fallbackState !== 'disconnected';
+    host.enabled = fallbackState !== 'hidden';
+    host.providers.mockClear();
+    const previewSpy = vi.fn(preview);
+    configureTaskModelGroupPreview(previewSpy);
+    expect(await resolveAvailableTaskModels([grouped])).toEqual([expected]);
+    expect(await validateTaskModel(grouped)).toBe(expected !== null);
+    if (expected === null || fallbackState === 'available') {
+      expect(previewSpy).toHaveBeenCalledWith('buddy-group');
+    } else {
+      // A healthy model group resolves without falling through to local provider visibility checks.
+      expect(host.providers).not.toHaveBeenCalled();
+    }
+  });
+
+  it('rejects an owner change during model-group preview even when the preview throws', async () => {
+    configureTaskModelGroupPreview(async () => {
+      host.owner = 'owner:2';
+      throw new Error('stale owner');
+    });
+    await expect(resolveAvailableTaskModels([grouped])).rejects.toThrow('Account changed');
+  });
 });

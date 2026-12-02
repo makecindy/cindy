@@ -106,6 +106,10 @@ class InMemoryStorage implements ScheduleStorage {
       (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
     );
   }
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    return [...this.runs.values()].some((run) => run.scheduleId === scheduleId && run.status === 'running'
+      && (run.heartbeatAt ?? run.firedAt) >= staleBefore);
+  }
   async hasUnfinishedRuns(scheduleId: string): Promise<boolean> {
     return [...this.runs.values()].some((r) => r.scheduleId === scheduleId &&
       (r.status === 'running' || r.status === 'interrupted'));
@@ -161,6 +165,7 @@ interface Harness {
 async function makeHarness(opts?: {
   schedulerNotReady?: boolean;
   getSessionProject?: SchedulerMcpDeps['getSessionProject'];
+  provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   webhookManagement?: SchedulerMcpDeps['webhookManagement'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
@@ -178,6 +183,7 @@ async function makeHarness(opts?: {
 
   const server = createSchedulerMcpServer({
     getSessionProject: opts?.getSessionProject,
+    provisionDedicatedSession: opts?.provisionDedicatedSession,
     webhookManagement: opts?.webhookManagement,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
@@ -440,6 +446,32 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(fromMcp).toEqual(fromScheduler);
     expect(fromMcp).toHaveLength(1);
     expect(fromMcp[0]).toEqual(createdData);
+
+    // schedule_list(compact: true, targetSessionId) omits bulky prompt while preserving key fields.
+    const compactRes = await h.client.callTool({
+      name: 'call_tool',
+      arguments: {
+        name: 'schedule_list',
+        args: { compact: true, targetSessionId: `dev-1::${createdData.targetSessionId ?? 'missing'}` },
+      },
+    });
+    const compactEnv = parseToolResult(compactRes as { content: unknown[]; isError?: boolean }).envelope;
+    expect(compactEnv.ok).toBe(true);
+    if (compactEnv.ok) {
+      const compactAll = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_list', args: { compact: true } },
+      });
+      const compactAllEnv = parseToolResult(compactAll as { content: unknown[]; isError?: boolean }).envelope;
+      expect(compactAllEnv.ok).toBe(true);
+      if (compactAllEnv.ok) {
+        const rows = compactAllEnv.data as Array<Record<string, unknown>>;
+        expect(rows).toHaveLength(1);
+        expect(rows[0].id).toBe(createdData.id);
+        expect(rows[0].prompt).toBeUndefined();
+        expect(rows[0].promptChars).toBe(createdData.prompt.length);
+      }
+    }
 
     await h.cleanup();
   });
@@ -1298,6 +1330,19 @@ describe('Webhook 触发需要可用的接收方', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  // 规则：docs/product-rules/plugin-event-triggers.md。插件事件只在本机交接，不需要账号或接收服务。
+  it('插件事件来源在未登录时也能开启，并原样交给引擎', async () => {
+    const source = { preset: 'plugin', sources: [{ plugin: 'public/chat', events: ['message.received'],
+      filters: [{ field: 'fromSelf', operator: 'not-equals', value: 'true' }] }] };
+    const { create, env } = await callCreate('signed-out', { manual: true, webhookTrigger: { source } });
+    expect(env.ok).toBe(true);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ webhookTrigger: { source } }));
+    const unknownOperator = await callCreate('signed-out', { webhookTrigger: { source: { preset: 'plugin',
+      sources: [{ plugin: 'public/chat', filters: [{ field: 'x', operator: 'regex', value: '.' }] }] } } });
+    expect(unknownOperator.env.ok).toBe(false);
+    expect(unknownOperator.create).not.toHaveBeenCalled();
+  });
+
   it('已登录时可以开启；不用 Webhook 的任务不受影响', async () => {
     expect((await callCreate('cloud', { webhookTrigger: {} })).env.ok).toBe(true);
     expect((await callCreate('signed-out', {})).env.ok).toBe(true);
@@ -1734,20 +1779,25 @@ describe('SchedulerToolRegistry — strict args (no silent drop)', () => {
 describe('schedule_delete / schedule_pause — caller-run exemption passthrough', () => {
   interface CapturedCall {
     id: string;
-    opts?: { exemptRunId?: string };
+    opts?: { exemptRunId?: string; exemptRunIds?: readonly string[] };
   }
 
   function setup(opts: {
     sessionId?: string;
-    inflightRunForSession?: string | undefined;
+    inflightRunForSession?: string | Record<string, string | undefined> | undefined;
+    pluginId?: string;
+    pluginPendingSessionIds?: Record<string, readonly string[]>;
   }) {
     const captured: { delete?: CapturedCall; pause?: CapturedCall } = {};
     const fake = {
-      resolveInflightRunForSession: () => opts.inflightRunForSession,
-      delete: async (id: string, o?: { exemptRunId?: string }) => {
+      resolveInflightRunForSession: (sid: string) =>
+        typeof opts.inflightRunForSession === 'object' && opts.inflightRunForSession !== null
+          ? opts.inflightRunForSession[sid]
+          : opts.inflightRunForSession,
+      delete: async (id: string, o?: { exemptRunId?: string; exemptRunIds?: readonly string[] }) => {
         captured.delete = { id, opts: o };
       },
-      pause: async (id: string, o?: { exemptRunId?: string }) => {
+      pause: async (id: string, o?: { exemptRunId?: string; exemptRunIds?: readonly string[] }) => {
         captured.pause = { id, opts: o };
         return { id, status: 'paused' };
       },
@@ -1757,8 +1807,16 @@ describe('schedule_delete / schedule_pause — caller-run exemption passthrough'
       agentKind: 'claude-code',
       workingDir: '/x',
       sessionId: opts.sessionId,
+      ...(opts.pluginId
+        ? { hostCaller: { kind: 'plugin' as const, pluginId: opts.pluginId, dataOwnerId: 'owner-1', ownerGeneration: 1 } }
+        : {}),
     };
-    const deps = { getScheduler: () => fake as never };
+    const deps = {
+      getScheduler: () => fake as never,
+      ...(opts.pluginPendingSessionIds
+        ? { getPluginPendingCallSessionIds: (pluginId: string) => opts.pluginPendingSessionIds?.[pluginId] ?? [] }
+        : {}),
+    };
     registerScheduleDeleteTool(registry, deps, () => sessionCtx);
     registerSchedulePauseTool(registry, deps, () => sessionCtx);
     return { captured, registry };
@@ -1808,6 +1866,48 @@ describe('schedule_delete / schedule_pause — caller-run exemption passthrough'
     const env = await call(registry, 'schedule_pause', { id: 'sch-1' });
     expect(env.ok).toBe(true);
     expect(captured.pause).toEqual({ id: 'sch-1', opts: { exemptRunId: 'run-owned' } });
+  });
+
+  // 回归(飞书/GitHub 跟进卡收尾自杀):插件经 host.call 代调 schedule_delete / schedule_pause
+  // 时 sessionId 恒为 undefined,须按宿主验身的在途插件工具调用 session 反查豁免 run。
+  it.each(['schedule_delete', 'schedule_pause'] as const)(
+    '%s:插件调用 + 单条在途工具调用 session 有 in-flight run → 透传 exemptRunId',
+    async (tool) => {
+      const { captured, registry } = setup({
+        sessionId: undefined,
+        pluginId: 'xd-feishu',
+        pluginPendingSessionIds: { 'xd-feishu': ['sess-1'], 'other-plugin': ['sess-2'] },
+        inflightRunForSession: { 'sess-1': 'run-feishu', 'sess-2': 'run-other' },
+      });
+      const env = await call(registry, tool, { id: 'sch-1' });
+      expect(env.ok).toBe(true);
+      const record = tool === 'schedule_delete' ? captured.delete : captured.pause;
+      expect(record).toEqual({ id: 'sch-1', opts: { exemptRunId: 'run-feishu' } });
+    },
+  );
+
+  it('delete:插件并发服务多条定时任务会话 → 透传 exemptRunIds 集合', async () => {
+    const { captured, registry } = setup({
+      sessionId: undefined,
+      pluginId: 'xd-feishu',
+      pluginPendingSessionIds: { 'xd-feishu': ['sess-1', 'sess-2', 'sess-idle'] },
+      inflightRunForSession: { 'sess-1': 'run-1', 'sess-2': 'run-2', 'sess-idle': undefined },
+    });
+    const env = await call(registry, 'schedule_delete', { id: 'sch-1' });
+    expect(env.ok).toBe(true);
+    expect(captured.delete).toEqual({ id: 'sch-1', opts: { exemptRunIds: ['run-1', 'run-2'] } });
+  });
+
+  it('delete:插件无在途工具调用(如卡片手动点停止) → 不豁免', async () => {
+    const { captured, registry } = setup({
+      sessionId: undefined,
+      pluginId: 'xd-feishu',
+      pluginPendingSessionIds: { 'xd-feishu': [] },
+      inflightRunForSession: { 'sess-1': 'run-1' },
+    });
+    const env = await call(registry, 'schedule_delete', { id: 'sch-1' });
+    expect(env.ok).toBe(true);
+    expect(captured.delete).toEqual({ id: 'sch-1', opts: undefined });
   });
 });
 
@@ -2039,5 +2139,510 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
     const env = await callTool(registry, { scheduleId: 'nope', script: 'process.exit(0)' });
     expect(env.ok).toBe(false);
     expect(env.errorCode ?? env.code).toBe('NOT_FOUND');
+  });
+});
+
+// 测试价值：
+// - 防退化点：同一会话绑定多条不同 PR 调度易造成队列串行阻塞。
+// - 触发条件：schedule_create 与 schedule_update 在本机及远端同会话已有不同 PR 调度时触发 multiPrSessionWarning，非 PR 调度或无冲突时保持原回包结构且不额外发远端 list RPC。
+// - 生产入口与可观察结果：真实 registerScheduleCreateTool / registerScheduleUpdateTool + 内存 SchedulerToolRegistry。
+// - 依赖策略：纯内存 fake scheduler 与 fake remote，无网络、无真实时钟等待。
+// - 对应规则或根因：单会话多 PR 绑定非破坏性告警。
+describe('multi-PR single-session advisory', () => {
+  it('attaches non-breaking multiPrSessionWarning on schedule_create/update when another active PR schedule shares targetSessionId', async () => {
+    const existing: Schedule[] = [
+      {
+        id: 'sch-existing',
+        name: 'PR #101',
+        prompt: 'follow 101',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        agentKind: 'claude-code',
+        workspaceKind: 'dialogue',
+        useWorktree: false,
+        targetSessionId: 'sess-shared',
+        prTrigger: { url: 'https://github.com/makecindy/cindy/pull/101', change: 'any' },
+        notify: { desktop: true, feishu: false },
+        status: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const fake = {
+      list: async () => existing,
+      create: async (input: CreateScheduleInput) => {
+        const created: Schedule = {
+          id: 'sch-new',
+          name: input.name,
+          prompt: input.prompt ?? '',
+          kind: input.kind,
+          cronExpr: input.cronExpr,
+          timezone: input.timezone,
+          recurring: input.recurring,
+          manual: input.manual ?? false,
+          agentKind: input.agentKind,
+          workspaceKind: input.workspaceKind ?? 'dialogue',
+          useWorktree: input.useWorktree,
+          targetSessionId: input.targetSessionId,
+          prTrigger: input.prTrigger,
+          notify: input.notify,
+          status: 'active',
+          createdAt: 2,
+          updatedAt: 2,
+        };
+        return created;
+      },
+      updateFromCurrent: async (id: string, build: (cur: Schedule) => Promise<Partial<Schedule>>) => {
+        const cur: Schedule = {
+          ...existing[0]!,
+          id,
+          targetSessionId: 'sess-other',
+          prTrigger: { url: 'https://github.com/makecindy/cindy/pull/202', change: 'any' },
+        };
+        const patch = await build(cur);
+        return { ...cur, ...patch };
+      },
+    };
+    const registry = new SchedulerToolRegistry();
+    const deps = { getScheduler: () => fake as never };
+    registerScheduleCreateTool(registry, deps);
+    registerScheduleUpdateTool(registry, deps);
+
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const res = await registry.call(name, args);
+      return JSON.parse((res.content[0] as { text: string }).text);
+    };
+
+    // Different PR URL on same targetSessionId -> returns warning without blocking creation.
+    const warned = await callTool('schedule_create', {
+      name: 'PR #102',
+      prompt: 'follow 102',
+      cronExpr: '*/5 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'claude-code',
+      targetSessionId: 'sess-shared',
+      prTrigger: { url: 'https://github.com/makecindy/cindy/pull/102', change: 'any' },
+      notify: { desktop: true, feishu: false },
+    });
+    expect(warned.ok).toBe(true);
+    expect(warned.data.multiPrSessionWarning).toMatchObject({
+      targetSessionId: 'sess-shared',
+      siblingSchedules: [{ id: 'sch-existing', name: 'PR #101', prUrls: ['https://github.com/makecindy/cindy/pull/101'] }],
+    });
+
+    // Separate session -> no warning attached (exact backward-compatible shape).
+    const clean = await callTool('schedule_create', {
+      name: 'PR #103',
+      prompt: 'follow 103',
+      cronExpr: '*/5 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'claude-code',
+      targetSessionId: 'sess-dedicated',
+      prTrigger: { url: 'https://github.com/makecindy/cindy/pull/103', change: 'any' },
+      notify: { desktop: true, feishu: false },
+    });
+    expect(clean.ok).toBe(true);
+    expect(clean.data.multiPrSessionWarning).toBeUndefined();
+
+    // Repointing an existing PR #202 schedule onto sess-shared via schedule_update also warns.
+    const updatedWarn = await callTool('schedule_update', {
+      id: 'sch-202',
+      targetSessionId: 'sess-shared',
+    });
+    expect(updatedWarn.ok).toBe(true);
+    expect(updatedWarn.data.multiPrSessionWarning?.siblingSchedules[0]?.id).toBe('sch-existing');
+  });
+
+  it('attaches multiPrSessionWarning for remote device schedule_create/update without extra RPCs on non-PR writes', async () => {
+    const remoteInvokes: Array<{ deviceId: string; op: string; args: unknown[] }> = [];
+    const remoteActive: Schedule[] = [
+      {
+        id: 'remote-pr-1',
+        name: 'PR #301',
+        prompt: 'follow 301',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        agentKind: 'claude-code',
+        workspaceKind: 'dialogue',
+        useWorktree: false,
+        targetSessionId: 'sess-shared',
+        prTrigger: { url: 'https://github.com/makecindy/cindy/pull/301', change: 'any' },
+        notify: { desktop: true, feishu: false },
+        status: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    let listShouldFail = false;
+    const deps = {
+      getScheduler: () => {
+        throw new Error('local scheduler must not be called for remote device');
+      },
+      remote: {
+        listDevices: async () => [],
+        invoke: async (deviceId: string, op: string, args: unknown[]) => {
+          remoteInvokes.push({ deviceId, op, args });
+          if (op === 'list') {
+            if (listShouldFail) return { ok: false as const, code: 'REMOTE_TIMEOUT', message: 'timeout' };
+            return { ok: true as const, data: remoteActive };
+          }
+          if (op === 'create') {
+            const input = args[0] as CreateScheduleInput;
+            return {
+              ok: true as const,
+              data: {
+                ...remoteActive[0]!,
+                id: 'remote-new',
+                name: input.name,
+                prompt: input.prompt,
+                targetSessionId: input.targetSessionId,
+                prTrigger: input.prTrigger,
+              },
+            };
+          }
+          if (op === 'update') {
+            const [id, patch] = args as [string, Partial<Schedule>];
+            return {
+              ok: true as const,
+              data: {
+                ...remoteActive[0]!,
+                id,
+                prTrigger: { url: 'https://github.com/makecindy/cindy/pull/303', change: 'any' },
+                ...patch,
+              },
+            };
+          }
+          return { ok: false as const, code: 'UNSUPPORTED', message: op };
+        },
+      },
+    };
+    const registry = new SchedulerToolRegistry();
+    registerScheduleCreateTool(registry, deps as never);
+    registerScheduleUpdateTool(registry, deps as never);
+
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const res = await registry.call(name, args);
+      return JSON.parse((res.content[0] as { text: string }).text);
+    };
+
+    // Remote create targeting same session with a different PR -> warns with qualified session id.
+    const remoteCreateWarn = await callTool('schedule_create', {
+      device: 'mac-b',
+      name: 'PR #302',
+      prompt: 'follow 302',
+      cronExpr: '*/5 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'claude-code',
+      targetSessionId: 'mac-b::sess-shared',
+      prTrigger: { url: 'https://github.com/makecindy/cindy/pull/302', change: 'any' },
+      notify: { desktop: true, feishu: false },
+    });
+    expect(remoteCreateWarn.ok).toBe(true);
+    expect(remoteCreateWarn.deviceId).toBe('mac-b');
+    expect(remoteCreateWarn.data.multiPrSessionWarning).toMatchObject({
+      targetSessionId: 'mac-b::sess-shared',
+      siblingSchedules: [{ id: 'remote-pr-1', name: 'PR #301', prUrls: ['https://github.com/makecindy/cindy/pull/301'] }],
+    });
+
+    // Remote update repointing PR #303 onto same session -> warns.
+    const remoteUpdateWarn = await callTool('schedule_update', {
+      device: 'mac-b',
+      id: 'remote-pr-3',
+      targetSessionId: 'mac-b::sess-shared',
+    });
+    expect(remoteUpdateWarn.ok).toBe(true);
+    expect(remoteUpdateWarn.data.multiPrSessionWarning?.siblingSchedules[0]?.id).toBe('remote-pr-1');
+
+    // Non-PR remote create does not trigger an extra remote list RPC.
+    remoteInvokes.length = 0;
+    const nonPr = await callTool('schedule_create', {
+      device: 'mac-b',
+      name: 'Daily standup',
+      prompt: 'run standup',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'claude-code',
+      targetSessionId: 'mac-b::sess-shared',
+      notify: { desktop: true, feishu: false },
+    });
+    expect(nonPr.ok).toBe(true);
+    expect(nonPr.data.multiPrSessionWarning).toBeUndefined();
+    expect(remoteInvokes.map((c) => c.op)).toEqual(['create']);
+
+    // Best-effort remote list failure must not fail the already-succeeded write.
+    listShouldFail = true;
+    const listFailed = await callTool('schedule_create', {
+      device: 'mac-b',
+      name: 'PR #304',
+      prompt: 'follow 304',
+      cronExpr: '*/5 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'claude-code',
+      targetSessionId: 'mac-b::sess-shared',
+      prTrigger: { url: 'https://github.com/makecindy/cindy/pull/304', change: 'any' },
+      notify: { desktop: true, feishu: false },
+    });
+    expect(listFailed.ok).toBe(true);
+    expect(listFailed.data.multiPrSessionWarning).toBeUndefined();
+  });
+});
+
+// 依据：绑定任务因目标会话长时忙碌连续顺延时，schedule_get 需暴露运行期 deferral 状态供 Agent 与插件诊断；
+// 既有 schedule_get 用例只覆盖静态字段与 webhookStatus；
+// 最小失败输入：getRuntimeSnapshot() 返回含当前 id 的 deferredSchedules 时附带 deferral，未顺延时省略。tier: unit。
+describe('schedule_get deferral visibility', () => {
+  it('includes live deferral metadata when the schedule is consecutively deferred and omits it otherwise', async () => {
+    const h = await makeHarness();
+    try {
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const res = await h.client.callTool({ name: 'call_tool', arguments: { name, args } });
+        const parsed = parseToolResult(res as { content: unknown[] }).envelope;
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) throw new Error(parsed.code);
+        return parsed.data as Record<string, unknown>;
+      };
+      const created = await call('schedule_create', {
+        name: 'PR #122 follow',
+        prompt: 'follow PR #122',
+        cronExpr: '*/5 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'claude-code',
+        targetSessionId: 'sess-busy',
+        notify: { desktop: true, feishu: false },
+      });
+      const id = String(created.id);
+
+      const before = await call('schedule_get', { id });
+      expect(before.deferral).toBeUndefined();
+
+      vi.spyOn(h.scheduler, 'getRuntimeSnapshot').mockReturnValue({
+        schedulerInstanceId: 'inst-1',
+        inFlight: 0,
+        slotsInUse: 0,
+        maxConcurrentRuns: 4,
+        inFlightRuns: [],
+        waitingSchedules: [],
+        deferredSchedules: [
+          {
+            scheduleId: id,
+            scheduleName: 'PR #122 follow',
+            targetSessionId: 'sess-busy',
+            count: 4,
+            firstAt: 1_700_000_000_000,
+            lastReason: 'session-running',
+          },
+        ],
+      });
+
+      const during = await call('schedule_get', { id });
+      expect(during.deferral).toEqual({
+        count: 4,
+        firstAt: 1_700_000_000_000,
+        lastReason: 'session-running',
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+// 依据：schedule_create({ dedicatedSession }) 原子新建专属会话并绑定调度，消除插件/多 PR 场景依赖 Agent 读 todo 调 send_to_session 的脆弱链路；
+// 既有覆盖缺口：此前无 dedicatedSession 参数、来源会话防越权校验、缺失回调返回 UNSUPPORTED_CAPABILITY、以及 create 失败自动回滚的验证；
+// 最小失败输入：1) 插件传 sourceSessionId 原子建任务绑定并调用 commit；2) Agent 传其他 sourceSessionId 拒掉；3) scheduler.create 抛错时调用 rollback 且不调用 commit；4) 未注入 provisionDedicatedSession 返回 UNSUPPORTED_CAPABILITY；5) 与 targetSessionId / bindToCurrentSession / persistentSession / script 互斥。tier: unit。
+describe('schedule_create dedicatedSession atomic provisioning', () => {
+  it('provisions a dedicated session for a plugin caller, binds targetSessionId, strips workingDir, and commits', async () => {
+    const commit = vi.fn();
+    const rollback = vi.fn().mockResolvedValue(undefined);
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-dedicated-1',
+      title: '#647 Mac dmg build',
+      worktreeStatus: 'ready' as const,
+      worktreePath: '/repo/.cindy-worktrees/pr-647',
+      commit,
+      rollback,
+    });
+    const h = await makeHarness({ provisionDedicatedSession });
+    try {
+      const res = await h.hostTools.call('schedule_create', {
+        name: 'PR #647 follow',
+        prompt: 'Follow PR #647',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'claude-code',
+        workingDir: '/should/be/ignored',
+        dedicatedSession: {
+          sourceSessionId: 'sess-source',
+          title: '#647 Mac dmg build',
+          useWorktree: 'auto',
+        },
+        notify: { desktop: true, feishu: false },
+      });
+      const parsed = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) throw new Error(parsed.code);
+      const data = parsed.data as Record<string, unknown>;
+      expect(provisionDedicatedSession).toHaveBeenCalledWith({
+        sourceSessionId: 'sess-source',
+        title: '#647 Mac dmg build',
+        useWorktree: 'auto',
+      });
+      expect(commit).toHaveBeenCalledOnce();
+      expect(rollback).not.toHaveBeenCalled();
+      expect(data.targetSessionId).toBe('sess-dedicated-1');
+      expect(data.workingDir).toBeUndefined();
+      expect(data.useWorktree).toBe(false);
+      expect(data.dedicatedSession).toEqual({
+        sessionId: 'sess-dedicated-1',
+        title: '#647 Mac dmg build',
+        worktreeStatus: 'ready',
+        worktreePath: '/repo/.cindy-worktrees/pr-647',
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('defaults agent caller sourceSessionId to current session and rejects cross-session spoofing', async () => {
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-dedicated-2',
+      title: 'Follow task',
+      rollback: vi.fn().mockResolvedValue(undefined),
+    });
+    const h = await makeHarness({
+      provisionDedicatedSession,
+      context: { sessionId: 'sess-current', agentKind: 'claude-code', workingDir: '/repo' },
+    });
+    try {
+      const spoofed = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            name: 'Follow task',
+            prompt: 'Follow PR',
+            cronExpr: '*/10 * * * *',
+            timezone: 'UTC',
+            recurring: true,
+            agentKind: 'claude-code',
+            dedicatedSession: { sourceSessionId: 'sess-other' },
+          },
+        },
+      });
+      const spoofedEnv = parseToolResult(spoofed as { content: unknown[] }).envelope;
+      expect(spoofedEnv.ok).toBe(false);
+      if (!spoofedEnv.ok) expect(spoofedEnv.code).toBe('INVALID_PARAMS');
+      expect(provisionDedicatedSession).not.toHaveBeenCalled();
+
+      const own = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            name: 'Follow task',
+            prompt: 'Follow PR',
+            cronExpr: '*/10 * * * *',
+            timezone: 'UTC',
+            recurring: true,
+            agentKind: 'claude-code',
+            dedicatedSession: {},
+          },
+        },
+      });
+      const ownEnv = parseToolResult(own as { content: unknown[] }).envelope;
+      expect(ownEnv.ok).toBe(true);
+      expect(provisionDedicatedSession).toHaveBeenCalledWith({
+        sourceSessionId: 'sess-current',
+        title: 'Follow task',
+        useWorktree: 'auto',
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('rolls back the provisioned session and skips commit when scheduler.create throws', async () => {
+    const commit = vi.fn();
+    const rollback = vi.fn().mockResolvedValue(undefined);
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-rollback',
+      title: 'Rollback task',
+      commit,
+      rollback,
+    });
+    const h = await makeHarness({ provisionDedicatedSession });
+    try {
+      vi.spyOn(h.scheduler, 'create').mockRejectedValueOnce(new Error('invalid schedule rule'));
+      const res = await h.hostTools.call('schedule_create', {
+        name: 'Rollback task',
+        prompt: 'Follow PR',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'claude-code',
+        dedicatedSession: { sourceSessionId: 'sess-source' },
+      });
+      const env = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(env.ok).toBe(false);
+      if (!env.ok) expect(env.code).toBe('INVALID_PARAMS');
+      expect(rollback).toHaveBeenCalledOnce();
+      expect(commit).not.toHaveBeenCalled();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('returns UNSUPPORTED_CAPABILITY when host does not wire provisionDedicatedSession and rejects mutually exclusive options', async () => {
+    const h = await makeHarness();
+    try {
+      const unsupported = await h.hostTools.call('schedule_create', {
+        name: 'No host support',
+        prompt: 'Follow PR',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'claude-code',
+        dedicatedSession: { sourceSessionId: 'sess-source' },
+      });
+      const unsupportedEnv = parseToolResult(unsupported as { content: unknown[] }).envelope;
+      expect(unsupportedEnv.ok).toBe(false);
+      if (!unsupportedEnv.ok) expect(unsupportedEnv.code).toBe('UNSUPPORTED_CAPABILITY');
+
+      for (const badExtra of [
+        { targetSessionId: 'sess-x' },
+        { bindToCurrentSession: true },
+        { persistentSession: true },
+        { useWorktree: true },
+        { executionMode: 'script', scriptConfig: { command: 'node a.mjs' }, workingDir: '/repo' },
+      ]) {
+        const res = await h.hostTools.call('schedule_create', {
+          name: 'Conflict',
+          prompt: 'Follow PR',
+          cronExpr: '*/10 * * * *',
+          timezone: 'UTC',
+          recurring: true,
+          agentKind: 'claude-code',
+          dedicatedSession: { sourceSessionId: 'sess-source' },
+          ...badExtra,
+        });
+        const env = parseToolResult(res as { content: unknown[] }).envelope;
+        expect(env.ok).toBe(false);
+        if (!env.ok) expect(env.code).toBe('INVALID_PARAMS');
+      }
+    } finally {
+      await h.cleanup();
+    }
   });
 });

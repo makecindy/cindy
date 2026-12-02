@@ -1,8 +1,9 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { parseBase64DataUrl } from '@cindy/maker-shared';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
-import { withCopilotResponsesHeaders } from './copilot-account-url.js';
+import { withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { ChatSseTranslator, translateResponsesRequestWithContext, isUnsupportedResponsesFeatureError, unsupportedFeatureErrorBody, type ResponsesRequest } from '@cindy/responses-chat-bridge';
@@ -15,7 +16,7 @@ import * as googleVertex from '@earendil-works/pi-ai/api/google-vertex';
 import * as azureOpenaiResponses from '@earendil-works/pi-ai/api/azure-openai-responses';
 import * as bedrockConverseStream from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 import * as mistralConversations from '@earendil-works/pi-ai/api/mistral-conversations';
-import { PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
+import { copilotModelsUrl, PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
 
 export function invocationModelRecord(model: CatalogModel, upstream: string, api?: PiModelApi): ProviderModelRecord | undefined {
   const selected = model.api ?? api;
@@ -219,7 +220,11 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
   const destination = options.upstream ?? row.upstream;
   assertHostCredentialEndpoint(row.execution.pi.api, destination, options.apiKey);
   const headers = withProviderAppAttribution(destination, options.headers, row.execution.pi.headers);
-  const model: Model<Api> = { id: modelId, name: row.name, provider: providerModelAdapterId(row) ?? options.providerId,
+  const adapter = providerModelAdapterId(row);
+  const api = row.execution.pi.api;
+  const copilot = options.copilotOAuth && !!copilotModelsUrl(destination);
+  const copilotChat = copilot && (api === 'openai-completions' || api === 'anthropic-messages');
+  const model: Model<Api> = { id: modelId, name: row.name, provider: adapter ?? (copilotChat ? 'github-copilot' : options.providerId),
     api: row.execution.pi.api, baseUrl: destination, contextWindow: row.contextWindow ?? 200_000,
     maxTokens: row.maxOutput ?? Math.min(4096, row.contextWindow ?? 200_000), reasoning: row.reasoning ?? (row.efforts?.length ?? 0) > 0,
     input: (row.supportsImageInput ?? row.modalities?.input.includes('image') ?? true) ? ['text', 'image'] : ['text'],
@@ -229,8 +234,8 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
     compat: row.execution.pi.compat,
     samplingParams: row.execution.pi.samplingParams,
-    headers: options.copilotOAuth && row.execution.pi.api === 'openai-responses'
-      ? withCopilotResponsesHeaders(destination, headers)
+    headers: (copilot && api === 'openai-responses') || copilotChat
+      ? withCopilotInferenceHeaders(destination, headers)
       : headers,
   };
   return model;
@@ -273,8 +278,10 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
           ? [{ type: 'text', text: message.content }] : message.content.map(part => {
             if (part.type === 'text') return { type: 'text', text: part.text };
             if (part.type === 'image_url') {
-              const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(part.image_url.url);
-              if (match) return { type: 'image', mimeType: match[1], data: match[2] };
+              const parsed = parseBase64DataUrl(part.image_url.url, /^data:([^;,]+);base64$/, {
+                allowLineTerminators: true,
+              });
+              if (parsed) return { type: 'image', mimeType: parsed.header[1], data: parsed.payload };
             }
             throw new Error('This native API requires inline text or image content');
           });

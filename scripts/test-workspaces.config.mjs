@@ -110,6 +110,8 @@ const desktopE2eInclude = [
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
 ];
 const mobileGuardInclude = [
+  // Metro resolution order: a generic file must never hide a platform file (reads the directory and Metro config).
+  'src/__tests__/platformFileResolution.test.ts',
   // Swift/delegate authorization, recording lifecycle, and native clipping are cross-runtime contracts.
   'src/__tests__/mobileNativeBoundaryContracts.test.ts',
   'src/__tests__/messageNativeLifecycleContracts.test.ts',
@@ -177,6 +179,8 @@ const desktopGuardInclude = [
   'src/renderer/components/settings/__tests__/settingsSearchCatalog.guard.test.ts',
   // User copy rule (2026-11-18): the Cindy background service is never called "Host" in any locale.
   'src/renderer/i18n/__tests__/hostWordInCopy.guard.test.ts',
+  // Cloud snapshot coverage is a cross-repository protocol contract.
+  'src/shared/__tests__/settingsReadCatalog.test.ts',
   // Cross-file host/engine prompt ownership and remote-authorization isolation.
   'src/main/plugin-oauth/__tests__/runtimePrompt.test.ts',
   // Cross-hook voice stop/refine ownership and composer hydration race wiring.
@@ -189,6 +193,10 @@ const desktopGuardInclude = [
   'src/main/maker-ipc/__tests__/orcaDeliveryWiring.contract.test.ts',
   // Orca auto-bridge batching: host-only stamping and wire-mark stripping are trust boundaries.
   'src/main/maker-ipc/__tests__/orcaAutoBridgeBatch.contract.test.ts',
+  // Desktop team close binds the shared recovery and worktree lifecycle ports.
+  'src/main/__tests__/disableOrcaStrandedLead.test.ts',
+  // Worker limits gate creation only; reads must not reappear in send/dispatch/wake paths.
+  'src/main/maker-ipc/__tests__/workerLimitScope.contract.test.ts',
   'src/main/localDb/ipc/__tests__/sessionCreatedBroadcast.test.ts',
   'src/renderer/__tests__/promptRecommendationBadge.test.ts',
   'src/renderer/__tests__/sessionHeaderMenuParity.test.ts',
@@ -211,6 +219,8 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/xUsageGuideRiskContrast.test.ts',
   'src/main/__tests__/authHostedCallback.contract.test.ts',
   'src/main/__tests__/loginScenarioHarness.contract.test.ts',
+  // Managed cloud login acknowledges durable instance credentials before publishing the owner.
+  'src/main/instance-runtime/__tests__/loginPublication.test.ts',
   // DESIGN.md §16.2 copy budget: locale catalogs against the login layout tokens.
   'src/renderer/components/login/__tests__/loginConsentCopyBudget.test.ts',
   'src/main/__tests__/officialProfileMigrationPolicy.contract.test.ts',
@@ -415,7 +425,7 @@ export default {
         },
         integration: {
           status: 'manual',
-          reason: 'Local Agent protocol tests use real sockets; Skill archive regressions transfer large encrypted files; Host compatibility and Pi parity run isolated subprocesses.',
+          reason: 'Local Agent protocol tests use real sockets; Skill archive regressions transfer large encrypted files; Ollama Linux archive extraction spawns real system tar; Host compatibility and Pi parity run isolated subprocesses.',
           execution: 'exclusive',
           coverage: 'allowlist',
           command: vitestBin('run', '--maxWorkers=2'),
@@ -423,7 +433,10 @@ export default {
             'src/main/local-agent/__tests__/*.integration.test.ts',
             'src/main/device-link/__tests__/linkTraffic.integration.test.ts',
             'src/main/bot-import/__tests__/skillArchive.integration.test.ts',
+            'src/main/local-model-runtime/__tests__/ollamaInstall.integration.test.ts',
+            'src/main/maker-host/__tests__/codexResponsesLifecycle.integration.test.ts',
             'src/main/maker-host/__tests__/codexSmartNamespace.integration.test.ts',
+            'src/main/maker-host/__tests__/codexHostedModelRefusal.integration.test.ts',
             'src/main/maker-host/__tests__/hostPiPackagesParity.integration.test.ts',
             desktopCredentialCompatibilityTest,
           ],

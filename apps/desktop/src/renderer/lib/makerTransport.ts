@@ -494,6 +494,11 @@ export function getSessionFor(sessionId: string): Promise<Session> {
   // to the wrong maker instance.
   const deviceId = getStickySessionDeviceId(sessionId);
   if (!deviceId) return sessionService.get(sessionId);
+  return getSessionOnDevice(sessionId, deviceId);
+}
+
+/** Read a navigation hint without changing the transport of any other caller. */
+export function getSessionOnDevice(sessionId: string, deviceId: string): Promise<Session> {
   return invokeRemote(deviceId, 'local-db:sessions:get', [sessionId]) as Promise<Session>;
 }
 
@@ -869,12 +874,13 @@ export function aroundMessagesByClientIdForDevice(
   sessionId: string,
   clientId: string,
   opts?: { radius?: number },
+  requireStructuredHistoryMiss = false,
 ): Promise<Message[]> {
-  return invokeRemote(deviceId, 'local-db:messages:around-client-id', [
-    sessionId,
-    clientId,
-    opts,
-  ]) as Promise<Message[]>;
+  const args = [sessionId, clientId, opts];
+  const channel = 'local-db:messages:around-client-id';
+  return (requireStructuredHistoryMiss
+    ? window.electronAPI.deviceLink.invoke(deviceId, channel, args, { requireStructuredHistoryMiss: true })
+    : invokeRemote(deviceId, channel, args)) as Promise<Message[]>;
 }
 
 // ─── /goal:device-link 远程路由 ────────────────────────────────────────────────
@@ -1081,27 +1087,33 @@ export function orcaWorkflowsForDevice(deviceId: string): RoutableOrcaWorkflows 
  *     前提是该 lead 会话已订阅 `session:<leadId>` 重 topic,即 orca lead 视图已打开)。
  * 返回 unsubscribe。
  */
-export function subscribeOrcaWorkerChanged(leadSessionId: string, cb: () => void): () => void {
-  // 订阅与 Orca 投影查询一样使用粘滞归属。relay 瞬时重连会清空
-  // remoteProjectsStore；此时不能把仍属于被控端的 Lead 改订到控制端本机事件源。
+export function subscribeOrcaWorkerChanged(
+  leadSessionId: string,
+  cb: () => void,
+  isWorkerSession?: (sessionId: string) => boolean,
+): () => void {
+  // Keep the same sticky origin for the Worker list and its session patches.
   const deviceId = getStickySessionDeviceId(leadSessionId);
+  const matchesRuntimePatch = (payload: unknown) => {
+    const value = payload as { sessionId?: string; patch?: Record<string, unknown> } | undefined;
+    return !!value?.sessionId && !!value.patch && !!isWorkerSession?.(value.sessionId)
+      && ['modelGroupBinding', 'providerId', 'model', 'agentKind', 'agentDeviceId', 'effort'].some(key => key in value.patch!);
+  };
   if (!deviceId) {
-    return (
-      window.electronAPI.localDb.orcaWorkflows.onOrcaWorkerChanged?.((payload: unknown) => {
-        if ((payload as { leadSessionId?: string })?.leadSessionId === leadSessionId) cb();
-      }) ?? (() => {})
-    );
+    const offWorkers = window.electronAPI.localDb.orcaWorkflows.onOrcaWorkerChanged?.((payload: unknown) => {
+      if ((payload as { leadSessionId?: string })?.leadSessionId === leadSessionId) cb();
+    });
+    const offSessions = isWorkerSession && window.electronAPI.localDb.sessionsPush?.onPatched?.((payload, stamp) => {
+      if (isDataOwnerPushCurrent(stamp) && matchesRuntimePatch(payload)) cb();
+    });
+    return () => { offWorkers?.(); offSessions?.(); };
   }
-  return (
-    window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {
-      if (
-        push.deviceId === deviceId &&
-        push.channel === 'maker:orca:worker-changed' &&
-        (push.payload as { leadSessionId?: string })?.leadSessionId === leadSessionId
-      ) {
-        if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
-        cb();
-      }
-    }) ?? (() => {})
-  );
+  return window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {
+    if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
+    if (
+      (push.channel === 'maker:orca:worker-changed' &&
+        (push.payload as { leadSessionId?: string })?.leadSessionId === leadSessionId)
+      || (push.channel === 'local-db:sessions:patched' && matchesRuntimePatch(push.payload))
+    ) cb();
+  }) ?? (() => {});
 }

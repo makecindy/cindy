@@ -10,24 +10,38 @@ import {
   type PluginRemovalNotice,
   type PluginDownloadResponse,
   parsePluginUsageAck,
+  parsePluginUsageBucketAck,
+  PLUGIN_USAGE_BUCKET_FORMAT,
+  type PluginUsageBucket,
   type PluginUsageEventInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
+  pluginCatalogPublisherGroup,
   parsePluginReadPage,
   parsePluginRecommendations,
   parsePluginResolveRequest,
   parsePluginResolveResponse,
   type PluginCatalogPage,
+  type PluginRecommendationPublishers,
   type PluginResolveResponse,
   type PluginResolveTarget,
   type PluginScope,
   type VisiblePluginSummary,
 } from '@cindy/plugin-protocol';
 
+import {
+  parsePluginMarketSortFields, parsePluginMarketSortValue, type PluginMarketItem, type PluginMarketSortFields,
+  type PluginMarketUpdate,
+} from '../../shared/pluginMarket.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop.js';
 import { pluginObjectUrlOptions } from './objectUrlPolicy.js';
+import {
+  extractPluginMarketRateLimitInfo,
+  getActivePluginMarketRateLimitHooks,
+  type PluginMarketRateLimitHooks,
+} from './rateLimit.js';
 
 const log = createLogger('plugin-market-api');
 const PLUGIN_MARKET_API_TIMEOUT_MS = 15_000;
@@ -85,7 +99,8 @@ type Fetcher = <T>(
   options: Omit<ApiFetchOptions, 'baseUrl'>,
 ) => Promise<T>;
 
-type PluginCatalogRead = PluginCatalogPage & {
+type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFields & {
+  plugins: Array<VisiblePluginSummary & Pick<PluginMarketItem, 'sortValue'>>;
   /** Main-only, request-scoped query results for legacy installed-count deduction. */
   legacyQueryPlugins?: VisiblePluginSummary[];
 };
@@ -99,7 +114,7 @@ const defaultFetcher: Fetcher = (apiPath, options) =>
     // 详情,logLabel 用不含 ID 的路由模板代替真实 path(2026-08-06 review)。
     redactErrorDetails: true,
     logLabel: '/api/plugins',
-    allowedRedactedErrorCodes: PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES,
+    allowedRedactedErrorCodes: options.allowedRedactedErrorCodes ?? PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES,
   });
 
 /** plugin-server 普通客户端 API；每个响应都经过共享 v2 parser fail-closed。 */
@@ -112,7 +127,66 @@ export class PluginMarketApi {
     private readonly getClientVersion: () => string = () => '0.0.0',
     private readonly getBaseUrl: () => string = () => getClientEndpoint('pluginApiBaseUrl'),
     private readonly now: () => number = Date.now,
+    private readonly rateLimitHooks?: PluginMarketRateLimitHooks,
   ) {}
+
+  private activeRateLimitHooks(): PluginMarketRateLimitHooks | undefined {
+    const scoped = getActivePluginMarketRateLimitHooks();
+    if (!scoped) return this.rateLimitHooks;
+    if (!this.rateLimitHooks) return scoped;
+    const instance = this.rateLimitHooks;
+    return {
+      beforeHop: (baseUrl) => {
+        instance.beforeHop?.(baseUrl);
+        scoped.beforeHop?.(baseUrl);
+      },
+      onRateLimited: (info) => {
+        instance.onRateLimited?.(info);
+        scoped.onRateLimited?.(info);
+      },
+    };
+  }
+
+  private async fetchWithRateLimit<T>(
+    apiPath: string,
+    options: Omit<ApiFetchOptions, 'baseUrl'>,
+  ): Promise<T> {
+    const hooks = this.activeRateLimitHooks();
+    if (!hooks) {
+      return this.fetcher<T>(apiPath, options);
+    }
+    let lastHopBaseUrl: string | undefined;
+    let observedRetryAt: number | undefined;
+    let observedBaseUrl: string | undefined;
+    const wrappedOptions: Omit<ApiFetchOptions, 'baseUrl'> = {
+      ...options,
+      beforeHop: (resolvedBaseUrl) => {
+        lastHopBaseUrl = resolvedBaseUrl;
+        options.beforeHop?.(resolvedBaseUrl);
+        hooks.beforeHop?.(resolvedBaseUrl);
+      },
+      onRetryAfter: (retryAt, servedBaseUrl) => {
+        observedRetryAt = retryAt;
+        observedBaseUrl = servedBaseUrl;
+        options.onRetryAfter?.(retryAt, servedBaseUrl);
+        hooks.onRateLimited?.({ retryAt, servedBaseUrl });
+      },
+    };
+    try {
+      return await this.fetcher<T>(apiPath, wrappedOptions);
+    } catch (error) {
+      const info = extractPluginMarketRateLimitInfo(error);
+      if (!info.suppressedByCooldown && (info.isRateLimited || observedRetryAt !== undefined)) {
+        const servedBaseUrl = info.servedBaseUrl ?? observedBaseUrl ?? lastHopBaseUrl ?? this.getBaseUrl();
+        const retryAt = info.retryAt ?? observedRetryAt;
+        hooks.onRateLimited?.({
+          ...(retryAt !== undefined ? { retryAt } : {}),
+          servedBaseUrl,
+        });
+      }
+      throw error;
+    }
+  }
 
   private isKnownLegacyServer(): boolean {
     const key = this.getBaseUrl();
@@ -133,10 +207,10 @@ export class PluginMarketApi {
    * 插件 ID 拒绝（400）。网络、鉴权、5xx、组织变更等错误原样抛出。
    */
   private async readDefaultsPage(cursor: string | null) {
-    const search = new URLSearchParams({ limit: '100' });
+    const search = new URLSearchParams({ limit: '100', usage: 'none' });
     if (cursor) search.set('cursor', cursor);
     try {
-      return parsePluginReadPage(await this.fetcher<unknown>(`/api/plugins/defaults?${search}`, this.requestOptions()), pluginObjectUrlOptions());
+      return parsePluginReadPage(await this.fetchWithRateLimit<unknown>(`/api/plugins/defaults?${search}`, this.requestOptions()), pluginObjectUrlOptions());
     } catch (error) {
       const status = httpStatus(error);
       if (status === 404 || status === 405 || (status === 400 && cursor === null)) {
@@ -174,7 +248,7 @@ export class PluginMarketApi {
   }
 
   async catalog(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean } = {}): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; sort?: string } = {}): Promise<PluginCatalogRead> {
     if (options.cursor?.startsWith(LEGACY_CURSOR_PREFIX) || this.isKnownLegacyServer()) return this.legacyCatalog(options);
     try {
       return await this.readCatalogPage(options);
@@ -185,12 +259,30 @@ export class PluginMarketApi {
   }
 
   private async readCatalogPage(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean }) {
+    cursor?: string | null; counts?: boolean; sort?: string }): Promise<PluginCatalogRead> {
     const search = new URLSearchParams({ scope: options.scope ?? 'all', limit: String(options.limit ?? 12),
-      counts: String(options.counts !== false) });
+      counts: String(options.counts !== false), usage: 'none' });
     if (options.query?.trim()) search.set('query', options.query.trim());
     if (options.cursor) search.set('cursor', options.cursor);
-    return parsePluginCatalogPage(await this.fetcher<unknown>(`/api/plugins/catalog?${search}`, this.requestOptions()), pluginObjectUrlOptions());
+    if (options.sort) search.set('sort', options.sort);
+    const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/catalog?${search}`, {
+      ...this.requestOptions(),
+      ...(options.sort && options.cursor ? {
+        allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'INVALID_PARAMS'],
+      } : {}),
+    });
+    const page = parsePluginCatalogPage(response, pluginObjectUrlOptions());
+    if (!options.sort) return page;
+    const sortFields = parsePluginMarketSortFields(response);
+    const metric = sortFields.sorts?.find(option => option.key === sortFields.sort)?.metric;
+    if (!metric) return { ...page, ...sortFields };
+    // The protocol parser validates each row in order and drops unknown fields.
+    const { plugins: rawPlugins } = response as { plugins: Array<{ sortValue?: unknown }> };
+    const plugins = page.plugins.map((plugin, index) => {
+      const sortValue = parsePluginMarketSortValue(rawPlugins[index]?.sortValue, metric.kind);
+      return sortValue === undefined ? plugin : { ...plugin, sortValue };
+    });
+    return { ...page, ...sortFields, plugins };
   }
 
   /** 旧服务端：读整份目录后在本地分页，游标是本地偏移量。 */
@@ -208,12 +300,12 @@ export class PluginMarketApi {
     const visible = scope === 'all' ? catalog.plugins : catalog.plugins.filter(plugin => plugin.scope === scope);
     const plugins = visible.slice(offset, offset + limit);
     const next = offset + plugins.length;
-    const counts = options.counts === false ? null : {
-      all: catalog.plugins.length,
-      public: catalog.plugins.filter(plugin => plugin.scope === 'public').length,
-      organization: catalog.plugins.filter(plugin => plugin.scope === 'organization').length,
-      personal: catalog.plugins.filter(plugin => plugin.scope === 'personal').length,
-    };
+    const counts = options.counts === false ? null : { all: catalog.plugins.length, public: 0, organization: 0, personal: 0, official: 0, community: 0 };
+    if (counts) for (const plugin of catalog.plugins) {
+      counts[plugin.scope]++;
+      const group = pluginCatalogPublisherGroup(plugin.scope, plugin.publisherKind);
+      if (group) counts[group]++;
+    }
     return {
       schemaVersion: 2,
       plugins,
@@ -225,25 +317,23 @@ export class PluginMarketApi {
     };
   }
 
-  async recommendations() {
+  async recommendations(publishers: PluginRecommendationPublishers = 'official') {
     if (this.isKnownLegacyServer()) throw new PluginMarketEndpointUnsupportedError();
     try {
-      return await this.readRecommendations();
+      const query = publishers === 'public' ? '?publishers=public&usage=none' : '?usage=none';
+      const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/recommendations${query}`, this.requestOptions());
+      return parsePluginRecommendations(response, { ...pluginObjectUrlOptions(), publishers });
     } catch (error) {
       if (await this.confirmLegacyServer(error, true)) throw new PluginMarketEndpointUnsupportedError();
       throw error;
     }
   }
 
-  private async readRecommendations() {
-    return parsePluginRecommendations(await this.fetcher<unknown>('/api/plugins/recommendations', this.requestOptions()), pluginObjectUrlOptions());
-  }
-
   async resolve(targets: PluginResolveTarget[], query?: string): Promise<PluginResolveResponse> {
     const body = parsePluginResolveRequest({ targets, ...(query?.trim() ? { query: query.trim() } : {}) });
     if (this.isKnownLegacyServer()) return this.legacyResolve(targets, query);
     try {
-      return parsePluginResolveResponse(await this.fetcher<unknown>('/api/plugins/resolve', {
+      return parsePluginResolveResponse(await this.fetchWithRateLimit<unknown>('/api/plugins/resolve?usage=none', {
         ...this.requestOptions(), method: 'POST', body,
       }), targets, pluginObjectUrlOptions());
     } catch (error) {
@@ -315,11 +405,11 @@ export class PluginMarketApi {
     let cursor: string | null = null;
     const seen = new Set<string>();
     for (let page = 0; page < 100; page += 1) {
-      const search = new URLSearchParams({ scope: 'all', limit: '100' });
+      const search = new URLSearchParams({ scope: 'all', limit: '100', usage: 'none' });
       if (query?.trim()) search.set('query', query.trim());
       if (cursor) search.set('cursor', cursor);
       const response = parseListPluginsResponse(
-        await this.fetcher<unknown>(
+        await this.fetchWithRateLimit<unknown>(
           `/api/plugins?${search.toString()}`,
           this.requestOptions(),
         ),
@@ -390,18 +480,19 @@ export class PluginMarketApi {
   /** `readmeLocale` 让服务端按该语言选详细介绍；旧服务端忽略这个参数。 */
   async detail(
     pluginId: string,
-    options?: { readmeLocale?: string },
-  ): Promise<GetPluginResponse['plugin']> {
-    const query = options?.readmeLocale
-      ? `?readmeLocale=${encodeURIComponent(options.readmeLocale)}`
-      : '';
-    return parseGetPluginResponse(
-      await this.fetcher<unknown>(
-        `/api/plugins/${encodeURIComponent(pluginId)}${query}`,
-        this.requestOptions(),
-      ),
-      pluginObjectUrlOptions(),
-    ).plugin;
+    options?: { readmeLocale?: string; includeUpdates?: boolean; usage?: 'none' | 'week' },
+  ): Promise<GetPluginResponse['plugin'] & { updates?: PluginMarketUpdate[] }> {
+    const search = new URLSearchParams({ usage: options?.usage ?? 'none' });
+    if (options?.readmeLocale) search.set('readmeLocale', options.readmeLocale);
+    if (options?.includeUpdates) search.set('includeUpdates', 'true');
+    const response = await this.fetchWithRateLimit<unknown>(
+      `/api/plugins/${encodeURIComponent(pluginId)}${search.size ? `?${search}` : ''}`,
+      this.requestOptions(),
+    );
+    const { plugin } = parseGetPluginResponse(response, pluginObjectUrlOptions());
+    if (!options?.includeUpdates) return plugin;
+    const { updates } = response as { updates?: unknown };
+    return { ...plugin, updates: parsePluginUpdates(updates) };
   }
 
   async download(
@@ -409,12 +500,43 @@ export class PluginMarketApi {
     releaseId: string,
   ): Promise<PluginDownloadResponse> {
     return parsePluginDownloadResponse(
-      await this.fetcher<unknown>(
+      await this.fetchWithRateLimit<unknown>(
         `/api/plugins/${encodeURIComponent(pluginId)}/releases/${encodeURIComponent(releaseId)}/download`,
         this.requestOptions(),
       ),
       pluginObjectUrlOptions(),
     );
+  }
+
+  async reportUsageBuckets(
+    pluginId: string,
+    buckets: PluginUsageBucket[],
+    context: { token: string; serverRoot: string; signal: AbortSignal; assertCurrent(): void },
+  ) {
+    const response = await this.fetcher<unknown>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/usage-buckets`,
+      {
+        ...this.requestOptions(),
+        method: 'POST',
+        token: context.token,
+        signal: context.signal,
+        timeoutMs: 5_000,
+        skipAutoRefresh: true,
+        skipSessionInvalidation: true,
+        redirect: 'error',
+        beforeHop: baseUrl => {
+          if (baseUrl.replace(/\/+$/, '') !== context.serverRoot)
+            throw new Error('Plugin usage endpoint changed');
+          context.assertCurrent();
+        },
+        bodyFactory: () => {
+          context.assertCurrent();
+          return { format: PLUGIN_USAGE_BUCKET_FORMAT, buckets };
+        },
+      },
+    );
+    context.assertCurrent();
+    return parsePluginUsageBucketAck(response, buckets);
   }
 
   async reportUsage(
@@ -441,4 +563,16 @@ export class PluginMarketApi {
     context.assertCurrent();
     return parsePluginUsageAck(response, events.map(event => event.eventId));
   }
+}
+
+function parsePluginUpdates(value: unknown): PluginMarketUpdate[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 10).flatMap((entry): PluginMarketUpdate[] => {
+    if (!entry || typeof entry !== 'object') return [];
+    const { version, publishedAt, releaseNotes } = entry as Record<string, unknown>;
+    if (typeof version !== 'string' || version.length > 64 || !version.trim() || [...version.trim()].length > 32 ||
+      typeof publishedAt !== 'string' || publishedAt.length > 64 || !Number.isFinite(Date.parse(publishedAt)) ||
+      typeof releaseNotes !== 'string' || releaseNotes.length > 16_384 || !releaseNotes.trim()) return [];
+    return [{ version: version.trim(), publishedAt, releaseNotes: releaseNotes.trim() }];
+  });
 }

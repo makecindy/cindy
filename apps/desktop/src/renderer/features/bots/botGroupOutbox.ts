@@ -9,6 +9,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
 import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
@@ -78,6 +79,7 @@ export interface BotGroupOutboxEntry extends BotGroupOutboxDraft {
   errorKey?: string;
   /** False when main refused the message itself: resending it unchanged can only fail again. */
   retryable?: boolean;
+  retryAt?: number;
   entryRevision?: number;
   queueOrdinal?: number;
   editHold?: { operationId: string; revision: number };
@@ -108,7 +110,7 @@ const CLAIMED_LIMIT = 64;
  */
 const CONTENT_REFUSALS: ReadonlySet<BotGroupErrorCode> = new Set([
   'QUOTE_UNAVAILABLE',
-  'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED',
+  'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS',
   'INVALID_ATTACHMENT',
   'ATTACHMENT_TOO_LARGE',
@@ -235,18 +237,75 @@ export function startBotGroupOutbox(): () => void {
   ensureOwner();
   const owner = getDataOwnerGeneration();
   let stopped = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let pollingActive = false;
+  let accessDenied = false;
   const current = () => !stopped && isDataOwnerGenerationCurrent(owner);
+  const detachBackgroundPolling = () => {
+    clearInterval(timer);
+    timer = undefined;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    if (pollingActive) {
+      pollingActive = false;
+      window.removeEventListener('online', tick);
+      window.removeEventListener('focus', tick);
+    }
+  };
+  const attachBackgroundPolling = () => {
+    if (stopped || pollingActive) return;
+    pollingActive = true;
+    timer = setInterval(tick, 5_000);
+    window.addEventListener('online', tick);
+    window.addEventListener('focus', tick);
+  };
   const run = async () => {
     if (!current() || !owner.dataOwnerId || !coordinator()) return;
     // A missing/mismatched bridge must not reintroduce a second whole-row writer.
-    await refreshCoordinator();
+    try {
+      await refreshCoordinator();
+    } catch (error) {
+      // Non-complete or unassigned windows are rejected by Main with PERMISSION_DENIED.
+      // Stop background polling immediately instead of hammering Main every 5s; if Main
+      // later admits this window and pushes an invalidation, polling resumes cleanly.
+      if (current() && extractIpcError(error)?.code === 'PERMISSION_DENIED') {
+        accessDenied = true;
+        detachBackgroundPolling();
+      }
+      throw error;
+    }
     if (!current()) return;
+    if (accessDenied) {
+      accessDenied = false;
+      attachBackgroundPolling();
+    }
+    let nextRetryAt = Infinity;
     for (const [groupId, group] of groups) {
       const first = group.entries.find(entry => entry.status !== 'sent' && !entry.editHold);
       if (first && first.retryable !== false && !submitting.has(entryKey(groupId, first.input.clientId))) {
-        if (first.status === 'failed') retryBotGroupSend(groupId, first.input.clientId);
-        else schedule(groupId, first.input.clientId);
+        if (first.retryAt === undefined) {
+          if (first.status === 'failed') retryBotGroupSend(groupId, first.input.clientId);
+          else schedule(groupId, first.input.clientId);
+        } else if (first.status === 'sending') {
+          if (first.retryAt <= Date.now()) schedule(groupId, first.input.clientId);
+          else nextRetryAt = Math.min(nextRetryAt, first.retryAt);
+        }
       }
+    }
+    clearTimeout(retryTimer);
+    if (Number.isFinite(nextRetryAt)) {
+      retryTimer = setTimeout(tick, Math.min(2_147_483_647, Math.max(0, nextRetryAt - Date.now())));
+    }
+    if (!reconciling) {
+      reconciling = true;
+      void reconcileReceipts().catch(() => undefined).finally(() => { reconciling = false; });
+    }
+  };
+  // A slow timeline response for one room must not delay a send in another.
+  const reconcileReceipts = async () => {
+    for (const [groupId, group] of groups) {
+      if (!current()) return;
       if (group.entries.some(entry => entry.status === 'sent')) {
         const token = beginBotGroupTimelineRead();
         const options = group.entries.some(entry => entry.input.conversationKind === 'direct')
@@ -258,32 +317,33 @@ export function startBotGroupOutbox(): () => void {
           // A restart may happen after many newer messages. Reconcile receipts outside
           // the newest page without moving or discarding the displayed timeline.
           while (result.ok && result.group.hasMoreBefore && group.entries.some(entry => entry.status === 'sent')) {
-            const before = Math.min(...result.group.messages.map(message => message.sequence));
+            const before = result.group.pageOldestSequence ?? Math.min(...result.group.messages.map(message => message.sequence));
             if (!Number.isFinite(before)) break;
             result = await botGroupApi()!.getBotGroup(groupId, { ...options, beforeSequence: before });
             if (!current()) return;
             if (!result.ok) break;
             noteBotGroupTimeline(groupId, result.group.messages, token);
-            if (!result.group.messages.some(message => message.sequence < before)) break;
+            const oldest = result.group.pageOldestSequence ?? Math.min(...result.group.messages.map(message => message.sequence));
+            if (oldest >= before) break;
           }
         }
         else if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'PERMISSION_DENIED') discardBotGroupOutbox(groupId);
       }
     }
   };
+  let reconciling = false;
   let running = false;
   const tick = () => { if (!running) { running = true; void run().catch(() => undefined).finally(() => { running = false; }); } };
-  const timer = setInterval(tick, 5_000);
   const off = botGroupApi()?.onBotGroupOutboxChanged?.(event => {
     if (event.owner.dataOwnerId === owner.dataOwnerId && event.owner.generation === owner.generation) tick();
   });
   wakeCoordinator = tick;
-  window.addEventListener('online', tick); window.addEventListener('focus', tick); tick();
+  attachBackgroundPolling();
+  tick();
   return () => {
-    stopped = true; clearInterval(timer); off?.();
-    if (isDataOwnerGenerationCurrent(owner)) void coordinator()?.({ action: 'release', owner }).catch(() => undefined);
+    stopped = true; detachBackgroundPolling(); off?.();
+    if (!accessDenied && isDataOwnerGenerationCurrent(owner)) void coordinator()?.({ action: 'release', owner }).catch(() => undefined);
     if (wakeCoordinator === tick) wakeCoordinator = undefined;
-    window.removeEventListener('online', tick); window.removeEventListener('focus', tick);
   };
 }
 
@@ -437,6 +497,11 @@ export function retryBotGroupSend(groupId: string, clientId: string): void {
   if (!entry || entry.status !== 'failed' || entry.retryable === false || entry.editHold) return;
   if (coordinator()) {
     preparing.delete(entryKey(groupId, clientId));
+    if (entry.retryAt !== undefined && entry.entryRevision !== undefined) {
+      void coordinate({ action: 'retry', owner: getDataOwnerGeneration(), groupId, clientId, entryRevision: entry.entryRevision })
+        .then(() => { schedule(groupId, clientId); wakeCoordinator?.(); }).catch(() => undefined);
+      return;
+    }
     schedule(groupId, clientId);
     return;
   }
@@ -506,6 +571,7 @@ async function submit(
   const group = groups.get(groupId);
   const entry = group?.entries.find((candidate) => candidate.input.clientId === clientId);
   if (!group || !entry || (entry.status !== 'sending' && !(coordinator() && entry.status === 'failed' && entry.retryable !== false))) return;
+  if (entry.retryAt !== undefined && (entry.status === 'failed' || entry.retryAt > Date.now())) return;
   // Local scheduling is only an optimization. Main validates the complete cross-window queue.
   if (durable() && group.entries.slice(0, group.entries.indexOf(entry)).some(row => row.status !== 'sent' && !row.editHold)) return;
   // From here this request owns the files. Still the outbox's message: same account, still listed.
@@ -518,7 +584,15 @@ async function submit(
     else await submitOwned(group, entry, owned, files);
   } finally {
     submitting.delete(key);
+    const current = group.entries.find(row => row.input.clientId === clientId);
+    if (current?.status === 'sending' && current.retryAt !== undefined && current.retryAt > Date.now()) wakeCoordinator?.();
   }
+}
+
+function confirmSent(group: GroupOutbox, entry: BotGroupOutboxEntry, messageId: string): void {
+  const { groupId, clientId } = entry.input;
+  group.claimed = [...group.claimed, messageId].slice(-CLAIMED_LIMIT);
+  update(groupId, clientId, { status: 'sent', messageId, receiptTick: ++tick, baseline: undefined });
 }
 
 async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry, owned: () => boolean): Promise<void> {
@@ -548,8 +622,10 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     const current = group.entries.find(row => row.input.clientId === clientId);
     if (current?.entryRevision !== execution.entryRevision || current.editHold) return;
     if (result.ok) {
-      group.claimed = [...group.claimed, result.messageId].slice(-CLAIMED_LIMIT);
-      update(groupId, clientId, { status: 'sent', messageId: result.messageId, receiptTick: ++tick, baseline: undefined });
+      confirmSent(group, entry, result.messageId);
+    } else if (result.retryAt !== undefined) {
+      // Main committed the cooldown or final failure. Keep the optimistic bubble on that state.
+      await refreshCoordinator();
     } else {
       update(groupId, clientId, { status: 'failed', baseline: undefined,
         retryable: !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode),
@@ -603,8 +679,7 @@ async function submitOwned(
       return;
     }
     if (result.ok) {
-      group.claimed = [...group.claimed, result.messageId].slice(-CLAIMED_LIMIT);
-      update(groupId, clientId, { status: 'sent', messageId: result.messageId, receiptTick: ++tick, baseline: undefined });
+      confirmSent(group, entry, result.messageId);
       return;
     }
     // An original that is no longer available is not put back with the draft.

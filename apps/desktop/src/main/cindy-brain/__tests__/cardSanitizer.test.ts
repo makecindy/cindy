@@ -417,6 +417,7 @@ describe('sanitizeGhostCardHtml · 手机呈现提示(data-ghost-primary / data-
 describe('sanitizeGhostCardHtml · 图标位(data-ghost-icon)', () => {
   it('span / div 上只放行登记的图标名', () => {
     expect(ok('<span data-ghost-icon="settings"><b>x</b></span>')).toBe('<span data-ghost-icon="settings"><b>x</b></span>');
+    expect(ok('<span data-ghost-icon="rotate-ccw">↺</span>')).toBe('<span data-ghost-icon="rotate-ccw">↺</span>');
     expect(ok('<span data-ghost-icon="rocket">a</span><button data-ghost-icon="settings">b</button>'))
       .toBe('<span>a</span><button type="button">b</button>');
   });
@@ -434,12 +435,32 @@ describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', ()
     const remote = { ...route, agentDeviceId: 'share:abc' };
     expect(ok(`<button data-ghost-action="pick" data-ghost-model-select="${enc(remote)}">x</button>`))
       .toBe(`<button data-ghost-action="pick" data-ghost-model-select="${enc(remote)}" type="button">x</button>`);
-    for (const bad of ['{bad', enc({ ...route, extra: 1 }), enc({ ...route, agentDeviceId: 'local' }), enc({ ...route, agentDeviceId: '' })]) {
+    // 智能路由(modelGroup)须随 data-ghost-model-select 原样保留，否则重开卡片下拉框无法高亮已选模型组。
+    const grouped = { ...route, modelGroup: 'pr-follow-group' };
+    expect(ok(`<button data-ghost-action="pick" data-ghost-model-select="${enc(grouped)}">x</button>`))
+      .toBe(`<button data-ghost-action="pick" data-ghost-model-select="${enc(grouped)}" type="button">x</button>`);
+    for (const bad of ['{bad', enc({ ...route, extra: 1 }), enc({ ...route, agentDeviceId: 'local' }), enc({ ...route, agentDeviceId: '' }), enc({ ...route, modelGroup: '' }), enc({ ...route, modelGroup: 'x'.repeat(129) })]) {
       expect(ok(`<button data-ghost-action="a" data-ghost-model-select="${bad}">x</button>`))
         .toBe('<button data-ghost-action="a" data-ghost-model-select="" type="button">x</button>');
     }
     expect(ok('<button data-ghost-model-select="">x</button><div data-ghost-action="a" data-ghost-model-select="">y</div>'))
       .toBe('<button type="button">x</button><div data-ghost-action="a">y</div>');
+    // 配对 clear-action / clear-label 只在模型下拉框按钮上放行,且不破坏 ghostCardDeclaresModelSelect 的紧邻顺序。
+    const withClear = ok('<button data-ghost-action="prset:modelPick" data-ghost-model-select="" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="跟随当前任务">m</button>');
+    expect(withClear).toBe('<button data-ghost-action="prset:modelPick" data-ghost-model-select="" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="跟随当前任务" type="button">m</button>');
+    expect(ghostCardDeclaresModelSelect(withClear, 'prset:modelPick')).toBe(true);
+    expect(ok('<button data-ghost-action="a" data-ghost-model-select="" data-ghost-model-clear-action="bad id" data-ghost-model-clear-label="x">m</button>'))
+      .toBe('<button data-ghost-action="a" data-ghost-model-select="" type="button">m</button>');
+    expect(ok('<button data-ghost-action="a" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="x">m</button>'))
+      .toBe('<button data-ghost-action="a" type="button">m</button>');
+  });
+
+  // PR 设置区标记与选中态提示:只放行受控标签与长度,防超长/非法标签穿透。
+  it('放行 div 上的 data-ghost-pr-settings 和 button 上的 data-ghost-selected', () => {
+    expect(ok('<div data-ghost-pr-settings="PR 设置"><button data-ghost-action="prset:scope:pr" data-ghost-selected>本 PR</button></div>'))
+      .toBe('<div data-ghost-pr-settings="PR 设置"><button data-ghost-selected="" data-ghost-action="prset:scope:pr" type="button">本 PR</button></div>');
+    expect(ok(`<div data-ghost-pr-settings="${'a'.repeat(65)}">x</div><span data-ghost-pr-settings="x">y</span><div data-ghost-selected>z</div>`))
+      .toBe('<div>x</div><span>y</span><div>z</div>');
   });
 });
 
@@ -468,6 +489,15 @@ describe('sanitizeGhostCardHtml · PR 状态位(data-ghost-pr-status)', () => {
       .toBe('<button data-ghost-action="pr:x" type="button">a</button><button data-ghost-link="https://github.com/o/r" type="button">b</button>');
     expect(ok('<button data-ghost-task-archive="o/r#9" data-ghost-task-archive-state="open">a</button><div data-ghost-task-archive="o/r#9">b</div>'))
       .toBe('<button data-ghost-task-archive="o/r#9" type="button">a</button><div>b</div>');
+  });
+
+  it('在带动作的 button 上放行 data-ghost-pr-merge-ready,并将合法休眠合并动作提升为 data-ghost-action', () => {
+    expect(ok('<button data-ghost-action="pr:merge" data-ghost-pr-merge-ready="o/r#9" aria-label="合并"></button>'))
+      .toBe('<button data-ghost-action="pr:merge" data-ghost-pr-merge-ready="o/r#9" type="button" aria-label="合并"></button>');
+    expect(ok('<button data-ghost-pr-merge-ready="o/r#9" data-ghost-pr-merge-action="pr:merge" style="display:none" aria-label="合并"></button>'))
+      .toBe('<button style="display:none" data-ghost-action="pr:merge" data-ghost-pr-merge-ready="o/r#9" type="button" aria-label="合并"></button>');
+    expect(ok('<button data-ghost-pr-merge-ready="o/r#9">a</button><button data-ghost-pr-merge-action="pr:merge">b</button><div data-ghost-pr-merge-ready="o/r#9" data-ghost-pr-merge-action="pr:merge">c</div>'))
+      .toBe('<button type="button">a</button><button type="button">b</button><div>c</div>');
   });
 
   // Rule (2026-11-14): the copy-link button writes to the user's clipboard through the host, so the value

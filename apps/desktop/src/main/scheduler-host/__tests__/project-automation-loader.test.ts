@@ -91,6 +91,74 @@ describe('project automation persistent task binding', () => {
   });
 });
 
+// #13669 / unit: one physical project reached through two spellings (a junction or
+// symlinked app-data root) must stay one project. The reported symptom was a pending
+// "import repository automations" prompt that never clears and a second schedule created
+// under the alias path on confirmation.
+describe('project automation working dir aliases', () => {
+  it('keeps an aliased spelling on the same project instead of asking again', async () => {
+    const real = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-alias-'));
+    const alias = `${real}-alias`;
+    try {
+      const file = path.join(real, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const content = JSON.stringify({ version: 1, schedules: [projectConfig()] });
+      await fs.writeFile(file, content);
+      try {
+        await fs.symlink(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (err) {
+        // Creating symlinks can be denied to unprivileged Windows agents.
+        if ((err as { code?: string }).code === 'EPERM') return;
+        throw err;
+      }
+
+      type Row = Parameters<typeof scheduleToCamel>[0];
+      const rows = new Map<string, Row>();
+      const storage = {
+        list: async () => [...rows.values()].map(scheduleToCamel),
+        get: async (id: string) => rows.has(id) ? scheduleToCamel(rows.get(id)!) : null,
+        insert: async (schedule: Schedule) => {
+          rows.set(schedule.id, scheduleCreateToRow(schedule) as Row);
+          return scheduleToCamel(rows.get(schedule.id)!);
+        },
+        update: async (id: string, patch: Partial<Schedule>) => {
+          if (!rows.has(id)) return null;
+          rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow(patch) });
+          return scheduleToCamel(rows.get(id)!);
+        },
+      };
+      const scheduler = new Scheduler({ storage: storage as ScheduleStorage, runner: { fire: vi.fn() } });
+      const loader = new ProjectAutomationLoader({
+        scheduler,
+        storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({
+          select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+          insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+        }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: { warn: vi.fn() },
+        getTeammateProjectState: async () => null,
+      });
+      const configHash = loader.computeHash(content);
+
+      await loader.reconcile(real, configHash);
+      expect(rows.size).toBe(1);
+
+      // Discovery walks the alias spelling: it is the same project, not a new one.
+      const discovery = await loader.reconcile(alias);
+      expect(discovery.pendingImport).toBeUndefined();
+      expect(discovery).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
+      // Confirming from the alias must not add a second schedule for the same config.
+      await loader.reconcile(alias, configHash);
+      expect(rows.size).toBe(1);
+      // ...and must not rewrite the spelling the row was created with.
+      expect((await storage.list())[0].workingDir).toBe(real);
+    } finally {
+      await fs.rm(alias, { recursive: true, force: true });
+      await fs.rm(real, { recursive: true, force: true });
+    }
+  });
+});
+
 // #10520 / unit: real loader and Scheduler CRUD, with in-memory disk/storage so
 // an event-loop turn drains all work except the explicitly held model validation.
 // Existing tests only rejected saves; they never interleaved successful creates
@@ -472,7 +540,7 @@ describe('project automation provider reconciliation', () => {
         return saved;
       });
       const loader = new ProjectAutomationLoader({
-        scheduler: { create, update } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+        scheduler: { create, update, delete: async () => { saved = undefined; } } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
         storage: { list: async () => saved ? [saved] : [] } as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
         getDb: () => ({
           select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
@@ -497,6 +565,21 @@ describe('project automation provider reconciliation', () => {
       expect(saved?.providerId).toBe('remote-provider');
       expect(await loader.reconcile(dir)).toMatchObject({ updated: 0 });
       expect(update).toHaveBeenCalledTimes(2);
+      // 2026-11-16 / unit: disk opt-in survives editor reconstruction and a fresh loader read.
+      const review = projectConfig({ id: 'future-default-task', followTeammateModel: true });
+      await loader.upsertSchedule(dir, review);
+      expect(await loader.followsTeammateModel(dir, review.id)).toBe(true);
+      await loader.upsertSchedule(dir, projectConfig({ id: review.id, name: 'Renamed' }));
+      expect(await loader.followsTeammateModel(dir, review.id)).toBe(true);
+      const restarted = new ProjectAutomationLoader({} as never);
+      expect(await restarted.followsTeammateModel(dir, review.id)).toBe(true);
+      await loader.upsertSchedule(dir, { ...review, model: 'chosen-c' });
+      expect(await loader.followsTeammateModel(dir, review.id)).toBe(false);
+      expect((await restarted.loadProjectSchedules(dir))?.find(item => item.id === review.id))
+        .toMatchObject({ name: review.name, model: 'chosen-c' });
+      expect(await restarted.followsTeammateModel(dir, review.id)).toBe(false);
+      await expect(loader.removeSchedule(dir, review.id)).resolves.toMatchObject({ deleted: 1 });
+      await expect(restarted.followsTeammateModel(dir, review.id)).rejects.toThrow('automation was removed');
       // PR #9314 review: a teammate's own writes keep a file they cannot read instead of replacing it.
       const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
       await fs.writeFile(file, '{"version":1,"schedules":[', 'utf8');

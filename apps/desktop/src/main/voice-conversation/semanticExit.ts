@@ -28,22 +28,27 @@ export type VoiceExitClassification = {
   isCurrent(): boolean;
 };
 
-export async function readVoiceCompanionRoute(botId: string, sessionId: string): Promise<Route | null> {
+type CompanionBindingRow = {
+  providerId: string | null;
+  agentKind: string | null;
+  model: string | null;
+  source: string;
+  remoteHostId: string | null;
+  agentDeviceId: string | null;
+  hiddenAt: number | null;
+  botStatus: string;
+  role: string;
+  archivedAt: number | null;
+};
+
+async function readVoiceCompanionBindingRow(
+  botId: string,
+  sessionId: string,
+): Promise<CompanionBindingRow | null> {
   // The roster getter also reconciles links and reads chat previews. This path
   // must be read-only and content-free: read just the authoritative binding and
   // selected route, never profile snapshots, messages, memory or a repair tx.
-  const row = await getDbClient().queryOne<{
-    providerId: string | null;
-    agentKind: string | null;
-    model: string | null;
-    source: string;
-    remoteHostId: string | null;
-    agentDeviceId: string | null;
-    hiddenAt: number | null;
-    botStatus: string;
-    role: string;
-    archivedAt: number | null;
-  }>(
+  const row = await getDbClient().queryOne<CompanionBindingRow>(
     `SELECT s.provider_id AS providerId, s.agent_kind AS agentKind, s.model, s.source,
         s.remote_host_id AS remoteHostId, s.agent_device_id AS agentDeviceId,
         p.hidden_at AS hiddenAt, p.status AS botStatus, l.role, l.archived_at AS archivedAt
@@ -67,10 +72,40 @@ export async function readVoiceCompanionRoute(botId: string, sessionId: string):
     row.agentDeviceId
   )
     return null;
+  return row;
+}
+
+/**
+ * Validates that a companion's canonical session binding is still active and
+ * local — including plugin engines (`acp`) that do not expose a direct
+ * utility-text route. Used by realtime call startup and `handoff_task` guards.
+ */
+export async function isVoiceCompanionBindingValid(
+  botId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const row = await readVoiceCompanionBindingRow(botId, sessionId);
+  if (!row) return false;
+  const providerId = row.providerId?.trim();
+  const model = row.model?.trim();
+  if (row.agentKind === 'acp') {
+    return Boolean(providerId);
+  }
+  const builtInAgent =
+    row.agentKind === 'cc' ||
+    row.agentKind === 'claude-code' ||
+    row.agentKind === 'codex' ||
+    row.agentKind === 'pi';
+  return Boolean(builtInAgent && providerId && model);
+}
+
+export async function readVoiceCompanionRoute(botId: string, sessionId: string): Promise<Route | null> {
+  const row = await readVoiceCompanionBindingRow(botId, sessionId);
+  if (!row) return null;
   const providerId = row.providerId?.trim();
   const model = row.model?.trim();
   const agentKind =
-    row.agentKind === 'cc'
+    row.agentKind === 'cc' || row.agentKind === 'claude-code'
       ? 'claude-code'
       : row.agentKind === 'codex' || row.agentKind === 'pi'
         ? row.agentKind

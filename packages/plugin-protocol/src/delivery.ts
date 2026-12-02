@@ -70,6 +70,8 @@ export interface PluginIconMetadata {
   sizeBytes: number;
   /** 短期 HTTPS 图标下载地址。 */
   url: string;
+  /** Optional OSS-resized list image. Hash and size above describe the original. */
+  thumbnailUrl?: string;
   /** 图标地址过期时间，格式为带毫秒的 UTC ISO 8601。 */
   expiresAt: string;
 }
@@ -121,12 +123,16 @@ export interface PluginDownloadStatistics {
   last7DaysRequestCount?: string;
 }
 
+/** An exact decimal counter as the plugin server sends it; anything else is treated as missing. */
+export function isPluginStatisticCount(count: unknown): count is string {
+  return typeof count === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(count);
+}
+
 /** Preserve exact counters while allowing older servers to omit statistics. */
 export function parsePluginDownloadStatistics(value: unknown): PluginDownloadStatistics | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  const isCount = (count: unknown): count is string =>
-    typeof count === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(count);
+  const isCount = isPluginStatisticCount;
   if (!isCount(raw.requestCount)) return undefined;
   return {
     requestCount: raw.requestCount,
@@ -150,8 +156,7 @@ export function parsePluginUsageStatistics(value: unknown): PluginUsageStatistic
   if (typeof raw.asOf !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(raw.asOf) || !Number.isFinite(Date.parse(raw.asOf))) return undefined;
   const result: PluginUsageStatistics = { asOf: raw.asOf };
   for (const key of keys) {
-    if (typeof raw[key] === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(raw[key] as string))
-      result[key] = raw[key] as string;
+    if (isPluginStatisticCount(raw[key])) result[key] = raw[key];
   }
   return keys.some(key => result[key] !== undefined) ? result : undefined;
 }
@@ -317,6 +322,7 @@ function parseIconMetadata(value: unknown, path: string, options?: PluginObjectU
     mimeType,
     sha256: sha256(raw.sha256, `${path}.sha256`),
     sizeBytes: raw.sizeBytes,
+    ...(raw.thumbnailUrl === undefined ? {} : { thumbnailUrl: parsePluginObjectUrl(raw.thumbnailUrl, `${path}.thumbnailUrl`, options) }),
     url: parsePluginObjectUrl(raw.url, `${path}.url`, options),
     expiresAt: isoDate(raw.expiresAt, `${path}.expiresAt`),
   };

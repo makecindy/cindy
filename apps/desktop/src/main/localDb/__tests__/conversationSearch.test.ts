@@ -19,6 +19,9 @@ vi.mock('../chatHistorySearch.js', () => ({
 }));
 
 import { searchConversations } from '../conversationSearch.js';
+import { executeConversationSearch } from '../ipc/search.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { cjkSeg } from '../cjkSeg.js';
 
 const conversationSearchSource = readFileSync(
   resolve(__dirname, '..', 'conversationSearch.ts'),
@@ -37,7 +40,7 @@ describe('conversationSearch source invariants', () => {
   // renderer 渲染同一个 conversationSearchTitle,两端逐字一致(PR #1031)。
   it('matches session titles through the shared display projection', () => {
     expect(conversationSearchSource).toContain(
-      'fuzzyTitleMatch(conversationSearchTitle(row.title, request.unnamedLabel), query)',
+      'conversationSearchTitle(row.title, request.unnamedLabel);',
     );
   });
 
@@ -93,7 +96,7 @@ function createSearchDb(): Database.Database {
       fast_mode INTEGER NOT NULL DEFAULT 0,
       plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       summary TEXT,
@@ -119,6 +122,7 @@ function createSearchDb(): Database.Database {
       remote_host_id TEXT,
       agent_device_id TEXT,
       orca_remote_lead TEXT,
+      created_by_session TEXT,
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
@@ -151,6 +155,7 @@ function createSearchDb(): Database.Database {
       color TEXT NOT NULL, favorite_order INTEGER, sort_order INTEGER, revision INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE session_task_tags (session_id TEXT NOT NULL, tag_id TEXT NOT NULL);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE project_aliases (
       project_key TEXT PRIMARY KEY, alias TEXT NOT NULL, updated_at INTEGER NOT NULL
     );
@@ -161,6 +166,7 @@ function createSearchDb(): Database.Database {
 function makeSearchDbClient(db: Database.Database): DbClient {
   return {
     drizzle: drizzle(db, { schema }),
+    query: async (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params),
   } as unknown as DbClient;
 }
 
@@ -180,6 +186,173 @@ afterEach(() => {
   clearCurrentDbClient();
   vi.useRealTimers();
   mocks.searchChatHistoryHybrid.mockReset();
+});
+
+// Unit: searchConversations must apply the pin union before the page limit. A
+// newer unpinned exact hit and an SSH project at the same path must not displace either pin.
+it('searches task pins and pinned project history before limiting the page', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, working_dir, remote_host_id, pinned_at, created_at, updated_at) VALUES
+        ('older', 'needle', '/repo', NULL, NULL, 1, 1),
+        ('pinned', 'needle', '/another', NULL, 2, 2, 2),
+        ('ssh', 'needle', '/repo', 'another-host', NULL, 3, 3),
+        ('unrelated', 'needle', '/another', NULL, NULL, 4, 4);
+    `);
+    const request = { query: 'needle', limit: 2, filters: { pinnedProjectKeys: ['local:/repo'] } };
+    expect((await searchConversations(request)).results.map(item => item.session.id)).toEqual(['pinned', 'older']);
+    const individualPins = await searchConversations({ ...request, filters: { pinnedProjectKeys: [] } });
+    expect(individualPins.results.map(item => item.session.id)).toEqual(['pinned']);
+  } finally { db.close(); }
+});
+
+// Unit: remote pinned project search goes through IPC. A newer standalone dialogue
+// using the project's cwd must not consume the only result on the peer.
+it('applies remote project membership before cutting the directory result page', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, working_dir, workspace_kind, created_at, updated_at) VALUES
+        ('task', 'needle', '/repo', 'project', 1, 1),
+        ('dialogue', 'needle', '/repo', 'dialogue', 2, 2);
+    `);
+    const rows = await runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'fixture', channel: 'local-db:conversations:search' },
+      () => executeConversationSearch({
+        query: 'needle', sortBy: 'activityDesc', limit: 1,
+        filters: { workingDirs: ['/repo'], projectTasksOnly: true },
+      }),
+    );
+    expect(rows.results.map(item => item.session.id)).toEqual(['task']);
+  } finally { db.close(); }
+});
+
+// Tier: unit. The public search path can find a page with no AI history by
+// its stored provider and must exclude it when a specific Agent is selected.
+it('finds a pure page task by its persisted plugin name', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, source, agent_kind, model, created_at, updated_at)
+        VALUES ('page', 'New Maker', 'plugin-page', '', '', 100, 100);
+      INSERT INTO plugin_task_requests VALUES
+        ('page', 'fixture', 'createPage', '{"name":"Boards by Example","viewId":"editor","sourceKey":"local"}');
+    `);
+    const hit = (await searchConversations({ query: 'Boards', unnamedLabel: 'Unnamed task' })).results[0];
+    expect(hit?.session).toMatchObject({ id: 'page', title: 'New Maker', source: 'plugin-page',
+      pluginSession: { instanceId: 'fixture', name: 'Boards by Example' } });
+    expect((await searchConversations({ query: 'Boards', filters: { agentKind: 'cc' } })).results).toEqual([]);
+  } finally { db.close(); }
+});
+
+// Review P1, unit: SQLite candidate discovery and ranking through production search.
+it.each(['ordinary', 'specific'] as const)('applies the %s task source before ranking the top 24', async (scope) => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  const addPage = (id: string, plugin: string, updatedAt: number) => {
+    db.prepare("INSERT INTO sessions (id, title, source, agent_kind, created_at, updated_at) VALUES (?, 'needle', 'plugin-page', '', ?, ?)")
+      .run(id, updatedAt, updatedAt);
+    db.prepare("INSERT INTO plugin_task_requests VALUES (?, ?, 'createPage', ?)").run(id, plugin, '{"name":"Editor"}');
+  };
+  try {
+    for (let index = 0; index < 24; index++) {
+      if (scope === 'ordinary') addPage('other-' + index, 'other', 200 + index);
+      else insertSearchSession(db, 'other-' + index, 200 + index, null);
+    }
+    if (scope === 'ordinary') insertSearchSession(db, 'target', 100, null);
+    else {
+      addPage('target', 'editor', 100);
+      addPage('other-plugin', 'other', 300);
+    }
+    const pluginSource = scope === 'ordinary' ? 'ordinary' : ['editor'];
+    const filters = { pluginSource } satisfies NonNullable<Parameters<typeof searchConversations>[0]['filters']>;
+    const request = { query: 'needle', limit: 24, sortBy: 'activityDesc' as const };
+    expect((await searchConversations(request)).results).toHaveLength(24);
+    expect((await searchConversations({ ...request, filters })).results.map(hit => hit.session.id)).toEqual(['target']);
+  } finally { db.close(); }
+});
+
+// Explicit search must narrow by visible phrase and by message before limiting.
+// Existing OR-pool tests cannot detect cross-message false positives or token-only
+// false positives. Unit: real in-memory SQLite through searchConversations.
+describe('explicit task search', () => {
+  it('requires all keywords in one visible message and never combines title or other messages', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec('CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content)');
+    const add = (id: string, sessionId: string, content: string, rewindAt: number | null = null) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'user', content, 100, rewindAt);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      for (const id of ['both', 'one', 'gapped', 'hidden', 'same']) insertSearchSession(db, id, 100, null);
+      for (let index = 0; index < 205; index++) {
+        add(`noise-${index}`, 'one', JSON.stringify({ text: '登录', attachments: [{ filename: '缓存' }] }));
+      }
+      add('a', 'both', '登录失败');
+      add('b', 'both', '缓存');
+      add('c', 'gapped', '登录，失败');
+      add('d', 'hidden', JSON.stringify({ text: '登录', attachments: [{ filename: '缓存' }] }));
+      add('e', 'hidden', '缓存', 101);
+      add('same-message', 'same', '登录后清除缓存');
+      // Chinese is still indexed character by character. Search a substring
+      // in the middle of a longer sentence, through the actual FTS + verifier.
+      add('middle-chinese', 'one', '这里的构建目录太大了，清理一下旧缓存再继续。');
+      const middlePhrase = await searchConversations({ query: '"目录太大了，清理一下"' });
+      expect(middlePhrase.results.map((item) => item.session.id)).toEqual(['one']);
+      const middleAll = await searchConversations({ query: '+ 目录太大 清理一下' });
+      expect(middleAll.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['middle-chinese']);
+      const separatedCharacters = await searchConversations({ query: '+ 目录太大 清下' });
+      expect(separatedCharacters.results).toEqual([]);
+      const exact = await searchConversations({ query: '"登录失败"' });
+      expect(exact.results.map((item) => item.session.id)).toEqual(['both']);
+      const all = await searchConversations({ query: '登录 + 缓存' });
+      expect(all.results.map((item) => item.session.id)).toEqual(['same']);
+      expect(all.results[0].contentHits.map((hit) => hit.messageId)).toEqual(['same-message']);
+      expect(all.vectorUsed).toBe(false);
+      const titleAndContent = await searchConversations({ query: '+ both 缓存' });
+      expect(titleAndContent.results).toEqual([]);
+      const titleOnly = await searchConversations({ query: '+ needle both' });
+      expect(titleOnly.results.map((item) => item.session.id)).toEqual(['both']);
+      const scoped = await searchConversations({ query: '+ 登录 缓存', filters: { sessionIds: ['one'] } });
+      expect(scoped.results).toEqual([]);
+      db.prepare('UPDATE messages SET created_at = 1000 WHERE id = ?').run('same-message');
+      const newest = await searchConversations({ query: '+ 登录', limit: 1 });
+      expect(newest.results.map((item) => item.session.id)).toEqual(['same']);
+      // #13173: adding an indexed OR alternative must not discard an
+      // unindexed emoji/punctuation term before visible-message verification.
+      // Unit: the same production SQLite entry; earlier tests used CJK words only.
+      add('emoji-only', 'one', '🔥 build failed');
+      add('punctuation-only', 'gapped', '!!!');
+      add('indexed-only', 'both', 'cache');
+      add('emoji-and-cache', 'same', '🔥 cache');
+      for (const query of ['"🔥" cache', '"!!!" cache']) {
+        const mixed = await searchConversations({ query });
+        const messageIds = mixed.results.flatMap((item) => item.contentHits.map((hit) => hit.messageId));
+        expect(messageIds.sort()).toEqual([
+          query.includes('🔥') ? 'emoji-only' : 'punctuation-only',
+          'indexed-only', 'emoji-and-cache',
+        ].sort());
+      }
+      const mixedAll = await searchConversations({ query: '+ "🔥" cache' });
+      expect(mixedAll.results.flatMap((item) => item.contentHits.map((hit) => hit.messageId))).toEqual(['emoji-and-cache']);
+      for (let index = 0; index < 1001; index++) add(`wide-${index}`, 'one', 'wide');
+      const querySpy = vi.spyOn(client, 'query');
+      const capped = await searchConversations({ query: '+ wide' });
+      expect(capped.poolCapped).toBe(true);
+      expect(querySpy).toHaveBeenCalledTimes(5);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
 });
 
 // #7026 / #6916: the mobile cache only contains the first 200 tasks. The existing

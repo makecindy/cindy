@@ -9,6 +9,7 @@ import type { ProviderView, UnifiedModelEntry } from '@cindy/model-providers';
 
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
 import { COMPOSER_MENU_ROW, menuRowAttrs } from '@/components/ui/menu-row';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { isCustomRoutedProvider, modelSupplierLabel } from '@cindy/model-providers';
@@ -17,6 +18,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { PriceFreeBadge, PriceTierMarks, type UnifiedRowPriceDisplay } from './priceTierMarks';
 
 import { ModelSourceDetails } from './ModelSourceDetails';
+import { RowQuickConfigButton } from './EffortQuickMenu';
 
 import { agentOptionOf } from './agentOptions';
 // 图标规则(模型条目 icon 优先、缺省回落来源供应商标)只有一份实现,复用它而不是抄一份。
@@ -63,9 +65,12 @@ export function UnifiedModelRow({
   justFavorited,
   interactionDisabled,
   effortLabelOf,
+  compactEffortLabelOf,
   providers,
   onReveal,
   onSelect,
+  onQuickConfig,
+  quickConfigOpen = false,
   onStar,
   onRevealForKeyboard,
   priceDisplay,
@@ -78,11 +83,20 @@ export function UnifiedModelRow({
   sourceLabel,
   sourceNotice,
   measurementOnly = false,
-  readable = false,
+  narrow = false,
+  tabIndex = 0,
+  position,
 }: {
   /** Hidden intrinsic-width probe: share row typography, omit interaction and fixed-size artwork. */
   measurementOnly?: boolean;
-  readable?: boolean;
+  /**
+   * 窄面板(宽不足 400px)的行排法(model-selector-unified §1.2 行规则):价格挪到第二行来源后面,
+   * 档位用缩写,未收藏的 ☆ 与「自定义」只在悬停 / 聚焦时盖在三元组上出现、不占宽度。
+   * 模型名最后才让位。定宽测量(measurementOnly)始终按宽排法量,窄排法不反过来缩面板。
+   */
+  narrow?: boolean;
+  tabIndex?: number | undefined;
+  position?: { index: number; total: number } | undefined;
   /**
    * Supplied only in the combined All / Favorites views; omitted = the local description.
    * The panel omits it only for this catalog's own Cindy AI (see UnifiedModelPanel aggregateSourceLabel).
@@ -98,16 +112,26 @@ export function UnifiedModelRow({
   justFavorited: boolean;
   interactionDisabled: boolean;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
+  /** 窄排法的档位缩写;不传时用 effortLabelOf。 */
+  compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
   onReveal: (anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean) => void;
+  /** 单击 / Enter / 空格:选中这一行并收起面板。 */
   onSelect: () => void;
+  /**
+   * 行尾的「引擎 · 强度 · 速度」标可点:就地打开强度拉杆 + 速度档的小浮层(不选中这一行、
+   * 面板不收)。不传 = 行尾只是说明文字。这一行没有可调的强度或速度时同样只是文字。
+   */
+  onQuickConfig?: (anchor: UnifiedAnchor, element: HTMLElement) => void;
+  /** 这一行的小浮层正开着:行尾标保持按下态。 */
+  quickConfigOpen?: boolean;
   /** Omit for model-only selectors that do not expose personal favorite configs. */
   onStar?: () => void;
   /** Keyboard opening also moves focus into the configuration. */
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   /** 行内价格展示;不传 = 无报价。字段语义见 `UnifiedRowPriceDisplay`。 */
   priceDisplay?: UnifiedRowPriceDisplay;
-  configurationEnabled?: boolean;
+  configurationEnabled?: boolean | 'harness';
   /**
    * false = 这一行不出配置浮层(不画自定义按钮、不响应右键 / ←),行内仍按 configurationEnabled
    * 显示深度与 Fast。用于收藏区里另一台电脑的收藏:它的配置要在那台电脑的目录里调。
@@ -120,6 +144,7 @@ export function UnifiedModelRow({
   onPaymentRequired?: () => void;
 }) {
   const { t } = useTranslation();
+  const narrowLayout = narrow && !measurementOnly;
   const displayName = localizedModelName(entry.displayName, t);
   const description = localizedModelDescription({ id: entry.modelId, group: entry.group }, t);
   const provider = providers.find((item) => item.id === entry.providerId);
@@ -145,8 +170,15 @@ export function UnifiedModelRow({
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
   const tripleTitle = `${engineOption.label}${
-    configurationEnabled && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
+    configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
+  // 行尾标可点 = 这一行出配置、且真有可调的强度(≥2 档)或速度。pi 的「思考」是开关,留在配置浮层里。
+  const quickConfigurable = !measurementOnly && !!onQuickConfig && customizable && !paymentRequired &&
+    configurationEnabled === true && (
+      config.fastCapable ||
+      (config.efforts.length > 1 && !!config.effort &&
+        !(config.agent === 'pi' && config.capability?.thinkingToggle === true))
+    );
   const paymentRequiredActionLabel = paymentRequired
     ? [displayName, showModelId ? wireModelId : null, paymentRequiredUnlockLabel ?? paymentRequiredLabel]
         .filter(Boolean)
@@ -163,11 +195,13 @@ export function UnifiedModelRow({
     'aria-label': paymentRequiredActionLabel,
     // ← 开配置浮层是这一行唯一的键盘入口,不声明就只有摸索得到(读屏用户尤甚)。
     'aria-keyshortcuts': paymentRequired || !customizable ? undefined : 'ArrowLeft',
-    tabIndex: interactionDisabled ? -1 : 0,
+    tabIndex: interactionDisabled ? -1 : tabIndex,
+    'aria-posinset': position?.index,
+    'aria-setsize': position?.total,
     'data-model-selected': selected ? ('true' as const) : undefined,
     // Shared menu row: the panel's glide highlight; the chosen row keeps its static fill (below).
     ...menuRowAttrs(),
-    'data-state': active ? 'open' : selected ? 'checked' : undefined,
+    'data-state': active || quickConfigOpen ? 'open' : selected ? 'checked' : undefined,
     'data-unified-anchor': anchorKey(anchor),
     onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => {
       // 不出配置浮层的行(远程收藏 / 最近行 / 设置类入口)不抢原生右键菜单。
@@ -201,9 +235,11 @@ export function UnifiedModelRow({
     },
   };
 
+  const starPinned = isFavoriteRow || justFavorited;
   const starButton = !measurementOnly && onStar ? (
     <button
       type="button"
+      tabIndex={tabIndex}
       disabled={interactionDisabled || paymentRequired}
       onClick={(event) => {
         event.stopPropagation();
@@ -232,6 +268,7 @@ export function UnifiedModelRow({
   const customizeButton = !measurementOnly && (
     <button
       type="button"
+      tabIndex={tabIndex}
       data-row-customize
       aria-expanded={active}
       aria-haspopup="dialog"
@@ -255,13 +292,9 @@ export function UnifiedModelRow({
   );
   const paymentRequiredBadge =
     paymentRequired && paymentRequiredLabel ? (
-      <span
-        data-payment-required-badge
-        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-px text-10 font-normal leading-[1.45] text-[var(--text-secondary)]"
-      >
-        <Lock size={10} />
+      <Badge size="xs" data-payment-required-badge icon={<Lock size={10} />}>
         {paymentRequiredLabel}
-      </span>
+      </Badge>
     ) : null;
   const paymentRequiredUnlock =
     paymentRequired && paymentRequiredUnlockLabel ? (
@@ -277,7 +310,7 @@ export function UnifiedModelRow({
     // Reuse the source/account details without mounting another quota subscriber.
     !measurementOnly && (
       <ModelSourceDetails
-        className={readable ? 'w-full min-w-0 pl-0 pt-0' : undefined}
+        className={narrowLayout ? 'min-w-0 shrink pl-0 pt-0' : undefined}
         providerId={entry.providerId}
         label={sourceDisplayLabel ?? sourceLabel}
         accountIdentity={
@@ -296,12 +329,13 @@ export function UnifiedModelRow({
       title={descriptionLabel}
       className={cn(
         'min-w-0 max-w-[30ch] truncate text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
-        !readable && 'pl-[26px] pt-px',
+        !narrowLayout && 'pl-[26px] pt-px',
       )}
     >
       {descriptionLabel}
     </div>
   ) : null;
+  const hasPrice = priceDisplay?.kind === 'free' || (priceDisplay?.kind === 'tier' && priceDisplay.tier !== undefined);
   const price = (
     <>
       {priceDisplay?.kind === 'free' && (
@@ -319,24 +353,49 @@ export function UnifiedModelRow({
       )}
     </>
   );
+  const showCustomize = !!configurationEnabled && customizable;
+  const tripleContent = (
+    <>
+      {measurementOnly
+        ? <span className="h-3 w-3 shrink-0" />
+        : <engineOption.Mark size={12} className="shrink-0" />}
+      {configurationEnabled === true && config.effort && (
+        <span className="truncate">
+          {(narrowLayout ? compactEffortLabelOf ?? effortLabelOf : effortLabelOf)(config.agent, config.effort)}
+        </span>
+      )}
+      {configurationEnabled === true && config.fast && (measurementOnly
+        ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
+        : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
+    </>
+  );
   const routeDetails = (
-    <span data-model-row-meta className={cn('flex shrink-0 items-center gap-2', !readable && 'ml-auto')}>
-      <span
-        title={tripleTitle}
-        data-unified-triple
-        // 颜色恒定,不随「已自定义」提亮(Chris 2026-08-16 裁决,所有行一致)。
-        className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
-      >
-        {measurementOnly
-          ? <span className="h-3 w-3 shrink-0" />
-          : <engineOption.Mark size={12} className="shrink-0" />}
-        {configurationEnabled && config.effort && (
-          <span className="truncate">{effortLabelOf(config.agent, config.effort)}</span>
-        )}
-        {configurationEnabled && config.fast && (measurementOnly
-          ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
-          : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
-      </span>
+    <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
+      {quickConfigurable ? (
+        <RowQuickConfigButton
+          open={quickConfigOpen}
+          tabIndex={tabIndex}
+          title={tripleTitle}
+          aria-label={`${t('newChat.modelSelector.options')} · ${tripleTitle}`}
+          data-unified-triple
+          disabled={interactionDisabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            onQuickConfig?.(anchor, event.currentTarget);
+          }}
+        >
+          {tripleContent}
+        </RowQuickConfigButton>
+      ) : (
+        <span
+          title={tripleTitle}
+          data-unified-triple
+          // 颜色恒定,不随「已自定义」提亮(Chris 2026-08-16 裁决,所有行一致)。
+          className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
+        >
+          {tripleContent}
+        </span>
+      )}
       {paymentRequiredUnlock}
       {paymentRequiredBadge}
     </span>
@@ -351,13 +410,13 @@ export function UnifiedModelRow({
         // The model panel is the one exception on the chosen row: whole-row fill, no check.
         COMPOSER_MENU_ROW,
         '[&+[data-unified-anchor]]:mt-1 group/row flex w-full cursor-pointer flex-col px-3 py-2',
-        readable && 'min-w-0',
+        'min-w-0',
         // The glide layer covers the hovered row, so the static fill steps aside there.
         selected && 'bg-sidebar-item-hover data-[menu-active]:bg-transparent',
         (interactionDisabled || paymentRequired) && 'cursor-not-allowed opacity-50',
       )}
     >
-      <div className={cn('flex gap-2', readable ? 'min-w-0 items-start' : 'items-center')}>
+      <div className="flex min-w-0 items-center gap-2">
         {/* 设计稿 .mark:18×18 定位盒(图标本体 13-17px 居中)。没有这个盒,名字起点
             随图标实际宽度浮动,第二行描述的 26px 缩进(18+8)就对不上第一行的名字。 */}
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
@@ -376,19 +435,31 @@ export function UnifiedModelRow({
         </span>
         <span
           title={displayName}
-          className={cn(
-            'min-w-0 font-medium leading-5',
-            readable ? 'flex-1 [overflow-wrap:anywhere]' : 'truncate',
-          )}
+          className="min-w-0 truncate font-medium leading-5"
         >
           {displayName}
         </span>
-        {!readable && price}
-        {onStar && (measurementOnly ? <span className="h-5 w-5 shrink-0" /> : starButton)}
-        {configurationEnabled && customizable && (
-          measurementOnly ? <span className="h-5 w-5 shrink-0" /> : customizeButton
+        {!narrowLayout && price}
+        {narrowLayout ? (
+          <>
+            {onStar && starPinned && starButton}
+            {/* 窄排法:未收藏的 ☆ 与「自定义」平时不占宽度，悬停或聚焦这一行时才出现;
+                行尾档位标是可点的快捷菜单(#13993)，不被遮住。 */}
+            {((onStar && !starPinned) || showCustomize) && (
+              <span data-row-hover-actions className="hidden shrink-0 items-center gap-1 group-hover/row:flex group-focus-within/row:flex">
+                {onStar && !starPinned && starButton}
+                {showCustomize && customizeButton}
+              </span>
+            )}
+            {routeDetails}
+          </>
+        ) : (
+          <>
+            {onStar && (measurementOnly ? <span className="h-5 w-5 shrink-0" /> : starButton)}
+            {showCustomize && (measurementOnly ? <span className="h-5 w-5 shrink-0" /> : customizeButton)}
+            {routeDetails}
+          </>
         )}
-        {!readable && routeDetails}
         {/* 行尾不放 ✅(Chris 2026-08-13 裁决:选中已有整行底色,再加勾是重复信号,
             还平白吃掉一列宽度);选中态语义由 aria-selected 承载。模型面板是输入框菜单
             「选中 = 勾 + 500」约定的唯一例外,2026-10-04 用户再次确认保留整行底色、不加勾。 */}
@@ -398,11 +469,14 @@ export function UnifiedModelRow({
           {wireModelId}
         </div>
       )}
-      {readable ? (
-        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[26px]">
-          {sourceDetails && <div className="min-w-[80px] flex-1">{sourceDetails}</div>}
-          {price}
-          {routeDetails}
+      {narrowLayout && (sourceDetails || hasPrice) ? (
+        // 窄排法第二行:来源 / 描述 · 价格。价格定宽不缩,来源先截断。
+        <div data-model-row-second-line className="flex min-w-0 items-center gap-1.5 pl-[26px] pt-px">
+          {sourceDetails}
+          {sourceDetails && hasPrice && (
+            <span aria-hidden className="shrink-0 text-12 leading-[1.4] text-[var(--text-tertiary)]">·</span>
+          )}
+          {hasPrice && <span className="flex shrink-0 items-center">{price}</span>}
         </div>
       ) : sourceDetails}
       {sourceNotice && !measurementOnly && (

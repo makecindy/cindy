@@ -14,6 +14,7 @@
 export const ORCA_REMOTE_WORKER_CAPS_CHANNEL = 'maker:orca:remote-worker:caps';
 export const ORCA_REMOTE_WORKER_MODELS_CHANNEL = 'maker:orca:remote-worker:models';
 export const ORCA_REMOTE_WORKER_OPEN_CHANNEL = 'maker:orca:remote-worker:open';
+export const ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL = 'maker:orca:remote-worker:archive';
 export const ORCA_REMOTE_WORKER_RELEASE_CHANNEL = 'maker:orca:remote-worker:release';
 /** Execution device → owning Lead. Never exposed to shared-task guests. */
 export const ORCA_REMOTE_WORKER_BRIDGE_CHANNEL = 'maker:orca:remote-worker:bridge';
@@ -34,13 +35,49 @@ export interface OrcaExecutionDeviceView {
   supported: boolean;
   /** The Lead and execution host support an independent remote Agent location. */
   supportsAgentDevice?: boolean;
+  supportsModelGroup?: boolean;
 }
 
 /** 运行设备上 open 可能要准备工作目录并启动 Agent，给足执行与回程余量。 */
 export const ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS = 60_000;
 
-export const ORCA_REMOTE_WORKER_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
+export const ORCA_REMOTE_WORKER_AGENT_KINDS = ['claude-code', 'codex', 'pi', 'acp'] as const;
 export type OrcaRemoteWorkerAgentKind = (typeof ORCA_REMOTE_WORKER_AGENT_KINDS)[number];
+
+/** Optional display-only metadata on an opted-in active-sessions-v2 row. */
+export interface OrcaRemoteWorkerModelIdentity {
+  agentKind: OrcaRemoteWorkerAgentKind;
+  model: string;
+  effort: string | null;
+  providerId?: string;
+  modelGroupRouteName?: string;
+  agentDeviceId?: string;
+}
+
+export function readOrcaWorkerModelIdentity(value: unknown): OrcaRemoteWorkerModelIdentity | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const row = value as Record<string, unknown>;
+  const agentKind = ORCA_REMOTE_WORKER_AGENT_KINDS.find(kind => kind === row.agentKind);
+  if (!agentKind || typeof row.model !== 'string' || !(row.effort === null || typeof row.effort === 'string')) return undefined;
+  const nonempty = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+  return {
+    agentKind, model: row.model, effort: row.effort,
+    ...(nonempty(row.providerId) ? { providerId: row.providerId } : {}),
+    ...(nonempty(row.modelGroupRouteName) ? { modelGroupRouteName: row.modelGroupRouteName } : {}),
+    ...(nonempty(row.agentDeviceId) ? { agentDeviceId: row.agentDeviceId } : {}),
+  };
+}
+
+/** Bound the existing poll's display projection; no new channel or polling round. */
+export function orcaWorkerModelSessionIds(options: unknown): string[] {
+  if (!options || typeof options !== 'object') return [];
+  const value = options as { summary?: unknown; snapshotVersion?: unknown; orcaWorkerModelSessionIds?: unknown };
+  if (value.summary !== true || value.snapshotVersion !== 2 || !Array.isArray(value.orcaWorkerModelSessionIds)) return [];
+  return [...new Set(value.orcaWorkerModelSessionIds.slice(0, 200).filter(
+    (id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128,
+  ))];
+}
+
 
 export const ORCA_REMOTE_WORKER_PERMISSION_MODES = ['auto', 'bypassPermissions'] as const;
 export type OrcaRemoteWorkerPermissionMode =
@@ -50,6 +87,8 @@ export interface OrcaRemoteWorkerCaps {
   version: number;
   workerBridge?: true;
   agentDevice?: boolean;
+  modelGroup?: true;
+  pluginEngines?: true;
 }
 
 export const ORCA_REMOTE_WORKER_BRIDGE_TOOLS = ['send_to_lead', 'read_lead_history', 'read_lead', 'lead_status'] as const;
@@ -89,10 +128,24 @@ export interface OrcaRemoteWorkerModelsRequest {
 
 export interface OrcaRemoteWorkerModelsResult {
   agentDeviceId?: string | null;
+  /** The execution computer publishes changes to its local built-in model catalog. */
+  modelCatalogInvalidations?: true;
+  /** All catalog changes reach this controller on its currently accepted background link. */
+  backgroundCatalogInvalidations?: true;
   locations?: Array<{ agentDeviceId: string; name: string }>;
   codex?: OrcaRemoteWorkerModel[];
   claude_code?: OrcaRemoteWorkerModel[];
   pi?: OrcaRemoteWorkerModel[];
+  /** A failed plugin catalog read is not a successful empty catalog. */
+  pluginEngineCatalogUnavailable?: true;
+  /** Plugin engines offered on the execution computer (or selected provider location). */
+  pluginEngines?: Array<{
+    providerId: string;
+    name: string;
+    available: boolean;
+    message?: string;
+    models: Array<{ id: string; label: string; efforts?: string[] }>;
+  }>;
 }
 
 export interface OrcaRemoteWorkerModel {
@@ -108,6 +161,7 @@ export interface OrcaRemoteWorkerOpenRequest {
   agentKind: OrcaRemoteWorkerAgentKind;
   /** 缺省 = 运行设备的默认模型与来源。 */
   model?: string;
+  modelGroup?: string;
   providerId?: string;
   /** Agent location relative to the execution computer; absent/null is local there. */
   agentDeviceId?: string | null;
@@ -213,12 +267,17 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
     throw new Error('[INVALID_PARAMS] workingDir contains control characters');
   }
   const model = optString(raw.model);
+  const modelGroup = raw.modelGroup === undefined ? undefined : requiredString(raw.modelGroup, 'modelGroup', 64);
   const providerId = optString(raw.providerId);
+  if (agentKind === 'acp' && !modelGroup && (!providerId || !providerId.startsWith('acp-plugin:') || providerId.length <= 'acp-plugin:'.length)) {
+    throw new Error('[INVALID_PARAMS] plugin engine remote worker requires providerId acp-plugin:<plugin>:<harness>');
+  }
   const effort = optString(raw.effort, 32);
   return {
     sessionId: raw.sessionId,
     agentKind: agentKind as OrcaRemoteWorkerAgentKind,
     ...(model ? { model } : {}),
+    ...(modelGroup ? { modelGroup } : {}),
     ...(providerId ? { providerId } : {}),
     ...(raw.agentDeviceId !== undefined ? { agentDeviceId: parseAgentDeviceId(raw.agentDeviceId) } : {}),
     ...(effort ? { effort } : {}),

@@ -19,6 +19,13 @@ export function configureAppDefaultModelSelection(dispatch: typeof dispatchSelec
   dispatchSelection = dispatch;
 }
 
+/** Dry-run resolver for a model group's current pick (model-groups.md §6.2), injected by registerMakerIpc. */
+type TaskModelGroupPreview = (groupId: string) => Promise<BotModelRoute | null>;
+let previewTaskModelGroup: TaskModelGroupPreview | null = null;
+export function configureTaskModelGroupPreview(preview: TaskModelGroupPreview | null): void {
+  previewTaskModelGroup = preview;
+}
+
 /** Validate exactly the requested model; recommendations belong to default
  * selection, never to admission of an explicit task or teammate route. */
 function resolveAvailableLocalRoute(
@@ -97,6 +104,37 @@ export async function inspectAppDefaultModel() {
   return { current, available };
 }
 
+/**
+ * This computer's plugin engines as choices for a teammate's own model chain, the same engines
+ * the teammate settings editor lists: available, not hidden from this computer's pickers, with
+ * the models the user left on (or the engine default). Never valid as the application default,
+ * which only routes built-in engines (`normalizeModelRoute`).
+ */
+export function teammatePluginEngineModelChoices(engines: ReturnType<typeof listPluginEngineViews> = listPluginEngineViews()) {
+  return engines.filter(engine => engine.availability.state !== 'unavailable' && !engine.hidden && !engine.suspended)
+    .flatMap(engine => {
+      // The engine default stays a choice whenever the engine allows it, as the saved-chain check
+      // (`resolveAvailableTaskModels`) does: a chain saved with it must stay editable once the engine
+      // reports its models.
+      const models = engine.defaultModelAllowed === false || engine.models.some(model => model.id === PLUGIN_ENGINE_DEFAULT_MODEL)
+        ? engine.models
+        : [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }, ...engine.models];
+      return models.map(model => {
+        const efforts = (model.efforts ?? []).filter(isPluginEngineEffort);
+        const route: BotModelRoute = { harness: 'acp', providerId: engine.providerId, model: model.id, effort: '', fastMode: false };
+        return { id: JSON.stringify([route.harness, route.providerId, route.model]), route, efforts,
+          supportsFastMode: false, supportsUltrafastMode: false, teammateOnly: true as const,
+          engine: engine.name, ...(model.displayName && model.displayName !== model.id ? { displayName: model.displayName } : {}) };
+      });
+    });
+}
+
+/** Model choices for a teammate's own chain: the application's choices plus this computer's plugin engines. */
+export async function inspectTeammateModelChoices() {
+  const { current, available } = await inspectAppDefaultModel();
+  return { current, available: [...available, ...teammatePluginEngineModelChoices()] };
+}
+
 export interface TaskModelSelection {
   id: string;
   effort?: string;
@@ -123,10 +161,11 @@ export async function resolveTaskModelSelection(selection: TaskModelSelection): 
 /** Resolve legacy implicit sources using the ordinary default policy, without persisting changes. */
 export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[]): Promise<Array<BotModelRoute | null>> {
   const owner = activeOwnerScopeKey();
-  const local = routes.some(route => route.harness !== 'acp' && !route.agentDeviceId) ? await readSelection() : null;
   const assertOwner = () => {
     if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('Account changed during model lookup');
   };
+  let localPromise: Promise<Awaited<ReturnType<typeof readSelection>>> | null = null;
+  const readLocal = () => (localPromise ??= readSelection());
   const localEngines = routes.some(route => route.harness === 'acp' && !route.agentDeviceId) ? listPluginEngineViews() : [];
   const remoteEngineCatalogs = new Map<string, Promise<typeof localEngines>>();
   const readEngines = (deviceId: string) => {
@@ -138,8 +177,27 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
     }
     return pending;
   };
+  const groupPreviews = new Map<string, Promise<BotModelRoute | null>>();
+  const previewGroup = (groupId: string) => {
+    let pending = groupPreviews.get(groupId);
+    if (!pending) {
+      assertOwner();
+      pending = previewTaskModelGroup
+        ? previewTaskModelGroup(groupId).catch(() => { assertOwner(); return null; })
+        : Promise.resolve(null);
+      groupPreviews.set(groupId, pending);
+    }
+    return pending;
+  };
   assertOwner();
   return Promise.all(routes.map(async route => {
+    // A route carrying a usable model group passes admission on the group's current pick
+    // even when its saved fallback model is stale or hidden in its individual provider (model-groups.md §6.2).
+    if (route.modelGroup) {
+      const picked = await previewGroup(route.modelGroup);
+      assertOwner();
+      if (picked) return { ...picked, modelGroup: route.modelGroup };
+    }
     if (route.harness === 'acp') {
       if (route.fastMode) return null;
       const engines = route.agentDeviceId ? await readEngines(route.agentDeviceId) : localEngines;
@@ -169,7 +227,8 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
       if ((route.effort && !model.efforts.some(effort => effort === route.effort)) || (route.fastMode && !model.supportsFastMode)) return null;
       return { ...route, providerId: provider.id };
     }
-    if (!local) return null;
+    const local = await readLocal();
+    assertOwner();
     const { available, inputs } = local;
     const resolved = resolveAvailableLocalRoute({ providers: inputs.providers, providersLoading: false,
       availableAgents: inputs.availableAgents, availableAgentsLoaded: true,

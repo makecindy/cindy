@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -28,6 +28,7 @@ import {
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
 } from '../cindy-bridge-source.js';
+import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
@@ -65,6 +66,7 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
   ).outputText;
   runInNewContext(compiled, {
     process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    randomBytes,
     guestToolGate: null,
     currentPermissionState: () => { permissionReads++; return { reviewOnly: false, mode: 'bypassPermissions' }; },
     pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
@@ -123,6 +125,7 @@ it('registers model routing only after the first selected RPC input', async () =
   const setModel = vi.fn(async () => true);
   const registerVirtualModel = vi.fn();
   runInNewContext(compiled, { process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    randomBytes,
     pi: { on: (name: string, handler: (event: any, ctx: any) => any) => handlers.set(name, handler),
       setModel, registerVirtualModel, setThinkingLevel: vi.fn() } });
   const input = handlers.get('input')!;
@@ -149,7 +152,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   const handlerStart = source.indexOf("  pi.on('tool_call', async");
   const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
   // 子代理扩展的工具名在生成时写进源码。
-  expect(source).toContain('createCindyGuestToolGate(piApi, ["subagent"])');
+  expect(source).toContain('createCindyGuestToolGate(piApi, ["cindy_subagent"])');
   const handlers = new Map<string, (event: any, ctx: any) => any>();
   const registered: string[] = [];
   const api = {
@@ -159,7 +162,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   };
   const compiled = ts.transpileModule(
     source.slice(gateStart, gateEnd)
-      + '\nconst guestToolGate = createCindyGuestToolGate(api, ["subagent"]);\nconst pi = guestToolGate.pi;'
+      + '\nconst guestToolGate = createCindyGuestToolGate(api, ["cindy_subagent"]);\nconst pi = guestToolGate.pi;'
       + '\npi.registerTool({ name: "read" });\npi.registerTool({ name: "cindy_mcp_call_tool" });\nresult = pi.getActiveTools();\ngate = guestToolGate;\n'
       + source.slice(handlerStart, handlerEnd),
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
@@ -180,7 +183,8 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   }
   // Cindy 扩展注册的(含经 Pi 原名顶替的 read)与子代理工具放行，交给后面的权限门。
   const gate = sandbox.gate as { blocks: (toolName: unknown) => boolean };
-  for (const toolName of ['read', 'cindy_mcp_call_tool', 'subagent']) expect(gate.blocks(toolName)).toBe(false);
+  for (const toolName of ['read', 'cindy_mcp_call_tool', 'cindy_subagent']) expect(gate.blocks(toolName)).toBe(false);
+  expect(gate.blocks('subagent')).toBe(true);
 });
 
 const canLinkFile = (() => {
@@ -730,6 +734,67 @@ describe('cindy-bridge extension source', () => {
     expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       phase: 'payload', request: expect.objectContaining({ max_tokens: 384_000 }),
     }));
+
+    // #14523, unit: execute the registered production request hook. Existing
+    // budget/ID coverage had no incomplete call identities. A single blank
+    // name or id and its result must not poison every subsequent Chat request.
+    sandbox.modelRequestControlActive = false;
+    const call = (id: unknown, name: unknown) => ({ id, type: 'function', function: { name, arguments: '{}' } });
+    for (const [id, name] of [['', ''], ['call_bad', ''], ['', 'read'], [undefined, 'read'], ['call_bad', undefined], ['  ', 'read']]) {
+      const valid = call('call_good', 'future_extension_tool');
+      const messages = [
+        { role: 'user', content: 'preserve user text' },
+        { role: 'assistant', content: 'preserve assistant text', tool_calls: [call(id, name), valid] },
+        { role: 'tool', tool_call_id: id, content: 'invalid identity result' },
+        { role: 'tool', tool_call_id: 'call_good', content: 'successful result' },
+        { role: 'assistant', content: null, tool_calls: [call('call_bad', 'read')] },
+        { role: 'tool', tool_call_id: 'call_bad', content: 'later valid reuse' },
+      ];
+      const request = { messages, tools: [{ type: 'function', function: { name: 'read' } }] };
+      const before = JSON.stringify(request);
+      const result = await callback({ payload: request }, { model });
+      expect(result.messages).toEqual([
+        messages[0], { ...messages[1], tool_calls: [valid] }, messages[3], messages[4], messages[5],
+      ]);
+      expect(result.tools).toBe(request.tools);
+      expect(JSON.stringify(request)).toBe(before);
+      expect(await callback({ payload: result }, { model })).toBe(result);
+      expect(await callback({ payload: request }, { model: { api: 'openai-responses' } })).toBe(request);
+    }
+    const invalidOnly = { messages: [
+      { role: 'assistant', content: null, tool_calls: [call('', '')] },
+      { role: 'tool', content: 'missing field tool_call_id' },
+      { role: 'assistant', content: 'keep text', tool_calls: [call('bad', '')] },
+      { role: 'tool', tool_call_id: 'bad', content: 'bad name result' },
+      { role: 'user', content: 'continue' },
+    ] };
+    expect((await callback({ payload: invalidOnly }, { model })).messages).toEqual([
+      { role: 'assistant', content: 'keep text' }, invalidOnly.messages[4],
+    ]);
+    // Codex review #14601: Pi emits one result per call, even for a malformed
+    // sibling sharing an ID. Pair occurrences in either order, not just IDs.
+    for (const invalidFirst of [true, false]) {
+      const calls = [call('same', ''), call('same', 'future_tool')];
+      const results = [
+        { role: 'tool', tool_call_id: 'same', content: 'invalid call error' },
+        { role: 'tool', tool_call_id: 'same', content: 'valid sibling result' },
+      ];
+      const validResult = results[1];
+      if (!invalidFirst) { calls.reverse(); results.reverse(); }
+      const duplicate = { messages: [
+        { role: 'assistant', tool_calls: calls }, ...results,
+      ] };
+      const before = JSON.stringify(duplicate);
+      expect((await callback({ payload: duplicate }, { model })).messages).toEqual([
+        { ...duplicate.messages[0], tool_calls: [call('same', 'future_tool')] }, validResult,
+      ]);
+      expect(JSON.stringify(duplicate)).toBe(before);
+    }
+    const normal = { messages: [
+      { role: 'assistant', tool_calls: [call('complete_late_id', 'read')] },
+      { role: 'tool', tool_call_id: 'complete_late_id', content: 'fixture' },
+    ] };
+    expect(await callback({ payload: normal }, { model })).toBe(normal);
   });
 
   it('is valid standalone TypeScript for the Pi runtime to load', () => {
@@ -1589,6 +1654,41 @@ describe('cindy-bridge extension source', () => {
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain('${');
   });
 
+  it('reduces an oversized tool result to a preview plus a handle it can actually build', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const lifecyclePayload = ');
+    const end = source.indexOf('const lifecycleDigest');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    // 未定义的依赖(如被摘到宿主侧的辅助函数)会在这里以 ReferenceError 暴露。
+    const fragment = source.slice(start, end) + '\n({ lifecyclePayload, retainedToolResultText })';
+    const helpers = runInNewContext(ts.transpile(fragment, { target: ts.ScriptTarget.ES2022 })) as {
+      lifecyclePayload?: unknown;
+      retainedToolResultText?: unknown;
+    };
+    const lifecyclePayload = helpers.lifecyclePayload as (data: unknown, limit?: number, sessionId?: string, digest?: (text: string) => string, frameLimit?: number) => {
+      data: unknown;
+      retained?: { token: string; chars: number };
+      keptText?: string;
+    };
+    expect(typeof lifecyclePayload).toBe('function');
+    expect(typeof helpers.retainedToolResultText).toBe('function');
+    const text = 'y'.repeat(1_600_000);
+    const transfer = lifecyclePayload({
+      phase: 'result',
+      toolName: 'bash',
+      toolCallId: 'call-1',
+      input: {},
+      result: { content: [{ type: 'text', text }], details: {}, isError: false },
+      isError: false,
+    }, 1_048_576, 'session-1', () => 'd'.repeat(64), 8_388_608);
+    expect(transfer.retained?.chars).toBe(text.length);
+    expect(JSON.stringify(transfer.data).length).toBeLessThanOrEqual(1_048_576);
+    const preview = JSON.stringify(transfer.data);
+    expect(preview).toContain('y'.repeat(3_900));
+    expect(transfer.keptText).toBe(text);
+  });
+
   it('preserves the permission denial source across the private Pi UI envelope', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).toContain('await ctx.ui.input(');
@@ -1608,6 +1708,8 @@ describe('cindy-bridge extension source', () => {
     expect(decode('user-deny')).toBe('User denied this tool call via Cindy.');
     expect(decode('user-deny:Do not publish.')).toBe('User denied this tool call via Cindy: Do not publish.');
     expect(decode('system-deny:session_closed')).toBe('Cindy could not approve this tool call: session_closed');
+    expect(decode('system-deny:interaction_timeout')).toBe(formatPermissionDenial('system', 'interaction_timeout'));
+    expect(decode('system-deny:timeout')).toContain('the user did not reject it');
     expect(decode(undefined)).toBe('Cindy could not approve this tool call.');
     expect(decode('auto-review-deny:' + 'x'.repeat(500))).toBe('Cindy Auto-review denied this tool call: ' + 'x'.repeat(240));
   });
@@ -1666,6 +1768,38 @@ describe('cindy-bridge extension source', () => {
     expect(powerShellOverlayEnabled('win32', undefined)).toBe(false);
     // 受邀者会话不注册：它在本机执行，设备托管没有对应的执行器。
     expect(powerShellOverlayEnabled('win32', () => undefined, true)).toBe(false);
+  });
+
+  // #13082: the registration guard alone cannot detect missing Python stream
+  // settings on CP936. Exercise the spawn hook supplied to Pi in-process (unit).
+  it('defaults missing Python encodings in the Windows PowerShell child environment', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const createPowerShellTool =');
+    const end = source.indexOf('// Cindy owns a separate Pi extension store.', start);
+    const compiled = ts.transpileModule(source.slice(start, end), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    type Env = Record<string, string | undefined>;
+    type SpawnHook = (input: { command: string; cwd: string; env: Env }) => { env: Env };
+    const factory = vi.fn((_cwd: string, _options: { spawnHook: SpawnHook }) => ({}));
+    const cwd = 'C:\\work';
+    const bashPackageHome = 'C:\\isolated';
+    runInNewContext(compiled, {
+      piCodingAgent: { createPowerShellTool: factory },
+      pi: { registerTool: vi.fn() },
+      process: { platform: 'win32', cwd: () => cwd },
+      guestToolGate: null,
+      isolatedBashEnvironment: loadBashIsolationHelper(path.win32),
+      bashPackageHome,
+    });
+    const { spawnHook } = factory.mock.calls[0][1];
+    const run = (env: Env) => spawnHook({ command: 'python', cwd, env }).env;
+    expect(run({ CINDY_PI_API_KEY: 'fixture' })).toEqual({
+      PI_CODING_AGENT_DIR: bashPackageHome, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8',
+    });
+    expect(run({ PythonUtf8: '0', PYTHONIOENCODING: '' })).toEqual({
+      PI_CODING_AGENT_DIR: bashPackageHome, PythonUtf8: '0', PYTHONIOENCODING: '',
+    });
   });
 
   it.each(['darwin', 'linux'] as const)(
@@ -2514,6 +2648,63 @@ it.each(['list_machines', 'ask_user_question_async', 'manage_user_questions'])('
   // Ask and Auto judge the real MCP identity, so this auto-approves like the same tool over MCP.
   expect(direct.resolveHookedCall(name, {}).qualifiedName).toBe('mcp__cindy_helper__' + name);
   expect(direct.resolveHookedCall('read', {})).toBeNull();
+});
+
+it('classifies MCP discovery errors by the registered server before matching the tool (#6926)', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+  };
+  runInNewContext(compiled, context);
+
+  const gateway = new context.Gateway();
+  const client = {};
+  gateway.add('demo', client, [{ name: 'inspect' }], 'Demo');
+  gateway.add('one', client, [{ name: 'inspect' }], 'Shared');
+  gateway.add('two', client, [{ name: 'inspect' }], 'Shared');
+  gateway.add('cindy_memory', client, [{ name: 'call_tool' }]);
+  gateway.setServerDisplayName('offline', 'Offline');
+  gateway.markUnavailable('offline', 'Connection closed');
+  let listTools!: (id: string, input: { server?: string; tool?: string }) => Promise<{ details: unknown }>;
+  gateway.register({
+    registerTool: (tool: { name: string; execute: typeof listTools }) => {
+      if (tool.name === 'cindy_mcp_list_tools') listTools = tool.execute;
+    },
+  }, { botMemoryFacade: true });
+
+  const discover = async (server: string, tool?: string) =>
+    (await listTools('lookup', tool ? { server, tool } : { server })).details;
+  const unknown = {
+    ok: false,
+    errorCode: 'UNKNOWN_SERVER',
+    requested: 'missing',
+    availableServers: ['Demo', 'Shared'],
+    unavailableServers: [{ server: 'offline', reason: 'Connection closed' }],
+  };
+  expect(await discover('missing', 'inspect')).toEqual(unknown);
+  expect(await discover('missing')).toEqual(unknown);
+  expect(await discover('Offline', 'inspect')).toMatchObject({
+    errorCode: 'SERVER_UNAVAILABLE', reason: 'Connection closed',
+  });
+  expect(await discover('Demo', 'missing')).toMatchObject({
+    errorCode: 'UNKNOWN_TOOL', availableTools: ['inspect'],
+  });
+  expect(await discover('Shared', 'inspect')).toMatchObject({
+    errorCode: 'AMBIGUOUS_SERVER', matchingServerIds: ['one', 'two'],
+  });
+  expect(await discover('demo', 'inspect')).toMatchObject({
+    ok: true, tools: [{ server: 'Demo', serverId: 'demo', name: 'inspect', inputSchema: { type: 'object' } }],
+  });
+  expect(await discover('cindy_memory', 'call_tool')).toMatchObject({
+    errorCode: 'UNKNOWN_TOOL', availableTools: [],
+  });
+  expect(await discover('cindy_memory')).toMatchObject({ errorCode: 'UNKNOWN_SERVER' });
 });
 
 it('routes Bot shortcuts through the scoped helper entry without exposing them to ordinary Pi tasks', async () => {

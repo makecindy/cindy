@@ -311,6 +311,35 @@ async function persistCatalog(codexHome: string, content: string): Promise<strin
   return file;
 }
 
+async function readVerifiedFallbackPrompt(binaryPath: string): Promise<string | undefined> {
+  const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
+  const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
+  const unixBytes = Buffer.from(unixPrompt);
+  const windowsBytes = Buffer.from(windowsPrompt);
+  const overlapBytes = Math.max(unixBytes.length, windowsBytes.length) - 1;
+  // Keep one bounded buffer, including enough overlap for either exact prompt.
+  // Concurrent catalog preparation must not allocate one entire CLI per caller.
+  const buffer = Buffer.allocUnsafe(DEFAULT_SCAN_CHUNK_BYTES + overlapBytes);
+  const file = await fs.open(binaryPath, 'r');
+  try {
+    let carryBytes = 0;
+    let foundWindows = false;
+    while (true) {
+      const { bytesRead } = await file.read(buffer, carryBytes, DEFAULT_SCAN_CHUNK_BYTES, null);
+      if (bytesRead === 0) break;
+      const window = buffer.subarray(0, carryBytes + bytesRead);
+      if (window.includes(unixBytes)) return unixPrompt;
+      if (!foundWindows && window.includes(windowsBytes)) foundWindows = true;
+      carryBytes = Math.min(overlapBytes, window.length);
+      buffer.copy(buffer, 0, window.length - carryBytes, window.length);
+    }
+    // The previous whole-file check preferred LF even if CRLF appeared first.
+    return foundWindows ? windowsPrompt : undefined;
+  } finally {
+    await file.close();
+  }
+}
+
 async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCatalog, modelIds: readonly string[], binaryPath: string): Promise<CodexModelCatalog> {
   let instructions: string | undefined;
   for (const modelId of new Set(modelIds)) {
@@ -322,11 +351,7 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
     }
     if (instructions === undefined) {
       // Verify the CLI's unknown-model prompt once for the entire guest catalog.
-      const binary = await fs.readFile(binaryPath);
-      const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
-      const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
-      instructions = binary.includes(Buffer.from(unixPrompt)) ? unixPrompt
-        : binary.includes(Buffer.from(windowsPrompt)) ? windowsPrompt : undefined;
+      instructions = await readVerifiedFallbackPrompt(binaryPath);
       if (instructions === undefined) throw new Error('Codex native fallback metadata changed; update the bundled compatibility descriptor');
     }
     base = { ...base, models: [...base.models, nativeCodexFallbackModel(modelId, instructions)] };
@@ -350,10 +375,14 @@ export async function prepareCodexCustomContextCatalog(params: {
   binaryPath: string;
   codexHome: string;
   modelId: string;
-  contextWindow: number;
+  /** Omitted for Review hosts that only need a speed declaration. */
+  contextWindow?: number;
   scanChunkBytes?: number;
   /** Same-provider model IDs, including aliases absent from native discovery. */
   modelIds?: readonly string[];
+  /** Declare Fast for the selected API route without changing the native default tier. */
+  declareFastMode?: boolean;
+  declareUltrafastMode?: boolean;
   /** Same-provider budgets for native previous-model compaction after cold resume. */
   resolveContextWindow?: (modelId: string) => number | null;
   resolveCompactionPct?: (modelId: string) => number | null;
@@ -365,15 +394,24 @@ export async function prepareCodexCustomContextCatalog(params: {
     ? bundled
     : normalizeNativeCatalog(parseCodexModelCatalog(JSON.stringify(params.baseCatalog)));
   base = await catalogWithModels(base, bundled, [params.modelId, ...(params.modelIds ?? [])], params.binaryPath);
-  const patched = patchCodexModelMaxContextWindow(
-    base,
-    params.modelId,
-    params.contextWindow,
-  );
+  const patched = params.contextWindow === undefined
+    ? base
+    : patchCodexModelMaxContextWindow(base, params.modelId, params.contextWindow);
   // A global model_context_window override also applies to the previous model
   // reconstructed by Codex. Keep budgets per descriptor so native can see the
   // old > new relationship and compact with the old model before downshifting.
-  patched.models = patched.models.map((model) => {
+  const models = patched.models.map((entry) => {
+    const tiers: unknown[] = Array.isArray(entry.service_tiers) ? entry.service_tiers : [];
+    const addedTiers = [];
+    if (entry.slug === params.modelId) {
+      if (params.declareFastMode && !tiers.some(tier => isRecord(tier) && tier.id === 'priority')) {
+        addedTiers.push({ id: 'priority', name: 'Fast', description: 'Fast mode' });
+      }
+      if (params.declareUltrafastMode && !tiers.some(tier => isRecord(tier) && tier.id === 'ultrafast')) {
+        addedTiers.push({ id: 'ultrafast', name: 'Ultrafast', description: 'Ultrafast mode' });
+      }
+    }
+    const model = addedTiers.length > 0 ? { ...entry, service_tiers: [...tiers, ...addedTiers] } : entry;
     const window = model.slug === params.modelId
       ? params.contextWindow : params.resolveContextWindow?.(model.slug);
     if (typeof window !== 'number' || !Number.isSafeInteger(window) || window <= 0) return model;
@@ -381,7 +419,7 @@ export async function prepareCodexCustomContextCatalog(params: {
       max_context_window: Math.max(Number(model.max_context_window) || 0, window),
       auto_compact_token_limit: Math.max(1, Math.floor(window * ((params.resolveCompactionPct?.(model.slug) ?? 90) / 100))) };
   });
-  const content = `${JSON.stringify(patched)}\n`;
+  const content = `${JSON.stringify({ ...patched, models })}\n`;
   const catalogPath = await persistCatalog(params.codexHome, content);
   return {
     catalogPath,

@@ -30,6 +30,7 @@ import type {
   InteractionRequest,
 } from '@cindy/maker-core';
 import { isProviderShareCredentialSessionApproval } from '../../../shared/providerShareCredentialConsent';
+import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
 
 export type SessionPermissionRequest = Pick<
   Extract<InteractionRequest, { kind: 'permission' }>,
@@ -50,6 +51,9 @@ export const BTN_LABEL_MAX = 30;
  */
 export const HOOK_PERMISSION_INPUT_SUMMARY_MAX = 600;
 export const IM_PERMISSION_INPUT_PREVIEW_MAX = 800;
+/** IM 问答卡单个选项 preview 与整卡累计 preview 的 UTF-8 字节上限（远低于飞书 30 KB 整卡限制）。 */
+export const IM_ASK_OPTION_PREVIEW_MAX_BYTES = 2400;
+export const IM_ASK_TOTAL_PREVIEW_MAX_BYTES = 6000;
 /** 无选项降级时唯一按钮的文案(两侧一致, 跟随界面语言)。 */
 export function askContinueLabel(): string {
   return imText('imBot.text.shared.card.askContinue');
@@ -98,6 +102,53 @@ export function truncateBlock(s: string, max: number): string {
 export function truncateInline(s: string, max: number): string {
   if (!s) return '';
   return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+/** 按 UTF-8 字节上限在 Unicode 码点边界截断，避免切坏代理对或撑爆飞书 30 KB 卡片限制。 */
+function sliceUtf8Bytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (maxBytes <= 0) return { text: '', truncated: text.length > 0 };
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return { text, truncated: false };
+  let bytes = 0;
+  let end = 0;
+  for (const ch of text) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    end += ch.length;
+  }
+  return { text: text.slice(0, end), truncated: true };
+}
+
+/**
+ * 把 AskUserQuestion 选项 preview 编排成 Markdown 引用块行数组：
+ * - 只用 `.trim()` 判空，保留首行缩进（如四空格代码块 / ASCII 示意图），只去尾部空白；
+ * - 受单选项字节上限和整卡累计字节预算共同约束，防止长预览或累计多选项超过飞书 30 KB 上限导致整卡发送失败。
+ */
+export function formatAskOptionPreviewLines(
+  preview: string | undefined,
+  budget: { remainingBytes: number },
+): string[] {
+  if (!preview || !preview.trim()) return [];
+  const raw = preview.trimEnd();
+  const truncatedLine = `> ${imText('imBot.text.shared.card.truncated')}`;
+  const markerBytes = Buffer.byteLength(truncatedLine, 'utf8') + 1;
+  const optionBudget = Math.min(IM_ASK_OPTION_PREVIEW_MAX_BYTES, Math.max(0, budget.remainingBytes));
+  if (optionBudget <= markerBytes) {
+    budget.remainingBytes = 0;
+    return [truncatedLine];
+  }
+  const quotedAll = raw.split('\n').map((line) => (line.length > 0 ? `> ${line}` : '>')).join('\n');
+  const fullBytes = Buffer.byteLength(quotedAll, 'utf8');
+  if (fullBytes <= optionBudget) {
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - fullBytes);
+    return quotedAll.split('\n');
+  }
+  const sliced = sliceUtf8Bytes(quotedAll, optionBudget - markerBytes);
+  const lines = sliced.text.length > 0 ? sliced.text.split('\n') : [];
+  lines.push(truncatedLine);
+  const usedBytes = Buffer.byteLength(lines.join('\n'), 'utf8');
+  budget.remainingBytes = Math.max(0, budget.remainingBytes - usedBytes);
+  return lines;
 }
 
 // ── 决策构造(唯一出处) ──────────────────────────────────────────────────────
@@ -275,6 +326,19 @@ export type InteractionModel =
   AskInteractionModel | PlanInteractionModel | PermissionInteractionModel;
 
 /**
+ * 卡片参数预览里的 input。插件安装确认卡（`cindy.plugin.install`）的 `source.sourceId` 只给控制端核实用，
+ * 不在 IM 与官方 hook 卡的参数预览里显示（仓库名已在说明文字里）；决策与回传仍用原始请求。
+ */
+function displayPermissionInput(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
+  if (toolName !== GHOST_INSTALL_CONSENT_TOOL_NAME) return input;
+  const source = input.source;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return input;
+  const shown: Record<string, unknown> = { ...(source as Record<string, unknown>) };
+  delete shown.sourceId;
+  return { ...input, source: shown };
+}
+
+/**
  * InteractionRequest -> 语义模型。返回 null = 不出卡, 调用方按 kind 安全默认
  * 就地自决(ask 没有问题项, 或未来未知 kind)。
  *
@@ -379,7 +443,7 @@ export function composeInteractionModel(req: InteractionRequest): InteractionMod
       toolName: req.toolName,
       displayTitle: req.displayName ?? req.title ?? req.toolName,
       description: req.description ?? '',
-      input: req.input,
+      input: displayPermissionInput(req.toolName, req.input),
       choices: [
         {
           choiceId: 'permission:allow-once',

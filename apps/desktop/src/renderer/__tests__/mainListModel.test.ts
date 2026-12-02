@@ -84,7 +84,9 @@ function labels(entries: MainListEntry[]): string[] {
             ? 'cindy-make-group'
             : entry.kind === 'automations-group'
               ? `automations:${entry.sessions.map((session) => session.title).join(',')}`
-              : `s:${entry.session.title}`,
+              : entry.kind === 'plugin-group'
+                ? 'plugin-group'
+                : `s:${entry.session.title}`,
   );
 }
 
@@ -300,6 +302,33 @@ describe('buildMainListEntries — 混排(recency)', () => {
     expect(labels(entries)).toEqual(['dlg-group', 'p:alpha']);
     const group = entries[0];
     expect(group.kind === 'dialogue-group' && group.sessions).toHaveLength(2);
+  });
+
+  // A plugin page uses the dialogue workspace, but its source controls grouping.
+  it.each(['project', 'flat'] as const)('groups plugin pages independently of dialogues in %s mode', (groupBy) => {
+    const regular = session({ source: 'desktop', title: 'Same title', updatedAt: '2026-11-27T10:00:00Z' });
+    const legacy = session({ source: 'plugin', updatedAt: '2026-11-27T09:00:00Z' });
+    const page = session({ source: 'plugin-page', title: 'Same title', updatedAt: '2026-11-27T08:00:00Z' });
+    const remotePage = session({ source: 'plugin-page', deviceLinkDeviceId: 'remote', updatedAt: '2026-11-27T11:00:00Z' });
+    const dialogues = [regular, page, legacy, remotePage];
+    const input = { projects: [], dialogues, groupBy, groupDialogue: true,
+      groupAutomation: true, sortBy: 'recency' as const, manualProjectOrder: [] };
+    const grouped = buildMainListEntries({ ...input, groupPlugin: true });
+    expect(grouped.map(entry => [entry.kind, ...getMainListEntrySessions(entry)])).toEqual([
+      ['plugin-group', remotePage, page],
+      ['dialogue-group', regular, legacy],
+    ]);
+    expect(splitEntriesByDevice(grouped, ['remote']).map(section => [
+      section.deviceId,
+      ...section.entries.filter(entry => entry.kind === 'plugin-group').flatMap(getMainListEntrySessions),
+    ])).toEqual([[null, page], ['remote', remotePage]]);
+    const flat = buildMainListEntries({ ...input, groupPlugin: false });
+    expect(flat.map(entry => [entry.kind, ...getMainListEntrySessions(entry)])).toEqual([
+      ['session', remotePage],
+      ['dialogue-group', regular, legacy],
+      ['session', page],
+    ]);
+    expect(dialogueGroupActionSessions(dialogues)).toEqual([regular, legacy]);
   });
 
   it('flattens project sessions to top level when groupBy is flat', () => {

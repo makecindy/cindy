@@ -445,7 +445,7 @@ export interface BuildUserProviderOptions {
     agent: AgentKind,
     model: ProviderRuntimeModelConfig,
     routing: RoutingDescriptor,
-  ) => ModelMetadata | undefined;
+  ) => (ModelMetadata & Pick<CatalogModel, 'supportsUltrafastMode'>) | undefined;
 }
 
 export function buildUserProvider(
@@ -490,6 +490,7 @@ export function buildUserProvider(
       rt.piCatalogProviderId,
       rt.supportsImageGeneration,
     );
+    if (rt.catalogPresetId) routing[agent]!.catalogPresetId = rt.catalogPresetId;
     if (rt.imageApi === "openai-images") routing[agent]!.imageApi = rt.imageApi;
     if (isProviderVideoApi(rt.videoApi)) routing[agent]!.videoApi = rt.videoApi;
     const followsPreset =
@@ -502,6 +503,11 @@ export function buildUserProvider(
     if (followsPreset && preset && rt.models.every(model => !model.route?.baseUrl ||
         withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl))) {
       routing[agent]!.usagePresetId = preset.id;
+    } else if (rt.models.length > 0 && rt.models.every((model) =>
+      model.discoveredSource?.kind === 'magpie' &&
+      (!model.route?.baseUrl ||
+        withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl)))) {
+      routing[agent]!.usagePresetId = 'magpie';
     }
     // A bound single-API cloud connection keeps its language for new deployment IDs too.
     // This lends only the endpoint protocol, never another model's window or capabilities.
@@ -584,14 +590,16 @@ export function buildUserProvider(
       // Existing catalog identities keep their established execution path. A
       // predecessor supplies parameters, not permission to switch their adapter.
       const keepExistingApi = imported?.inheritedFrom && registrySources.some(source => findBaseModel(source, m.id));
-      const copilotResponses = discoverCopilotRoute && !m.api && !m.piApi && !m.route
+      const discoveredApi = m.discoveredMetadata?.nativeApi;
+      const copilotApi = discoverCopilotRoute && !m.api && !m.piApi && !m.route
         && !presetModel && (!imported || imported.inheritedFrom)
-        && m.discoveredMetadata?.nativeApi === 'openai-responses';
-      const importedApi = copilotResponses ? 'openai-responses' : imported && !keepExistingApi &&
+        && (discoveredApi === 'openai-responses' || discoveredApi === 'openai-completions' || discoveredApi === 'anthropic-messages')
+        ? discoveredApi : undefined;
+      const importedApi = copilotApi ?? (imported && !keepExistingApi &&
         PI_MODEL_APIS.some(api => api === imported.execution.pi.api)
           ? imported.execution.pi.api as NonNullable<ProviderRuntimeModelConfig['piApi']>
           : !m.route && presetApi ? presetApi
-          : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined;
+          : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined);
       // Recompute inherited defaults from declarations, never save them as user edits.
       // Same-connection declarations win within a generation; public defaults fill gaps.
       const protocol = m.api ?? m.piApi ?? (wire === 'openai-chat' ? 'openai-completions' : wire);
@@ -629,8 +637,18 @@ export function buildUserProvider(
         // Reused adapter data is a fallback, not a configured route default.
         defaultEffort: m.discoveredMetadata?.defaultEffort,
       }) : undefined;
+      // Pi's language-model catalog describes text execution. A realtime session
+      // uses the model's published audio capabilities on its separate voice endpoint.
+      const baseDefaults = (imported || catalogDefaults)
+        ? findBaseModel(options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry, m.id)?.defaults
+        : undefined;
       const defaults = imported || catalogDefaults || presetDefaults
-        ? mergeModelMetadata(imported && !imported.inheritedFrom ? providerModelMetadata(imported) : exactRelayDefaults, catalogDefaults, presetDefaults)
+        ? mergeModelMetadata(
+            imported && !imported.inheritedFrom ? providerModelMetadata(imported) : exactRelayDefaults,
+            catalogDefaults,
+            baseDefaults?.mode === 'realtime' ? { modalities: baseDefaults.modalities } : undefined,
+            presetDefaults,
+          )
         : undefined;
       // A verified catalog identity can reuse the manufacturer's declaration.
       // Execution protocols and prices still belong to this exact connection.
@@ -641,6 +659,7 @@ export function buildUserProvider(
         return routeNativeApi !== undefined ? routeNativeApi
           : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id, projected.mode);
       };
+      const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
       const projected = toCatalogModel(
         m,
         m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
@@ -649,7 +668,7 @@ export function buildUserProvider(
         defaults,
         nativeCodex ? 'openai' : undefined,
         generationDefaults,
-        options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!),
+        liveMetadata,
       );
       const currentDeclaration = resolveDeclaration(registry);
       // Apply current Server identity after capability projection, including an
@@ -673,10 +692,13 @@ export function buildUserProvider(
         ...(m.interfaceUnavailable ? { interfaceUnavailable: true, availableInterfaces: m.availableInterfaces } : {}),
         ...(m.selectedInterface ? { selectedInterface: { ...m.selectedInterface, defaults: catalogModelMetadata(projected) }, availableInterfaces: m.availableInterfaces,
           ...(m.selectedInterface.nativeApis !== undefined ? { nativeApis: m.selectedInterface.nativeApis } : {}) } : {}),
-        // Only this native account's latest discovery grants Ultrafast. Public
-        // defaults, same-name API connections and other engines cannot inherit it.
-        ...(nativeCodex && agent === 'codex'
-          ? { supportsUltrafastMode: storedModel.supportsUltrafastMode === true } : {}),
+        // Account discovery stays bound to its native Codex account. For API
+        // connections, only the host's exact-route capability can enable the tier.
+        ...(agent === 'codex' && nativeCodex
+          ? { supportsUltrafastMode: storedModel.supportsUltrafastMode === true }
+          : agent === 'codex' && liveMetadata?.supportsUltrafastMode !== undefined
+            ? { supportsUltrafastMode: projected.supportsFastMode === true && liveMetadata.supportsUltrafastMode }
+            : {}),
         ...(nativeApi !== undefined ? { nativeApi } : {}),
         // Projection is not a user edit. Save only the original configuration.
         userModelConfig: structuredClone(storedModel),

@@ -19,6 +19,8 @@ import { validProjectIcon } from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
+/** Current desktop/host project settings protocol version shared with UI mocks. */
+export const HOST_PROJECT_SETTINGS_VERSION = 7 as const;
 
 export interface HostProjectAliasesSnapshot {
   /** Host identities only: a controller's device: overrides stay on that controller. */
@@ -33,6 +35,15 @@ export interface HostProjectAliasesSnapshot {
   ownerStamp?: SyncedProjectOrderOwnerStamp;
 }
 
+/** Only names and their comparison platform belong in a session-list cold cache. */
+export type CachedProjectAliases = Pick<HostProjectAliasesSnapshot, 'aliases' | 'platform'>;
+
+export function cachedProjectAliases(raw: unknown): CachedProjectAliases | undefined {
+  if (!raw || typeof raw !== 'object' || !('aliases' in raw) || !('platform' in raw)) return undefined;
+  const snapshot = parseHostProjectAliasesSnapshot({ aliases: raw.aliases, platform: raw.platform });
+  return snapshot?.aliases.length ? { aliases: snapshot.aliases, platform: snapshot.platform } : undefined;
+}
+
 export type ProjectAliasesByDevice = ReadonlyMap<string, HostProjectAliasesSnapshot>;
 /** Supports the host snapshots and main's already-shipped local-name projection. */
 export type ProjectAliasDisplayIndex = ProjectAliasesByDevice | ReadonlyMap<string, string>;
@@ -44,6 +55,28 @@ export interface ProjectAliasSessionLike {
   remoteHostId?: string | null;
   /** Physical source, never canonicalDeviceId (which is only a display identity). */
   deviceLinkDeviceId?: string | null;
+}
+
+/** Limit each device shard to names referenced by its session rows. */
+export function projectAliasesForSessionList(
+  snapshot: HostProjectAliasesSnapshot | undefined,
+  sessions: readonly ProjectAliasSessionLike[],
+): CachedProjectAliases | undefined {
+  if (!snapshot?.aliases.length) return undefined;
+  const aliases = new Map<string, string>();
+  const index = aliasIndex(snapshot);
+  for (const session of sessions) {
+    const dir = sessionTaskProjectDirectory(session);
+    if (!dir) continue;
+    const projectKey = session.remoteHostId ? `remote:${encodeURIComponent(session.remoteHostId)}:${dir}` : `local:${dir}`;
+    const key = projectAliasComparisonKey(projectKey, snapshot.platform);
+    const name = key && index.get(key);
+    if (key && name) aliases.set(key, name);
+  }
+  return aliases.size ? {
+    platform: snapshot.platform,
+    aliases: Array.from(aliases, ([projectKey, alias]) => ({ projectKey, alias })),
+  } : undefined;
 }
 
 function normalizeAliasPath(raw: string): string | null {
@@ -314,6 +347,9 @@ export function createProjectAliasMirror() {
   }
 
   return {
+    hydrate(deviceId: string, cached: CachedProjectAliases): void {
+      if (!snapshots.has(deviceId)) apply(deviceId, cached);
+    },
     getSnapshot: (): ProjectAliasesByDevice => snapshots,
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
@@ -350,4 +386,42 @@ export function resolveProjectDirectories(
     ([candidate]) =>
       projectAliasComparisonKey(candidate, snapshot.platform) === key,
   )?.[1];
+}
+
+export interface ProjectSettingsNamePatchInput {
+  create: boolean;
+  directory: string;
+  name: string;
+  initialName: string;
+  defaultName: string;
+  nameEdited: boolean;
+}
+
+/**
+ * Resolves `value.name` for `sidebar-settings:set-project-info`.
+ *
+ * Preserves an explicit name equal to `defaultName` (the folder basename) so
+ * renaming a disambiguated project (e.g. `ubuntu/source/smg` -> `smg`) or an
+ * aliased colliding project (`smg-host` -> `smg`) saves the alias instead of
+ * silently clearing it. Clearing the field still returns `''` to delete the
+ * alias, while untouched auto-filled names during creation on an existing
+ * directory omit `name` to avoid writing a redundant alias.
+ */
+export function resolveProjectSettingsNamePatch(
+  input: ProjectSettingsNamePatchInput,
+): string | undefined {
+  const trimmed = input.name.trim();
+  if (input.create && !input.directory) {
+    return trimmed || undefined;
+  }
+  if (trimmed === input.initialName) return undefined;
+  if (
+    input.create &&
+    !input.nameEdited &&
+    !input.initialName &&
+    trimmed === input.defaultName
+  ) {
+    return undefined;
+  }
+  return trimmed;
 }

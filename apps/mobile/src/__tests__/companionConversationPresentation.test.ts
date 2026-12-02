@@ -2,7 +2,9 @@ import { redactMessageRowForSharedGuest } from '../../../desktop/src/main/device
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { expect, it } from 'vitest';
 import { buildMobileMessageRenderItems } from '../session/messageRenderModel';
-import { companionConversationItems } from '../session/companionConversationPresentation';
+import { companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
+import { projectLargeSettledToolInputs } from '../session/messageToolPayloadProjection';
+import { findMobileRenderItemKeyByClientId } from '../session/messageScroll';
 import type { RemoteMessage } from '../session/types';
 const row = (id: string, role: RemoteMessage['role'], content: unknown, agentMeta: RemoteMessage['agentMeta'] = null): RemoteMessage => ({
   id, clientId: id, sessionId: 'chat', role, content, agentMeta, toolUseId: null, createdAt: new Date(1000 + Number(id.replace(/\D/g, '') || 0)).toISOString(),
@@ -11,6 +13,32 @@ const bodies = (messages: RemoteMessage[], running: boolean) => companionConvers
 const base = [row('u0', 'user', 'Help'), row('a1', 'assistant', 'Public progress'),
   row('t2', 'tool_use', { toolName: 'Read', toolUseId: 't', input: { path: 'private' } }),
   row('r3', 'tool_result', { toolUseId: 't', result: 'technical details' })];
+
+// Unit regression for #7594: two persisted idle-gap rows suffice to make an expanded
+// work group show duplicates. Exercise normalization, projection and focus lookup.
+it('folds repeated legacy recovery cards and preserves each source as a focus target', () => {
+  const card = (id: string, handoff = 'Same handoff', reason = 'idle-gap', coverage = 'complete') =>
+    row(id, 'assistant', '', { contextRebuild: { reason, handoff, handoffCoverage: coverage } });
+  const lateCard = { ...card('late9'), createdAt: new Date(1010 + HISTORY_GAP_SPLIT_MS).toISOString() };
+  const source = [
+    card('old1'), card('old2'), row('u3', 'user', 'New topic'),
+    card('old4'), card('old5'), card('old6', 'Different handoff'),
+    card('old7', 'Different handoff', 'idle-gap', 'condensed'),
+    card('old8', 'Different handoff', 'context-overflow', 'condensed'),
+    card('old9'), lateCard,
+  ];
+  const raw = buildMobileMessageRenderItems(source);
+  const items = companionProcessItems(raw, false);
+  const children = items.flatMap(item => item.type === 'work_group' ? item.children : []);
+  expect(children.flatMap(item => item.type === 'message' ? [item.message.source.clientId] : []))
+    .toEqual(['old2', 'old5', 'old6', 'old7', 'old8', 'old9', 'late9']);
+  expect(items.filter(item => item.type === 'work_group')).toHaveLength(3);
+  expect(items.some(item => item.type === 'message' && item.message.body === 'New topic')).toBe(true);
+  expect(findMobileRenderItemKeyByClientId(items, 'old1')).toBe(findMobileRenderItemKeyByClientId(items, 'old2'));
+  expect(findMobileRenderItemKeyByClientId(items, 'old2')).not.toBeNull();
+  expect(findMobileRenderItemKeyByClientId(items, 'old4')).toBe(findMobileRenderItemKeyByClientId(items, 'old5'));
+  expect(raw.filter(item => item.type === 'message' && item.message.systemCardType === 'context-rebuild')).toHaveLength(9);
+});
 // B2B host metadata must survive native history projection without exposing internal prose.
 it.each([true, false])('keeps internal B2B prose hidden in streaming and reloaded companion history (%s)', running => {
   const internal = row('a1', 'assistant', 'Internal reply', { botPrivateReply: true, turnCompleted: true });
@@ -280,5 +308,61 @@ it('retains the first thinking-only work before any progress text', async () => 
     expect(items.filter(item => item.type === 'work_group')).toHaveLength(1);
     expect(JSON.stringify(items.find(item => item.type === 'work_group'))).toContain('Initial work');
     expect(items.filter(item => item.type === 'message').map(item => item.message.body)).toEqual(['Help', 'Result']);
+  }
+});
+
+// Unit regression (companion started tasks): real normalize → group → companionProcessItems
+// pipeline surfaces send_to_session receipts on the announcing reply, keeps standalone rows
+// when no reply exists yet, isolates separate sealed turns, and survives large-input projection.
+it('attaches send_to_session started tasks to companion replies and keeps standalone rows without a reply', () => {
+  const sendTool = (id: string, toolUseId: string, toolName: string, input: unknown, receipt: Record<string, unknown>): RemoteMessage[] => [
+    row(id, 'tool_use', { toolName, toolUseId, input }),
+    { ...row(`${id}-res`, 'tool_result', JSON.stringify(receipt)), toolUseId },
+  ];
+
+  const turnWithReply: RemoteMessage[] = [
+    row('u1', 'user', '盘点模型配置入口'),
+    ...sendTool('t2', 'send-1', 'mcp__cindy_helper__call_tool', { name: 'send_to_session', args: { message: 'x'.repeat(35_000) } },
+      { ok: true, target_session_id: 's-a', target_title: '模型入口盘点', wake_kind: 'created' }),
+    ...sendTool('t3', 'send-2', 'mcp:cindy_helper:call_tool', JSON.stringify({ name: 'send_to_session', args: {} }),
+      { ok: true, target_session_id: 's-a', target_title: '模型入口盘点（更新）', wake_kind: 'woken' }),
+    ...sendTool('t4', 'send-3', 'send_to_session', {},
+      { ok: true, target_session_id: 's-b', target_title: '跟进检查', wake_kind: 'woken' }),
+    row('a5', 'assistant', '已在 Cindy 项目启动任务。', { turnCompleted: true }),
+    row('u6', 'user', '再来一个'),
+    ...sendTool('t7', 'send-4', 'mcp__cindy_helper__call_tool', null,
+      { ok: true, target_session_id: 's-c', target_title: '后台排查', wake_kind: 'provisioning' }),
+  ];
+
+  const projected = projectLargeSettledToolInputs(turnWithReply);
+  const items = companionProcessItems(buildMobileMessageRenderItems(projected, { isSessionStreaming: true }), true);
+  const reply = items.find((item) => item.type === 'message' && item.message.source.clientId === 'a5');
+  expect(reply?.type === 'message' ? reply.message.botStartedTasks : null).toEqual([
+    { sessionId: 's-a', title: '模型入口盘点（更新）', created: true },
+    { sessionId: 's-b', title: '跟进检查', created: false },
+  ]);
+  const standalone = items.filter((item) => item.type === 'bot_started_tasks');
+  expect(standalone).toEqual([
+    {
+      type: 'bot_started_tasks',
+      key: 'started-tasks-u6',
+      tasks: [{ sessionId: 's-c', title: '后台排查', created: true }],
+    },
+  ]);
+});
+
+it.each([HISTORY_GAP_SPLIT_MS, HISTORY_GAP_SPLIT_MS + 1])('places task receipts on the correct side of a %i ms history gap', gap => {
+  const tool = row('t1', 'tool_use', { toolName: 'send_to_session', toolUseId: 'send', input: {} });
+  const receipt = { ...row('r2', 'tool_result', JSON.stringify({ ok: true, target_session_id: 'old-task' })), toolUseId: 'send' };
+  const reply = { ...row('a3', 'assistant', 'Answer', { turnCompleted: true }),
+    createdAt: new Date(Date.parse(receipt.createdAt) + gap).toISOString() };
+  const items = companionProcessItems(buildMobileMessageRenderItems([tool, receipt, reply]), false);
+  const replyIndex = items.findIndex(item => item.type === 'message' && item.message.body === 'Answer');
+  const answer = items[replyIndex];
+  if (gap > HISTORY_GAP_SPLIT_MS) {
+    expect(items[replyIndex - 1]).toMatchObject({ type: 'bot_started_tasks', tasks: [{ sessionId: 'old-task' }] });
+    expect(answer).not.toHaveProperty('message.botStartedTasks');
+  } else {
+    expect(answer).toMatchObject({ message: { botStartedTasks: [{ sessionId: 'old-task' }] } });
   }
 });

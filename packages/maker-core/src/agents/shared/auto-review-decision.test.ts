@@ -31,7 +31,9 @@ import {
   createAutoReviewAgentTextTracker,
   isAutoReviewNewUserInput,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   formatPermissionDenial,
+  PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
   toolAutoReviewAction,
   type AutoReviewRequest,
 } from './auto-review-decision.js';
@@ -824,6 +826,23 @@ it.each([
   expect(formatPermissionDenial(source, 'x'.repeat(500))).toBe(label + ': ' + 'x'.repeat(240));
 });
 
+// 2026-11-21: Claude got "could not approve this tool call: timeout" and Codex "user rejected",
+// so teammates read an unanswered confirmation as the owner saying no.
+it.each(['timeout', 'interaction_timeout', 'hook_interaction_timeout', 'wechat_interaction_timeout'])(
+  'says an unanswered confirmation (%s) is not a user rejection',
+  (reason) => {
+    const text = formatPermissionDenial('system', reason);
+    expect(text).toBe(`Cindy could not approve this tool call (${reason}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`);
+    expect(text).toContain('the user did not reject it');
+    expect(text).toContain('Do not retry the same call automatically');
+  },
+);
+
+it('keeps other system and user denials free of the timeout guidance', () => {
+  expect(formatPermissionDenial('system', 'session_closed')).toBe('Cindy could not approve this tool call: session_closed');
+  expect(formatPermissionDenial('user', 'timeout')).toBe('User denied this tool call via Cindy: timeout');
+});
+
 
 describe('agent text tracker for Auto review', () => {
   const text = (value: string, extra: Record<string, unknown> = {}) => ({ type: 'text', data: { text: value }, ...extra });
@@ -948,6 +967,15 @@ describe('Host-stamped references the current message points at', () => {
     // A delegated continuation of the same turn keeps them.
     expect(appendAutoReviewUserIntent(intent, 'Lead continuation', { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }))
       .toEqual(intent);
+    // Restored Host history passed via AUTO_REVIEW_USER_INTENT also keeps current turn references.
+    expect(appendAutoReviewUserIntent(undefined, content, {
+      [AUTO_REVIEW_USER_INTENT]: { earlierUserMessages: ['请帮我给 Ricky 发飞书'], currentUserMessage: '发吧' },
+      [MAIN_OWNED_SEND_CONTEXT]: { origin, rawChannelText: '发吧', autoReviewReferences: references },
+    })).toEqual({
+      earlierUserMessages: ['请帮我给 Ricky 发飞书'],
+      currentUserMessage: '发吧',
+      currentUserReferences: references,
+    });
   });
 
   it('keeps unreferenced intents byte-identical and ignores string-keyed imitations', () => {
@@ -998,5 +1026,19 @@ describe('Host-stamped references the current message points at', () => {
     expect(factory().withReferences('这啥情况', references)).toEqual({
       earlierUserMessages: [], currentUserMessage: '这啥情况', currentUserReferences: references,
     });
+  });
+
+  // Basis: message-source.md & IM owner continuity (2026-11-30).
+  // Gap: switching between desktop default (undefined) and IM owner ({ requesterAuthority: 'owner', source: 'group' | 'direct' })
+  // previously failed strict JSON equality and wiped prior owner intent.
+  // Minimal failing input: previous=undefined, next={ requesterAuthority: 'owner', source: 'group' }; guest/unknown must remain isolated.
+  // Tier: unit.
+  it('treats desktop and IM owner authorities as the same principal while isolating guests and unknown senders', () => {
+    expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'owner', source: 'direct' })).toBe(true);
+    expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'owner', source: 'group' })).toBe(true);
+    expect(sameAutoReviewAuthority({ requesterAuthority: 'owner', source: 'group' }, undefined)).toBe(true);
+    expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'guest', source: 'group' })).toBe(false);
+    expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'unknown', source: 'direct' })).toBe(false);
+    expect(sameAutoReviewAuthority({ requesterAuthority: 'guest', source: 'group' }, undefined)).toBe(false);
   });
 });
