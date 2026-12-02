@@ -19,6 +19,7 @@
 
 import { desc, eq, ne, sql } from 'drizzle-orm';
 
+import { normalizeSharedBotStoredAuthor } from '@cindy/im';
 import type { GroupMessagePayload, TaskDispatchPayload } from '@cindy/slack-hook-protocol';
 
 import {
@@ -110,6 +111,11 @@ export async function recordGroupMessage(
   payload: GroupMessagePayload,
   principalId: string,
 ): Promise<boolean> {
+  const normalizedAuthorName = normalizeSharedBotStoredAuthor(
+    payload.author,
+    principalId,
+    payload.text,
+  );
   return recordGroupWindowEntry(
     {
       provider: providerOf(principalId),
@@ -117,7 +123,7 @@ export async function recordGroupMessage(
       threadId: payload.threadId ?? '',
       messageId: payload.messageId,
       chatName: payload.chatName,
-      author: payload.author,
+      author: { ...payload.author, name: normalizedAuthorName },
       text: payload.text,
       fileNames: payload.fileNames,
       imageRefs: payload.imageRefs,
@@ -154,6 +160,11 @@ function cursorKeyOf(externalKey: string): string {
 
 const NO_CONTEXT: GroupContextAssembly = { prefix: '', commit: () => undefined };
 
+export interface BuildGroupContextOptions {
+  /** 当前已确认绑定的主人可读显示名（用于区分群里「自己的 Cindy」与「其他成员的 Cindy」）。 */
+  ownerName?: string | null;
+}
+
 /**
  * 为一次 hook 派发组装本地群上下文前缀。非群 lane / 窗口为空返回空装配。
  * 只读窗口; 游标推进延迟到 commit(由 dispatcher 在 provider 实际受理后调用)。
@@ -161,6 +172,7 @@ const NO_CONTEXT: GroupContextAssembly = { prefix: '', commit: () => undefined }
 export async function buildGroupContextPrefix(
   payload: TaskDispatchPayload,
   historyMediaToolsAvailable = true,
+  options?: BuildGroupContextOptions,
 ): Promise<GroupContextAssembly> {
   const lane = groupLaneOf(payload.externalKey);
   if (lane === null) return NO_CONTEXT;
@@ -176,6 +188,7 @@ export async function buildGroupContextPrefix(
     reservedMessages: payload.source?.threadContext?.length ?? 0,
     reservedChars: payload.source?.threadContext?.reduce((n, entry) => n + `[${entry.author}] ${entry.text}\n`.length, 0) ?? 0,
     historyMediaToolsAvailable,
+    sharedBotContext: { ownerName: options?.ownerName ?? null },
     // 主群流额外兜一层非空 threadId 的行: server 曾把普通群里 reply 链的
     // message_thread_id 当成 topic 下发(Telegram 对非 forum 群的 reply 链也给这个字段,
     // 值 = reply root), 那些发言因此进了一个个 reply-root 桶 —— 2026-08-03 实机: 172 条在

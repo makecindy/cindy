@@ -31,7 +31,7 @@ import { app, ipcMain, BrowserWindow, shell, type IpcMainInvokeEvent } from 'ele
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
-import { t } from '../i18n.desktop.js';
+import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
@@ -142,6 +142,7 @@ import {
 import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
 import { collectOfficialGroupHistoryImages } from './groupHistoryImages.js';
 import { createHookDispatcher } from './dispatcher.js';
+import { resolveOfficialOwnerDisplayName } from './providerRouting.js';
 import { projectOfficialTelegramStatus } from './officialTelegramStatus.js';
 import { setOfficialTelegramRemoteStatus } from '../device-link/telegramRemoteControl.js';
 import { listHookAgentModels } from './agentModels.js';
@@ -744,7 +745,12 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       }),
       resolveCompanionTarget: (botId, externalKey, subject, provider) =>
         resolveOfficialCompanionTarget(provider, botId, externalKey, subject),
-      buildContextPrefix: buildGroupContextPrefix,
+      buildContextPrefix: (payload) =>
+        buildGroupContextPrefix(payload, true, {
+          ownerName: manager
+            ? resolveOfficialOwnerDisplayName(manager.snapshot(), payload.externalKey)
+            : null,
+        }),
       collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
         resolveGroupHistoryImageFile, warn: message => log.warn(message),
       }, ...args),
@@ -826,6 +832,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // 官方 Telegram 命令菜单以 desktop 注册表为准(telegram-commands-v1), 按 Telegram
       // 用户语言各渲染一份。
       telegramCommandMenus: () => buildOfficialBotCommandMenus((key, locale) => t(key, locale)),
+      resolveOwnerDisplayName: (_connectionId, externalKey) =>
+        manager ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey) : null,
+      getLocale: () => getResolvedMainLocale(),
       log,
     });
     const instance = getInstanceConfig();

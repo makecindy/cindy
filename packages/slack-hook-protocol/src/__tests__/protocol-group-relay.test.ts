@@ -256,6 +256,88 @@ describe('group.message(阶段 14)', () => {
     );
   });
 
+  it('author.ownerPrincipalId / author.ownerName(共享 Bot 归属, 可选): 携带时 round-trip, 省略时兼容, 超长/非法拒收', () => {
+    roundTrip(
+      makeGroupMessage({
+        ...FULL,
+        author: {
+          name: 'Cindy(bot · Dash)',
+          isBot: true,
+          ownerPrincipalId: '435427284',
+          ownerName: 'Dash',
+        },
+      }),
+    );
+    expectReject(
+      {
+        ...makeGroupMessage(FULL),
+        payload: { ...FULL, author: { name: 'Cindy(bot)', isBot: true, ownerPrincipalId: '' } },
+      },
+      'author.ownerPrincipalId',
+    );
+    expectReject(
+      {
+        ...makeGroupMessage(FULL),
+        payload: {
+          ...FULL,
+          author: { name: 'Cindy(bot)', isBot: true, ownerPrincipalId: '1'.repeat(129) },
+        },
+      },
+      'author.ownerPrincipalId',
+    );
+    expectReject(
+      {
+        ...makeGroupMessage(FULL),
+        payload: { ...FULL, author: { name: 'Cindy(bot)', isBot: true, ownerName: '' } },
+      },
+      'author.ownerName',
+    );
+    expectReject(
+      {
+        ...makeGroupMessage(FULL),
+        payload: {
+          ...FULL,
+          author: { name: 'Cindy(bot)', isBot: true, ownerName: 'a'.repeat(129) },
+        },
+      },
+      'author.ownerName',
+    );
+
+    const dispatchWithOwner = makeTaskDispatch({
+      requestId: 'req-owner',
+      externalKey: 'telegram:group:1:-1:9:g1',
+      workspace: 'chat',
+      sessionId: null,
+      prompt: 'hi',
+      source: {
+        im: 'telegram',
+        threadContext: [
+          {
+            author: 'Cindy(bot · Fico)',
+            text: 'ok',
+            isBot: true,
+            ownerPrincipalId: '202',
+            ownerName: 'Fico',
+          },
+        ],
+      },
+    });
+    roundTrip(dispatchWithOwner);
+    expectReject(
+      {
+        ...dispatchWithOwner,
+        payload: {
+          ...dispatchWithOwner.payload,
+          source: {
+            im: 'telegram',
+            threadContext: [{ author: 'Cindy(bot)', text: 'ok', ownerPrincipalId: '' }],
+          },
+        },
+      },
+      'ownerPrincipalId',
+    );
+  });
+
   it('task.dispatch.source.triggerMessageId: 可选、非空字符串或显式 null', () => {
     const dispatch = makeTaskDispatch({
       requestId: 'req-1',

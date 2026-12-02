@@ -5,6 +5,7 @@ import {
 import { createSlackHookStore, type SlackHookStore } from '../../desktop/src/main/hook-control/store.js';
 import { fetchOfficialGroupImage } from '../../desktop/src/main/hook-control/groupImageBridge.js';
 import { projectOfficialTelegramStatus } from '../../desktop/src/main/hook-control/officialTelegramStatus.js';
+import { resolveOfficialOwnerDisplayName } from '../../desktop/src/main/hook-control/providerRouting.js';
 import { retiredAliasPairs } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
 import { projectSharedOntoChannel, settleSharedProjectPrefs } from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import { createHookTransport, type HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
@@ -334,6 +335,10 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     feishuControl: (action: string, value: unknown) => feishu!.control(action, value),
     discordControl: (action: string, value: unknown) => discord!.control(action, value),
     status: () => projectOfficialTelegramStatus(snapshot()),
+    ownerDisplayName: (externalKey: string): string | null =>
+      listening && ports.isCurrent()
+        ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey)
+        : null,
     projectsChanged({ mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] }) {
       assertCurrent();
       try {

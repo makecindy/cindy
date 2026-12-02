@@ -181,4 +181,40 @@ describe('Telegram async card delivery', () => {
     expect(f.frames).toHaveLength(0);
     expect(f.handlers.size).toBe(0);
   });
+
+  it('群聊提问卡附带斜体主人署名，私聊不附带', async () => {
+    const run = async (directMessage: boolean) => {
+      const router = createMsgOpResultRouter();
+      const frames: HookMessage[] = [];
+      let settle!: (value: InteractionDecision) => void;
+      const controls = { answer: vi.fn(), settled: new Promise<InteractionDecision>((r) => { settle = r; }) };
+      const publisher = createTelegramNoticePublisher({
+        connectionId: 'connection',
+        requestId: 'request',
+        externalKey: directMessage ? 'telegram:dm:123:101:g1' : 'telegram:group:123:-100:101:g1',
+        directMessage,
+        ownerName: '@Dash',
+        locale: 'zh-CN',
+        router,
+        getSend: () => (frame) => {
+          frames.push(frame);
+          if (frame.type === 'msg.op') {
+            queueMicrotask(() => router.settle({ opId: frame.payload.opId, ok: true, messageId: '10' }));
+          }
+          return true;
+        },
+        register: () => () => undefined,
+      });
+      await publisher.open(question, controls);
+      settle({ kind: 'ask_user_question', answers: {} });
+      const first = frames[0];
+      if (!first || first.type !== 'msg.op' || first.payload.action.kind !== 'send') {
+        throw new Error('missing send frame');
+      }
+      return first.payload.action.text;
+    };
+
+    expect(await run(false)).toContain('\n\n<i>— Dash 的 Cindy</i>');
+    expect(await run(true)).not.toContain('Dash 的 Cindy');
+  });
 });
