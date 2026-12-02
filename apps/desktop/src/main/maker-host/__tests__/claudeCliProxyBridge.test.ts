@@ -4,6 +4,7 @@
  */
 import http from 'node:http';
 import { connect as netConnect, createServer, type Server, type Socket } from 'node:net';
+import { Worker } from 'node:worker_threads';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -175,27 +176,76 @@ describe('cli-proxy-bridge', () => {
   //   事件循环隔离、stale-while-revalidate、冷查超时 fail-open 及 SOCKS5 用户名/密码握手。
   // - 最小失败输入：主线程同步阻塞超过 upstreamConnectTimeoutMs；resolver 永不 resolve。
   // - tier：unit（本地 loopback + 独立 Worker，无外网）。
-  it('主线程同步阻塞超过建连超时时，已缓存目标在 Worker 线程内仍正常转发而不报 502', async () => {
-    const echoPort = await startEchoServer();
-    const resolver = vi.fn(async () => null);
-    const url = await ensureCliProxyBridge(resolver, {
-      upstreamConnectTimeoutMs: 200,
-      routeCacheTtlMs: 30_000,
+  it('主线程同步阻塞期间，已缓存目标仍能建立 CONNECT 并完成来回转发', async () => {
+    const forwarded = new Int32Array(new SharedArrayBuffer(4));
+    const peer = new Worker(`
+      const http = require('node:http');
+      const net = require('node:net');
+      const { parentPort, workerData: forwarded } = require('node:worker_threads');
+      const established = 'HTTP/1.1 200 Connection Established' + String.fromCharCode(13, 10, 13, 10);
+      const proxy = http.createServer();
+      proxy.on('connect', (_request, socket, head) => {
+        socket.write(established);
+        if (head.length > 0) socket.write(head);
+        socket.pipe(socket);
+      });
+      proxy.listen(0, '127.0.0.1', () => parentPort.postMessage(proxy.address().port));
+      parentPort.once('message', ({ port, request, payload }) => {
+        const client = net.connect(port, '127.0.0.1', () => client.write(request + payload));
+        let received = '';
+        client.on('data', (chunk) => {
+          received += chunk.toString('utf8');
+          if (!received.includes(established + payload)) return;
+          Atomics.store(forwarded, 0, 1);
+          Atomics.notify(forwarded, 0);
+          client.destroy();
+        });
+      });
+    `, { eval: true, workerData: forwarded });
+    cleanups.push(async () => { await peer.terminate(); });
+    const proxyPort = await new Promise<number>((resolve, reject) => {
+      peer.once('message', resolve);
+      peer.once('error', reject);
     });
-    const authority = `127.0.0.1:${echoPort}`;
-    // 预热缓存。
-    expect(await exchange(bridgePort(url), connectTo(authority), 'warm', 'warm')).toContain('warm');
+    const resolver = vi.fn(async () => `http://127.0.0.1:${proxyPort}`);
+    const port = bridgePort(await ensureCliProxyBridge(resolver));
+    const request = connectTo('api.anthropic.com:443');
+    expect(await exchange(port, request, 'warm', 'warm')).toContain('warm');
     expect(resolver).toHaveBeenCalledTimes(1);
 
-    // 启动第二条 CONNECT 并立刻同步卡住当前（主）线程 320ms（大于 200ms 建连超时）：
-    // Worker 线程独立跑事件循环且命中缓存，隧道必须在阻塞期间顺利完成而不撞超时报 502。
-    const reqPromise = exchange(bridgePort(url), connectTo(authority), 'during-stall', 'during-stall');
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 320);
-
-    const received = await reqPromise;
-    expect(received).toContain('HTTP/1.1 200 Connection Established');
-    expect(received).toContain('during-stall');
+    peer.postMessage({ port, request, payload: 'during-stall' });
+    expect(Atomics.wait(forwarded, 0, 0, 2_000)).not.toBe('timed-out');
+    expect(Atomics.load(forwarded, 0)).toBe(1);
     expect(resolver).toHaveBeenCalledTimes(1);
+  });
+
+  it('解析器拒绝后，同端口同目标的下一条隧道仍可转发', async () => {
+    const echoPort = await startEchoServer();
+    const stub = await startStub({ tunnelToPort: echoPort });
+    const resolver = vi.fn(async () => `socks5://127.0.0.1:${stub.port}`)
+      .mockRejectedValueOnce(new Error('resolver unavailable'));
+    const port = bridgePort(await ensureCliProxyBridge(resolver));
+    const request = connectTo('api.anthropic.com:443');
+
+    expect(await exchange(port, request, '502 Bad Gateway')).toContain('502 Bad Gateway');
+    expect(await exchange(port, request, 'recovered', 'recovered')).toContain('recovered');
+    expect(resolver).toHaveBeenCalledTimes(2);
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it('无法确认的直连结果不会遮蔽同目标恢复后的代理出口', async () => {
+    const echoPort = await startEchoServer();
+    const stub = await startStub({ tunnelToPort: echoPort });
+    const resolver = vi.fn<() => Promise<string | null>>(async () => `socks5://127.0.0.1:${stub.port}`)
+      .mockResolvedValueOnce(null);
+    const port = bridgePort(await ensureCliProxyBridge(resolver));
+    const request = connectTo(`127.0.0.1:${echoPort}`);
+
+    expect(await exchange(port, request, 'direct', 'direct')).toContain('direct');
+    expect(stub.requests).toHaveLength(0);
+    expect(await exchange(port, request, 'recovered', 'recovered')).toContain('recovered');
+    expect(resolver).toHaveBeenCalledTimes(2);
+    expect(stub.requests).toHaveLength(1);
   });
 
   it('缓存过期且主进程解析卡顿时复用上次有效出口（stale-while-revalidate），恢复后自动刷新', async () => {

@@ -14,8 +14,7 @@
  *   11–26 秒；若桥与主进程共用事件循环，所有子 Agent 的外网 CONNECT 隧道都会撞上
  *   15 秒建连超时，被桥主动打回 `HTTP/1.1 502 Bad Gateway`。
  *   放进独立 Worker 后，TCP 监听、建连计时与双向转发完全脱离主进程事件循环；Worker 内
- *   维护按目标 URL 的短缓存（含 stale-while-revalidate 与冷查超时 fail-open），主进程
- *   即使暂时卡顿也不会拖死已缓存或新建的隧道。
+ *   只缓存已解析到的代理出口（含 stale-while-revalidate）；未命中缓存时解析超时仍按直连兜底。
  *
  * 纯 TCP 转发，TLS 在客户端与目标之间端到端，这里看不到请求内容与凭证。明文 HTTP 请求
  * 一律 405，不做正向代理。只监听回环地址，按需启动，整个进程生命周期复用一个端口。
@@ -31,7 +30,7 @@ const log = createLogger('cli-proxy-bridge');
 
 /** 上游建连（直连 / CONNECT / SOCKS 握手）整体超时。 */
 const DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS = 15_000;
-/** Worker 侧按目标 URL 缓存出口解析结果的 TTL（命中时完全不经主进程）。 */
+/** Worker 侧按目标 URL 缓存代理出口的 TTL（命中时完全不经主进程）。 */
 const DEFAULT_ROUTE_CACHE_TTL_MS = 60_000;
 /** 缓存过期后等待主进程刷新出口的上限；超时直接复用上次有效缓存（stale-while-revalidate）。 */
 const DEFAULT_RESOLVE_STALE_WAIT_MS = 1_500;
@@ -383,11 +382,10 @@ function requestResolveFromMain(targetUrl, epoch) {
   });
   const entry = { epoch, promise };
   inFlightResolves.set(targetUrl, entry);
-  // Suppress unhandled rejection when stale-while-revalidate or cold-timeout moved on early.
-  promise.catch(() => {});
-  promise.finally(() => {
+  const clearInFlight = () => {
     if (inFlightResolves.get(targetUrl) === entry) inFlightResolves.delete(targetUrl);
-  });
+  };
+  void promise.then(clearInFlight, clearInFlight);
   return promise;
 }
 
@@ -495,11 +493,15 @@ parentPort.on('message', (msg) => {
     pendingResolves.delete(msg.id);
     if (msg.ok) {
       if (msg.epoch === currentEpoch && ROUTE_CACHE_TTL_MS > 0) {
-        if (routeCache.size >= ROUTE_CACHE_MAX_ENTRIES) routeCache.clear();
-        routeCache.set(pending.targetUrl, {
-          proxy: msg.proxy || null,
-          expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
-        });
+        if (msg.proxy) {
+          if (routeCache.size >= ROUTE_CACHE_MAX_ENTRIES) routeCache.clear();
+          routeCache.set(pending.targetUrl, {
+            proxy: msg.proxy,
+            expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
+          });
+        } else {
+          routeCache.delete(pending.targetUrl);
+        }
       }
       pending.resolve(msg.proxy || null);
     } else {
