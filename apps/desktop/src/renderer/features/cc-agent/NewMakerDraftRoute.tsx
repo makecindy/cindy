@@ -1627,7 +1627,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     return findModelGroupRoute(modelGroupsConfig, selection) ? selection : null;
   }, [modelGroupsAllowed, activePluginModel, dlPluginEngine, modelGroupsConfig, draft.modelGroup, isDeviceLinkDraft, devicesModelGroups]);
   // 非 SSH 草稿、没在用插件模型或插件引擎时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
-  const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel && !dlPluginEngine;
+  // 用户在某一家自己那一格里选的(draft.sourcePinned)不算：那是「只用这一家」。没有这个标记的旧草稿照旧交给路由。
+  const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel && !dlPluginEngine
+    && !draft.sourcePinned;
   /** 组里没有能用的模型时，说明里写用户原来选的那个模型的显示名。 */
   const localProvidersForGroupNoteRef = useRef<ReturnType<typeof useProviders>['providers']>([]);
   const keptModelNameForGroupNote = (agentKind: Parameters<typeof dbToMakerAgentKind>[0], providerId: string | null | undefined, model: string) =>
@@ -3032,10 +3034,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setAlternateModel(null);
             forgetRemoteAlternateDraftModel();
             setRemoteDraftPluginEngine(null);
-            patchDraft({ modelGroup: selection, pluginModel: null, pluginEngine: null });
+            patchDraft({ modelGroup: selection, sourcePinned: false, pluginModel: null, pluginEngine: null });
           },
           // 供应商路由下的模型在面板里是普通模型行：选中后只补记这条路由，不动刚选的模型、思考深度与 Fast(SSH 不合并跨机供应商路由)。
-          ...(effectiveRemoteHostId ? {} : { onAttach: (selection: ModelGroupSelection) => patchDraft({ modelGroup: selection }) }),
+          ...(effectiveRemoteHostId ? {} : {
+            onAttach: (selection: ModelGroupSelection) => patchDraft({ modelGroup: selection, sourcePinned: false }),
+          }),
+          // 这份草稿是在某一家自己那一格里选的：面板不再把它算进合并后的供应商。
+          memberPinned: draft.sourcePinned,
           // 「管理模型组」只在本机：另一台电脑的模式在那台上改。
           ...(isDeviceLinkDraft ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
           ...(modelGroupDevices.length > 0 ? { devices: modelGroupDevices } : {}),
@@ -3047,7 +3053,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
@@ -4303,9 +4309,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       );
       // 必须无条件进入 store 的 rebase：当前 renderer 的 draft.vendor 可能还停在 storage
       // event 到达前的旧 Harness。switchVendor 自身同值早返，不会制造额外写入。
-      // 手动选了普通模型 = 取消插件模型、模型组与插件引擎。
-      if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine) {
-        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
+      // 手动选了普通模型 = 取消插件模型、模型组与插件引擎，并记下「只用这一家」(选的是合并后的供应商里的一行时，
+      // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。
+      if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
+        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
       }
       switchVendor(selection.vendor, { userSelected: true });
       // ── 远程 Agent:模型面板里选到了另一台电脑上的模型(或从那台回到任务所在电脑)──────
@@ -5940,8 +5947,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         && routeTaskEffortRef.current.key === `${modelGroupAtSend.deviceId ?? ''}\n${modelGroupAtSend.id}`
         ? routeTaskEffortRef.current.effort
         : null;
-      // 只有调过时才多传这一项(绑定上记「按任务自己的推理强度」)。
-      const routeTaskBinding: [] | [{ taskEffort: true }] = routeTaskEffortAtSend ? [{ taskEffort: true }] : [];
+      // 只有调过时才多传这一项(绑定上记「按任务自己的推理强度」及手动选定的目标档位)。
+      const routeTaskBinding: [] | [{ taskEffort: true; taskEffortLevel: string }] = routeTaskEffortAtSend
+        ? [{ taskEffort: true, taskEffortLevel: routeTaskEffortAtSend }]
+        : [];
       markSendInFlight(true);
       // 已登记乐观标题预览的会话 id。交接链路(rehomeDraftAttachments / setPending /
       // navigate)在登记之后抛错时,消息没被交出去、权威标题永不回流,预览必须在下面的
@@ -7697,7 +7706,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (goalModelGroup && goalModelGroupOwner) {
             let bindTimer: ReturnType<typeof setTimeout> | undefined;
             await Promise.race([
-              bindDeviceModelGroupSession(goalModelGroupOwner, remoteSessionId, goalModelGroup, modelGroupRoute, ...(goalRouteTaskEffort ? [{ taskEffort: true }] : [])),
+              bindDeviceModelGroupSession(goalModelGroupOwner, remoteSessionId, goalModelGroup, modelGroupRoute, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : [])),
               new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
             ]).finally(() => clearTimeout(bindTimer));
             writeDeviceModelGroupRouteNote(goalModelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
@@ -7988,7 +7997,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         // setGoal 内部 ensureSession(拉起 agent)+ 发首轮(带目标指令)。先绑路由，首轮失败也能接替。
         if (goalModelGroup && !goalModelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed') {
-          await bindModelGroupSession(newSession.id, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true }] : []));
+          await bindModelGroupSession(newSession.id, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : []));
         }
         try {
           await window.electronAPI.maker.setGoal({ sessionId: newSession.id, objective, limits });

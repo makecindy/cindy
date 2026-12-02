@@ -1,7 +1,7 @@
 /**
  * 「我分享的供应商」的界面模拟数据(docs/dev-rules/ui-mock-data.md)：模拟电脑上一个建了供应商组、已分享给几个人的
  * Anthropic，带一条待处理申请。只在 `--mock` 且另加 `EXPO_PUBLIC_CINDY_PROVIDER_SHARE_DEMO=1` 时启用，
- * 平时的模拟场景不变(模型列表仍是没有供应商目录的那一套)。
+ * 启用后它的 Anthropic 顶替模拟目录里的同名供应商；平时的模拟场景不变。
  *
  * 全是合成数据，只存在本次进程的内存里：生成的链接打不开，同意、拒绝不会通知任何人。
  * 回包结构与供应商所在电脑的真实回包相同，页面仍走生产的解析与读取节奏。
@@ -60,7 +60,7 @@ function quota(deviceId: string) {
   return account(18, 72);
 }
 
-/** 模拟电脑目录里的供应商；未启用演示时为空(与原有模拟场景一致)。 */
+/** 演示用的供应商，顶替模拟目录里的同名项；未启用演示时为空，模拟目录与原有场景一致。 */
 export function providerShareVisualProviders(): unknown[] {
   if (!ENABLED) return [];
   return [{

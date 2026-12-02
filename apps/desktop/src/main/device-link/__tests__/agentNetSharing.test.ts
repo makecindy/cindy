@@ -7,8 +7,9 @@
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { createDelegation, generateIdentity, createPrivateNetwork, issueCertificate, signature, verifyRequestProof } from '@cindy/agent-net-relay';
-import { delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
+import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net';
 import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
@@ -19,7 +20,9 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   selection: 'selected-private', endpoint: 'https://auth.example.test',
   sessionRoute: null as null | ((peer: string) => unknown),
   scopedTarget: vi.fn(),
+  diagnostic: vi.fn(),
 }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostic, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('node:fs', () => ({ default: {
   existsSync: (file: string) => state.files.has(file), statSync: (file: string) => ({ size: state.files.get(file)?.length ?? 0 }),
   readFileSync: (file: string) => state.files.get(file), mkdirSync() {},
@@ -59,6 +62,7 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest,
   waitAgentNetProviderExecutorProof } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
+import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 /** Account-service identity card shape: a JWT whose iat/exp the client reads for its lifetime. */
 const UNIT_CARD_SIGNATURE = 'unit-limited-identity-card';
 function unitIdentityCard() {
@@ -74,11 +78,190 @@ beforeEach(() => {
   state.privateSharing = false;
   state.http.mockReset(); state.card.mockReset();
   state.scopedTarget.mockReset();
+  state.diagnostic.mockClear(); vi.mocked(openScopedAgentNetAppSocket).mockReset();
   const identity = generateIdentity('self-device'), { bootstrap } = createPrivateNetwork('Unit fixture', identity);
   state.api = new AgentNetClient('https://private.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
   state.card.mockImplementation(async () => unitIdentityCard());
 });
-afterEach(() => stopAgentNetSharing());
+afterEach(() => { stopAgentNetSharing(); vi.useRealTimers(); });
+
+/** Test value: real Main guest admission, signed SDK leases and renewal timers.
+ * The reported two-Agent-Net/30-minute outage had no automatic-renewal coverage.
+ * Minimal input: one active guest, then a lease or socket replacement failure.
+ * Unit: fake network/socket/clock; verifies successful renewals and original retry cadence. */
+async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect' | 'handshake' | Error, delay: { acquire?: number; connect?: number; replace?: number } = {}) {
+  vi.useFakeTimers();
+  const owner = generateIdentity('remote-host'), { bootstrap } = createPrivateNetwork('Remote test network', owner);
+  const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'renewing-task', invitation: 'Q'.repeat(43),
+    networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: owner.deviceId, region: 'global' as const };
+  let requests = 0;
+  const grants: Delegation[] = [];
+  let relayClosed: Parameters<typeof openScopedAgentNetAppSocket>[2];
+  const wait = async (ms = 0) => { if (ms) await new Promise(resolve => setTimeout(resolve, ms)); };
+  state.http.mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member', status: 'joined', created: true });
+    if (!url.endsWith('/sharing/transport')) throw new Error('Unexpected test request');
+    requests++;
+    await wait(delay.acquire);
+    if (requests === 2 && fail === 'renew') return Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 503 });
+    const body = JSON.parse(String(options.body));
+    const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof owner;
+    const delegation = createDelegation(owner, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: receipt.resourceId,
+      id: grants[0]?.id, guest, scope: { memberId: 'member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 } });
+    grants.push(delegation);
+    return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+      certificate: bootstrap.ownerCertificate, delegation });
+  });
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
+    replaceClient: vi.fn(async (_next?: AgentNetClient) => { await wait(delay.replace); }),
+    send(raw: string) {
+      const frame = JSON.parse(raw);
+      if (frame.kind === 'hello') queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'hello-ack',
+        payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-owner-a', capabilities: ['shared-task-v1'] } })));
+      if (frame.kind === 'ping') queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+    },
+    close() { socket.readyState = 3; socket.emit('close', 1000); },
+    terminate() { socket.close(); },
+  });
+  if (fail === 'replace') socket.replaceClient.mockImplementationOnce(async () => { await wait(delay.replace); throw new Error('AGENT_NET_RENEW_TIMEOUT'); });
+  vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async (_api, _guard, onRelayClosed) => {
+    relayClosed = onRelayClosed;
+    await wait(delay.connect);
+    if (fail instanceof Error) throw fail;
+    if (fail === 'connect') { onRelayClosed?.(4410, 'access unavailable', undefined, _api.delegation); throw new Error('AGENT_NET_CLOSED_4410'); }
+    if (fail === 'handshake') throw new Error('AGENT_NET_HANDSHAKE_TIMEOUT');
+    setTimeout(() => socket.emit('open'), 0);
+    return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+  });
+  await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindAgentNetSharing(primary, options);
+  const connection = primary.connectionFor(sharedTaskHostPeer(receipt.resourceId, owner.deviceId));
+  connection.start();
+  await vi.advanceTimersByTimeAsync((delay.acquire || delay.connect) ? (delay.acquire ?? 0) + (delay.connect ?? 0) + 1 : 0);
+  expect(connection.getStatus()).toBe(fail === 'connect' || fail === 'handshake' || fail instanceof Error ? 'connecting' : 'online');
+  return { socket, connection, stop, grants, relayClosed: (code: number, reason: string, grant = grants[0]) => relayClosed?.(code, reason, undefined, grant), requests: () => requests };
+}
+
+const sharingDiagnostics = () => state.diagnostic.mock.calls.map(([message]) => JSON.parse(String(message).slice('agent-net sharing diagnostic '.length)));
+
+// Main guest admission, unit: failed open() may have no relay-close metadata.
+// Preserve fixed hello/upgrade categories (including nested causes); arbitrary
+// suffixes, whitespace and invalid HTTP statuses must never escape as codes.
+it.each([
+  ['hello timeout', new Error('AGENT_NET_HANDSHAKE_TIMEOUT'), 'AGENT_NET_HANDSHAKE_TIMEOUT', undefined],
+  ['upgrade refusal', new Error('AGENT_NET_UPGRADE_401'), 'AGENT_NET_UPGRADE_401', 401],
+  ['nested upgrade failure', Object.assign(new Error('PRIVATE_TEXT', { cause: new Error('AGENT_NET_UPGRADE_503') }), { status: 401 }), 'AGENT_NET_UPGRADE_503', 503],
+  ['status below range', new Error('AGENT_NET_UPGRADE_099'), 'OTHER', undefined],
+  ['status above range', new Error('AGENT_NET_UPGRADE_600'), 'OTHER', undefined],
+  ['private suffix', new Error('AGENT_NET_UPGRADE_401_PRIVATE_TOKEN'), 'OTHER', undefined],
+  ['trailing newline', new Error('AGENT_NET_UPGRADE_401\n'), 'OTHER', undefined],
+] as const)('preserves only safe worker connection failure categories (%s)', async (_label, error, code, status) => {
+  const h = await runningSharedTaskGuest(error);
+  try {
+    const rows = sharingDiagnostics(), acquired = rows.find(row => row.stage === 'acquire' && row.outcome === 'ok');
+    expect(rows).toContainEqual(expect.objectContaining({ stage: 'connect', outcome: 'failed',
+      code, resource: acquired.resource, grant: acquired.grant }));
+    expect(rows.find(row => row.stage === 'connect' && row.outcome === 'failed')?.status).toBe(status);
+    expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
+    expect(rows.some(row => row.stage === 'relay-close')).toBe(false);
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+// A new connection can be refused before replaceClient resolves. Its snapshot,
+// not the old app credential, must supply the relay-close expiry (same grant id).
+it('records the candidate connection credential when renewal is refused before commit', async () => {
+  const h = await runningSharedTaskGuest();
+  h.socket.replaceClient.mockImplementationOnce(async next => {
+    h.relayClosed(4410, 'access unavailable', next!.delegation);
+    throw new Error('AGENT_NET_CLOSED_4410');
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(sharingDiagnostics()).toContainEqual(expect.objectContaining({ stage: 'relay-close', closeCode: 4410, remainingMs: 30 * 60_000 }));
+    expect(sharingDiagnostics()).toContainEqual(expect.objectContaining({ stage: 'replace', outcome: 'failed',
+      remainingMs: 30 * 60_000, activeRemainingMs: 60_000 }));
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it('leaves the relay credential unknown when an older worker omits its snapshot', async () => {
+  const h = await runningSharedTaskGuest();
+  try {
+    vi.mocked(openScopedAgentNetAppSocket).mock.calls[0][2]!(4410, 'access unavailable');
+    expect(sharingDiagnostics().at(-1)).toMatchObject({ stage: 'relay-close', closeCode: 4410 });
+    expect(sharingDiagnostics().at(-1)).not.toHaveProperty('grant');
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+// Unit: the same factory rejects before returning a socket; no EventEmitter
+// listener can exist yet. Its grant must still correlate with the 4410 record.
+it('records an initial relay rejection with its resource and grant before open resolves', async () => {
+  const h = await runningSharedTaskGuest('connect');
+  try {
+    const rows = sharingDiagnostics(), acquired = rows.find(row => row.stage === 'acquire' && row.outcome === 'ok');
+    expect(rows).toContainEqual(expect.objectContaining({ stage: 'relay-close', closeCode: 4410, serverReason: 'access unavailable',
+      resource: acquired.resource, grant: acquired.grant }));
+    expect(rows).toContainEqual(expect.objectContaining({ stage: 'connect', outcome: 'failed', code: 'AGENT_NET_CLOSED_4410' }));
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+// Unit, fake clock: a slow 250ms lease request must not inflate 20ms connect or
+// 30ms replacement timings. Both success and failure use this stage boundary.
+it.each([undefined, 'replace'] as const)('times each sharing phase independently (failure=%s)', async failure => {
+  const h = await runningSharedTaskGuest(failure, { acquire: 250, connect: 20, replace: 30 });
+  try {
+    expect(sharingDiagnostics()).toContainEqual(expect.objectContaining({ stage: 'acquire', outcome: 'ok', elapsedMs: 250 }));
+    expect(sharingDiagnostics()).toContainEqual(expect.objectContaining({ stage: 'connect', outcome: 'ok', elapsedMs: 20 }));
+    await vi.advanceTimersByTimeAsync(h.grants[0].expiresAt - Date.now() - 60_000 + 280);
+    expect(sharingDiagnostics()).toContainEqual(expect.objectContaining({ stage: 'renew', outcome: 'ok', elapsedMs: 250 }));
+    expect(sharingDiagnostics()).toContainEqual(expect.objectContaining({ stage: 'replace', outcome: failure ? 'failed' : 'ok', elapsedMs: 30 }));
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it('renews an Agent-Net shared task twice without closing its running socket', async () => {
+  const h = await runningSharedTaskGuest();
+  try {
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(2);
+    expect(h.requests()).toBe(3);
+    expect(h.connection.getStatus()).toBe('online');
+    expect(h.connection.getConnectionIssue()).toBeNull();
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it.each(['renew', 'replace'] as const)('records a %s failure and keeps the five-second shared-task retry', async stage => {
+  const h = await runningSharedTaskGuest(stage);
+  try {
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    const records = state.diagnostic.mock.calls.map(([message]) => String(message));
+    expect(records.some(line => line.includes(`"stage":"${stage}"`) && line.includes('"outcome":"failed"') && line.includes('"retryMs":5000'))).toBe(true);
+    if (stage === 'renew') expect(records.some(line => line.includes('"status":503'))).toBe(true);
+    else {
+      expect(records.some(line => line.includes('"code":"AGENT_NET_RENEW_TIMEOUT"'))).toBe(true);
+      const rows = sharingDiagnostics(), acquired = rows.find(row => row.stage === 'acquire' && row.outcome === 'ok');
+      const renewed = rows.find(row => row.stage === 'renew' && row.outcome === 'ok');
+      // The relay renews the same grant id; the candidate's lifetime must still
+      // be fresh, while the old active credential has only one minute left.
+      expect(renewed.grant).toBe(acquired.grant);
+      expect(rows).toContainEqual(expect.objectContaining({ stage: 'replace', outcome: 'failed', grant: renewed.grant,
+        remainingMs: 30 * 60_000, activeGrant: acquired.grant, activeRemainingMs: 60_000 }));
+      h.relayClosed(4410, 'access unavailable');
+      expect(sharingDiagnostics().at(-1)).toMatchObject({ stage: 'relay-close', grant: acquired.grant });
+    }
+    const before = h.socket.replaceClient.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(before + 1);
+    expect(h.connection.getStatus()).toBe('online');
+    const text = JSON.stringify(state.diagnostic.mock.calls);
+    expect(text).not.toMatch(/renewing-task|friend\.example|unit-limited-identity-card/);
+  } finally { h.connection.stop(); h.stop(); }
+});
 
 // Unit / production proof wait, fake time. #14319 review: a complete account,
 // endpoint or relay switch fits between two ticks; a healthy new session must

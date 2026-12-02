@@ -149,9 +149,16 @@ export function cachedHostModelGroups(deviceId: string): HostModelGroup[] | null
 }
 
 /** 来源数 · 选法 · 推理强度，与电脑上选择器里模型组那一行同一写法。 */
-export function hostModelGroupHint(group: HostModelGroup, t: TFunction): string {
-  return [t('models.modelGroups.sourceCount', { count: group.sources }), group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
-    group.effort ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort }) : ''].filter(Boolean).join(' · ');
+export function hostModelGroupHint(
+  group: HostModelGroup,
+  t: TFunction,
+  options?: { omitEffort?: boolean },
+): string {
+  return [
+    t('models.modelGroups.sourceCount', { count: group.sources }),
+    group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
+    !options?.omitEffort && group.effort ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort }) : '',
+  ].filter(Boolean).join(' · ');
 }
 
 /** 选择器里「模型组」与合并供应商路由配置；两者都没有且无托管态时不传。 */
@@ -163,12 +170,16 @@ export function useHostModelGroupPickerOptions(
   extra?: Partial<Omit<UnifiedMobileModelGroupOptions, 'rows' | 'onSelect'>>,
 ): UnifiedMobileModelGroupOptions | undefined {
   return useMemo(() => {
-    const rows = (groups ?? []).map((group) => ({
-      id: group.id,
-      title: group.name,
-      subtitle: hostModelGroupHint(group, t),
-      selected: group.id === activeId,
-    }));
+    const hasQuickEffort = Boolean(extra?.quickEffort && extra.quickEffort.efforts.length >= 2);
+    const rows = (groups ?? []).map((group) => {
+      const selected = group.id === activeId;
+      return {
+        id: group.id,
+        title: group.name,
+        subtitle: hostModelGroupHint(group, t, { omitEffort: selected && hasQuickEffort }),
+        selected,
+      };
+    });
     const hasExtra = Boolean(
       extra?.unsupported
       || extra?.managedMeta
@@ -301,6 +312,8 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
   if (selection?.type !== 'route' || !id || !routeName) return null;
   const parentId = str(value.parentId, 64);
   const parentName = str(value.parentName, 40);
+  const taskEffortLevel = str(value.taskEffortLevel, 32);
+  const deferredEffort = str(value.deferredEffort, 32);
   return {
     selection: { type: 'route', id },
     routeName,
@@ -309,6 +322,9 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
     ...(value.isSourceRoute === true ? { isSourceRoute: true as const } : {}),
     autoSwitch: value.autoSwitch !== false,
     ...(value.pendingSwitch === true ? { pendingSwitch: true as const } : {}),
+    ...(value.taskEffort === true ? { taskEffort: true as const } : {}),
+    ...(value.taskEffort === true && taskEffortLevel ? { taskEffortLevel } : {}),
+    ...(value.pendingSwitch === true && deferredEffort ? { deferredEffort } : {}),
   };
 }
 
@@ -416,7 +432,7 @@ export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostMod
 export async function resolveHostModelGroup(
   maker: Pick<MakerTransport, 'resolveModelGroup'>,
   id: string,
-  context?: { hasImages?: boolean; effort?: string; fastMode?: boolean | 'ultrafast' },
+  context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' },
   location?: { agentDeviceId: string | null; sshHostId?: string },
   existingSession?: true,
 ): Promise<HostModelGroupResult | null> {
@@ -539,6 +555,7 @@ export function applyHostModelGroupResult(
   groupId: string,
   result: HostModelGroupResult | null,
   note: Record<string, unknown> | null,
+  options?: { taskEffort?: boolean; taskEffortLevel?: string },
 ): Promise<void> {
   if (!result) return Promise.resolve();
   if (result.decisionId) void maker.commitModelGroupDecision(result.decisionId).catch(() => undefined);
@@ -552,6 +569,8 @@ export function applyHostModelGroupResult(
         agentKind: route.agentKind, providerId: route.providerId, model: route.model,
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       },
+      ...(options?.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
+      ...(options?.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
     })).catch(() => undefined);
   }
   if (note) void maker.writeModelGroupRouteNote({ sessionId, note }).catch(() => undefined);

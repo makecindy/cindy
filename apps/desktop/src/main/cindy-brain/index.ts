@@ -488,6 +488,7 @@ import type { SupportedLocale } from '../../shared/locale.js';
 import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings } from '../deepLink.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
+import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
 import type { PreRunHookMissingPlugin } from '@cindy/maker-scheduler';
 import {
   assertGhostSkillProjectionStableOwner,
@@ -4277,6 +4278,31 @@ function nameWithin(lookup: Promise<string | undefined>, ms: number): Promise<st
       resolve(name);
     });
   });
+}
+
+/**
+ * 返回当前已登录账号的插件技能投影目标（投影目录 + 注册表已确认逻辑身份查找）；
+ * 账号切换中或插件管理器尚未就绪时返回 undefined。
+ */
+export function getActiveOwnerPluginSkillProjection(): PluginSkillProjectionRemapTarget | undefined {
+  if (isAppSessionBoundaryPending()) return undefined;
+  try {
+    const ownerScope = activeOwnerScopeKey();
+    const manager = getGhostManager();
+    return {
+      skillsRoot: path.join(ghostSkillPluginRoot(manager.approvalStateRoot()), 'skills'),
+      resolveStoragePart: (identity) => {
+        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) return null;
+        try {
+          return manager.resolveConfirmedSkillProjectionStoragePart(identity);
+        } catch {
+          return null;
+        }
+      },
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /**

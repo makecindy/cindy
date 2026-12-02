@@ -475,7 +475,8 @@ type TurnControlState = {
   /** 仅保存无用户正文的安全工具标签（短标识符或 ACP kind），供超时诊断使用。 */
   activeToolLabels: Map<string, string>;
   anonymousActiveTools: number;
-  pendingInteractionToolIds: Map<string, number>;
+  // The null bucket counts blocking requests with no associated tool.
+  pendingInteractionToolIds: Map<string | null, number>;
   gracefulStopState: SessionGracefulStopState;
   gracefulStopPromise: Promise<SessionGracefulStopResult> | null;
 };
@@ -2887,12 +2888,10 @@ export class Session {
     const control = this.turnControlState;
     if (!control || control.generation !== this.turnGeneration) return null;
     const toolUseId = request.toolUseId?.trim() || null;
-    if (toolUseId) {
-      control.pendingInteractionToolIds.set(
-        toolUseId,
-        (control.pendingInteractionToolIds.get(toolUseId) ?? 0) + 1,
-      );
-    }
+    control.pendingInteractionToolIds.set(
+      toolUseId,
+      (control.pendingInteractionToolIds.get(toolUseId) ?? 0) + 1,
+    );
     if (
       control.gracefulStopState === 'waiting-for-safe-point' &&
       this.isGracefulStopSafePoint(control)
@@ -2907,11 +2906,9 @@ export class Session {
   ): void {
     if (!observation || this.turnControlState !== observation.control) return;
     const { control, toolUseId } = observation;
-    if (toolUseId) {
-      const remaining = (control.pendingInteractionToolIds.get(toolUseId) ?? 0) - 1;
-      if (remaining > 0) control.pendingInteractionToolIds.set(toolUseId, remaining);
-      else control.pendingInteractionToolIds.delete(toolUseId);
-    }
+    const remaining = (control.pendingInteractionToolIds.get(toolUseId) ?? 0) - 1;
+    if (remaining > 0) control.pendingInteractionToolIds.set(toolUseId, remaining);
+    else control.pendingInteractionToolIds.delete(toolUseId);
   }
 
   private isGracefulStopSafePoint(control: TurnControlState): boolean {
