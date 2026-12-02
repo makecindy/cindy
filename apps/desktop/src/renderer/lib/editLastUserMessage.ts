@@ -52,6 +52,7 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import type { FileRef, PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentInputReference } from '../../shared/agentInputQueue';
+import { isEditableVisibleUserRow } from '../../shared/interruptedTurn';
 
 export interface CommitEditAndResendOptions {
   sessionId: string;
@@ -153,6 +154,8 @@ type LatestUserRow = {
   clientId: string;
   role: string;
   createdAt: number | string;
+  content?: unknown;
+  agentMeta?: unknown;
 };
 
 const rowTs = (v: number | string): number => (typeof v === 'number' ? v : Date.parse(v));
@@ -190,7 +193,7 @@ export async function fetchLatestUserMessageClientIdViaDb(
       ) {
         oldest = row;
       }
-      if (row.role !== 'user') continue;
+      if (!isEditableVisibleUserRow(row)) continue;
       if (
         !latestUser ||
         rowTs(row.createdAt) > rowTs(latestUser.createdAt) ||
