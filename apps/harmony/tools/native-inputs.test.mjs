@@ -15,7 +15,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     './nativeMedia': 'export let cleanStaging,pickFile,uploadFile,stageFilePreview,downloadFilePreview;',
     './dictation': 'export let dictation;',
     './sso': 'export function receiveWant(){}',
-    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid';export let buildLegacyAttachmentOssRef;"
+    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
   };
   const files = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeEntry.js',import.meta.url))],
     bundle:true, write:false, format:'esm', plugins:[{name:'native-input-test',setup(b) {

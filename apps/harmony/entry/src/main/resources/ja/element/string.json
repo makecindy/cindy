@@ -639,6 +639,15 @@
     {"name": "buddy_time_days", "value": "%d 日"},
     {"name": "buddy_time_weeks", "value": "%d 週間"},
     {"name": "buddy_time_months", "value": "%d か月"},
-    {"name": "buddy_time_years", "value": "%d 年"}
+    {"name": "buddy_time_years", "value": "%d 年"},
+    {"name": "guest_title", "value": "セッションを共有"},
+    {"name": "guest_join", "value": "参加"},
+    {"name": "guest_invitation", "value": "招待リンクまたは招待コード"},
+    {"name": "guest_open", "value": "セッションを開く"},
+    {"name": "feedback_guest_invalid", "value": "有効な招待リンクまたは招待コードを貼り付けてください。"},
+    {"name": "feedback_guest_closed", "value": "この共有セッションにはアクセスできません。"},
+    {"name": "feedback_guest_invite_unavailable", "value": "この招待は無効になっています。ホストに新しい招待を依頼してください。"},
+    {"name": "feedback_guest_invite_renew", "value": "以前の招待では再参加できません。ホストに新しい招待を依頼してください。"},
+    {"name": "feedback_guest_agent_net", "value": "この招待には Agent-Net が必要です。Agent-Net 対応の Cindy で開いてください。"}
   ]
 }

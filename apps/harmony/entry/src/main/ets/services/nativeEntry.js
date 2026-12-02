@@ -7,7 +7,7 @@ import { receiveWant } from './sso';
 import { cleanStaging, pickFile, uploadFile, stageFilePreview, downloadFilePreview } from './nativeMedia';
 import { dictation } from './dictation';
 import { readSession, saveSession, request, notificationPreferences } from './platform';
-import { deviceLinkApiBaseUrl } from './protocol.generated';
+import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl } from './protocol.generated';
 
 let ability, listener, queued, sequence = 0;
 function deliver(event) { if (listener) listener(event); else queued = event; }
@@ -15,6 +15,12 @@ export function launch(want, owner) {
   ability = owner;
   receiveWant(want.uri || '');
   const generation = ++sequence;
+  const invitation = want.uri?.startsWith('cindycn:') && parseSharedTaskInvitationIntent(want.uri);
+  if (invitation) { deliver({ invitation }); return; }
+  if (want.uri?.startsWith('cindycn:') && parseAgentNetSharingInvitation(want.uri, 'shared-task')) {
+    deliver({ agentNetInvitation: true });
+    return;
+  }
   const target = taskTarget(want.parameters);
   if (target) { deliver({ target }); return; }
   if (want.action !== 'ohos.want.action.sendData' && want.action !== 'ohos.want.action.sendMultipleData') return;
@@ -88,7 +94,11 @@ export function installInputs(workspace) {
       await saveSession(null, setting(owner));
     }
   };
-  lifecycle = active => active ? workspace.foreground() : workspace.cancelVoice();
+  lifecycle = active => {
+    workspace.guestTasks.setForeground(active);
+    if (active) workspace.foreground();
+    else workspace.cancelVoice();
+  };
   if (onRotation) { try { pushService.off('tokenUpdate', onRotation); } catch {} }
   onRotation = token => workspace.refreshPush(token);
   try { pushService.on('tokenUpdate', ability, onRotation); } catch {}

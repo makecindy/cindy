@@ -166,6 +166,11 @@
     {
       "name": "feedback_device_name_receipt",
       "value": "Couldn’t confirm the new name of this device."
-    }
+    },
+    {"name": "feedback_guest_invalid", "value": "Paste a valid invitation link or code."},
+    {"name": "feedback_guest_closed", "value": "This task is no longer shared with you."},
+    {"name": "feedback_guest_invite_unavailable", "value": "This invitation is invalid or has expired. Ask the host for a new invitation."},
+    {"name": "feedback_guest_invite_renew", "value": "This old invitation cannot be used to rejoin. Ask the host for a new invitation."},
+    {"name": "feedback_guest_agent_net", "value": "This invitation requires Agent-Net. Open it in a Cindy client that supports Agent-Net."}
   ]
 }

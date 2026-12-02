@@ -17,4 +17,10 @@ for (const [name, source] of files) {
   assert.ok(bytes.equals(readFileSync(source)), `Unexpected contents of ${name}`);
 }
 const manifest = JSON.parse(execFileSync('unzip', ['-p', hap, 'module.json'], { encoding: 'utf8' }));
+// The platform inserts the slash between host and path while matching a browsable Want.
+const entry = manifest.module.abilities.find(ability => ability.name === 'EntryAbility');
+const invitation = entry?.skills?.some(skill => skill.actions?.includes('ohos.want.action.viewData') &&
+  skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri =>
+    uri.scheme === 'cindycn' && uri.host === 'shared-task' && uri.path === 'join'));
+assert.ok(invitation, 'The installed entry ability must accept cindycn://shared-task/join');
 console.log(`${manifest.app.bundleName} ${manifest.app.versionName}: verified ${files.length} packaged resources`);

@@ -10,6 +10,7 @@ import { common } from '@kit.AbilityKit';
 import { followSystemLanguage, refreshBubble } from '../services/interfacePreferences';
 import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
+import { SharedGuestPage } from './SharedGuestPage';
 import { GroupProfilePage } from './GroupProfilePage';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { RoomConversation } from './RoomConversation';
@@ -218,11 +219,16 @@ struct Index {
     this.historySource.replace(state.messages);
     if (state.device !== this.view.device || switched) this.creating = false;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
+      // Restoring the last home computer can finish after an external invitation opens.
+      const keepAccountPage = !!state.account && state.account === this.view.account &&
+        this.panel === 'shared-guest';
       this.taskQuery = ''; this.searchHit = ''; this.searchIds = []; this.linkedFile = undefined;
       this.sessionPanel = undefined; this.menuUsage = undefined; this.childPanel = ''; this.parentPanel = '';
       this.dismissPalette(); this.sharingRows = false; this.selectedRows = [];
       this.renameGeneration++; this.suggesting = false;
-      this.drawerOpen = false; this.panel = ''; this.closePreview(); this.inputOpen = false; this.manualInputHeight = undefined; this.actionRow = undefined; this.cardIndex = 0; this.historyPosition.pin(); this.engine = ''; this.engineOptions = []; this.choices = [];
+      this.drawerOpen = false;
+      if (!keepAccountPage) this.panel = '';
+      this.closePreview(); this.inputOpen = false; this.manualInputHeight = undefined; this.actionRow = undefined; this.cardIndex = 0; this.historyPosition.pin(); this.engine = ''; this.engineOptions = []; this.choices = [];
       this.folders = { path: '', parent: '', rows: [] }; this.project = ''; this.renaming = '';
       this.resetEditorSelection();
     }
@@ -270,7 +276,9 @@ struct Index {
       if (kept.length !== this.selectedRows.length) this.selectedRows = kept;
     }
     if (!state.linked || (this.paletteText && state.draft !== this.paletteText)) this.dismissPalette();
+    const incoming=!!state.account && !!this.workspace.invitation && (!this.view.account || this.view.invitationRevision!==state.invitationRevision);
     this.view = state;
+    if(incoming) this.panel='shared-guest';
     if (searchChanged && this.taskSearchOpen && this.taskQuery.trim()) {
       const ids = this.workspace.searchTask(this.taskQuery);
       this.searchIds = ids; if (!ids.includes(this.searchHit)) this.searchHit = ids[0] || '';
@@ -378,6 +386,7 @@ struct Index {
         if (this.sharePicker()) next.push('share');
         if (this.panel === 'settings' || this.panel === 'device-name') next.push('settings');
         if (this.panel === 'device-name') next.push('device-name');
+        if(this.panel==='shared-guest')next.push(this.panel);
         if (this.view.task && ['task-files', 'task-desktop'].includes(this.panel)) next.push(this.panel);
         if (this.selectedFile) next.push('preview');
       }
@@ -1526,7 +1535,7 @@ struct Index {
     else this.panel = '';
   }
 
-  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name' && this.panel !== 'task-files' && this.panel !== 'task-desktop'; }
+  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name' && this.panel !== 'task-files' && this.panel !== 'task-desktop' && this.panel !== 'shared-guest'; }
   private sharePicker(): boolean { return !!this.view.shareLabel && this.pickingShareTarget; }
 
   private openRename(): void {
@@ -1831,6 +1840,7 @@ struct Index {
       OptionRow({ label: $r('app.string.select_host'), value: this.scope ? this.hostName(this.scope) : $r('app.string.all_hosts'), action: () => {
         this.drawerOpen = false; this.panel = 'hosts';
       }, control: 'scope' })
+      OptionRow({label:$r('app.string.guest_title'),value:'',action:()=>{this.drawerOpen=false;this.panel='shared-guest';},control:'drawer-shared'})
       OptionRow({ label: $r('app.string.settings'), value: '', action: () => { this.drawerOpen = false; this.notice = ''; this.panel = 'settings'; }, control: 'settings' })
       Blank().layoutWeight(1)
       OptionRow({ label: $r('app.string.sign_out'), value: '', action: () => { this.drawerOpen = false; this.confirmLogout(); }, control: 'drawer-logout' })
@@ -2777,6 +2787,8 @@ struct Index {
       NavDestination() { this.cloudConversation() }
         .title(this.cloudTitle(), { backgroundColor: $r('app.color.canvas') }).menus(this.groupMenu())
         .onBackPressed(() => this.onBackPress())
+    } else if (page === 'shared-guest') {
+      SharedGuestPage({workspace:this.workspace, revision:this.view.guestRevision || 0, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
     } else if (page === 'task-files') {
       TaskFilesPage({ workspace: this.workspace, initial: this.linkedFile, rootTitle: this.view.taskDirectory?.split(/[\\/]/).filter((name: string) => !!name).pop() || '',
         locale: this.interfaceLocale, close: () => this.closePanel() })

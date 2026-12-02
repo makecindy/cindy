@@ -639,6 +639,15 @@
     {"name": "buddy_time_days", "value": "%d 日"},
     {"name": "buddy_time_weeks", "value": "%d 週"},
     {"name": "buddy_time_months", "value": "%d 月"},
-    {"name": "buddy_time_years", "value": "%d 年"}
+    {"name": "buddy_time_years", "value": "%d 年"},
+    {"name": "guest_title", "value": "共事"},
+    {"name": "guest_join", "value": "入"},
+    {"name": "guest_invitation", "value": "邀请链接或邀请码"},
+    {"name": "guest_open", "value": "启差事"},
+    {"name": "feedback_guest_invalid", "value": "请粘贴有效之邀请链接或邀请码"},
+    {"name": "feedback_guest_closed", "value": "君已不能访问此共事。"},
+    {"name": "feedback_guest_invite_unavailable", "value": "邀请无效或已失效，请向房主索新邀请"},
+    {"name": "feedback_guest_invite_renew", "value": "旧邀请不能再入，请向房主索新邀请"},
+    {"name": "feedback_guest_agent_net", "value": "此邀須用 Agent-Net，請以可用 Agent-Net 之 Cindy 啟之。"}
   ]
 }

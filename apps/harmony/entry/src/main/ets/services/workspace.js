@@ -1,3 +1,6 @@
+import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
+import { GuestTasks } from './guestTasks';
+import { SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { TaskAnswerCards } from './richCards';
 import { queueProjection } from './taskInputActions';
@@ -19,7 +22,7 @@ import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { consumeRemoteSessionSync, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, PROTOCOL_VERSION, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
+import { consumeRemoteSessionSync, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
@@ -40,6 +43,7 @@ export class Workspace {
     this.taskHome = taskHome;
     this.home = taskHome ? new HomeDevices(this) : null;
     this.openWork = new Set();
+    this.guestTasks = new GuestTasks(this);
     this.textStream = new TaskTextStream();
     this.promptMemory = new Map();
     this.promptVisible = true;
@@ -439,7 +443,7 @@ export class Workspace {
     this.client?.stop();
     const client = new DeviceLinkClient({
       getWsUrl: () => relayUrl, getToken: () => this.token(), createWebSocket: createSocket,
-      getHello: () => ({ deviceName: 'Cindy HarmonyOS', platform: 'harmonyos', app: 'cindy', appVersion: '0.1.0', remoteControlEnabled: false, busy: false }),
+      getHello: () => ({ deviceName: 'Cindy HarmonyOS', platform: 'harmonyos', capabilities:[SHARED_TASK_CAPABILITY], app: 'cindy', appVersion: '0.1.0', remoteControlEnabled: false, busy: false }),
       logger: { debug() {}, info() {}, warn() {}, error() {} }
     });
     this.client = client;
@@ -470,12 +474,14 @@ export class Workspace {
       this.cancelVoice();
       this.cancelTransfer();
       this.discardFailed();
+      if(status!=='online' && this.guestTasks.active) { this.guestTasks.lost(); }
       this.show({ relay: status, linked: false, cards: [], running: false, activity: '', paused: false });
       if (status === 'online') this.recover().catch(e => { if (this.client === client) this.report(e); });
     });
     client.onFrame(env => {
       if (client !== this.client || !env.src) return;
       if (env.kind === 'link-close') {
+        if(this.guestTasks.active?.peer===env.src) {this.guestTasks.lost();}
         this.home?.drop(env.src);
         if (this.home) this.show({});
         if (['revoked', 'toggle-off'].includes(env.payload?.reason)) {
@@ -493,6 +499,7 @@ export class Workspace {
       }
       if (env.kind !== 'push') return;
       const { channel, payload } = env.payload || {};
+      this.guestTasks.changed(env.src,channel,payload);
       this.home?.push(env.src, channel, payload);
       if (env.src !== this.state.device) return;
       if (this.state.task && this.state.linked && payload?.sessionId === this.state.task) this.push(channel, payload);
@@ -642,7 +649,7 @@ export class Workspace {
       return;
     }
     try {
-      const accepted = await this.client.openLink(id, { controllerName: 'Cindy HarmonyOS', protocolVersion: PROTOCOL_VERSION, appVersion: '0.1.0', capabilities: [] });
+      const accepted = await openControllerLink(this.client, id);
       this.guard(version);
       this.peerHistory = accepted?.capabilities?.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1);
     } catch (error) {
@@ -1034,7 +1041,7 @@ export class Workspace {
         projectMark((ch, args) => this.invoke(ch, args, version), projectKey, this.session?.id)
           .then(mark => { if (this.version === version && this.state.task === id) this.show({ taskMark: mark }); }).catch(() => {});
       }
-      if (subscribe) await this.invoke('device-link:subscribe', [{ topics: ['session:' + id], controllerName: 'Cindy HarmonyOS', capabilities: [] }], version);
+      if (subscribe) await this.invoke('device-link:subscribe', [{ topics: ['session:' + id], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES }], version);
       const tick = this.runtimeTick;
       await Promise.all([
         this.history(version, false, true), this.refreshCards(version),
@@ -1877,6 +1884,12 @@ export class Workspace {
 
   }
   external(event) {
+    if (event.agentNetInvitation) { this.report(feedbackError('guest_agent_net')); return; }
+    if(event.invitation) {
+      if(event.invitation.server!==sharedTaskInvitationServer(deviceLinkApiBaseUrl)) { this.report(feedbackError('guest_invalid')); return; }
+      this.invitation=event.invitation.invitation;
+      this.show({invitationRevision:(this.state.invitationRevision||0)+1}); return;
+    }
     if (event.error) { this.show({ error: event.error }); return; }
     if (event.share) {
       this.share = event.share;
@@ -2409,6 +2422,7 @@ export class Workspace {
     this.native?.invalidateExternal?.();
     this.share = null;
     this.notification = null;
+    this.guestTasks.close(); this.invitation=undefined;
     this.authEpoch++;
     this.nameRevision++; this.renamingSelf = undefined;
     this.companions = null;

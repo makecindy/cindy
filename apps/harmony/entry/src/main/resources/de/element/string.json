@@ -639,6 +639,15 @@
     {"name": "buddy_time_days", "value": "%d T"},
     {"name": "buddy_time_weeks", "value": "%d Wo."},
     {"name": "buddy_time_months", "value": "%d Mon."},
-    {"name": "buddy_time_years", "value": "%d J."}
+    {"name": "buddy_time_years", "value": "%d J."},
+    {"name": "guest_title", "value": "Aufgabe teilen"},
+    {"name": "guest_join", "value": "Beitreten"},
+    {"name": "guest_invitation", "value": "Einladungslink oder -code"},
+    {"name": "guest_open", "value": "Aufgabe öffnen"},
+    {"name": "feedback_guest_invalid", "value": "Füge einen gültigen Einladungslink oder Code ein."},
+    {"name": "feedback_guest_closed", "value": "Diese Aufgabe wird nicht mehr mit dir geteilt."},
+    {"name": "feedback_guest_invite_unavailable", "value": "Diese Einladung ist ungültig oder nicht mehr gültig. Bitte den Host um eine neue Einladung."},
+    {"name": "feedback_guest_invite_renew", "value": "Mit dieser alten Einladung kannst du nicht erneut beitreten. Bitte den Host um eine neue Einladung."},
+    {"name": "feedback_guest_agent_net", "value": "Diese Einladung benötigt Agent-Net. Öffne sie in einem Cindy-Client mit Agent-Net-Unterstützung."}
   ]
 }

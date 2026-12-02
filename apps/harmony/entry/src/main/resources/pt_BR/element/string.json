@@ -639,6 +639,15 @@
     {"name": "buddy_time_days", "value": "%d d"},
     {"name": "buddy_time_weeks", "value": "%d sem"},
     {"name": "buddy_time_months", "value": "%d mês"},
-    {"name": "buddy_time_years", "value": "%d ano"}
+    {"name": "buddy_time_years", "value": "%d ano"},
+    {"name": "guest_title", "value": "Compartilhar tarefa"},
+    {"name": "guest_join", "value": "Entrar"},
+    {"name": "guest_invitation", "value": "Link ou código de convite"},
+    {"name": "guest_open", "value": "Abrir tarefa"},
+    {"name": "feedback_guest_invalid", "value": "Cole um link ou código de convite válido."},
+    {"name": "feedback_guest_closed", "value": "Esta tarefa não está mais compartilhada com você."},
+    {"name": "feedback_guest_invite_unavailable", "value": "Este convite é inválido ou não é mais válido. Peça um novo convite ao anfitrião."},
+    {"name": "feedback_guest_invite_renew", "value": "Este convite antigo não pode ser usado para voltar a participar. Peça um novo convite ao anfitrião."},
+    {"name": "feedback_guest_agent_net", "value": "Este convite requer o Agent-Net. Abra-o em um cliente Cindy compatível com o Agent-Net."}
   ]
 }

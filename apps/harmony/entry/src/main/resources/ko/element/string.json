@@ -639,6 +639,15 @@
     {"name": "buddy_time_days", "value": "%d일"},
     {"name": "buddy_time_weeks", "value": "%d주"},
     {"name": "buddy_time_months", "value": "%d개월"},
-    {"name": "buddy_time_years", "value": "%d년"}
+    {"name": "buddy_time_years", "value": "%d년"},
+    {"name": "guest_title", "value": "세션 공유"},
+    {"name": "guest_join", "value": "참여"},
+    {"name": "guest_invitation", "value": "초대 링크 또는 초대 코드"},
+    {"name": "guest_open", "value": "세션 열기"},
+    {"name": "feedback_guest_invalid", "value": "유효한 초대 링크 또는 초대 코드를 붙여넣으세요."},
+    {"name": "feedback_guest_closed", "value": "이 공유 세션에 더 이상 접근할 수 없습니다."},
+    {"name": "feedback_guest_invite_unavailable", "value": "유효하지 않거나 만료된 초대입니다. 호스트에게 새 초대를 요청하세요."},
+    {"name": "feedback_guest_invite_renew", "value": "이전 초대로는 다시 참여할 수 없습니다. 호스트에게 새 초대를 요청하세요."},
+    {"name": "feedback_guest_agent_net", "value": "이 초대에는 Agent-Net이 필요합니다. Agent-Net을 지원하는 Cindy에서 여세요."}
   ]
 }

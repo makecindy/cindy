@@ -639,6 +639,15 @@
     {"name": "buddy_time_days", "value": "%d j"},
     {"name": "buddy_time_weeks", "value": "%d sem."},
     {"name": "buddy_time_months", "value": "%d mois"},
-    {"name": "buddy_time_years", "value": "%d a"}
+    {"name": "buddy_time_years", "value": "%d a"},
+    {"name": "guest_title", "value": "Partager la tâche"},
+    {"name": "guest_join", "value": "Rejoindre"},
+    {"name": "guest_invitation", "value": "Lien ou code d'invitation"},
+    {"name": "guest_open", "value": "Ouvrir la tâche"},
+    {"name": "feedback_guest_invalid", "value": "Collez un lien ou un code d'invitation valide."},
+    {"name": "feedback_guest_closed", "value": "Cette tâche n'est plus partagée avec vous."},
+    {"name": "feedback_guest_invite_unavailable", "value": "Cette invitation est invalide ou n'est plus valable. Demandez une nouvelle invitation à l'hôte."},
+    {"name": "feedback_guest_invite_renew", "value": "Cette ancienne invitation ne permet pas de rejoindre à nouveau la tâche. Demandez une nouvelle invitation à l'hôte."},
+    {"name": "feedback_guest_agent_net", "value": "Cette invitation nécessite Agent-Net. Ouvrez-la dans une version de Cindy compatible avec Agent-Net."}
   ]
 }

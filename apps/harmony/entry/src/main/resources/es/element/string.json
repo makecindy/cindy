@@ -639,6 +639,15 @@
     {"name": "buddy_time_days", "value": "%d d"},
     {"name": "buddy_time_weeks", "value": "%d sem."},
     {"name": "buddy_time_months", "value": "%d m."},
-    {"name": "buddy_time_years", "value": "%d a."}
+    {"name": "buddy_time_years", "value": "%d a."},
+    {"name": "guest_title", "value": "Compartir tarea"},
+    {"name": "guest_join", "value": "Unirse"},
+    {"name": "guest_invitation", "value": "Enlace o código de invitación"},
+    {"name": "guest_open", "value": "Abrir tarea"},
+    {"name": "feedback_guest_invalid", "value": "Pega un enlace o código de invitación válido."},
+    {"name": "feedback_guest_closed", "value": "Esta tarea ya no se comparte contigo."},
+    {"name": "feedback_guest_invite_unavailable", "value": "Esta invitación no es válida o ha caducado. Pídele al anfitrión una nueva invitación."},
+    {"name": "feedback_guest_invite_renew", "value": "Esta antigua invitación no se puede utilizar para volver a unirse. Pídele al anfitrión una nueva invitación."},
+    {"name": "feedback_guest_agent_net", "value": "Esta invitación requiere Agent-Net. Ábrela en un cliente de Cindy compatible con Agent-Net."}
   ]
 }

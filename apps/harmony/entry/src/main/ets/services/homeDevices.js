@@ -1,7 +1,8 @@
+import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
 // The homepage can read several peers. Navigation and every mutation still use
 // Workspace's selected peer and version. Each subscription owns its own rows.
-import { HomeDeviceSyncLimiter, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, PROTOCOL_VERSION } from './protocol.generated';
+import { HomeDeviceSyncLimiter, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns } from './protocol.generated';
 import { hostGroups, hostGroupHistory } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
@@ -90,7 +91,7 @@ export class HomeDevices {
       peer.deltas = new Map();
       peer.activity = new Map();
       if (!peer.opened) {
-        const accepted = await peer.client.openLink(id, { controllerName: 'Cindy HarmonyOS', protocolVersion: PROTOCOL_VERSION, appVersion: '0.1.0', capabilities: [] });
+        const accepted = await openControllerLink(peer.client, id);
         // A scope change can overtake the handshake. A replacement reader owns
         // its link, otherwise release the late handshake immediately.
         if (this.peers.get(id) !== peer && !this.peers.has(id)) peer.client.closeLink(id, 'user');
@@ -99,7 +100,7 @@ export class HomeDevices {
         peer.opened = true;
       }
       if (!peer.subscribed) {
-        await optional('device-link:subscribe', [{ topics: ['sessions'], controllerName: 'Cindy HarmonyOS', capabilities: [] }]);
+        await optional('device-link:subscribe', [{ topics: ['sessions'], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES }]);
         peer.subscribed = true;
       }
       const count = limit || peer.limit;

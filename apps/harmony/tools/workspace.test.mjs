@@ -2487,3 +2487,108 @@ test('read the voice dictionary from its Host and reject a late reply after swit
   assert.deepEqual(await app.voiceDictionary(), { rows:[], available:false });
   assert.equal(saved.size,1);
 });
+
+// Tier 2. A guest invite must use the shared peer from admission through history and
+// sends. A generic session test would permit sending this message to the physical computer.
+test('admit an invited guest, read and send on its scoped link, then clear access on revocation', async t => {
+  t.after(()=>{ delete globalThis.harmonyPorts; });
+  const token='a'.repeat(43), log=[], messages=[];
+  let joinError;
+  const entry={sharedTaskId:'shared-1',sessionId:'guest-task',ownerAccountId:'other-account',hostDeviceId:'fixture-host',title:'Fixture',revision:1,sessionSource:null};
+  const app=await roomFixture('guest-parity',async(url,body,auth)=>{
+    assert.equal(auth,'test-only');log.push(url);
+    if(url.endsWith('/join')){
+      assert.equal(body.invitation,token);
+      if(joinError) throw joinError;
+      return {sharedTaskId:entry.sharedTaskId,memberId:'guest',status:'joined',created:true};
+    }
+    return {sharedTasks:[entry]};
+  });
+  const opened=[],closed=[];let denied=false;
+  // The real Desktop rejects a scoped link with "revoked" when only the relay hello advertised sharing.
+  app.client={hasServerCapability:()=>true,openLink:async (p,hello)=>{
+      assert.ok(hello.protocolVersion);assert.ok(hello.controllerName);
+      assert.ok(hello.capabilities.includes('shared-task-v2'),'guest link must advertise shared tasks');
+      opened.push(p);
+    },closeLink:p=>{closed.push(p);},
+    async invoke(peer,{channel,args},_timeout,{beforeDispatch}){
+      beforeDispatch();assert.equal(opened[0],peer);assert.notEqual(peer,entry.hostDeviceId);
+      if(denied)return {ok:false,error:{code:'IPC_ERROR',message:'[PERMISSION_DENIED] fixture'}};
+      if(channel==='local-db:sessions:get')return {ok:true,result:{id:entry.sessionId,source:null,agentKind:'codex'}};
+      if(channel==='device-link:subscribe'){
+        assert.deepEqual(args[0].topics,['session:'+entry.sessionId]);
+        assert.ok(args[0].capabilities.includes('shared-task-v2'));
+        return {ok:true,result:{}};
+      }
+      if(channel==='local-db:messages:list'){
+        if(args[1].limit>32)return {ok:false,error:{code:'PAYLOAD_TOO_LARGE'}};
+        const start=args[1].before?messages.findIndex(m=>m.id===args[1].before)+1:0;
+        return {ok:true,result:messages.slice(start,start+args[1].limit)};
+      }
+      assert.equal(channel,'maker:input:enqueue');assert.equal(args[0],entry.sessionId);
+      // Desktop validates the enqueue envelope before stamping its own trusted runtime settings.
+      assert.deepEqual(args[1].createOpts,{agentKind:'codex'});
+      messages.push({id:'message',sessionId:entry.sessionId,content:args[1].text,role:'user',createdAt:new Date().toISOString()});
+      return {ok:true,result:{}};
+    }};
+  const guest=app.guestTasks;
+  await assert.rejects(guest.join('https://foreign.invalid/shared-task/join#'+token));
+  const nativeOnly = {v:2,kind:'shared-task',invitation:'A'.repeat(43),networkId:'test',rootPublicKey:'A'.repeat(43),
+    resourceId:'project',hostDeviceId:'fixture-host',region:'cn'};
+  const nativeUrl='https://fixture.invalid/api/agent-net/shared-task/join#an2.'+Buffer.from(JSON.stringify(nativeOnly)).toString('base64url');
+  await assert.rejects(guest.join(nativeUrl), error=>error.feedbackKey==='guest_agent_net');
+  assert.equal(log.length,0);
+  // A real closed invitation returned HTTP 404 with no actionable message. A service
+  // outage must remain distinguishable from an invitation the owner needs to replace.
+  for (const [failure, expected] of [
+    [{ httpStatus: 404 }, 'guest_invite_unavailable'],
+    [{ httpStatus: 403, code: 'PERMISSION_DENIED' }, 'guest_invite_renew'],
+    [{ httpStatus: 503 }, undefined],
+  ]) {
+    joinError = Object.assign(new Error('Join request failed'), failure);
+    await assert.rejects(guest.join(token), error => expected ? error.feedbackKey === expected : error === joinError);
+  }
+  joinError = undefined;
+  assert.equal(await guest.join(token),entry.sharedTaskId);
+  assert.deepEqual(await guest.list(),[{id:entry.sharedTaskId,title:entry.title}]);
+  assert.equal((await guest.open(entry.sharedTaskId)).rows.length,0);
+  await guest.send('hello fixture');
+  assert.equal((await guest.history()).rows[0].title,'hello fixture');
+  for(let i=0;i<34;i++)messages.unshift({id:'page-'+i,sessionId:entry.sessionId,role:'assistant',content:'Message '+i,createdAt:new Date(100000+i).toISOString()});
+  const latest=await guest.history(), earlier=await guest.history(latest.before);
+  assert.equal(latest.rows.length,30);assert.equal(earlier.rows.length,5);assert.equal(earlier.before,'');
+  assert.equal(new Set([...earlier.rows,...latest.rows].map(r=>r.id)).size,35);
+  guest.changed(opened[0],'local-db:messages:created',{sessionId:'other'});
+  guest.changed(opened[0],'local-db:messages:created',{sessionId:entry.sessionId});
+  await until(()=>app.state.guestRevision===1);
+  denied=true;
+  await assert.rejects(guest.history());
+  assert.equal(app.state.guestLost,1);
+  assert.deepEqual(closed,opened);
+  await assert.rejects(guest.send('late'));
+
+  // A relay may drop the revoke frame. With the guest idle on the open page,
+  // only a current, authoritative membership read may dismiss that page.
+  denied=false;
+  const checks=[];
+  guest.api.get=id=>new Promise((resolve,reject)=>{
+    assert.equal(id,entry.sharedTaskId);
+    checks.push({resolve,reject});
+  });
+  t.after(()=>guest.close());
+  await guest.open(entry.sharedTaskId);
+  assert.equal(checks.length,1,'a foreground guest must watch its membership');
+  guest.setForeground(false);
+  const gone=Object.assign(new Error('Membership removed'),{httpStatus:404,code:'NOT_FOUND'});
+  checks[0].reject(gone);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(app.state.guestLost,1);
+  guest.setForeground(true);
+  guest.setForeground(true);
+  assert.equal(checks.length,2);
+  checks[1].reject(gone);
+  await until(()=>app.state.guestLost===2);
+  assert.equal(guest.active,undefined);
+  assert.deepEqual(closed,opened);
+  await assert.rejects(guest.send('after removal'));
+});

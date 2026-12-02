@@ -2383,6 +2383,10 @@
     {
       "name": "buddy_time_years",
       "value": "%d 年"
-    }
+    },
+    {"name": "guest_title", "value": "共享任务"},
+    {"name": "guest_join", "value": "加入"},
+    {"name": "guest_invitation", "value": "邀请链接或邀请码"},
+    {"name": "guest_open", "value": "打开任务"}
   ]
 }

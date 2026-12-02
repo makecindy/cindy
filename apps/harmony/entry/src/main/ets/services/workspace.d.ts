@@ -43,7 +43,8 @@ export interface DesktopViewer {
   input(events: DesktopInput[]): Promise<void>; frame(): Promise<string>; stop(): Promise<void>;
 }
 export interface ProjectMark { image?: string; letters?: string }
-export interface ViewState { goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
+export interface GuestPage {title:string; rows:Row[]; before?:string}
+export interface ViewState {invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
@@ -58,6 +59,8 @@ export interface ViewState { goalTitle?:string; goalStatus?:string; collabActive
 export interface VoiceTerm { key: string; text: string; aliases: string[] }
 export interface DictionaryView { rows: VoiceTerm[]; available: boolean }
 export class Workspace {
+  invitation?:string;
+  guestTasks:{list():Promise<Row[]>;join(input:string):Promise<string>;open(id:string):Promise<GuestPage>;history(before?:string):Promise<GuestPage>;send(text:string):Promise<void>;close():void};
   refreshHome():Promise<void>;
   voiceDictionary(): Promise<DictionaryView>;
   loadComposerModel(): void;

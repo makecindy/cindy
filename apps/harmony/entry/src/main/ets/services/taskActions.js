@@ -1,9 +1,10 @@
+import { openControllerLink } from './controllerLink';
 import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJIS, parseHostProjectAliasesSnapshot,
   taskTagNameKey, zhTagNames, enTagNames, readOrcaCollabPolicy, isTeammateProjectPath, projectAliasComparisonKey, resolveProjectIcon, resolveProjectDirectories, parseProjectDirectories, validProjectIcon,
   buildTaskDeepLink, SHARED_TASK_HOST_CHANNEL, patchSessionWithDeleteTarget, buildSharedTaskInvitationLink, deviceLinkApiBaseUrl, isSharedTaskPeer,
   parseOrcaWorkerRoles, sessionPrUrl, parseSessionPrUrl, prNumberLabel, groupUsageCostRows, normalizeUsageCostRows, createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH,
   resolveSessionTotalMoney, normalizeRemoteMoney, formatRemoteMoney, summarizeContextUsage, readSessionMenuAccountUsage, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './protocol.generated';
-import { PROTOCOL_VERSION, TASK_TAG_COLORS, canUseLocalCodexRateLimitControl, summarizeCodexRateLimitReset, parseOrcaTeamWorkers,
+import { TASK_TAG_COLORS, canUseLocalCodexRateLimitControl, summarizeCodexRateLimitReset, parseOrcaTeamWorkers,
   ORCA_EXECUTION_DEVICES_CHANNEL } from './protocol.generated';
 import { TaskInputActions } from './taskInputActions';
 import { homeTask } from './homeList';
@@ -297,7 +298,7 @@ export class TaskActions extends TaskInputActions {
     };
     guard();
     if (!ws.home?.peers.get(device)?.opened) {
-      await client.openLink(device,{controllerName:'Cindy HarmonyOS',protocolVersion:PROTOCOL_VERSION,appVersion:'0.1.0',capabilities:[]});
+      await openControllerLink(client, device);
       guard();
     }
     return ws.requestHost(client,device,channel,args,guard);

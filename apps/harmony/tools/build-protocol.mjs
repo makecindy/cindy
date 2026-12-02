@@ -19,7 +19,14 @@ const bundle = await build({
       export { summarizeContextUsage, summarizeAccountRateLimits } from './packages/maker-shared/src/sessionControls.ts';
       export { patchSessionWithDeleteTarget } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { SHARED_TASK_HOST_CHANNEL } from './packages/device-link/src/sharedTaskApi.ts';
-      export { buildSharedTaskInvitationLink } from './packages/device-link/src/sharedTaskInvitation.ts';
+      export { sharedTaskErrorKey } from './apps/mobile/src/device-link/sharedTaskCompatibility.ts';
+      export { filterCindyMakeSharedTasks, isCindyMakeSource } from './packages/maker-shared/src/cindyMakeFeature.ts';
+      export { SHARED_TASK_CAPABILITY } from './packages/device-link/src/sharedTask.ts';
+      export { createSharedTaskApi } from './packages/device-link/src/sharedTaskApi.ts';
+      export { startSharedTaskAccessWatch } from './packages/device-link/src/sharedTaskAccessWatch.ts';
+      export { sharedTaskHostPeer } from './packages/device-link/src/sharedTaskPeer.ts';
+      export { parseAgentNetSharingInvitation } from './packages/agent-net/src/sharingInvitation.ts';
+      export { parseSharedTaskInvitationIntent, parseSharedTaskInvitation, sharedTaskInvitationServer, sharedTaskAccountName, buildSharedTaskInvitationLink } from './packages/device-link/src/sharedTaskInvitation.ts';
       export { readOrcaCollabPolicy } from './packages/maker-shared/src/orcaTeam.ts';
       export { isTeammateProjectPath } from './packages/maker-shared/src/teammateProject.ts';
       export { textComposerDocument, composerDocumentFromSerializedMessage, composerDocumentProjectedText, reconcileComposerProjectedText, serializeComposerDocument } from './apps/mobile/src/session/composerDocument.ts';
@@ -110,6 +117,7 @@ const bundle = await build({
       export { resolveProviderSvgColorScheme } from './apps/mobile/src/session/resolveProviderSvgColorScheme.ts';
       export { PROTOCOL_VERSION, providerPickerListArgs } from './packages/device-link/src/protocol.ts';
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
+      export { dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
       export { sniffMediaMime } from './apps/desktop/src/main/cindy-media/sniffMediaMime.ts';
       export { classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
@@ -121,14 +129,22 @@ const bundle = await build({
       export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl } from './config/endpoint.json';
     `,
   },
-  banner: { js: "import systemDateTime from '@ohos.systemDateTime'; const harmonyNow = () => systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE);" },
-  define: { 'performance.now': 'harmonyNow' },
+  // ArkTS supplies URL through a native module. The portable invitation parser also
+  // runs in the JS service layer, outside the WebView's browser globals.
+  banner: { js: "import systemDateTime from '@ohos.systemDateTime'; import harmonyUrl from '@ohos.url'; " +
+    "const harmonyNow = () => systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE); " +
+    "const harmonyURL = harmonyUrl.URL; const harmonySearchParams = harmonyUrl.URLParams;" },
+  define: { 'performance.now': 'harmonyNow', URL: 'harmonyURL', URLSearchParams: 'harmonySearchParams', '__DEV__': 'false' },
   metafile: true, bundle: true, format: 'esm', target: 'es2021',
   nodePaths: [fileURLToPath(new URL('node_modules', import.meta.url))],
   outfile: 'apps/harmony/entry/src/main/ets/services/protocol.generated.js',
   plugins: [{
     name: 'cindy-workspace',
     setup(b) {
+      // The controller only needs the platform-neutral wire constants. The native
+      // app has its own diagnostics and audio ports, and does not ship React Native.
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) =>
+        importer.endsWith('/agent-net/src/portableBytes.ts') ? {path:resolve(root,'packages/device-link/src/selfHostedRelayAuth.ts')} : undefined);
       b.onResolve({filter: /^@cindy\//}, ({path}) => {
         const [, name, ...subpath] = path.split('/');
         const dir = resolve(root, 'packages', name);

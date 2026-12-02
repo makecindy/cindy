@@ -639,6 +639,15 @@
     {"name": "buddy_time_days", "value": "%d 天"},
     {"name": "buddy_time_weeks", "value": "%d 週"},
     {"name": "buddy_time_months", "value": "%d 個月"},
-    {"name": "buddy_time_years", "value": "%d 年"}
+    {"name": "buddy_time_years", "value": "%d 年"},
+    {"name": "guest_title", "value": "共享任務"},
+    {"name": "guest_join", "value": "加入"},
+    {"name": "guest_invitation", "value": "邀請連結或邀請碼"},
+    {"name": "guest_open", "value": "開啟任務"},
+    {"name": "feedback_guest_invalid", "value": "請貼上有效的邀請連結或邀請碼"},
+    {"name": "feedback_guest_closed", "value": "你已無法存取此共享任務。"},
+    {"name": "feedback_guest_invite_unavailable", "value": "邀請無效或已失效，請向房主取得新邀請"},
+    {"name": "feedback_guest_invite_renew", "value": "舊邀請無法再次加入，請向房主取得新邀請"},
+    {"name": "feedback_guest_agent_net", "value": "此邀請需要 Agent-Net。請在支援 Agent-Net 的 Cindy 用戶端開啟。"}
   ]
 }

@@ -2383,6 +2383,10 @@
     {
       "name": "buddy_time_years",
       "value": "%d yr"
-    }
+    },
+    {"name": "guest_title", "value": "Share Task"},
+    {"name": "guest_join", "value": "Join"},
+    {"name": "guest_invitation", "value": "Invitation link or code"},
+    {"name": "guest_open", "value": "Open Task"}
   ]
 }
