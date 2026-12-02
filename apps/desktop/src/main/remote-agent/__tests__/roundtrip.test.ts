@@ -2853,10 +2853,11 @@ describe('a plugin engine of another computer', () => {
         return baseDeps.invoke(args);
       },
     };
-    const handle = await startRemoteAgentSession('acp', {
-      sessionId: 'plugin-mcp-retry', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
-    }, deps);
+    let handle: AgentSessionHandle | undefined;
     try {
+      handle = await startRemoteAgentSession('acp', {
+        sessionId: 'plugin-mcp-retry', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, deps);
       expect(starts).toBe(2);
       expect(closedHandles).toBe(1);
       handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
@@ -2871,8 +2872,8 @@ describe('a plugin engine of another computer', () => {
       await reader;
       expect(texts[0]).toBe('read:from-controller');
     } finally {
-      await handle.close({ reason: 'navigation' });
-      host.dispose();
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
     }
   });
 
@@ -2909,22 +2910,26 @@ describe('a plugin engine of another computer', () => {
         runsRoot: hostRoot,
       });
       const baseDeps = makeDeps(host);
-      const handle = await startRemoteAgentSession('acp', {
-        sessionId: 'plugin-mcp-self-recover', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
-      }, {
-        ...baseDeps,
-        invoke: async (args) => {
-          const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
-          if (req.op === 'reply' && failFirstReply && req.payload?.json?.type === 'http') {
-            failFirstReply = false;
-            return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
-          }
-          return baseDeps.invoke(args);
-        },
-      });
-      expect(starts).toBe(1);
-      await handle.close({ reason: 'navigation' });
-      host.dispose();
+      let handle: AgentSessionHandle | undefined;
+      try {
+        handle = await startRemoteAgentSession('acp', {
+          sessionId: 'plugin-mcp-self-recover', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+        }, {
+          ...baseDeps,
+          invoke: async (args) => {
+            const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
+            if (req.op === 'reply' && failFirstReply && req.payload?.json?.type === 'http') {
+              failFirstReply = false;
+              return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+            }
+            return baseDeps.invoke(args);
+          },
+        });
+        expect(starts).toBe(1);
+      } finally {
+        await handle?.close({ reason: 'navigation' });
+        await host.dispose();
+      }
     }
 
     // Sub-case 2: attempt 1 fails tools/list, attempt 2 fails initialize -> stops after 1 retry, closes both handles.
@@ -2965,25 +2970,28 @@ describe('a plugin engine of another computer', () => {
         runsRoot: hostRoot,
       });
       const baseDeps = makeDeps(host);
-      await expect(startRemoteAgentSession('acp', {
-        sessionId: 'plugin-mcp-bounded-fail', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
-      }, {
-        ...baseDeps,
-        invoke: async (args) => {
-          const req = args[0] as { op?: string; payload?: { json?: { type?: string; body?: string } } };
-          if (req.op === 'reply' && req.payload?.json?.type === 'http') {
-            const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
-            // Fail tools/list on attempt 1, and fail initialize on attempt 2.
-            if (decoded.includes('"inputSchema"') || starts >= 2) {
-              return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+      try {
+        await expect(startRemoteAgentSession('acp', {
+          sessionId: 'plugin-mcp-bounded-fail', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+        }, {
+          ...baseDeps,
+          invoke: async (args) => {
+            const req = args[0] as { op?: string; payload?: { json?: { type?: string; body?: string } } };
+            if (req.op === 'reply' && req.payload?.json?.type === 'http') {
+              const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
+              // Fail tools/list on attempt 1, and fail initialize on attempt 2.
+              if (decoded.includes('"inputSchema"') || starts >= 2) {
+                return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+              }
             }
-          }
-          return baseDeps.invoke(args);
-        },
-      })).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
-      expect(starts).toBe(2);
-      expect(closedHandles).toBe(2);
-      host.dispose();
+            return baseDeps.invoke(args);
+          },
+        })).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+        expect(starts).toBe(2);
+        expect(closedHandles).toBe(2);
+      } finally {
+        await host.dispose();
+      }
     }
   });
 
@@ -3121,20 +3129,21 @@ describe('a plugin engine of another computer', () => {
     const baseDeps = makeDeps(host);
     let clock = Date.now();
     const pool = new RemoteConnectionPool({ idleMinutes: () => 1, now: () => clock });
-    const handle = await startRemoteAgentSession('acp', {
-      sessionId: 'plugin-reconnect-mcp-guard', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
-    }, {
-      ...baseDeps,
-      pool,
-      invoke: async (args) => {
-        const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
-        if (failHandshake && req.op === 'reply' && req.payload?.json?.type === 'http') {
-          return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
-        }
-        return baseDeps.invoke(args);
-      },
-    });
+    let handle: AgentSessionHandle | undefined;
     try {
+      handle = await startRemoteAgentSession('acp', {
+        sessionId: 'plugin-reconnect-mcp-guard', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, {
+        ...baseDeps,
+        pool,
+        invoke: async (args) => {
+          const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
+          if (failHandshake && req.op === 'reply' && req.payload?.json?.type === 'http') {
+            return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+          }
+          return baseDeps.invoke(args);
+        },
+      });
       expect(starts).toBe(1);
       // Advance virtual pool clock past idleMinutes so releaseForRetry releases the idle remote run deterministically.
       clock += 120_000;
@@ -3162,8 +3171,8 @@ describe('a plugin engine of another computer', () => {
       expect(starts).toBe(4);
       expect(texts[0]).toBe('read:from-controller');
     } finally {
-      await handle.close({ reason: 'navigation' });
-      host.dispose();
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
     }
   });
 });
