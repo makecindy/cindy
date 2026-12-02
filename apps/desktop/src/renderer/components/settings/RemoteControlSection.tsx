@@ -47,6 +47,11 @@ import { CloudComputerRow } from './CloudComputerRow';
 import { useRemoteDevicesDeepLink } from './useRemoteDevicesDeepLink';
 import { useAuth } from '@/contexts/AuthContext';
 import { CloudDeviceDirectory } from '@/features/cloud-settings/CloudDeviceDirectory';
+import {
+  CloudComputerSlotProvider,
+  mergeCloudSlots,
+} from '@/features/cloud-computers/CloudComputerSlotProvider';
+import { useCloudComputerEntry } from '@/features/device-link/cloudComputerEntry';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { RemoteConnectionV2Section } from '@/features/remote-connection-v2/RemoteConnectionV2Section';
@@ -145,6 +150,11 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
     () => new Map((s.devices ?? []).map((device) => [device.deviceId, device.name] as const)),
     [s.devices],
   );
+  const onlineDeviceIds = useMemo(
+    () => new Set((s.devices ?? []).filter((device) => device.online).map((device) => device.deviceId)),
+    [s.devices],
+  );
+  const cloudComputerEntry = useCloudComputerEntry();
   // 「允许我的其他设备通过 SSH 连接这台电脑」在本机卡上提示其它设备通常使用的终端别名。
   const selfDevice = s.devices?.find((device) => device.isSelf);
   // 其它设备卡片上的 SSH 一行(本机作为控制端维护的主机),整页只读一份。
@@ -219,56 +229,75 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
               offline={s.devices?.filter((device) => !device.online).map((device) => device.deviceId)}
               devicesOpen={deepLink.devicesOpen}
             >
-              {(cloud) => (
-                <CollapsibleSubSection
-                  id={remoteControlSettings.devices.targetId}
-                  title={t(remoteControlSettings.devices.titleKey)}
-                  summary={deviceSummary(s, t, cloud?.isManaged)}
-                  dotColor={null}
-                  open={deepLink.devicesOpen}
-                  onToggle={deepLink.toggleDevices}
-                  pinned={
-                    // 本机卡、云端 Cindy 的卡和「云主机」一行常驻,「我的设备」收起时也可见。
-                    <div className="flex flex-col gap-2">
-                      <MyDevicesPanel
-                        s={s}
-                        variant="self"
-                        selfSettings={
+              {(cisCloud) => (
+                <CloudComputerSlotProvider
+                  enabled={deviceLinkAvailable}
+                  entry={cloudComputerEntry}
+                  directory={s.listError ? [] : (s.devices?.map((device) => device.deviceId) ?? null)}
+                  onlineDeviceIds={onlineDeviceIds}
+                  sshHosts={sshHosts.hosts}
+                >
+                  {({ slot: cloudComputerSlot, machinesCount }) => {
+                    const cloud = mergeCloudSlots(cloudComputerSlot, cisCloud);
+                    return (
+                      <CollapsibleSubSection
+                        id={remoteControlSettings.devices.targetId}
+                        title={t(remoteControlSettings.devices.titleKey)}
+                        summary={deviceSummary(s, t, cloud?.isManaged)}
+                        dotColor={null}
+                        open={deepLink.devicesOpen}
+                        onToggle={deepLink.toggleDevices}
+                        pinned={
+                          // 本机卡、云主机卡片、存量云端 Cindy 卡片和「添加云主机」入口常驻,「我的设备」收起时也可见。
                           <div className="flex flex-col gap-2">
-                            <RemoteDesktopSetting />
-                            <SshAccessSetting
-                              selfName={selfDevice ? selfDeviceName(selfDevice) : undefined}
-                              selfDeviceId={selfDevice?.deviceId}
-                              deviceNames={deviceNames}
+                            <MyDevicesPanel
+                              s={s}
+                              variant="self"
+                              devicesOpen={deepLink.devicesOpen}
+                              selfSettings={
+                                <div className="flex flex-col gap-2">
+                                  <RemoteDesktopSetting />
+                                  <SshAccessSetting
+                                    selfName={selfDevice ? selfDeviceName(selfDevice) : undefined}
+                                    selfDeviceId={selfDevice?.deviceId}
+                                    deviceNames={deviceNames}
+                                  />
+                                </div>
+                              }
+                              focusDeviceId={deepLink.focusDeviceId}
+                              focusRequestKey={deepLink.focusRequestKey}
+                            />
+                            {cloud && (
+                              <MyDevicesPanel
+                                s={s}
+                                variant="cloud"
+                                devicesOpen={deepLink.devicesOpen}
+                                cloud={cloud}
+                                sshHosts={sshHosts}
+                                focusDeviceId={deepLink.focusDeviceId}
+                                focusRequestKey={deepLink.focusRequestKey}
+                              />
+                            )}
+                            <CloudComputerRow
+                              entry={cloudComputerEntry}
+                              hasMachines={machinesCount > 0}
                             />
                           </div>
                         }
-                        focusDeviceId={deepLink.focusDeviceId}
-                        focusRequestKey={deepLink.focusRequestKey}
-                      />
-                      {cloud && (
+                      >
                         <MyDevicesPanel
                           s={s}
-                          variant="cloud"
+                          variant="others"
+                          devicesOpen={deepLink.devicesOpen}
                           cloud={cloud}
                           sshHosts={sshHosts}
                           focusDeviceId={deepLink.focusDeviceId}
                           focusRequestKey={deepLink.focusRequestKey}
                         />
-                      )}
-                      <CloudComputerRow />
-                    </div>
-                  }
-                >
-                  <MyDevicesPanel
-                    s={s}
-                    variant="others"
-                    cloud={cloud}
-                    sshHosts={sshHosts}
-                    focusDeviceId={deepLink.focusDeviceId}
-                    focusRequestKey={deepLink.focusRequestKey}
-                  />
-                </CollapsibleSubSection>
+                      </CollapsibleSubSection>
+                    );
+                  }}
+                </CloudComputerSlotProvider>
               )}
             </CloudDeviceDirectory>
             {/* 设备深链(消息上的设备标签等)由上面的设备列表定位,拓扑不再另开那台设备的卡片。 */}

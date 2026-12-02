@@ -19,7 +19,7 @@ export interface SpinnerProps extends Omit<React.HTMLAttributes<HTMLSpanElement>
   /** Icon to render inside the static SVG slot. Defaults to LoaderCircle (= Loader2). */
   icon?: SpinnerIconComponent;
   /** Icon size in px, forwarded to the icon component. */
-  size?: number | string;
+  size?: number;
   /** Lucide stroke width override. */
   strokeWidth?: number | string;
   /** Whether the wrapper should spin. False renders the same icon without animation. */

@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -361,6 +362,13 @@ export function AdmittedCloudDeviceDirectory({
       {children({
         isManaged: (deviceId) =>
           isCloudDeviceId(deviceId) && (cloud.instances === null || byDevice.has(deviceId)),
+        hideUniversalActions: () => true,
+        titleBadge: (deviceId) =>
+          isCloudDeviceId(deviceId) && (cloud.instances === null || byDevice.has(deviceId)) ? (
+            <Badge size="xs" tone="neutral">
+              {t('cloudSettings.instance.retiredBadge')}
+            </Badge>
+          ) : null,
         remoteDesktopReady: (deviceId) => {
           const view = byDevice.get(deviceId);
           return (
@@ -432,9 +440,14 @@ export function AdmittedCloudDeviceDirectory({
                       aria-hidden
                     />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                        {name(view)}
-                      </span>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-13 font-medium text-[var(--text-primary)]">
+                          {name(view)}
+                        </span>
+                        <Badge size="xs" tone="neutral">
+                          {t('cloudSettings.instance.retiredBadge')}
+                        </Badge>
+                      </div>
                       <span className="flex flex-wrap items-center gap-x-1">
                         <span className="break-words text-11 text-[var(--text-tertiary)]">
                           {[
