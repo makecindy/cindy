@@ -112,7 +112,8 @@ export function createScheduledModelScope(deps: {
       // A deferred user model/route selection (e.g. smart route or persisted remote manual pick)
       // supersedes the pre-schedule baseline. Do not restore the obsolete baseline before the
       // send transaction lands the user's newer choice.
-      if (parseSessionModelChoice(row?.pendingModelChoice ?? null)) return;
+      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
+      if (choice?.kind === 'route' || choice?.kind === 'manual') return;
       let restoredProfile: void | ScheduledModelSelection;
       try {
         restoredProfile = await deps.apply(sessionId, baseline);

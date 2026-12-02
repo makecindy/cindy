@@ -10,6 +10,7 @@ import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../loca
 import { randomUUID } from 'node:crypto';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind } from '@cindy/maker-core';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   isExpandedModelGroupId,
@@ -73,6 +74,7 @@ export interface RunModelGroupBeforeSendSessionRow {
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
   scheduledModelBaseline?: string | null;
+  permissionMode?: string | null;
 }
 
 export interface RunModelGroupBeforeSendPorts {
@@ -87,6 +89,7 @@ export interface RunModelGroupBeforeSendPorts {
   ): Promise<ModelGroupTurnDecision>;
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
+  restoreScheduledBaseline?(sessionId: string): Promise<void>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string): Promise<void>;
   resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
@@ -155,8 +158,6 @@ export async function runModelGroupBeforeSend(
     signal?: AbortSignal;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
-  // 定时任务发到已有任务且未临时覆盖模型时，同样按任务自己的模型组做发前预检(model-groups.md §6.3)；
-  // 存在临时模型覆盖的任务由宿主 readSession 读到 scheduledModelBaseline 后返回 null 跳过。
   if (options.signal?.aborted) return { switched: false };
 
   let applyingDeferredChoice = false;
@@ -240,6 +241,12 @@ export async function runModelGroupBeforeSend(
         if (!await ports.clearDeferredChoice?.(sessionId, stored.raw)) {
           throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
         }
+        if (row.scheduledModelBaseline) {
+          await ports.restoreScheduledBaseline?.(sessionId);
+          if ((await ports.readSession(sessionId))?.scheduledModelBaseline) {
+            throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been restored; retry the send');
+          }
+        }
         return { switched: false };
       }
       if (resolved.outcome !== 'routed') {
@@ -251,12 +258,15 @@ export async function runModelGroupBeforeSend(
       decisionId = resolved.decisionId;
       const currentAccountId = current.providerId ? ports.readTaskAccount?.(sessionId, current.providerId) : undefined;
       const pickedKey = modelGroupCandidateKey(resolved.route);
+      const savedPermission = parseScheduledModelBaseline(row.scheduledModelBaseline)?.permissionMode;
       if (targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
           (target.accountId ?? null) === (currentAccountId ?? null) &&
+          (savedPermission === undefined || savedPermission === row.permissionMode) &&
           (!target.effort || target.effort === current.effort) &&
           (targetFastMode === undefined || targetFastMode === current.fastMode)) {
         await ports.commitUnchangedDeferredChoice?.(sessionId, {
-          expected: stored.raw, binding: { selection: deferred.selection, pickedKey, options: deferredBindingOptions },
+          expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
+          binding: { selection: deferred.selection, pickedKey, options: deferredBindingOptions },
         });
         await ports.settleAppliedChoice?.(sessionId);
         if (decisionId) ports.commitDeferredSelection?.(decisionId);
@@ -295,7 +305,8 @@ export async function runModelGroupBeforeSend(
 
     const useCrossPath = decision.crossEngine || decision.crossLocation || decision.crossAccount === true || decision.requiresHandoffForWindow === true;
     const modelChoiceCommit = deferred && stored ? {
-      expected: stored.raw, binding: { selection: decision.selection, pickedKey: modelGroupCandidateKey(decision.target), options: deferredBindingOptions },
+      expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
+      binding: { selection: decision.selection, pickedKey: modelGroupCandidateKey(decision.target), options: deferredBindingOptions },
     } : undefined;
     const choiceOptions = modelChoiceCommit ? { modelChoiceCommit } : {};
     const routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution> = modelChoiceCommit

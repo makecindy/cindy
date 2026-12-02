@@ -56,10 +56,12 @@ function open() {
     readSession: async () =>
       db
         .prepare(
-          "SELECT 'desktop' source, agent_kind agentKind, model, provider_id providerId, effort, scheduled_model_baseline scheduledModelBaseline FROM sessions WHERE id=?",
+          "SELECT 'desktop' source, agent_kind agentKind, model, provider_id providerId, effort, scheduled_model_baseline scheduledModelBaseline, permission_mode permissionMode FROM sessions WHERE id=?",
         )
-        .get(sid) as typeof target & { source: string; scheduledModelBaseline: string | null },
+        .get(sid) as typeof target & { source: string; scheduledModelBaseline: string | null; permissionMode: string },
     readDeferredChoice: store.read,
+    clearDeferredChoice: store.clear,
+    commitUnchangedDeferredChoice: store.commit,
     settleAppliedChoice: (id) =>
       finalizeAppliedSessionModelChoice(store, id, (binding) => persistAppliedModelGroupBinding(id, binding)),
     resolveDeferredSelection: async () => ({
@@ -91,7 +93,7 @@ beforeEach(() => {
   fx.file = path.join(dir, 'bindings.json');
   open();
   db.exec(
-    "CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,pending_model_choice TEXT,model TEXT,provider_id TEXT,agent_kind TEXT,agent_device_id TEXT,sdk_session_id TEXT,effort TEXT,fast_mode INTEGER,scheduled_model_baseline TEXT,updated_at INTEGER); INSERT INTO sessions(id,status,agent_kind,provider_id,model) VALUES('task','active','pi','a','A')",
+    "CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,pending_model_choice TEXT,model TEXT,provider_id TEXT,agent_kind TEXT,agent_device_id TEXT,sdk_session_id TEXT,effort TEXT,fast_mode INTEGER,scheduled_model_baseline TEXT,permission_mode TEXT DEFAULT 'ask',updated_at INTEGER); INSERT INTO sessions(id,status,agent_kind,provider_id,model) VALUES('task','active','pi','a','A')",
   );
   db.close();
 });
@@ -294,18 +296,7 @@ it.each(['switch', 'unchanged', 'scheduled-override'] as const)(
     db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, sid);
     await store.write(sid, { kind: 'route', selection, options: { effort: 'high', taskEffort: true } });
 
-    const res = await runModelGroupBeforeSend(
-      {
-        ...ports,
-        commitUnchangedDeferredChoice: async (id, commit) => {
-          await store.write(id, { kind: 'applied', binding: commit.binding }, commit.expected, {
-            clearScheduledBaseline: true,
-          });
-        },
-      },
-      sid,
-      { scheduled: mode === 'scheduled-override' },
-    );
+    const res = await runModelGroupBeforeSend(ports, sid, { scheduled: mode === 'scheduled-override' });
 
     const row = db
       .prepare('SELECT model, provider_id, pending_model_choice, scheduled_model_baseline FROM sessions WHERE id = ?')
@@ -332,3 +323,50 @@ it.each(['switch', 'unchanged', 'scheduled-override'] as const)(
     expect(readDisk().bindings[sid].pickedKey).toBe(key);
   },
 );
+
+it.each([true, false])('never sends on the temporary model after the deferred route is deleted (restored=%s)', async (restored) => {
+  const { store, ports } = open();
+  db.exec("UPDATE sessions SET scheduled_model_baseline = 'baseline'");
+  await store.write(sid, { kind: 'route', selection, options: {} });
+  const route = runModelGroupBeforeSend({
+    ...ports,
+    resolveDeferredSelection: async () => ({ outcome: 'missing', groupName: 'Removed', trace: [] }),
+    restoreScheduledBaseline: async () => {
+      expect(await store.read(sid)).toBeNull();
+      if (restored) db.exec("UPDATE sessions SET model = 'saved', scheduled_model_baseline = NULL");
+    },
+  }, sid);
+  if (restored) await expect(route).resolves.toEqual({ switched: false });
+  else await expect(route).rejects.toThrow('scheduled model has not been restored');
+  expect((await ports.readSession(sid))?.model).toBe(restored ? 'saved' : 'A');
+});
+
+it('commits an unchanged route through runtime when the saved permission needs to be restored', async () => {
+  const { store, ports } = open();
+  const baseline = JSON.stringify({ ...target, scopeId: 'scope', effort: null, fastMode: false, permissionMode: 'bypassPermissions' });
+  db.prepare("UPDATE sessions SET model='B', provider_id='b', effort='high', scheduled_model_baseline=?").run(baseline);
+  await store.write(sid, { kind: 'route', selection, options: {} });
+  await runModelGroupBeforeSend({
+    ...ports,
+    applySameEngineRoute: (args) => ports.applySameEngineRoute({
+      ...args, modelChoiceCommit: { ...args.modelChoiceCommit!, permissionMode: 'bypassPermissions' },
+    }),
+  }, sid);
+  expect(await ports.readSession(sid)).toMatchObject({ model: 'B', permissionMode: 'bypassPermissions', scheduledModelBaseline: null });
+  expect(await store.read(sid)).toBeNull();
+});
+
+it('keeps a concurrently edited permission baseline and the pending route rather than committing the old permission', async () => {
+  const { store, ports } = open();
+  db.exec("UPDATE sessions SET scheduled_model_baseline = 'old'");
+  await store.write(sid, { kind: 'route', selection, options: {} });
+  await expect(runModelGroupBeforeSend({
+    ...ports,
+    applySameEngineRoute: (args) => {
+      db.exec("UPDATE sessions SET scheduled_model_baseline = 'new'");
+      return ports.applySameEngineRoute(args);
+    },
+  }, sid)).rejects.toThrow('Model selection changed');
+  expect(await ports.readSession(sid)).toMatchObject({ model: 'A', scheduledModelBaseline: 'new', permissionMode: 'ask' });
+  expect((await store.read(sid))?.choice.kind).toBe('route');
+});

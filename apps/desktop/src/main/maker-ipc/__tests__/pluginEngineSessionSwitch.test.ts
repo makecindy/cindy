@@ -83,6 +83,30 @@ function makeDeps(row: AgentSwitchSessionRow, overrides: Partial<MakerSessionAge
   return { deps, pendingSwitches };
 }
 
+it.each(['claude-code', 'acp'] as const)('admits saved permissions on the deferred switch target %s, not the temporary engine', async (targetAgentKind) => {
+  const scheduledModelBaseline = JSON.stringify({
+    scopeId: 'temporary', agentKind: 'claude-code', model: 'old-model', providerId: 'old-source',
+    effort: null, fastMode: false, permissionMode: 'acceptEdits',
+  });
+  const row = makeRow({
+    agentKind: 'acp', providerId: ENGINE, model: 'temporary-model', sdkSessionId: null,
+    permissionMode: 'default', scheduledModelBaseline,
+  });
+  const { deps } = makeDeps(row, { resolveBuiltinPermissionMode: (_agent, mode) => mode });
+  const providerId = targetAgentKind === 'acp' ? 'acp-plugin:_ns__local__other-acp:other' : 'chosen-source';
+  await performSessionAgentSwitch(deps, {
+    sessionId: row.id, targetAgentKind, providerId, model: 'chosen-model', applyNow: true,
+    modelChoiceCommit: { expected: 'choice', binding: null },
+  });
+  expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith(row.id, expect.objectContaining({
+    model: 'chosen-model', providerId, permissionMode: targetAgentKind === 'acp' ? 'default' : 'acceptEdits',
+  }), { expected: 'choice', binding: null, scheduledBaseline: scheduledModelBaseline });
+  expect(deps.assertModelRouteUsable).not.toHaveBeenCalledWith('claude-code', 'old-model', expect.anything(), expect.anything(), expect.anything());
+  if (targetAgentKind === 'acp') {
+    expect(deps.admitPluginEngineTarget).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'acceptEdits' }));
+  }
+});
+
 describe('handoff budget when switching engines', () => {
   const model = 'fixture-model';
   // The shared builder must trim long history rather than only passing through a short fixture.
