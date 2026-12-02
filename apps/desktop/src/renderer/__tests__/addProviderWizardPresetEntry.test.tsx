@@ -19,7 +19,7 @@ import { buildUserProvider, BUNDLED_CATALOG, loadCatalogWithSource, parseCatalog
 
 const testI18n = vi.hoisted(() => ({ language: 'zh-CN' }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: testI18n }),
+  useTranslation: () => ({ t: (key: string, options?: { name?: string }) => key === 'settings.ghosts.detail.settingsTitle' ? options?.name ?? key : key, i18n: testI18n }),
 }));
 
 vi.mock('@/hooks/useCodexAuth', () => ({
@@ -827,6 +827,26 @@ describe('AddProviderWizard — preset 直达', () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
     expect(screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' })).toHaveProperty('value', 'antigravity');
     expect(query.mock.calls).toEqual([[null], [null], ['next']]);
+  });
+
+  // A successful detail read can replace cached text while the selected step stays mounted.
+  it('shows reviewed plugin metadata immediately on the configuration step', async () => {
+    const cached = { name: 'Listed engine', description: 'Listed description', ghostId: 'engine', pluginId: 'official-engine' };
+    const officialModelPlugins = vi.fn().mockResolvedValue({
+      items: [cached], officialIds: [cached.pluginId], totalOfficial: 1, nextCursor: null,
+    });
+    const detail = vi.fn().mockResolvedValue({ ...cached, name: 'Renamed engine', description: 'Updated description',
+      scope: 'public', sourceType: 'server', publisherKind: 'official', installState: 'not-installed',
+      manifest: { harnesses: [{ protocol: 'acp' }] } });
+    Object.assign(window.electronAPI, { pluginMarket: { officialModelPlugins, detail,
+      cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined) } });
+    render(<AddProviderWizard providers={[]} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} showOfficialModelPlugins />);
+    fireEvent.click(await screen.findByRole('button', { name: /Listed engine/ }));
+    await screen.findByRole('button', { name: 'settings.providers.wizard.installAndConfigure' });
+    expect(screen.getByRole('heading', { name: 'Renamed engine' })).toBeTruthy();
+    expect(screen.getByText('Updated description')).toBeTruthy();
+    expect(screen.queryByText('Listed description')).toBeNull();
+    expect(detail).toHaveBeenCalledTimes(1);
   });
 
   it('opens custom configuration from the header and leaves only cancel below the list', async () => {
