@@ -88,6 +88,7 @@ const DETECTION_TIMEOUT_MS = 4000;
 const COMPANION_SOURCE_NAMES: Record<CompanionImportSource['kind'], string> = {
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
+  'grok-bot': 'Grok Bot',
 };
 
 interface SourceTasks {

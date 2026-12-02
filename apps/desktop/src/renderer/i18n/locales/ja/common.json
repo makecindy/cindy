@@ -13576,7 +13576,7 @@
     "import": {
       "title": "仲間をインポート",
       "entry": "Agent からインポート",
-      "description": "Hermes または OpenClaw から引き継ぐ内容を選びます。",
+      "description": "Hermes、OpenClaw、または Grok Bot から引き継ぐ内容を選んでください。",
       "empty": "このコンピューターにインストール済みの Agent が見つかりません。",
       "personality": "性格と仕事の習慣",
       "memory": "メモリ",
@@ -13643,7 +13643,22 @@
       "bots": "メッセージボット",
       "botsNote": "インポート後、{{source}} のこれらのボットは停止し、仲間が引き継ぎます。",
       "sourceDisabled": "元から停止中",
-      "botOwner": "オーナー ID {{id}}"
+      "botOwner": "オーナー ID {{id}}",
+      "grokBotTitle": "Grok Bot から移行",
+      "grokBotHint": "Grok Bot の記憶とスキルはクラウドに保存されています。エクスポート用プロンプトを Bot に送ると、ダウンロードフォルダに保存されたファイルが自動表示されます。返信の貼り付けやファイル選択もできます。",
+      "grokBotCopyPrompt": "エクスポート指示をコピー",
+      "grokBotPromptCopied": "コピーしました",
+      "grokBotOpenApp": "Grok Bot を開く",
+      "grokBotImportClipboard": "クリップボードから読み込む",
+      "grokBotPasteToggle": "返信を貼り付け",
+      "grokBotPastePlaceholder": "Grok Bot が返した JSON を貼り付け…",
+      "grokBotPasteSubmit": "解析して続行",
+      "grokBotChooseFile": "エクスポートファイルを選択",
+      "grokBotExportInvalid": "有効な Grok Bot エクスポートを読み取れませんでした。Bot の JSON 返信全文をコピーするか、エクスポートファイル（.json / .zip）を選んでください。",
+      "grokBotExportSecrets": "エクスポートに秘密鍵やトークンが含まれているため読み込みを中止しました。機密情報を除いて再エクスポートしてください。",
+      "grokBotReviewNote": "未選択の記憶と自動化はそのまま書き込まず、作成後にチャットでコンテキストを確認しながら一緒に整理します。",
+      "grokBotPausedNote": "直接インポートした自動化は一時停止状態で作成されます。有効化する前に Grok Bot 側の元のタスクをオフにしてください。",
+      "chatGrokBotReview": "仲間を作成し、人格と選択したスキルを取り込みました。古い記憶や前提が合わない自動化をそのまま入れないよう、残りの記憶 {{memories}} 件と自動化 {{automations}} 件（および元の連携一覧）はワークスペースの {{file}} に整理してあります。\n\n「整理を始めて」と返信していただければ、残す記憶の選別と、Cindy のツール・作業ディレクトリ・通知先に合わせた自動化の再構成を一緒に進めます。"
     },
     "learning": {
       "memory": "記憶しました：{{title}}",

@@ -13576,7 +13576,7 @@
     "import": {
       "title": "纳同伴",
       "entry": "自他 Agent 纳入",
-      "description": "择欲自 Hermes 或 OpenClaw 携来之物。",
+      "description": "择自 Hermes、OpenClaw 或 Grok Bot 携入之物。",
       "empty": "遍寻此机，未见已安装之 Agent。",
       "personality": "性情与行事之习",
       "memory": "关乎君之记忆",
@@ -13643,7 +13643,22 @@
       "bots": "传讯机器人",
       "botsNote": "纳入后，{{source}} 中此等机器人将禁用，由同伴接掌。",
       "sourceDisabled": "原已禁用",
-      "botOwner": "主人 ID {{id}}"
+      "botOwner": "主人 ID {{id}}",
+      "grokBotTitle": "自 Grok Bot 迁入",
+      "grokBotHint": "Grok Bot 之忆与技皆存云端。录出嘱语授彼 Bot，既落下载之室则自现于此，亦可直贴其复语或择档导入。",
+      "grokBotCopyPrompt": "录出导出嘱语",
+      "grokBotPromptCopied": "嘱语已录",
+      "grokBotOpenApp": "启 Grok Bot",
+      "grokBotImportClipboard": "自剪贴簿导入",
+      "grokBotPasteToggle": "贴入复语",
+      "grokBotPastePlaceholder": "贴入 Grok Bot 所复 JSON 之文…",
+      "grokBotPasteSubmit": "析而继之",
+      "grokBotChooseFile": "择导出之档",
+      "grokBotExportInvalid": "未识有效之 Grok Bot 导出文。请录全篇 JSON 复语，或择 .json / .zip 档。",
+      "grokBotExportSecrets": "导出文中疑含密钥令牌，已拒纳。请去秘辛而复出之。",
+      "grokBotReviewNote": "未勾之忆与常课暂不径录，既立之后，由兹同伴与君核其脉络而后定。",
+      "grokBotPausedNote": "径入之常课初皆暂止，请先停 Grok Bot 旧课而后启。",
+      "chatGrokBotReview": "同伴既立，性情与所择之技皆已迁入。恐旧忆失时或常课脉络乖违，余下 {{memories}} 条旧忆与 {{automations}} 项常课（暨原接驳之目）已去敏存于工室 {{file}}，暂未径录。\n\n君但复「始理」，吾当偕君逐条甄别旧忆，并按 Cindy 器用与工室重修常课而后立。"
     },
     "learning": {
       "memory": "已记之：{{title}}",

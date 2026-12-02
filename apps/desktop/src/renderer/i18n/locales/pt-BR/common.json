@@ -13736,7 +13736,7 @@
     "import": {
       "title": "Importar um amigo",
       "entry": "Importar um Agent",
-      "description": "Escolha o que trazer do Hermes ou do OpenClaw.",
+      "description": "Escolha o que trazer do Hermes, OpenClaw ou Grok Bot.",
       "empty": "Nenhum Agent instalado foi encontrado neste computador.",
       "personality": "Personalidade e hábitos",
       "memory": "Memórias",
@@ -13803,7 +13803,22 @@
       "bots": "Bots de mensagens",
       "botsNote": "Após a importação, estes bots são parados em {{source}} e o amigo assume o controle deles.",
       "sourceDisabled": "Já desativado",
-      "botOwner": "ID do proprietário {{id}}"
+      "botOwner": "ID do proprietário {{id}}",
+      "grokBotTitle": "Importar do Grok Bot",
+      "grokBotHint": "O Grok Bot guarda memórias e habilidades na nuvem. Copie o prompt de exportação para o seu Bot—arquivos salvos em Downloads aparecem aqui automaticamente, ou cole a resposta ou escolha um arquivo.",
+      "grokBotCopyPrompt": "Copiar prompt de exportação",
+      "grokBotPromptCopied": "Prompt copiado",
+      "grokBotOpenApp": "Abrir Grok Bot",
+      "grokBotImportClipboard": "Importar da área de transferência",
+      "grokBotPasteToggle": "Colar resposta",
+      "grokBotPastePlaceholder": "Cole a resposta JSON do Grok Bot…",
+      "grokBotPasteSubmit": "Analisar e continuar",
+      "grokBotChooseFile": "Escolher arquivo de exportação",
+      "grokBotExportInvalid": "Não foi possível ler uma exportação válida do Grok Bot. Copie a resposta JSON completa do Bot ou escolha um arquivo (.json / .zip).",
+      "grokBotExportSecrets": "Esta exportação parece conter chaves ou tokens e foi bloqueada. Remova os dados sensíveis e exporte novamente.",
+      "grokBotReviewNote": "Memórias e automações desmarcadas não serão gravadas cegamente—seu novo amigo ajudará a revisar e adaptar o contexto no chat.",
+      "grokBotPausedNote": "Automações importadas diretamente começam pausadas. Desative as originais no Grok Bot antes de ativá-las aqui.",
+      "chatGrokBotReview": "Seu amigo está pronto com a personalidade e as habilidades selecionadas. Para evitar memórias desatualizadas ou automações sem contexto, as {{memories}} memórias e {{automations}} automações restantes (e os conectores originais) foram salvas em {{file}} neste espaço de trabalho.\n\nResponda “iniciar revisão” para escolhermos o que guardar na memória e adaptarmos cada automação às ferramentas e entrega do Cindy."
     },
     "learning": {
       "memory": "Memorizado: {{title}}",

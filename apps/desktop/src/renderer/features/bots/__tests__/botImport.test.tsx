@@ -250,3 +250,40 @@ it('shows messaging bots as their own row with the source handover note, owner a
   // Choosing the other owner replaces the first one.
   await waitFor(() => expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ entryIds: ['lark', 'owner-b'] })));
 });
+
+it('imports a Grok Bot from pasted JSON into preview, hides takeover, shows AI review guidance and submits takeover=false', async () => {
+  const start = vi.fn(async (input: { requestId: string }) => ({ requestId: input.requestId, botId: 'grok-bot-1', canonicalSessionId: 'chat-grok', saved: true, savedEntryIds: ['personality-1'], status: 'complete' as const, checks: [] }));
+  const api: CompanionImportApi = {
+    sources: async () => [],
+    grokBotGuide: async () => ({ installed: true, canOpenApp: true, prompt: 'EXPORT_PROMPT_FIXTURE' }),
+    openGrokBotApp: vi.fn(async () => true),
+    importGrokBotExportText: vi.fn(async () => [{ id: 'gb-1', kind: 'grok-bot' as const, name: 'Scout' }]),
+    pickGrokBotExportFile: vi.fn(async () => undefined),
+    preview: async () => ({
+      id: 'preview-gb',
+      name: 'Scout',
+      source: { id: 'gb-1', kind: 'grok-bot', name: 'Scout' },
+      entries: [
+        { id: 'personality-1', category: 'personality', name: 'Role', selected: true },
+        { id: 'memory-1', category: 'memory', name: 'Track competitors', selected: false },
+        { id: 'auto-1', category: 'automations', name: 'Weekly digest', selected: false, enabled: false },
+      ],
+    }),
+    start,
+    status: async () => undefined,
+  };
+  const created = vi.fn();
+  render(<BotImportForm api={api} onCreated={created} onBack={() => {}} onBusy={() => {}} />);
+  await screen.findByText('bots.import.grokBotTitle');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.grokBotOpenApp' }));
+  expect(api.openGrokBotApp).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.grokBotPasteToggle' }));
+  fireEvent.change(screen.getByPlaceholderText('bots.import.grokBotPastePlaceholder'), { target: { value: '{"bots":[{"name":"Scout"}]}' } });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.grokBotPasteSubmit' }));
+
+  await screen.findByText('bots.import.grokBotReviewNote');
+  expect(screen.queryByText('bots.import.takeover')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.submit' }));
+  await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ entryIds: ['personality-1'], takeover: false })));
+  await waitFor(() => expect(created).toHaveBeenCalledWith('grok-bot-1'));
+});

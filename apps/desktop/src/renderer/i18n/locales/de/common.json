@@ -13626,7 +13626,7 @@
     "import": {
       "title": "Freund importieren",
       "entry": "Agent importieren",
-      "description": "Wähle aus, was du aus Hermes oder OpenClaw übernehmen möchtest.",
+      "description": "Wähle aus, was du von Hermes, OpenClaw oder Grok Bot mitbringen möchtest.",
       "empty": "Auf diesem Computer wurde kein installierter Agent gefunden.",
       "personality": "Persönlichkeit und Gewohnheiten",
       "memory": "Erinnerungen",
@@ -13693,7 +13693,22 @@
       "bots": "Messaging-Bots",
       "botsNote": "Nach dem Import werden diese Bots in {{source}} gestoppt und vom Freund übernommen.",
       "sourceDisabled": "Bereits ausgeschaltet",
-      "botOwner": "Eigentümer-ID {{id}}"
+      "botOwner": "Eigentümer-ID {{id}}",
+      "grokBotTitle": "Aus Grok Bot importieren",
+      "grokBotHint": "Grok Bot speichert Erinnerungen und Skills in der Cloud. Kopiere den Export-Prompt in deinen Bot – in Downloads gespeicherte Dateien erscheinen hier automatisch, oder füge die Antwort ein bzw. wähle eine Datei.",
+      "grokBotCopyPrompt": "Export-Prompt kopieren",
+      "grokBotPromptCopied": "Prompt kopiert",
+      "grokBotOpenApp": "Grok Bot öffnen",
+      "grokBotImportClipboard": "Aus Zwischenablage importieren",
+      "grokBotPasteToggle": "Antwort einfügen",
+      "grokBotPastePlaceholder": "JSON-Antwort von Grok Bot einfügen…",
+      "grokBotPasteSubmit": "Prüfen und weiter",
+      "grokBotChooseFile": "Exportdatei wählen",
+      "grokBotExportInvalid": "Es wurde kein gültiger Grok-Bot-Export erkannt. Kopiere die vollständige JSON-Antwort des Bots oder wähle eine Exportdatei (.json / .zip).",
+      "grokBotExportSecrets": "Dieser Export enthält anscheinend Schlüssel oder Tokens und wurde blockiert. Entferne sensible Daten und exportiere erneut.",
+      "grokBotReviewNote": "Nicht ausgewählte Erinnerungen und Automationen werden nicht blind übernommen – dein neuer Freund hilft dir im Chat beim Prüfen und Anpassen.",
+      "grokBotPausedNote": "Direkt importierte Automationen starten pausiert. Schalte die Originale in Grok Bot aus, bevor du sie hier aktivierst.",
+      "chatGrokBotReview": "Dein Freund ist mit importierter Persönlichkeit und den ausgewählten Skills bereit. Damit keine veralteten Fakten oder fehlerhaften Automationen blind übernommen werden, liegen die übrigen {{memories}} Erinnerungen und {{automations}} Automationen (samt ursprünglicher Verbindungen) in {{file}} im Arbeitsbereich.\n\nAntworte mit „Prüfung starten“, dann gehen wir gemeinsam durch, was ins Gedächtnis soll und wie jede Automation sauber für Cindy angepasst wird."
     },
     "learning": {
       "memory": "Gemerkt: {{title}}",

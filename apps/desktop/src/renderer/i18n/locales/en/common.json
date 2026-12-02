@@ -13625,7 +13625,7 @@
     "import": {
       "title": "Import a buddy",
       "entry": "Import an Agent",
-      "description": "Choose what to bring from Hermes or OpenClaw.",
+      "description": "Choose what to bring from Hermes, OpenClaw, or Grok Bot.",
       "empty": "No installed Agent was found on this computer.",
       "personality": "Personality and habits",
       "memory": "Memories",
@@ -13692,7 +13692,22 @@
       "bots": "Messaging bots",
       "botsNote": "After import, these bots stop in {{source}} and the buddy takes them over.",
       "sourceDisabled": "Already off",
-      "botOwner": "Owner ID {{id}}"
+      "botOwner": "Owner ID {{id}}",
+      "grokBotTitle": "Import from Grok Bot",
+      "grokBotHint": "Grok Bot keeps memories and skills in the cloud. Copy the export prompt to your Bot—files saved to Downloads appear here automatically, or paste the reply or choose an export file.",
+      "grokBotCopyPrompt": "Copy export prompt",
+      "grokBotPromptCopied": "Prompt copied",
+      "grokBotOpenApp": "Open Grok Bot",
+      "grokBotImportClipboard": "Import from clipboard",
+      "grokBotPasteToggle": "Paste reply",
+      "grokBotPastePlaceholder": "Paste the JSON reply from Grok Bot…",
+      "grokBotPasteSubmit": "Parse and continue",
+      "grokBotChooseFile": "Choose export file",
+      "grokBotExportInvalid": "Could not read a valid Grok Bot export. Copy the Bot’s full JSON reply or choose an export file (.json / .zip).",
+      "grokBotExportSecrets": "This export appears to contain secrets or tokens and was blocked. Remove sensitive values and export again.",
+      "grokBotReviewNote": "Unchecked memories and automations won’t be written blindly—your new buddy will help you review and adapt their context in chat.",
+      "grokBotPausedNote": "Directly imported automations start paused. Turn off the originals in Grok Bot before enabling them here.",
+      "chatGrokBotReview": "Your buddy is ready with its imported personality and selected skills. To avoid stale facts or broken automations, the remaining {{memories}} memories and {{automations}} automations (plus original connectors) were saved in {{file}} in this workspace instead of being written blindly.\n\nReply “start review” and I’ll walk through what to keep in memory and adapt each automation with the right Cindy tools, workspace, and delivery."
     },
     "learning": {
       "memory": "Remembered: {{title}}",

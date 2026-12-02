@@ -13576,7 +13576,7 @@
     "import": {
       "title": "匯入夥伴",
       "entry": "從其他 Agent 匯入",
-      "description": "選擇要從 Hermes 或 OpenClaw 帶來的內容。",
+      "description": "選擇要從 Hermes、OpenClaw 或 Grok Bot 帶來的內容。",
       "empty": "這台電腦上沒有找到已安裝的 Agent。",
       "personality": "性格與做事習慣",
       "memory": "關於你的記憶",
@@ -13643,7 +13643,22 @@
       "bots": "訊息機器人",
       "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
       "sourceDisabled": "原本已停用",
-      "botOwner": "主人 ID {{id}}"
+      "botOwner": "主人 ID {{id}}",
+      "grokBotTitle": "從 Grok Bot 遷移",
+      "grokBotHint": "Grok Bot 的記憶與技能儲存在雲端。複製匯出指令傳給目標 Bot，檔案存到下載資料夾後會自動出現，也可直接貼上回覆或選擇匯出檔案。",
+      "grokBotCopyPrompt": "複製匯出指令",
+      "grokBotPromptCopied": "已複製指令",
+      "grokBotOpenApp": "開啟 Grok Bot",
+      "grokBotImportClipboard": "從剪貼簿匯入",
+      "grokBotPasteToggle": "貼上內容",
+      "grokBotPastePlaceholder": "貼上 Grok Bot 回覆的 JSON 內容…",
+      "grokBotPasteSubmit": "解析並繼續",
+      "grokBotChooseFile": "選擇匯出檔案",
+      "grokBotExportInvalid": "未能識別有效的 Grok Bot 匯出內容。請複製 Bot 的完整 JSON 回覆，或選擇匯出檔案（.json / .zip）。",
+      "grokBotExportSecrets": "匯出內容包含金鑰或權杖欄位，已拒絕讀取。請移除敏感資訊後重新匯出。",
+      "grokBotReviewNote": "未勾選的記憶與自動化不會直接寫入，建立後將交由這位夥伴陪你核對上下文再整理落地。",
+      "grokBotPausedNote": "直接匯入的自動化預設暫停，請先在 Grok Bot 中關閉原任務後再啟用。",
+      "chatGrokBotReview": "夥伴已建立，人設與已選技能已匯入。為避免帶入過時記憶或缺少上下文的自動任務，其餘 {{memories}} 條記憶、{{automations}} 個自動任務（以及原連接器清單）已去敏整理於工作區的 {{file}}，暫未直接寫入。\n\n直接回覆我「開始整理」，我會帶你逐項篩選要保留的記憶，並核對每個自動任務在 Cindy 裡的工具、工作目錄與通知方式後再正式建立。"
     },
     "learning": {
       "memory": "已記住：{{title}}",

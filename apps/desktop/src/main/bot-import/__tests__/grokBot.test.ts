@@ -1,0 +1,207 @@
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import JSZip from 'jszip';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  detectGrokBotInstallation,
+  discoverGrokBotSources,
+  inspectGrokBotSource,
+  parseGrokBotExportFromFile,
+  parseGrokBotExportFromText,
+  renderGrokBotReviewMarkdown,
+} from '../grokBot.js';
+
+const tempDirs: string[] = [];
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-grokbot-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('Grok Bot export parser, discovery and AI review draft', () => {
+  it('parses fenced JSON with smart quotes and keeps memories/automations unselected by default for AI review', async () => {
+    // Production entry: parseGrokBotExportFromText + inspectGrokBotSource + renderGrokBotReviewMarkdown.
+    const reply = [
+      'Here is your export:',
+      '```json',
+      '{',
+      '  “format”: “cindy-grok-bot-export”,',
+      '  “version”: 1,',
+      '  “bots”: [',
+      '    {',
+      '      “name”: “Research Scout”,',
+      '      “title”: “Market analyst”,',
+      '      “instructions”: “Summarize weekly competitor launches concisely.”,',
+      '      “memories”: [',
+      '        { “content”: “Track Acme and Globex pricing changes.”, “topic”: “competitors”, “depends_on_grok_bot”: false },',
+      '        “Check cloud folder /workspace/reports every Friday. Token leak sk-proj-1234567890abcdef1234567890”,',
+      '      ],',
+      '      “user_facts”: [“User prefers Chinese summaries.”],',
+      '      “skills”: [',
+      '        { “name”: “brief-writer”, “description”: “Write weekly briefs”, “instructions”: “Always cite URLs.” },',
+      '      ],',
+      '      “routines”: [',
+      '        {',
+      '          “name”: “Monday digest”,',
+      '          “instruction”: “Compile competitor launches”,',
+      '          “trigger”: “schedule”,',
+      '          “schedule_cron”: “0 9 * * 1”,',
+      '          “timezone”: “Asia/Shanghai”,',
+      '          “context_notes”: “Previously used Grok Bot Gmail + Slack connectors”,',
+      '          “dependencies”: [“gmail”, “slack”],',
+      '          “delivery”: “DM the user in buddy chat”,',
+      '        },',
+      '        {',
+      '          “name”: “PR watcher”,',
+      '          “instruction”: “Review newly opened PRs”,',
+      '          “trigger”: “github”,',
+      '        },',
+      '      ],',
+      '      “apps”: [',
+      '        { “name”: “Linear”, “url”: “https://mcp.linear.app/sse”, “notes”: “Track issues” },',
+      '        { “name”: “Gmail”, “notes”: “Read inbox” },',
+      '      ],',
+      '    },',
+      '  ],',
+      '}',
+      '```',
+    ].join('\n');
+
+    const { sources } = await parseGrokBotExportFromText(reply);
+    expect(sources).toHaveLength(1);
+    expect(sources[0]).toMatchObject({ kind: 'grok-bot', name: 'Research Scout' });
+
+    const snapshot = await inspectGrokBotSource(sources[0]!, { TZ: 'Asia/Shanghai' });
+    const byCategory = (cat: string) => snapshot.items.filter(item => item.view.category === cat);
+
+    expect(byCategory('personality')).toHaveLength(1);
+    expect(byCategory('personality')[0]?.view.selected).toBe(true);
+    expect(byCategory('skills')).toHaveLength(1);
+    expect(byCategory('skills')[0]?.view.selected).toBe(true);
+
+    // Memories, automations, and remote MCP connections default to unselected so AI reviews context first.
+    expect(byCategory('memory')).toHaveLength(3);
+    expect(byCategory('memory').every(item => item.view.selected === false)).toBe(true);
+    expect(byCategory('automations')).toHaveLength(2);
+    expect(byCategory('automations').every(item => item.view.selected === false && item.view.enabled === false)).toBe(true);
+    expect(byCategory('automations')[1]?.view.issues).toContain('AUTOMATION_TRIGGER_NEEDS_ADAPTER');
+    expect(byCategory('connections')).toHaveLength(1);
+    expect(byCategory('connections')[0]?.view.selected).toBe(false);
+
+    // Inline secret-shaped tokens are redacted from both items and review draft.
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain('sk-proj-1234567890abcdef1234567890');
+    expect(serialized).toContain('[redacted]');
+
+    const saved = new Set(snapshot.items.filter(item => item.view.selected).map(item => item.view.id));
+    const review = renderGrokBotReviewMarkdown(snapshot.grokBotReview!, saved, { personality: 1, skills: 1, memories: 0, automations: 0 });
+    expect(review).toBeDefined();
+    expect(review!.pendingMemories).toBe(3);
+    expect(review!.pendingAutomations).toBe(2);
+    expect(review!.pendingApps).toBe(2);
+    expect(review!.markdown).toContain('Previously used Grok Bot Gmail + Slack connectors');
+    expect(review!.markdown).toContain('DM the user in buddy chat');
+    expect(review!.markdown).toContain('PR watcher');
+    expect(review!.markdown).toContain('Gmail');
+  });
+
+  it('reads an OpenBot-compatible ZIP archive with wrapped root folder, skill directory, avatar and schedule shapes', async () => {
+    const dir = await makeTempDir();
+    const zipPath = path.join(dir, 'openbot-export-2026-12-02.zip');
+    const zip = new JSZip();
+    const manifest = {
+      format: 'openbot-agent-import',
+      version: 1,
+      source: { app: 'grok-bot', exportedAt: '2026-12-02T10:00:00Z' },
+      agents: [
+        {
+          key: 'ops',
+          name: 'Ops Bot',
+          title: 'Release helper',
+          description: 'Short summary',
+          avatar: 'agents/ops/avatar.png',
+          skills: ['agents/ops/skills/release-check'],
+          routines: [
+            { name: 'Weekday standup', instruction: 'Summarize blockers', active: true, timezone: 'UTC', schedule: { kind: 'weekdays', time: '09:30' } },
+          ],
+          memories: ['Releases go out on Thursdays.'],
+          files: 'agents/ops/files',
+        },
+      ],
+    };
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    zip.file('wrapped/openbot-import.json', JSON.stringify(manifest));
+    zip.file('wrapped/agents/ops/avatar.png', tinyPng);
+    zip.file('wrapped/agents/ops/skills/release-check/SKILL.md', '---\nname: release-check\ndescription: Check releases\n---\nVerify changelog.');
+    zip.file('wrapped/agents/ops/skills/release-check/notes.md', 'Checklist');
+    zip.file('wrapped/agents/ops/files/INSTRUCTIONS.md', 'Full release helper instructions verbatim from file.');
+    zip.file('wrapped/agents/ops/files/runbook.md', '# Runbook');
+    await fs.writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }));
+
+    const { sources } = await parseGrokBotExportFromFile(zipPath);
+    expect(sources).toHaveLength(1);
+    const snapshot = await inspectGrokBotSource(sources[0]!);
+    expect(snapshot.avatarImageBase64).toBe(tinyPng.toString('base64'));
+    expect(snapshot.items.find(item => item.view.category === 'personality')?.text).toContain('Full release helper instructions verbatim from file.');
+    const skill = snapshot.items.find(item => item.view.category === 'skills');
+    expect(skill?.files?.map(file => file.name).sort()).toEqual(['SKILL.md', 'notes.md']);
+    const routine = snapshot.items.find(item => item.view.category === 'automations');
+    expect(routine?.automation?.input?.triggers).toEqual([{ id: 'time', kind: 'cron', expression: '30 9 * * 1-5', timezone: 'UTC' }]);
+    expect(snapshot.grokBotReview?.workspaceFiles).toEqual(['runbook.md']);
+  });
+
+  it('blocks exports containing secret keys, .env files, or ZIP path traversal', async () => {
+    await expect(parseGrokBotExportFromText(JSON.stringify({
+      format: 'cindy-grok-bot-export',
+      version: 1,
+      bots: [{ name: 'Leaky', instructions: 'Hi', api_key: 'live-secret-value-12345' }],
+    }))).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+
+    const dir = await makeTempDir();
+    const secretZipPath = path.join(dir, 'secret.zip');
+    const secretZip = new JSZip();
+    secretZip.file('openbot-import.json', JSON.stringify({ format: 'openbot-agent-import', agents: [{ name: 'Ops', description: 'Hi' }] }));
+    secretZip.file('agents/ops/files/.env', 'TOKEN=abc');
+    await fs.writeFile(secretZipPath, await secretZip.generateAsync({ type: 'nodebuffer' }));
+    await expect(parseGrokBotExportFromFile(secretZipPath)).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+
+    const traversalZipPath = path.join(dir, 'escape.zip');
+    const traversalZip = new JSZip();
+    traversalZip.file('openbot-import.json', JSON.stringify({
+      format: 'openbot-agent-import',
+      agents: [{ name: 'Ops', description: 'Hi', skills: ['../outside-skill'] }],
+    }));
+    await fs.writeFile(traversalZipPath, await traversalZip.generateAsync({ type: 'nodebuffer' }));
+    await expect(parseGrokBotExportFromFile(traversalZipPath)).rejects.toMatchObject({ code: 'SOURCE_LINK_OUTSIDE_FOLDER' });
+  });
+
+  it('auto-discovers valid exports in Downloads while ignoring .part files, symlinks and broken files', async () => {
+    const home = await makeTempDir();
+    const downloads = path.join(home, 'Downloads');
+    await fs.mkdir(downloads);
+    const valid = JSON.stringify({ format: 'grok-bot-export', version: 1, bots: [{ name: 'Scout', instructions: 'Watch news.' }] });
+    await fs.writeFile(path.join(downloads, 'cindy-grok-bot-export-scout.json'), valid);
+    await fs.writeFile(path.join(downloads, '.cindy-grok-bot-export-wip.json.part'), valid);
+    await fs.writeFile(path.join(downloads, 'grok-bot-export-corrupt.json'), 'not valid json');
+    await fs.symlink(path.join(downloads, 'cindy-grok-bot-export-scout.json'), path.join(downloads, 'grok-bot-export-link.json'));
+
+    const discovered = await discoverGrokBotSources(home);
+    expect(discovered).toHaveLength(1);
+    expect(discovered[0]).toMatchObject({ kind: 'grok-bot', name: 'Scout' });
+
+    // Local installation probe checks presence without reading secrets.
+    await fs.mkdir(path.join(home, '.grokbot'));
+    expect((await detectGrokBotInstallation(home, {}, 'linux')).installed).toBe(true);
+  });
+});

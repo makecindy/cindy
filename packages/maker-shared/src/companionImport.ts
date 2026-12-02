@@ -1,7 +1,19 @@
 /** Public import projection. Source paths, credentials and configuration stay on the owning host. */
-export type CompanionImportSourceKind = 'hermes' | 'openclaw';
+export type CompanionImportSourceKind = 'hermes' | 'openclaw' | 'grok-bot';
 export type CompanionImportCategory = 'personality' | 'memory' | 'skills' | 'bots' | 'connections' | 'automations';
 export type CompanionImportBotPlatform = 'telegram' | 'discord' | 'feishu' | 'wecom' | 'dingtalk';
+
+export function companionImportSourceLabel(kind: CompanionImportSourceKind): string {
+  if (kind === 'hermes') return 'Hermes';
+  if (kind === 'openclaw') return 'OpenClaw';
+  return 'Grok Bot';
+}
+
+export interface GrokBotImportGuide {
+  installed: boolean;
+  canOpenApp: boolean;
+  prompt: string;
+}
 
 export interface CompanionImportSource {
   id: string;
@@ -93,6 +105,10 @@ export interface CompanionImportApi {
   preview(sourceId: string): Promise<CompanionImportPreview>;
   start(selection: CompanionImportSelection): Promise<CompanionImportResult>;
   status(requestId: string): Promise<CompanionImportResult | undefined>;
+  grokBotGuide?(): Promise<GrokBotImportGuide>;
+  openGrokBotApp?(): Promise<boolean>;
+  pickGrokBotExportFile?(): Promise<CompanionImportSource[] | undefined>;
+  importGrokBotExportText?(text: string): Promise<CompanionImportSource[]>;
 }
 
 export const companionImportCategories: CompanionImportCategory[] = ['personality', 'memory', 'skills', 'bots', 'connections', 'automations'];
@@ -160,6 +176,11 @@ export const COMPANION_IMPORT_READ_MAX_LENGTH = 128 * 1024 * 1024;
  * keep receiving those bots under `connections`, with no source stop.
  */
 export const COMPANION_IMPORT_BOTS_PRIMITIVE = 'companion-import-bots-v1';
+/**
+ * Additive source capability: the controller accepts `grok-bot` sources returned by `sources`.
+ * Older controllers without this primitive only receive `hermes` and `openclaw` sources.
+ */
+export const COMPANION_IMPORT_GROK_BOT_PRIMITIVE = 'companion-import-grok-bot-v1';
 
 /** Transport-neutral client: Desktop and Mobile use their existing Remote Resource adapters. */
 export function remoteCompanionImportApi(
@@ -213,7 +234,7 @@ export function remoteCompanionImportApi(
   return {
     async sources() {
       const result = (await data('sources')).sources as CompanionImportSource[];
-      if (!Array.isArray(result) || result.some(source => !source.id || !source.name || !['hermes', 'openclaw'].includes(source.kind))) throw new Error('INVALID_IMPORT_RESPONSE');
+      if (!Array.isArray(result) || result.some(source => !source.id || !source.name || !['hermes', 'openclaw', 'grok-bot'].includes(source.kind))) throw new Error('INVALID_IMPORT_RESPONSE');
       return result;
     },
     async preview(sourceId) {
@@ -251,6 +272,8 @@ export function companionImportReasonKey(code?: string): string {
     AUTOMATION_DATA_READ_FAILED: 'readFailed', AUTOMATION_READ_NOT_VERIFIED: 'readFailed',
     NATIVE_AUTH_REFRESH_REQUIRED: 'authRefresh', AUTOMATION_DEPENDENCY_NOT_SELECTED: 'missingSelection',
     SOURCE_COMMAND_UNAVAILABLE: 'sourceCommand',
+    SOURCE_EXPORT_INVALID: 'grokBotExportInvalid',
+    SOURCE_EXPORT_CONTAINS_SECRETS: 'grokBotExportSecrets',
     // 导入的 Telegram / Discord 机器人没能直接变成伙伴的消息平台连接(凭证仍保留给自动化投递)。
     IMPORT_IM_BOT_OWNER_MISSING: 'imBotOwnerMissing', IMPORT_IM_BOT_GATEWAY_RUNNING: 'imBotGatewayRunning',
     IMPORT_IM_BOT_IN_USE: 'imBotInUse', IMPORT_IM_BOT_CONNECT_FAILED: 'imBotConnectFailed',
