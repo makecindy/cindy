@@ -29,7 +29,19 @@ export function contextSheetMediaUploadCandidates(
       const candidate = buildMobileImageAttachmentCandidate({
         fileName: resolved.filename,
         uri: resolved.uri,
-      }, 0);
+        width: resolved.width,
+        height: resolved.height,
+      }, index);
+      if (candidate.resolve) {
+        const converted = await candidate.resolve();
+        return {
+          uri: converted.uri,
+          name: converted.name,
+          mimeType: converted.mimeType,
+          size: converted.size,
+          skipPreprocess: converted.skipPreprocess === true,
+        };
+      }
       return {
         uri: candidate.uri,
         name: candidate.name,

@@ -31,6 +31,8 @@ vi.mock('@/i18n', () => ({
   i18n: { t: (key: string) => key },
 }));
 
+import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
+import { MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE } from '@/session/mobileImagePreprocess';
 import {
   prefetchContextSheetMediaAssets,
   resolveContextSheetMediaAssetForUpload,
@@ -146,5 +148,86 @@ describe('resolveContextSheetMediaAssetForUpload', () => {
     await expect(resolveContextSheetMediaAssetForUpload(asset({
       uri: 'ph://asset-1',
     }))).rejects.toBe(failure);
+  });
+});
+
+// Regression: recent photos strip only converted HEIC inside resolveContextSheetMediaAssetForUpload
+// and dropped buildMobileImageAttachmentCandidate's resolve hook for other non-whitelisted formats
+// (TIFF / DNG / AVIF / BMP), passing raw files with non-whitelisted extensions downstream.
+// Gap: earlier tests only covered resolveContextSheetMediaAssetForUpload or mocked candidate build.
+// Minimal failing input: a recent photo asset with filename scan.tiff; unit tier via real entry.
+describe('contextSheetMediaUploadCandidates', () => {
+  function mockManipulatorResult(savedUri: string, savedSize = { width: 2048, height: 1536 }) {
+    const resize = vi.fn();
+    const releaseImage = vi.fn();
+    const releaseContext = vi.fn();
+    const saveAsync = vi.fn().mockResolvedValue({ uri: savedUri, ...savedSize });
+    const renderAsync = vi.fn().mockResolvedValue({ saveAsync, release: releaseImage });
+    const context = { resize, renderAsync, release: releaseContext };
+    imageManipulator.manipulate.mockReturnValue(context);
+    return { resize, saveAsync, releaseImage, releaseContext };
+  }
+
+  it.each([
+    ['超长边 DNG 一次转 JPEG 并按宽缩边', 'RAW_001.dng', 'RAW_001.jpg', 4032, 3024, { width: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE }],
+    ['未超长边 TIFF 转 JPEG 且不放大', 'scan.tiff', 'scan.jpg', 1200, 900, null],
+    ['AVIF 转 JPEG', 'photo.avif', 'photo.jpg', 800, 600, null],
+  ] as const)('非白名单非 HEIC 图片经 candidate.resolve 转成 JPEG(%s)', async (_label, filename, expectedName, width, height, expectedResize) => {
+    const localUri = `file:///photos/${filename}`;
+    mediaLibrary.getAssetInfoAsync.mockResolvedValue({ localUri, width, height });
+    const mock = mockManipulatorResult('file:///cache/converted.jpg');
+
+    const [candidate] = contextSheetMediaUploadCandidates([
+      asset({ filename, uri: `ph://${filename}`, width, height }),
+    ]);
+    await expect(candidate.resolve!()).resolves.toEqual({
+      uri: 'file:///cache/converted.jpg',
+      name: expectedName,
+      mimeType: 'image/jpeg',
+      size: 0,
+      skipPreprocess: true,
+    });
+
+    expect(imageManipulator.manipulate).toHaveBeenCalledTimes(1);
+    expect(imageManipulator.manipulate).toHaveBeenCalledWith(localUri);
+    if (expectedResize) {
+      expect(mock.resize).toHaveBeenCalledWith(expectedResize);
+    } else {
+      expect(mock.resize).not.toHaveBeenCalled();
+    }
+    expect(mock.releaseImage).toHaveBeenCalledTimes(1);
+    expect(mock.releaseContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('HEIC 已在资产解析阶段转码后不再二次转换,白名单 PNG 直接放行', async () => {
+    mediaLibrary.getAssetInfoAsync
+      .mockResolvedValueOnce({ localUri: 'file:///photos/IMG_001.HEIC', width: 4032, height: 3024 })
+      .mockResolvedValueOnce({ localUri: 'file:///photos/Screenshot.png', width: 1080, height: 2400 });
+    mockManipulatorResult('file:///cache/heic-once.jpg', { width: 2048, height: 1536 });
+
+    const [heicCandidate, pngCandidate] = contextSheetMediaUploadCandidates([
+      asset({ id: 'heic-1', filename: 'IMG_001.HEIC', uri: 'ph://heic-1', width: 4032, height: 3024 }),
+      asset({ id: 'png-1', filename: 'Screenshot.png', uri: 'ph://png-1', width: 1080, height: 2400 }),
+    ]);
+
+    await expect(heicCandidate.resolve!()).resolves.toEqual({
+      uri: 'file:///cache/heic-once.jpg',
+      name: 'IMG_001.jpg',
+      mimeType: 'image/jpeg',
+      width: 2048,
+      height: 1536,
+      skipPreprocess: true,
+    });
+    expect(imageManipulator.manipulate).toHaveBeenCalledTimes(1);
+
+    await expect(pngCandidate.resolve!()).resolves.toEqual({
+      uri: 'file:///photos/Screenshot.png',
+      name: 'Screenshot.png',
+      mimeType: 'image/png',
+      width: 1080,
+      height: 2400,
+      skipPreprocess: false,
+    });
+    expect(imageManipulator.manipulate).toHaveBeenCalledTimes(1);
   });
 });
