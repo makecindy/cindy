@@ -44,6 +44,11 @@ mountPage({
       <span data-send-sample="hover" className="inline-flex"><style>{'[data-send-sample="hover"] .composer-send-face{background:var(--send-btn-hover-bg)!important}[data-send-sample="pressed"] .composer-send-face{background:var(--send-btn-pressed-bg)!important}'}</style><SendButton disabled={false} onClick={() => {}} /></span>
       <span data-send-sample="pressed" className="inline-flex"><SendButton disabled={false} onClick={() => {}} /></span>
       <span data-pointer="send" className="inline-flex"><SendButton disabled={false} onClick={() => {}} /></span>
+      <span>Stop (beam)</span>
+      <SendButton disabled={false} isStreaming onClick={() => {}} />
+      <span className="inline-flex"><SendButton disabled={false} isStreaming onClick={() => {}} /></span>
+      <span className="inline-flex" style={{ transform: 'scale(2)', transformOrigin: 'left center' }}><SendButton disabled={false} isStreaming onClick={() => {}} /></span>
+      <span />
     </div>
     <div data-permission-prompt className="mt-4 max-w-[600px]">
       <PermissionPrompt

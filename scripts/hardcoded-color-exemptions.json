@@ -297,11 +297,6 @@
     "value": "#ffffff",
     "before": "--beam-light:\\s*",
     "selector": ".composer-send-beam"
-   },
-   {
-    "value": "#000000",
-    "before": "--beam-light:\\s*",
-    "selector": ".dark .composer-send-beam"
    }
   ]
  },
