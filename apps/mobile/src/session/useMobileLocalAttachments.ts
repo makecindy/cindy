@@ -512,12 +512,10 @@ export function useMobileLocalAttachments(
           const limit = Math.max(0, Math.min(begun.remainingSlots, getRemainingSlots()));
           for (const candidate of candidates.slice(limit)) candidate.onAbandoned?.();
           const accepted = candidates.slice(0, limit);
-          if (accepted.length === 0) {
-            if (candidates.length > 0 && limit <= 0) {
-              optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
-            }
-            return;
+          if (candidates.length > limit) {
+            optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
           }
+          if (accepted.length === 0) return;
           enqueueUploads(accepted, { token: optionsRef.current.getAccessToken() });
           optionsRef.current.onPicked?.();
           return;
@@ -542,10 +540,10 @@ export function useMobileLocalAttachments(
       if (picked.canceled) return;
 
       const limit = Math.max(0, Math.min(begun.remainingSlots, getRemainingSlots()));
-      if (picked.assets.length > 0 && limit <= 0) {
+      if (picked.assets.length > limit) {
         optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
-        return;
       }
+      if (limit <= 0) return;
       const candidates: MobileLocalAttachmentUploadCandidate[] = picked.assets
         .slice(0, limit)
         .map((asset, index) => {
@@ -643,6 +641,9 @@ export function useMobileLocalAttachments(
       const acceptedUris = uris.slice(0, claimed.remainingSlots);
       const rejectedUris = uris.slice(claimed.remainingSlots).filter(isComposerPastedImageUri);
       if (rejectedUris.length > 0) void cleanupPastedImageLocalUris(rejectedUris);
+      if (uris.length > claimed.remainingSlots) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+      }
       enqueueUploads(acceptedUris.map((uri, index) => {
         const classified = classifyPastedImageUri(uri);
         const ownsLocalFile = isComposerPastedImageUri(uri);

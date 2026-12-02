@@ -572,9 +572,9 @@ describe('pasted images arriving while a picker is open', () => {
     ]);
   });
 
-  it('re-checks live remaining slots when the picker finishes after a concurrent paste took the last slot', async () => {
+  it('re-checks live remaining slots and reports maxAttachments on both full and partial truncation after a concurrent paste', async () => {
     const harness = mount('session-a');
-    harness.options.getAttachmentCount = () => 19;
+    harness.options.getAttachmentCount = () => 18;
     harness.rerender('session-a');
     let finishPicker!: (value: unknown) => void;
     runtime.pickPhotos.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
@@ -582,17 +582,20 @@ describe('pasted images arriving while a picker is open', () => {
     let picking!: Promise<void>;
     await act(async () => { picking = harness.latest().addImages('library'); });
     await act(async () => {
-      await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-last.png']);
+      await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-one.png']);
     });
     expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
 
-    const abandoned = vi.fn();
+    // Partial truncation: 2 slots were free at open, paste took 1, so only 1 of 2 picked photos fits.
+    const keptAbandoned = vi.fn();
+    const overflowAbandoned = vi.fn();
     await act(async () => {
-      finishPicker([imageCandidate('overflow.jpg', abandoned)]);
+      finishPicker([imageCandidate('kept.jpg', keptAbandoned), imageCandidate('overflow.jpg', overflowAbandoned)]);
       await picking;
     });
-    expect(abandoned).toHaveBeenCalledOnce();
-    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+    expect(keptAbandoned).not.toHaveBeenCalled();
+    expect(overflowAbandoned).toHaveBeenCalledOnce();
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png', 'kept.jpg']);
     expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
   });
 });
