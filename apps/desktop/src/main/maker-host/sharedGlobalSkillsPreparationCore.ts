@@ -138,6 +138,7 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
             ...sharedProjection.warnings.filter((warning) => !persistent.has(warning)),
           ],
           persistentWarnings,
+          incomplete: Boolean(sharedProjection.incomplete),
         };
       });
       for (const warning of result.warnings) {
@@ -156,7 +157,7 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
           }
         }
       }
-      return result.warnings.length === 0;
+      return result.warnings.length === 0 && !result.incomplete;
     } catch (error) {
       assetPrepLog.warn('prepare shared global skills failed', {
         error: error instanceof Error ? error.message : String(error),

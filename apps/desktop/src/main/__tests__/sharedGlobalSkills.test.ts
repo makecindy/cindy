@@ -868,6 +868,136 @@ describe('prepareSharedProjectSkillLinks', () => {
     expect(afterDelete.changed).toBe(true);
     await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'beta'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  // Unit regression (PR #14866 review): creating SKILL.md inside an already-existing empty
+  // nested candidate directory (`<root>/<namespace>/<demo>/`) only bumps `<demo>`'s mtime,
+  // not `<namespace>` or `<root>`. The project cache must watch nested candidate subdirs so
+  // the new skill is projected on the very next call.
+  it('invalidates cached project links when SKILL.md is created inside an existing nested candidate dir', async () => {
+    const workingDir = await makeTmpDir();
+    const paths = sharedProjectSkillsPaths(workingDir);
+    const nestedDemoDir = path.join(paths.claudeSkillsDir, 'team', 'demo');
+    await fs.mkdir(nestedDemoDir, { recursive: true });
+
+    // Populate cache while `.claude/skills/team/demo/` exists without SKILL.md.
+    const settled = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(settled.changed).toBe(false);
+
+    // Confirm cache is warm before creating SKILL.md.
+    const warmSpy = vi.spyOn(fs, 'realpath');
+    try {
+      const warm = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(warm.changed).toBe(false);
+      expect(warmSpy).not.toHaveBeenCalled();
+    } finally {
+      warmSpy.mockRestore();
+    }
+
+    // Add SKILL.md inside the pre-existing nested candidate dir; next call must project `.agents/skills/demo`.
+    await fs.writeFile(path.join(nestedDemoDir, 'SKILL.md'), '---\nname: demo\n---\nbody\n', 'utf8');
+    const afterNestedSkill = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(afterNestedSkill.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'demo'), nestedDemoDir)).toBe(true);
+  });
+
+  // Unit regression (PR #14866 review): a transient namespace readdir failure during project
+  // scanning must not be cached as an empty/clean result; once the failure clears, the next
+  // call must immediately discover and project the missed skill without waiting for TTL expiry.
+  it('does not cache project link scans when a namespace readdir fails transiently', async () => {
+    const workingDir = await makeTmpDir();
+    const paths = sharedProjectSkillsPaths(workingDir);
+    const namespaceDir = path.join(paths.claudeSkillsDir, 'team');
+    const nestedSkillDir = await writeSkill(namespaceDir, 'recovered');
+
+    const origReaddir = fs.readdir.bind(fs);
+    let failOnce = true;
+    const readdirSpy = vi.spyOn(fs, 'readdir').mockImplementation((async (
+      target: Parameters<typeof fs.readdir>[0],
+      options?: Parameters<typeof fs.readdir>[1],
+    ) => {
+      if (failOnce && path.resolve(String(target)) === path.resolve(namespaceDir)) {
+        failOnce = false;
+        const err = new Error('transient access denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origReaddir(target, options as never);
+    }) as typeof fs.readdir);
+
+    try {
+      const failedRun = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(failedRun.changed).toBe(false);
+      await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'recovered'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      readdirSpy.mockRestore();
+    }
+
+    // Root fingerprint did not change, yet the next call must rescan and project the skill.
+    const recoveredRun = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(recoveredRun.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'recovered'), nestedSkillDir)).toBe(true);
+  });
+
+  // Unit regression (PR #14866 review, engineering-conventions §3.4): 64-bit file inodes
+  // above Number.MAX_SAFE_INTEGER must stay exact via `{ bigint: true }` so replacing a
+  // source directory with an adjacent 64-bit inode is still detected before linking.
+  it('preserves 64-bit bigint inode precision when verifying source identity before linking', async () => {
+    const workingDir = await makeTmpDir();
+    const paths = sharedProjectSkillsPaths(workingDir);
+    const skillDir = await writeSkill(paths.claudeSkillsDir, 'bigino');
+
+    const origStat = fs.stat.bind(fs);
+    const origStatSync = nodeFs.statSync.bind(nodeFs);
+    const bigInoBefore = 9007199254740992n; // 2^53 (Number.MAX_SAFE_INTEGER + 1)
+    const bigInoAfter = 9007199254740993n;  // collapses to same Number as bigInoBefore
+
+    const statSpy = vi.spyOn(fs, 'stat').mockImplementation((async (
+      target: Parameters<typeof fs.stat>[0],
+      options?: Parameters<typeof fs.stat>[1],
+    ) => {
+      const result = await origStat(target, options as never);
+      if (
+        options
+        && typeof options === 'object'
+        && 'bigint' in options
+        && options.bigint
+        && path.resolve(String(target)) === path.resolve(skillDir)
+      ) {
+        return Object.assign(Object.create(Object.getPrototypeOf(result)), result, { ino: bigInoBefore });
+      }
+      return result;
+    }) as typeof fs.stat);
+
+    const statSyncSpy = vi.spyOn(nodeFs, 'statSync').mockImplementation(((
+      target: Parameters<typeof nodeFs.statSync>[0],
+      options?: Parameters<typeof nodeFs.statSync>[1],
+    ) => {
+      const result = origStatSync(target, options as never);
+      if (
+        result
+        && options
+        && typeof options === 'object'
+        && 'bigint' in options
+        && options.bigint
+        && path.resolve(String(target)) === path.resolve(skillDir)
+      ) {
+        return Object.assign(Object.create(Object.getPrototypeOf(result)), result, { ino: bigInoAfter });
+      }
+      return result;
+    }) as typeof nodeFs.statSync);
+
+    try {
+      const result = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(result.changed).toBe(false);
+      expect(result.actions).toContainEqual(
+        expect.objectContaining({ name: 'bigino', status: 'skipped' }),
+      );
+      await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'bigino'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      statSpy.mockRestore();
+      statSyncSpy.mockRestore();
+    }
+  });
 });
 
 describe('projectWorkingDirFromSkillPath', () => {
