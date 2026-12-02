@@ -325,6 +325,7 @@
     "nextAgentSwitch": "다음부터 {{agent}} · {{model}}(으)로 전환",
     "nextModelSelection": "다음 메시지 · {{model}}",
     "createFailedTitle": "세션 생성 실패",
+    "fileUploadFailed": "‘{{name}}’ 파일을 업로드하지 못했습니다. {{reason}}",
     "createFailedDefault": "세션 생성에 실패했습니다.",
     "createFailedNotice": "세션 생성 실패: {{message}}",
     "backToEdit": "편집으로 돌아가기",

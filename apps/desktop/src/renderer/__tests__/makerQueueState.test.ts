@@ -105,6 +105,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   pendingIssueConfirm: null,
   pendingRenameSessionsConfirm: null,
   pendingGhostGrantConfirm: null,
+  pendingGhostGrantConfirmQueue: [],
   planViewerState: 'expanded',
   lastExpandedPlanViewerState: 'expanded',
   pendingQueue: [],

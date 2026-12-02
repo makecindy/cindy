@@ -575,6 +575,34 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
     || code === 'REMOTE_AGENT_RESUME_UNAVAILABLE';
 }
 
+const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
+const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+
+export function formatUnavailableModelGroup(name: string, reasons: string[]): string {
+  return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });
+}
+
+/** Keep the existing error code for older clients. Only translate reasons the resolver supplied. */
+export function localizeUnavailableModelGroup(
+  message: string,
+  translate: (key: string, options?: { name: string }) => string,
+): string | null {
+  const parsed = parseAgentErrorCode(message);
+  if (parsed?.code !== 'MODEL_SELECTION_UNAVAILABLE' || !parsed.fallback.startsWith(UNAVAILABLE_MODEL_GROUP_PREFIX)) return null;
+  try {
+    const { name, reasons } = JSON.parse(parsed.fallback.slice(UNAVAILABLE_MODEL_GROUP_PREFIX.length));
+    if (typeof name !== 'string' || !Array.isArray(reasons)) return null;
+    const summary = name.trim()
+      ? translate('modelGroups.picker.switchUnavailable', { name })
+      : translate('modelGroups.picker.selectedRouteUnavailable');
+    const explanations = reasons.filter(reason => MODEL_GROUP_SKIP_REASONS.has(reason))
+      .map(reason => translate(`modelGroups.why.${reason}`));
+    return [summary, ...explanations].join(' ');
+  } catch {
+    return null;
+  }
+}
+
 function subscriptionRetryTime(fallback: string, locale?: string): string | undefined {
   const reset = Number(/(?:^|\n)resetAtMs=(\d{1,16})(?:\n|$)/.exec(fallback)?.[1]);
   if (!Number.isSafeInteger(reset) || reset <= Date.now() || reset > 8.64e15) return undefined;
