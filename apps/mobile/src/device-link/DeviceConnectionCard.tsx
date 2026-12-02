@@ -1,12 +1,15 @@
 import { StyleSheet, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { ArrowUpRight, CircleDashed, Link2, Unplug, Waypoints } from 'lucide-react-native';
+import { ArrowUpRight, Battery, CircleDashed, Link2, Unplug, Waypoints } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { deviceManagementStatusText } from '@/session/deviceManagementSections';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, radius, spacing, textStyles } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
-import { devicePlatform, signalBars, type DeviceConnectionReading } from './deviceManagementConnection';
+import { devicePlatform, signalBars } from './deviceManagementConnection';
+import { formatDeviceListHighLoadAlert, formatDeviceListLiveHeadline, resolveLiveDeviceBusy } from './machineStatusPresentation';
+import { canProbeMobilePeerUpdate, type PeerUpdateConfirmTarget } from './peerAppUpdateStore';
 import { DevicePlatformGlyph } from './DevicePlatformGlyph';
 
 const routeIcons = { direct: ArrowUpRight, relay: Waypoints, deviceLink: Link2, offline: Unplug, pending: CircleDashed };
@@ -14,13 +17,31 @@ const grades = ['unavailable', 'slow', 'fair', 'good', 'excellent'] as const;
 const heights = [4, 7, 10, 13] as const;
 
 export function deviceConnectionCardInfo(
-  t: TFunction, row: DeviceManagementListProps['rows'][number], name: string, observed?: DeviceConnectionReading,
+  t: TFunction,
+  row: DeviceManagementListProps['rows'][number],
+  name: string,
+  { connections, liveStatuses, peerUpdates, peerUpdateSubmittingDeviceId }: Pick<DeviceManagementListProps,
+    'connections' | 'liveStatuses' | 'peerUpdates' | 'peerUpdateSubmittingDeviceId'>,
 ) {
-  const reading = row.device.online ? observed : undefined;
+  const { device } = row;
+  const id = device.deviceId;
+  const reading = device.online ? connections?.get(id) : undefined;
+  const entry = device.online && row.canOpen ? liveStatuses?.get(id) : undefined;
+  const live = entry?.kind === 'ready' ? entry.status : null;
+  const busy = resolveLiveDeviceBusy(live, row.state === 'busy');
+  const alert = live ? formatDeviceListHighLoadAlert(live, t) : null;
+  const onBattery = live?.onBattery === true;
+  const canUpdate = canProbeMobilePeerUpdate(device, row.canOpen);
+  const update = canUpdate ? peerUpdates?.get(id) : undefined;
+  const updating = canUpdate && (update?.kind === 'updating' || peerUpdateSubmittingDeviceId === id);
+  const updateTarget: PeerUpdateConfirmTarget | null = !updating && update?.kind === 'available' ? {
+    deviceId: id, deviceName: name, currentVersion: update.currentVersion, targetVersion: update.targetVersion,
+    busy: update.busy || busy, platform: update.platform ?? device.platform ?? undefined,
+  } : null;
   const path: keyof typeof routeIcons = row.device.online ? reading?.path ?? 'pending' : 'offline';
   const platform = devicePlatform(row.device.deviceId, row.device.platform);
   const platformLabel = t('devices.management.platform.' + platform);
-  const status = deviceManagementStatusText(row);
+  const status = (live && formatDeviceListLiveHeadline(live, t)) ?? deviceManagementStatusText(row);
   const pathLabel = t('devices.management.connection.' + path);
   let transport = reading?.transport ? t('devices.management.transport.' + reading.transport) : '';
   if (path === 'relay' && transport) {
@@ -33,24 +54,43 @@ export function deviceConnectionCardInfo(
   const quality = t('devices.management.signal.' + grades[bars]);
   const latency = rtt === null ? t('devices.management.signal.rttUnavailable')
     : t('devices.management.signal.rtt', { value: rtt === 0 && measured ? '<1' : rtt });
-  const label = [t('devices.management.openDevice', { name }), platformLabel, status, pathLabel, transport,
+  const label = [t('devices.management.openDevice', { name }), platformLabel, status,
+    onBattery ? t('devices.management.liveStatus.onBattery') : null, alert, pathLabel, transport,
     bars ? latency : '', quality].filter(Boolean).join(', ');
-  return { platform, platformLabel, name, status, path, pathLabel, transport, bars, quality, latency, label } as const;
+  return {
+    id, platform, platformLabel, name, status, path, pathLabel, transport, bars, quality, latency, label,
+    online: device.online, canOpen: row.canOpen, busy, alert, onBattery, updateTarget, updating,
+  } as const;
 }
 
 export function DeviceConnectionCard({ info }: { info: ReturnType<typeof deviceConnectionCardInfo> }) {
   const { colors } = useTheme();
+  const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const RouteIcon = routeIcons[info.path];
   const meterColor = info.bars >= 3 ? colors.statusReady : colors.warningFg;
   return (
     <View style={styles.card} pointerEvents="none">
       <View style={styles.glyph}>
-        <DevicePlatformGlyph platform={info.platform} color={colors.textPrimary} />
+        <DevicePlatformGlyph platform={info.platform} color={info.canOpen ? colors.textPrimary : colors.textSecondary} />
+        {info.online ? <View style={[styles.statusDot, {
+          backgroundColor: !info.canOpen ? colors.borderStrong : info.busy ? colors.statusAccent : colors.statusReady,
+        }]} /> : null}
       </View>
       <View style={styles.main}>
         <Text numberOfLines={2} style={styles.name}>{info.name}</Text>
         <Text style={styles.meta}>{info.platformLabel} · {info.status}</Text>
+        {info.onBattery || info.alert ? (
+          <View style={styles.route}>
+            {info.onBattery ? (
+              <View style={styles.power}>
+                <Battery size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
+                <Text style={styles.meta}>{t('devices.management.liveStatus.onBatteryShort')}</Text>
+              </View>
+            ) : null}
+            {info.alert ? <Text style={styles.alert} testID={`deviceManagement.alert.${info.id}`}>{info.alert}</Text> : null}
+          </View>
+        ) : null}
         <View style={styles.route}>
           <View style={styles.badge}>
             <RouteIcon size={iconSize.xs} strokeWidth={iconStroke.regular}
@@ -76,6 +116,10 @@ export function DeviceConnectionCard({ info }: { info: ReturnType<typeof deviceC
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   card: { alignItems: 'center', flexDirection: 'row', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   glyph: { alignItems: 'center', justifyContent: 'center', width: 36, height: 36, borderRadius: radius.control, backgroundColor: colors.surfaceChip },
+  statusDot: { position: 'absolute', bottom: -2, right: -2, height: 10, width: 10, borderRadius: radius.pill,
+    borderWidth: 2, borderColor: colors.surfaceElevated },
+  power: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs },
+  alert: { ...textStyles.caption, color: colors.statusAccent, fontWeight: fontWeight.medium },
   main: { flex: 1, minWidth: 0, gap: spacing.xs },
   name: { ...textStyles.body, color: colors.textPrimary, fontWeight: fontWeight.medium },
   meta: { ...textStyles.caption, color: colors.textSecondary, fontWeight: fontWeight.regular },

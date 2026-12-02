@@ -1044,7 +1044,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     channel.onClose(() => {
       closed = true;
       const key = this.sessionKeys.get(deviceId), attached = key === undefined ? undefined : this.sessions.get(key);
-      if (attached?.peer === peer) attached.session.dispose('DEVICE_OFFLINE');
+      const replaced = this.peers.get(deviceId) !== undefined && this.peers.get(deviceId) !== peer;
+      if (attached?.peer === peer) attached.session.dispose(replaced ? 'SESSION_REPLACED' : 'DEVICE_OFFLINE');
       if (this.peers.get(deviceId) !== peer) return;
       this.peers.delete(deviceId); this.presence(deviceId, false); this.options.onPathChanged?.(deviceId, null);
       // A connection that lasted starts the backoff over; one that keeps dropping right away does not.

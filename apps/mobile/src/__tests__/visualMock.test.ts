@@ -276,7 +276,8 @@ it('scopes connection samples and rename actions to the management directory', a
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();
   const list = () => mock.visualMockApiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', undefined, true);
-  const target = (await list()).devices.find(d => d.platform === 'win32')!;
+  const target = (await list()).devices.find(d => d.deviceId === 'visual-manage-windows')!;
+  expect(target.platform).toBe('win32');
   expect(link.getDeviceConnections([target.deviceId]).get(target.deviceId)).toEqual({ path: 'direct', transport: 'webrtc', rttMs: 156 });
   await mock.visualMockApiFetch('/api/device-link/devices/' + target.deviceId, {
     method: 'PATCH', baseUrl: '', body: { name: 'New studio' },
