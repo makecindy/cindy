@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import ts from 'typescript';
+import { describe, expect, it, vi } from 'vitest';
+import * as scrollModel from '@/session/messageScroll';
 import {
   DEFAULT_TURN_TOP_PADDING_PX,
   doesMobileReplyOverflowViewport,
@@ -208,7 +212,7 @@ describe('turnTopAnchorMobile', () => {
   });
 
   describe('doesMobileReplyOverflowViewport', () => {
-    it('returns false when viewportHeight <= 0 or contentHeight <= viewportHeight', () => {
+    it('returns false when viewportHeight <= 0, contentHeight <= viewportHeight, or unobscuredHeight <= 0', () => {
       expect(doesMobileReplyOverflowViewport({
         textLength: 1000,
         lineCount: 50,
@@ -222,6 +226,15 @@ describe('turnTopAnchorMobile', () => {
         viewportHeight: 800,
         contentHeight: 600,
       })).toBe(false);
+
+      expect(doesMobileReplyOverflowViewport({
+        textLength: 1000,
+        lineCount: 50,
+        viewportHeight: 800,
+        contentHeight: 2000,
+        topInsetPx: 450,
+        bottomInsetPx: 450,
+      })).toBe(false);
     });
 
     it('returns false for a short 2-line reply at the bottom of long conversation', () => {
@@ -234,13 +247,35 @@ describe('turnTopAnchorMobile', () => {
       expect(result).toBe(false);
     });
 
-    it('returns true when reply streaming growth delta exceeds Math.max(240, viewportHeight - 80)', () => {
+    it('returns true when reply streaming growth delta exceeds threshold based on unobscured height', () => {
+      // Unobscured height with top & bottom chrome: 800 - 96 - 132 = 572px. Threshold: 572 - 16 = 556px.
       expect(doesMobileReplyOverflowViewport({
         textLength: 100,
         lineCount: 5,
         viewportHeight: 800,
         contentHeight: 2500,
-        replyGrowthDeltaPx: 750,
+        replyGrowthDeltaPx: 600,
+        topInsetPx: 96,
+        bottomInsetPx: 132,
+      })).toBe(true);
+
+      expect(doesMobileReplyOverflowViewport({
+        textLength: 100,
+        lineCount: 5,
+        viewportHeight: 800,
+        contentHeight: 2500,
+        replyGrowthDeltaPx: 500,
+        topInsetPx: 96,
+        bottomInsetPx: 132,
+      })).toBe(false);
+
+      // Default (0) insets on raw 800px viewport: threshold = 800 - 16 = 784px
+      expect(doesMobileReplyOverflowViewport({
+        textLength: 100,
+        lineCount: 5,
+        viewportHeight: 800,
+        contentHeight: 2500,
+        replyGrowthDeltaPx: 790,
       })).toBe(true);
 
       expect(doesMobileReplyOverflowViewport({
@@ -252,7 +287,7 @@ describe('turnTopAnchorMobile', () => {
       })).toBe(false);
     });
 
-    it('returns true when estimated reply height exceeds viewportHeight - 80', () => {
+    it('returns true when estimated reply height exceeds unobscured height threshold', () => {
       const result = doesMobileReplyOverflowViewport({
         textLength: 800,
         lineCount: 40,
@@ -262,21 +297,22 @@ describe('turnTopAnchorMobile', () => {
       expect(result).toBe(true);
     });
 
-    it('handles small viewport heights respecting the 240px minimum threshold', () => {
+    it('handles small viewport heights respecting the 120px minimum threshold', () => {
+      // 130 - 16 = 114 < 120 -> threshold is 120
       expect(doesMobileReplyOverflowViewport({
         textLength: 20,
         lineCount: 1,
-        viewportHeight: 300,
+        viewportHeight: 130,
         contentHeight: 1000,
-        replyGrowthDeltaPx: 250,
+        replyGrowthDeltaPx: 125,
       })).toBe(true);
 
       expect(doesMobileReplyOverflowViewport({
         textLength: 20,
         lineCount: 1,
-        viewportHeight: 300,
+        viewportHeight: 130,
         contentHeight: 1000,
-        replyGrowthDeltaPx: 200,
+        replyGrowthDeltaPx: 110,
       })).toBe(false);
     });
   });
@@ -386,117 +422,324 @@ describe('turnTopAnchorMobile', () => {
     });
   });
 
-  describe('stale closure guards in MessageRenderer integration', () => {
-    it('streaming growth via stable content-size callback reads latest reply through ref', () => {
-      // 1. Initial render state before assistant reply arrives:
-      let listData: MobileMessageRenderItem[] = [
+// Execute the production callbacks without mounting Markdown/media/native views.
+const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
+  resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
+), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const renderer = source.statements.find((node): node is ts.FunctionDeclaration => (
+  ts.isFunctionDeclaration(node) && node.name?.text === 'MessageRenderer'
+));
+const callbackNames = [
+  'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
+  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
+  'repinAfterViewportExpand',
+  'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
+  'scrollToBottom', 'handleJumpToBottom', 'checkTurnTopAnchor', 'handleScroll',
+  'handleContentSize', 'reconcileReopeningAnchor',
+] as const;
+type CallbackName = typeof callbackNames[number];
+const declarations = renderer!.body!.statements.filter((node) => (
+  ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) => (
+    ts.isIdentifier(declaration.name) && callbackNames.includes(declaration.name.text as CallbackName)
+  ))
+));
+const constants = source.statements.filter((node) => (
+  ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) => (
+    ts.isIdentifier(declaration.name) && /^MOBILE_PROGRAMMATIC_.*_MS$/.test(declaration.name.text)
+  ))
+));
+const compiled = ts.transpileModule([
+  ...constants.map((node) => node.getText(source)),
+  ...declarations.map((node) => node.getText(source)),
+  `return { ${callbackNames.join(', ')} };`,
+].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+function productionHarness(options: {
+  topOverlayHeight?: number;
+  bottomOverlayHeight?: number;
+  viewportHeight?: number;
+} = {}) {
+  const ref = <T>(current: T) => ({ current });
+  const viewportHeight = options.viewportHeight ?? 800;
+  const topOverlayHeight = options.topOverlayHeight ?? 96;
+  const bottomOverlayHeight = options.bottomOverlayHeight ?? 132;
+
+  const listDataRef = ref<MobileMessageRenderItem[]>([]);
+  const scrollMetricsRef = ref({
+    viewportHeight,
+    contentHeight: 900,
+    offsetY: 100,
+  });
+
+  const topOverlayHeightRef = ref<number | undefined>(topOverlayHeight);
+  const bottomOverlayHeightRef = ref<number | undefined>(bottomOverlayHeight);
+  const listTopPaddingRef = ref(topOverlayHeight);
+  const listBottomPaddingRef = ref(bottomOverlayHeight);
+
+  const nearBottomRef = ref(true);
+  const anchoredTurnTopKeyRef = ref<string | null>(null);
+  const explicitBottomOverrideKeyRef = ref<string | null>(null);
+  const replyBaselineContentHeightRef = ref<{ key: string; height: number } | null>(null);
+
+  const isDraggingRef = ref(false);
+  const isMomentumScrollingRef = ref(false);
+  const dragStartOffsetYRef = ref<number | null>(null);
+  const pendingViewportExpandPreviousHeightRef = ref(0);
+  const historyTouchStartYRef = ref<number | null>(null);
+  const historyTouchTriggeredRef = ref(false);
+  const userScrollForOlderRef = ref(false);
+  const lastAutoLoadEarlierKeyRef = ref<string | null>(null);
+  const programmaticScrollGenerationRef = ref(0);
+  const programmaticScrollTimerRef = ref<unknown>(null);
+  const programmaticScrollInFlightRef = ref(false);
+  const programmaticAnimatedScrollInFlightRef = ref(false);
+  const programmaticScrollSettleAtRef = ref(0);
+  const mvcpSettleAtRef = ref(0);
+  const historyActiveRef = ref(true);
+  const historyPositioningRef = ref(true);
+  const readingOlderRef = ref(false);
+  const inlineEditorCountRef = ref(0);
+  const nativeScrollEventSequenceRef = ref(0);
+  const historyPrependTransactionRef = ref(null);
+  const historyAnchorVerifyFrameRef = ref<number | null>(null);
+  const queuedLoadEarlierRef = ref(false);
+  const acknowledgeCompanionReadRef = ref(vi.fn());
+  const reopeningAnchorRef = ref(null);
+  const itemsForStructureRef = ref<unknown[]>([]);
+  const readingPositionActiveRef = ref(() => true);
+  const initialAnchorDoneRef = ref(true);
+
+  const mockTailFollower = {
+    contentChanged: vi.fn(),
+    reset: vi.fn(),
+    requestEnd: vi.fn((animated?: boolean) => {
+      mockListRef.current.scrollToEnd({ animated });
+    }),
+    reconcile: vi.fn(),
+  };
+  const tailFollowerRef = ref<any>(mockTailFollower);
+
+  const mockListRef = ref({
+    getState: () => ({
+      scrollLength: viewportHeight,
+      scroll: scrollMetricsRef.current.offsetY,
+      data: listDataRef.current,
+      sizeAtIndex: () => 100,
+    }),
+    scrollToEnd: vi.fn((_opts?: { animated?: boolean }) => {
+      scrollMetricsRef.current.offsetY = scrollMetricsRef.current.contentHeight - scrollMetricsRef.current.viewportHeight;
+    }),
+    scrollToIndex: vi.fn(),
+    scrollToOffset: vi.fn(),
+  });
+
+  const setIsAwayFromBottom = vi.fn();
+  const setHasNewMessages = vi.fn();
+  const checkTurnTopAnchorRef = ref<any>(null);
+
+  const environment: Record<string, any> = {
+    ...scrollModel,
+    listData: listDataRef.current,
+    listDataRef,
+    topOverlayHeight,
+    topOverlayHeightRef,
+    bottomOverlayHeight,
+    bottomOverlayHeightRef,
+    listTopPaddingRef,
+    listBottomPaddingRef,
+    scrollMetricsRef,
+    nearBottomRef,
+    anchoredTurnTopKeyRef,
+    explicitBottomOverrideKeyRef,
+    replyBaselineContentHeightRef,
+    isDraggingRef,
+    isMomentumScrollingRef,
+    dragStartOffsetYRef,
+    pendingViewportExpandPreviousHeightRef,
+    historyTouchStartYRef,
+    historyTouchTriggeredRef,
+    userScrollForOlderRef,
+    lastAutoLoadEarlierKeyRef,
+    programmaticScrollGenerationRef,
+    programmaticScrollTimerRef,
+    programmaticScrollInFlightRef,
+    programmaticAnimatedScrollInFlightRef,
+    programmaticScrollSettleAtRef,
+    mvcpSettleAtRef,
+    historyActiveRef,
+    historyPositioningRef,
+    readingOlderRef,
+    inlineEditorCountRef,
+    nativeScrollEventSequenceRef,
+    historyPrependTransactionRef,
+    historyAnchorVerifyFrameRef,
+    queuedLoadEarlierRef,
+    acknowledgeCompanionReadRef,
+    reopeningAnchorRef,
+    itemsForStructureRef,
+    readingPositionActiveRef,
+    remoteDeviceId: 'remote-device',
+    scrollResetKey: 'session',
+    reopeningPosition: undefined,
+    captureCurrentHistoryAnchor: vi.fn(() => null),
+    getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
+    resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
+    initialAnchorDoneRef,
+    initialRevealProgress: { setValue: vi.fn() },
+    setListRevealed: vi.fn(),
+    tailFollowerRef,
+    listRef: mockListRef,
+    setIsAwayFromBottom,
+    setHasNewMessages,
+    setPreviousUserTarget: vi.fn(),
+    refreshPreviousUserTarget: vi.fn(),
+    attemptAutoLoadEarlier: vi.fn(),
+    handoffHistoryPrependToUser: vi.fn(),
+    scheduleHistoryPrependUserHandoffSettle: vi.fn(),
+    scheduleQueuedLoadEarlierFlush: vi.fn(),
+    scheduleStickyShareCheck: vi.fn(),
+    scheduleHistoryAnchorRestore: vi.fn(),
+    restoreHistoryAnchorOnce: vi.fn(),
+    cancelHistoryPrependTransaction: vi.fn(),
+    mobileDebugEnabled: () => false,
+    mobileDebugLog: vi.fn(),
+    sampleScrollDebug: () => false,
+    useCallback: (cb: any) => cb,
+    processViewport: {
+      inspecting: ref(false),
+      scroll: vi.fn(() => false),
+      resume: vi.fn(),
+    },
+    richContent: { onScroll: vi.fn() },
+    readingPosition: { write: vi.fn() },
+    messageListVisibility: { viewportChanged() {} },
+    shareSelectionActiveRef: ref(false),
+    MOBILE_ANCHOR_VERIFY_TOLERANCE: 4,
+    checkTurnTopAnchorRef,
+  };
+
+  const callbacks = new Function(...Object.keys(environment), compiled)(
+    ...Object.values(environment),
+  ) as Record<CallbackName, (...args: unknown[]) => any>;
+
+  checkTurnTopAnchorRef.current = callbacks.checkTurnTopAnchor;
+
+  const scrollEvent = (offsetY: number, contentHeight = scrollMetricsRef.current.contentHeight) => ({
+    nativeEvent: {
+      contentSize: { height: contentHeight },
+      contentOffset: { y: offsetY },
+      layoutMeasurement: { height: viewportHeight },
+    },
+  });
+
+  return {
+    callbacks,
+    listDataRef,
+    scrollMetricsRef,
+    nearBottomRef,
+    anchoredTurnTopKeyRef,
+    explicitBottomOverrideKeyRef,
+    replyBaselineContentHeightRef,
+    mockTailFollower,
+    mockListRef,
+    setIsAwayFromBottom,
+    setHasNewMessages,
+    checkTurnTopAnchorRef,
+    scrollEvent,
+  };
+}
+
+  describe('real production MessageRenderer callbacks', () => {
+    it('anchors once below top chrome when reply grows past unobscured viewport and holds on further growth', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      // unobscuredHeight = 800 - 96 - 132 = 572px. Threshold = Math.max(120, 572 - 16) = 556px.
+
+      // 1. Initial user message:
+      h.listDataRef.current = [
         makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
       ];
-      const listDataRef = { current: listData };
-      const anchoredTurnTopKeyRef = { current: null as string | null };
-      const explicitBottomOverrideKeyRef = { current: null as string | null };
-      const replyBaselineContentHeightRef = { current: null as { key: string; height: number } | null };
-      const scrollMetricsRef = { current: { viewportHeight: 800, contentHeight: 900, offsetY: 100 } };
-      let lastScrolledIndex: number | null = null;
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
 
-      const createCheckTurnTopAnchor = () => (contentHeight: number) => {
-        const currentItems = typeof listDataRef !== 'undefined' ? listDataRef.current : listData;
-        const reply = findMobileLatestTurnReply(currentItems);
-        if (!reply) return 'follow-bottom';
-
-        if (shouldResetTurnTopOverride(explicitBottomOverrideKeyRef.current, reply.key)) {
-          explicitBottomOverrideKeyRef.current = null;
-        }
-
-        if (!replyBaselineContentHeightRef.current || replyBaselineContentHeightRef.current.key !== reply.key) {
-          replyBaselineContentHeightRef.current = { key: reply.key, height: contentHeight };
-        }
-        const replyGrowthDeltaPx = Math.max(0, contentHeight - replyBaselineContentHeightRef.current.height);
-        const isOverflowingViewport = doesMobileReplyOverflowViewport({
-          textLength: reply.textLength,
-          lineCount: reply.lineCount,
-          viewportHeight: scrollMetricsRef.current.viewportHeight,
-          contentHeight,
-          replyGrowthDeltaPx,
-        });
-        const decision = evaluateMobileTurnTopAnchor({
-          replyKey: reply.key,
-          replyIndex: reply.index,
-          contentHeight,
-          viewportHeight: scrollMetricsRef.current.viewportHeight,
-          anchoredReplyKey: anchoredTurnTopKeyRef.current,
-          explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
-          isOverflowingViewport,
-        });
-
-        if (decision.action === 'anchor-reply-top') {
-          anchoredTurnTopKeyRef.current = decision.nextAnchoredReplyKey;
-          lastScrolledIndex = decision.targetIndex;
-          return 'anchor-reply-top';
-        }
-        return decision.action;
-      };
-
-      let checkTurnTopAnchor = createCheckTurnTopAnchor();
-      const checkTurnTopAnchorRef = { current: checkTurnTopAnchor };
-
-      // Stable handleContentSize callback created during initial render (captures checkTurnTopAnchorRef, not old listData)
-      const handleContentSize = (height: number) => {
-        const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined' ? checkTurnTopAnchorRef.current : checkTurnTopAnchor;
-        return anchorChecker(height);
-      };
-
-      // 2. Stream arrives: listData updates to include long assistant reply
-      const longBody = Array.from({ length: 45 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
-      listData = [
+      // 2. Assistant reply arrives:
+      const longBody = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
+      h.listDataRef.current = [
         makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
         makeMessageItem('a1', 'assistant', longBody),
       ];
-      listDataRef.current = listData;
-      checkTurnTopAnchor = createCheckTurnTopAnchor();
-      checkTurnTopAnchorRef.current = checkTurnTopAnchor;
 
-      // 3. Content grows as reply streams (stable handleContentSize callback called from layout event)
-      const action = handleContentSize(2800);
+      // 3. Content size grows past unobscured height (growth delta = 1500 - 900 = 600 > 556, while < 720 raw viewport):
+      h.callbacks.handleContentSize(400, 1500);
 
-      // Successfully anchored to reply top without reading stale empty/initial state
-      expect(action).toBe('anchor-reply-top');
-      expect(anchoredTurnTopKeyRef.current).toBe('a1');
-      expect(lastScrolledIndex).toBe(1);
+      // Anchors once via scrollToIndex with viewPosition: 0 and viewOffset: 96 + 16 = 112 (below top chrome!)
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 1,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.setIsAwayFromBottom).toHaveBeenCalledWith(true);
+      expect(h.mockTailFollower.contentChanged).not.toHaveBeenCalled();
+
+      // Subsequent handleContentSize updates hold the top anchor without calling scrollToIndex again
+      h.callbacks.handleContentSize(400, 1700);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockTailFollower.contentChanged).not.toHaveBeenCalled();
     });
 
-    it('manual scroll-to-bottom repin reads latest reply through ref', () => {
-      // 1. Initial state with turn 1
-      let listData: MobileMessageRenderItem[] = [
-        makeMessageItem('u1', 'user', 'First question'),
-        makeMessageItem('a1', 'assistant', 'First answer'),
+    it('clears anchor and tracks bottom on manual scroll-to-bottom via real handleScroll', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
+        makeMessageItem('a1', 'assistant', longBody),
       ];
-      const listDataRef = { current: listData };
-      const explicitBottomOverrideKeyRef = { current: null as string | null };
-      const anchoredTurnTopKeyRef = { current: 'a1' as string | null };
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
 
-      // 2. Turn 2 arrives with new reply
-      listData = [
-        makeMessageItem('u1', 'user', 'First question'),
-        makeMessageItem('a1', 'assistant', 'First answer'),
-        makeMessageItem('u2', 'user', 'Second question'),
-        makeMessageItem('a2', 'assistant', 'Second answer'),
+      // Anchor first
+      h.callbacks.handleContentSize(400, 1500);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+
+      // User manually scrolls to the bottom
+      h.callbacks.clearProgrammaticScroll();
+      h.callbacks.handleScroll(h.scrollEvent(700, 1500));
+
+      // Updates explicitBottomOverrideKeyRef using fresh listDataRef.current, clears anchoredTurnTopKeyRef
+      expect(h.explicitBottomOverrideKeyRef.current).toBe('a1');
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+
+      // Subsequent handleContentSize flows through tailFollower.contentChanged() without snapping back to top
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockTailFollower.contentChanged).toHaveBeenCalledTimes(1);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1); // Still 1 from initial anchor
+    });
+
+    it('clicking handleJumpToBottom overrides current reply and scrolls to end', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
+        makeMessageItem('a1', 'assistant', longBody),
       ];
-      listDataRef.current = listData;
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
 
-      // 3. User manually scrolls back to bottom (handleScroll downward repin logic)
-      const onScrollRepin = () => {
-        const currentItems = typeof listDataRef !== 'undefined' ? listDataRef.current : listData;
-        const currentReply = findMobileLatestTurnReply(currentItems);
-        explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
-        anchoredTurnTopKeyRef.current = null;
-      };
+      // Anchor to top
+      h.callbacks.handleContentSize(400, 1500);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
 
-      onScrollRepin();
+      // Click jump to bottom
+      h.callbacks.handleJumpToBottom();
 
-      // Read latest reply a2, not stale reply a1
-      expect(explicitBottomOverrideKeyRef.current).toBe('a2');
-      expect(anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.explicitBottomOverrideKeyRef.current).toBe('a1');
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.mockTailFollower.requestEnd).toHaveBeenCalledWith(true, true);
     });
   });
 });
