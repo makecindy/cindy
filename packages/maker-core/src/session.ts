@@ -783,7 +783,8 @@ export class Session {
       currentOrigin: () => this.currentTurnOrigin,
       isActive: (generation) => this.status === 'active' && !this.terminationStarted
         && generation === this.turnGeneration,
-      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.(),
+      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
+        || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
       deliver: async (text, signal, requestId, displayText, origin, attachments) => {
         if (this.asyncQuestionAnswerDispatcher) {
@@ -2782,7 +2783,9 @@ export class Session {
     if (this.agentKind === 'codex') throw new Error('Codex uses native async questions');
     this.ensureActive();
     if (!this.interactionListener) throw new Error('Question UI is unavailable');
-    if (!this.capabilities.sameTurnSteer.supported) {
+    // A host input queue can admit an answer for the next turn even when the
+    // provider cannot steer. Standalone sessions need their direct delivery path.
+    if (!this.asyncQuestionAnswerDispatcher && !this.capabilities.sameTurnSteer.supported) {
       throw new NotSupportedError('sameTurnSteer', this.capabilities.sameTurnSteer);
     }
     return this.asyncUserQuestions.ask(questions, this.turnGeneration);
@@ -4146,7 +4149,31 @@ export class Session {
     if (this.terminationStarted || this.status === 'closed' || this.status === 'error') return;
     const unfinishedTurn =
       this.hasUnsettledTurn();
-    this.logger.debug('event loop ended (handle dead), auto-closing session', { unfinishedTurn });
+    let handleDiag: Record<string, string | number | boolean | null> | undefined;
+    try {
+      const rawDiag = this.handle.getCloseDiagnostics?.();
+      if (rawDiag && typeof rawDiag === 'object') {
+        handleDiag = {};
+        for (const [k, v] of Object.entries(rawDiag)) {
+          if (typeof v === 'string') handleDiag[k] = redactSensitiveText(v).slice(0, 128);
+          else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || v === null) handleDiag[k] = v;
+        }
+      }
+    } catch { /* diagnostic collection must never break teardown */ }
+    const loopMeta = {
+      unfinishedTurn,
+      turnGeneration: this.turnGeneration,
+      // Reuse fan-out/watchdog observations; diagnostics add no per-event work.
+      lastEventType: this.lastEventType,
+      lastProductActivityAgoMs: this.lastEventAt > 0 ? Math.max(0, Date.now() - this.lastEventAt) : null,
+      handleTurnRunning: this.isHandleTurnRunning(),
+      ...(handleDiag ? { handle: handleDiag } : {}),
+    };
+    if (unfinishedTurn) {
+      this.logger.warn('event loop ended unexpectedly mid-turn without a terminal event', loopMeta);
+    } else {
+      this.logger.debug('event loop ended (handle dead), auto-closing session', loopMeta);
+    }
     this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();

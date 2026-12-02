@@ -166,6 +166,25 @@ export class AgentNetClient {
       || result.devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
     return result.devices;
   }
+  /**
+   * Read the encrypted directory together with any delegations visible to this principal.
+   * Older relays that omit `delegations` still return `{ devices }` without failing.
+   */
+  async directorySnapshot(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }> {
+    const result = await this.request<{ rootPublicKey: string; devices: DeviceView[]; delegations?: Delegation[] }>(
+      'GET', '/directory', undefined, signal ? { signal } : undefined);
+    if (result.rootPublicKey !== this.rootPublicKey || !Array.isArray(result.devices)
+      || result.devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
+    if (result.delegations !== undefined) {
+      if (!Array.isArray(result.delegations)
+        || result.delegations.some((d) => !verifyDelegation(this.rootPublicKey, d)
+          || d.networkId !== this.certificate.networkId
+          || !delegationVisibleTo(d, this.identity, this.delegation))) {
+        throw new Error('UNTRUSTED_DELEGATION');
+      }
+    }
+    return { devices: result.devices, ...(result.delegations !== undefined ? { delegations: result.delegations } : {}) };
+  }
   private trustedDirectoryEntry(device: DeviceView): boolean {
     const c = device?.certificate;
     // An offline device remains visible after expiry. Its historical binding is verifiable,
@@ -344,7 +363,8 @@ export class AgentNetClient {
  * signatures stay on the host and never enter the relay or a worker broker. */
 export function createDelegationApprover(client: AgentNetClient, assertCurrent: () => void,
   authorize: (request: DelegationRequest) => Promise<boolean>,
-  onError: (code: string) => void = () => undefined) {
+  onError: (code: string, request: DelegationRequest, error: unknown, phase: 'authorize' | 'issue') => void = () => undefined,
+  onIssued: (request: DelegationRequest, delegation: Delegation) => void = () => undefined) {
   let closed = false;
   const latest = new Map<string, DelegationRequest>(), pending = new Map<string, DelegationRequest>();
   const running = new Map<string, AbortController>(), attempted = new Set<string>(), retried = new Set<string>();
@@ -355,12 +375,16 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
       const [key, request] = pending.entries().next().value!; pending.delete(key);
       if (latest.get(request.id) !== request || attempted.has(key)) continue;
       attempted.add(key); const controller = new AbortController(); running.set(key, controller);
+      let phase: 'authorize' | 'issue' = 'authorize';
       void Promise.resolve().then(async () => {
         if (!await authorize(request)) throw new Error('SHARING_AUTHORIZATION_DENIED');
         if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
-        return client.acceptDelegationRequest(request, () => {
-        if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
+        phase = 'issue';
+        const delegation = await client.acceptDelegationRequest(request, () => {
+          if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
         }, controller.signal);
+        onIssued(request, delegation);
+        return delegation;
       }).catch(error => {
         if (closed || latest.get(request.id) !== request) return;
         if (!retried.has(key)) {
@@ -369,7 +393,7 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
             timers.delete(timer);
             if (!closed && latest.get(request.id) === request) { attempted.delete(key); pending.set(key, request); drain(); }
           }, 1000); unrefTimer(timer); timers.add(timer);
-        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED');
+        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED', request, error, phase);
       }).finally(() => { running.delete(key); drain(); });
     }
   }
