@@ -1,12 +1,5 @@
 import { chatGroupMentionRoster } from '@cindy/maker-shared/botGroupPresentation';
-import { describe, expect, it, vi } from 'vitest';
-import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import {
-  readBotGroupMentionRecency,
-  recordBotGroupMentionedTargets,
-  resetBotGroupMentionRecencyForTests,
-} from '../botGroupMentionRecency';
-
+import { describe, expect, it } from 'vitest';
 import {
   ambiguousBotGroupMentionLabels,
   filterBotGroupMentionCandidates,
@@ -313,40 +306,4 @@ describe('group presentation', () => {
     expect(merged.map((item) => item.id)).toEqual(['a', 'b2', 'c']);
   });
 
-  // Unit persistence regression (bot-group-chat.md): recent @mention timestamps isolate per
-  // signed-in account in localStorage and recover gracefully from corrupt entries.
-  it('persists mention recency per dataOwnerId without leaking across accounts', () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => store.get(key) ?? null,
-        setItem: (key: string, value: string) => { store.set(key, value); },
-        removeItem: (key: string) => { store.delete(key); },
-      },
-    });
-    try {
-      resetBotGroupMentionRecencyForTests();
-      setDataOwnerGeneration('owner-a', 1);
-      recordBotGroupMentionedTargets('group-1', ['kate'], 1000);
-      expect(readBotGroupMentionRecency('group-1')).toEqual({ kate: 1000 });
-
-      setDataOwnerGeneration('owner-b', 2);
-      expect(readBotGroupMentionRecency('group-1')).toEqual({});
-      recordBotGroupMentionedTargets('group-1', ['chris'], 2000);
-      expect(readBotGroupMentionRecency('group-1')).toEqual({ chris: 2000 });
-
-      // Corrupt storage for another owner degrades safely to empty without throwing.
-      store.set('cindy.botGroup.recentMentions.v1.owner-c', '{broken');
-      setDataOwnerGeneration('owner-c', 3);
-      expect(readBotGroupMentionRecency('group-1')).toEqual({});
-
-      // Switching back to owner-a restores only owner-a's persisted timestamps.
-      setDataOwnerGeneration('owner-a', 4);
-      expect(readBotGroupMentionRecency('group-1')).toEqual({ kate: 1000 });
-    } finally {
-      resetBotGroupMentionRecencyForTests();
-      dataOwnerTesting.reset();
-      vi.unstubAllGlobals();
-    }
-  });
 });

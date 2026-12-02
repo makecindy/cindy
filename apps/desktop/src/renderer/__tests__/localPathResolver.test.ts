@@ -268,6 +268,14 @@ describe('resolveLocalPath', () => {
     ['file://localhost//nas/share/x.png', 'C:\\proj', '/nas/share/x.png'],
     ['file://localhost/\\nas\\share\\x.png', 'C:\\proj', '/nas\\share\\x.png'],
     ['file://C:/x.png', 'C:\\proj', 'C:/x.png'],
+    // Windows 盘符带多余前导斜杠(如 `file:////C:/...`)绝不可能是 UNC 主机名(主机名不能含 `:`),
+    // 旧逻辑只剥 1 个 `/` 导致被误判成 `\\C:\...` 共享并跳过解析。最小失败输入：`file:////C:/proj/server.ts`。
+    ['file:////C:/proj/server.ts', 'C:\\proj', 'C:/proj/server.ts'],
+    ['file://///d:/proj/server.ts', 'C:\\proj', 'd:/proj/server.ts'],
+    ['file:////C:', 'C:\\proj', 'C:/'],
+    // POSIX 宿主下 `file:////C:/...` 表示绝对路径 `//C:/...`,不能剥成相对路径 `C:/...` 触发 workspace 拼接/BFS。
+    ['file:////C:/proj/server.ts', '/repo', '//C:/proj/server.ts'],
+    ['file:////C:', '/repo', '//C:'],
     ['file://./docs/a.md', 'C:\\proj', './docs/a.md'],
     ['file://%3F/C:/x.png', 'C:\\proj', '?/C:/x.png'],
   ])('maps %s (cwd %s) to %s', (href, cwd, expected) => {
@@ -457,6 +465,25 @@ describe('file URL decoding across renderer and main', () => {
 
     await expect(resolveLocalPathSmart(href, 'C:\\proj', { refresh: true })).resolves.toEqual(none);
     expect(resolvePath).toHaveBeenCalledWith({ href: absPath, workingDir: 'C:\\proj', refresh: true });
+  });
+
+  // 四斜杠 Windows 盘符链接(`file:////C:/...`)必须走正常渲染期批量解析,不能被 isFileUrlHostHref
+  // 当成 SMB 共享拦截掉。生产入口：resolveLocalPathSmartCached。最小失败输入：`file:////C:/proj/server.ts`。tier：unit。
+  it('resolves four-slash Windows drive file URLs in render-time batch lookup instead of treating them as UNC shares', async () => {
+    const resolvePathBatch = vi.fn().mockResolvedValue({
+      'C:/proj/server.ts': { status: 'unique', candidates: ['C:\\proj\\server.ts'], kind: 'file' },
+    });
+    vi.stubGlobal('window', { electronAPI: { resolvePathBatch } });
+
+    await expect(resolveLocalPathSmartCached('file:////C:/proj/server.ts', 'C:\\proj')).resolves.toEqual({
+      status: 'unique',
+      absPath: 'C:\\proj\\server.ts',
+      kind: 'file',
+    });
+    expect(resolvePathBatch).toHaveBeenCalledWith({
+      hrefs: ['C:/proj/server.ts'],
+      workingDir: 'C:\\proj',
+    });
   });
 
   // F3: both IPC paths reach the production host decoder after file URL conversion.

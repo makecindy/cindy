@@ -280,6 +280,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
           deviceLinkDeviceId={deviceLinkDeviceId}
           subagentsAvailable={subagentsAvailable}
           shellVisible={!visibleCollapsed}
+          showCreationShortcuts
           isMac={isMac}
           unifiedTopbar={isMac}
           onCloseSidebar={onCloseSidebar}
