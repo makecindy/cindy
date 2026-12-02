@@ -259,8 +259,11 @@ export function buildModelsFetchRequest(spec: ProviderModelsFetchSpec): {
   const explicit = spec.modelsUrl?.trim();
   const modelsUrl = explicit ? parseModelsFetchUrl(explicit) : null;
   // Earlier Sub2API presets persisted this exact versioned URL on all engines.
+  const staleSub2apiDefault = modelsUrl && modelsUrl.origin !== baseUrl.origin &&
+    /\/(?:v1|backend-api\/codex)\/models$/.test(modelsUrl.pathname) &&
+    modelsUrl.search === '?client_version=0.147.0' && !modelsUrl.hash;
   const sub2apiDefault = spec.catalogPresetId === 'sub2api' &&
-    (modelsUrl?.origin !== baseUrl.origin || isLegacySub2apiCatalog(spec));
+    (!explicit || isLegacySub2apiCatalog(spec) || staleSub2apiDefault);
   // Google's saved compatibility entry is an inference endpoint, not its catalog.
   // Resolve discovery independently, after Main has selected this connection's credentials.
   // The old bundled /openai/models address is normalized too. Other explicit
