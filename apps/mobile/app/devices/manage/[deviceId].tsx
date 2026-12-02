@@ -51,7 +51,7 @@ export default function DeviceInformationScreen() {
 
 function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
-  const manager = useDeviceManagement(apiFetch, useIsFocused());
+  const manager = useDeviceManagement(apiFetch, useIsFocused(), 'management');
   const revoked = useRevokedDevices();
   const { t, i18n } = useTranslation();
   const { mode, colors } = useTheme();

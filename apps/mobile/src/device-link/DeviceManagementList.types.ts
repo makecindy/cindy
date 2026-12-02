@@ -1,8 +1,10 @@
 import type { DeviceView } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
+import type { DeviceConnectionReadings } from './deviceManagementConnection';
 
 export interface DeviceManagementListProps {
   rows: DeviceListItem<DeviceView>[];
+  connections?: DeviceConnectionReadings;
   busy: boolean;
   onOpen(device: DeviceView): void;
   onRename(device: DeviceView): void;

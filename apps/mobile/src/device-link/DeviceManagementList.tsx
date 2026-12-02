@@ -2,9 +2,8 @@ import { deviceDisplayName } from './deviceName';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { Monitor, Pencil, Trash2 } from 'lucide-react-native';
+import { Pencil, Trash2 } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
-import { StatusDot } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import {
   ClassicSwipeable,
@@ -13,12 +12,12 @@ import {
 import {
   buildDeviceManagementSections,
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
-  deviceManagementStatusText,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
 import { SettingsGroup, useSettingsRowStyles } from '@/session/SettingsGroupRows';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, spacing, typeScale } from '@/theme/tokens';
+import { DeviceConnectionCard, deviceConnectionCardInfo } from './DeviceConnectionCard';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
 
 /**
@@ -99,6 +98,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
 function DeviceRow({
   row,
   name,
+  connections,
   busy,
   onOpen,
   onRename,
@@ -113,6 +113,7 @@ function DeviceRow({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
+  const info = deviceConnectionCardInfo(t, row, name, connections?.get(row.device.deviceId));
   // 与 iOS 滑动操作一致:只放图标(重命名=铅笔、删除=红色垃圾桶),文字留给读屏。
   const action = (remove: boolean) => {
     const Icon = remove ? Trash2 : Pencil;
@@ -151,27 +152,13 @@ function DeviceRow({
       onSwipeableWillOpen={() => onWillOpen(ref.current)}
     >
       <Pressable
-        accessibilityLabel={t('devices.management.openDevice', { name })}
+        accessibilityLabel={info.label}
         accessibilityRole="button"
         onPress={() => onOpen(row.device)}
         testID={`deviceManagement.open.${row.device.deviceId}`}
         style={({ pressed }) => [styles.row, pressed && mobileInteractionStyles.pressed]}
       >
-        <Monitor
-          size={iconSize.md}
-          strokeWidth={iconStroke.regular}
-          color={colors.textSecondary}
-        />
-        <View style={styles.labels}>
-          <Text numberOfLines={1} style={styles.name}>{name}</Text>
-          <View style={styles.status}>
-            {/* 状态点:可控用品牌 teal,其余(离线 / 未开远控 / 已撤销)用 muted(borderStrong)。 */}
-            <StatusDot tone={row.canOpen ? 'ready' : 'muted'} />
-            <Text numberOfLines={1} style={styles.statusText}>
-              {deviceManagementStatusText(row)}
-            </Text>
-          </View>
-        </View>
+        <DeviceConnectionCard info={info} />
       </Pressable>
     </ClassicSwipeable>
   );
@@ -180,19 +167,7 @@ function DeviceRow({
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   scroll: { flex: 1 },
   content: { gap: spacing.xl, paddingBottom: spacing.xxl, paddingHorizontal: spacing.lg, paddingTop: spacing.lg },
-  row: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceElevated,
-    flexDirection: 'row',
-    gap: spacing.md,
-    minHeight: 60,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-  },
-  labels: { flex: 1, gap: spacing.xs, minWidth: 0 },
-  name: { color: colors.textPrimary, fontSize: typeScale.body, fontWeight: fontWeight.medium, lineHeight: lineHeight.body },
-  status: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
-  statusText: { color: colors.textTertiary, flexShrink: 1, fontSize: typeScale.caption, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption },
+  row: { backgroundColor: colors.surfaceElevated },
   toggleLabel: { color: colors.textPrimary, fontSize: typeScale.body, fontWeight: fontWeight.medium, lineHeight: lineHeight.body },
   action: {
     alignItems: 'center',

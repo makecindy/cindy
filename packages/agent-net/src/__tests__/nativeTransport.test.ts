@@ -1,3 +1,4 @@
+import { PathRouter } from '../pathRouter.js';
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
@@ -857,6 +858,20 @@ it.each([true, false])('reports the relay route, request timeouts and UDP traffi
       ? { via: 'websocket', rttMs: null, udpSuspension: { reason: 'request-timeouts', cooldownMs: 30_000 } }
       : { via: 'websocket', rttMs: null });
   } finally { await transport.close(); vi.useRealTimers(); }
+});
+
+// P1-1 / unit: reading the topology of a newly direct peer used to send a measurement
+// packet. A UI sample must show the RTT and leave the transport's first standby probe intact.
+it('reads a newly direct route without probing the relay or consuming its route change', () => {
+  const measure = vi.fn();
+  const router = new PathRouter({
+    closed: () => false, path: () => 'direct', directAddress: () => null, activeRttMs: () => 18,
+    relayAddress: () => 'relay', measure, probe: vi.fn(), setPreferRelay: vi.fn(), writeControl: vi.fn(),
+  }, 1000);
+  expect(router.pathMetrics('passive').directRttMs).toBe(18);
+  expect(measure).not.toHaveBeenCalled();
+  router.pathMetrics();
+  expect(measure).toHaveBeenCalledExactlyOnceWith('relay');
 });
 
 /** 测试价值

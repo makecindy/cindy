@@ -1,6 +1,6 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -13,6 +13,8 @@ import { MainWindowActionButton, MainWindowEmptyState } from '@/components/Mobil
 import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import {
@@ -110,15 +112,19 @@ function CloudComputerAction() {
 
 function DeviceManagementContent() {
   const { apiFetch } = useAuth();
-  const manager = useDeviceManagement(apiFetch, useIsFocused());
+  const focused = useIsFocused();
+  const manager = useDeviceManagement(apiFetch, focused, 'management');
+  const { getDeviceConnections } = useDeviceLink();
   const revoked = useRevokedDevices();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const refresh = useRefreshPromise(manager);
-  const rows = toDeviceListItems(manager.devices, Date.now(), revoked);
+  const rows = useMemo(() => toDeviceListItems(manager.devices, Date.now(), revoked), [manager.devices, revoked, i18n.language]);
+  const onlineIds = useMemo(() => rows.filter(row => row.device.online).map(row => row.device.deviceId), [rows]);
+  const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
   // 首次加载才显示整页转圈;已有列表时刷新由下拉控件自己表示。
   const initialLoading = manager.loading && rows.length === 0;
   return (
@@ -158,6 +164,7 @@ function DeviceManagementContent() {
       ) : null}
       <DeviceManagementList
         rows={rows}
+        connections={connections}
         busy={manager.loading || manager.renameSaving || manager.deleteSaving}
         onOpen={(device) =>
           guardedPush({

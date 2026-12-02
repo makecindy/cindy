@@ -8,6 +8,7 @@ type Captured = Record<string, unknown>;
 const captured = vi.hoisted(() => ({
   icons: [] as { name: string; props: Captured }[],
   listItems: [] as Captured[],
+  buttons: [] as Captured[],
   pressables: [] as Captured[],
   texts: [] as { children: unknown; style: Captured }[],
   official: undefined as Record<string, unknown> | undefined,
@@ -32,7 +33,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@/components/AppText", () => ({
   Text: ({ children, style }: { children?: ReactNode; style?: unknown }) => {
-    captured.texts.push({ children, style: flatten(style) });
+    captured.texts.push({ children: Array.isArray(children) ? children.join("") : children, style: flatten(style) });
     return createElement("span", null, children);
   },
 }));
@@ -41,8 +42,12 @@ vi.mock("lucide-react-native", () => {
     captured.icons.push({ name, props });
     return null;
   };
-  return { Monitor: icon("Monitor"), Pencil: icon("Pencil"), Trash2: icon("Trash2") };
+  return Object.fromEntries(['Monitor', 'Pencil', 'Trash2', 'ArrowUpRight', 'CircleDashed', 'Link2', 'Unplug', 'Waypoints', 'Cloud'].map(name => [name, icon(name)]));
 });
+vi.mock("react-native-svg", () => ({
+  default: ({ children }: { children?: ReactNode }) => createElement("svg", null, children),
+  Path: () => null,
+}));
 vi.mock("@/platform/gestureHandler", () => ({
   ClassicSwipeable: ({
     children,
@@ -66,18 +71,23 @@ vi.mock("@expo/ui", () => ({
 vi.mock("@expo/ui/swift-ui", () => {
   const container = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
   const SwipeActions = Object.assign(container, { Actions: container });
-  return { Button: container, Circle: () => null, HStack: container, List: container, Section: container, SwipeActions, Text: container };
+  const Button = (props: Captured) => {
+    captured.buttons.push(props);
+    return container(props);
+  };
+  return { Button, RNHostView: container, Circle: () => null, HStack: container, List: container, Section: container, SwipeActions, Text: container };
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => {
   const modifier = () => ({});
-  return { accessibilityLabel: (label: string) => ({ label }), disabled: modifier, font: modifier,
+  return { buttonStyle: modifier, contentShape: modifier, shapes: { rectangle: modifier }, listRowInsets: modifier,
+    accessibilityLabel: (label: string) => ({ label }), disabled: modifier, font: modifier,
     foregroundStyle: modifier, frame: modifier, labelStyle: modifier, listRowBackground: modifier,
     listStyle: modifier, refreshable: modifier, scrollContentBackground: modifier, tint: modifier };
 });
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
   useTranslation: () => ({
-    t: (key: string, options?: { name?: string }) => options?.name ? `${key}: ${options.name}` : key,
+    t: (key: string, options?: { name?: string; value?: number }) => options?.name ? `${key}: ${options.name}` : options?.value != null ? `${options.value} ms` : key,
     i18n: { language: 'zh-CN' },
   }),
 }));
@@ -121,6 +131,7 @@ vi.mock("@/session/SettingsGroupRows", () => ({
 import { DeviceInformationFields } from "@/device-link/DeviceInformationFields";
 import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
+import { readDeviceConnections } from "@/device-link/deviceManagementConnection";
 import i18n from "@/i18n";
 import DeviceInformationScreen from "../../app/devices/manage/[deviceId]";
 
@@ -136,6 +147,7 @@ describe("Android device management follows iOS interactions", () => {
   beforeEach(() => {
     captured.icons = [];
     captured.listItems = [];
+    captured.buttons = [];
     captured.pressables = [];
     captured.texts = [];
   });
@@ -188,13 +200,51 @@ describe("Android device management follows iOS interactions", () => {
       }),
     );
     const contents = captured.texts.map((text) => text.children);
-    expect(contents).toContain("Online · just now");
-    expect(contents).toContain("2h ago");
+    expect(contents).toContain("devices.management.platform.unknown · Online · just now");
+    expect(contents).toContain("devices.management.platform.unknown · 2h ago");
     expect(contents).not.toContain("Offline · 2h ago");
     const offlineName = captured.texts.find((text) => text.children === "Mac off");
     const onlineName = captured.texts.find((text) => text.children === "Mac on");
     expect(offlineName?.style.color).toBe(lightColors.textPrimary);
     expect(onlineName?.style.color).toBe(lightColors.textPrimary);
+  });
+
+  // P1-1 / unit: previously both lists drew every peer as a monitor. An online roster entry
+  // or a closed legacy link must never gain an E2EE badge or inherit another carrier's latency.
+  it.each([DeviceManagementList, IOSDeviceManagementList])('shows the observed carrier, grade and missing RTT on each platform', List => {
+    const cloud = 'cloud-device-0102030405060708090a0b0c';
+    const computers = [
+      { ...device('mac', true), platform: 'darwin' }, { ...device('linux', true), platform: 'linux' },
+      { ...device('win', true), platform: 'win32' }, { ...device(cloud, true), platform: 'linux' },
+      device('pending', true), device('off', false),
+    ];
+    const link = (deviceId: string, open: boolean) => ({
+      deviceId, open, path: 'relay' as const, rttMs: null, sentAgoMs: null, receivedAgoMs: null,
+    });
+    const routes = readDeviceConnections(computers.map(d => d.deviceId), [link('win', true), link('pending', false)],
+      id => !['win', 'pending'].includes(id), id => ({
+        path: id === 'linux' || id === cloud ? 'relay' : 'direct',
+        rttMs: id === 'linux' ? 100 : id === cloud ? 221 : 40,
+        directTransport: 'udp', peerRelayVia: 'webrtc',
+      }));
+    const html = renderToStaticMarkup(createElement(List, {
+      busy: false, connections: routes, rows: computers.map(d => row(d, d.online ? 'Online' : 'Offline', 'now')),
+      onOpen: vi.fn(), onRename: vi.fn(), onDelete: vi.fn(), onRefresh: vi.fn(async () => undefined),
+    }));
+    const buttons = List === DeviceManagementList ? captured.pressables : captured.buttons;
+    const label = (id: string) => {
+      const button = buttons.find(p => p.testID === 'deviceManagement.open.' + id);
+      return button?.accessibilityLabel ?? (button?.modifiers as { label?: string }[]).find(m => m.label)?.label;
+    };
+    expect(label('mac')).toContain('connection.direct, devices.management.transport.udp, 40 ms, devices.management.signal.excellent');
+    expect(label('linux')).toContain('connection.relay, devices.management.transport.turn, 100 ms, devices.management.signal.good');
+    expect(label('win')).toContain('connection.deviceLink, devices.management.transport.websocket, devices.management.signal.unavailable');
+    expect(label(cloud)).toContain('devices.management.platform.cloud');
+    expect(label(cloud)).toContain('connection.relay, devices.management.transport.turn, 221 ms, devices.management.signal.slow');
+    expect(label('pending')).toContain('connection.pending, devices.management.signal.unavailable');
+    expect(label('off')).toContain('connection.offline, devices.management.signal.unavailable');
+    expect(html).toContain('221 ms');
+    expect(html).toContain('devices.management.signal.rttUnavailable');
   });
 
   it("puts field labels on the left and values on the right", () => {
@@ -252,11 +302,14 @@ describe("Android device management follows iOS interactions", () => {
       for (const [index, target] of [first, second].entries()) {
         const name = `${fallback} (${index + 1})`;
         expect(html).toContain(name);
-        const item = (platform === 'android' ? captured.pressables : captured.listItems)
+        const item = (platform === 'android' ? captured.pressables : captured.buttons)
           .find((props) => props.testID === `deviceManagement.open.${target.deviceId}`);
         const label = `devices.management.openDevice: ${name}`;
-        if (platform === 'android') expect(item?.accessibilityLabel).toBe(label);
-        else expect(item?.modifiers).toContainEqual({ label: `${label}, ${target.online ? 'Online · just now' : '2h ago'}` });
+        const path = target.online ? 'pending' : 'offline';
+        const expected = [label, 'devices.management.platform.unknown', target.online ? 'Online · just now' : '2h ago',
+          'devices.management.connection.' + path, 'devices.management.signal.unavailable'].join(', ');
+        if (platform === 'android') expect(item?.accessibilityLabel).toBe(expected);
+        else expect(item?.modifiers).toContainEqual({ label: expected });
         (item?.onPress as () => void)();
         expect(onOpen).toHaveBeenLastCalledWith(target);
       }

@@ -1561,13 +1561,13 @@ class NativeChannel implements PeerChannel {
     }
   }
   /** Both paths' round trips as last measured and this side's preference (types.ts `PeerPathMetrics`). */
-  pathMetrics(): PeerPathMetrics {
+  pathMetrics(mode?: 'passive'): PeerPathMetrics {
     const isLink = Boolean(this.state?.path && 'link' in this.state.path);
     const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
     const webrtcRtt = isLink && this.webrtcDeviceId ? this.owner.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
     const coreRtt = (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null;
     if (this.router) {
-      const base = this.router.pathMetrics();
+      const base = this.router.pathMetrics(mode);
       if (rtcRoute === 'direct') {
         return { ...base, directRttMs: webrtcRtt ?? coreRtt ?? base.directRttMs, directTransport: 'webrtc' };
       }

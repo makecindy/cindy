@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
+import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import {
   setMobileAuthOwner,
@@ -18,6 +19,14 @@ const mocks = vi.hoisted(() => ({
   getDeviceIdentity: vi.fn(),
   setDeviceIdentity: vi.fn(),
 }));
+const lifecycle = vi.hoisted(() => ({ currentState: 'active', change: (_state: string) => {} }));
+vi.mock('react-native', () => ({ AppState: {
+  get currentState() { return lifecycle.currentState; },
+  addEventListener: (_event: string, change: (state: string) => void) => {
+    lifecycle.change = change;
+    return { remove() { lifecycle.change = () => {}; } };
+  },
+} }));
 vi.mock('@/auth/secureStorage', () => ({
   getSecureItem: vi.fn(),
   setSecureItem: vi.fn(),
@@ -27,6 +36,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({
 }));
 vi.mock('@/config/env', () => ({
   DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
+  MOBILE_VISUAL_MOCK_ENABLED: false,
 }));
 vi.mock('@/device-link/remoteStatus', () => ({
   formatRemoteError: (error: Error) => error.message,
@@ -80,6 +90,41 @@ afterEach(() => {
   act(() => root.unmount());
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+// P1-1 / unit: RTT changes independently of the roster. A still-mounted detail screen or a
+// backgrounded phone must stop sampling; resuming the list must immediately show the new RTT.
+it('samples current readings on focus and foreground, and stops while hidden', async () => {
+  vi.useFakeTimers();
+  const ids = ['studio'];
+  let rttMs = 18;
+  const read = vi.fn(() => new Map([['studio', { path: 'direct' as const, rttMs }]]));
+  const Meter = ({ focused }: { focused: boolean }) => {
+    const reading = useDeviceConnectionReadings(focused, ids, read).get('studio');
+    return createElement('span', null, reading?.rttMs);
+  };
+  const container = document.createElement('div');
+  const meter = createRoot(container);
+  try {
+    await act(async () => meter.render(createElement(Meter, { focused: true })));
+    expect(container.textContent).toBe('18');
+    act(() => { lifecycle.currentState = 'background'; lifecycle.change('background'); });
+    rttMs = 142;
+    act(() => vi.advanceTimersByTime(7000));
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => { lifecycle.currentState = 'active'; lifecycle.change('active'); });
+    expect(container.textContent).toBe('142');
+    rttMs = 220;
+    act(() => vi.advanceTimersByTime(2000));
+    expect(container.textContent).toBe('220');
+    await act(async () => meter.render(createElement(Meter, { focused: false })));
+    const visibleReads = read.mock.calls.length;
+    act(() => vi.advanceTimersByTime(7000));
+    expect(read).toHaveBeenCalledTimes(visibleReads);
+  } finally {
+    act(() => meter.unmount());
+    lifecycle.currentState = 'active';
+  }
 });
 
 it('keeps the last device list on refresh failure and can retry', async () => {

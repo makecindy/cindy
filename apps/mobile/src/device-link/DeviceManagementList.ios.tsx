@@ -1,30 +1,29 @@
 import { deviceDisplayName } from './deviceName';
 import { useMemo, useState } from 'react';
-import { Host, ListItem } from '@expo/ui';
-import { Button, Circle, HStack, List, Section, SwipeActions, Text } from '@expo/ui/swift-ui';
+import { Host } from '@expo/ui';
+import { Button, List, RNHostView, Section, SwipeActions } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel,
+  buttonStyle,
+  contentShape,
+  shapes,
   disabled,
-  font,
-  foregroundStyle,
-  frame,
   labelStyle,
   listRowBackground,
+  listRowInsets,
   listStyle,
   refreshable,
   scrollContentBackground,
   tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { useTranslation } from 'react-i18next';
-import { Monitor } from 'lucide-react-native';
 import {
   buildDeviceManagementSections,
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
-  deviceManagementStatusText,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
 import { useTheme } from '@/theme';
-import { iconSize, iconStroke, spacing } from '@/theme/tokens';
+import { DeviceConnectionCard, deviceConnectionCardInfo } from './DeviceConnectionCard';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
 
 /**
@@ -34,6 +33,7 @@ import type { DeviceManagementListProps } from './DeviceManagementList.types';
  */
 export function DeviceManagementList({
   rows,
+  connections,
   busy,
   onOpen,
   onRename,
@@ -49,53 +49,21 @@ export function DeviceManagementList({
   const renderRow = (row: DeviceManagementListProps['rows'][number]) => {
     const { device } = row;
     const name = deviceDisplayName(device.deviceId, device.name, devices);
+    const info = deviceConnectionCardInfo(t, row, name, connections?.get(device.deviceId));
     return (
-      <SwipeActions key={device.deviceId} modifiers={[listRowBackground(colors.surfaceElevated)]}>
-        <ListItem
-          modifiers={[accessibilityLabel([
-            t('devices.management.openDevice', { name }), deviceManagementStatusText(row),
-          ].filter(Boolean).join(', '))]}
+      <SwipeActions key={device.deviceId} modifiers={[
+        listRowBackground(colors.surfaceElevated),
+        listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 }),
+      ]}>
+        <Button
           onPress={() => onOpen(device)}
-          leading={
-            <Monitor
-              size={iconSize.md}
-              strokeWidth={iconStroke.regular}
-              color={colors.textSecondary}
-            />
-          }
-          supportingText={
-            <HStack spacing={spacing.xs} alignment="center">
-              {/* 状态点:可控用品牌 teal,其余(离线 / 未开远控 / 已撤销)用 borderStrong(次要图标点)。 */}
-              <Circle
-                modifiers={[
-                  frame({ width: 6, height: 6 }),
-                  foregroundStyle(row.canOpen ? colors.statusReady : colors.borderStrong),
-                ]}
-              />
-              <Text
-                modifiers={[
-                  font({ textStyle: 'caption' }),
-                  foregroundStyle({
-                    type: 'hierarchical',
-                    style: 'secondary',
-                  }),
-                ]}
-              >
-                {deviceManagementStatusText(row)}
-              </Text>
-            </HStack>
-          }
           testID={`deviceManagement.open.${device.deviceId}`}
+          modifiers={[buttonStyle('plain'), contentShape(shapes.rectangle()), accessibilityLabel(info.label)]}
         >
-          <Text
-            modifiers={[
-              font({ textStyle: 'body', weight: 'medium' }),
-              foregroundStyle({ type: 'hierarchical', style: 'primary' }),
-            ]}
-          >
-            {name}
-          </Text>
-        </ListItem>
+          <RNHostView matchContents={{ vertical: true }}>
+            <DeviceConnectionCard info={info} />
+          </RNHostView>
+        </Button>
         <SwipeActions.Actions edge="leading" allowsFullSwipe={false}>
           <Button
             label={t('devices.list.menu.renameDevice')}

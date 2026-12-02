@@ -46,8 +46,8 @@ export interface PeerChannel {
    */
   readonly sessionBodies?: boolean;
   path?(): 'direct' | 'relay' | null;
-  /** Live RTT of both direct and relay paths (when measured) plus the local path preference. */
-  pathMetrics?(): PeerPathMetrics;
+  /** Live RTT and preference. A passive read leaves standby probing and route observations to the transport. */
+  pathMetrics?(mode?: 'passive'): PeerPathMetrics;
   /** Change the local path preference (`auto` / `direct` / `relay`) and sync it with the peer on the control stream. */
   setPathPreference?(preference: PathPreference): void;
   /** The peer's authenticated direct UDP address while `path()` is `'direct'`, so a fast foreground resume can dial it first. */

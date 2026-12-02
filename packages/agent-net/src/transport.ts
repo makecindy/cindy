@@ -318,8 +318,8 @@ class CoreChannel implements PeerChannel {
     if (!this.events.closed && this.localCandidates.length) this.control.write(Buffer.from(`${JSON.stringify({ candidates: this.localCandidates })}\n`));
   }
 
-  pathMetrics(): PeerPathMetrics {
-    const base = this.router.pathMetrics();
+  pathMetrics(mode?: 'passive'): PeerPathMetrics {
+    const base = this.router.pathMetrics(mode);
     const address = this.connection.closed ? null : this.connection.peerAddress();
     const isLink = Boolean(address && isLinkAddress(address));
     if (isLink && this.webrtcDeviceId) {
