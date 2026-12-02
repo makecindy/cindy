@@ -10090,17 +10090,19 @@ assertRouteCurrent();
         codexErrorInfo?: unknown;
       } | null | undefined;
       const message = typeof data?.message === 'string' ? data.message : null;
-      const reconnectAttempt =
+      const isNonTerminalRetryError =
         event.type === 'error' &&
         data?.isTerminal !== true &&
-        data?.willRetry !== false &&
-        message !== null ? parseReconnectAttemptMessage(message) : null;
-      if (reconnectAttempt) {
-        const isCapacityNotice =
-          data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded';
+        data?.willRetry !== false;
+      const reconnectAttempt =
+        isNonTerminalRetryError && message !== null ? parseReconnectAttemptMessage(message) : null;
+      const isCapacityNotice =
+        isNonTerminalRetryError &&
+        (data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded');
+      if (reconnectAttempt || isCapacityNotice) {
         if (isCapacityNotice && !reconnectStallCapacitySignal) {
           reconnectStallCapacitySignal = {
-            code: 'server_is_overloaded',
+            code: 'server_overloaded',
             ...(typeof data?.errorStatus === 'number' ? { status: data.errorStatus } : {}),
             observedAt: Date.now(),
           };
@@ -10114,7 +10116,7 @@ assertRouteCurrent();
         // The queue probe sees only accepted root-turn events. Keep the latest
         // known gateway status within this retry episode; progress clears it.
         if (reconnectStallTurnId) {
-          reconnectStallAttempt = reconnectAttempt;
+          if (reconnectAttempt) reconnectStallAttempt = reconnectAttempt;
           if (data?.errorStatus === 502 || data?.errorStatus === 503 || data?.errorStatus === 504) {
             reconnectStallErrorStatus = data.errorStatus;
           }
@@ -14731,6 +14733,18 @@ assertRouteCurrent();
           log,
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
+          onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {
+            if (!reconnectStallCapacitySignal) {
+              handleObservedUpstreamCapacity(
+                {
+                  code: 'server_overloaded',
+                  ...(errorStatus !== undefined ? { status: errorStatus } : {}),
+                  observedAt: Date.now(),
+                },
+                { turnId: retryTurnId ?? currentTurnId, emitNotice: false },
+              );
+            }
+          },
           tryTakeOverOverload: () => {
             // 只接管 app-server 本来就不重试的容量拒绝(原始 willRetry !== true)。
             // TurnRetryTracker 把持续 retry 升级成终态的那条路径不接管：那说明

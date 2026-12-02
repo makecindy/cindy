@@ -11516,6 +11516,31 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     retryAfterMs: 340_000,
     observedAt: 10_000,
   });
+  // Codex 0.167+ wire code (`server_overloaded`) and phrasing ("Server overloaded; retry later.").
+  expect(extractCodexUpstreamCapacitySignal(
+    {
+      type: 'response.failed',
+      response: {
+        error: {
+          code: 'server_overloaded',
+          message: 'Server overloaded; retry later.',
+          retry_after_seconds: 360,
+        },
+      },
+    },
+    { now: 12_000 },
+  )).toEqual({
+    code: 'server_overloaded',
+    retryAfterMs: 360_000,
+    observedAt: 12_000,
+  });
+  expect(extractCodexUpstreamCapacitySignal(
+    { type: 'error', error: { message: 'Server overloaded; retry later.' } },
+    { now: 12_000 },
+  )).toEqual({
+    code: 'at_capacity',
+    observedAt: 12_000,
+  });
 
   const pushed: Array<{ threadId: string; signal: { code: string; status?: number; retryAfterMs?: number } }> = [];
   const unsubscribe = host.subscribeCodexUpstreamCapacity('cap-session', (event) => {
@@ -11600,6 +11625,60 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
       retryAfterMs: 320_000,
     });
     expect(pushed).toHaveLength(2);
+
+    // 测试价值
+    // - 生产入口与可观察结果：codex-proxy 的 responseObserver 对压缩的 200 SSE 与 503 响应解码后触发上游容量信号。
+    // - Bug／规则依据：供应商组实机复现 Codex 0.167.2 上游通过 200 SSE 返回 server_overloaded / 压缩响应时旧观测器失明。
+    // - 现有覆盖缺口：原用例仅覆盖明文 JSON 503 与明文 WS，未覆盖 200 SSE + gzip 及 503 + br 压缩流。
+    // - 最小失败输入：content-encoding: gzip 的 200 text/event-stream response.failed(code: server_overloaded) 与 br 压缩 503。
+    // - tier：unit；进程内直接调用 responseObserver，无网络与子进程。
+    const compressedSsePayload = gzipSync(Buffer.from(
+      `event: response.failed\ndata: ${JSON.stringify({
+        type: 'response.failed',
+        response: { error: { code: 'server_overloaded', message: 'Server overloaded; retry later.', retry_after_seconds: 365 } },
+      })}\n\n`,
+      'utf8',
+    ));
+    const sseObs = proxy.responseObserver({
+      status: 200,
+      reqId: 100,
+      method: 'POST',
+      url: '/responses',
+      requestHeaders: { 'thread-id': 'cap-root' },
+      responseHeaders: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://chatgpt.com/backend-api/codex',
+    });
+    sseObs?.onData?.(compressedSsePayload);
+    sseObs?.onEnd?.();
+    await vi.waitFor(() => {
+      expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toMatchObject({
+        code: 'server_overloaded',
+        retryAfterMs: 365_000,
+      });
+    });
+    expect(pushed).toHaveLength(3);
+
+    const compressed503Obs = proxy.responseObserver({
+      status: 503,
+      reqId: 101,
+      method: 'POST',
+      url: '/responses',
+      requestHeaders: { 'thread-id': 'cap-root' },
+      responseHeaders: { 'content-type': 'application/json', 'content-encoding': 'br', 'retry-after': '310' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://chatgpt.com/backend-api/codex',
+    });
+    compressed503Obs?.onData?.(brotliCompressSync(Buffer.from(JSON.stringify({
+      error: { code: 'server_overloaded', message: 'Server overloaded; retry later.' },
+    }), 'utf8')));
+    compressed503Obs?.onEnd?.();
+    expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toMatchObject({
+      code: 'server_overloaded',
+      status: 503,
+      retryAfterMs: 310_000,
+    });
+    expect(pushed).toHaveLength(4);
 
     // Unregister clears stored signal for the session.
     host.unregister('cap-session');

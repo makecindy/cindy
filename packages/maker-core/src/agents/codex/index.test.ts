@@ -34262,6 +34262,50 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：CodexAgent 收到 willRetry=true 的 serverOverloaded 通知（无 proxy 推送且非 Reconnecting... 文案）时在 30s 内收口为 upstream-overload。
+  // - Bug／规则依据：当 proxy 侧未观察到信号时，旧 observeReconnectStallEvent 仅匹配 Reconnecting... N/M，导致容量重试退化为 120s codex_reconnect_stalled。
+  // - 现有覆盖缺口：相邻用例只覆盖 proxy 推送/拉取或 Reconnecting... 2/5 文案。
+  // - 最小失败输入：error notification(willRetry=true, codexErrorInfo='serverOverloaded', message='Selected model is at capacity.') + 推进假时钟 30s。
+  // - tier：unit；使用 fake timers，毫秒级完成。
+  it('arms 30s capacity stall watchdog on willRetry serverOverloaded notification without Reconnecting text', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps());
+      const { handle, handlers, seen } = await startReconnectTurn(
+        agent,
+        'session-capacity-will-retry-notification',
+      );
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: true,
+        error: {
+          message: 'Selected model is at capacity. Please try a different model.',
+          codexErrorInfo: 'serverOverloaded',
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({
+          reason: 'upstream-overload',
+          codexErrorInfo: 'serverOverloaded',
+          isTerminal: true,
+        }),
+      }));
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'codex_reconnect_stalled' }),
+      }));
+      expect(handle.isTurnRunning?.()).toBe(false);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Bare "Reconnecting... 2/5" from Codex 0.166 drops the underlying capacity cause;
   // pull-based proxy observation must classify both the retry notice and watchdog settlement
   // as upstream-overload and clear on real progress (unit, fake clock).

@@ -90,9 +90,9 @@ export function captureUsagePricing(sessionId: string, priceVariant?: PriceVaria
   };
 }
 
-type SupportedEncoding = 'gzip' | 'deflate' | 'br' | 'zstd';
+export type SupportedContentEncoding = 'gzip' | 'deflate' | 'br' | 'zstd';
 
-function parseContentEncoding(contentEncoding: string): SupportedEncoding | 'identity' | 'unsupported' {
+export function parseContentEncoding(contentEncoding: string): SupportedContentEncoding | 'identity' | 'unsupported' {
   const tokens = contentEncoding
     .split(',')
     .map(part => part.trim().toLowerCase())
@@ -108,7 +108,7 @@ function parseContentEncoding(contentEncoding: string): SupportedEncoding | 'ide
   return 'unsupported';
 }
 
-function decompressBufferSync(encoding: SupportedEncoding, data: Buffer): Buffer | null {
+export function decompressBufferSync(encoding: SupportedContentEncoding, data: Buffer): Buffer | null {
   try {
     if (encoding === 'gzip') return gunzipSync(data, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
     if (encoding === 'deflate') return inflateSync(data, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
@@ -119,7 +119,7 @@ function decompressBufferSync(encoding: SupportedEncoding, data: Buffer): Buffer
   }
 }
 
-function createStreamingDecompressor(encoding: SupportedEncoding): Transform {
+export function createStreamingDecompressor(encoding: SupportedContentEncoding): Transform {
   if (encoding === 'gzip') return createGunzip({ maxOutputLength: MAX_DECOMPRESSED_BYTES });
   if (encoding === 'deflate') return createInflate({ maxOutputLength: MAX_DECOMPRESSED_BYTES });
   if (encoding === 'br') return createBrotliDecompress({ maxOutputLength: MAX_DECOMPRESSED_BYTES });
