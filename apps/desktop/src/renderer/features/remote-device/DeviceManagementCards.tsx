@@ -659,7 +659,7 @@ export function DeviceManagementCards({
                   setEditingName(cloud?.baseName?.(d) ?? d.name);
                 }}
                 className={cn(
-                  'flex h-5 w-5 items-center justify-center rounded-md text-[var(--text-tertiary)] transition-colors',
+                  'flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors',
                   'hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                 )}
@@ -694,13 +694,13 @@ export function DeviceManagementCards({
                   if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleRename(d.deviceId);
                   if (e.key === 'Escape') setEditingId(null);
                 }}
-                className="min-w-0 flex-1 rounded-md border border-[var(--focus-ring)] bg-[var(--surface)] px-1.5 py-0.5 text-13 font-medium text-[var(--settings-input-text)] focus-visible:outline-none"
+                className="min-w-0 flex-1 rounded-full border border-[var(--focus-ring)] bg-[var(--surface)] px-1.5 py-0.5 text-13 font-medium text-[var(--settings-input-text)] focus-visible:outline-none"
               />
               <button
                 type="button"
                 aria-label={t('settings.devices.renameConfirm')}
                 onClick={() => void handleRename(d.deviceId)}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 <Check size={13} />
               </button>
@@ -708,7 +708,7 @@ export function DeviceManagementCards({
                 type="button"
                 aria-label={t('settings.devices.renameCancel')}
                 onClick={() => setEditingId(null)}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 <X size={13} />
               </button>
