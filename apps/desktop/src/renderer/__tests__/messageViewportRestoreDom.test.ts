@@ -236,7 +236,8 @@ describe('MessageStream follow-latest lifecycle', () => {
   const recent: ChatMessage = { clientId: 'recent', role: 'user', content: 'Latest message' };
   const older: ChatMessage = { clientId: 'older', role: 'user', content: 'Earlier message' };
 
-  function mountStream(sessionId: string, focusMessageClientId?: string, initialReadSource?: makerChatModule.HistoryReadSource) {
+  function mountStream(sessionId: string, focusMessageClientId?: string,
+    initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent]) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource) => {
@@ -274,7 +275,7 @@ describe('MessageStream follow-latest lifecycle', () => {
       vi.unstubAllGlobals();
     };
     try {
-      act(() => renderStream([recent]));
+      act(() => renderStream(initialMessages));
       const scrollContainer = container.querySelector<HTMLElement>('[data-scroll-container]')!;
       viewport = scrollContainer;
       const viewportHeight = 400;
@@ -484,17 +485,20 @@ describe('MessageStream follow-latest lifecycle', () => {
   it('waits for a new raw read before invalidating a retained bookmark', () => {
     const sessionId = 'retained-raw-entry';
     saveSessionScroll(sessionId, {
-      windowAnchorKey: null, viewportTopKey: 'msg-recent', restoreClientId: recent.clientId,
+      windowAnchorKey: null, viewportTopKey: '', restoreClientId: recent.clientId,
       offset: 20, isNearBottom: false, readingTail: { clientId: recent.clientId },
     });
     const retained = { kind: 'retained' } as const;
-    const mounted = mountStream(sessionId, undefined, retained);
+    const messages = [recent, { ...recent, clientId: 'newer' }];
+    const mounted = mountStream(sessionId, undefined, retained, messages);
     try {
+      mounted.viewport.scrollTop = 20;
       expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
-      act(() => mounted.renderStream([recent, { ...recent, clientId: 'newer' }], retained));
-      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
-      act(() => mounted.renderStream([recent, { ...recent, clientId: 'newer' }], 'raw'));
+      expect(mounted.viewport.scrollTop).toBe(20);
+      // The reconciliation confirms provenance without replacing the projection.
+      act(() => mounted.renderStream(messages, 'raw'));
       expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+      expect(mounted.viewport.scrollTop).toBe(mounted.viewport.scrollHeight - mounted.viewport.clientHeight);
     } finally {
       mounted.dispose();
     }
