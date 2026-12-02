@@ -502,7 +502,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       },
     });
     expect(host.providers).not.toHaveBeenCalled();
-    expect(host.remotePlugin).toHaveBeenLastCalledWith('imac-1', { live: true });
+    expect(host.remotePlugin).toHaveBeenLastCalledWith('imac-1', expect.objectContaining({ live: true, preSend: expect.any(Function) }));
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ expectedRoute: route }));
     // Subsequent local inspect reports the confirmed remote ACP default in current.
     expect((await inspectAppDefaultModel()).current).toEqual(savedAcp.current);
@@ -525,7 +525,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
         agentDeviceId: 'imac-1',
       },
     });
-    expect(host.remoteProviders).toHaveBeenLastCalledWith('imac-1', { live: true });
+    expect(host.remoteProviders).toHaveBeenLastCalledWith('imac-1', expect.objectContaining({ live: true, preSend: expect.any(Function) }));
     expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
       expectedRoute: savedAcp.current,
       deviceName: "Studio Mac",
@@ -570,7 +570,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     const dispatch = vi.fn();
     configureAppDefaultModelSelection(dispatch);
     await expect(changeAppDefaultModel(remoteBuiltinId)).rejects.toThrow('离线或目录已过期');
-    expect(host.remoteProviders).toHaveBeenLastCalledWith('imac-1', { live: true });
+    expect(host.remoteProviders).toHaveBeenLastCalledWith('imac-1', expect.objectContaining({ live: true, preSend: expect.any(Function) }));
     expect(dispatch).not.toHaveBeenCalled();
   });
 
@@ -818,4 +818,37 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       expect(dispatch).not.toHaveBeenCalled();
     },
   );
+
+  // 依据：PR #14634 第七轮复审 P2 回归（不传外层 plugin preSend 时，readRemoteSelection 自身仍须将账号边界检查接到远端目录发送门禁）。
+  // 覆盖缺口：此前 options.preSend 为空时 readRemoteSelection 跳过构造 preSend，导致普通调用在等待远端期间切账号未被拦在发包前。
+  // 最小失败输入（unit）：无外层 preSend 调用 inspectAppDefaultModel({ agentDeviceId })，等待期间切 ownerScope，断言发包前抛出且 wireSend 未触发。
+  it('wires readRemoteSelection own account guard into preSend even without an outer preSend callback', async () => {
+    const enteredCatalog = Promise.withResolvers<void>();
+    const waitGate = Promise.withResolvers<void>();
+    const wireSend = vi.fn();
+
+    host.remoteProviders.mockImplementation(async (_deviceId: string, options?: { preSend?: () => void }) => {
+      options?.preSend?.();
+      enteredCatalog.resolve();
+      await waitGate.promise;
+      options?.preSend?.();
+      wireSend('builtin');
+      return { views: [remoteBuiltinProvider], stale: false };
+    });
+    host.remotePlugin.mockImplementation(async (_deviceId: string, options?: { preSend?: () => void }) => {
+      options?.preSend?.();
+      await waitGate.promise;
+      options?.preSend?.();
+      wireSend('acp');
+      return [remoteAcpEngine];
+    });
+
+    const pending = inspectAppDefaultModel({ agentDeviceId: 'imac-1' });
+    await enteredCatalog.promise;
+    host.owner = 'owner:switched';
+    waitGate.resolve();
+
+    await expect(pending).rejects.toThrow('账号');
+    expect(wireSend).not.toHaveBeenCalled();
+  });
 });

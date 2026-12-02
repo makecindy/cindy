@@ -162,6 +162,7 @@ import {
   resolveBuiltinVendorPermissionMode,
   setDraftPermissionMode,
   patchDraft,
+  clearUnavailableRemotePluginEngine,
   patchCollab,
   patchVendorPrefs,
   patchVendorPrefsPreservingModelChoice,
@@ -4690,15 +4691,27 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 远程 ACP 插件引擎（同账号另一台电脑）：目标被解除配对或撤销远程控制后清理已存选择并恢复原本机默认；
   // 普通断线（离线设备仍留在 selectableDevices 中）与分享来源（share:<id>）保持不变。
   useEffect(() => {
-    const remotePluginDeviceId = draft.pluginEngine?.deviceId ?? null;
-    if (!remotePluginDeviceId) return;
+    const remotePluginEngine = draft.pluginEngine;
+    const remotePluginDeviceId = remotePluginEngine?.deviceId ?? null;
+    if (!remotePluginEngine || !remotePluginDeviceId) return;
     if (isProviderShareAgentDeviceId(remotePluginDeviceId)) return;
     if (controlledModelRoute.catalogHostDeviceId) return;
     if (!selectableDevicesLoaded) return;
     if (selectableDevices.some((d) => d.deviceId === remotePluginDeviceId)) return;
     log.warn('[new-maker] selected plugin engine computer is no longer selectable, falling back to local');
-    patchDraft({ pluginEngine: null });
-  }, [draft.pluginEngine?.deviceId, controlledModelRoute.catalogHostDeviceId, selectableDevices, selectableDevicesLoaded]);
+    clearUnavailableRemotePluginEngine({
+      deviceId: remotePluginDeviceId,
+      providerId: remotePluginEngine.providerId,
+      modelId: remotePluginEngine.modelId,
+    });
+  }, [
+    draft.pluginEngine?.deviceId,
+    draft.pluginEngine?.providerId,
+    draft.pluginEngine?.modelId,
+    controlledModelRoute.catalogHostDeviceId,
+    selectableDevices,
+    selectableDevicesLoaded,
+  ]);
 
   // 创建目标正在异步提交时，发送、建目标以及设备／工作区切换必须共用同一把锁。
   // ref 负责同步 guard，state 只负责驱动 UI 禁用；所有写入都经 markSendInFlight，

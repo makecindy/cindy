@@ -355,15 +355,13 @@ async function readRemoteSelection(
     throw new Error('该模型位置不支持所选引擎，请重新查询可用模型');
   }
 
-  const preSend = options.preSend
-    ? () => {
-      assertOwner();
-      options.preSend!();
-    }
-    : undefined;
+  const preSend = () => {
+    assertOwner();
+    options.preSend?.();
+  };
   const remoteReadOptions = {
     ...(options.live ? { live: true } : {}),
-    ...(preSend ? { preSend } : {}),
+    preSend,
   };
 
   const [builtinResult, pluginResult, locations] = await Promise.all([
@@ -460,6 +458,7 @@ export async function inspectTeammateModelChoices(options: {
   agentDeviceId?: string | null;
   includeLocations?: boolean;
   live?: boolean;
+  preSend?: () => void;
 } = {}): Promise<AppDefaultModelInspection> {
   return inspectAppDefaultModel(options);
 }

@@ -2010,7 +2010,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       appModels: {
         models: ({ callerSessionId, agentDeviceId }) => {
-          const pluginPreSend = !callerSessionId ? getPluginHostToolCaller()?.assertCurrent : undefined;
+          const dbClient = tryGetDbClient();
+          const owner = activeOwnerScopeKey();
+          const plugin = !callerSessionId ? getPluginHostToolCaller() : undefined;
+          const preSend = () => {
+            plugin?.assertCurrent();
+            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || dbClient !== tryGetDbClient()) {
+              throw new Error('Account changed');
+            }
+          };
           return withAccountDataAccess(callerSessionId, async (assertCurrent) => {
             const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';
             if (callerSessionId && (surface === 'bot' || surface === 'bot-main')) {
@@ -2020,26 +2028,35 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             await assertCurrent();
             return {
               ok: true as const,
-              ...await inspectAppDefaultModel({ agentDeviceId, includeLocations: true, preSend: pluginPreSend }),
+              ...await inspectAppDefaultModel({ agentDeviceId, includeLocations: true, preSend }),
             };
           });
         },
         setDefaultModel: ({ callerSessionId, id, effort, fastMode }) => {
-          const pluginPreSend = !callerSessionId ? getPluginHostToolCaller()?.assertCurrent : undefined;
+          const dbClient = tryGetDbClient();
+          const owner = activeOwnerScopeKey();
+          const plugin = !callerSessionId ? getPluginHostToolCaller() : undefined;
+          const actionGuard = captureTaskActionSyncGuard();
+          const preSend = () => {
+            plugin?.assertCurrent();
+            actionGuard?.();
+            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || dbClient !== tryGetDbClient()) {
+              throw new Error('Account changed');
+            }
+          };
           return withAccountDataAccess(callerSessionId, async (assertCurrent) => {
             const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';
             if (callerSessionId && (surface === 'bot' || surface === 'bot-main')) {
               if (!deps.botCapabilities.setDefaultModel) throw new Error('HOST_NOT_READY');
               return deps.botCapabilities.setDefaultModel({ callerSessionId, id, effort, fastMode });
             }
-            const owner = activeOwnerScopeKey();
             await assertCurrent();
             await assertTaskActionCurrent();
             const result = await changeAppDefaultModel(id, effort, async () => {
               await assertCurrent();
               await assertTaskActionCurrent();
               if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_SCOPE_CHANGED');
-            }, fastMode, pluginPreSend);
+            }, fastMode, preSend);
             return { ok: true as const, ...result };
           });
         },

@@ -1237,6 +1237,40 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
 }
 
 /**
+ * 仅在合入跨窗口持久状态后、当前远程 ACP 来源仍与本次确认失效的条目一致时才清理并恢复原本机默认。
+ * 若另一窗口已切到其他可用来源或本机模型，只收敛内存视图，不覆写新选择。
+ */
+export function clearUnavailableRemotePluginEngine(expected: {
+  deviceId: string;
+  providerId: string;
+  modelId: string;
+}): boolean {
+  const targetDeviceId = expected.deviceId.trim();
+  if (!targetDeviceId) return false;
+  rebaseStoredDefaultTuplePreference();
+  const currentPlugin = currentDraft.pluginEngine;
+  if (
+    !currentPlugin ||
+    currentPlugin.deviceId !== targetDeviceId ||
+    currentPlugin.providerId !== expected.providerId ||
+    currentPlugin.modelId !== expected.modelId
+  ) {
+    return false;
+  }
+  const next: NewMakerDraft = {
+    ...currentDraft,
+    pluginEngine: null,
+  };
+  if (next.localBuiltinVendor) {
+    next.vendor = next.localBuiltinVendor;
+  }
+  currentDraft = next;
+  scheduleWrite({ preserveStoredWorktreePreference: true, preserveStoredDefaultTuplePreference: false });
+  emit();
+  return true;
+}
+
+/**
  * 把草稿的「这次要跑在哪」复位成干净的本机对话态。
  *
  * workingDir=null 经 patchDraft 级联清掉 remoteHostId / deviceLink*;extraDirs 与

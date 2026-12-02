@@ -3110,7 +3110,7 @@ async function remoteInvokeLive(
       // 重开前复验取消代次:openRemoteLink 自身按**调用时**代次快照,对本次
       // invoke 启动后发生的 CLOSE_LINK 无感知,必须由持有旧代次的这里拒绝。
       () => {
-        assertLinkNotClosedSinceStart();
+        preSend();
         return openRemoteLink(deviceId, { observed: false });
       },
       () => assertRemoteControlTargetEnabled(deviceId),
@@ -3201,10 +3201,9 @@ export async function remoteBackgroundInvoke(
     verify();
     let result: Awaited<ReturnType<typeof readShareAvailabilityCatalog>>;
     try {
-      result = await readShareAvailabilityCatalog(
-        share.shareId,
-        options?.preSend ? { preSend: verify } : undefined,
-      );
+      result = options?.preSend
+        ? await readShareAvailabilityCatalog(share.shareId, { preSend: verify })
+        : await readShareAvailabilityCatalog(share.shareId);
     }
     catch (error) {
       verify();

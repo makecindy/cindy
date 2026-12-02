@@ -333,7 +333,11 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
     async models(input: { callerSessionId: string; agentDeviceId?: string | null }) {
       try {
         const ctx = await context(input.callerSessionId);
-        const selection = await inspectTeammateModelChoices({ agentDeviceId: input.agentDeviceId, includeLocations: true });
+        const selection = await inspectTeammateModelChoices({
+          agentDeviceId: input.agentDeviceId,
+          includeLocations: true,
+          preSend: ctx.assertOwner,
+        });
         await ctx.refresh();
         return { ok: true as const, ...selection };
       } catch (error) {
@@ -343,7 +347,18 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
     async setDefaultModel(input: { callerSessionId: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }) {
       try {
         const ctx = await context(input.callerSessionId);
-        const result = await changeAppDefaultModel(input.id, input.effort, async () => { await ctx.refresh(); ctx.assertOwner(); await assertTaskActionCurrent(); }, input.fastMode);
+        const actionGuard = captureTaskActionSyncGuard();
+        const preSend = () => {
+          ctx.assertOwner();
+          actionGuard?.();
+        };
+        const result = await changeAppDefaultModel(
+          input.id,
+          input.effort,
+          async () => { await ctx.refresh(); ctx.assertOwner(); await assertTaskActionCurrent(); },
+          input.fastMode,
+          preSend,
+        );
         ctx.assertOwner();
         return { ok: true as const, ...result };
       } catch (error) {
@@ -520,8 +535,13 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
             locationIds.add(parsed.agentDeviceId);
           }
           const catalogByLocation = new Map<string | null, Awaited<ReturnType<typeof inspectTeammateModelChoices>>['available']>();
+          const actionGuard = captureTaskActionSyncGuard();
+          const preSend = () => {
+            ctx.assertOwner();
+            actionGuard?.();
+          };
           for (const agentDeviceId of locationIds) {
-            const { available } = await inspectTeammateModelChoices({ agentDeviceId, live: Boolean(agentDeviceId) });
+            const { available } = await inspectTeammateModelChoices({ agentDeviceId, live: Boolean(agentDeviceId), preSend });
             ctx.assertOwner();
             catalogByLocation.set(agentDeviceId, available);
           }

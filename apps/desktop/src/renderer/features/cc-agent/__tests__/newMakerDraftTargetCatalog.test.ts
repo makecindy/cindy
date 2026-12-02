@@ -2084,7 +2084,7 @@ it('clears a same-account remote ACP default via production cleanup effect on un
         selectableDevicesLoaded: loaded,
         controlledModelRoute: { catalogHostDeviceId: undefined },
         isProviderShareAgentDeviceId,
-        patchDraft: draftStore.patchDraft,
+        clearUnavailableRemotePluginEngine: draftStore.clearUnavailableRemotePluginEngine,
         log: { warn: vi.fn() },
       })();
     };
@@ -2151,6 +2151,107 @@ it('clears a same-account remote ACP default via production cleanup effect on un
     cache.syncNewMakerDraftCache(mirrored!.payload, ownerStamp, ownerScope, false);
     expect(cache.getSelectedAppDefaultRoute(ownerScope)).toEqual(localCodex);
     expect(cache.getSelectedNewMakerRoute(ownerScope)).toEqual(localCodex);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+// 依据：PR #14634 第七轮复审 P2 回归（旧窗口滞后清理已解绑的远程 ACP 时，不得删掉另一窗口刚选并落盘的新可用 ACP 来源）。
+// 覆盖缺口：此前清理 effect 直接调用 patchDraft({ pluginEngine: null })，先 rebase 新来源后又无条件清空。
+// 最小失败输入（unit）：两个独立草稿 store 共用一份 localStorage，窗口 C 先切到可用电脑 C，窗口 A 对旧电脑 B 执行清理 effect，断言新选择与持久值保留。
+it('preserves a newer remote ACP selection saved in another window when a stale window runs its cleanup effect', async () => {
+  const storeMap = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => (storeMap.has(k) ? storeMap.get(k)! : null),
+    setItem: (k: string, v: string) => { storeMap.set(k, v); },
+    removeItem: (k: string) => { storeMap.delete(k); },
+  };
+  vi.stubGlobal('window', { localStorage: storage });
+  vi.stubGlobal('localStorage', storage);
+  try {
+    const ownerId = 'acp-two-window-owner';
+    const ownerStamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    const localCodex = {
+      harness: 'codex' as const,
+      providerId: 'openai',
+      model: 'luna',
+      effort: 'high',
+      fastMode: false,
+    };
+    const remoteAcpOnB = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:gemini:cli',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'peer-b',
+    };
+    const remoteAcpOnC = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:gemini:cli',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'peer-c',
+    };
+
+    // reset-modules: two independent renderer windows own separate newMakerDraft module instances sharing localStorage.
+    vi.resetModules();
+    const ownerGenA = await import('@/contexts/dataOwnerGeneration');
+    const windowA = await import('@/state/newMakerDraft');
+    ownerGenA.setDataOwnerGeneration(ownerId, 1);
+    windowA.setNewMakerDraftOwner(ownerId);
+    windowA.patchVendorPrefs('codex', { model: 'luna', providerId: 'openai', effort: 'high' });
+    windowA.switchVendor('codex');
+    expect(windowA.applyAppDefaultModelSelection({
+      requestId: 'req-win-a-b',
+      expectedRoute: localCodex,
+      route: remoteAcpOnB,
+      ownerStamp,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    const staleDraftInWindowA = windowA.getDraft();
+    expect(staleDraftInWindowA.pluginEngine?.deviceId).toBe('peer-b');
+
+    // Window C loads from the same shared localStorage and switches to still-available computer C.
+    // reset-modules: isolate Window C's in-memory newMakerDraft store from Window A.
+    vi.resetModules();
+    const ownerGenC = await import('@/contexts/dataOwnerGeneration');
+    const windowC = await import('@/state/newMakerDraft');
+    ownerGenC.setDataOwnerGeneration(ownerId, 1);
+    windowC.setNewMakerDraftOwner(ownerId);
+    expect(windowC.applyAppDefaultModelSelection({
+      requestId: 'req-win-c-c',
+      expectedRoute: remoteAcpOnB,
+      route: remoteAcpOnC,
+      ownerStamp,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(windowC.readAppDefaultModelRoute(windowC.getDraft())).toEqual(remoteAcpOnC);
+
+    // Window A's cleanup effect still sees stale peer-b missing from selectableDevices (only peer-c is selectable).
+    effect('selected plugin engine computer is no longer selectable', {
+      draft: staleDraftInWindowA,
+      selectableDevices: [{ deviceId: 'peer-c' }],
+      selectableDevicesLoaded: true,
+      controlledModelRoute: { catalogHostDeviceId: undefined },
+      isProviderShareAgentDeviceId,
+      clearUnavailableRemotePluginEngine: windowA.clearUnavailableRemotePluginEngine,
+      log: { warn: vi.fn() },
+    })();
+
+    // Window A converges to peer-c and does not wipe peer-c from memory or shared localStorage.
+    expect(windowA.getDraft().pluginEngine?.deviceId).toBe('peer-c');
+    expect(windowA.readAppDefaultModelRoute(windowA.getDraft())).toEqual(remoteAcpOnC);
+    const persisted = JSON.parse(storeMap.get(`${windowA.__STORAGE_KEY}:${encodeURIComponent(ownerId)}`) ?? '{}');
+    expect(persisted.pluginEngine?.deviceId).toBe('peer-c');
+
+    // A fresh window loading persisted storage still sees peer-c.
+    // reset-modules: verify persisted storage truth on reload after Window A's stale effect ran.
+    vi.resetModules();
+    const fresh = await import('@/state/newMakerDraft');
+    fresh.setNewMakerDraftOwner(ownerId);
+    expect(fresh.readAppDefaultModelRoute(fresh.getDraft())).toEqual(remoteAcpOnC);
   } finally {
     vi.unstubAllGlobals();
   }
