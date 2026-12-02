@@ -73,8 +73,7 @@ import { hostOutbound } from '../outbound.mjs';
 import { prepareHostPluginAssets } from './assets.mjs';
 import type { GhostNodeRuntimeBrokerDeps } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 
-import { createRuntimePluginHost, type RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
-import { setRuntimePluginDefaultsFrom } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
+import { createRuntimePluginHost, setRuntimePluginDefaultsFrom, type RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { summarizeLegacyPluginApprovals, type LegacyPluginApprovals } from './legacy-approvals.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
@@ -487,7 +486,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   const taskPlugins = createRuntimePluginHost({
     getGhostRuntime: () => runtime,
-    availableGhosts: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],    listGhostNotificationCandidates: () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope,
+    availableGhosts: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],
+    listGhostNotificationCandidates: () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope,
       () => ({ listAsync: () => options.manager.listNotificationCandidatesAsync() }))).then(items => items.map(withSuspension)),
     findGhostNotificationTarget: id => {
       if (!current()) return null;
@@ -513,7 +513,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     log,
   });
   refreshRuntimePluginDefaults();
-  class HostGhostPipeDispatcher extends GhostPipeDispatcher {    override async callGhostTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
+  class HostGhostPipeDispatcher extends GhostPipeDispatcher {
+    override async callGhostTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       const refusal = pluginPauseFailure();
       if (refusal) return refusal;
       const signal = delivery.signal;

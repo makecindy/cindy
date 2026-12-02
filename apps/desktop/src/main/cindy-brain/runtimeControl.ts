@@ -81,11 +81,12 @@ export function createRuntimePluginControl(deps: {
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
       const read = taskOnly && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
       const targets = read(sessionId)?.[point];
-      // 默认生效的插件只做优化:它不在任务自己的选择里,阻断裁决降级为放行。
-      // 没有任务级读取口(部分测试/旧接线)时,视图里的插件都算任务自己选的。
-      const taskSettings = deps.readTaskSettings?.(sessionId);
-      const taskPicked = new Set((taskSettings ? taskSettings[point] ?? [] : targets ?? [])
-        .map(target => target.pluginId));
+      // 默认生效的插件只做优化：它不在任务自己的选择里，阻断与跳过都降级为放行。
+      // 提供任务级读取口时，`undefined`（从未写过设置）与 `{}` 同义：没有任务自己的选择。
+      // 只有旧接线（无任务级读取口）才把视图里的插件都算任务自己选的。
+      const taskPicked = new Set((deps.readTaskSettings
+        ? deps.readTaskSettings(sessionId)?.[point] ?? []
+        : targets ?? []).map(target => target.pluginId));
       if (!targets?.length) return undefined;
       const saved = turns.get(sessionId);
       const turnBudget = point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
@@ -128,7 +129,8 @@ export function createRuntimePluginControl(deps: {
             };
             assertResultCurrent();
             if (result.action === 'skip' || result.action === 'block' || result.action === 'skip-optimization') {
-              const action = result.action === 'block' && !taskPicked.has(target.pluginId)
+              // 默认生效的插件只做优化:`skip` 与 `block` 都不采用,一律降级为放行本次请求。
+              const action = result.action !== 'skip-optimization' && !taskPicked.has(target.pluginId)
                 ? 'skip-optimization' : result.action;
               throw new RuntimePluginControlError(action, target.pluginId, result.failure, result.reason);
             }
