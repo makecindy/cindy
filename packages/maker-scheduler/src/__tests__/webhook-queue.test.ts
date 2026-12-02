@@ -756,6 +756,135 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 3, dispatched: 3 });
     h.queue.stop();
   });
+
+  // PR #14678 Greptile P1 #1: when maxConcurrency=2 and maxRuns=2, finishing run #1 while run #2
+  // is still in flight must NOT trigger onMaxRunsReached/pause until run #2 finishes as well.
+  it('waits for all concurrently budgeted runs to finish before firing onMaxRunsReached', async () => {
+    const h = setup();
+    const finishRuns: Array<() => void> = [];
+    let inflight = 0;
+    h.isBusy.mockImplementation((_id, maxConcurrency = 1) => inflight >= maxConcurrency);
+    h.fire.mockImplementation(async (_id, _batch, onRunCreated) => {
+      inflight += 1;
+      await onRunCreated();
+      try {
+        await new Promise<void>((resolve) => {
+          finishRuns.push(resolve);
+        });
+      } finally {
+        inflight -= 1;
+      }
+      return {};
+    });
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      maxConcurrency: 2,
+      webhookTrigger: {
+        endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu' }] },
+        maxRuns: 2,
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+
+    // Budget is exhausted; a 3rd event is ignored instead of starting another run.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm3', type: 'message.received', occurredAt: 3, data: {} }, 'e1')).toBe('ignored');
+
+    // Run #1 completes while run #2 is still running -> must NOT pause yet.
+    finishRuns[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+    expect(h.queue.snapshot('s1').limitReachedAt).toBeUndefined();
+
+    // Run #2 completes -> all budgeted runs settled, now onMaxRunsReached fires.
+    finishRuns[1]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.onMaxRunsReached).toHaveBeenCalledTimes(1);
+    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 2, dispatched: 2 });
+    expect(h.queue.snapshot('s1').limitReachedAt).toBeDefined();
+    h.queue.stop();
+  });
+
+  // PR #14678 Greptile P1 #2: when a concurrent run returns deferred after handoff and the restore
+  // save fails, keep the batch in memory without clobbering sibling runs and replay once saving recovers.
+  it('retains a post-handoff deferred concurrent batch across a failed save and replays it on recovery', async () => {
+    const h = setup();
+    let finishFirst!: () => void;
+    let failNextSave = false;
+    const realSave = h.save.getMockImplementation()!;
+    h.save.mockImplementation(async (state) => {
+      if (failNextSave) {
+        failNextSave = false;
+        throw new Error('disk full');
+      }
+      return realSave(state);
+    });
+    let inflight = 0;
+    let callCount = 0;
+    h.isBusy.mockImplementation((_id, maxConcurrency = 1) => inflight >= maxConcurrency);
+    h.fire.mockImplementation(async (_id, _batch, onRunCreated) => {
+      callCount += 1;
+      const current = callCount;
+      inflight += 1;
+      await onRunCreated();
+      try {
+        if (current === 1) {
+          await new Promise<void>((resolve) => {
+            finishFirst = resolve;
+          });
+          return {};
+        }
+        if (current === 2) {
+          failNextSave = true;
+          return { deferred: true };
+        }
+        return {};
+      } finally {
+        inflight -= 1;
+      }
+    });
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      maxConcurrency: 2,
+      webhookTrigger: {
+        endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu' }] },
+        maxRuns: 3,
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+
+    // Run #2 hands off concurrently, returns deferred, and its restore save throws.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+
+    // Once saving recovers, the scheduled retry restores m2, refunds its budget slot, and replays it.
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+    expect(h.fire.mock.calls[2]![1].events.map((e) => e.deliveryId)).toEqual(['plugin:xd/xd-feishu:m2']);
+
+    finishFirst();
+    await vi.advanceTimersByTimeAsync(0);
+    // Two runs actually executed (m1 and replayed m2); sibling m1's count was preserved and m2's deferred slot refunded.
+    expect(h.queue.snapshot('s1').dispatched).toBe(2);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+    h.queue.stop();
+  });
 });
 
 describe('scheduleWebhookEventMatches', () => {
