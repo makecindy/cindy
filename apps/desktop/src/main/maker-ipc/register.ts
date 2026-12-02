@@ -165,7 +165,8 @@ import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
 import { getHostSourceDevice, getRemoteLinkCloseEpoch, getSelfDeviceId, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { readDeviceProviderCatalog, readDeviceProviderViews, readRemotePluginEngines, readRemoteProviderRoute, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
+import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { setPluginModelPickerPluginEnginesProvider } from '../cindy-brain/ghostModelPicker.js';
 import { checkDeviceRoute } from '../remote-agent/controller/deviceRouteCheck.js';
 import { cancelPendingRemoteStart, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture } from '../remote-agent/controller/startRemote.js';
@@ -471,7 +472,7 @@ import {
   type GhostSetupInteractionSnapshot,
 } from '../cindy-brain/ghostSetupInteractionBridge.js';
 import { getGhostSetupCoordinator, initGhostSetupCoordinator } from '../cindy-brain/ghostSetupCoordinator.js';
-import { classifyGhostVisibility } from '../cindy-brain/ghostVisibility.desktop.js';
+import { classifyGhostTargetVisibility } from '../cindy-brain/ghostVisibility.desktop.js';
 import { resolveSafe as resolveCindyMediaUrl, supportedMime as isCindyMediaMime } from '../cindy-media/blobStore.desktop.js';
 import { companionAvatarCache } from '../companion-cloud/avatarCacheHost.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
@@ -495,7 +496,6 @@ import {
   isGhostAvailableForActiveSession,
 } from '../cindy-brain/index.js';
 import {
-  hasDeliveryNamespace,
   installedGhostStoragePart,
 } from '../../shared/pluginIdentity.js';
 import {
@@ -1381,7 +1381,6 @@ import {
   createPendingAgentSwitchRegistry,
   isUserPendingAgentSwitchIntent,
   performSessionAgentSwitch,
-  projectPendingAgentSwitchIntent,
   projectPendingModelGroupTarget,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
@@ -1499,7 +1498,6 @@ import {
   getSessionProvider,
   hasSessionProvider,
   hydrateSessionProvider,
-  normalizeSessionProviderId,
   setSessionProvider,
 } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog, getXdGatewayModelAccessSnapshot, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
@@ -1664,27 +1662,21 @@ import {
 } from '../maker-host/codex-custom-provider-route.js';
 import { runSchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import {
-  acceptSessionRuntimeMutation,
   captureSessionRuntimeControlOwnerEpoch,
-  deferSessionRuntimeAxisMutation,
   clearSessionRuntimeRouteChange,
   recordFailedSessionRuntimeFallbackCandidate,
   getPendingSessionRuntimeMutation,
   applySessionRuntimeOverrideForStart,
   getSessionRuntimeControlSnapshot,
   isPendingSessionRuntimeRouteExplicit,
-  recordSessionRuntimeRouteChange,
   recordUserSessionRuntimeMutation,
   remapSessionRuntimeProvider,
   resolveCompatibleSessionRuntimeEffort,
-  resolveSessionRuntimeAxes,
   sessionRuntimeControlOwnerEpochMatches,
   sessionRuntimeGenerationMatches,
-  settlePendingSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type FallbackRouteProfile,
   type SessionRuntimeProfile,
-  type SessionRuntimeRouteChangeActor,
 } from './sessionRuntimeControl.js';
 import {
   createChannelModelGroupOverloadFallback,
@@ -1694,7 +1686,6 @@ import {
 import {
   createHandleSetModel,
   type ApplySessionRuntimeSelection,
-  type InternalRuntimeSelectionOptions,
 } from './sessionRuntimeSelectionApply.js';
 import {
   createSessionRuntimeCleanup,
@@ -1703,6 +1694,7 @@ import {
   createUpdateScheduledPreference,
 } from './sessionRuntimeProjection.js';
 import { createResolvePendingRuntimeAxisPatch } from './pendingRuntimeAxisPatch.js';
+import { createAgentDeviceRuntimeSelection } from './agentDeviceRuntimeSelection.js';
 import { assertModelRouteUsableWith } from './modelRouteAdmission.js';
 import {
   clearPendingCredentialSwitchWith,
@@ -1839,6 +1831,7 @@ import {
   shouldPreservePreSendAutoResumeRebuild,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
+import { modelGroupFailureScope, modelGroupSwitchCause } from './botCandidateRecovery.js';
 import { readInterruptedTurnAutoResumeSettings } from '../maker-host/interrupted-turn-auto-resume-store.js';
 
 import {
@@ -3986,15 +3979,16 @@ initGhostSetupCoordinator({
     // Coordinator 的 UI 只消费 TARGET_UNAVAILABLE 状态；这里的 message 会随
     // ensureReady 结果回到模型，因此与 ghost_info / ghost_call 共用同一口径。
     const instance = findGhostForInstanceId(ghostId);
-    const visibility = classifyGhostVisibility(
-      instance?.manifest.id ?? ghostId,
+    const visibility = classifyGhostTargetVisibility(
+      ghostId,
+      instance,
       workingDir ?? null,
       {
         listGhosts: () => getGhostManager().list(),
+        findInstalledInstance: (id: string) => getGhostManager().findInstalledInstance(id),
         isAvailableForActiveSession: isGhostAvailableForActiveSession,
         isDisabledForWorkdir: isGhostDisabledForWorkdir,
       },
-      instance && hasDeliveryNamespace(instance) ? instance.namespace : undefined,
     );
     if (!visibility.ok) return visibility;
     const ghost = visibility.ghost;
@@ -5042,7 +5036,7 @@ export function stopActiveGoalTurnForClear(sessionId: string): void {
 }
 
 let tryGoalModelGroupRecoveryHolder:
-  ((sessionId: string, signals: { message?: string; errorKind?: string; usageLimit?: boolean }) => Promise<boolean>) | null = null;
+  ((sessionId: string, signals: { message?: string; errorKind?: string; usageLimit?: boolean; reason?: string; errorData?: unknown }) => Promise<boolean>) | null = null;
 
 /**
  * GoalController 在目标即将停在 usageLimited / blocked 前调用：若任务绑定了智能路由且开启自动换源，
@@ -5050,7 +5044,7 @@ let tryGoalModelGroupRecoveryHolder:
  */
 export async function tryGoalModelGroupRecovery(
   sessionId: string,
-  signals: { message?: string; errorKind?: string; usageLimit?: boolean },
+  signals: { message?: string; errorKind?: string; usageLimit?: boolean; reason?: string; errorData?: unknown },
 ): Promise<boolean> {
   if (!tryGoalModelGroupRecoveryHolder) return false;
   return tryGoalModelGroupRecoveryHolder(sessionId, signals);
@@ -5059,6 +5053,7 @@ export async function tryGoalModelGroupRecovery(
 export { startSessionRuntimeFallbackTurn };
 
 let canUseModelGroupOverloadFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
+let canUseBotRuntimeFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
 let tryChannelModelGroupOverloadFallbackHolder:
   ((sessionId: string, options: ChannelModelGroupOverloadFallbackOptions) => Promise<ChannelModelGroupOverloadFallbackResult>) | null = null;
 
@@ -5068,6 +5063,14 @@ let tryChannelModelGroupOverloadFallbackHolder:
 export async function canUseModelGroupOverloadFallback(sessionId: string): Promise<boolean> {
   if (!canUseModelGroupOverloadFallbackHolder) return false;
   return canUseModelGroupOverloadFallbackHolder(sessionId);
+}
+
+/**
+ * 渠道直发查询会话是否属于伙伴（Bot）会话，允许在未绑智能路由时回落伙伴静态备用链。
+ */
+export async function canUseBotRuntimeFallback(sessionId: string): Promise<boolean> {
+  if (!canUseBotRuntimeFallbackHolder) return false;
+  return canUseBotRuntimeFallbackHolder(sessionId);
 }
 
 /**
@@ -5103,6 +5106,7 @@ let pendingAgentSwitchApplyHolder:
     beforeApply?: () => Promise<boolean | void>,
     scheduledModelOverride?: boolean,
     scheduledInput?: boolean,
+    hasImages?: boolean,
   ) => Promise<{ release: () => void; selection?: ScheduledModelSelection }>) | null = null;
 let cancelPendingAgentSwitchHolder: ((sessionId: string) => Promise<void>) | null = null;
 type ScheduledBillingFallback = (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
@@ -5484,22 +5488,44 @@ export function clearWorkingDirectoryRecoveryForOwnerBoundary(): void {
  * intent,返回 no-op release 即可。
  */
 export function acquirePendingAgentSwitchForDirectSend(
-  sessionId: string, signal?: AbortSignal, selection?: undefined, scheduledModelOverride?: boolean,
+  sessionId: string,
+  signal?: AbortSignal,
+  selection?: undefined,
+  scheduledModelOverride?: boolean,
+  options?: { scheduled?: boolean; hasImages?: boolean },
 ): Promise<() => void>;
 export function acquirePendingAgentSwitchForDirectSend(
-  sessionId: string, signal: AbortSignal | undefined, selection: ScheduledModelSelection,
+  sessionId: string,
+  signal: AbortSignal | undefined,
+  selection: ScheduledModelSelection,
+  scheduledModelOverride?: boolean,
+  options?: { scheduled?: boolean; hasImages?: boolean },
 ): Promise<ScheduledModelSelectionLease>;
 export function acquirePendingAgentSwitchForDirectSend(
-  sessionId: string, signal?: AbortSignal, selection?: ScheduledModelSelection, scheduledModelOverride?: boolean,
+  sessionId: string,
+  signal?: AbortSignal,
+  selection?: ScheduledModelSelection,
+  scheduledModelOverride?: boolean,
+  options?: { scheduled?: boolean; hasImages?: boolean },
 ): Promise<(() => void) | ScheduledModelSelectionLease>;
 export async function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal?: AbortSignal,
   selection?: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
+  options?: { scheduled?: boolean; hasImages?: boolean },
 ): Promise<(() => void) | ScheduledModelSelectionLease> {
   if (selection && !pendingAgentSwitchApplyHolder) throw new Error('Scheduled model selection is not initialized');
-  const lease = await pendingAgentSwitchApplyHolder?.(sessionId, signal, selection, undefined, scheduledModelOverride, true);
+  const scheduled = options?.scheduled ?? Boolean(selection || scheduledModelOverride);
+  const lease = await pendingAgentSwitchApplyHolder?.(
+    sessionId,
+    signal,
+    selection,
+    undefined,
+    scheduledModelOverride,
+    scheduled,
+    options?.hasImages,
+  );
   if (!selection) return lease?.release ?? (() => {});
   if (!lease?.selection) {
     lease?.release();
@@ -5663,8 +5689,17 @@ export function cancelPendingAgentSwitchForSession(sessionId: string): void {
 export async function acquirePendingAgentSwitchForImSend(
   sessionId: string,
   syncUnderLock: () => Promise<boolean | void>,
+  options?: { hasImages?: boolean },
 ): Promise<() => void> {
-  const lease = await pendingAgentSwitchApplyHolder?.(sessionId, undefined, undefined, syncUnderLock);
+  const lease = await pendingAgentSwitchApplyHolder?.(
+    sessionId,
+    undefined,
+    undefined,
+    syncUnderLock,
+    undefined,
+    false,
+    options?.hasImages,
+  );
   return lease?.release ?? (() => {});
 }
 
@@ -5765,14 +5800,14 @@ let healStaleExplicitProviderRouteHolder: ((
 let applyPiImModelSelectionHolder: ((
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent' },
+  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
 ) => Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }>) | null = null;
 
 /** IM model cards already own the send lock; reuse Desktop's window-safe Pi transaction. */
 export async function applyPiImModelSelectionUnderLock(
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent' },
+  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
 ): Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }> {
   if (!applyPiImModelSelectionHolder) throw new Error('Pi model selection is not ready');
   return applyPiImModelSelectionHolder(sessionId, model, providerId, previousRoute, options);
@@ -6272,6 +6307,16 @@ export function installDesktopInteractionListener(session: {
     ) {
       return Promise.resolve(defaultDecisionForPending(req.kind, 'stale_turn'));
     }
+    if (!req.requestId || pendingInteractionResolvers.has(req.requestId)) {
+      const existing = req.requestId ? pendingInteractionResolvers.get(req.requestId) : undefined;
+      log.warn('Ignoring interaction request with missing or duplicate requestId', {
+        requestId: req.requestId,
+        sessionId: session.id,
+        existingSessionId: existing?.sessionId,
+        kind: req.kind,
+      });
+      return Promise.resolve(defaultDecisionForPending(req.kind, 'duplicate_request_id'));
+    }
     flushAssistantBlock(session.id);
     // F1-a Phase 5: ask_user / plan_review 的消息本身也收口 main 单点落库(单 persistId,
     // 修 F1 重复),persistId 盖进 payload 让 renderer 用同一 id 建气泡 + answered 回写命中。
@@ -6326,6 +6371,8 @@ export function installDesktopInteractionListener(session: {
       );
     });
   }, (requestId, decision) => {
+    const entry = pendingInteractionResolvers.get(requestId);
+    if (!entry || entry.sessionId !== session.id) return;
     cancelPendingInteraction(requestId, decision);
   }, (requestId, decision) => {
     const entry = pendingInteractionResolvers.get(requestId);
@@ -12950,7 +12997,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let recoverRenamedSessionModelOnSend: (sessionId: string) => Promise<void> = async () => {
     throw new Error('session model recovery is not ready');
   };
-  pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput) => {
+  pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput, hasImagesInput) => {
     await takeOverLocalAgentVisibleSession(sessionId);
     let stage = 'direct-send:acquire';
     let deferPendingApply = false;
@@ -13003,6 +13050,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await runDesktopModelGroupBeforeSend(sessionId, {
           bootstrapAfterSwitch: true,
           scheduled: scheduledInput,
+          ...(hasImagesInput ? { hasImages: true } : {}),
           signal,
         });
       }
@@ -13158,6 +13206,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourcePlugin?: unknown;
       autoReviewUserText?: unknown;
       persistedText?: string;
+      trustedDirectRecovery?: boolean;
       recoveryItem?: (session: Session, clientId: string) => Promise<AgentInputQueuedMessage>;
     },
   ): Promise<SessionSendResult> {
@@ -13172,7 +13221,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const dispatch = async (): Promise<SessionSendResult> => {
       let baselineStarted = false;
       let turnChangeSetStarted = false;
-      const buildRecoveryItem = sessionSource === 'bot' ? undefined : source?.recoveryItem;
+      const buildRecoveryItem = source?.recoveryItem;
       const recoverySignal = buildRecoveryItem ? inputCoordinator.getInputAbortSignal(session.id) : undefined;
       const recoveryItem = await buildRecoveryItem?.(session, anchorClientId).catch(() => {
         // Recovery metadata is optional. Its unavailability must not reject the original direct send.
@@ -13223,11 +13272,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             deferredProductTurnFailureGate.clearSession(session.id);
             dispatchMergeTurn?.();
             if (recoverySignal && recoveryItem && session.stablePermissionModeState && session.stablePlanModeState) {
-              revokeRecovery = inputCoordinator.rememberDirectSessionInput(
-                session, session.getTurnGeneration(), recoveryItem, recoverySignal, {
-                  permissionMode: session.stablePermissionModeState.mode,
-                  planMode: session.stablePlanModeState.enabled,
-                });
+              const recoveryModes = {
+                permissionMode: session.stablePermissionModeState.mode,
+                planMode: session.stablePlanModeState.enabled,
+              };
+              revokeRecovery = source?.trustedDirectRecovery
+                ? inputCoordinator.rememberDirectSessionInput(
+                    session, session.getTurnGeneration(), recoveryItem, recoverySignal, recoveryModes,
+                    { allowTrustedHostDirect: true },
+                  )
+                : inputCoordinator.rememberDirectSessionInput(
+                    session, session.getTurnGeneration(), recoveryItem, recoverySignal, recoveryModes,
+                  );
             }
           },
         });
@@ -13424,14 +13480,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourcePlugin,
       autoReviewUserText: params.autoReviewUserText,
       persistedText: extractPlainText(persistedContent ?? message),
-      ...(canRecoverDirectSessionOrigin(queuedOrigin)
+      ...((canRecoverDirectSessionOrigin(queuedOrigin)
         && typeof params.autoReviewUserText === 'object'
-        && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
+        && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin)
+        || hostDispatch === 'bot'
+        || Boolean(sourcePlugin) ? {
+        ...(hostDispatch === 'bot' || Boolean(sourcePlugin) ? { trustedDirectRecovery: true } : {}),
         recoveryItem: async (session: Session, clientId: string) => {
           const item = await buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
             persistedContent: persistedContent ?? message, origin: queuedOrigin,
             autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard });
           await tagDirectSessionModelGroupInput(session.id, item.createOpts);
+          await tagDirectSessionBotFallbackInput(session.id, item.createOpts);
           return item;
         },
       } : {}),
@@ -19240,6 +19300,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { isBot: true, candidate: null };
     }
     // A model group continues through its other sources before the next saved route.
+    await refreshAutoModelGroupRoutes();
     const chain = expandBotModelGroups(await readEffectiveBotModelChain(config), readModelGroupsConfigForSelected(), Date.now());
     const currentHarness = current.agentKind === 'claude-code' ? 'claude' : current.agentKind;
     const control = getSessionRuntimeControlSnapshot(controlSessionId);
@@ -19586,7 +19647,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!binding || !modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)) return false;
     const profiles = await readSessionRuntimeProfiles(sessionId);
     if (!profiles || !profiles.effective.providerId) return false;
-    const accountUnavailable = signals.usageLimit === true || signals.errorKind === 'usage_limit' || signals.errorKind === 'auth';
+    const normalizedSignals: InterruptedTurnErrorSignals = {
+      ...(signals.errorData && typeof signals.errorData === 'object' ? (signals.errorData as InterruptedTurnErrorSignals) : {}),
+      ...(signals.message ? { message: signals.message } : {}),
+      ...(signals.reason ? { reason: signals.reason } : {}),
+      ...(signals.usageLimit ? { usageLimit: true } : {}),
+      ...(signals.errorKind === 'auth' ? { sdkError: 'authentication_failed' } : {}),
+    };
+    const scope = signals.usageLimit ? 'connection' : modelGroupFailureScope(normalizedSignals);
+    if (scope === null) return false;
+    const accountUnavailable =
+      scope === 'connection' ||
+      signals.usageLimit === true ||
+      signals.errorKind === 'usage_limit' ||
+      signals.errorKind === 'auth';
+    const cause = modelGroupSwitchCause(normalizedSignals, scope);
     const fallback = await maybeApplySessionRuntimeFallback(
       sessionId,
       1,
@@ -19597,7 +19672,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         retrySameSource: false,
         accountUnavailable,
         hasImages: false,
+        ...(normalizedSignals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
       },
+      cause,
     );
     return fallback.outcome === 'switched';
   };
@@ -19613,8 +19690,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection);
   };
 
+  canUseBotRuntimeFallbackHolder = async (sessionId) => {
+    const row = await getSessionRowSnapshot(sessionId);
+    if (!row || row.status !== 'active' || row.scheduledModelBaseline) return false;
+    if (await hasExplicitSessionTaskModel(sessionId)) return false;
+    const binding = await activeModelGroupBinding(sessionId, row);
+    if (binding && !modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)) {
+      return false;
+    }
+    const [link] = await getDbClient()
+      .drizzle.select({ botId: botSessionLinks.botId })
+      .from(botSessionLinks)
+      .where(
+        and(
+          eq(botSessionLinks.sessionId, sessionId),
+          isNull(botSessionLinks.archivedAt),
+          inArray(botSessionLinks.role, ['canonical', 'delegation', 'group', 'channel', 'thread', 'routine']),
+        ),
+      )
+      .limit(1);
+    return Boolean(link);
+  };
+
   tryChannelModelGroupOverloadFallbackHolder = createChannelModelGroupOverloadFallback<Session>({
     canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId),
+    canUseBotFallback: (sessionId) => canUseBotRuntimeFallback(sessionId),
     isSessionBusy: (sessionId) => isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
@@ -21146,6 +21246,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
   // The coordinator and the stable-session lookup are assembled below; both are read when a hook runs.
+  async function tagDirectSessionBotFallbackInput(sessionId: string, createOpts: object): Promise<void> {
+    try {
+      const [link] = await getDbClient()
+        .drizzle.select({ botId: botSessionLinks.botId })
+        .from(botSessionLinks)
+        .where(
+          and(
+            eq(botSessionLinks.sessionId, sessionId),
+            isNull(botSessionLinks.archivedAt),
+            inArray(botSessionLinks.role, ['canonical', 'delegation', 'group', 'channel', 'thread', 'routine']),
+          ),
+        )
+        .limit(1);
+      if (link) botFallbackInputs.add(createOpts);
+    } catch {
+      /* best-effort companion fallback tagging for direct sends */
+    }
+  }
   const interruptedTurnAutoResumeHooks = createInterruptedTurnAutoResumeHooks<Session>({
     inputCoordinator: {
       isExecutionPaused: (sessionId) => inputCoordinator.isExecutionPaused(sessionId),
@@ -25082,392 +25200,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // session 不存在(被 close / 还没 send 创建出来)就 no-op 不报错, 让 renderer
   // 可以乐观调用 (UI 更新先行, IPC 失败也不会回滚 UI, 老 agentManager 同语义)。
 
-  /**
-   * Agent 在另一台电脑上运行的任务：模型目录、来源、思考档与上下文窗口都属于那台电脑，本机目录
-   * 不参与校验，由那台的 Agent 在切换时裁决(不认识的模型直接报错，任务保持原模型)。点选仍先
-   * 记成意图、在发送时于同一把会话锁里落地，与本机任务一致。
-   */
-  const applyAgentDeviceRuntimeSelection = async (input: {
-    sessionId: string;
-    model: string;
-    providerId: unknown;
-    atomicSelection: { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast' } | undefined;
-    /** 渲染端按那台的目录确认过的目标上下文窗口(换到更小窗口的模型时)。 */
-    confirmedContextWindow?: number;
-    internalOptions: InternalRuntimeSelectionOptions;
-    runtimeStatus: {
-      orcaRole: string | null;
-      agentKind: string;
-      providerId: string | null;
-      effort: string | null;
-      fastMode: boolean | 'ultrafast';
-      agentDeviceId: string | null;
-      model: string | null;
-      sdkSessionId: string | null;
-    };
-    assertRuntimeOwnerCurrent(): void;
-    assertSharedTaskCurrent: { admit(): void };
-    supersededByOwnerBoundary(): boolean;
-  }): ReturnType<typeof applySessionRuntimeSelection> => {
-    const {
-      sessionId, model, providerId, atomicSelection, internalOptions, runtimeStatus,
-      assertRuntimeOwnerCurrent, assertSharedTaskCurrent, supersededByOwnerBoundary,
-    } = input;
-    let targetContextWindow = typeof input.confirmedContextWindow === 'number' && input.confirmedContextWindow > 0
-      ? input.confirmedContextWindow
-      : undefined;
-    const currentProviderId = hasSessionProvider(sessionId)
-      ? getSessionProvider(sessionId)
-      : runtimeStatus.providerId?.trim() || null;
-    await agentSwitchPending.restore?.(sessionId);
-    assertRuntimeOwnerCurrent();
-    const pendingSelection = agentSwitchPending.get(sessionId);
-    const targetProviderId =
-      typeof providerId === 'string' || providerId === null
-        ? (normalizeSessionProviderId(providerId) ?? null)
-        : internalOptions.source === 'user' && pendingSelection?.sameAgentSelection
-          ? (pendingSelection.providerId ?? null)
-          : currentProviderId;
-    const targetEffort = atomicSelection
-      ? atomicSelection.effort
-      : ((runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort']);
-    const targetFastMode = atomicSelection?.fastMode ?? runtimeStatus.fastMode;
-    const agentKind = dbToMakerAgentKind(runtimeStatus.agentKind as 'cc' | 'codex' | 'pi');
-    if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend) {
-      assertRuntimeOwnerCurrent();
-      assertSharedTaskCurrent.admit();
-      // 那台的目录里没有这个模型(例如控制端列的是任务所在电脑的目录)：现在就拒绝，
-      // 不登记一个发送时必然失败、之后每次发送都重试的意图。
-      if (runtimeStatus.agentDeviceId) {
-        await assertAgentDeviceRouteUsable(runtimeStatus.agentDeviceId, agentKind, model, targetProviderId);
-        if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-        assertRuntimeOwnerCurrent();
-        assertSharedTaskCurrent.admit();
-      }
-      // Axis-only revisions keep the receipt for this exact route, as local selections do.
-      // A new model, provider, harness or explicit execution target needs its own confirmation.
-      const previousIntent = agentSwitchPending.get(sessionId);
-      const acknowledgedWindow = targetContextWindow ?? (
-        previousIntent?.sameAgentSelection && previousIntent.model === model &&
-        previousIntent.targetAgentKind === agentKind && previousIntent.providerId === targetProviderId &&
-        (previousIntent.targetAgentDeviceId === undefined || previousIntent.targetAgentDeviceId === runtimeStatus.agentDeviceId)
-          ? previousIntent.confirmedContextWindow : undefined);
-      const deviceLinkModelSelectionOrigin = readDeviceLinkModelSelectionOrigin();
-      const intent = {
-        ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
-        ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
-        ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
-        ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
-        ...(internalOptions.routeChangeAttribution ? { routeChangeAttribution: internalOptions.routeChangeAttribution } : {}),
-        sameAgentSelection: true,
-        targetAgentKind: agentKind,
-        model,
-        providerId: targetProviderId,
-        effort: targetEffort ?? undefined,
-        fastMode: targetFastMode,
-        ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
-      };
-      const remoteChoice = {
-        ...intent,
-        ...(runtimeStatus.agentDeviceId && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner') &&
-          !internalOptions.configStaged && !internalOptions.runtimeSource
-          ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
-          : {}),
-      };
-      await agentSwitchPending.set(sessionId, remoteChoice);
-      agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(remoteChoice));
-      wakeSessionInputAfterCredentialSwitch(sessionId);
-      const response = { deferred: true, superseded: false, pendingUntilSend: true };
-      if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
-      return response;
-    }
-    if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-    // An Agent tool (set_session_runtime) changing a task that is working: queue the change for the
-    // turn boundary, as a task whose Agent runs on this computer does. 2026-11-28: this path
-    // ignored deferWhileRunning and answered "superseded", which the tool reported as a generation
-    // conflict although nothing had changed; four running tasks refused an effort-only change.
-    if (internalOptions.source !== 'user' && internalOptions.deferWhileRunning &&
-        internalOptions.applyingPendingGeneration === undefined &&
-        (isSessionInTurn(sessionId) ||
-          (internalOptions.routeExplicit === false && getPendingSessionRuntimeMutation(sessionId) !== null))) {
-      const axisOnly = internalOptions.routeExplicit === false;
-      // An effort or Fast change lands on the route already waiting for the boundary, if there is one.
-      const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
-      const routeModel = waiting?.profile.model ?? model;
-      const routeProviderId = waiting ? waiting.profile.providerId : targetProviderId;
-      // That computer's catalog rules on the model and its effort / Fast values now, so the caller
-      // hears a refusal here instead of the task showing a cancelled change after its turn. A new
-      // route must be offered there. An effort / Fast change stays on the route the task already
-      // runs: when the catalog cannot be read, that computer's Agent rules as the change applies.
-      const catalogViews = await readUsableAgentDeviceCatalog(runtimeStatus.agentDeviceId!, agentKind, routeModel, routeProviderId)
-        .then((catalog) => catalog.views, (error: unknown) => {
-          if (!axisOnly) throw error;
-          log.debug('agent-device catalog unavailable for a deferred axis change', {
-            sessionId, error: error instanceof Error ? error.message : String(error),
-          });
-          return [] as ProviderView[];
-        });
-      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-      const catalogModel = findCatalogModel(
-        catalogViews.find((view) => view.id === (routeProviderId ?? effectiveSourceIdForModel(catalogViews, null, routeModel, agentKind))),
-        routeModel, agentKind, { exact: true });
-      const axes = catalogModel && atomicSelection ? resolveSessionRuntimeAxes({
-        model: catalogModel, effort: targetEffort, fastMode: targetFastMode,
-        effortExplicit: internalOptions.effortExplicit === true, fastExplicit: internalOptions.fastExplicit === true,
-      }) : undefined;
-      if (axes && !axes.ok) {
-        throwIpcError('INVALID_PARAMS', axes.reason === 'effort-unavailable'
-          ? `effort "${targetEffort}" is unavailable for model "${routeModel}"`
-          : `Fast is unavailable for model "${routeModel}"`);
-      }
-      const deferredEffort = axes?.ok ? axes.effort : targetEffort;
-      const deferredFastMode = axes?.ok ? axes.fastMode : targetFastMode;
-      if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
-      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-      assertRuntimeOwnerCurrent();
-      // The values above were ruled on for the route waiting when this call began. If that route
-      // was replaced, applied or cancelled during either await, they describe a route that will not
-      // land: the caller reads the task again.
-      const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
-      if (waiting !== stillWaiting) return { deferred: false, superseded: true };
-      // The turn may have ended during either await above. With nothing waiting, the idle path
-      // below applies the change now; registering it would miss the turn-end settlement. With a
-      // route still waiting, the change joins it and lands with it: applying it here instead would
-      // put a value ruled on for that route onto the current one and discard the route the caller
-      // was already told would take effect (PR #13828 review, 2026-11-29).
-      if (isSessionInTurn(sessionId) || stillWaiting) {
-        assertSharedTaskCurrent.admit();
-        const generation = axisOnly
-          ? deferSessionRuntimeAxisMutation({
-              sessionId,
-              source: internalOptions.source,
-              effectiveProfile: {
-                ...(internalOptions.effectiveProfile ?? {
-                  agentKind, model: runtimeStatus.model ?? model, providerId: currentProviderId,
-                  effort: (runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort'], fastMode: runtimeStatus.fastMode,
-                }),
-                agentDeviceId: runtimeStatus.agentDeviceId,
-              },
-              pendingPatch: {
-                ...(internalOptions.effortExplicit === true && atomicSelection ? { effort: deferredEffort } : {}),
-                ...(internalOptions.fastExplicit === true && atomicSelection ? { fastMode: deferredFastMode } : {}),
-              },
-            })
-          : acceptSessionRuntimeMutation({
-              sessionId,
-              source: internalOptions.source,
-              previousProfile: internalOptions.previousProfile,
-              deferred: true,
-              profile: {
-                agentKind, agentDeviceId: runtimeStatus.agentDeviceId, model, providerId: targetProviderId,
-                effort: deferredEffort, fastMode: deferredFastMode,
-              },
-            });
-        await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
-          log.debug('deferred agent-device runtime projection broadcast failed', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-        return { deferred: true, superseded: false, generation, effectiveModelId: model, effectiveProviderId: targetProviderId };
-      }
-    }
-    const ownerWindowRebuild = internalOptions.deviceLinkModelSelectionOrigin === 'owner' &&
-      !isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId) &&
-      (runtimeStatus.model !== model || currentProviderId !== targetProviderId);
-    const orcaSelectionOnSend = !!runtimeStatus.orcaRole && internalOptions.source === 'user' &&
-      internalOptions.applyingUserSelectionOnSend === true;
-    const verifyWindowOnSend = orcaSelectionOnSend || ownerWindowRebuild;
-    const recheckExecutor = (orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
-    if (recheckExecutor) {
-      // Selection-time metadata may be absent or stale after a queued turn. Read
-      // the execution computer again; an acknowledgement is not window metadata.
-      const catalog = await readUsableAgentDeviceCatalog(
-        recheckExecutor, agentKind, model, targetProviderId,
-      );
-      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-      assertRuntimeOwnerCurrent();
-      targetContextWindow = resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, model, targetProviderId) ?? undefined;
-    }
-    let live = maker.getSession(sessionId);
-    if (ownerWindowRebuild && agentKind !== 'codex') {
-      if (runtimeStatus.sdkSessionId && (!targetContextWindow || agentKind === 'pi')) {
-        throwIpcError('PRECONDITION_FAILED', agentKind === 'pi'
-          ? 'Pi final context window on the execution computer could not be verified; runtime selection was not changed'
-          : 'target context window could not be verified; runtime selection was not changed');
-      }
-    }
-    if (live && isSessionInTurn(sessionId)) {
-      // 自动跟随(渠道默认 / 回退)在回合中不改；用户的选择由发送边界在回合外落地。
-      if (internalOptions.source !== 'user') return { deferred: false, superseded: true };
-      throwIpcError('PRECONDITION_FAILED', 'the agent is still working; change the model after this turn');
-    }
-    // 换到上下文更小的模型：与本机任务同一套保护——占用超过目标窗口的安全线时先把对话交接
-    // 成摘要、关掉当前会话，下一次发送按新模型重新开始。Orca 发送前重读目标窗口，
-    // 只有本机确认的具体窗口仍匹配时才允许重建，冷恢复也经过同一保护。
-    let rebuiltForWindow = false;
-    if (verifyWindowOnSend && targetContextWindow && !contextOverflowRolloverHolder) {
-      throwIpcError('PRECONDITION_FAILED', 'model window switch protection is unavailable; runtime selection was not changed');
-    }
-    if ((live || verifyWindowOnSend) && targetContextWindow && contextOverflowRolloverHolder) {
-      const prepared = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
-        contextWindow: targetContextWindow,
-        verifiedHandoffWindow: recheckExecutor
-          ? targetContextWindow
-          : await resolveDesktopHandoffWindow(sessionId, {
-              agentKind, model, providerId: targetProviderId, agentDeviceId: runtimeStatus.agentDeviceId,
-            }),
-        nextInputChars: internalOptions.nextInputChars,
-        recheckTargetPressure: true,
-        confirmedTargetPressure: ownerWindowRebuild ||
-          (!internalOptions.deviceLinkModelSelectionOrigin && (
-            orcaSelectionOnSend ? input.confirmedContextWindow === targetContextWindow
-              : internalOptions.applyingUserSelectionOnSend === true
-          )),
-        assertCanCommit: () => {
-          assertRuntimeOwnerCurrent();
-          assertSharedTaskCurrent.admit();
-        },
-      });
-      if (prepared === 'busy') {
-        throwIpcError('PRECONDITION_FAILED', 'the agent is still working; change the model after this turn');
-      }
-      if (prepared === 'confirmation-required') {
-        return { deferred: false, superseded: false, contextWindowConfirmationRequired: targetContextWindow };
-      }
-      if (verifyWindowOnSend && prepared !== 'not-needed' && prepared !== 'rebuilt') {
-        throwIpcError('PRECONDITION_FAILED', 'model window switch could not be verified; runtime selection was not changed');
-      }
-      if (verifyWindowOnSend) {
-        if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-        assertRuntimeOwnerCurrent();
-      }
-      rebuiltForWindow = prepared === 'rebuilt';
-      // Cold Pi verification can attach a runtime; use that handle for setModel.
-      if (verifyWindowOnSend && !rebuiltForWindow) live = maker.getSession(sessionId);
-    }
-    if (live && !rebuiltForWindow) {
-      // 那台的 Agent 认为需要换进程(跨来源等)时关掉本次连接，下一次发送按新路由重新启动
-      // 并接上原来的对话；否则直接在那台的会话里切换。
-      const axisOnly = internalOptions.routeExplicit === false &&
-        runtimeStatus.model === model && currentProviderId === targetProviderId;
-      const rebuild = axisOnly ? false
-        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
-      if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
-      assertRuntimeOwnerCurrent();
-      // Remote preflight may outlive guest membership. Admit only once the first
-      // mutation starts; a window rebuild admits earlier via assertCanCommit.
-      assertSharedTaskCurrent.admit();
-      if (rebuild) {
-        await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
-      } else {
-        if (!axisOnly) await live.setModel?.(model, {
-          providerId: targetProviderId,
-          ...(targetEffort ? { effort: targetEffort } : {}),
-        });
-        if (atomicSelection) {
-          // Codex setModel changes only the route. Axis-only updates need setEffort for every
-          // harness; on a route change the other harnesses already apply effort in setModel.
-          if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);
-          await live.setFastMode?.(targetFastMode);
-        }
-      }
-    }
-    // A cold runtime can reach persistence without setModel or a window rebuild.
-    assertRuntimeOwnerCurrent();
-    assertSharedTaskCurrent.admit();
-    setSessionProvider(sessionId, targetProviderId);
-    if (atomicSelection) {
-      setSessionEffort(sessionId, targetEffort);
-      setSessionFastMode(sessionId, targetFastMode);
-    }
-    const patch: Record<string, unknown> = { model, providerId: targetProviderId };
-    if (atomicSelection) {
-      if (targetEffort !== null) patch.effort = targetEffort;
-      patch.fastMode = targetFastMode;
-    }
-    await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
-      ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
-    if (internalOptions.source === 'user' && !internalOptions.configStaged) {
-      await updateScheduledPreference(sessionId, null);
-      await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
-      if (!internalOptions.preserveModelGroupBinding) {
-        unbindModelGroupSession(sessionId);
-        await agentSwitchPending.clearDeferredRoute?.(sessionId);
-      }
-    }
-    if (!internalOptions.applyingUserSelectionOnSend) {
-      await agentSwitchPending.clear(sessionId);
-      broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
-    }
-    const profile: SessionRuntimeProfile = {
-      agentKind,
-      agentDeviceId: runtimeStatus.agentDeviceId,
-      model,
-      providerId: targetProviderId,
-      effort: targetEffort ?? (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? null,
-      fastMode: targetFastMode,
-    };
-    let generation: number;
-    if (internalOptions.source === 'user') {
-      generation = recordUserSessionRuntimeMutation(sessionId);
-    } else if (internalOptions.applyingPendingGeneration !== undefined) {
-      // The queued change keeps the generation its caller was given; a second number here would
-      // turn that caller's next change into a conflict.
-      settlePendingSessionRuntimeMutation(sessionId, internalOptions.applyingPendingGeneration);
-      generation = getSessionRuntimeControlSnapshot(sessionId).generation;
-    } else {
-      generation = acceptSessionRuntimeMutation({
-        sessionId,
-        source: internalOptions.source,
-        previousProfile: internalOptions.previousProfile,
-        deferred: false,
-        profile,
-      });
-    }
-    const remoteCommitActor: SessionRuntimeRouteChangeActor =
-      internalOptions.routeChangeAttribution?.by ??
-      (internalOptions.source === 'fallback'
-        ? 'fallback'
-        : internalOptions.source === 'agent'
-          ? 'agent'
-          : internalOptions.runtimeSource === 'agent'
-            ? 'agent'
-            : internalOptions.configStaged
-              ? 'config-sync'
-              : 'user');
-    recordSessionRuntimeRouteChange(sessionId, {
-      by: remoteCommitActor,
-      reason:
-        internalOptions.routeChangeAttribution?.reason ??
-        (internalOptions.source === 'fallback'
-          ? 'fallback'
-          : internalOptions.configStaged
-            ? 'config-sync'
-            : 'explicit'),
-      from: {
-        agentKind,
-        model: runtimeStatus.model,
-        providerId: currentProviderId,
-        agentDeviceId: runtimeStatus.agentDeviceId ?? null,
-      },
-      to: {
-        agentKind,
-        model,
-        providerId: targetProviderId,
-        agentDeviceId: runtimeStatus.agentDeviceId ?? null,
-      },
-    });
-    wakeSessionInputAfterCredentialSwitch(sessionId);
-    await broadcastSessionRuntimeProjection(sessionId, internalOptions.source === 'user' ? profile : undefined)
-      .catch((error) => {
-        log.debug('agent-device runtime projection broadcast failed', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    return { deferred: false, superseded: false, generation, persistedRoute: true, effectiveProviderId: targetProviderId };
-  };
+  const applyAgentDeviceRuntimeSelection = createAgentDeviceRuntimeSelection(() => ({
+    maker, agentSwitchPending, assertAgentDeviceRouteUsable, readUsableAgentDeviceCatalog,
+    agentSwitchDeps, wakeSessionInputAfterCredentialSwitch, markRemoteSettingPersistedInsideHandler,
+    isSessionInTurn, contextOverflowRolloverHolder, resolveHandoffWindow: resolveDesktopHandoffWindow,
+    persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
+    broadcastSessionPatched, broadcastSessionRuntimeProjection, log,
+  }));
 
   const handleSetModel = createHandleSetModel(() => ({
     maker,
@@ -25530,6 +25269,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
       ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
       ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
+      ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
     });
     if (result.superseded) throw new Error('Pi model selection was superseded');
     if (result.contextWindowConfirmationRequired) {

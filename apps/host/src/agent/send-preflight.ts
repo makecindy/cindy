@@ -15,10 +15,14 @@ export interface HostTaskExecutionFacts {
   botId?: string | null;
 }
 
+export function isScheduledDeviceAgentTask(facts: HostTaskExecutionFacts): boolean {
+  return facts.source === 'scheduler' && Boolean(facts.agentDeviceId) && !facts.remoteHostId;
+}
+
 /** These runtimes require services which the Node launcher has not wired yet.
  * Checking before send, steer and restore prevents a remote task running here. */
-export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false, localCompanionReady = false): void {
-  const unsupported = facts.remoteHostId || facts.agentDeviceId ? 'remote execution'
+export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false, localCompanionReady = false, scheduledDeviceAgentReady = false): void {
+  const unsupported = facts.remoteHostId || (facts.agentDeviceId && !scheduledDeviceAgentReady) ? 'remote execution'
     : (facts.botId || facts.source === 'bot') && !localCompanionReady ? 'teammate tasks'
     : facts.source === 'review' || facts.source === 'cindy-make' || facts.source === 'cindy-make-merge' ? 'managed product tasks'
     : null;

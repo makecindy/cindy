@@ -155,9 +155,9 @@ export function createImOrchestrator(
   const runtime = readImRuntimePorts();
   const {
     acquirePendingAgentSwitchForDirectSend, acquirePendingAgentSwitchForImSend,
-    canSwitchTaskAccount, canUseModelGroupOverloadFallback, prepareUnhealthySessionForSend,
-    registerSwitchedSessionVendorOptionsResolver, startSessionRuntimeFallbackTurn,
-    tryChannelModelGroupOverloadFallback,
+    canSwitchTaskAccount, canUseBotRuntimeFallback, canUseModelGroupOverloadFallback,
+    prepareUnhealthySessionForSend, registerSwitchedSessionVendorOptionsResolver,
+    startSessionRuntimeFallbackTurn, tryChannelModelGroupOverloadFallback,
   } = runtime.sessionControl;
   const instanceKey = options.instanceKey ?? adapter.channel;
   if (registry.has(instanceKey)) {
@@ -219,14 +219,27 @@ export function createImOrchestrator(
   const turnRunner = createTurnRunner(adapter, repo, cards, {
     acquirePendingAgentSwitch: (sessionId, opts) =>
       opts?.channelOwned
-        ? acquirePendingAgentSwitchForImSend(sessionId, () => defaultRouteSync.syncUnderLock(sessionId))
-        : acquirePendingAgentSwitchForDirectSend(sessionId),
+        ? acquirePendingAgentSwitchForImSend(
+            sessionId,
+            () => defaultRouteSync.syncUnderLock(sessionId),
+            opts?.hasImages ? { hasImages: true } : undefined,
+          )
+        : acquirePendingAgentSwitchForDirectSend(
+            sessionId,
+            undefined,
+            undefined,
+            undefined,
+            opts?.hasImages ? { hasImages: true } : undefined,
+          ),
     channelDefaultRoute: defaultRouteSync,
     // 发送前故障恢复与桌面直发同源；健康上下文交给 Session 原生压缩。
     canSwitchAccount: (sessionId) => canSwitchTaskAccount(sessionId),
     prepareUnhealthySession: async (sessionId, retry) => { await prepareUnhealthySessionForSend(sessionId, retry); },
     ...(canUseModelGroupOverloadFallback
       ? { canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId) }
+      : {}),
+    ...(canUseBotRuntimeFallback
+      ? { canUseBotRuntimeFallback: (sessionId) => canUseBotRuntimeFallback(sessionId) }
       : {}),
     ...(tryChannelModelGroupOverloadFallback
       ? { tryModelGroupOverloadFallback: (sessionId, opts) => tryChannelModelGroupOverloadFallback(sessionId, opts) }

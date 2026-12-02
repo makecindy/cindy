@@ -4394,7 +4394,8 @@
           },
           "codexContextUnknown": "未讀取到 CLI 設定",
           "codexContextValues": "總視窗 {{total}} · 可用 {{usable}} · 自動壓縮 {{compact}} tokens",
-          "contextLimitGptHint": "GPT 預設最多使用 272K；可在此自訂為 1M。Codex 會同步套用視窗與自動壓縮門檻，保留 5% 餘量；實際容量受模型服務限制。"
+          "contextLimitGptHint": "GPT 預設最多使用 272K；可在此自訂為 1M。Codex 會同步套用視窗與自動壓縮門檻，保留 5% 餘量；實際容量受模型服務限制。",
+          "contextLimitClaudeHint": "Claude 1M 模型預設最多使用 400K 上下文以節省用量；可在此自訂至 1M。套用至此模型的所有可用引擎，後續執行生效。實際可用長度仍受模型服務限制。"
         },
         "kindFilter": {
           "all": "全部",
@@ -10236,7 +10237,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "插件套件與提交目標不符，請檢查插件 ID 和版本。",
           "PUBLISH_STORAGE_UNAVAILABLE": "檔案儲存服務暫時無法使用，請稍後再試。",
           "PUBLISH_INTERNAL_ERROR": "伺服器處理失敗，請稍後再試。",
-          "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中補齊更新說明，安裝更新後重新提交審核。",
+          "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中填寫一份單一語言的更新說明，安裝更新後重新提交審核。譯文在市場平台依語言分別輸入。",
           "VERSION_ALREADY_SUBMITTED": "此版本已經送審，請更改版本號並安裝更新後重新提交審核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在審核，請先查看或取消該次審核。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本機插件在摘要顯示後發生變更，請重新整理摘要後核對。",
@@ -15243,6 +15244,7 @@
         "stepHint": "僅提問者可作答。點選選項即可作答，也可回覆 {{code}} 加文字答案。",
         "stepSubmitHint": "僅提問者可作答。選好後點「{{action}}」；也可回覆 {{code}} 加文字答案，再回覆 {{code}} OK。",
         "stepTextHint": "僅提問者可作答。回覆 {{code}} 加你的答案。",
+        "fallbackTitle": "需要你回答",
         "unanswered": "⚠️ 第 {{numbers}} 題尚未作答，全部答完後再送出。",
         "unansweredSingle": "⚠️ 尚未作答，請先選擇或填寫答案。",
         "numberSeparator": "、"

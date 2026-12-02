@@ -783,7 +783,7 @@ export class Maker {
     // Visible application tasks use the ordinary persistence path, but their
     // remote engine need not be installed on this controller either. The same
     // holds for a plugin engine of another computer: the plugin lives there.
-    const agent = (opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp') && opts.agentDeviceId
+    const agent = opts.agentDeviceId && (this.startDeviceAgentSession || opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp')
       ? this.agents[opts.agentKind] : this.requireAgent(opts.agentKind);
     const id = opts.id ?? generateSessionId();
     const localPiPackageGeneration = (

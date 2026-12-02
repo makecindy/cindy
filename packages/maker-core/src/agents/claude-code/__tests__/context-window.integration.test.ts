@@ -151,7 +151,7 @@ describe.skipIf(!existsSync(binary))('Claude native context policy (isolated hom
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address() as { port: number };
     try {
-      for (const window of [1_000, 80_000, 500_000, 140_000, 1_000_000]) {
+      for (const window of [1_000, 80_000, 400_000, 500_000, 140_000, 1_000_000]) {
         const model = 'claude-opus-4-6[1m]';
         const env = await buildClaudeEnv({
           getState: async () => ({ authenticated: true }),
