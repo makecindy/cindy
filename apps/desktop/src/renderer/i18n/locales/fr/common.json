@@ -4490,7 +4490,8 @@
           },
           "codexContextUnknown": "Configuration de la CLI indisponible",
           "codexContextValues": "Total {{total}} · Utilisable {{usable}} · Compactage auto à {{compact}} jetons",
-          "contextLimitGptHint": "GPT est limité par défaut à 272K au maximum ; vous pouvez le passer à 1M ici. Codex applique la fenêtre et le seuil de compactage automatique ensemble, en conservant une marge de 5 %. La capacité réelle dépend du service de modèles."
+          "contextLimitGptHint": "GPT est limité par défaut à 272K au maximum ; vous pouvez le passer à 1M ici. Codex applique la fenêtre et le seuil de compactage automatique ensemble, en conservant une marge de 5 %. La capacité réelle dépend du service de modèles.",
+          "contextLimitClaudeHint": "Les modèles Claude 1M utilisent par défaut au maximum 400K de contexte pour réduire la consommation ; vous pouvez l’ajuster jusqu’à 1M ici. S’applique à tous les moteurs disponibles pour ce modèle lors des exécutions suivantes. La capacité réelle dépend du service de modèles."
         },
         "kindFilter": {
           "all": "Tous",
@@ -10358,7 +10359,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "Le paquet ne correspond pas à la cible de la soumission. Vérifiez l'ID et la version du plugin.",
           "PUBLISH_STORAGE_UNAVAILABLE": "Le stockage de fichiers est temporairement indisponible. Veuillez réessayer plus tard.",
           "PUBLISH_INTERNAL_ERROR": "Le serveur n'a pas pu traiter la requête. Veuillez réessayer plus tard.",
-          "RELEASE_NOTES_REQUIRED": "Non soumis pour revue : complétez ghost.json.releaseNotes dans la source du plugin, installez le plugin mis à jour, puis soumettez-le pour revue.",
+          "RELEASE_NOTES_REQUIRED": "Non soumis pour revue : rédigez les notes de version dans une seule langue dans ghost.json.releaseNotes dans la source du plugin, installez le plugin mis à jour, puis soumettez-le pour revue. Saisissez les traductions séparément sur la plateforme de la place de marché.",
           "VERSION_ALREADY_SUBMITTED": "Cette version a déjà été soumise. Changez le numéro de version et installez le plugin mis à jour avant de le soumettre à nouveau pour revue.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Une autre version est en cours de revue. Consultez ou annulez d'abord cette revue.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Le plugin installé a changé après l'affichage du récapitulatif. Actualisez et vérifiez-le à nouveau.",
@@ -15428,6 +15429,7 @@
         "stepHint": "Seule la personne à l’origine de la demande peut répondre. Touchez une option ou écrivez {{code}} puis votre réponse.",
         "stepSubmitHint": "Seule la personne à l’origine de la demande peut répondre. Choisissez puis touchez « {{action}} » ; ou écrivez {{code}} puis votre réponse, puis {{code}} OK.",
         "stepTextHint": "Seule la personne à l’origine de la demande peut répondre. Écrivez {{code}} puis votre réponse.",
+        "fallbackTitle": "Votre réponse est attendue",
         "unanswered": "⚠️ Pas encore de réponse : question {{numbers}}. Répondez à toutes les questions, puis envoyez.",
         "unansweredSingle": "⚠️ Pas encore de réponse. Choisissez d’abord une option ou saisissez une réponse.",
         "numberSeparator": ", "

@@ -892,8 +892,6 @@ export class AcpSession {
   private resolver: InteractionResolver | null = null;
   private turn: ActiveTurn | null = null;
   private turnSeq = 0;
-  private permissionSeq = 0;
-  private elicitationSeq = 0;
   private usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   private lastTurnUsage: AcpTurnUsage | null = null;
   private readonly generationTiming: AcpGenerationTiming;
@@ -2599,7 +2597,7 @@ export class AcpSession {
     if (child && (this.subagents.effectiveCwd(child.id, this.cwd) !== this.cwd
       || this.subagents.usesDifferentDirectories(child.id, this.writableDirs))) return selected(reject);
     const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
-      .noteToolCall(fields ?? { toolCallId: `acp-permission-${this.permissionSeq + 1}` });
+      .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
     if (child) this.subagents.tools(child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
@@ -2769,9 +2767,10 @@ export class AcpSession {
     const forwardAbort = (): void => controller.abort();
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
+    // Desktop indexes pending interactions globally by requestId across sessions.
     const baseRequest: InteractionRequest = {
       kind: 'permission',
-      requestId: `acp-permission-${++this.permissionSeq}`,
+      requestId: `acp-permission-${randomUUID()}`,
       toolUseId: toolCall.toolCallId,
       // A gated turn's confirmation goes through the channel's checks, which know tools by these names.
       toolName,
@@ -2830,9 +2829,10 @@ export class AcpSession {
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
     const toolCallId = asNonEmptyString(params.toolCallId);
+    // Desktop indexes pending interactions globally by requestId across sessions.
     const request: InteractionRequest = {
       kind: 'ask_user_question',
-      requestId: `acp-elicitation-${++this.elicitationSeq}`,
+      requestId: `acp-elicitation-${randomUUID()}`,
       ...(toolCallId ? { toolUseId: toolCallId } : {}),
       questions: form.questions,
     };

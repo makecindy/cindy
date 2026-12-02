@@ -627,6 +627,8 @@ export interface AgentInputCoordinatorDeps {
     disposition: 'cancelled' | 'failed',
     error?: string,
   ) => void;
+  /** A durable input has a definitive Session dispatch refusal and no queue retry owner. */
+  onRecordedDispatchRejected?: (item: AgentInputQueuedMessage) => void;
   /** Called immediately before the durable user-row write begins. */
   onUserMessagePersisting?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   /** Called after the durable user row exists; ownership of staged attachments may be released. */
@@ -1497,8 +1499,12 @@ export class AgentInputCoordinator {
   }
 
   rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
-    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
-    if (item.createOpts.orcaRole || !canRecoverDirectSessionOrigin(item.origin)) return () => {};
+    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>,
+    options?: { allowTrustedHostDirect?: boolean }): () => void {
+    const trustedOrigin = canRecoverDirectSessionOrigin(item.origin)
+      || Boolean(item.sourcePlugin)
+      || options?.allowTrustedHostDirect === true;
+    if (item.createOpts.orcaRole || !trustedOrigin) return () => {};
     return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
   }
 
@@ -7299,6 +7305,7 @@ export class AgentInputCoordinator {
       item,
       cancelledByUserBoundary ? 'cancelled' : 'failed',
       cancelledByUserBoundary ? undefined : message,
+      !rewoundScheduler && !recovering && result.kind === 'session-dispatch' ? true : undefined,
     );
     if (latest.queueAbortPending && cancelledBeforeDispatch) {
       latest.queueAbortPending = false;
@@ -9388,8 +9395,10 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     disposition: 'cancelled' | 'failed',
     error?: string,
+    confirmedNotDispatched?: true,
   ): void {
     try {
+      if (confirmedNotDispatched) this.deps.onRecordedDispatchRejected?.(item);
       if (error === undefined) this.deps.onUndispatchedUserTurn?.(sessionId, item, disposition);
       else this.deps.onUndispatchedUserTurn?.(sessionId, item, disposition, error);
     } catch (err) {

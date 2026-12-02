@@ -111,8 +111,8 @@ export function worktreeGeneration(meta: WorktreeMeta): string {
 }
 
 /**
- * A journal file exists but cannot be trusted; destructive work must stop, read-only callers may
- * degrade. `phase` is the unvalidated phase string when the file is at least JSON, else undefined.
+ * An existing journal could not be parsed or validated. The phase, when available,
+ * is unvalidated and must not be used to authorize a journal mutation.
  */
 export class InvalidRecycleRecordError extends Error {
   constructor(readonly phase?: string) {
@@ -121,9 +121,20 @@ export class InvalidRecycleRecordError extends Error {
   }
 }
 
-// A clean recycle keeps a pinned HEAD snapshot beside the released synthetic commit, so
-// restoring it carries `discardedSnapshot` through `restoring` and `restored`.
-const DISCARDED_SNAPSHOT_PHASES: readonly WorktreeRecycleRecord['phase'][] = ['removed', 'restoring', 'restored'];
+function isGitObjectId(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+}
+
+function hasRestoredHeadPin(record: WorktreeRecycleRecord): boolean {
+  const { discardedSnapshot, snapshot } = record;
+  if (!discardedSnapshot || !snapshot || !isGitObjectId(snapshot.head)
+    || !isGitObjectId(discardedSnapshot.commit) || discardedSnapshot.commit.length !== snapshot.head.length
+    || typeof discardedSnapshot.ref !== 'string') return false;
+  const prefix = `refs/cindy/worktree-recovery/${record.id}/`;
+  return discardedSnapshot.ref.startsWith(prefix)
+    && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(discardedSnapshot.ref.slice(prefix.length))
+    && snapshot.ref === `${discardedSnapshot.ref}-head` && snapshot.commit === snapshot.head;
+}
 
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
   let record: WorktreeRecycleRecord;
@@ -152,9 +163,13 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
     || (record.conflictSnapshotRetry !== undefined && record.conflictSnapshotRetry !== true)
     || (record.snapshot?.conflictTree !== undefined
-      && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))
+      && !isGitObjectId(record.snapshot.conflictTree))
     || (record.discardedSnapshot !== undefined && (
-      !record.discardedSnapshot || !DISCARDED_SNAPSHOT_PHASES.includes(record.phase)
+      // Restore carries the old ref forward for deferred cleanup alongside the recoverable HEAD pin.
+      !record.discardedSnapshot || (record.phase !== 'removed' && !(
+        (record.phase === 'restoring' || record.phase === 'restored')
+        && typeof record.restoredGeneration === 'string' && record.restoredGeneration.length > 0
+        && hasRestoredHeadPin(record)))
       || typeof record.discardedSnapshot.ref !== 'string'
       || typeof record.discardedSnapshot.commit !== 'string'))
     || (record.multiboxRestore !== undefined && record.multiboxRestore !== true)
