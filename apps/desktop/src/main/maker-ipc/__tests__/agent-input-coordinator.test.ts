@@ -3011,6 +3011,50 @@ describe('AgentInputCoordinator persisted error identity', () => {
     h.coordinator.onTurnEvent(sid, 'error', 'another failure');
     expect(h.coordinator.getProjection(sid).errorPersistId).toBeUndefined();
   });
+
+  // 测试价值：验证延迟/压住补落（abandonAutoResume、persistTerminalSendError、provider-group 延后绑定）
+  // 都会把落库行 id 写进投影 errorPersistId，且脱敏前后文案能对上，避免关闭实时横幅后弹出第二层尾部错误横幅；
+  // 此前仅实时 sessionEventDelivery 调 bindErrorPersistId，其余三路均遗漏；生产入口 AgentInputCoordinator；
+  // 最小失败输入为 abandonAutoResume / persistTerminalSendError / bindErrorPersistId({ emit: true })；tier: unit。
+  it('binds errorPersistId across abandonAutoResume, persistTerminalSendError, and deferred emit bindings', async () => {
+    const h = createHarness();
+    h.persistTerminalSendError.mockReturnValue('send-err-row');
+    const sid = 'deferred-error-identity';
+
+    // 1. bindErrorPersistId({ emit: true }) matches redacted text and emits updated projection
+    h.coordinator.onTurnEvent(sid, 'error', 'failed api_key=private-test-value');
+    const projectionsBeforeBind = h.projections.length;
+    h.coordinator.bindErrorPersistId(sid, 'held-row', 'failed api_key=[REDACTED]', { emit: true });
+    expect(h.coordinator.getProjection(sid).errorPersistId).toBe('held-row');
+    expect(h.projections.length).toBeGreaterThan(projectionsBeforeBind);
+    expect(latestProjection(h.projections).errorPersistId).toBe('held-row');
+    h.coordinator.clearError(sid);
+
+    // 2. abandonAutoResume carries persisted error row id into the surfaced projection
+    const sidAuto = 'deferred-auto-resume-identity';
+    const takeoverInfo = { attempt: 1, maxAttempts: 5, sessionTotal: 1, reason: 'upstream-overload' };
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover(takeoverInfo);
+    h.coordinator.enqueue(sidAuto, makeItem('u1', 'work'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sidAuto, 'error', 'Selected model is at capacity.', { reason: 'upstream-overload' });
+    expect(h.coordinator.getProjection(sidAuto).error).toBeNull();
+    h.coordinator.abandonAutoResume(sidAuto, 'Selected model is at capacity.', takeoverInfo.sessionTotal, 'suppressed-row');
+    expect(h.coordinator.getProjection(sidAuto).errorPersistId).toBe('suppressed-row');
+    h.coordinator.clearError(sidAuto);
+
+    // 3. persistTerminalSendError binds the returned persistId into the projection
+    const sid2 = 'send-error-identity';
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _opts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      return sessionDispatchFailure('SEND/send-error-identity/send');
+    });
+    h.coordinator.enqueue(sid2, makeItem('u2', 'send failure'));
+    await flush();
+    expect(h.persistTerminalSendError).toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid2).errorPersistId).toBe('send-err-row');
+  });
 });
 
 describe('AgentInputCoordinator trusted session reference snapshots', () => {

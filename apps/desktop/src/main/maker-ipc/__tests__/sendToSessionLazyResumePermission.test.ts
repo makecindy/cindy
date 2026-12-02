@@ -1136,6 +1136,42 @@ describe('idle forwarded request authorization', () => {
     expect(captured).toHaveLength(1);
     expect(modelGroupInputs.get(captured[0].createOpts)).toBe('enabled');
 
+    // 测试价值：验证脚本/定时能力无 dispatcherSessionId 直投新建任务（queuedOrigin=undefined + agent-request）
+    // 同样注册 directSessionRecovery 并打上智能路由标记，过载时能自动切换且横幅带重试；
+    // 此前 directSource 仅放行 queuedOrigin.kind==='session'，导致脚本创建的新任务过载后既不自动切换也无重试；
+    // 生产入口 sendToSessionInternal + tagDirectSessionModelGroupInput；最小失败输入为无 origin 的 createDefaults 直投；tier: unit。
+    const scriptCaptured: Array<{ createOpts: object }> = [];
+    const scriptRow = { id: 'script-child', source: 'desktop', agentKind: 'codex', model: 'gpt-6', providerId: 'openai',
+      permissionMode: 'auto', planModeEnabled: false };
+    const scriptRuntime = { ...runtime, id: 'script-child', send: vi.fn(async (_m: unknown, o?: { onAccepted?: () => Promise<void>; onDispatching?: () => void }) => {
+      await o?.onAccepted?.(); o?.onDispatching?.(); return { accepted: true };
+    }) };
+    const scriptHarness = botTaskDispatchHarness({ 'script-child': scriptRow }, { 'script-child': scriptRuntime }, {
+      assertDesktopSendDispatched,
+      openSession: async () => ({ row: scriptRow, value: { session: scriptRuntime } }),
+      getSessionRowSnapshotStrict: async () => scriptRow,
+      broadcastSessionCreated: () => {},
+      sessionQueueOriginForDispatcher: () => undefined,
+      inputCoordinator: {
+        ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+        getInputAbortSignal: () => new AbortController().signal,
+        rememberDirectSessionInput: (_runtime: object, _gen: number, item: { createOpts: object }) => {
+          scriptCaptured.push(item);
+          return () => {};
+        },
+      },
+      persistUserTurnMessage: async () => {},
+      buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: { model: 'gpt-6' } }),
+      tagDirectSessionModelGroupInput,
+    });
+    await scriptHarness.sendToSessionInternal({
+      message: 'merge PR #662',
+      autoReviewUserText: { kind: 'agent-request' },
+      createDefaults: { agentKind: 'codex', model: 'gpt-6', workingDir: '/tmp/fixture', permissionMode: 'auto' },
+    });
+    expect(scriptCaptured).toHaveLength(1);
+    expect(modelGroupInputs.get(scriptCaptured[0].createOpts)).toBe('enabled');
+
     autoSwitch = false;
     await tagDirectSessionModelGroupInput(id, captured[0].createOpts);
     expect(modelGroupInputs.get(captured[0].createOpts)).toBe('disabled');
