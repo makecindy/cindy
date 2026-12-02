@@ -91,7 +91,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -1867,5 +1867,136 @@ describe('controlled-computer plugin engine submission', () => {
     expect(result.toastWarning).toHaveBeenCalledWith('newChat.pluginEngines.unavailable');
     expect(result.invokeRemote).not.toHaveBeenCalled();
     expect(result.createSession).not.toHaveBeenCalled();
+  });
+
+  // 生产入口与可观察结果：NewMakerDraftRoute 真实的 pluginEnginesProps.onSelectEffort；
+  // 仅调当前插件引擎模型强度时保留既有 modelGroup 与 sourcePinned，不把合并路由误清并钉死；
+  // 调到其他模型/设备时则走完整选择分支，清掉 modelGroup 并钉选 sourcePinned。
+  // 规则依据：docs/product-rules/model-groups.md — 合并路由草稿仅调强度不脱离智能路由。
+  // 覆盖缺口：此前 pluginEnginesProps 未提供 onSelectEffort，收起态快捷按钮直接走 onSelect 导致合并路由丢失。
+  // 最小失败输入与 tier：unit；草稿处于合并插件引擎路由，调用 onSelectEffort 只改 effort。
+  it('preserves merged modelGroup and sourcePinned when onSelectEffort adjusts only effort on the active plugin engine (local and controlled)', () => {
+    // 1. 本机草稿（含合并路由）
+    let localDraft = {
+      pluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        deviceId: 'dev-seoul',
+        modelId: 'gemini-3-pro',
+        effort: 'medium' as const,
+        permissionMode: 'default' as const,
+      },
+      pluginModel: null,
+      modelGroup: { type: 'route' as const, id: 'src:antigravity|gemini-3-pro' },
+      sourcePinned: false,
+      agentDeviceId: null,
+      agentDeviceName: null,
+    };
+    const localPatchDraft = vi.fn((patch: Record<string, unknown>) => {
+      localDraft = { ...localDraft, ...patch };
+    });
+    const buildLocalProps = runInNewContext(executable('pluginEnginesProps'), {
+      pluginEnginesAllowed: true,
+      controlledPluginEnginesAllowed: false,
+      effectiveDeviceLinkDeviceId: null,
+      pluginEngineList: [activePluginEngine.engine],
+      pluginEngineDevices: [],
+      pluginEngineChoices: [activePluginEngine.engine],
+      activePluginEngine,
+      dlPluginEngine: null,
+      readPluginEngineCatalogues: vi.fn(),
+      setAlternateModel: vi.fn(),
+      forgetRemoteAlternateDraftModel: vi.fn(),
+      getDraft: () => localDraft,
+      patchDraft: localPatchDraft,
+      getDraftPermissionPreference: () => 'default',
+      isPluginEnginePermissionModeId: () => true,
+      setDlSel: vi.fn(),
+      dlSeedKeyRef: { current: null },
+      dlSeedCapabilitiesRef: { current: null },
+      dlRuntimeTouchedRef: { current: false },
+      dlExplicitChoiceRef: { current: false },
+      setRemoteDraftPluginEngine: vi.fn(),
+      remoteDraftPermissionForDevice: null,
+      remoteDraftPermissionRef: { current: null },
+    });
+    const localProps = buildLocalProps();
+    localProps.onSelectEffort({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      deviceId: 'dev-seoul',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    });
+    expect(localDraft.pluginEngine.effort).toBe('high');
+    expect(localDraft.modelGroup).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
+    expect(localDraft.sourcePinned).toBe(false);
+
+    // 调到另一台设备的同一模型：视为切换具体成员，清掉 modelGroup 并钉选 sourcePinned。
+    localProps.onSelectEffort({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'low',
+    });
+    expect(localDraft.pluginEngine).toEqual(expect.objectContaining({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'low',
+    }));
+    expect(localDraft.modelGroup).toBeNull();
+    expect(localDraft.sourcePinned).toBe(true);
+
+    // 2. 被控电脑草稿（含合并路由）
+    let remoteDraft = {
+      modelGroup: { type: 'route' as const, id: 'src:antigravity|gemini-3-pro' },
+      sourcePinned: false,
+      agentDeviceId: null,
+      agentDeviceName: null,
+    };
+    let remoteSel: { deviceId: string; selection: PluginEngineSelection } | null = {
+      deviceId: 'task-b',
+      selection: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'medium' },
+    };
+    const remotePatchDraft = vi.fn((patch: Record<string, unknown>) => {
+      remoteDraft = { ...remoteDraft, ...patch };
+    });
+    const setRemoteDraftPluginEngine = vi.fn(
+      (updater: (prev: typeof remoteSel) => typeof remoteSel) => {
+        remoteSel = updater(remoteSel);
+      },
+    );
+    const buildControlledProps = runInNewContext(executable('pluginEnginesProps'), {
+      pluginEnginesAllowed: false,
+      controlledPluginEnginesAllowed: true,
+      effectiveDeviceLinkDeviceId: 'task-b',
+      pluginEngineList: [],
+      pluginEngineDevices: [],
+      pluginEngineChoices: [activePluginEngine.engine],
+      activePluginEngine,
+      dlPluginEngine: remoteSel.selection,
+      readPluginEngineCatalogues: vi.fn(),
+      setAlternateModel: vi.fn(),
+      forgetRemoteAlternateDraftModel: vi.fn(),
+      getDraft: () => remoteDraft,
+      patchDraft: remotePatchDraft,
+      getDraftPermissionPreference: () => 'default',
+      isPluginEnginePermissionModeId: () => true,
+      setDlSel: vi.fn(),
+      dlSeedKeyRef: { current: null },
+      dlSeedCapabilitiesRef: { current: null },
+      dlRuntimeTouchedRef: { current: false },
+      dlExplicitChoiceRef: { current: false },
+      setRemoteDraftPluginEngine,
+      remoteDraftPermissionForDevice: null,
+      remoteDraftPermissionRef: { current: null },
+    });
+    const controlledProps = buildControlledProps();
+    controlledProps.onSelectEffort({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    });
+    expect(remoteSel?.selection.effort).toBe('high');
+    expect(remoteDraft.modelGroup).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
+    expect(remoteDraft.sourcePinned).toBe(false);
+    expect(remotePatchDraft).not.toHaveBeenCalled();
   });
 });

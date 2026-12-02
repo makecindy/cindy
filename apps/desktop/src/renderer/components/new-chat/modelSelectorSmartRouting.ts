@@ -599,8 +599,33 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         });
         return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute);
       },
+      ...(pluginEngines.onSelectEffort ? {
+        onSelectEffort: (selection) => {
+          const hit = sourceRoutePluginEngines.hit(selection.providerId, selection.modelId);
+          if (!hit) {
+            // 在智能路由生效时于具体成员格内调档 = 显式拉出该成员单用，走 onSelect 解绑并钉选。
+            return activeSourceRoute || customRouteActive
+              ? pluginEngines.onSelect(selection)
+              : pluginEngines.onSelectEffort!(selection);
+          }
+          if (pickMerged) {
+            return invokeMergedRoutePick(
+              pickMerged,
+              hit.route.id,
+              selection.effort ? { effort: selection.effort } : {},
+            );
+          }
+          const applied = pluginEngines.onSelectEffort!({
+            ...selection,
+            providerId: hit.candidate.providerId,
+            modelId: hit.candidate.model,
+            ...(hit.candidate.agentDeviceId ? { deviceId: hit.candidate.agentDeviceId } : { deviceId: undefined }),
+          });
+          return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute);
+        },
+      } : {}),
     };
-  }, [pluginEngines, sourceRoutePluginEngines, effectiveModelGroupsActive?.id, pickMerged, attachSourceRoute, customRouteActive]);
+  }, [pluginEngines, sourceRoutePluginEngines, effectiveModelGroupsActive?.id, pickMerged, attachSourceRoute, customRouteActive, activeSourceRoute]);
 
   const resolveStoredProviderAlias = useCallback(
     (providerId: string, storedModelId: string) =>
