@@ -2120,6 +2120,7 @@ export function readSubscriptionPoolCodexModels(
   if (!found || found.kind !== 'openai') return null;
   const state = currentRuntime();
   const models = new Map<string, CatalogModel>();
+  const retainedDisplayModels = new Map<string, CatalogModel>();
   const historical = options.includeBoundAccounts ? readProviderBoundAccountIds('openai', providerId) : new Set<string>();
   const serving = new Set(servingAccounts(found).map(account => account.id));
   const accounts = found.pool.accounts.filter(account => serving.has(account.id) || historical.has(account.id));
@@ -2132,8 +2133,12 @@ export function readSubscriptionPoolCodexModels(
     if (!shown?.auth.authenticated || !snapshot || !sameCodexModelAccount(snapshot, shown)) continue;
     const display = options.includeLastConfirmed && !options.includeBoundAccounts
       ? snapshot.retainedDisplay : undefined;
-    for (const model of display?.models ?? snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
+    for (const model of snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
+    for (const model of display?.models ?? []) {
+      if (!retainedDisplayModels.has(model.id)) retainedDisplayModels.set(model.id, model);
+    }
   }
+  for (const [id, model] of retainedDisplayModels) if (!models.has(id)) models.set(id, model);
   const next = [...models.values()];
   const catalogs = state.codexCatalogs ??= new Map();
   const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : 'current'}`;

@@ -2384,17 +2384,19 @@ describe('owner-only subscription identity', () => {
       expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
 
       h.modelCacheRead.mockResolvedValue(JSON.stringify({
-        models: ['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra']
+        models: ['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra', 'new-model']
           .map(slug => ({ slug, supported_in_api: true, visibility: 'list' })),
       }));
+      h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }, { id: 'new-model' }], nextCursor: null });
       await refreshSubscriptionPoolCodexModels(true);
       expect(readSubscriptionPoolCodexModels('openai', { includeBoundAccounts: true })?.map(model => model.id))
-        .toEqual(['legacy']);
+        .toEqual(['legacy', 'new-model']);
       expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
-        .toEqual(['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra']);
+        .toEqual(['legacy', 'new-model', 'gpt-6.2-sol', 'gpt-6.2-astra']);
 
       if (outcome === 'confirmed empty') h.rpc.mockResolvedValue({ data: [], nextCursor: null });
       if (outcome === 'confirmed contraction') {
+        h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }], nextCursor: null });
         h.modelCacheRead.mockResolvedValue(JSON.stringify({
           models: [{ slug: 'legacy', supported_in_api: true, visibility: 'list' }],
         }));
