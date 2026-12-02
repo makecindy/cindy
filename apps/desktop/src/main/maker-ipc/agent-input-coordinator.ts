@@ -4686,13 +4686,9 @@ export class AgentInputCoordinator {
     if (removed?.held === true) {
       const nextIndex = this.nextHoldableQueueIndex(state, removedIndex);
       const next = nextIndex >= 0 ? state.pendingQueue[nextIndex] : undefined;
-      // 继承停点的条目也是被替换的对象:同样要迁移恢复标记与重试谱系。
-      if (next) {
-        state.pendingQueue[nextIndex] = this.preserveRestoredQueueProvenance(next, {
-          ...next,
-          held: true,
-        });
-      }
+      // 继承停点只改闸门标志:原地置位,对象身份与凭证(自动回报的交付资格、
+      // 恢复标记)全部保留——走编辑通道会把回报降级成「重启需人工」。
+      if (next) next.held = true;
     }
     if (removed) {
       if (admissionFailed) this.deps.onDiscardedQueuedMessage?.(sessionId, removed, { admissionFailed: true });

@@ -21544,7 +21544,10 @@ describe('queue message hold (stop point)', () => {
 
     h.coordinator.remove(sid, 'a');
 
-    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]).not.toBe(adoptingRow);
+    // 继承停点是原地置位:同一个对象既接住停点,也保住它自己的恢复标记与凭证。
+    const adopted = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    expect(adopted).toBe(adoptingRow);
+    expect(adopted.held).toBe(true);
   });
 
   it('keeps the stop point behind a UI continue inserted at the head', async () => {
