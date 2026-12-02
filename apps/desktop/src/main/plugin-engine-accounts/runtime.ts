@@ -668,12 +668,18 @@ export async function acquirePluginEngineAccount(
     const now = Date.now();
     const exclude = rebind && binding
       ? new Set([...(options.exclude ?? []), binding.accountId]) : options.exclude;
+    // Count distinct unpaused accounts so cooling only diverts when another active account exists.
+    const distinctActiveAccounts = new Set(group.filter(account => !account.paused).map(account => {
+      const snap = state.status.get(accountKey(engineKey, account.id));
+      return snap?.status?.state === 'signed-in' && snap.status.fingerprint
+        ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
+    })).size;
     const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean } => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
-      const cooling = !pinnedTarget && group.length >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
+      const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       return {
         id: account.id,
         key: account.id,
