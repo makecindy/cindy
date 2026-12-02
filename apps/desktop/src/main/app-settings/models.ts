@@ -67,6 +67,7 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
       const discovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), { providers: catalog.providers });
       return { scope: 'local', routes: discovery.customRoutes };
     }
+    // Read and patch without yielding after the owner check, so another settings write cannot be lost.
     const config = readModelGroupsConfig();
     const userRoutes = config.routes.filter((route) => !route.parent);
     const targetRoute = userRoutes.find((route) => route.id === change.routeId);
@@ -84,7 +85,6 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
       void _previous;
       return nextNote ? { ...rest, note: nextNote } : rest;
     });
-    await guard();
     const saved = writeModelGroupsConfig({ ...config, routes: updatedRoutes }, MODEL_GROUPS_KEPT_FIELDS);
     api.broadcastChanged?.();
     const updatedSummary = buildAiModelGroupDiscovery(saved, { providers: catalog.providers })
