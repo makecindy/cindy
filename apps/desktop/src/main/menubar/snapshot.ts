@@ -632,6 +632,13 @@ class Builder {
     return source.lastSeenAtMs ? null : this.remaining(source);
   }
 
+  /** An empty window whose reachable account still has a balance keeps working, as `recommended()` reads it. */
+  private balanceBacked(source: MenubarSourceInput): boolean {
+    if (source.kind !== 'subscription' || source.lastSeenAtMs) return false;
+    const remaining = this.remaining(source);
+    return remaining !== null && remaining <= 0 && (this.primaryBalance(source)?.amount ?? 0) > 0;
+  }
+
   /** The subscription with the most room left, else a balance with money on it. */
   private recommended(): MenubarSourceInput | null {
     // An offline computer's account cannot be used from here until it is back.
@@ -660,14 +667,17 @@ class Builder {
   /**
    * When nearly-empty sources get their limiting window back, within a week, grouped when the
    * same family resets within 6 hours. Sources with plenty left are not worth a headline.
+   * `usableOnly` leaves out what cannot be used from here when it resets: an unreachable
+   * computer's account, and a reset time that has already passed.
    */
-  private restores(): { atMs: number; sources: MenubarSubscriptionInput[] }[] {
+  private restores(usableOnly = false): { atMs: number; sources: MenubarSubscriptionInput[] }[] {
     const events: { atMs: number; source: MenubarSubscriptionInput }[] = [];
     for (const source of this.visibleSubscriptions()) {
       const { limit, remaining } = this.state(source);
       const atMs = limit?.window.resetsAtMs ?? null;
       if (remaining === null || remaining > QUOTA_WARN_REMAINING_PERCENT || atMs === null) continue;
       if (atMs - this.input.nowMs > RESTORE_HORIZON_MS) continue;
+      if (usableOnly && (source.lastSeenAtMs || atMs <= this.input.nowMs)) continue;
       events.push({ atMs, source });
     }
     events.sort((a, b) => a.atMs - b.atMs);
@@ -693,9 +703,9 @@ class Builder {
     return this.visibleSubscriptions().length > 0 ? 'unread' : 'empty';
   }
 
-  private headline(): { primary: string; secondary: string | null; alert: boolean } {
+  private headline(usableOnly = false): { primary: string; secondary: string | null; alert: boolean } {
     const recommended = this.recommended();
-    const groups = this.restores();
+    const groups = this.restores(usableOnly);
     const soon = this.visibleSubscriptions()
       .filter((source) => !source.lastSeenAtMs)
       .map((source) => ({ source, eta: this.state(source).limit?.etaMs ?? null }))
@@ -751,15 +761,17 @@ class Builder {
     const count = measured.length > 1 ? this.t('verdict.count', { n: measured.length }) : null;
     // A reading from a computer that cannot be reached stays listed but says nothing about now.
     const reachable = measured.filter((cell) => !cell.stale);
-    // A used-up window that credits keep working is neither "used up" nor "running low".
-    const onCredits = reachable.some((cell) => cell.reserve);
+    // A used-up window that credits or the account's own balance keep working is neither
+    // "used up" nor "running low".
+    const onCredits = reachable.some((cell) => cell.reserve) || this.visible.some((source) => this.balanceBacked(source));
     const recommended = this.recommended();
     if (!recommended && !onCredits) {
       const state = this.unusable();
       if (state === 'unread') return { text: this.t('verdict.unread'), level: 'normal', detail: null, count: null };
       if (state === 'empty') return { text: this.t('verdict.empty'), level: 'normal', detail: this.t('headline.emptyHint'), count: null };
-      // The headline's second line already says which reset comes first.
-      return { text: this.t('verdict.none'), level: 'error', detail: this.headline().secondary, count };
+      // The headline's second line already says which reset comes first; here it names only a
+      // reset that brings quota back to this computer.
+      return { text: this.t('verdict.none'), level: 'error', detail: this.headline(true).secondary, count };
     }
     const subscriptionsMeasured = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
     if (recommended?.kind === 'balance' && subscriptionsMeasured && !onCredits) {
@@ -833,10 +845,13 @@ class Builder {
           level: low.some((cell) => cell.level === 'error') ? 'error' : 'warn',
         };
       }
+      const fill = members.reduce((sum, cell) => sum + (cell.fill ?? 0), 0) / members.length;
       groups.push({
         id,
         logoSvg: source.logoSvg,
         name: source.brand,
+        fill,
+        level: levelOf(fill * 100),
         summary,
         accessibilityLabel: `${source.brand} · ${this.t('verdict.count', { n: members.length })}`,
       });
@@ -851,10 +866,8 @@ class Builder {
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
     return this.visible.map((source) => {
       const cell = this.cell(source, source === recommended, roomy);
-      // An empty window whose account still has a balance keeps working, as `recommended()` reads it.
-      const backed = source.kind === 'subscription' && cell.fill === 0 && (this.primaryBalance(source)?.amount ?? 0) > 0;
       // Low: colored, read from a computer that is reachable, and not kept working by credits or a balance.
-      if (cell.fill !== null && cell.level !== 'normal' && !cell.reserve && !cell.stale && !backed) cell.low = true;
+      if (cell.fill !== null && cell.level !== 'normal' && !cell.reserve && !cell.stale && !this.balanceBacked(source)) cell.low = true;
       return cell;
     });
   }

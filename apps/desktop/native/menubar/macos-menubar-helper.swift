@@ -68,6 +68,9 @@ struct MBGroup: Decodable, Identifiable, Equatable {
   let id: String
   let logoSvg: String
   let name: String
+  /// The members' average level, judged by main. Optional for preview fixtures.
+  let fill: Double?
+  let level: String?
   let summary: MBGroupSummary?
   let accessibilityLabel: String
 }
@@ -675,6 +678,12 @@ final class MenubarStore: ObservableObject {
     return Fmt.template(s(resolved), values)
   }
 
+  /// A counted line ("2 unread"). An older main sends no such template: its plain label
+  /// stands in, followed by the count.
+  func counted(_ key: String, _ n: Int, legacy: String) -> String {
+    strings[key] != nil || strings["\(key)_other"] != nil ? s(key, ["n": String(n)]) : "\(s(legacy)) \(n)"
+  }
+
   var locale: String { view?.locale ?? "en" }
 
   func resetMainPage() {
@@ -684,7 +693,8 @@ final class MenubarStore: ObservableObject {
   }
 
   func togglePool(_ id: String) {
-    withAnimation(Motion.quick) {
+    // Reduced motion lists the accounts at once instead of easing them in.
+    withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : Motion.quick) {
       if openPools.remove(id) == nil { openPools.insert(id) }
     }
   }
@@ -1522,6 +1532,9 @@ struct TubeView: View {
   let level: String
   let reserve: Bool
   let emphasized: Bool
+  /// Used up with nothing keeping the account working: no liquid is left to carry the level's
+  /// color, so the rim does.
+  var drained = false
   /// A running task is drawing on this source: the liquid surface ripples gently.
   var active = false
   /// The pointer just came onto the tube: the liquid gives a small nudge, then settles.
@@ -1612,7 +1625,7 @@ struct TubeView: View {
           RoundedRectangle(cornerRadius: radius, style: .circular)
             // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
             // selection; the headline names the source it marks.
-            .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
+            .strokeBorder(emphasized ? Palette.ink2 : drained ? warn ?? Palette.ink4 : Palette.ink4, lineWidth: emphasized || drained ? 1 : 0.5)
         }
       }
     }
@@ -1990,7 +2003,11 @@ struct MainPage: View {
       let unmeasured = view.sources.filter { $0.fill == nil }
       VStack(alignment: .leading, spacing: 0) {
         if let verdict = view.quotaVerdict {
-          VerdictLine(text: verdict.text, level: verdict.level, quiet: verdict.level == "normal", side: verdict.count, detail: verdict.detail)
+          // The recommended account is marked by its outline alone; VoiceOver hears the
+          // sentence the outline stands for, unless the verdict already says it.
+          let recommendation = view.sources.contains { $0.emphasized } && view.headlinePrimary != verdict.text && view.headlinePrimary != verdict.detail
+            ? view.headlinePrimary : nil
+          VerdictLine(text: verdict.text, level: verdict.level, quiet: verdict.level == "normal", side: verdict.count, detail: verdict.detail, spoken: recommendation)
         } else {
           VerdictLine(text: view.headlinePrimary, level: view.headlineAlert == true ? "warn" : "normal", detail: view.headlineSecondary)
         }
@@ -2355,6 +2372,8 @@ struct VerdictLine: View {
   /// Right-aligned count ("11 accounts", "2 unread").
   var side: String?
   var detail: String?
+  /// Read by VoiceOver only: what the page shows without words.
+  var spoken: String?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 1) {
@@ -2390,6 +2409,7 @@ struct VerdictLine: View {
     }
     .padding(EdgeInsets(top: 2, leading: 4, bottom: 5, trailing: 4))
     .accessibilityElement(children: .combine)
+    .accessibilityValue(spoken ?? "")
     .accessibilityAddTraits(.isHeader)
   }
 }
@@ -2420,7 +2440,7 @@ struct QuotaList: View {
             store.go(.detail(cell.id))
           }
         case .pool(let group, let members, let open):
-          PoolRow(group: group, members: members, open: open, index: index, fillToken: store.fillToken, short: store.short) {
+          PoolRow(group: group, members: members, open: open, hint: store.s(open ? "collapseTasks" : "expand"), index: index, fillToken: store.fillToken, short: store.short) {
             store.togglePool(group.id)
           }
         case .summary(let group):
@@ -2463,6 +2483,7 @@ struct AccountRow: View {
           level: cell.level,
           reserve: cell.reserve,
           emphasized: cell.emphasized,
+          drained: cell.low == true && cell.fill == 0,
           active: cell.active == true,
           hovered: hovering,
           index: index,
@@ -2526,6 +2547,8 @@ struct PoolRow: View {
   let group: MBGroup
   let members: [MBCell]
   let open: Bool
+  /// What a click does, so VoiceOver tells an open provider from a folded one.
+  let hint: String
   let index: Int
   let fillToken: Int
   var short = false
@@ -2556,8 +2579,8 @@ struct PoolRow: View {
         HStack(spacing: 3) {
           if !open, members.count > Self.maxBars {
             TubeView(
-              fill: members.compactMap(\.fill).reduce(0, +) / Double(members.count),
-              level: "normal",
+              fill: group.fill ?? members.compactMap(\.fill).reduce(0, +) / Double(members.count),
+              level: group.level ?? "normal",
               reserve: false,
               emphasized: members.contains { $0.emphasized },
               active: members.contains { $0.active == true },
@@ -2573,6 +2596,7 @@ struct PoolRow: View {
                 level: cell.level,
                 reserve: cell.reserve,
                 emphasized: cell.emphasized,
+                drained: cell.low == true && cell.fill == 0,
                 active: cell.active == true,
                 hovered: hovering,
                 index: index + offset,
@@ -2595,7 +2619,7 @@ struct PoolRow: View {
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
     .accessibilityLabel(group.accessibilityLabel)
     .accessibilityValue(members.filter { $0.low == true }.map(\.accessibilityLabel).joined(separator: ", "))
-    .accessibilityAddTraits(open ? .isSelected : [])
+    .accessibilityHint(hint)
   }
 }
 
@@ -2699,11 +2723,11 @@ struct TaskZone: View {
     VStack(alignment: .leading, spacing: 0) {
       if !waiting.isEmpty {
         VerdictLine(
-          text: store.s("needsInput", ["n": String(waiting.count)]),
-          side: unread.isEmpty ? nil : store.s("unreadCount", ["n": String(unread.count)])
+          text: store.counted("needsInput", waiting.count, legacy: "activityWaiting"),
+          side: unread.isEmpty ? nil : store.counted("unreadCount", unread.count, legacy: "tabUnread")
         )
       } else if !unread.isEmpty {
-        VerdictLine(text: store.s("unreadCount", ["n": String(unread.count)]))
+        VerdictLine(text: store.counted("unreadCount", unread.count, legacy: "tabUnread"))
       } else {
         VerdictLine(text: store.s("noUnread"), quiet: true)
       }
@@ -2725,9 +2749,10 @@ struct TaskZone: View {
       } else if let first = running.first {
         RunningFold(
           title: first.title,
-          more: store.s("moreRunning", ["n": String(running.count - 1)]),
-          count: store.s("runningCount", ["n": String(running.count)]),
-          open: store.runningExpanded
+          more: store.strings["moreRunning"] != nil ? store.s("moreRunning", ["n": String(running.count - 1)]) : "+\(running.count - 1)",
+          count: store.counted("runningCount", running.count, legacy: "activityRunning"),
+          open: store.runningExpanded,
+          hint: store.s(store.runningExpanded ? "collapseTasks" : "expand")
         ) { store.runningExpanded.toggle() }
         if store.runningExpanded {
           ForEach(running) { row in
@@ -2834,6 +2859,8 @@ struct RunningFold: View {
   let more: String
   let count: String
   let open: Bool
+  /// What a click does, so VoiceOver tells an open list from a folded one.
+  let hint: String
   let action: () -> Void
   @State private var hovering = false
 
@@ -2860,7 +2887,9 @@ struct RunningFold: View {
     }
     .buttonStyle(.plain)
     .onHover { hovering = $0 }
-    .accessibilityLabel(count)
+    // Folded, the row shows the first task's title beside the count; open, the tasks follow.
+    .accessibilityLabel(open ? count : "\(title), \(count)")
+    .accessibilityHint(hint)
   }
 }
 
