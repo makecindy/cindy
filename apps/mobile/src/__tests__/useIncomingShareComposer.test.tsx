@@ -56,31 +56,14 @@ it('keeps every file pending when the destination tray is full', () => {
   act(() => root.render(<Composer count={19} />));
   expect(ack).toHaveBeenCalledOnce(); expect(enqueueUploads).toHaveBeenCalledOnce();
 });
-// 测试价值：真实 useIncomingShareComposer；一次 ack 失败自动重试且不报错，连续两次才出现可行动错误。
-// 依据：ack 失败被翻成通用「请重试」而不说明接收失败。缺口：原用例没有重试分支。
-// 最小失败输入：ack 连续抛错。tier：unit。
-it('retries one failed native acknowledgement without exposing a transient error', () => {
+it('does not expose unacknowledged content, and retries when the composer refocuses', () => {
   const ack = share(vi.fn().mockImplementationOnce(() => { throw new Error('disk'); }));
   act(() => root.render(<Composer />));
-  expect(onError).not.toHaveBeenCalledWith('composer.upload.shareReceiveFailed');
-  expect(appendText).toHaveBeenCalledOnce();
-  expect(ack).toHaveBeenCalledTimes(2);
-});
-
-// The error must name the failed receive and the recovery, not a bare "try
-// again": the receive failed, and reopening this screen is the actual retry.
-// One retry absorbs the transient lock, a repeated failure stays visible.
-it('surfaces an actionable error only after the second acknowledgement failure', () => {
-  const ack = share(vi.fn()
-    .mockImplementationOnce(() => { throw new Error('busy'); })
-    .mockImplementationOnce(() => { throw new Error('busy'); }));
-  act(() => root.render(<Composer />));
   expect(appendText).not.toHaveBeenCalled();
-  expect(onError).toHaveBeenCalledExactlyOnceWith('composer.upload.shareReceiveFailed');
-  expect(ack).toHaveBeenCalledTimes(2);
+  expect(onError).toHaveBeenCalledWith('composer.upload.shareReceiveFailed');
   h.focused = false; act(() => root.render(<Composer />));
   h.focused = true; act(() => root.render(<Composer />));
-  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(3);
+  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(2);
 });
 it('never hands a previous account share to the current composer', () => {
   share(); setMobileAuthOwner('b');

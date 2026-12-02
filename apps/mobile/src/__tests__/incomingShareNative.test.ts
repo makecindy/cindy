@@ -87,18 +87,18 @@ it('treats a snapshot as released when only the tombstone flush fails but the sl
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
 
-// 测试价值：真实 discardSharedPayloads 回退路径；可观察结果是槽位未被证明清空时取消继续报错，
-// 不会在 JS 侧误报已释放并清掉邮箱／文件副本。
-// Bug／规则依据：Android SharedPreferences.commit() 失败也会先移除内存值，下次 clearLocked 看到
-// 键缺失直接返回 false；若忽略返回值，重启后原快照仍会重现。缺口：既有成功用例只覆盖 clear 返回 true。
+// 测试价值：真实 discardSharedPayloads 回退路径；可观察结果是槽位不再返回同一批字节时取消
+// 视为完成，不会把已清空的槽位当成永久失败。
+// Bug／规则依据：取消遇锁失败后原生槽可能已被清空或已被墓碑隐藏，继续报错会让仅留在 JS 邮箱
+// 里的分享再也无法领取。缺口：既有用例只覆盖 clear 返回 true 的成功路径。
 // 最小失败输入：墓碑写入抛错、clearSnapshot 返回 false 且回读为空。tier：unit。
-it('keeps the failure when the slot clear returns false and a re-read proves nothing', () => {
+it('releases a cancel once the slot no longer returns the same bytes', () => {
   const bytes = '[{"type":"text","value":"cancelled"}]';
   native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   native.clearSnapshot.mockReturnValue(false);
-  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
+  expect(() => discardSharedPayloads(raw)).not.toThrow();
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
 
@@ -114,10 +114,10 @@ it('treats a false clear as released only when a newer share replaced the bytes'
 });
 
 // 测试价值：真实 getSharedPayloads／clearSharedPayloads；可观察结果是较旧批次在较新分享被
-// 持久清空、槽位为空后仍能完成确认。依据：单槽被较新分享覆盖并领取后，旧批次确认时 clear
-// 返回 false、回读为空，会被永久当成 ACK_FAILED，旧分享在本次运行中再也无法领取。
+// 领取、槽位清空后仍能完成确认。依据：单槽被较新分享覆盖并领取后，旧批次确认时 clear 返回
+// false、回读为空，若继续当成 ACK_FAILED，旧分享在本次运行中再也无法领取。
 // 缺口：既有用例只覆盖「较新快照仍可回读」的替换路径。最小失败输入：A 捕获 → B 覆盖并清空 → 确认 A。tier：unit。
-it('releases an earlier capture once a newer share was durably cleared', () => {
+it('releases an earlier capture once a newer share was cleared', () => {
   const first = '[{"type":"url","value":"https://example.invalid/a"}]';
   const second = '[{"type":"url","value":"https://example.invalid/b"}]';
   let slot: string | null = first;
@@ -134,14 +134,12 @@ it('releases an earlier capture once a newer share was durably cleared', () => {
   expect(slot).toBeNull();
   native.clearSnapshot.mockClear();
   expect(() => clearSharedPayloads(older)).not.toThrow();
-  // The slot is already empty; the released fact, not a blind clear, proves it.
-  expect(native.clearSnapshot).not.toHaveBeenCalled();
+  // The slot is already empty; a read that no longer returns these bytes proves it.
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(first);
 });
 
-// Merely reading a newer share must not release an earlier capture: if that
-// newer snapshot is then dropped by a failed write, the older bytes are still
-// unproven and must keep failing instead of being handed off silently.
-it('does not release an earlier capture when a newer one was only read', () => {
+// 槽位仍原样返回同一批字节时，不能把较旧批次当成已释放：内容还在，领取后会在冷启动重现。
+it('keeps an earlier capture unacknowledged while the slot still returns it', () => {
   const first = '[{"type":"url","value":"https://example.invalid/read-a"}]';
   const second = '[{"type":"url","value":"https://example.invalid/read-b"}]';
   let slot: string | null = first;
@@ -149,8 +147,7 @@ it('does not release an earlier capture when a newer one was only read', () => {
   const older = getSharedPayloads();
   slot = second;
   getSharedPayloads();
-  // A failed write leaves the slot empty in memory; nothing was durably released.
-  slot = null;
+  slot = first;
   native.clearSnapshot.mockReturnValue(false);
   expect(() => clearSharedPayloads(older)).toThrow('INCOMING_SHARE_ACK_FAILED');
 });
@@ -278,15 +275,16 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   expect(restarted.getSharedPayloads()).toHaveLength(1);
 });
 
-// Bug／规则依据：Android SharedPreferences.commit() 失败时键已从内存移除，第二次 clearSnapshot
-// 返回 false 且回读为空；这不能证明磁盘快照已删除，否则 composer 会填入内容且冷启动后同一分享重现。
+// Bug／规则依据：iOS 的 clear 在 removeObject 后同步失败时，下一次读取已不再返回原字节；若仍
+// 要求一次可证明的 clear，单批次会永久 ACK_FAILED。单槽原生 API 无法再区分 Android 失败提交的
+// 内存缺键，这里选择“槽位不再返回这些字节即已释放”，避免把已展示的分享锁死在邮箱里。
 // 最小失败输入：clearSnapshot 返回 false、回读为 null。tier：unit。
-it('does not accept a missing read-back as proof that a failed clear persisted', () => {
+it('acknowledges once the slot no longer returns the bytes even if the clear reported failure', () => {
   const bytes = '[{"type":"text","value":"A passage"}]';
   native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
   const payloads = getSharedPayloads();
   native.clearSnapshot.mockReturnValue(false);
-  expect(() => clearSharedPayloads(payloads)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(() => clearSharedPayloads(payloads)).not.toThrow();
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
 
@@ -390,27 +388,23 @@ it('returns only valid file:// share container URIs from the native module', () 
 });
 
 // 测试价值：真实 discardSharedPayloads → getSharedPayloads → clearSharedPayloads；可观察结果是
-// 取消当场未能证明释放的批次只在墓碑真正落盘后释放，而不是凭一次墓碑过滤后的空读取。
-// Bug／规则依据：discardSnapshot 已尝试但落盘失败时，原生读取仍会因进程内拒绝标记返回 null；
-// 若把这当成持久释放，Android commit 失败后冷启动会重放同一分享。
-// 缺口：既有用例把空读取当作释放证明；最小失败输入：discardSnapshot 抛错 → 下一次读取为空 → 重试成功。tier：unit。
+// 槽位仍返回同一批字节时取消报错并保持围栏，槽位不再返回后才允许领取。
+// Bug／规则依据：取消遇锁失败后不能把邮箱里的批次永久锁死，也不能在槽位仍持有原字节时当作已取消。
+// 缺口：既有用例只覆盖一次性成功；最小失败输入：discard 抛错 → 读取仍返回原字节 → 之后的读取为空。tier：unit。
 const cancelled = '[{"type":"text","value":"cancelled"}]';
-it('releases an interrupted cancel only once the tombstone flush is durably retried', () => {
-  native.readSnapshot.mockReturnValueOnce(cancelled).mockReturnValue(null);
+it('keeps an interrupted cancel retryable until the slot stops returning the bytes', () => {
+  native.readSnapshot.mockReturnValueOnce(cancelled).mockReturnValue(cancelled);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
-  // A tombstone-filtered empty read proves nothing: the flush above failed.
+  // The fenced bytes are still in the slot, so the cancel has not taken effect.
   expect(getSharedPayloads()).toEqual([]);
   expect(() => clearSharedPayloads(raw)).toThrow('INCOMING_SHARE_ACK_FAILED');
-  // Once the writer's lock frees up, a retried discard persists the tombstone.
-  native.discardSnapshot.mockReturnValue(false);
-  expect(getSharedPayloads()).toEqual([]);
-  native.clearSnapshot.mockClear();
+  // Once the slot no longer returns them, the retained batch becomes claimable.
+  native.readSnapshot.mockReturnValue(null);
+  native.clearSnapshot.mockReturnValue(false);
   expect(() => clearSharedPayloads(raw)).not.toThrow();
-  // The durable released fact, not a blind clear, proves the bytes are gone.
-  expect(native.clearSnapshot).not.toHaveBeenCalled();
 });
 
 // Bug／规则依据：旧原生包没有 discardSnapshot，取消时 clearSnapshot 因锁竞争失败；之后的读取

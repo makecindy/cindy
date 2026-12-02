@@ -44,23 +44,14 @@ export function useIncomingShareComposer(options: {
       target.onError(translate('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
       return;
     }
-    // Acknowledging the native slot can lose a race with the share extension
-    // once; never expose content before it is durable, but do not surface a
-    // single transient failure either.
-    let claimed = false;
     try {
-      claimed = consumeIncomingShareBatch(batch.id);
+      if (!consumeIncomingShareBatch(batch.id)) return;
     } catch {
-      try {
-        claimed = consumeIncomingShareBatch(batch.id);
-      } catch {
-        // Name the failed step and the recovery the user can perform: this
-        // screen's own focus change is the retry, there is no inline action.
-        target.onError(translate('composer.upload.shareReceiveFailed'));
-        return;
-      }
+      // Name the failed step and the recovery the user can perform: this
+      // screen's own focus change is the retry, there is no inline action.
+      target.onError(translate('composer.upload.shareReceiveFailed'));
+      return;
     }
-    if (!claimed) return;
     const text = incomingShareText(batch.payloads);
     if (text) target.appendText(text);
     if (selection.candidates.length) target.enqueueUploads(selection.candidates.map((candidate, index) => ({

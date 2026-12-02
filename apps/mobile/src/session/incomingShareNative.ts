@@ -13,67 +13,30 @@ const native = requireOptionalNativeModule<{
 }>('CindyIncomingShare');
 const snapshots = new WeakMap<SharePayload[], string>();
 const shareIds = new WeakMap<SharePayload[], string>();
-// The slot stores exactly one snapshot. Captures are numbered in read order;
-// once a capture's bytes are durably released, every earlier capture must be
-// gone too: the slot either replaced it or was already empty by then. Tracking
-// that fact keeps an older batch claimable after a newer share was consumed
-// from the (now empty) slot, without treating an unexplained empty read as a
-// release. A capture is never released by a *later* capture merely being read.
-const captureSeqs = new WeakMap<SharePayload[], number>();
-let nextCaptureSeq = 0;
-let lastReleasedSeq = 0;
-// A cancel whose native tombstone persisted but whose slot cleanup hit the
-// writer's lock still reports failure to the page. The next successful slot
-// read clears through that tombstone, after which the exact capture is durably
-// gone: remember it so that read can release it for claiming instead of every
-// later acknowledgement failing with ACK_FAILED.
-let fencedCapture: { snapshot: string; payloads: SharePayload[] } | null = null;
+// Older binaries only expose the slot, so a failed cancel keeps these exact
+// bytes fenced in JS: the next read hides them and retries the clear. Binaries
+// with a native tombstone persist that fence themselves.
+let rejectedSnapshot: string | null = null;
 
-function markReleased(expected: SharePayload[]): void {
-  const seq = captureSeqs.get(expected);
-  if (seq !== undefined) lastReleasedSeq = Math.max(lastReleasedSeq, seq);
-  if (fencedCapture?.payloads === expected) fencedCapture = null;
+function releaseFence(snapshot: string): void {
+  if (rejectedSnapshot === snapshot) rejectedSnapshot = null;
 }
 
-/** A completed read that no longer returns the fenced bytes proves *nothing*:
- * the tombstone already hides them in this process even when its flush and the
- * slot cleanup both failed, so a restart could still replay the same share.
- * Only an explicit durable confirmation settles the capture.
+/** "Released" is the slot no longer returning these exact bytes. A clear that
+ * reports success proves it; so does any later read with different or no bytes,
+ * because the single slot can never expose this capture again. A read that still
+ * returns them means the share is present and must stay unacknowledged.
  */
-function retryFencedRelease(): void {
-  const fenced = fencedCapture;
-  if (!fenced) return;
-  if (native?.discardSnapshot) {
-    try {
-      // A persisted tombstone permanently hides the exact bytes, even if its
-      // slot cleanup still fails under the writer's lock: the cancel is settled
-      // as soon as the rejection itself is durable.
-      native.discardSnapshot(fenced.snapshot);
-      markReleased(fenced.payloads);
-    } catch { /* Retry on the next read or acknowledgement. */ }
-    return;
-  }
-  // Older binaries have no tombstone: only a clear that reports the exact bytes
-  // removed, or a non-empty newer slot, proves they are gone.
-  if (clearProvesRelease(fenced.snapshot)) markReleased(fenced.payloads);
-}
-
-/** An empty read is never proof: Android can drop the key from memory even when
- * its commit failed. A true clear, or a different present snapshot, is.
- */
-function clearProvesRelease(snapshot: string): boolean {
+function slotReleased(snapshot: string): boolean {
+  if (!native) return true;
   try {
-    if (native?.clearSnapshot(snapshot)) return true;
-    const current = native?.readSnapshot();
-    return current != null && current !== snapshot;
+    if (native.clearSnapshot(snapshot)) return true;
+  } catch { /* Locked or a failed synchronous write: the read below decides. */ }
+  try {
+    return native.readSnapshot() !== snapshot;
   } catch {
     return false;
   }
-}
-
-function isProvenReleased(expected: SharePayload[]): boolean {
-  const seq = captureSeqs.get(expected);
-  return seq !== undefined && seq <= lastReleasedSeq;
 }
 
 export function getShareContainerUri(): string | null {
@@ -88,7 +51,6 @@ export function getShareContainerUri(): string | null {
 export function getSharedPayloadId(payloads: SharePayload[]): string | undefined {
   return shareIds.get(payloads);
 }
-let rejectedSnapshot: string | null = null;
 
 /** Account-boundary discard persists an exact tombstone before App Group I/O. */
 export function discardSharedPayloads(expected: SharePayload[]): void {
@@ -99,31 +61,25 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
     if (expected.length === 0) return;
     throw new Error('INCOMING_SHARE_ACK_FAILED');
   }
-  if (isProvenReleased(expected)) return;
-  rejectedSnapshot = snapshot;
-  try {
-    if (native?.discardSnapshot) {
-      try {
-        native.discardSnapshot(snapshot);
-        markReleased(expected);
-      } catch (error) {
-        // The tombstone flush can fail on the writer's lock while the slot is
-        // still clearable; any durable confirmation releases the exact bytes.
-        if (!clearProvesRelease(snapshot)) throw error;
-        markReleased(expected);
-      }
-    } else {
-      // Older binaries only expose the slot itself, which can still be locked.
-      clearSharedPayloads(expected);
+  if (native?.discardSnapshot) {
+    try {
+      native.discardSnapshot(snapshot);
+      return;
+    } catch (error) {
+      // The tombstone can land while the slot write fails under the writer's
+      // lock, and the slot may already be gone; either way the cancel took
+      // effect. Otherwise keep the share fenced so it cannot replay, and let
+      // the retry below report the failure.
+      rejectedSnapshot = snapshot;
+      if (slotReleased(snapshot)) { releaseFence(snapshot); return; }
+      throw error;
     }
-    rejectedSnapshot = null;
-    return;
-  } catch (error) {
-    // The tombstone may become durable, or the slot clearable, on a later read:
-    // keep this exact capture eligible for release instead of failing forever.
-    fencedCapture = { snapshot, payloads: expected };
-    throw error;
   }
+  // Older binaries only expose the slot: fence here first, then clear. A failed
+  // clear keeps the fence so the next read retries instead of replaying it.
+  rejectedSnapshot = snapshot;
+  clearSharedPayloads(expected);
+  releaseFence(snapshot);
 }
 
 /** Account changed while the App Group was unreadable: fence its next snapshot. */
@@ -161,16 +117,11 @@ export async function getSharedPayloadsAsync(): Promise<SharePayload[]> {
 }
 
 function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
-  retryFencedRelease();
   if (!snapshot) { rejectedSnapshot = null; return []; }
   if (snapshot === rejectedSnapshot) {
     // Fence before filtering deleted files: surviving text is still old content.
     try {
-      if (native?.clearSnapshot(snapshot)) {
-        rejectedSnapshot = null;
-        // This clear is the durable proof the interrupted cancel could not get.
-        if (fencedCapture?.snapshot === snapshot) markReleased(fencedCapture.payloads);
-      }
+      if (native?.clearSnapshot(snapshot)) releaseFence(snapshot);
     } catch { /* Retry on refresh. */ }
     return [];
   }
@@ -185,7 +136,6 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
   }));
   const payloads = raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
   snapshots.set(payloads, snapshot);
-  captureSeqs.set(payloads, ++nextCaptureSeq);
   if (!legacy) shareIds.set(payloads, decoded.id);
   if (raw.length > 0 && payloads.length === 0) {
     // Do not navigate to an empty draft, even when native acknowledgement fails.
@@ -202,22 +152,8 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
     // Never report a share as acknowledged unless its captured bytes are gone.
     throw new Error('INCOMING_SHARE_ACK_FAILED');
   }
-  // A newer capture already proved this one absent from the single-slot store.
-  if (isProvenReleased(expected)) return;
-  // An interrupted cancel may still become provable without a blind clear.
-  if (fencedCapture?.payloads === expected) retryFencedRelease();
-  if (isProvenReleased(expected)) return;
-  try {
-    if (native?.clearSnapshot(snapshot)) { markReleased(expected); return; }
-    // False normally means a newer share replaced this one. Never clear it.
-    // A missing read-back is not proof of release: Android drops the key from
-    // memory even when its commit fails, so the bytes can still be on disk.
-    // Only a different, present snapshot proves these exact bytes are gone.
-    const current = native?.readSnapshot();
-    if (current != null && current !== snapshot) { markReleased(expected); return; }
-  } catch {
-    mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed');
-  }
+  if (slotReleased(snapshot)) { releaseFence(snapshot); return; }
+  mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed');
   // Never hand off an unacknowledged batch or mutate individual copies: a partial
   // filesystem fallback could hide unclaimed files after a failed rollback.
   throw new Error('INCOMING_SHARE_ACK_FAILED');
