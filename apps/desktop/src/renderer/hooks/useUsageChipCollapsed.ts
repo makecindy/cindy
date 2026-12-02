@@ -23,19 +23,24 @@ export function useUsageChipCollapsed() {
     } catch {
       // The in-memory preference still works when storage is unavailable.
     }
-    window.dispatchEvent(new Event(CHANGE_EVENT));
+    window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: next }));
   }, []);
 
   useEffect(() => {
     const sync = () => setCollapsedState(getUsageChipCollapsed());
+    const onChange = (event: Event) => {
+      if (event instanceof CustomEvent && typeof event.detail === 'boolean') {
+        setCollapsedState(event.detail);
+      }
+    };
     const onStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY || event.key === null) sync();
     };
     window.addEventListener('storage', onStorage);
-    window.addEventListener(CHANGE_EVENT, sync);
+    window.addEventListener(CHANGE_EVENT, onChange);
     return () => {
       window.removeEventListener('storage', onStorage);
-      window.removeEventListener(CHANGE_EVENT, sync);
+      window.removeEventListener(CHANGE_EVENT, onChange);
     };
   }, []);
 
