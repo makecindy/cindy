@@ -1332,8 +1332,9 @@ describe('CreateWorkerPopover', () => {
       expect(mutation?.permission).toBeUndefined();
     }
     unmount();
+  });
 
-    // 插件引擎仅声明 ask + bypassPermissions（无 auto）时，即便本地保存了 auto，提交也必须对齐展示的 bypassPermissions。
+  it('does not submit Full access for a plugin engine when saved Auto is unsupported', async () => {
     window.localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
     const onPluginCreate = vi.fn();
     const user = userEvent.setup();
@@ -1343,7 +1344,7 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(onPluginCreate).toHaveBeenCalledOnce());
     expect(onPluginCreate.mock.calls[0]?.[0]).toMatchObject({
       agent: 'acp',
-      workerPermissionMode: 'bypassPermissions',
+      workerPermissionMode: 'auto',
     });
   });
 

@@ -1298,21 +1298,6 @@ export function CreateWorkerPopover({
       permissionState?.override !== null;
     if (activePluginEngine) {
       // 插件引擎 Worker：支持本机、其他电脑与分享；不用内置模型目录、来源与 Fast；内置模型的记忆不改。
-      // 与 PermissionSelector 展示取同一交集：若引擎不支持当前记忆的 auto，实际展示的是完全访问，
-      // 提交时也必须发同一档位，避免把 auto 交给 Main 准入后静默回落成 ask。
-      const workerAllowedModes: readonly OrcaWorkerPermissionMode[] =
-        supportsWorkerPermissionModeSelection
-          ? ORCA_WORKER_PERMISSION_MODES
-          : AUTO_ONLY_WORKER_PERMISSION_MODES;
-      const pluginAllowedModes = activePluginEngine.engine.permissionModes
-        .map((mode) => mode.id)
-        .filter((id): id is OrcaWorkerPermissionMode =>
-          workerAllowedModes.includes(id as OrcaWorkerPermissionMode),
-        );
-      const pluginEffectivePermission = pluginAllowedModes.includes(effectivePermission)
-        ? effectivePermission
-        : (pluginAllowedModes[0] ?? effectivePermission);
-      const pluginPermissionNarrowed = pluginEffectivePermission !== effectivePermission;
       try {
         await onCreate({
           ...(localProjectEnabled ? project.fields : {}),
@@ -1322,12 +1307,12 @@ export function CreateWorkerPopover({
           ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
           providerId: activePluginEngine.engine.providerId,
           initialTask: submittedTask,
-          ...(supportsWorkerPermissionModeSelection && (!followingPermission || pluginPermissionNarrowed)
-            ? { workerPermissionMode: pluginEffectivePermission }
+          ...(supportsWorkerPermissionModeSelection && !followingPermission
+            ? { workerPermissionMode: effectivePermission }
             : sendRemoteLeadFullAccess
               ? { workerPermissionMode: 'bypassPermissions' as const }
               : {}),
-          ...(followingPermission && !pluginPermissionNarrowed && !sendRemoteLeadFullAccess
+          ...(followingPermission && !sendRemoteLeadFullAccess
             ? { followsWorkerPermissionDefault: true as const }
             : {}),
           ...(executionDevice
