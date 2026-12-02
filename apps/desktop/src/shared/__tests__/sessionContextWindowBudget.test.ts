@@ -93,8 +93,7 @@ describe('buildContextWindowBudgetOptions', () => {
   });
 
   it('keeps the 100% tier so a lowered default can still reach the physical max', () => {
-    // Codex GPT 系：默认 272K、物理上限 1.05M。25% = 262.5K 与 50%/100% 一起会让档数超上限，
-    // 按「优先保留大比例」丢掉 25%，保证能开满窗口且仍是三档。
+    // Codex GPT 系：默认 272K、物理上限 1.05M。50% = 525K 与 272K 已拉开足够距离（≥ 1.5×），保留三档。
     const options = buildContextWindowBudgetOptions({
       defaultWindow: 272_000,
       maxWindow: 1_050_000,
@@ -103,6 +102,43 @@ describe('buildContextWindowBudgetOptions', () => {
       { tokens: 272_000, kind: 'default' },
       { tokens: 525_000, kind: 'percent' },
       { tokens: 1_050_000, kind: 'percent' },
+    ]);
+  });
+
+  it('uses the midpoint instead of a cramped 50% tier when the lowered default is close to half (Claude 400K / 1M)', () => {
+    // Claude 1M 系：默认 400K、物理上限 1M。50% = 500K 离 400K 过近，改给默认与上限的折中 700K（40% / 70% / 100%）。
+    expect(
+      buildContextWindowBudgetOptions({
+        defaultWindow: 400_000,
+        maxWindow: 1_000_000,
+      }),
+    ).toEqual([
+      { tokens: 400_000, kind: 'default' },
+      { tokens: 700_000, kind: 'percent' },
+      { tokens: 1_000_000, kind: 'percent' },
+    ]);
+
+    // 默认 400K、上限 800K（恰 2×）→ 折中 600K（50% / 75% / 100%）。
+    expect(
+      buildContextWindowBudgetOptions({
+        defaultWindow: 400_000,
+        maxWindow: 800_000,
+      }),
+    ).toEqual([
+      { tokens: 400_000, kind: 'default' },
+      { tokens: 600_000, kind: 'percent' },
+      { tokens: 800_000, kind: 'percent' },
+    ]);
+
+    // 区间不足 2×（如 400K / 600K）→ 不塞中间档，只给默认 + 上限两档。
+    expect(
+      buildContextWindowBudgetOptions({
+        defaultWindow: 400_000,
+        maxWindow: 600_000,
+      }),
+    ).toEqual([
+      { tokens: 400_000, kind: 'default' },
+      { tokens: 600_000, kind: 'percent' },
     ]);
   });
 

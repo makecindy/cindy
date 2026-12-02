@@ -12,6 +12,7 @@ import { resolveToolFilePath } from '../../../renderer/lib/localPathResolver';
 import { localTaskImagePath } from '../../cindy-media/taskImageMarkdown';
 import { collectOutboundAttachments } from '../../hook-control/outbound';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
+import { localText, RemoteEventProjection } from '../controller/eventProjection';
 import { createRemoteAgentHandle } from '../controller/proxyHandle';
 import { RemoteAgentRunClient, type RemoteAgentPoller } from '../controller/runClient';
 import { RemoteExecutor } from '../executor/executor';
@@ -716,5 +717,116 @@ describe('linear-time URL scanning in remote event projection', () => {
     for await (const item of controller.handle.events()) output.push(item);
     expect(text(output[0]!)).toBe(reply);
     expect(elapsed).toBeLessThan(1000);
+  });
+});
+
+/**
+ * 回归：流式投影 `pendingPathIndex` 与大 JSON 载荷的线性复杂度保护。
+ * - 生产入口与可观察结果：经 `RemoteEventProjection.project`（流式 `text` 分片）与 `localText`
+ *   投影大流式文本、重复未闭合/已结束文件 URL 与 Markdown 链接及大 JSON，验证线性耗时且还原语义不变。
+ * - 现有覆盖缺口：上方 `linear-time URL scanning` 仅测 `isFinal: true` / `tool_use` 路径，未覆盖
+ *   流式 `pendingPathIndex`（重复未闭合 scheme、上千条重复已结束 `file://` 与 Markdown 链接、跨 delta 链接）
+ *   及 `mapJsonPathText` 大 JSON 载荷和大小写/非文件回退 scheme 边界。
+ * - 最小失败输入：15,000 次重复未闭合 `https://`、数千条重复已结束 `file://` / Markdown 链接流式文本。
+ * - tier：unit（纯内存与临时目录，无真实等待）。
+ */
+describe('linear streaming path projection and large JSON payloads', () => {
+  it('projects large streamed chunks, repeated unended prefixes and large JSON linearly', () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, workspace } = setup(virtual);
+    const projection = new RemoteEventProjection(workspace);
+    const localA = path.join(real, 'a.ts');
+    const localUrlA = pathToFileURL(localA).href;
+    const blob200k = 'Ab0+.-'.repeat(33_334).slice(0, 200_000);
+    const streamBody = 'f/h/x/c/Ab0+9Z'.repeat(14_286).slice(0, 200_000);
+    const repeatedUnended = 'https://'.repeat(15_000);
+    const jsonPayload = JSON.stringify({
+      file: `${virtual}/a.ts`,
+      data: blob200k,
+      url: 'https://example.com/path/(v1)[::1]',
+    });
+
+    const started = performance.now();
+    const projectedJson = localText(jsonPayload, workspace);
+    const streamed = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: `${streamBody} [link](   `, isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: 'file:/', isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: `/${virtual}/a.ts) ${repeatedUnended}`, isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const elapsed = performance.now() - started;
+
+    expect(JSON.parse(projectedJson)).toEqual({
+      file: localA,
+      data: blob200k,
+      url: 'https://example.com/path/(v1)[::1]',
+    });
+    expect(streamed).toBe(`${streamBody} [link](   ${localUrlA}) ${repeatedUnended}`);
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it('projects streams with thousands of ended file URLs and Markdown links in linear time', () => {
+    const virtual = '/Users/agent/Application Support/workspace';
+    const { real, workspace } = setup(virtual);
+    const projection = new RemoteEventProjection(workspace);
+    const localUrlA = pathToFileURL(path.join(real, 'a.ts')).href;
+    const repeatedEndedBare = 'file:///tmp/a '.repeat(4_000);
+    const repeatedEndedDelimited = `file://${virtual}/a.ts `.repeat(500);
+    const repeatedEndedMarkdown = '[x](file:///tmp/a) '.repeat(4_000);
+
+    const started = performance.now();
+    const bareOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedBare, isFinal: false, agentMessageId: 'bare-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const delimitedOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedDelimited, isFinal: false, agentMessageId: 'delim-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const markdownOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedMarkdown, isFinal: false, agentMessageId: 'md-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const elapsed = performance.now() - started;
+
+    expect(bareOut).toBe(repeatedEndedBare);
+    expect(delimitedOut).toBe(`${localUrlA} `.repeat(500));
+    expect(markdownOut).toBe(repeatedEndedMarkdown);
+    // 线性处理 8,500 条已结束链接在本机仅需约百毫秒；留足共享 Windows CI 抖动余量。
+    expect(elapsed).toBeLessThan(4000);
+  });
+
+  it('preserves uppercase, xdt-* and fallback scheme boundaries', () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, workspace } = setup(virtual);
+    const localUrlA = pathToFileURL(path.join(real, 'a.ts')).href;
+    const xdtImageLocal = 'xdt-image:' + pathToFileURL(path.join(real, 'pic.png')).href.slice('file:'.length);
+    const xdtAudioRemote = 'xdt-audio://local/?path=' + encodeURIComponent(`${virtual}/clip.mp3`);
+    const xdtAudioLocal = new URL(xdtAudioRemote);
+    xdtAudioLocal.searchParams.set('path', path.join(real, 'clip.mp3'));
+
+    const cases: Array<[string, string]> = [
+      [`FILE://${virtual}/a.ts）`, `${localUrlA}）`],
+      [`XDT-IMAGE://${virtual}/pic.png。`, `${xdtImageLocal}。`],
+      [`音频：${xdtAudioRemote}；`, `音频：${xdtAudioLocal.href}；`],
+      [`https://[::1]:8080/api(v1)/${virtual}/a.ts`, `https://[::1]:8080/api(v1)/${virtual}/a.ts`],
+      [`file://(${virtual}/a.ts)`, `file://(${virtual}/a.ts)`],
+      [`foo:// bar://baz file://${virtual}/a.ts`, `foo:// bar://baz ${localUrlA}`],
+    ];
+    for (const [input, expected] of cases) {
+      expect(localText(input, workspace)).toBe(expected);
+    }
   });
 });
