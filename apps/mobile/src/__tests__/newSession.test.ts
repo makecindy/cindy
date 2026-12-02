@@ -26,6 +26,7 @@ import {
   buildNewSessionCreatePreview,
   buildRecentWorkspaceOptions,
   buildNewSessionProjectOptions,
+  filterRecentWorkspaceOptions,
   applyRemoteAgentPick,
   applyPluginEnginePick,
   resolveNewSessionSkillDraft,
@@ -1804,6 +1805,24 @@ describe('new session model', () => {
     ]);
   });
 
+  // #14657, unit: the seventh project was hidden by the old six-item projection.
+  // Search the real device projection by alias, name and remote path; selection retains that path.
+  it('searches older device projects while keeping six recent defaults', () => {
+    const sessions = Array.from({ length: 7 }, (_, index) => remoteSession(`project-${index}`, {
+      workingDir: `/repo/project-${index}`,
+      userSendAt: `2026-01-01T00:0${index}:00.000Z`,
+      deviceLinkDeviceId: 'mac-a',
+    }));
+    const aliases = new Map([['device:mac-a:/repo/project-0', 'Special Alias']]);
+    const all = buildRecentWorkspaceOptions(sessions, 'mac-a', Infinity, aliases);
+    expect(filterRecentWorkspaceOptions(all, '', 6)).toHaveLength(6);
+    for (const query of ['SPECIAL', 'project-0', '/REPO/project-0']) {
+      expect(filterRecentWorkspaceOptions(all, query)).toMatchObject([{ workingDir: '/repo/project-0' }]);
+    }
+    expect(filterRecentWorkspaceOptions(all, 'missing')).toEqual([]);
+  });
+
+  // #6916, unit: the production picker must display host metadata without changing its path.
   it('uses the selected host alias for recent workspace quick picks', () => {
     const sessions = [remoteSession('app', { projectDir: '/repo/app', workingDir: '/tmp/checkout', deviceLinkDeviceId: 'mac-a' })];
     const aliases = new Map([

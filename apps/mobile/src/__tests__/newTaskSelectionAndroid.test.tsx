@@ -89,6 +89,11 @@ vi.mock("@/session/ContextSheet", () => ({
     </button>
   ),
 }));
+vi.mock("@/session/WorkspaceSearchField", () => ({
+  WorkspaceSearchField: ({ value, onChange }: any) => (
+    <input aria-label="workspace search" value={value} onChange={(event) => onChange(event.target.value)} />
+  ),
+}));
 vi.mock("@/session/newSessionMessages", () => ({
   newSessionText: (s: string) => s,
 }));
@@ -142,6 +147,17 @@ function click(id: string) {
     ).click(),
   );
 }
+// #14657 / unit: older filtered projects must still select their original remote path;
+// existing sheet tests did not exercise search results or an empty result.
+it("selects a filtered project and shows an empty search result", () => {
+  render({ page: "workspace", workspaceQuery: "older", workspaceSearchPlaceholder: "Search", onWorkspaceSearchChange: vi.fn(),
+    workspaces: [{ title: "Older", workingDir: "D:/original" }] });
+  click("workspaceProjectOption");
+  expect(props.onProject).toHaveBeenCalledWith("D:/original");
+  render({ workspaces: [] });
+  expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
+});
+
 it("selects a device and retains the native presentation until its closing animation finishes", () => {
   render();
   click("deviceOption");
