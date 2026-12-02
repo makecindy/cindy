@@ -82,11 +82,10 @@ export async function loadRemoteRecentWorkdirs(
 ): Promise<RemoteRecentWorkdirsResult> {
   try {
     const raw = await invoke<unknown>(deviceId, RECENT_WORKDIRS_LIST_CHANNEL, []);
-    if (!Array.isArray(raw)) {
+    if (!Array.isArray(raw) || !raw.every(isRemoteRecentWorkdirRow)) {
       return { kind: 'error', error: new Error('Invalid recent workdirs response') };
     }
-    const rows = raw.filter(isRemoteRecentWorkdirRow);
-    return { kind: 'ok', rows };
+    return { kind: 'ok', rows: raw };
   } catch (error) {
     if (isWorktreeChannelNotAllowedError(error)) {
       return { kind: 'unsupported' };

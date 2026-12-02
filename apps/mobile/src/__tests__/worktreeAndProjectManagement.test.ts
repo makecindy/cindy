@@ -100,6 +100,15 @@ describe('remoteRecentWorkdirs', () => {
     expect(await loadRemoteRecentWorkdirs(invoke, 'old-pc')).toEqual({ kind: 'unsupported' });
   });
 
+  it('rejects recent-workdirs responses containing any malformed row instead of treating partial rows as authoritative', async () => {
+    const invoke = vi.fn(async () => [
+      { path: '/Users/demo/Projects/app', lastUsedAt: '2026-11-30T00:00:00Z', exists: true },
+      { path: '', lastUsedAt: '2026-11-29T00:00:00Z' },
+    ]) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
+    const result = await loadRemoteRecentWorkdirs(invoke, 'dev-1');
+    expect(result.kind).toBe('error');
+  });
+
   it('merges session workspaces and host recent workdirs with dedupe, aliases, exists, and removable', () => {
     const merged = mergeRecentWorkspaceOptions({
       deviceId: 'dev-1',
