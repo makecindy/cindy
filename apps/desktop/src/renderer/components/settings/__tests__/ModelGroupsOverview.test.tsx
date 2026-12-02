@@ -197,7 +197,7 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     } });
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
-    render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+    const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
 
     const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
     // 两台电脑上一共三个账号槽位，同一个登录只画一格：两格。
@@ -209,6 +209,19 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(onlyThere?.textContent).toMatch(/ops@example\.com.*40%.*mini/);
     // 只问了自己的两台电脑，各一次；别人的分享不问。
     expect(invoke.mock.calls.map((call) => call[0]).sort()).toEqual(['mini', 'studio']);
+    // §3.5 关系图，unit：原用例只核对账号去重。关闭 mini 后，它独有的账号也应读出停用，
+    // 两台机器共用的登录仍能从 studio 到达；再用第二条路由启用 mini，来源和独有账号都恢复。
+    const closed = { ...routed.routes[0]!, candidates: [{ ...claude('mini'), off: true }, claude('studio'), claude(SHARE)] };
+    view.rerender(<ModelGroupsOverview config={{ ...routed, routes: [closed] }} onOpenRoute={vi.fn()} />);
+    const sourceCells = document.querySelectorAll('[data-model-group-node^="source:"]');
+    const mini = [...sourceCells].find((cell) => cell.querySelector('[data-model-group-node-detail]')?.textContent === 'mini')!;
+    const sharedAccount = screen.getByText('same@example.com').closest('button')!;
+    expect(mini.getAttribute('aria-label')).toContain('modelGroups.why.off');
+    expect(onlyThere?.getAttribute('aria-label')).toContain('modelGroups.why.off');
+    expect(sharedAccount.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    view.rerender(<ModelGroupsOverview config={{ ...routed, routes: [closed, { ...closed, id: 'r2', candidates: [claude('mini')] }] }} onOpenRoute={vi.fn()} />);
+    expect(mini.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
   });
 });
 

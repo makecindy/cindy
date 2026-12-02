@@ -117,7 +117,7 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
   /** 这一格后面还有格子时：是不是收起了、后面有几格。没有就不给收起的钮。 */
   fold?: { collapsed: boolean; count: number };
@@ -127,6 +127,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
   /** 按量计费的格子上写的字。 */
   paygLabel: string;
   active: boolean;
+  off: boolean;
   /** 最近一次任务实际经过这一格。 */
   /** 入场错开的毫秒数：从左到右一列一列出现。 */
   enterDelayMs: number;
@@ -135,6 +136,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
   register(id: string, element: HTMLElement | null): void;
   providers: CandidateNames;
 }) {
+  const { t } = useTranslation();
   const names = node.candidate ? providers(node.candidate) : null;
   const cell = useRef<HTMLElement | null>(null);
   const [tip, setTip] = useState<TipPlace>({ side: 'bottom', align: 'center' });
@@ -154,6 +156,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
         : null);
   // 悬停提示与读屏读完整的一句：名字连同第二行。有详细订阅余额卡时不再挂浏览器原生 title，避免叠在一起。
   const full = node.detail ? `${node.name} · ${node.detail}` : node.name;
+  const actionLabel = node.openLabel ?? full;
   const button = (
     <button
       ref={(element) => { cell.current = element; register(node.id, element); }}
@@ -162,7 +165,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
       data-model-group-related={active ? '' : undefined}
       data-settings-search-action="Opens the route or account allocation behind a map node, or highlights the paths reaching it; changes no setting"
       title={node.usageCard ? undefined : full}
-      aria-label={node.openLabel ?? full}
+      aria-label={off ? `${actionLabel} · ${t('modelGroups.why.off')}` : actionLabel}
       onClick={node.open}
       onMouseEnter={() => onHover(node.id)}
       onMouseLeave={() => onHover(null)}
@@ -178,6 +181,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
         'transition-[border-color,background-color] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         'hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
         active ? 'border-[var(--text-secondary)]' : 'border-[var(--settings-theme-card-border)]',
+        off && '[&>*]:opacity-60',
         !node.open && 'cursor-default',
       )}
     >
@@ -196,7 +200,6 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
       </span>
     </button>
   );
-  const { t } = useTranslation();
   // 收起／展开的钮：贴在右边缘、线出发的地方。展开着时分三档(2026-11-30 用户裁决)：鼠标不在这一格上时不显示；放到这一格上
   // 时出现、淡淡的；直接放到钮上才变深。键盘同理：聚焦到这一格时淡、聚焦到钮上时深。收起后写后面有几格，一直是深的。
   // 它是格子外面的另一个按钮(按钮里不能再套按钮)，悬停它时这一格的路径照样亮着。
@@ -301,11 +304,21 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   // 收起与展开(2026-11-30 用户要求：模型多的时候让用户自己整理想怎么看)：后面还有格子的格子可以收起，收起后它连出去的线和
   // 只经它才连得到的格子不画；别的没收起的格子也连着的照样画。数字不变(仍按整张图算)，收起只是不画。用不到的列随之去掉。
   const folds = useModelGroupMapFolds();
-  const { groups, accounts, edges, foldOf, foldableRoutes } = useMemo(() => {
+  const { groups, accounts, edges, enabledNodes, foldOf, foldableRoutes } = useMemo(() => {
     const everyNode = [...allGroups.flatMap((group) => [...group.routes, ...group.sources]), ...allAccounts];
     const kindOf = new Map(everyNode.map((node) => [node.id, node.kind]));
     const next = new Map<string, MapEdge[]>();
     for (const edge of allEdges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
+    // 按完整图判断停用。收起列只改变显示；每个左列入口（含单独供应商）都可独立使用。
+    const enabledNodes = new Set<string>();
+    const visitEnabled = (id: string) => {
+      if (enabledNodes.has(id)) return;
+      enabledNodes.add(id);
+      for (const edge of next.get(id) ?? []) {
+        if (!edge.off) visitEnabled(edge.to);
+      }
+    };
+    for (const group of allGroups) for (const route of group.routes) visitEnabled(route.id);
     /** 这一格后面真正的格子(看穿空位)有几个：收起后写在钮上。 */
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
@@ -337,6 +350,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
       groups: allGroups.map((group) => ({ ...group, sources: group.sources.filter(keep), sourcesEmpty: group.sources.length === 0 })),
       accounts: allAccounts.filter(keep),
       edges: shownEdges,
+      enabledNodes,
       foldOf,
       foldableRoutes: allGroups.flatMap((group) => group.routes).filter((route) => foldOf.has(route.id)).map((route) => route.id),
     };
@@ -429,6 +443,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
             node={node}
             left={scoped?.get(node.id) ?? node.left}
             active={!!related?.nodes.has(node.id)}
+            off={!enabledNodes.has(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}
             nowMs={nowMs}
             onHover={setHovered}
