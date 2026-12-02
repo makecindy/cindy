@@ -138,6 +138,8 @@ describe('ModelGroupsOverview source quota', () => {
     act(() => presence({ deviceId: 'laptop', online: false }));
     expect(screen.getAllByText('80%')).toHaveLength(2);
     expect(screen.queryByText('20%')).toBeNull();
+    act(() => presence({ deviceId: 'laptop', online: true }));
+    expect(await screen.findByText('50%')).toBeTruthy();
   });
 });
 

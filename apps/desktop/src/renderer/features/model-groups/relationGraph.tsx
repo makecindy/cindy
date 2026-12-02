@@ -373,9 +373,25 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     if (!api?.resolve || ids.length === 0 || !foreground) return undefined;
     const invalidated = new Set<string>();
     const deviceKeys = new Map<string, Set<string>>();
+    const deviceRoutes = new Map<string, Set<string>>();
+    for (const route of routes) {
+      for (const candidate of route.candidates) {
+        if (!candidate.agentDeviceId) continue;
+        const routes = deviceRoutes.get(candidate.agentDeviceId) ?? new Set<string>();
+        routes.add(route.id);
+        deviceRoutes.set(candidate.agentDeviceId, routes);
+      }
+    }
+    const revisions = new Map<string, number>();
     const offPresence = window.electronAPI?.deviceLink?.onPresenceChanged?.(({ deviceId, online }) => {
-      if (online || cancelled) return;
+      const affected = deviceRoutes.get(deviceId);
+      if (!affected || cancelled) return;
+      if (online) {
+        if (invalidated.delete(deviceId) && !passive) void read(false, deviceId, [...affected]);
+        return;
+      }
       invalidated.add(deviceId);
+      revisions.set(deviceId, (revisions.get(deviceId) ?? 0) + 1);
       const keys = deviceKeys.get(deviceId);
       if (!keys?.size) return;
       setLive((previous) => {
@@ -384,7 +400,9 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
         return { ...previous, quota };
       });
     });
-    const read = (cachedQuota: boolean) => Promise.all(ids.map((id) => Promise.resolve()
+    const read = (cachedQuota: boolean, device?: string, routeIds = ids) => {
+      const started = new Map(revisions);
+      return Promise.all(routeIds.map((id) => Promise.resolve()
       .then(() => api.resolve({ selection: { type: 'route', id }, dryRun: true, ...(cachedQuota ? { cachedQuota: true } : {}), ...(passive ? { passiveQuota: true } : {}) }))
       .catch((error: unknown) => { log.warn('model group source quota unavailable', error); return null; })))
       .then((results) => {
@@ -397,11 +415,12 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
           for (const entry of result?.trace ?? []) {
             const key = modelGroupCandidateKey(entry);
             if (entry.agentDeviceId) {
-              if (invalidated.has(entry.agentDeviceId)) continue;
+              if ((device && device !== entry.agentDeviceId) || invalidated.has(entry.agentDeviceId) ||
+                started.get(entry.agentDeviceId) !== revisions.get(entry.agentDeviceId)) continue;
               const keys = deviceKeys.get(entry.agentDeviceId) ?? new Set<string>();
               keys.add(key);
               deviceKeys.set(entry.agentDeviceId, keys);
-            }
+            } else if (device) continue;
             // An own computer's cached OpenAI trace has no observation time.
             // Wait for its normal read before including that fallback in a live balance.
             const ownRemoteCodex = entry.agentKind === 'codex' && entry.agentDeviceId && !isProviderShareAgentDeviceId(entry.agentDeviceId);
@@ -417,9 +436,25 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
         setLive((previous) => {
           const mergedNames = new Map(previous.names);
           for (const [key, value] of nextNames) mergedNames.set(key, value);
+          if (device) {
+            if (started.get(device) !== revisions.get(device) || invalidated.has(device)) return previous;
+            const quota = new Map(previous.quota);
+            for (const key of deviceKeys.get(device) ?? []) quota.delete(key);
+            for (const [key, value] of nextQuota) quota.set(key, value);
+            return { quota, names: mergedNames };
+          }
+          // A reconnect may finish before a read started while the device was offline.
+          for (const changedDevice of revisions.keys()) {
+            if (!invalidated.has(changedDevice) && started.get(changedDevice) !== revisions.get(changedDevice)) {
+              for (const key of deviceKeys.get(changedDevice) ?? []) {
+                if (previous.quota.has(key)) nextQuota.set(key, previous.quota.get(key) ?? null);
+              }
+            }
+          }
           return { quota: nextQuota, names: mergedNames };
         });
       });
+    };
     void read(true);
     if (!passive) void read(false);
     return () => { cancelled = true; offPresence?.(); };
@@ -1341,6 +1376,10 @@ export function useRelationGraphData(
     if (!enabled) return [];
     const ids = [...new Set([
       ...localPooled.map((provider) => provider.id),
+      ...localUsable.filter((provider) => !isPayAsYouGoProvider(provider) &&
+        config.routes.some((route) => route.candidates.some((candidate) =>
+          candidate.agentKind === 'codex' && !candidate.agentDeviceId && candidate.providerId === provider.id)) &&
+        (isSubscriptionProvider(provider.id) || !!provider.subscriptionAccountKeys?.length)).map((provider) => provider.id),
       ...pooledEngines.map((engine) => engine.providerId),
       ...(standalonePickedAccounts ? [...standalonePickedAccounts.keys()] : []),
       // Task balances do not wake the global quota overview. Read the route's

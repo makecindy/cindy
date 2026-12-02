@@ -57,6 +57,7 @@ import {
   buildRelationGraph,
   relatedGraph,
   routeBalanceKey,
+  useRelationGraphData,
   useSelectionBalance,
   type CandidateNames,
   type RelationGraphInput,
@@ -70,6 +71,18 @@ beforeEach(() => {
 
 const HOUR = 3_600;
 const nowSec = () => Math.floor(Date.now() / 1000);
+// #14738 (unit): opening the overview must read a routed default Codex login
+// even before the user configures a multi-account pool.
+it('loads the single local subscription used by the overview', () => {
+  const providerId = 'openai';
+  mockState.providers = [{ id: providerId, connected: true }];
+  const single = { providerId, accounts: [{ id: 'default', accountKey: 'verified' }] };
+  mockState.pools.set(providerId, single);
+  const config: ModelGroupsConfig = { routes: [{ id: 'r', name: 'OpenAI', strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId, model: 'sol' }] }] };
+  const { result } = renderHook(() => useRelationGraphData(config));
+  expect(result.current.pools.get(providerId)).toBe(single);
+});
 const t = ((key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key)) as unknown as TFunction;
 
 // #14738, unit: the settings graph used to count one login twice when
