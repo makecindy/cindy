@@ -105,7 +105,9 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
   });
 
   // 2. Git HEAD / session-dir / watcher context (no PR badges or GitHub/GitLab tokens).
-  // Pure `.git/HEAD` fs reads and SQLite queries — never mutates Git or shared profile state.
+  // `get`/`watch`/`unwatch` are pure `.git/HEAD` fs reads; `get-for-session` reads
+  // `worktreeStore.get()` (which can recover `.bak`) and `detectCwd()` (which can write
+  // `safe.directory`), so it refuses while Desktop holds the profile.
   const gitContext = createGitContextCore({
     onChanged: (snapshot) => emitScoped(GIT_CONTEXT_CHANGED_CHANNEL, snapshot),
     subscribeFn: deps.subscribeFn ?? createHostNodeGitWatchSubscribe(),
@@ -122,6 +124,7 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
   });
 
   registry.register(GIT_CONTEXT_CORE_INVOKE.GET_FOR_SESSION, async ([payload]) => {
+    refuseWhileHeld();
     assertCurrent();
     const result = await gitContext.getForSession(payload);
     assertCurrent();

@@ -471,6 +471,14 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(heldGitCtx.ok, true);
   assert.equal(heldGitCtx.result.head.branch, 'main');
 
+  // `git-context:get-for-session` MUST refuse while held (`worktreeStore.get()` / `detectCwd()`).
+  const heldGitCtxSession = await ctrlA.client.invoke('host', {
+    channel: 'git-context:get-for-session',
+    args: [{ sessionId: 'sess-local', workingDir: repoDir }],
+  });
+  assert.equal(heldGitCtxSession.ok, false);
+  assert.match(heldGitCtxSession.error.message, /\[PRECONDITION_FAILED\]/);
+
   // `git-review:remote-op` MUST refuse while held (spawns `git status` / `gitExec`).
   const heldReviewRefused = await ctrlA.client.invoke('host', {
     channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
