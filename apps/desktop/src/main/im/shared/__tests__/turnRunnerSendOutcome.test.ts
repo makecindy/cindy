@@ -6373,56 +6373,209 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
-    // PR #14735 review / unit: plain-text IM replies that parse as JSON scalars or objects (e.g. "1",
-    // "true", '{"ok":true}') must normalize to plain text during auto-review restoration so earlier
-    // owner authorization and restrictions are kept, while turns with real attachments still reset.
-    it.each(['1', 'true', '{"ok":true}'])('preserves prior owner intent when IM owner replies with plain-text %j', async (replyText) => {
-      const priorHistory = [
+    // PR #14735 review / unit: plain-text IM replies that parse as JSON scalars, objects, or arrays
+    // ("1", "true", '{"ok":true}', '[1,2]') must preserve prior owner authorization and restrictions
+    // even when onAccepted has already persisted the current row into history before resolution runs.
+    it.each(['1', 'true', '{"ok":true}', '[1,2]'])(
+      'preserves prior owner intent when IM owner replies with plain-text %j (including persisted-row replay)',
+      async (replyText) => {
+        const priorHistory: Array<{
+          clientId: string;
+          role: string;
+          createdAt: number;
+          content: unknown;
+          agentMeta: Record<string, unknown> | null;
+        }> = [
+          {
+            clientId: 'prev-owner-1',
+            role: 'user',
+            createdAt: 1,
+            content: '帮我给 Ricky 发飞书消息，不要发群里',
+            agentMeta: { autoReviewUserText: '帮我给 Ricky 发飞书消息，不要发群里', delivery: 'turn' },
+          },
+          {
+            clientId: 'prev-owner-2',
+            role: 'user',
+            createdAt: 2,
+            content: 'true',
+            agentMeta: { autoReviewUserText: 'true', delivery: 'turn' },
+          },
+        ];
+        const persistWithHistory = vi.fn(async (args: { text: string; autoReviewOwnerTurn?: boolean }) => {
+          const clientId = `persisted-${priorHistory.length + 1}`;
+          priorHistory.push({
+            clientId,
+            role: 'user',
+            createdAt: priorHistory.length + 1,
+            content: args.text,
+            agentMeta: args.autoReviewOwnerTurn ? { autoReviewUserText: args.text, delivery: 'turn' } : null,
+          });
+          return { clientId };
+        });
+        const restoreBinding = bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistUserMessage: persistWithHistory as never,
+          readAutoReviewHistory: async () => priorHistory,
+          readGatewayKey: readXdGatewayApiKey,
+          interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+          pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
+        try {
+          const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+          mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+          const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+          await localRunner.runAgentTurn({
+            botContextId: BOT_ID,
+            userId: USER_ID,
+            userMessageId: `msg-auto-review-scalar-${replyText}`,
+            text: replyText,
+            attachments: [],
+            requesterIsOwner: true,
+          });
+          const sendOpts = harness.send.mock.calls[0]?.[1];
+          expect(await sendOpts?.resolveAutoReviewUserIntent?.()).toEqual({
+            earlierUserMessages: ['帮我给 Ricky 发飞书消息，不要发群里', 'true'],
+            currentUserMessage: replyText,
+          });
+          harness.emit({ type: 'done', data: {} });
+          await localRunner.disposeAllSessions();
+        } finally {
+          restoreBinding();
+          bindImRuntimeFixture({
+            maker: getMaker,
+            createSession: options => getMaker().createSession(options),
+            sessionControl: control,
+            listProviders: mocks.listProviders,
+            persistUserMessage,
+            readGatewayKey: readXdGatewayApiKey,
+            interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+            pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+            resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+          });
+        }
+      },
+    );
+
+    // PR #14735 review (P1) / unit: after an accepted unpersisted protectedContent turn, a subsequent
+    // normal owner turn must not overwrite live Session.toolLoopUserIntent with incomplete DB history
+    // (dropping the protected restriction), and if the MakerSession is later replaced, restoration must
+    // mark history incomplete without resurrecting pre-gap DB authorization.
+    it('preserves unpersisted protected-turn restrictions on live session and never resurrects pre-gap grants after session replacement', async () => {
+      const dbHistory: Array<{
+        clientId: string;
+        role: string;
+        createdAt: number;
+        content: unknown;
+        agentMeta: Record<string, unknown> | null;
+      }> = [
         {
-          clientId: 'prev-owner-1',
+          clientId: 'persisted-1',
           role: 'user',
           createdAt: 1,
-          content: '帮我给 Ricky 发飞书消息，不要发群里',
-          agentMeta: { autoReviewUserText: '帮我给 Ricky 发飞书消息，不要发群里', delivery: 'turn' },
-        },
-        {
-          clientId: 'prev-owner-2',
-          role: 'user',
-          createdAt: 2,
-          content: 'true',
-          agentMeta: { autoReviewUserText: 'true', delivery: 'turn' },
+          content: '允许发送给 Ricky',
+          agentMeta: { autoReviewUserText: '允许发送给 Ricky', delivery: 'turn' },
         },
       ];
+      const persistTracking = vi.fn(async (args: { text: string; autoReviewOwnerTurn?: boolean }) => {
+        const clientId = `persisted-${dbHistory.length + 1}`;
+        dbHistory.push({
+          clientId,
+          role: 'user',
+          createdAt: dbHistory.length + 1,
+          content: args.text,
+          agentMeta: args.autoReviewOwnerTurn ? { autoReviewUserText: args.text, delivery: 'turn' } : null,
+        });
+        return { clientId };
+      });
       const restoreBinding = bindImRuntimeFixture({
         maker: getMaker,
         createSession: options => getMaker().createSession(options),
         sessionControl: control,
         listProviders: mocks.listProviders,
-        persistUserMessage,
-        readAutoReviewHistory: async () => priorHistory,
+        persistUserMessage: persistTracking as never,
+        readAutoReviewHistory: async () => [...dbHistory],
         readGatewayKey: readXdGatewayApiKey,
         interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
         pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
         resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
       });
       try {
-        const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
-        mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+        const harness1 = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        const harness2 = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        let activeSession = harness1.session;
+        mocks.getMaker.mockReturnValue({
+          ...createMakerHarness(harness1.session),
+          getSession: vi.fn((id: string) => (id === SESSION_ID ? activeSession : undefined)),
+          createSession: vi.fn(async () => activeSession),
+        });
         const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+
+        // Turn 1: protected owner turn revoking earlier grant (not persisted to DB).
         await localRunner.runAgentTurn({
           botContextId: BOT_ID,
           userId: USER_ID,
-          userMessageId: `msg-auto-review-scalar-${replyText}`,
-          text: replyText,
+          userMessageId: 'msg-protected-revoke',
+          text: '不要发送，只起草',
+          attachments: [],
+          requesterIsOwner: true,
+          protectedContent: true,
+        });
+        expect(harness1.send.mock.calls[0]?.[1]?.resolveAutoReviewUserIntent).toBeUndefined();
+        expect(persistTracking).not.toHaveBeenCalled();
+        harness1.emit({ type: 'done', data: {} });
+
+        // Turn 2: normal owner turn on the SAME live MakerSession — must NOT pass resolveAutoReviewUserIntent
+        // to overwrite live Session.toolLoopUserIntent with incomplete DB history ("允许发送给 Ricky").
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          userMessageId: 'msg-normal-after-protected',
+          text: '继续',
           attachments: [],
           requesterIsOwner: true,
         });
-        const sendOpts = harness.send.mock.calls[0]?.[1];
-        expect(await sendOpts?.resolveAutoReviewUserIntent?.()).toEqual({
-          earlierUserMessages: ['帮我给 Ricky 发飞书消息，不要发群里', 'true'],
-          currentUserMessage: replyText,
+        expect(harness1.send.mock.calls[1]?.[1]?.resolveAutoReviewUserIntent).toBeUndefined();
+        harness1.emit({ type: 'done', data: {} });
+
+        // Simulate MakerSession replacement (e.g. idle close / dispose) while keeping the same session row.
+        await localRunner.disposeOneSession(SESSION_ID);
+        activeSession = harness2.session;
+
+        // Turn 3: normal owner turn on the NEW MakerSession — live restrictions from harness1 are gone,
+        // so restoration must NOT resurrect pre-gap DB authorization ("允许发送给 Ricky") and must set historyOmitted.
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          userMessageId: 'msg-after-replace',
+          text: '再帮我看下草稿',
+          attachments: [],
+          requesterIsOwner: true,
         });
-        harness.emit({ type: 'done', data: {} });
+        const afterReplaceOpts = harness2.send.mock.calls[0]?.[1];
+        expect(await afterReplaceOpts?.resolveAutoReviewUserIntent?.()).toEqual({
+          earlierUserMessages: [],
+          currentUserMessage: '再帮我看下草稿',
+          historyOmitted: true,
+        });
+        harness2.emit({ type: 'done', data: {} });
+
+        // Turn 4: subsequent normal owner turn on harness2 continues accumulating on top of the seeded
+        // historyOmitted intent without overwriting from DB.
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          userMessageId: 'msg-after-replace-2',
+          text: '好，就这样',
+          attachments: [],
+          requesterIsOwner: true,
+        });
+        expect(harness2.send.mock.calls[1]?.[1]?.resolveAutoReviewUserIntent).toBeUndefined();
+        harness2.emit({ type: 'done', data: {} });
+
         await localRunner.disposeAllSessions();
       } finally {
         restoreBinding();

@@ -5897,9 +5897,9 @@ describe('official hook plugin engine (acp) sessions', () => {
   });
 
   // PR #14735 review / unit: official hook numeric/boolean/JSON plain-text replies ("1", "true",
-  // '{"ok":true}') must normalize to plain text before restoring auto-review intent so prior owner
-  // authorization and restrictions are preserved across turns.
-  it.each(['1', 'true', '{"ok":true}'])('preserves prior owner intent when official hook owner replies %j', async (replyText) => {
+  // '{"ok":true}', '[1,2]') must preserve prior owner authorization and restrictions even when
+  // onAccepted has already persisted the current row to history before resolveAutoReviewUserIntent runs.
+  it.each(['1', 'true', '{"ok":true}', '[1,2]'])('preserves prior owner intent when official hook owner replies %j (including persisted-row replay)', async (replyText) => {
     mockHookAutoReviewHistory = [
       {
         clientId: 'prev-tg-1',
@@ -5916,6 +5916,15 @@ describe('official hook plugin engine (acp) sessions', () => {
         agentMeta: { autoReviewUserText: '1', delivery: 'turn' },
       },
     ];
+    h.createMessage.mockImplementationOnce(async (_sid: string, msg: { clientId: string; role: string; content: unknown; agentMeta?: Record<string, unknown> }) => {
+      mockHookAutoReviewHistory?.push({
+        clientId: msg.clientId,
+        role: msg.role,
+        createdAt: 3,
+        content: msg.content,
+        agentMeta: msg.agentMeta ?? null,
+      });
+    });
     let resolvedIntent: unknown;
     try {
       const session = makeFakeSession(`sess-tg-scalar-${replyText}`);
