@@ -325,11 +325,22 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     return false;
   }
   const status = signals.errorStatus;
-  if (status !== undefined && status >= 400 && status < 500) return false;
   if ([
     'authentication_failed', 'authentication_error', 'billing_error', 'rate_limit',
     'invalid_request', 'permission_error', 'insufficient_quota', 'context_length_exceeded',
   ].includes(signals.sdkError ?? '')) return false;
+  // Antigravity / Gemini upstream occasionally fails mid-turn with
+  // `NOT_FOUND (code 404): Requested entity was not found.` while resuming the
+  // same session/model succeeds (#14975). Keep deterministic 404s (such as
+  // `model_not_found`) and non-404 4xx statuses blocked below.
+  if (
+    (status === undefined || status === 404) &&
+    typeof signals.message === 'string' &&
+    /\brequested entity was not found\b/i.test(signals.message)
+  ) {
+    return true;
+  }
+  if (status !== undefined && status >= 400 && status < 500) return false;
   if ([502, 503, 504, 529].includes(status ?? 0)) return true;
   if (isStreamTruncationError(signals)) return true;
   const message = signals.message;

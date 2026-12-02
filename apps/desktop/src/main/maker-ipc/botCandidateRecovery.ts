@@ -64,17 +64,18 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   if (['authentication_failed', 'authentication_error', 'rate_limit', 'server_error', 'billing_error',
     'model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag)) return true;
   if (/user (?:denied|rejected)|approval (?:denied|required)|context.{0,20}(?:overflow|too long)|prompt too long/i.test(message)) return false;
-  if ([401, 402, 403, 429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? 0)) return true;
+  if ([401, 402, 403, 404, 429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? 0)) return true;
   if (/permission denied/i.test(message)) return false;
   // Older/statusless provider envelopes still need the candidate chain. Keep
   // local control/permission denials above this narrow provider-text fallback.
-  if (extractNonSecretErrorSignals(message).errorStatus === 403
+  const extractedStatus = extractNonSecretErrorSignals(message).errorStatus;
+  if (extractedStatus === 403 || extractedStatus === 404
     || /\bthe caller does not have permission\b/i.test(message)) return true;
   // Some Claude session-limit envelopes omit both HTTP status and SDK classification.
   // A known input/control error must not be reclassified from this text alone.
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
-    || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i.test(message);
+    || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded|requested entity was not found|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i.test(message);
 }
 
 /**

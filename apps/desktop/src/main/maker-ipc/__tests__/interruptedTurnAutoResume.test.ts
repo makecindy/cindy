@@ -1100,6 +1100,38 @@ describe('InterruptedTurnAutoResumeGuard', () => {
       { reason: 'acp-usage-limit', message: '502 Bad Gateway' },
       false,
     ],
+    [
+      'ACP 瞬时 NOT_FOUND (code 404): Requested entity was not found. 放行自动续跑 (#14975)',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 无 status 的 Requested entity was not found. 仍放行自动续跑 (#14975)',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      '确定性 404 (model_not_found) 不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'HTTP 404: model_not_found' },
+      false,
+    ],
+    [
+      '普通 404 Not Found 不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'HTTP 404 Not Found' },
+      false,
+    ],
+    [
+      '非 404 的 400 状态码不越过 4xx 护栏',
+      { reason: 'acp-request-failed', errorStatus: 400, message: 'Requested entity was not found.' },
+      false,
+    ],
   ])('acp-request-failed 判定：%s', (_label, signals, expected) => {
     expect(isInterruptedTurnError(signals)).toBe(expected);
   });

@@ -950,4 +950,39 @@ describe('model group failure handling', () => {
       message: 'acp-image-prompt-too-large',
     })).toBeNull();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isBotCandidateUnavailable 与 modelGroupFailureScope；Antigravity ACP
+  //   遇到 `NOT_FOUND (code 404): Requested entity was not found.` 时可触发 Bot 候选回退并划为瞬时错误
+  //   （transient：同源重试后再切源），而显式控制/非回退拒绝（user_denied）与 thread not found 保持拦截。
+  // - Bug／规则依据：makecindy/cindy#14975，404 与 `Requested entity was not found.` 未进入
+  //   isBotCandidateUnavailable，导致同源重试耗尽或仅配置主备候选时无法自动切换。
+  // - 现有覆盖缺口：现有用例仅测 `401/402/403/429/503` 与 `model ... does not exist`，未覆盖 404 entity not found。
+  // - 最小失败输入：`{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }`。
+  // - tier：unit。
+  it('treats ACP 404 Requested entity was not found as recoverable transient candidate failure', () => {
+    const withStatus = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    };
+    const statusless = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    };
+    expect(isBotCandidateUnavailable(withStatus)).toBe(true);
+    expect(isBotCandidateUnavailable(statusless)).toBe(true);
+    expect(isBotCandidateUnavailable({
+      reason: 'user_denied',
+      errorStatus: 404,
+      message: 'Requested entity was not found.',
+    })).toBe(false);
+    expect(isBotCandidateUnavailable({ message: 'thread not found' })).toBe(false);
+    expect(modelGroupFailureScope(withStatus)).toBe('transient');
+    expect(modelGroupFailureScope({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'HTTP 404: model does not exist',
+    })).toBe('model');
+  });
 });

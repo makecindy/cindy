@@ -373,6 +373,29 @@ describe('redactSensitiveText', () => {
     ).toEqual({ usageLimit: false });
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：extractNonSecretErrorSignals（session.ts redactEventForListeners 与
+  //   rendererEventRedaction 调用）；从 `(code 404)` 括号语法提取 `errorStatus: 404`，同时过滤 token 片段。
+  // - Bug／规则依据：makecindy/cindy#14975，Antigravity ACP 返回 `NOT_FOUND (code 404): Requested entity was not found.`
+  //   因未包含 404 且不允许 `(` 前导导致 errorStatus 丢失。
+  // - 现有覆盖缺口：现有用例仅验证 401/402/403/429/529 与空白/JSON 分隔符，未覆盖 `(code 404)`。
+  // - 最小失败输入：`ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.`。
+  // - tier：unit。
+  it('extracts parenthesized 404 status without matching token fragments', () => {
+    expect(
+      extractNonSecretErrorSignals(
+        'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      ),
+    ).toEqual({ errorStatus: 404, usageLimit: false });
+    expect(extractNonSecretErrorSignals('{"status":404,"error":"NOT_FOUND"}')).toEqual({
+      errorStatus: 404,
+      usageLimit: false,
+    });
+    expect(extractNonSecretErrorSignals('Authorization: Bearer tok-404-x')).toEqual({
+      usageLimit: false,
+    });
+  });
+
   it('keeps redaction idempotent for existing placeholders', () => {
     const output = 'access_token=[REDACTED] key=[REDACTED_KEY]';
 
