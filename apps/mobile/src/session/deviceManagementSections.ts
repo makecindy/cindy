@@ -46,3 +46,10 @@ export function visibleOfflineDeviceRows<T>(offline: readonly T[], expanded: boo
 export function deviceManagementStatusText(row: Pick<DeviceListItem, 'state' | 'statusDetail' | 'statusLabel'>): string {
   return row.state === 'offline' ? row.statusDetail : `${row.statusLabel} · ${row.statusDetail}`;
 }
+
+/** An online device with remote control disabled, or this phone itself, is neutral. */
+export function deviceManagementDotToken(row: Pick<DeviceListItem, 'canOpen' | 'state'>, isLiveBusy: boolean) {
+  if (row.canOpen) return isLiveBusy ? 'statusAccent' : 'statusReady';
+  if (row.state === 'offline' || row.state === 'access_revoked') return 'statusUnavailable';
+  return 'borderStrong';
+}

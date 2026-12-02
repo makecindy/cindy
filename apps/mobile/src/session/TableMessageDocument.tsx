@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
 import { MAX_FONT_SIZE_MULTIPLIER } from '@/components/AppText';
+import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { useWindowFontScale } from '@/platform/windowDimension';
 import { lineHeight, useTheme } from '@/theme';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
@@ -70,7 +71,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const scale = Math.min(useWindowFontScale(), MAX_FONT_SIZE_MULTIPLIER);
+  const scale = Math.min(useWindowFontScale(), MAX_FONT_SIZE_MULTIPLIER) * useReadingMultiplier();
   const runtime = useContext(RichContentContext);
   const row = useContext(TableDocumentRowContext);
   const quote = useContext(SelectionQuoteContext);
