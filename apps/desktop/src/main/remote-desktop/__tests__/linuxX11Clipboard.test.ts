@@ -26,7 +26,12 @@ vi.mock('electron', () => ({
   powerMonitor: { getSystemIdleState: () => h.idleState },
 }));
 vi.mock('../linuxDesktop', () => ({ supportsLinuxLock: h.supportsLock }));
-vi.mock('../linuxSessionLock', () => ({ isLogindSessionUnlocked: h.logindUnlocked }));
+vi.mock('../linuxSessionLock', () => ({
+  isLogindSessionUnlocked: h.logindUnlocked,
+  resolveLinuxGraphicalSession: async () => process.env.XDG_SESSION_ID
+    ? { kind: 'session', id: process.env.XDG_SESSION_ID }
+    : { kind: 'none' },
+}));
 vi.mock('../linuxDisplay', async (original) => ({
   ...(await original<object>()),
   openLinuxX11Socket: h.openSocket,

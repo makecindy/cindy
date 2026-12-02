@@ -9,12 +9,15 @@ export interface SelfNamedNamespaceScrubAuthorization {
   functionCallNames: ReadonlySet<string>;
 }
 
+type NamespaceToolAllowed = (namespace: string, name: string, kind: string) => boolean;
+
 function collectBareToolSpecs(
   bareCustomNames: Set<string>,
   bareFunctionNames: Set<string>,
   sameNameNamespacedCustomNames: Set<string>,
   sameNameNamespacedFunctionNames: Set<string>,
   specs: unknown,
+  namespaceToolAllowed?: NamespaceToolAllowed,
 ): void {
   if (!Array.isArray(specs)) return;
   for (const spec of specs) {
@@ -23,7 +26,8 @@ function collectBareToolSpecs(
       const namespace = typeof spec.name === "string" ? spec.name : undefined;
       for (const inner of spec.tools) {
         if (!isPlainObject(inner) || typeof inner.name !== "string") continue;
-        if (namespace !== "functions" && namespace === inner.name) {
+        if (namespace !== "functions" && namespace === inner.name
+          && (!namespaceToolAllowed || namespaceToolAllowed(namespace, inner.name, String(inner.type)))) {
           if (inner.type === "custom") sameNameNamespacedCustomNames.add(inner.name);
           else if (inner.type === "function") sameNameNamespacedFunctionNames.add(inner.name);
         }
@@ -46,7 +50,8 @@ function collectBareToolSpecs(
         : undefined;
     if (!name) continue;
     const namespace = typeof spec.namespace === "string" ? spec.namespace : undefined;
-    if (namespace !== "functions" && namespace === name) {
+    if (namespace !== "functions" && namespace === name
+      && (!namespaceToolAllowed || namespaceToolAllowed(namespace, name, String(spec.type)))) {
       if (spec.type === "custom") sameNameNamespacedCustomNames.add(name);
       else if (spec.type === "function") sameNameNamespacedFunctionNames.add(name);
     }
@@ -62,21 +67,27 @@ export function collectSelfNamedNamespaceScrubAuthorization(
   body: unknown,
   authorizedBareCustomToolNames: ReadonlySet<string>,
   authorizedBareFunctionToolNames: ReadonlySet<string>,
+  originalBody?: unknown,
+  namespaceToolAllowed?: NamespaceToolAllowed,
 ): SelfNamedNamespaceScrubAuthorization {
   const bareCustomNames = new Set<string>();
   const bareFunctionNames = new Set<string>();
   const sameNameNamespacedCustomNames = new Set<string>();
   const sameNameNamespacedFunctionNames = new Set<string>();
-  if (isPlainObject(body)) {
+  // Lowered catalogs authorize wire spellings; original catalogs retain genuine
+  // same-name namespace collisions that must never be scrubbed into bare calls.
+  for (const catalog of [body, originalBody]) {
+    if (!isPlainObject(catalog)) continue;
     collectBareToolSpecs(
       bareCustomNames,
       bareFunctionNames,
       sameNameNamespacedCustomNames,
       sameNameNamespacedFunctionNames,
-      body.tools,
+      catalog.tools,
+      namespaceToolAllowed,
     );
-    if (Array.isArray(body.input)) {
-      for (const item of body.input) {
+    if (Array.isArray(catalog.input)) {
+      for (const item of catalog.input) {
         if (
           isPlainObject(item)
           && (item.type === "additional_tools" || item.type === "tool_search_output")
@@ -87,6 +98,7 @@ export function collectSelfNamedNamespaceScrubAuthorization(
             sameNameNamespacedCustomNames,
             sameNameNamespacedFunctionNames,
             item.tools,
+            namespaceToolAllowed,
           );
         }
       }
@@ -103,7 +115,8 @@ export function collectSelfNamedNamespaceScrubAuthorization(
       authorizedCustomNames.filter(name => !sameNameNamespacedCustomNames.has(name)),
     ),
     functionCallNames: new Set(
-      [...authorizedFunctionNames].filter(name => !sameNameNamespacedFunctionNames.has(name)),
+      [...authorizedFunctionNames].filter(name =>
+        !sameNameNamespacedFunctionNames.has(name) && !sameNameNamespacedCustomNames.has(name)),
     ),
   };
 }

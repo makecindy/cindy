@@ -34,9 +34,13 @@
   "list": {
     "noMessages": "Noch keine Nachrichten",
     "empty": "Noch keine Gruppenchats. Tippe auf +, um einige Freunde zusammenzubringen.",
-    "running": "Ein Freund arbeitet"
+    "running": "Ein Freund arbeitet",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Du: {{text}}",
+    "task": "[Aufgabe] {{text}}"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Freunde, die auf einem Cloud-Computer laufen, können der Gruppe beitreten. Im Gruppenchat können sie noch nicht antworten.",
     "title": "Neuer Gruppenchat",
     "nameLabel": "Gruppenname",
     "namePlaceholder": "z. B. Wochenendtrip",
@@ -259,7 +263,16 @@
       "failed": "Fehlgeschlagen",
       "cancelled": "Abgebrochen",
       "timed-out": "Zeitüberschreitung"
-    }
+    },
+    "live": {
+      "running": "Läuft",
+      "waiting": "Wartet auf Antwort",
+      "idle": "Inaktiv",
+      "failed": "Fehlgeschlagen"
+    },
+    "askedBy": "Angefragt von {{requester}}",
+    "untitled": "Unbenannte Aufgabe",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Diese Dateien sind auf deinem Computer. Öffne sie dort.",
@@ -371,6 +384,7 @@
     "failedStep": "Schritt {{step}} wurde nicht abgeschlossen"
   },
   "server": {
+    "cloudReadOnly": "Dieser Computer kann noch nicht in Gruppenchats antworten. Du kannst die Gruppe weiterhin ansehen und verwalten.",
     "attachmentTooLarge": "Gruppenanhänge dürfen höchstens {{size}} MB groß sein. Wähle eine kleinere Datei.",
     "offline": "Keine Verbindung zum Gruppenchat möglich. Versuch es erneut.",
     "loadFailed": "Dieser Gruppenchat kann gerade nicht geladen werden. Versuch es erneut.",
@@ -480,7 +494,9 @@
       "file": "Datei",
       "share": "Geteilte Antwort",
       "card": "Karte"
-    }
+    },
+    "selectText": "Text auswählen",
+    "repliedToTopic": "Auf Thema geantwortet"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
@@ -654,6 +670,7 @@
     "resetAvatar": "Standardfoto verwenden",
     "avatarFailed": "Dein Profilbild in dieser Gruppe konnte nicht geändert werden. Versuche es erneut.",
     "inviteLinkNote": "Sende den Link an einen Freund. Nach der Bestätigung tritt er der Gruppe bei.",
+    "publicAddressHint": "Das ist der öffentliche Link der Gruppe. Alle Mitglieder teilen denselben.",
     "copy": "Kopieren",
     "close": "Schließen",
     "copied": "Einladungslink kopiert",
@@ -669,6 +686,7 @@
     "inviteLink": "Einladungslink",
     "pasteLink": "Einladungslink einfügen",
     "invitedBy": "Eingeladen von {{name}}",
+    "publicGroup": "Öffentliche Gruppe: Jeder mit diesem Link kann beitreten",
     "accept": "Annehmen und beitreten",
     "previewInvite": "Weiter",
     "loadingInvite": "Einladung wird geladen…",
@@ -709,5 +727,18 @@
     "add": "Reaktion hinzufügen",
     "count": "{{emoji}} · {{count}} Reaktionen",
     "failed": "Die Reaktion konnte nicht aktualisiert werden. Versuche es erneut."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} weitere Reaktionen",
+    "morePicker": "Weitere Reaktionen",
+    "pickerTitle": "Reaktion hinzufügen",
+    "detailsTitle": "Reaktionen",
+    "addMine": "Mit {{emoji}} reagieren",
+    "removeMine": "{{emoji}} entfernen",
+    "loadReactorsFailed": "Reaktionen konnten nicht geladen werden",
+    "unknownMember": "Mitglied",
+    "you": "Du",
+    "formerMember": "Ehemaliges Mitglied"
   }
 }

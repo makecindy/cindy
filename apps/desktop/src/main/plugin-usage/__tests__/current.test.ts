@@ -1,12 +1,16 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../localDb/client/DbClient';
-import type { PluginUsageIdentity } from '../../../shared/pluginUsage';
+import type { PluginUsageIdentity, PluginUsageTransaction } from '../../../shared/pluginUsage';
+import { applyAdditionalSettings } from '../../host-settings/additionalApplication';
 import { currentPluginUsageService, flushPluginUsageLifecycle } from '../current';
+import type { PluginUsageReporting } from '../reporting';
 const state = vi.hoisted(() => ({
   snapshot: null as { client: DbClient; userId: string; clientEpoch: number } | null,
   owner: 'owner1',
   key: 'owner1:1',
   boundary: false,
+  analyticsAllowed: true,
+  send: vi.fn<PluginUsageReporting['send']>(),
 }));
 vi.mock('../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: () => state.snapshot,
@@ -17,7 +21,24 @@ vi.mock('../../appSessionState', () => ({
   isAppSessionBoundaryPending: () => state.boundary,
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
-vi.mock('../reporting', () => ({ createPluginUsageReporting: () => undefined }));
+vi.mock('../../authManager', () => ({ onAuthStateChange: vi.fn(), isLocalMode: () => false }));
+vi.mock('../../analytics-settings-store', () => ({
+  isAnalyticsAllowed: () => state.analyticsAllowed,
+  isAnalyticsEnabledCustomized: () => true,
+  readAnalyticsSettings: () => ({ privacyConsentAccepted: true, analyticsEnabled: state.analyticsAllowed }),
+}));
+vi.mock('../../legal-terms-store', () => ({ readLegalTermsConsentStatus: () => 'current' }));
+vi.mock('../../maker-host/index', () => ({ getMakerIfReady: vi.fn() }));
+vi.mock('../reporting', () => ({
+  createPluginUsageReporting: (): PluginUsageReporting => ({
+    scope: () => state.analyticsAllowed ? 'owner1' : null,
+    target: () => ({
+      serverRoot: 'https://plugins.example', ownerId: 'owner1', pluginId: 'plugin',
+      scope: 'public', organizationId: null,
+    }),
+    send: state.send,
+  }),
+}));
 const identity: PluginUsageIdentity = {
   ghostId: 'plugin',
   displayName: 'Plugin',
@@ -35,16 +56,19 @@ beforeEach(async () => {
   state.owner = 'owner1';
   state.key = 'owner1:1';
   state.boundary = false;
+  state.analyticsAllowed = true;
+  state.send.mockReset();
   state.snapshot = null;
   await flushPluginUsageLifecycle();
 });
 function client() {
   return {
-    tx: vi.fn(async (_name, body) =>
-      body.action === 'bind'
-        ? { subjectId: body.newId, historyGeneration: 0, identity: body.identity }
-        : null,
-    ),
+    tx: vi.fn(async (_name: string, body: PluginUsageTransaction) => {
+      if (body.action === 'bind')
+        return { subjectId: body.newId, historyGeneration: 0, identity: body.identity };
+      if (body.action === 'accept') return { ...body.handle, recorded: true };
+      return null;
+    }),
   } as unknown as DbClient;
 }
 it('never treats a retained inproc client reference as proof of owner/epoch continuity', async () => {
@@ -79,4 +103,46 @@ it('does not bind a DB during a boundary or to a different account', async () =>
   state.snapshot.userId = state.owner;
   state.boundary = true;
   expect(currentPluginUsageService()).toBeNull();
+});
+
+// Unit (2.0 s standalone): exercise the production Host privacy notification path.
+// The service tests cover explicit queue invalidation, but cannot detect a missing subscription.
+// Minimal regression: one in-flight upload and one queued call, then disable and immediately re-enable.
+it('cancels the in-flight upload and drops pending usage when Host settings disable analytics', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+  let finishUpload: (() => void) | undefined;
+  const accept: PluginUsageReporting['send'] = async (_target, rows) => ({
+    accepted: rows.map(({ eventId, count }) => ({ eventId, count })),
+    duplicate: [],
+    rejected: [],
+  });
+  state.send.mockImplementation(accept).mockImplementationOnce(async (...args) => {
+    await new Promise<void>(resolve => { finishUpload = resolve; });
+    return accept(...args);
+  });
+  try {
+    state.snapshot = { client: client(), userId: state.owner, clientEpoch: 1 };
+    const service = currentPluginUsageService()!;
+    const handle = (await service.ensure({ ...identity, releaseId: 'release' }))!;
+    service.accept(handle, 'in-flight', 'tool', null, Date.now());
+    await vi.advanceTimersByTimeAsync(630_001);
+    expect(state.send).toHaveBeenCalledTimes(1);
+    service.accept(handle, 'pending', 'tool', null, Date.now());
+    await vi.advanceTimersByTimeAsync(0);
+
+    state.analyticsAllowed = false;
+    await applyAdditionalSettings('privacy');
+    const aborted = state.send.mock.calls[0]?.[2].aborted;
+    state.analyticsAllowed = true;
+    await applyAdditionalSettings('privacy');
+    finishUpload?.();
+    service.accept(handle, 'after-reenable', 'tool', null, Date.now());
+    await vi.advanceTimersByTimeAsync(630_001);
+    expect({ aborted, counts: state.send.mock.calls.map(([, rows]) => rows.map(row => row.count)) })
+      .toEqual({ aborted: true, counts: [[1], [1]] });
+  } finally {
+    finishUpload?.();
+    await flushPluginUsageLifecycle();
+    vi.useRealTimers();
+  }
 });

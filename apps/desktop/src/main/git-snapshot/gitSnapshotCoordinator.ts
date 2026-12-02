@@ -5,6 +5,8 @@
  * can be tested without Electron, maker, or a real Git repository.
  */
 
+import path from 'node:path';
+
 import type { AgentKind } from '@cindy/maker-core';
 import {
   OperationBudget,
@@ -13,9 +15,11 @@ import {
   SnapshotDispatchIntentDeadlineError,
   SnapshotOperationDeadlineError,
 } from '../utils/operationBudget';
+import { GitExecError } from '../worktree/gitExec';
 
 import { createAfterEditLabel } from './gitSnapshotLabeler';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
+import { SnapshotCaptureBudgetExceededError } from './snapshotFileFilter';
 import type {
   CreateShadowMarkerInput,
   CreateShadowSavepointInput,
@@ -131,6 +135,35 @@ export interface TurnStartMetadata {
 }
 
 const TURN_SNAPSHOT_BUDGET_MS = 8_000;
+/**
+ * Per-repository exponential backoff after automatic snapshot timeouts so huge
+ * repositories do not stall every turn on a doomed 5s `git status`.
+ */
+const TIMEOUT_BACKOFF_BASE_MS = 60_000;
+const TIMEOUT_BACKOFF_MAX_MS = 10 * 60_000;
+const MAX_TIMEOUT_BACKOFF_REPOS = 256;
+
+interface RepoTimeoutBackoff {
+  consecutiveTimeouts: number;
+  untilMs: number;
+}
+
+function normalizeRepoBackoffKey(repoRoot: string): string {
+  const resolved = path.resolve(repoRoot);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSnapshotTimeoutError(err: unknown): boolean {
+  if (err instanceof GitExecError && err.timedOut) return true;
+  if (err instanceof SnapshotCaptureBudgetExceededError && err.reason === 'deadline') return true;
+  if (
+    err instanceof SnapshotOperationDeadlineError &&
+    !(err instanceof SnapshotDispatchIntentDeadlineError)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export class GitSnapshotCoordinator {
   private readonly sessionCache = new Map<string, ResolvedSnapshotSession>();
@@ -138,6 +171,7 @@ export class GitSnapshotCoordinator {
   /** In-flight turn records per repo root, for same-repo concurrency checks. */
   private readonly activeTurnRecordsByRepo = new Map<string, Set<TurnStartRecord>>();
   private readonly operations = new Map<string, Set<OperationBudget>>();
+  private readonly repoTimeoutBackoff = new Map<string, RepoTimeoutBackoff>();
 
   constructor(private readonly deps: GitSnapshotCoordinatorDeps) {}
 
@@ -210,13 +244,29 @@ export class GitSnapshotCoordinator {
         const metadata = await operationWait(metadataPromise);
         record.metadata = metadata;
         try {
-          const turnStart = await operationWait(this.createTurnStartSavepoint(
-            sessionId,
-            resolved.repoRoot,
-            metadata,
-          ));
-          record.turnStartCommit = turnStart.commit;
-          record.turnStartSkippedFingerprints = turnStart.skippedFingerprints;
+          const backoff = this.getActiveTimeoutBackoff(resolved.repoRoot);
+          if (backoff) {
+            this.deps.logger.debug('[git-snapshot] repo in timeout backoff, skip turn-start baseline', {
+              sessionId,
+              repoRoot: resolved.repoRoot,
+              consecutiveTimeouts: backoff.consecutiveTimeouts,
+              retryAfterMs: Math.max(0, backoff.untilMs - Date.now()),
+            });
+          } else {
+            const turnStart = await operationWait(this.createTurnStartSavepoint(
+              sessionId,
+              resolved.repoRoot,
+              metadata,
+            ));
+            this.clearTimeoutBackoff(resolved.repoRoot);
+            record.turnStartCommit = turnStart.commit;
+            record.turnStartSkippedFingerprints = turnStart.skippedFingerprints;
+          }
+        } catch (err) {
+          if (isSnapshotTimeoutError(err)) {
+            this.recordTimeoutBackoff(resolved.repoRoot, sessionId);
+          }
+          throw err;
         } finally {
           // Budget failures must fence rewind before the agent can edit files.
           // Waiting until onTurnEnd misses turns that are stopped or fail.
@@ -408,7 +458,11 @@ export class GitSnapshotCoordinator {
         recordUnchanged: true,
         baselineSkippedFingerprints: turnStart?.turnStartSkippedFingerprints ?? [],
       }));
+      this.clearTimeoutBackoff(repoRoot);
     } catch (err) {
+      if (isSnapshotTimeoutError(err)) {
+        this.recordTimeoutBackoff(repoRoot, sessionId);
+      }
       this.deps.logger.warn('[git-snapshot] after-edit savepoint failed', {
         sessionId,
         repoRoot,
@@ -657,5 +711,41 @@ export class GitSnapshotCoordinator {
     if (peers.size === 0) {
       this.activeTurnRecordsByRepo.delete(repoRoot);
     }
+  }
+
+  private getActiveTimeoutBackoff(repoRoot: string): RepoTimeoutBackoff | null {
+    const entry = this.repoTimeoutBackoff.get(normalizeRepoBackoffKey(repoRoot));
+    if (!entry) return null;
+    return Date.now() < entry.untilMs ? entry : null;
+  }
+
+  private recordTimeoutBackoff(repoRoot: string, sessionId: string): void {
+    const key = normalizeRepoBackoffKey(repoRoot);
+    const prev = this.repoTimeoutBackoff.get(key);
+    const consecutiveTimeouts = (prev?.consecutiveTimeouts ?? 0) + 1;
+    const backoffMs = Math.min(
+      TIMEOUT_BACKOFF_MAX_MS,
+      TIMEOUT_BACKOFF_BASE_MS * 2 ** Math.min(consecutiveTimeouts - 1, 10),
+    );
+    if (prev) this.repoTimeoutBackoff.delete(key);
+    while (this.repoTimeoutBackoff.size >= MAX_TIMEOUT_BACKOFF_REPOS) {
+      const oldestKey = this.repoTimeoutBackoff.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.repoTimeoutBackoff.delete(oldestKey);
+    }
+    this.repoTimeoutBackoff.set(key, {
+      consecutiveTimeouts,
+      untilMs: Date.now() + backoffMs,
+    });
+    this.deps.logger.warn('[git-snapshot] snapshot timed out; entering repo timeout backoff', {
+      sessionId,
+      repoRoot,
+      consecutiveTimeouts,
+      backoffMs,
+    });
+  }
+
+  private clearTimeoutBackoff(repoRoot: string): void {
+    this.repoTimeoutBackoff.delete(normalizeRepoBackoffKey(repoRoot));
   }
 }

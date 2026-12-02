@@ -33,6 +33,27 @@
 被控端的默认权限本来就跟随最近一次带明确权限的创建（`workerPermissionModeForCreate`，远程创建
 同样生效），`choice` 写入的权限与它同值，不新增权限面。
 
+`maker:worker-permission-preference` 供本机、桌面远控和手机的 Worker 权限菜单读取和清除显式覆盖。
+不带参数返回 `{ defaultMode, override }`，其中 `override: null` 表示跟随默认（当前是 Full access）。
+菜单恢复到 Full access 时沿用确认并发送 `{ kind: 'reset', confirmedFullAccess: true }`。
+任务电脑返回附加字段 `canSkipFullAccessConfirmation: true` 时，手机可以在已经显式完全访问时省去重复确认，
+并将 `confirmedFullAccess` 设为 `false`。执行端在写入前复核当前覆盖仍是完全访问。旧执行端不返回此字段，
+新手机沿用确认，旧手机继续发送原请求。
+被控端复核同账号授权、连接与账号边界，只清当前账号的权限覆盖。共享任务和分享访客不准入。
+Desktop 保留其他账号的旧偏好，由已完成同步的主窗口 renderer 写入并回传新快照。主窗口不可写时，
+权限覆盖和角色写入明确返回 `PRECONDITION_FAILED`。首次权限读取在同一次调用内最多等待镜像 2 秒，
+等待结束后重新核对账号和调用权限。Host 在同一设置队列内复核覆盖并清除偏好文件，同步更新运行时。跟随默认时，创建继续走原有通道，省略权限字段，角色与模型记忆仍沿原通道保存。
+
+新版控制端在表单打开时读一次，旧执行端返回 `CHANNEL_NOT_ALLOWED` 时沿用原菜单。旧控制端继续传已有参数。
+写入无自动重试。复用 invoke/reply，无新增帧或中转字段，已部署自建中转按既有规则透传。
+
+Desktop 主窗口无法接收偏好写入时，通过现有 IPC 错误消息返回
+`[PRECONDITION_FAILED] worker-prefs-window-unavailable`。新版手机提示在任务所在的电脑打开 Cindy
+主窗口后重试，旧控制端沿用通用错误提示，旧执行端的同类错误也沿用通用提示。回执等待超时后，Desktop
+先重验原账号和调用授权，再读一次该账号的内存镜像。只有镜像确认已跟随默认才报成功，不重发写请求。
+角色记忆写入复用窗口判定，创建 Worker 后的记忆写入失败保持静默；写入只发给主窗口，
+副窗口经 storage 事件刷新。
+
 控制端的三种情况（手机 `useOrcaWorkerForm` 与 Desktop `CreateWorkerPopover` 同口径）：
 
 | 被控端 | 控制端的做法 |
@@ -45,7 +66,7 @@
 处理；`defaults` 读不懂时只丢它自己，角色清单照用；角色名超长、重名或超过 `ORCA_WORKER_ROLES_MAX`
 时拒绝整份清单。写入从严：`choice` 带了但读不懂就整条拒绝（`INVALID_PARAMS`）。
 
-不新增帧、协议版本、能力位、服务端接口或 Mobile 原生配置；allowlist 指纹随 channel 列表变化，
+不新增帧、协议版本、服务端接口或 Mobile 原生配置；allowlist 指纹随 channel 列表变化，
 沿用既有的「对方版本不一致」提示。官方与自建中转都只透传 invoke，无需升级已部署的自建中转。
 创建 Worker 本身仍走 `maker:session:enable-orca` / `maker:worker:create` 并在被控端校验，
 记忆里的模型路线不是可执行的授权。读写频率：每次打开表单读一次，每次创建或移除写一次；写入不

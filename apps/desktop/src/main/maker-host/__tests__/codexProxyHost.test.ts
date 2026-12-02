@@ -505,6 +505,17 @@ describe('codex gateway config', () => {
     }
   });
 
+  // #11024 / #9871:update_plan 在 Codex 里默认关闭,网关/自定义供应商模型拿不到,
+  // 计划面板收不到结构化步骤;由宿主对每一种 spawn 统一开启。
+  it('所有认证模式都开启 update_plan', async () => {
+    const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
+
+    for (const mode of ['oauth-bearer', 'env-key', 'provider-oauth'] as const) {
+      const args = buildCodexProxySpawnArgs('http://127.0.0.1:12345', mode);
+      expect(args).toContain('tools.update_plan.enabled=true');
+    }
+  });
+
   it('oauth-bearer 模式: requires_openai_auth, 不带 env_key', async () => {
     const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
 
@@ -757,6 +768,28 @@ describe('createCrossProviderCompactionCompatTransform', () => {
         userMessage,
       ]);
       expect(JSON.stringify(out.input)).not.toContain('AGENT_ENC');
+    }
+  });
+
+  it('keeps server-routed auto models fail-closed and logs the auto-route reason with rewrite counts', async () => {
+    const host = await freshCodexProxyHost();
+    const transform = host.createCrossProviderCompactionCompatTransform();
+    for (const model of ['auto', 'auto/team-1']) {
+      mockState.logger.info.mockClear();
+      const out = transform(
+        { model, input: [compactionItem, agentMessage, userMessage] },
+        { ...CTX_BASE, upstreamBase: 'https://llm-api.cindy.com.cn/v1' },
+      ) as { input: Array<Record<string, unknown>> };
+      expect(out).not.toBeNull();
+      expect(JSON.stringify(out.input)).not.toContain('AGENT_ENC');
+      expect(mockState.logger.info).toHaveBeenCalledWith(
+        expect.stringContaining('rewrote incompatible Codex history for server-routed auto model'),
+      );
+      const line = String(mockState.logger.info.mock.calls.at(-1)?.[0] ?? '');
+      expect(line).toMatch(/reason\s+:\s+server-routed-auto/);
+      expect(line).toMatch(/rewroteCompactionItems\s+:\s+1/);
+      expect(line).toMatch(/strippedAgentMessageEncryptedParts\s+:\s+1/);
+      expect(line).not.toContain('non-GPT model');
     }
   });
 
@@ -1729,7 +1762,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
       expect(mockState.createPiProviderFetch).toHaveBeenLastCalledWith(expect.objectContaining({
         apiKey: token,
         upstream: `https://api.${account}.githubcopilot.com`,
-        copilotOAuth: api === 'openai-responses',
+        copilotOAuth: true,
         row: expect.objectContaining({ id: modelId, upstream: row.upstream }),
       }));
       const nativeOptions = (mockState.createPiProviderFetch.mock.calls as unknown as Array<[{ row: typeof row }]>).at(-1)![0];
@@ -1737,6 +1770,67 @@ describe('chatBridgeCapabilitiesForRoute', () => {
       expect(nativeOptions.row.execution.pi.api).toBe(api);
     } finally {
       clearSessionProvider('session-copilot');
+      setOAuthTokenReader(() => null);
+      setCustomProviders([]);
+    }
+  });
+
+  // #14313, unit: selecting an API alone doesn't give an uncatalogued model the SDK's Copilot identity.
+  it.each([
+    ['gemini-5-carbon', '/chat/completions', 'openai-completions', 'individual'],
+    ['claude-opus-6', '/v1/messages', 'anthropic-messages', 'individual'],
+    ['future-chat-only', '/chat/completions', 'openai-completions', 'business'],
+    ['future-messages-only', '/v1/messages', 'anthropic-messages', 'business'],
+  ] as const)('sends %s with Copilot SDK identity only to its official account', async (id, path, api, account) => {
+    const host = await freshCodexProxyHost();
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setOAuthTokenReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels,
+      PROVIDER_MODEL_CATALOG } = await import('@cindy/model-providers');
+    const transport = await vi.importActual<typeof import('../pi-provider-transport.js')>('../pi-provider-transport.js');
+    const official = `https://api.${account}.githubcopilot.com`;
+    const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse(
+      { data: [{ id, supported_endpoints: [path] }] }, official + '/models',
+    )!);
+    const defaults = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === api)!.execution.pi.headers!;
+    setOAuthTokenReader(() => 'fixture-token');
+    host.registerComposed('session-future', 'thread-future', 'PRODUCT_PROMPT');
+    setSessionProvider('session-future', 'copilot-account');
+    host.setCodexProxyAuthInjection('env-key');
+    try {
+      for (const baseUrl of [official + '.example.org', official]) {
+        const isAccount = baseUrl === official;
+        setCustomProviders([buildUserProvider({ id: 'copilot-account', name: 'Copilot',
+          auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+          runtimes: { codex: { baseUrl, wireProtocol: 'openai-responses', catalogPresetId: 'github-copilot',
+            models: isAccount ? models : models.map(model => ({ ...model, api })) } },
+        })]);
+        const body = { model: id, input: 'hello' };
+        const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': 'thread-future' } };
+        const decision = await host.createModelRoutingTransform()(body, ctx);
+        if (!decision?.localHandler) throw new Error('expected a native model handler');
+        await decision.localHandler({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: {} as never });
+        const options = vi.mocked(createPiProviderFetch).mock.lastCall![0];
+        const request = vi.mocked(handlePiProviderRequest).mock.lastCall![1];
+        const outbound = vi.fn<typeof fetch>(async () => new Response('{}', { status: 400 }));
+        const send = transport.createPiProviderFetch({ ...options, fetchImpl: outbound });
+        await (await send('https://unused.invalid', { body: JSON.stringify(request) })).text();
+        expect(outbound).toHaveBeenCalledTimes(1);
+        const [url, init] = outbound.mock.calls[0];
+        expect(String(url).split('?')[0]).toBe(baseUrl + path);
+        const headers = new Headers(init?.headers);
+        expect(headers.get('x-initiator')).toBe(isAccount ? 'user' : null);
+        expect(headers.get('openai-intent')).toBe(isAccount ? 'conversation-edits' : null);
+        for (const [name, value] of Object.entries(defaults)) {
+          if (isAccount) expect(headers.get(name)).toBe(value);
+          else if (name.toLowerCase() === 'user-agent') expect(headers.get(name)).not.toBe(value);
+          else expect(headers.get(name)).toBeNull();
+        }
+      }
+    } finally {
+      host.unregister('session-future');
+      clearSessionProvider('session-future');
       setOAuthTokenReader(() => null);
       setCustomProviders([]);
     }
@@ -6266,6 +6360,76 @@ describe('codex proxy host', () => {
       }
     });
 
+    it('captures served model on non-xAI HTTP /responses (including gzip) and WebSocket response.completed without overriding priceVariant', async () => {
+      const host = await freshCodexProxyHost();
+      const { registerUsagePricing, clearUsagePricing } = await import('../model-usage-pricing.js');
+      const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: vi.fn() });
+      await host.ensureCodexProxyReady();
+      const options = mockState.createAnthropicCompatProxy.mock.calls[0][0];
+      host.registerComposed('codex-non-xai-session', 'codex-non-xai-thread', 'PRODUCT_PROMPT');
+      host.setCodexProxyAuthInjection('env-key');
+      const resolveObserved = registerUsagePricing('codex-non-xai-session', true);
+      const httpWire = 'data: ' + JSON.stringify({
+        type: 'response.completed',
+        response: {
+          model: 'gpt-5.4-codex',
+          usage: { input_tokens: 40, output_tokens: 12, input_tokens_details: { cached_tokens: 15 } },
+        },
+      }) + '\n\n';
+      const server = createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' });
+        res.end(gzipSync(httpWire));
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const upstream = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const proxy = await real.createAnthropicCompatProxy({
+        upstream: () => upstream,
+        transformRequest: options.transformRequest,
+        responseObserver: options.responseObserver,
+        routingTransform: async (body, ctx) => ({ ...(await options.routingTransform(body, ctx)), upstreamOverride: upstream }),
+      });
+      try {
+        const res = await fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': 'codex-non-xai-thread', 'accept-encoding': 'gzip' },
+          body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+        });
+        expect(res.status).toBe(200);
+        await res.text();
+        await new Promise(resolveWait => setTimeout(resolveWait, 30));
+        expect(resolveObserved({ threadId: 'codex-non-xai-thread', inputTokens: 40, outputTokens: 12, cacheReadTokens: 15 }))
+          .toEqual({ model: 'gpt-5.4-codex' });
+
+        // WebSocket OpenAI subscription inbound response.completed frame must also confirm model.
+        const wsTransform = options.webSocketTransforms({
+          url: '/backend-api/codex/responses',
+          headers: { 'thread-id': 'codex-non-xai-thread' },
+        });
+        const wsPayload = Buffer.from(JSON.stringify({
+          type: 'response.completed',
+          response: {
+            model: 'gpt-5.4-ws',
+            usage: { input_tokens: 88, output_tokens: 19, input_tokens_details: { cached_tokens: 30 } },
+          },
+        }));
+        const wsHeader = wsPayload.length < 126
+          ? Buffer.from([0x81, wsPayload.length])
+          : Buffer.from([0x81, 126, (wsPayload.length >> 8) & 0xff, wsPayload.length & 0xff]);
+        wsTransform.inbound.resume();
+        wsTransform.inbound.write(Buffer.concat([wsHeader, wsPayload]));
+        await new Promise<void>(resolveEnd => wsTransform.inbound.end(resolveEnd));
+        expect(resolveObserved({ threadId: 'codex-non-xai-thread', inputTokens: 88, outputTokens: 19, cacheReadTokens: 30 }))
+          .toEqual({ model: 'gpt-5.4-ws' });
+      } finally {
+        await proxy.dispose();
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        clearUsagePricing('codex-non-xai-session');
+      }
+    });
+
     it('preserves priority when an xAI session sends a request through the default OpenAI route', async () => {
       const out = await runXaiTransforms('fast-other-route', {
         model: 'chatgpt/gpt-5.5', input: [], service_tier: 'priority',
@@ -7541,7 +7705,9 @@ describe('codex proxy host', () => {
     ['x-ai-grok/grok-4.7', 'text/event-stream'],
     ['deepseek/deepseek-v4.1-flash', 'application/json'],
     ['deepseek/deepseek-v4.1-flash', 'text/event-stream'],
-  ])('round-trips XD Gateway namespace tools for %s (%s)', async (model, contentType) => {
+  // #10085, unit: exercise the configured production route with a bare tool competing
+  // for the namespace's wire name; the previous non-colliding case could not catch 400s.
+  ])('round-trips XD Gateway colliding namespace tools for %s (%s)', async (model, contentType) => {
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
@@ -7557,7 +7723,8 @@ describe('codex proxy host', () => {
       const config = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0];
       let current: unknown = {
         model,
-        tools: [{ type: 'namespace', name: 'files', tools: [{
+        tools: [{ type: 'function', name: 'files__read', parameters: { type: 'object', properties: {} } },
+          { type: 'namespace', name: 'files', tools: [{
           type: 'function', name: 'read', parameters: { type: 'object', properties: {} },
         }] }],
         tool_choice: { type: 'function', namespace: 'files', name: 'read' },
@@ -7572,8 +7739,8 @@ describe('codex proxy host', () => {
       };
       for (const transform of config.transformRequest) current = transform(current, ctx) ?? current;
       expect(current).toMatchObject({
-        tools: [expect.objectContaining({ type: 'function', name: 'files__read' })],
-        tool_choice: { type: 'function', name: 'files__read' },
+        tools: [expect.objectContaining({ type: 'function', name: 'files__read' }), expect.objectContaining({ type: 'function', name: 'files__read_2' })],
+        tool_choice: { type: 'function', name: 'files__read_2' },
       });
 
       const responseTransform = config.transformResponse({
@@ -7588,7 +7755,7 @@ describe('codex proxy host', () => {
         responseTransform.once('error', reject);
       });
       const upstreamResponse = { output: [{
-        type: 'function_call', name: 'files__read', call_id: 'call_read', arguments: '{}',
+        type: 'function_call', name: 'files__read_2', call_id: 'call_read', arguments: '{}',
       }] };
       const wire = contentType === 'text/event-stream'
         ? 'data: ' + JSON.stringify({ type: 'response.completed', response: upstreamResponse }) + '\n\n'
@@ -9318,6 +9485,130 @@ describe('codex proxy host', () => {
     expect(line).toMatch(/requestServiceTier\s+:\s+priority/);
     expect(line).toMatch(/upstreamServiceTier\s+:\s+default/);
     expect(line).toMatch(/responseId\s+:\s+resp_done/);
+    expect(mockState.logger.warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('codex responses SSE stream closed before terminal event'),
+    );
+  });
+
+  it('logs safe structural diagnostics when a 2xx Responses SSE stream closes before a terminal event', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    host.registerComposed('session-sse-drop', 'thread-sse-drop', 'PRODUCT_PROMPT');
+
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
+    const sink = observer({
+      reqId: 42,
+      method: 'POST',
+      url: '/v1/responses',
+      upstreamBase: 'https://llm-api.cindy.com.cn/v1',
+      status: 200,
+      requestHeaders: { 'thread-id': 'thread-sse-drop' },
+      responseHeaders: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'x-litellm-call-id': 'litellm-call-1',
+        'llm_provider-x-aigateway-request-id': 'aigw-req-1',
+        'llm_provider-x-request-id': 'upstream-req-1',
+        'x-litellm-model-group': 'auto',
+        'x-litellm-model-name': 'byok-openai-codex/gpt-6.2-sol',
+        'set-cookie': 'SECRET_COOKIE_SHOULD_NOT_LOG',
+        authorization: 'Bearer SECRET_TOKEN_SHOULD_NOT_LOG',
+      },
+      requestBody: Buffer.from(JSON.stringify({ model: 'auto', stream: true })),
+    });
+    sink?.onData?.(Buffer.from([
+      'event: response.created',
+      'data: {"type":"response.created","response":{"id":"resp_1"}}',
+      '',
+      'data: NOT_JSON_SECRET_BODY_1',
+      '',
+      'data: {"type":"response.output_text.delta","delta":"TRUNCATED_SECRET_TEXT',
+    ].join('\n')));
+    sink?.onEnd?.();
+
+    expect(mockState.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('codex responses SSE stream closed before terminal event'),
+    );
+    const line = String(mockState.logger.warn.mock.calls.at(-1)?.[0] ?? '');
+    expect(line).toMatch(/reqId\s+:\s+42/);
+    expect(line).toMatch(/sessionId\s+:\s+session-sse-drop/);
+    expect(line).toMatch(/model\s+:\s+auto/);
+    expect(line).toMatch(/frameCount\s+:\s+3/);
+    expect(line).toMatch(/parsedJsonFrameCount\s+:\s+1/);
+    expect(line).toMatch(/unparsedFrameCount\s+:\s+2/);
+    expect(line).toMatch(/hadTrailingIncompleteFrame\s+:\s+true/);
+    expect(line).toContain('litellm-call-1');
+    expect(line).toContain('aigw-req-1');
+    expect(line).toContain('upstream-req-1');
+    expect(line).not.toContain('SECRET_COOKIE_SHOULD_NOT_LOG');
+    expect(line).not.toContain('SECRET_TOKEN_SHOULD_NOT_LOG');
+    expect(line).not.toContain('NOT_JSON_SECRET_BODY_1');
+    expect(line).not.toContain('TRUNCATED_SECRET_TEXT');
+  });
+
+  it('does not falsely warn on terminal Responses SSE events, compressed streams, or oversized streams', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
+
+    for (const terminal of ['response.failed', 'response.incomplete', 'error']) {
+      mockState.logger.warn.mockClear();
+      const sink = observer({
+        reqId: 50,
+        method: 'POST',
+        url: '/v1/responses',
+        upstreamBase: 'https://api.openai.com/v1',
+        status: 200,
+        requestHeaders: { 'thread-id': 'thread-ok' },
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: Buffer.from(JSON.stringify({ model: 'gpt-6.2-sol', stream: true })),
+      });
+      sink?.onData?.(Buffer.from(`event: ${terminal}\ndata: {"type":"${terminal}"}\n\n`));
+      sink?.onEnd?.();
+      expect(mockState.logger.warn).not.toHaveBeenCalled();
+    }
+
+    // Compressed SSE is skipped by the plaintext observer (no false premature-close warning).
+    mockState.logger.warn.mockClear();
+    const gzSink = observer({
+      reqId: 51,
+      method: 'POST',
+      url: '/v1/responses',
+      upstreamBase: 'https://api.openai.com/v1',
+      status: 200,
+      requestHeaders: { 'thread-id': 'thread-gz' },
+      responseHeaders: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' },
+      requestBody: Buffer.from(JSON.stringify({ model: 'gpt-6.2-sol', stream: true })),
+    });
+    gzSink?.onData?.(Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00]));
+    gzSink?.onEnd?.();
+    expect(mockState.logger.warn).not.toHaveBeenCalled();
+
+    // Oversized stream logs skipped-oversized once and does not also warn premature close on end.
+    mockState.logger.warn.mockClear();
+    const bigSink = observer({
+      reqId: 52,
+      method: 'POST',
+      url: '/v1/responses',
+      upstreamBase: 'https://api.openai.com/v1',
+      status: 200,
+      requestHeaders: { 'thread-id': 'thread-big' },
+      responseHeaders: { 'content-type': 'text/event-stream' },
+      requestBody: Buffer.from(JSON.stringify({ model: 'gpt-6.2-sol', stream: true })),
+    });
+    bigSink?.onData?.(Buffer.alloc(2 * 1024 * 1024 + 16, 0x20));
+    bigSink?.onEnd?.();
+    expect(mockState.logger.warn).toHaveBeenCalledTimes(1);
+    expect(mockState.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('codex provider service tier observer skipped oversized response'),
+    );
   });
 
   it('clears registered prompts and disposes proxy handle on dispose', async () => {

@@ -145,7 +145,10 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/sessions/set-effort') {
       // The desktop's set-effort, set-fast-mode and set-thinking-enabled, with their IPC arguments.
-      return { status: 200, body: (await deps.setSessionEffort(body.sessionId, body.effort)) ?? null };
+      const result = body.options !== undefined
+        ? await deps.setSessionEffort(body.sessionId, body.effort, body.options)
+        : await deps.setSessionEffort(body.sessionId, body.effort);
+      return { status: 200, body: result ?? null };
     }
     if (url.pathname === '/api/sessions/set-fast-mode') {
       return { status: 200, body: (await deps.setSessionFastMode(body.sessionId, body.fastMode)) ?? null };
@@ -360,7 +363,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.projection(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/enqueue') {
-        return { status: 200, body: await deps.input.enqueue(String(body.sessionId ?? ''), body.item ?? {}) };
+        return { status: 200, body: await deps.input.enqueue(String(body.sessionId ?? ''), body.item ?? {}, body.options) };
     }
     if (url.pathname === '/api/input/stop') {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };
@@ -370,13 +373,14 @@ export function createHostService(deps) {
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {
-        return { status: 200, body: await deps.input.remove(String(body.sessionId ?? ''), String(body.clientId ?? '')) };
+        return { status: 200, body: await deps.input.remove(String(body.sessionId ?? ''),
+          body.options?.unsentInput !== undefined ? body.clientId : String(body.clientId ?? ''), body.options) };
     }
     if (url.pathname === '/api/input/update-content') {
         return { status: 200, body: await deps.input.updateContent(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.item ?? {}) };
     }
     if (url.pathname === '/api/input/update-text') {
-        return { status: 200, body: await deps.input.updateText(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.newText) };
+        return { status: 200, body: await deps.input.updateText(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.newText, body.opts) };
     }
     if (url.pathname === '/api/input/move') {
         return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0)) };
@@ -385,10 +389,14 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.setExpanded(String(body.sessionId ?? ''), Boolean(body.expanded)) };
     }
     if (url.pathname === '/api/input/set-interaction-lock') {
-        return { status: 200, body: await deps.input.setInteractionLock(String(body.sessionId ?? ''), String(body.lockId ?? ''), Boolean(body.locked)) };
+        const lockId = String(body.lockId ?? '');
+        if (lockId === 'worktree-provisioning') {
+            throwIpcError('PERMISSION_DENIED', 'Worktree provisioning lock is host-managed');
+        }
+        return { status: 200, body: await deps.input.setInteractionLock(String(body.sessionId ?? ''), lockId, Boolean(body.locked)) };
     }
     if (url.pathname === '/api/input/set-edit-lock') {
-        return { status: 200, body: await deps.input.setEditLock(String(body.sessionId ?? ''), String(body.clientId ?? ''), Boolean(body.locked)) };
+        return { status: 200, body: await deps.input.setEditLock(String(body.sessionId ?? ''), String(body.clientId ?? ''), Boolean(body.locked), body.opts) };
     }
     if (url.pathname === '/api/input/clear-session') {
         return { status: 200, body: await deps.input.clearSession(String(body.sessionId ?? '')) };

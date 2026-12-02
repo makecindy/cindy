@@ -1,7 +1,7 @@
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
-import { TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
+import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
@@ -150,6 +150,7 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
+  directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   /** Main-only observation: preparation may have side effects even if selection later changes. */
   onRuntimePreparation?: () => void;
@@ -317,8 +318,8 @@ export interface MakerSendTransactionLog {
 }
 
 export interface MakerSendTransactionDeps {
-  /** Synchronous executor facts; no per-message catalog probes or database reads. */
-  readDispatchRoute?(session: MakerSendTransactionSession, scheduled: boolean): import('@cindy/maker-shared/message-source').MessageDispatchRoute;
+  /** Synchronous executor facts; returns a snapshot only on fallback mismatch. */
+  readDispatchRoute?(session: MakerSendTransactionSession, scheduled: boolean): import('@cindy/maker-shared/message-source').MessageDispatchRoute | undefined;
   onUserProviderDispatch?(sessionId: string): void;
   onManualPiDispatch?(sessionId: string): void;
   /** Read launcher preferences at dispatch time, not at module initialization. */
@@ -1923,7 +1924,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // the owning task's authored requests at dispatch, including later revocations.
       // Never use the agent-authored schedule prompt as evidence of permission.
       const plannedModes = createOpts as Partial<CreateOpts> | undefined;
-      const expectedScheduledModes = so.origin?.kind === 'scheduler' ? routinePermissionSnapshot(undefined, {
+      const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
+      const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
         permissionMode: plannedModes?.permissionMode ?? sess.stablePermissionModeState?.mode,
         planModeEnabled: plannedModes?.planMode ?? sess.stablePlanModeState?.enabled,
       }) : null;
@@ -1937,7 +1939,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           throwIpcError('PRECONDITION_FAILED', 'Scheduled task modes changed before vendor dispatch');
         }
       };
-      const scheduledOrigin = so.origin?.kind === 'scheduler' ? so.origin : undefined;
       const resolveScheduledIntent = scheduledOrigin ? async () => {
         // A queued teammate routine is reviewed against its own instruction, exactly as
         // when it dispatches directly; never against unrelated main-task chat.
@@ -2227,15 +2228,19 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 try {
                   // The first attempt already persisted this input. Only the
                   // new runtime's dispatch preparation needs to run again.
-                  if (!recovery) await deps.createDbMessage(
+                  if (!recovery) {
+                    const dispatchRoute = deps.readDispatchRoute?.(
+                      sess,
+                      (persistUserMessage.origin ?? so.origin)?.kind === 'scheduler',
+                    );
+                    await deps.createDbMessage(
                     sessionId,
                     {
                       clientId: persistUserMessage.clientId,
                       role: 'user',
                       content: persistUserMessage.content,
                       agentMeta: {
-                        ...(deps.readDispatchRoute ? { dispatchRoute: deps.readDispatchRoute(sess,
-                          (persistUserMessage.origin ?? so.origin)?.kind === 'scheduler') } : {}),
+                        ...(dispatchRoute ? { dispatchRoute } : {}),
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         // 来源标签数据(只用于归属展示,不是权限判据)。
@@ -2244,7 +2249,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         uuid: so.messageUuid,
                         ...(persistUserMessage[FORWARDED_REQUEST_RECEIPT]
                           ? { autoReviewUserText: persistUserMessage[FORWARDED_REQUEST_RECEIPT] }
-                          : so.origin?.kind === 'scheduler'
+                          : scheduledOrigin
                           ? { autoReviewUserText: { kind: 'scheduled-continuation' } }
                           : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
                             ? { autoReviewUserText: { kind: 'delegated-continuation' } }
@@ -2292,6 +2297,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         }
                       : undefined,
                   );
+                  }
                 } catch (err) {
                   persistUserMessage.onPersistFailed?.();
                   throw err;
@@ -2309,6 +2315,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onDispatching: () => {
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
+            const original = so.directSessionRecovery;
+            if (original && (original.permissionMode !== sess.stablePermissionModeState?.mode
+              || original.planMode !== sess.stablePlanModeState?.enabled)) {
+              throwIpcError('PRECONDITION_FAILED', 'Task permissions changed before direct session recovery');
+            }
             if (persistUserMessage?.shouldBroadcast && !persistUserMessage.shouldBroadcast()) {
               throwIpcError(
                 'PRECONDITION_FAILED',
@@ -2325,7 +2336,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const desktopUser = mainOwnedSendContext?.origin.kind === 'desktop' ||
               (!!persistUserMessage?.clientId && !so.origin && !so.fromMobileClient);
             if (!persistUserMessage?.autoResume && desktopUser) deps.onUserProviderDispatch?.(sess.id);
-            if (sess.agentKind === 'pi' && !scheduledOrigin && !persistUserMessage?.autoResume &&
+            if (sess.agentKind === 'pi' && so.origin?.kind !== 'scheduler' && !persistUserMessage?.autoResume &&
                 (mainOwnedSendContext ? ['desktop', 'im'].includes(mainOwnedSendContext.origin.kind) : !!persistUserMessage?.clientId)) {
               deps.onManualPiDispatch?.(sess.id);
             }
