@@ -22,10 +22,27 @@ const shareIds = new WeakMap<SharePayload[], string>();
 const captureSeqs = new WeakMap<SharePayload[], number>();
 let nextCaptureSeq = 0;
 let lastReleasedSeq = 0;
+// A cancel whose native tombstone persisted but whose slot cleanup hit the
+// writer's lock still reports failure to the page. The next successful slot
+// read clears through that tombstone, after which the exact capture is durably
+// gone: remember it so that read can release it for claiming instead of every
+// later acknowledgement failing with ACK_FAILED.
+let fencedCapture: { snapshot: string; payloads: SharePayload[] } | null = null;
 
 function markReleased(expected: SharePayload[]): void {
   const seq = captureSeqs.get(expected);
   if (seq !== undefined) lastReleasedSeq = Math.max(lastReleasedSeq, seq);
+  if (fencedCapture?.payloads === expected) fencedCapture = null;
+}
+
+/** A completed read that no longer returns the fenced bytes proves the tombstone
+ * handled them; the same bytes coming back mean the fence was not durable and
+ * the cancel must stay retryable.
+ */
+function settleFencedCapture(snapshot: string | null | undefined): void {
+  const fenced = fencedCapture;
+  if (!fenced || snapshot === undefined || snapshot === fenced.snapshot) return;
+  markReleased(fenced.payloads);
 }
 
 function isProvenReleased(expected: SharePayload[]): boolean {
@@ -74,7 +91,12 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
         released = native.clearSnapshot(snapshot) ||
           (native.readSnapshot() ?? snapshot) !== snapshot;
       } catch { released = false; }
-      if (!released) throw error;
+      if (!released) {
+        // The tombstone may still be durable: the next successful read can
+        // clear the slot through it, so keep the capture eligible for release.
+        fencedCapture = { snapshot, payloads: expected };
+        throw error;
+      }
       markReleased(expected);
     }
     rejectedSnapshot = null;
@@ -119,10 +141,17 @@ export async function getSharedPayloadsAsync(): Promise<SharePayload[]> {
 }
 
 function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
+  settleFencedCapture(snapshot);
   if (!snapshot) { rejectedSnapshot = null; return []; }
   if (snapshot === rejectedSnapshot) {
     // Fence before filtering deleted files: surviving text is still old content.
-    try { if (native?.clearSnapshot(snapshot)) rejectedSnapshot = null; } catch { /* Retry on refresh. */ }
+    try {
+      if (native?.clearSnapshot(snapshot)) {
+        rejectedSnapshot = null;
+        // This clear is the durable proof the interrupted cancel could not get.
+        if (fencedCapture?.snapshot === snapshot) markReleased(fencedCapture.payloads);
+      }
+    } catch { /* Retry on refresh. */ }
     return [];
   }
   rejectedSnapshot = null;

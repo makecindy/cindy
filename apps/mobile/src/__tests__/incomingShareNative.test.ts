@@ -388,3 +388,39 @@ it('returns only valid file:// share container URIs from the native module', () 
   native.getShareContainerUri.mockImplementationOnce(() => { throw new Error('unavailable'); });
   expect(getShareContainerUri()).toBeNull();
 });
+
+// 测试价值：真实 discardSharedPayloads → getSharedPayloads → clearSharedPayloads；可观察结果是
+// 取消当场未能证明释放的批次，在墓碑被下一次读取处理后仍可完成确认。
+// Bug／规则依据：discardSnapshot 已写入持久墓碑、但槽位清理与回退回读都因锁竞争失败时，页面报告
+// 取消失败并保留批次；随后原生的墓碑读取会清空槽位并返回 null，却不更新适配器的释放序号，
+// 用户选择目的地时确认必然 ACK_FAILED，重新进入页面也无法领取。
+// 缺口：既有用例只覆盖取消当场证明释放的路径；最小失败输入：discardSnapshot 抛错 → 下一次读取为空。tier：unit。
+it('releases an interrupted cancel once a later read clears the slot through the tombstone', () => {
+  const bytes = '[{"type":"text","value":"cancelled"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
+  const raw = getSharedPayloads();
+  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
+  // Next read: the durable tombstone clears the slot and the read returns empty.
+  expect(getSharedPayloads()).toEqual([]);
+  native.clearSnapshot.mockReturnValue(false);
+  native.clearSnapshot.mockClear();
+  expect(() => clearSharedPayloads(raw)).not.toThrow();
+  // The released fact, not a blind clear, proves the bytes are gone.
+  expect(native.clearSnapshot).not.toHaveBeenCalled();
+});
+
+// 同一失败输入下，若墓碑并未持久化、下一次读取仍返回原字节，取消必须保持可重试，
+// 不能因为一次读取就被当成已释放。
+it('keeps the interrupted cancel retryable when the fenced bytes reappear', () => {
+  const bytes = '[{"type":"text","value":"cancelled"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(bytes);
+  const raw = getSharedPayloads();
+  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
+  native.clearSnapshot.mockReturnValue(false);
+  expect(getSharedPayloads()).toEqual([]);
+  expect(() => clearSharedPayloads(raw)).toThrow('INCOMING_SHARE_ACK_FAILED');
+});
