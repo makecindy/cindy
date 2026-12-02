@@ -1094,6 +1094,8 @@ describe('plugin engine quota collection', () => {
   //   docs/design-rules/macos-menu-bar-quota.md「Every subscription tube shows its weekly window」多组插件条。
   // - 覆盖缺口：既有 #14509 用例只覆盖单组或无用量信号，液柱一律取几组里最紧的周窗。
   // - 最小失败输入：两组周窗 91%／21%，近 7 天只有 Gemini 模型的 acp 用量 → 旧逻辑读 21。
+  //   #14837 回归：任务已切到 Claude 但历史仍是 Gemini → 读 21；两个独立供应商共用模型且
+  //   历史无供应商 ID → 不跨账号猜测；同一池只有一个运行账号 → 不更新空闲账号的分组。
   // - tier：unit，纯函数投影，无 I/O。
   describe('multi-group plugin account reads the group in use', () => {
     const DAY_MS = 86_400_000;
@@ -1116,18 +1118,44 @@ describe('plugin engine quota collection', () => {
     const history = (modelDaily: ReturnType<typeof acpRow>[]) =>
       ({ todayKey: '2026-10-11', generatedAt: NOW, estimatesPending: false, days: [], models: [], modelDaily }) as unknown as UsageHistoryPayload;
 
-    async function view(options: { usage?: UsageHistoryPayload | null; runningModel?: string }) {
+    const pooledAgy = {
+      ...agy, accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const detached = {
+      ...pooledAgy, key: agy.key + '~second', providerId: agy.providerId + '~second', accountProviderOf: agy.key,
+    };
+    const account = (id: string, running = 0): SubscriptionPoolView['accounts'][number] => ({
+      id, running, paused: false, status: 'ready', limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows } },
+    });
+
+    async function view(options: {
+      usage?: UsageHistoryPayload;
+      runningModel?: string;
+      cachedTaskModel?: string;
+      pools?: Record<string, SubscriptionPoolView['accounts']>;
+    }) {
       const raw = (key: string) => rawMainString(key, 'en');
       const collected = await collectMenubarInputs({
         nowMs: NOW,
         listProviders: async () => [],
-        listPluginEngines: () => [agy],
+        listPluginEngines: () => !options.pools ? [agy]
+          : options.pools[detached.providerId] ? [pooledAgy, detached] : [pooledAgy],
+        readPluginEnginePool: async (providerId) => ({
+          providerId, configured: true, strategy: 'rotate', accounts: options.pools?.[providerId] ?? [],
+        }),
         readPluginEngineUsage: async () => ({ updatedAt: NOW, windows }),
         readCodex: async () => null,
         readClaude: async () => null,
         readXai: async () => null,
         readBalance: async () => null,
-        readUsage: async () => options.usage ?? null,
+        readUsage: async () => options.usage && options.cachedTaskModel
+          ? { ...options.usage, tasks: [{
+              taskKey: 'local:agy-run', deviceId: 'local', sessionId: 'agy-run', title: 'Antigravity task',
+              providerId: agy.providerId, model: options.cachedTaskModel,
+              contextTokens: 0, contextWindow: 0, lastActiveAt: NOW,
+            }] }
+          : options.usage ?? null,
         activities: () => options.runningModel ? [{ sessionId: 'agy-run', phase: 'running' } as never] : [],
         sessionRow: async () => options.runningModel
           ? { title: 'Antigravity task', model: options.runningModel, agentKind: 'acp', providerId: agy.providerId }
@@ -1140,21 +1168,51 @@ describe('plugin engine quota collection', () => {
         harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
         t: createMenubarTranslate('en', raw),
       });
-      return { cell: built.sources[0], widget: buildUsageWidgetSnapshot(built, NOW, () => null)?.sources[0], detail: built.details[agy.providerId] };
+      return { built, widget: buildUsageWidgetSnapshot(built, NOW, () => null)! };
     }
 
     it.each([
       // Gemini on the latest day wins even though Claude was busier earlier in the week.
-      ['recent Gemini usage', { usage: history([acpRow('2026-10-08', 'claude-sonnet-5-5', 9_000), acpRow('2026-10-11', 'gemini-4-neon', 500)]) }, '91', NOW + 5 * DAY_MS],
+      ['recent Gemini usage on the sole account', {
+        usage: history([acpRow('2026-10-08', 'claude-sonnet-5-5', 9_000), acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+        pools: { [agy.providerId]: [account('default')] },
+      }, '91', NOW + 5 * DAY_MS],
       ['a running Claude task', { usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]), runningModel: 'claude-sonnet-5-5' }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a running Claude task with cached Gemini metadata', {
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+        runningModel: 'claude-sonnet-5-5', cachedTaskModel: 'gemini-4-neon',
+        pools: { [agy.providerId]: [account('default')] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
       // Other engines' rows and usage older than a week say nothing about this account.
       ['no recent use of its models', { usage: history([acpRow('2026-10-11', 'deepseek-v4', 500), acpRow('2026-10-01', 'gemini-4-neon', 500)]) }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
     ])('%s', async (_name, options, value, resetsAtMs) => {
-      const { cell, widget, detail } = await view(options);
-      expect(cell).toMatchObject({ id: agy.providerId, value, valueUnit: '%', resetsAtMs });
-      expect(widget).toMatchObject({ id: agy.providerId, value, unit: '%' });
+      const { built, widget } = await view(options);
+      expect(built.sources[0]).toMatchObject({ id: agy.providerId, value, valueUnit: '%', resetsAtMs });
+      expect(widget.sources[0]).toMatchObject({ id: agy.providerId, value, unit: '%' });
       // The detail page still lists every window of both groups.
-      expect(detail.legend).toHaveLength(4);
+      expect(built.details[agy.providerId].legend).toHaveLength(4);
+    });
+
+    it('keeps the tightest weekly limit on both providers when historical usage has no owner', async () => {
+      const { widget } = await view({
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+        pools: { [agy.providerId]: [account('default')], [detached.providerId]: [account('second')] },
+      });
+      expect(Object.fromEntries(widget.sources.map(({ id, value }) => [id, value]))).toEqual({
+        [agy.providerId]: '21',
+        [agy.providerId + ':account:second']: '21',
+      });
+    });
+
+    it('follows the current model only on the running account when a provider has two slots', async () => {
+      const { widget } = await view({
+        runningModel: 'gemini-4-neon',
+        pools: { [agy.providerId]: [account('default'), account('second', 1)] },
+      });
+      expect(Object.fromEntries(widget.sources.map(({ id, value }) => [id, value]))).toEqual({
+        [agy.providerId]: '21',
+        [agy.providerId + ':account:second']: '91',
+      });
     });
   });
 

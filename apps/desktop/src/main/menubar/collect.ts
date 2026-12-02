@@ -198,11 +198,13 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     }
     return paygSource(provider);
   });
+  const pluginPools = new Map<string, SubscriptionPoolView>();
   const pluginEngineReads = pluginEngines.map(async (engine): Promise<MenubarSubscriptionInput[]> => {
     if (engine.suspended || engine.availability.state === 'unavailable' || !engine.reportsUsage) return [];
     if (engine.accounts?.methods.length) {
       const pool = await safe(`plugin-pool:${engine.key}`, async () => deps.readPluginEnginePool?.(engine.providerId), null);
       if (!pool) return [];
+      pluginPools.set(engine.providerId, pool);
       const base = engine.accountProviderOf && pluginEngines.find(view => view.key === engine.accountProviderOf);
       // A detached provider's generated name can contain its literal login. Only the
       // account field goes through the panel and widget's privacy mask.
@@ -242,14 +244,32 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     if (consuming.has(source.id) && !(source.kind === 'subscription' && source.pooled)) source.consuming = true;
   }
   const focusDays = days.slice(-PLUGIN_FOCUS_DAYS);
+  const modelOwners = new Map<string, string | null>();
   for (const engine of pluginEngines) {
-    const focusModels = pluginQuotaFocusModels(engine, tasks, allUsage ?? localUsage, focusDays);
-    if (!focusModels) continue;
-    for (const source of sources) {
-      if (source.kind === 'subscription' && source.family === 'plugin' && source.providerId === engine.providerId) {
-        source.focusModels = focusModels;
-      }
+    // A currently disabled model may still account for historical usage on that provider.
+    for (const model of [...engine.models, ...(engine.disabledModels ?? [])]) {
+      const owner = modelOwners.get(model.id);
+      modelOwners.set(model.id, owner === undefined || owner === engine.providerId ? engine.providerId : null);
     }
+  }
+  for (const engine of pluginEngines) {
+    const engineSources = sources.filter((source): source is MenubarSubscriptionInput =>
+      source.kind === 'subscription' && source.family === 'plugin' && source.providerId === engine.providerId);
+    if (engineSources.length === 0) continue;
+    const pool = pluginPools.get(engine.providerId);
+    // The pool has per-account running counts but no per-account model history. Only apply a
+    // provider-level signal when it identifies one account, including accounts without a tube.
+    const soleSource = !pool || pool.accounts.filter(account => !isUnusedDefaultAccount(account)).length === 1
+      ? engineSources[0]
+      : undefined;
+    const focusSource = soleSource ?? (pool?.accounts.filter(account => account.running > 0).length === 1
+      ? engineSources.find(source => source.consuming)
+      : undefined);
+    if (!focusSource) continue;
+    const focusModels = pluginQuotaFocusModels(
+      engine, tasks, soleSource ? allUsage ?? localUsage : null, focusDays, modelOwners,
+    );
+    if (focusModels) focusSource.focusModels = focusModels;
   }
   const distinct = distinctLocalSubscriptions(sources);
   sources.splice(0, sources.length, ...distinct, ...distinctRemoteSubscriptions(distinct, currentRemote));
@@ -725,13 +745,14 @@ export function consumingSourceIds(
  * The models a plugin engine has been spending on lately, so an account metering several model
  * groups (Antigravity: Gemini vs Claude and GPT) reads the group in use rather than an idle
  * group's low quota: models of tasks running on the engine now, else the engine model with the
- * most tokens on the most recent day it was used within `recentDays`. Null when it was not used.
+ * most tokens on its latest attributable usage day within `recentDays`. Null without a signal.
  */
-export function pluginQuotaFocusModels(
+function pluginQuotaFocusModels(
   engine: Pick<PluginEngineView, 'providerId' | 'models'>,
   tasks: readonly MenubarTaskInput[],
   usage: UsageHistoryPayload | null,
   recentDays: readonly string[],
+  modelOwners: ReadonlyMap<string, string | null>,
 ): PluginQuotaModelRef[] | null {
   const catalog = new Map(engine.models.map((model) => [model.id, model]));
   const ref = (id: string): PluginQuotaModelRef => {
@@ -752,8 +773,8 @@ export function pluginQuotaFocusModels(
   const tokensByModel = new Map<string, number>();
   for (const row of usage?.modelDaily ?? []) {
     if (row.agentKind !== 'acp' || !days.has(row.day) || finite(row.tokens) <= 0) continue;
-    // Plugin engine rows carry no provider: count those of this engine's own model IDs.
-    if (row.providerId ? row.providerId !== engine.providerId : !catalog.has(row.model)) continue;
+    // Aggregated ACP rows have no provider. A shared model ID cannot identify their source.
+    if ((row.providerId || modelOwners.get(row.model)) !== engine.providerId) continue;
     if (row.day < latestDay) continue;
     if (row.day > latestDay) {
       latestDay = row.day;
@@ -1004,6 +1025,8 @@ async function collectTasks(
         const tokens = tokensBySession.get(sessionId) ?? 0;
         const rate = rates.get(model);
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
+        // Usage metadata still describes the earlier turn after an ACP model switch.
+        const routeModel = isPluginEngineKind(row?.agentKind) ? row?.model?.trim() : model;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
@@ -1017,7 +1040,7 @@ async function collectTasks(
           startedAtMs: running ? (activity?.startedAtMs ?? null) : null,
           lastActiveAtMs: activity?.lastActivityAtMs ?? info?.lastActiveAt ?? deps.nowMs,
           providerId: row?.providerId ?? null,
-          routeModel: model || null,
+          routeModel: routeModel || null,
           routeAgentKind: row?.agentKind ?? null,
         };
       }),
