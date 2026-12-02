@@ -509,6 +509,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       const loader = host.getProjectAutomationLoader();
       return {
         loadProjectSchedules: loader.loadProjectSchedules.bind(loader),
+        listGuardedConfigIds: loader.listGuardedConfigIds.bind(loader),
         // Preserve moved teammate project definitions and pause state. The regular
         // Host scheduler's admission still governs running and RPC edits.
         upsertSchedule: (...args: Parameters<typeof loader.upsertSchedule>) =>

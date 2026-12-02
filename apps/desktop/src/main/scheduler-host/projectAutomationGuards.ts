@@ -12,7 +12,10 @@
  * Shared by Desktop and Node Host via cross-process file lock + atomic write with `.bak` recovery.
  */
 import fs from 'node:fs';
+import { promises as fsp } from 'node:fs';
 import path from 'node:path';
+
+import type { Schedule, ScheduleRunner } from '@cindy/maker-scheduler';
 
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
@@ -41,8 +44,13 @@ export type ProjectGuardReadResult =
   | { status: 'ready'; pendingDelete: Set<string>; restoreBlocked: Set<string> }
   | { status: 'unreadable' };
 
+export type AllProjectGuardsReadResult =
+  | { status: 'ready'; projects: Record<string, { pendingDelete: Set<string>; restoreBlocked: Set<string> }> }
+  | { status: 'unreadable' };
+
 export interface ProjectAutomationGuardStore {
   readProject(physicalDir: string): ProjectGuardReadResult;
+  readAll(): AllProjectGuardsReadResult;
   addPendingDelete(physicalDir: string, configId: string, assertCurrent?: () => void): Promise<void>;
   addRestoreBlocked(physicalDir: string, configId: string, assertCurrent?: () => void): Promise<void>;
   clearConfig(physicalDir: string, configId: string): Promise<void>;
@@ -181,6 +189,16 @@ export function createProjectAutomationGuardStore(
           restoreBlocked: new Set(entry?.restoreBlocked),
         };
       },
+      readAll() {
+        const projects: Record<string, { pendingDelete: Set<string>; restoreBlocked: Set<string> }> = Object.create(null);
+        for (const [dir, entry] of memory.entries()) {
+          projects[dir] = {
+            pendingDelete: new Set(entry.pendingDelete),
+            restoreBlocked: new Set(entry.restoreBlocked),
+          };
+        }
+        return { status: 'ready', projects };
+      },
       async addPendingDelete(physicalDir, configId, assertCurrent) {
         assertCurrent?.();
         getOrCreate(physicalDir).pendingDelete.add(configId);
@@ -270,6 +288,18 @@ export function createProjectAutomationGuardStore(
         restoreBlocked: new Set(entry?.restoreBlocked),
       };
     },
+    readAll() {
+      const current = readGuardsFile(config.filePath());
+      if (current.status === 'unreadable') return { status: 'unreadable' };
+      const projects: Record<string, { pendingDelete: Set<string>; restoreBlocked: Set<string> }> = Object.create(null);
+      for (const [dir, entry] of Object.entries(current.projects)) {
+        projects[dir] = {
+          pendingDelete: new Set(entry.pendingDelete),
+          restoreBlocked: new Set(entry.restoreBlocked),
+        };
+      }
+      return { status: 'ready', projects };
+    },
     async addPendingDelete(physicalDir, configId, assertCurrent) {
       await mutate(physicalDir, (entry) => {
         if (entry.pendingDelete.has(configId)) return false;
@@ -319,6 +349,55 @@ export function createProjectAutomationGuardStore(
         entry.restoreBlocked.clear();
         return true;
       });
+    },
+  };
+}
+
+async function resolvePhysicalDir(workingDir: string): Promise<string> {
+  let physical: string;
+  try {
+    physical = await fsp.realpath(workingDir);
+  } catch {
+    physical = path.resolve(workingDir);
+  }
+  return process.platform === 'win32' ? physical.toLowerCase() : physical;
+}
+
+export type ProjectAutomationDispatchBlockReason = 'pending-delete' | 'restore-blocked' | 'unreadable';
+
+/**
+ * Enforces persisted project automation guards (`pendingDelete` / `restoreBlocked`) right before
+ * dispatch so a schedule whose guard was persisted before `scheduler.pause` completed (or by
+ * another process) can never fire before startup reconcile runs. Fails closed if the guard file is unreadable.
+ */
+export function withProjectAutomationGuard(
+  runner: ScheduleRunner,
+  guardStore: ProjectAutomationGuardStore,
+  onBlocked?: (
+    schedule: Schedule,
+    reason: ProjectAutomationDispatchBlockReason,
+    runId: string,
+  ) => void | Promise<void>,
+): ScheduleRunner {
+  return {
+    fire: async (schedule, ctx) => {
+      if (schedule.source === 'project' && schedule.workingDir && schedule.projectConfigId) {
+        const physicalDir = await resolvePhysicalDir(schedule.workingDir);
+        const state = guardStore.readProject(physicalDir);
+        if (state.status === 'unreadable') {
+          await onBlocked?.(schedule, 'unreadable', ctx.runId);
+          return { sessionId: '', skipped: true, resultText: 'Skipped: project automation guard state is unreadable' };
+        }
+        if (state.pendingDelete.has(schedule.projectConfigId)) {
+          await onBlocked?.(schedule, 'pending-delete', ctx.runId);
+          return { sessionId: '', skipped: true, resultText: 'Skipped: this automation is pending deletion' };
+        }
+        if (state.restoreBlocked.has(schedule.projectConfigId)) {
+          await onBlocked?.(schedule, 'restore-blocked', ctx.runId);
+          return { sessionId: '', skipped: true, resultText: 'Skipped: this automation could not be restored' };
+        }
+      }
+      return runner.fire(schedule, ctx);
     },
   };
 }

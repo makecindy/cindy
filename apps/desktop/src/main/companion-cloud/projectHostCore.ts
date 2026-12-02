@@ -62,7 +62,7 @@ export async function backupTeammateProject(ownerRoot: string, botId: string, ta
 
 type ProjectScheduler = Pick<import('@cindy/maker-scheduler').Scheduler, 'list' | 'pause' | 'resume'>;
 type AutomationLoader = Pick<import('../scheduler-host/project-automation-loader.js').ProjectAutomationLoader,
-  'loadProjectSchedules' | 'upsertSchedule' | 'blockSchedule' | 'removeSchedule'>;
+  'loadProjectSchedules' | 'upsertSchedule' | 'blockSchedule' | 'removeSchedule' | 'listGuardedConfigIds'>;
 
 async function projectSchedules(workingDir: string, scheduler: ProjectScheduler): Promise<Schedule[]> {
   return listProjectSchedulesIn(workingDir, await scheduler.list());
@@ -108,15 +108,20 @@ export function createCompanionProjectIo(ports: {
         if (missing(error)) return [];
         throw error;
       }
-      const configs = await (await ports.loader()).loadProjectSchedules(workingDir);
+      const loader = await ports.loader();
+      const configs = await loader.loadProjectSchedules(workingDir);
       if (!configs) throw new Error('AUTOMATIONS_UNREADABLE');
-      const schedules = await projectSchedules(workingDir, await ports.scheduler());
+      const [schedules, guarded] = await Promise.all([
+        projectSchedules(workingDir, await ports.scheduler()),
+        loader.listGuardedConfigIds(workingDir),
+      ]);
       return configs.map(config => {
         const matched = schedules.find(schedule => schedule.projectConfigId === config.id);
         return {
           config: config as unknown as { id: string } & Record<string, unknown>,
           paused: matched?.status === 'paused',
           scheduled: matched !== undefined,
+          blocked: guarded.has(config.id),
         };
       });
     },

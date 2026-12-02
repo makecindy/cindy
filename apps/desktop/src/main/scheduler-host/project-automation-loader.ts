@@ -16,6 +16,7 @@ import type {
 import { projectAutomationConsents, schedules, sessions } from '../localDb/schema';
 import { projectAutomationConsentToRow } from '../localDb/mapper';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
 import type { TeammateProjectState } from './ownTeammateProject';
@@ -119,11 +120,15 @@ type CachedRead =
 
 type Listener = (event: ProjectAutomationEvent) => void;
 
+// Shared across all ProjectAutomationLoader instances in this process so concurrent loaders
+// operating on the same physical project serialize strictly (with cross-process lock when guardState is configured).
+const sharedProjectMutationTails = new Map<string, Promise<void>>();
+const PROJECT_LOCK_WAIT_MS = 12_000;
+
 export class ProjectAutomationLoader {
   private readonly cache = new Map<string, { value: CachedRead; ts: number }>();
   private readonly inflight = new Map<string, Promise<CachedRead>>();
   private readonly listeners = new Set<Listener>();
-  private readonly mutationTails = new Map<string, Promise<void>>();
   private readonly guards: ProjectAutomationGuardStore;
 
   constructor(
@@ -201,6 +206,66 @@ export class ProjectAutomationLoader {
     return this.serializeProjectMutation(workingDir, () => this.reconcileUnlocked(workingDir, approvedHash));
   }
 
+  /** Config IDs currently guarded (`pendingDelete` or `restoreBlocked`) for this physical project. */
+  async listGuardedConfigIds(workingDir: string): Promise<ReadonlySet<string>> {
+    const physicalDir = await physicalWorkingDir(workingDir);
+    const state = this.guards.readProject(physicalDir);
+    if (state.status === 'unreadable') {
+      const err = new Error('Project automation guard file is unreadable');
+      (err as { code?: string }).code = 'PROJECT_AUTOMATION_GUARDS_UNREADABLE';
+      throw err;
+    }
+    return new Set([...state.pendingDelete, ...state.restoreBlocked]);
+  }
+
+  /**
+   * Pause any still-active/reactivatable schedules whose persisted guard (`pendingDelete` or
+   * `restoreBlocked`) was written before a crash/abort could pause them. Called before
+   * `scheduler.start()` so guarded rows never enter active scheduling on startup.
+   */
+  async enforcePersistedGuards(): Promise<number> {
+    const all = this.guards.readAll();
+    if (all.status === 'unreadable') {
+      this.deps.logger.warn?.('[project-automation] guard file unreadable at startup; dispatch guard stays fail-closed');
+      return 0;
+    }
+    let paused = 0;
+    for (const [physicalDir, entry] of Object.entries(all.projects)) {
+      const suppressed = new Set<string>([...entry.pendingDelete, ...entry.restoreBlocked]);
+      if (suppressed.size === 0) continue;
+      paused += await this.serializeProjectMutation(physicalDir, async () => {
+        const currentGuard = this.guards.readProject(physicalDir);
+        if (currentGuard.status !== 'ready') return 0;
+        const currentSuppressed = new Set<string>([
+          ...currentGuard.pendingDelete,
+          ...currentGuard.restoreBlocked,
+        ]);
+        if (currentSuppressed.size === 0) return 0;
+        return this.pauseGuardedSchedulesUnlocked(physicalDir, currentSuppressed);
+      });
+    }
+    return paused;
+  }
+
+  private async pauseGuardedSchedulesUnlocked(
+    workingDir: string,
+    suppressedIds: ReadonlySet<string>,
+    existing?: readonly Schedule[],
+  ): Promise<number> {
+    if (suppressedIds.size === 0) return 0;
+    const rows = existing ?? await this.projectSchedulesIn(workingDir);
+    let paused = 0;
+    for (const schedule of rows) {
+      if (!schedule.projectConfigId || !suppressedIds.has(schedule.projectConfigId)) continue;
+      if (schedule.status === 'active'
+        || (schedule.status === 'expired' && (schedule.recurring || schedule.lastFiredAt === undefined))) {
+        await this.deps.scheduler.pause(schedule.id);
+        paused += 1;
+      }
+    }
+    return paused;
+  }
+
   private async reconcileUnlocked(workingDir: string, approvedHash?: string): Promise<ReconcileResult> {
     const teammateState = await this.deps.getTeammateProjectState?.(workingDirKey(workingDir));
     // The profile is removed before its directory. A queued discovery must not
@@ -208,22 +273,6 @@ export class ProjectAutomationLoader {
     if (teammateState === 'deleted') {
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
     }
-    // Never accept a cached snapshot for an approval: the file may have changed
-    // while its confirmation was visible.
-    const read = await this.readProjectAutomations(workingDir, { force: true });
-    if (read.kind === 'migration-incomplete') {
-      return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: 'migration-incomplete' };
-    }
-    if (read.kind !== 'loaded') {
-      return {
-        workingDir,
-        inserted: 0,
-        updated: 0,
-        deleted: 0,
-        skipped: read.kind === 'missing' ? 'no-file' : 'parse-error',
-      };
-    }
-
     const physicalDir = await physicalWorkingDir(workingDir);
     const guardState = this.guards.readProject(physicalDir);
     if (guardState.status === 'unreadable') {
@@ -237,10 +286,32 @@ export class ProjectAutomationLoader {
       ...guardState.restoreBlocked,
     ]);
 
+    // Never accept a cached snapshot for an approval: the file may have changed
+    // while its confirmation was visible.
+    const read = await this.readProjectAutomations(workingDir, { force: true });
+    if (read.kind === 'migration-incomplete') {
+      if (suppressedIds.size > 0) await this.pauseGuardedSchedulesUnlocked(workingDir, suppressedIds);
+      return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: 'migration-incomplete' };
+    }
+    if (read.kind !== 'loaded') {
+      if (suppressedIds.size > 0) await this.pauseGuardedSchedulesUnlocked(workingDir, suppressedIds);
+      return {
+        workingDir,
+        inserted: 0,
+        updated: 0,
+        deleted: 0,
+        skipped: read.kind === 'missing' ? 'no-file' : 'parse-error',
+      };
+    }
+
     const lastReconciledHash = await this.getLastHash(workingDir);
     const hashChanged = lastReconciledHash !== read.configHash;
 
     const existing = await this.projectSchedulesIn(workingDir);
+    // Converge any guarded schedule that is still active (e.g. aborted after guard persist, before pause).
+    if (suppressedIds.size > 0) {
+      await this.pauseGuardedSchedulesUnlocked(workingDir, suppressedIds, existing);
+    }
     const byConfigId = new Map(
       existing
         .filter((schedule) => typeof schedule.projectConfigId === 'string')
@@ -273,12 +344,20 @@ export class ProjectAutomationLoader {
     let updated = 0;
     let deleted = 0;
 
+    const isStillGuarded = (configId: string): boolean => {
+      const latest = this.guards.readProject(physicalDir);
+      return latest.status === 'unreadable'
+        || latest.pendingDelete.has(configId)
+        || latest.restoreBlocked.has(configId);
+    };
+
     for (const config of read.schedules) {
       if (suppressedIds.has(config.id)) continue;
       const current = byConfigId.get(config.id);
       if (!current) {
         const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
         if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
+        if (isStillGuarded(config.id)) continue;
         await this.deps.scheduler.create(input);
         inserted += 1;
         continue;
@@ -289,6 +368,7 @@ export class ProjectAutomationLoader {
           const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
           await this.deps.validateSchedule(input, config);
         }
+        if (isStillGuarded(config.id)) continue;
         await this.deps.scheduler.update(
           current.id,
           scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
@@ -394,6 +474,10 @@ export class ProjectAutomationLoader {
     };
     const writtenContent = await this.writeProjectAutomationsFile(workingDir, next, options.assertCurrent);
     // The save action approves this one definition, not unrelated repository data.
+    const physicalDir = await physicalWorkingDir(workingDir);
+    const guardBefore = this.guards.readProject(physicalDir);
+    const wasGuarded = guardBefore.status === 'ready'
+      && (guardBefore.pendingDelete.has(config.id) || guardBefore.restoreBlocked.has(config.id));
     const inserted = current ? 0 : 1;
     const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
       this.deps.supportsDesktopNotification) ? 1 : 0;
@@ -401,7 +485,7 @@ export class ProjectAutomationLoader {
       options.assertCurrent?.();
       if (!current) {
         await this.deps.scheduler.create(options.paused ? { ...input, initialPaused: true } : input);
-      } else if (updated) {
+      } else if (updated || wasGuarded) {
         const updateInput = scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification);
         await this.deps.scheduler.update(
           current.id,
@@ -415,7 +499,7 @@ export class ProjectAutomationLoader {
       throw err;
     }
     // Clear any prior pending-delete or restore-blocked guard only after both file and scheduler succeed.
-    await this.guards.clearConfig(await physicalWorkingDir(workingDir), config.id);
+    await this.guards.clearConfig(physicalDir, config.id);
     this.emit({ type: 'reconciled', workingDir, inserted, updated, deleted: 0,
       isFirstTime: !current, hashChanged: true });
     return { workingDir, inserted, updated, deleted: 0, skipped: null };
@@ -559,20 +643,39 @@ export class ProjectAutomationLoader {
     });
   }
 
-  /** Keep file snapshots, validation, DB writes and deletion in the same project order. */
+  /** Keep file snapshots, validation, DB writes and deletion in the same project order across instances/processes. */
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
     const key = await physicalWorkingDir(workingDir);
-    const previous = this.mutationTails.get(key) ?? Promise.resolve();
+    const previous = sharedProjectMutationTails.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const tail = previous.then(() => gate);
-    this.mutationTails.set(key, tail);
+    sharedProjectMutationTails.set(key, tail);
     await previous;
     try {
-      return await mutation();
+      if (!this.deps.guardState) {
+        return await mutation();
+      }
+      const guardFile = this.deps.guardState.filePath();
+      const lockDir = path.dirname(guardFile);
+      const lockHash = createHash('sha256').update(key).digest('hex').slice(0, 24);
+      const lockPath = path.join(lockDir, `project-automation-${lockHash}.lock`);
+      await fs.mkdir(lockDir, { recursive: true });
+      return await withCrossProcessLock(
+        lockPath,
+        { label: 'project-automation-project', waitMs: PROJECT_LOCK_WAIT_MS },
+        async (lock) => {
+          if (!lock.held) {
+            const err = new Error('Project automation lock is busy in another process');
+            (err as { code?: string }).code = 'PROJECT_AUTOMATION_BUSY';
+            throw err;
+          }
+          return await mutation();
+        },
+      );
     } finally {
       release();
-      if (this.mutationTails.get(key) === tail) this.mutationTails.delete(key);
+      if (sharedProjectMutationTails.get(key) === tail) sharedProjectMutationTails.delete(key);
     }
   }
 

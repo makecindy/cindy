@@ -16,6 +16,7 @@ import { assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSele
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
 import { ProjectAutomationLoader } from './project-automation-loader';
+import { createProjectAutomationGuardStore, withProjectAutomationGuard } from './projectAutomationGuards';
 import type { TeammateProjectState } from './ownTeammateProject';
 import type { MakerScheduleRunner, SchedulerQueueDeps } from './runner';
 import type { ScriptScheduleRunner } from './script-runner';
@@ -180,8 +181,19 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             : promptRunner.fire(schedule, ctx);
         }),
     };
+    const guardStore = runtime.projectAutomationGuardState
+      ? createProjectAutomationGuardStore(runtime.projectAutomationGuardState)
+      : null;
     const primaryGuard = withPluginAutomationHost(baseRunner, runtime.automationAccount);
-    const runner = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
+    const wrappedPrimary = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
+    let schedulerRef: Scheduler | null = null;
+    const runner = guardStore
+      ? withProjectAutomationGuard(wrappedPrimary, guardStore, (schedule, reason, runId) => {
+          if (reason !== 'unreadable' && schedule.status === 'active') {
+            void schedulerRef?.pause(schedule.id, { exemptRunId: runId }).catch(() => {});
+          }
+        })
+      : wrappedPrimary;
 
     // 双开让位开关:同一台机器同时跑 dev + release(共用同一 userData/DB)时,
     // 给其中一个实例(通常 dev)设 XDT_SCHEDULER_PASSIVE=1 → 本实例不参与自动触发
@@ -286,6 +298,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         });
       },
     });
+    schedulerRef = scheduler;
     const loader = runtime.projectAutomations === false ? null : new ProjectAutomationLoader({
       scheduler,
       storage,
@@ -299,6 +312,14 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     // archived 兜底要 scheduler.pause/update，runner 反向持有 scheduler
     promptRunner.attachScheduler(scheduler);
     scriptRunner.attachScheduler(scheduler);
+
+    // Converge any persisted pending-delete / restore-blocked guards BEFORE scheduler.start()
+    // loads active schedules so guarded rows never enter active scheduling on restart.
+    if (loader) {
+      await loader.enforcePersistedGuards().catch((err) => {
+        deps.logger.warn?.(`[project-automation] startup guard enforcement failed (fail-closed at dispatch): ${String(err)}`);
+      });
+    }
 
     await runSchedulerStartup(startupGeneration, () => _startupGeneration, {
       create: () => scheduler,
@@ -335,7 +356,11 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
     }, runtime.automationAccount);
-    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
+    const wrappedContinuation = runtime.wrapInterruptedRunner?.(continuation) ?? continuation;
+    const guardedContinuation = runtime.projectAutomationGuardState
+      ? withProjectAutomationGuard(wrappedContinuation, createProjectAutomationGuardStore(runtime.projectAutomationGuardState))
+      : wrappedContinuation;
+    return _scheduler.resumeInterruptedRun(sessionId, guardedContinuation);
   }
 
   /** Cold-start probe for callers that own a durable deferred queue. */

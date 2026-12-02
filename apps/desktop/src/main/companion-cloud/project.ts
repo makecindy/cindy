@@ -23,6 +23,8 @@ export interface ProjectAutomationEntry {
   paused: boolean;
   /** False when the definition is present in schedules.json without a matching scheduler row yet. */
   scheduled?: boolean;
+  /** True when a local guard (`pendingDelete` or `restoreBlocked`) is still active for this id. */
+  blocked?: boolean;
 }
 
 /** Cloud value of one automation. */
@@ -165,16 +167,14 @@ export async function applyProjectAutomations(input: {
   input.assertCurrent();
   const current = new Map((await io.automations(workingDir)).map(entry => [entry.config.id, entry]));
   async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreIssue) {
-    // The former local definition may still be active from before a hand-over, or absent from
-    // the scheduler table (where project reconcile would otherwise import it as active).
-    // Keep the local definition for repair and block/pause it until a valid definition or user action clears it.
+    // The former local definition may still be active from before a hand-over, absent from
+    // the scheduler table, or temporarily missing from schedules.json while an old scheduler row
+    // lingers. Always record the block for a valid id and pause any matching row by physical dir + id.
     input.assertCurrent();
-    if (here) {
-      if (io.blockAutomation) {
-        await io.blockAutomation(workingDir, id, input.assertCurrent);
-      } else if (here.scheduled !== false && !here.paused) {
-        await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
-      }
+    if (io.blockAutomation) {
+      await io.blockAutomation(workingDir, id, input.assertCurrent);
+    } else if (here && here.scheduled !== false && !here.paused) {
+      await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
     }
     unrestored.set(id, reason);
   }
@@ -200,7 +200,7 @@ export async function applyProjectAutomations(input: {
     const foreignCheck = typeof hook?.command === 'string' && !!hook.command.trim() && arrived.originDeviceId !== input.selfDeviceId;
     const paused = arrived.paused || foreignCheck;
     const hasSchedule = here !== undefined && here.scheduled !== false;
-    const needsUpsert = !here || !hasSchedule || canonicalJson(here.config) !== canonicalJson(config);
+    const needsUpsert = !here || !hasSchedule || here.blocked === true || canonicalJson(here.config) !== canonicalJson(config);
     // Safe direction first: if an existing automation must be paused, pause it BEFORE updating its
     // definition so an interruption never leaves the updated definition running.
     if (paused && hasSchedule && !here.paused) {
