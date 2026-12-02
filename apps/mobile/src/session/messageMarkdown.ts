@@ -354,6 +354,7 @@ export function parseMobileMarkdownDocument(
   let listHtmlIndent: number | undefined;
   let listQuoteSeed: { content: string; column: number; ownsBlockComment: boolean; hasLiteral: boolean } | undefined;
   let listReferenceFence: { column: number; fence: ParsedOpeningCodeFence | '$$' } | undefined;
+  let codeReferenceListColumn: number | undefined;
   let listReferenceCodeColumn: number | undefined;
   let closedListChild: { nextLine: number; column: number } | undefined;
   let rootHtmlBlockStart = -1;
@@ -403,7 +404,7 @@ export function parseMobileMarkdownDocument(
   const advanceReferenceCommentState = (line: string, inComment: boolean, initialEnd?: RegExp) => {
     if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
     const scan = blankReferenceCodeSpans(line);
-    const rawSpans = markdownReferenceLiteralSpans(blankEscapedAngles(scan), inComment, initialEnd, false);
+    const rawSpans = markdownReferenceLiteralSpans(blankEscapedAngles(scan), inComment, initialEnd, false, undefined, line);
     if (!rawSpans.length) return advanceHtmlCommentState(scan, inComment, true);
     const parts: string[] = [];
     let cursor = 0;
@@ -519,6 +520,7 @@ export function parseMobileMarkdownDocument(
         if (indent - column <= 3 && (fence === '$$' ? line.trim() === '$$' : isClosingCodeFence(line, fence))) {
           flushParagraph(index + 1);
           listReferenceFence = undefined;
+          closedListChild = { nextLine: index + 1, column };
         }
         continue;
       }
@@ -542,8 +544,15 @@ export function parseMobileMarkdownDocument(
           code.start,
           index + 1,
         );
+        const column = codeReferenceListColumn;
+        const relativeIndent = column === undefined ? -1 : leadingIndentColumns(line) - column;
+        if (column !== undefined && relativeIndent >= 0 && relativeIndent <= 3) {
+          closedListChild = { nextLine: index + 1, column };
+        }
         code = null;
-        if (!inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) checkpoints.push({
+        codeReferenceListColumn = undefined;
+        // Do not resume from a checkpoint that would lose the list-child boundary.
+        if (closedListChild?.nextLine !== index + 1 && !inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) checkpoints.push({
           charOffset: lineEndOffset(index),
           lineIndex: lineNumber(index + 1),
           blockCount: blockNumber(),
@@ -604,6 +613,10 @@ export function parseMobileMarkdownDocument(
 
     const fence = parseOpeningCodeFence(line);
     if (fence) {
+      if (hasReferenceContext && fence.markerLength >= 3 && !inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) {
+        const indent = leadingIndentColumns(line);
+        codeReferenceListColumn = referenceListColumns.filter(column => column <= indent && indent - column <= 3).at(-1);
+      }
       advanceReferenceHtmlAcrossFence(line);
       flushParagraph(index);
       code = {
@@ -682,13 +695,21 @@ export function parseMobileMarkdownDocument(
       continue;
     }
     const lineStartsInComment = inHtmlComment;
+    const afterClosedChild = closedListChild?.nextLine === index ? closedListChild : undefined;
+    if (afterClosedChild && paragraph.length && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock) {
+      const relative = stripReferenceListIndent(line, afterClosedChild.column);
+      // The renderer may still have the continuation heading buffered as prose.
+      // Only split it when the upcoming literal block needs its own scope.
+      if (relative !== undefined && (leadingIndentColumns(relative) >= 4 || startsReferenceHtmlBlock(relative, true))) {
+        flushParagraph(index);
+      }
+    }
     // The existing renderer keeps plain indented code in a paragraph. Work
     // out its reference scope before a literal "<!--" can open a comment.
     let isIndentedReferenceCodeLine = inListReferenceCode;
     if (!isIndentedReferenceCodeLine && hasReferenceContext && paragraphIndentedCodeLines === paragraph.length
       && index !== containerParagraphEnd && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock) {
       const indent = leadingIndentColumns(line);
-      const afterClosedChild = closedListChild?.nextLine === index ? closedListChild : undefined;
       const owner = afterClosedChild && indent >= afterClosedChild.column
         ? afterClosedChild.column : referenceListColumns.filter(column => column <= indent).at(-1);
       // Less indentation than a wide marker's content column can still
@@ -711,6 +732,7 @@ export function parseMobileMarkdownDocument(
         htmlLine = ' '.repeat(Math.min(4, indent - owner)) + line.trimStart();
       }
       const followsOpenListItem = owner !== undefined && owner === referenceListColumns.at(-1)
+        && afterClosedChild?.column !== owner
         && index > 0 && Boolean(lines[index - 1].trim()) && blocks.at(-1)?.type === 'list_item';
       rawHtmlEnd = referenceRawHtmlEnd(htmlLine);
       const startsBlock = (paragraph.length === 0 && !followsOpenListItem) || (owner === undefined && index === rootHtmlBlockStart);
@@ -949,6 +971,14 @@ export function parseMobileMarkdownDocument(
     // Indented lines cannot start a code block in an open prose paragraph.
     if (isIndentedReferenceCodeLine) paragraphIndentedCodeLines++;
     paragraph.push(line);
+    if (hasReferenceContext && !isIndentedReferenceCodeLine && !lineStartsInComment && !inHtmlComment
+      && !insideReferenceHtml && !referenceHtmlEnd && !referenceHtmlBlock && line.includes('#')) {
+      const indent = leadingIndentColumns(line);
+      const owner = referenceListColumns.filter(column => column <= indent && indent - column <= 3).at(-1);
+      if (owner !== undefined && REFERENCE_ATX_BOUNDARY.test(stripReferenceListIndent(line, owner) ?? '')) {
+        closedListChild = { nextLine: index + 1, column: owner };
+      }
+    }
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.
     if (closesLiteralHtml || endsAtReferenceBlock) flushParagraph(index + 1, closesLiteralHtml);
@@ -1847,7 +1877,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
         const body = source.slice(referenceStart);
         const runs = referenceStart === 0 && source === input ? getCodeSpanEnds() : markdownCodeSpanEnds(body);
         const probe = blankEscapedAngles(blankReferenceCodeSpans(body, runs));
-        literalSpans = markdownReferenceLiteralSpans(probe, referenceStart === 0 && referenceStartsInsideComment, referenceStart === 0 ? referenceRawEnd : undefined, true, rawElementBlockInitialIndent)
+        literalSpans = markdownReferenceLiteralSpans(probe, referenceStart === 0 && referenceStartsInsideComment, referenceStart === 0 ? referenceRawEnd : undefined, true, rawElementBlockInitialIndent, body)
           .map(([start, end]) => [start + referenceStart, end + referenceStart]);
         // The legacy code renderer may tokenize an inner, shorter backtick
         // run. Reference eligibility follows the actual equal-length span.

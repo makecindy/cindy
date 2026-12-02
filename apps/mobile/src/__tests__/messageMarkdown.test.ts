@@ -3078,6 +3078,32 @@ describe('root reference links and images', () => {
     expect(full.ranges.at(-1)).toEqual({ startLine: 2, endLineExclusive: 3 });
     expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(parseMobileMarkdown(source));
   });
+  // Production regression for #11411: complete list children and angle URI
+  // autolinks must not expose reference links/images inside literal content.
+  it.each([
+    ['continuation heading', '- item\n  # [heading][s]\n      ![hidden][s]', ['heading']],
+    ['continuation fence', '- item\n  ```\n  fence\n  ```\n      [hidden][s]', []],
+    ['marker-line fence', '- ```\n  fence\n  ```\n      [hidden][s]', []],
+    ['HTML after a list heading', '- # heading\n  <span>\n  [hidden][s]\n  </span>', []],
+    ['HTML in open list prose', '- item\n  <span>\n  [visible][s]\n  </span>', ['visible']],
+    ['ordinary indented list prose', '- item\n  continued\n      [visible][s]', ['visible']],
+    ['unsupported angle URI', '<mailto:a[hidden][s]@example.com>', []],
+    ['angle URI with literal backticks', '<mailto:a[hidden][s]`x`@example.com>', []],
+    ['malformed angle URI', '<mailto:a [visible][s]@example.com>', ['visible']],
+  ] as const)('preserves the reference boundary after %s', (_name, body, expected) => {
+    const source = body + '\n\n[after][s]\n\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source);
+    const references = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.flatMap(inline =>
+      inline.type === 'link' ? [inline.text] : inline.type === 'image' ? [inline.alt] : []) : []);
+    expect(references).toEqual([...expected, 'after']);
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
+      const fresh = parseMobileMarkdownDocument(previous.source);
+      expect(previous.blocks).toEqual(fresh.blocks);
+      expect(previous.ranges).toEqual(fresh.ranges);
+    }
+  });
   it.each(['prefix ``a ` [hidden][s]``', 'prefix ```a `` ![hidden][s]```'])('keeps reference syntax inside multi-backtick code literal: %s', code => {
     const source = code + ' [after][s]\n\n[s]: https://example.com/';
     const full = parseMobileMarkdownDocument(source);

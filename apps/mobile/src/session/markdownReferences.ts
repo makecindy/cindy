@@ -10,16 +10,18 @@ const REFERENCE_HTML_TAG_RE =
   /(?:<[A-Za-z][A-Za-z0-9-]*(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*(?:\r?\n[ \t]*)?=[ \t]*(?:\r?\n[ \t]*)?(?:"[^"]*"|'[^']*'|[^ \t\r\n"'=<>\x60]+))?)*[ \t]*(?:\r?\n[ \t]*)?\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*(?:\r?\n[ \t]*)?>)/;
 
 const RAW_MARKUP_OPENER = /<!--|<!\[CDATA\[|<\?|<![A-Za-z]|<(script|pre|style|textarea)(?=[\s>]|$)/;
+// An unsupported URI still consumes its complete CommonMark autolink syntax.
+const REFERENCE_AUTOLINK_OPENER = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:/;
 // Any of the four exact end tags terminates a CommonMark type-1 HTML block.
 export const RAW_HTML_BLOCK_END_RE = /<\/(?:script|pre|style|textarea)>/i;
 
 /** Literal markup spans, in source order; code/escaped angles are blanked by the caller. */
-export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp, protectComments = true, rawElementBlockInitialIndent?: number): Array<[number, number]> {
+export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp, protectComments = true, rawElementBlockInitialIndent?: number, original = input): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   if (!initialEnd && !inComment && !input.includes('<')) return spans;
   // Scan raw openers and complete tags in source order. A tag consumes its
   // attributes together, so markup-looking text in a value never opens raw data.
-  const opening = new RegExp(`${RAW_MARKUP_OPENER.source}|(${REFERENCE_HTML_TAG_RE.source})`, 'gi');
+  const opening = new RegExp(`${RAW_MARKUP_OPENER.source}|(${REFERENCE_HTML_TAG_RE.source})|(${REFERENCE_AUTOLINK_OPENER.source})`, 'gi');
   if (initialEnd || inComment) {
     const close = (initialEnd ?? /-->/).exec(input);
     const end = close ? close.index + close[0].length : input.length;
@@ -27,12 +29,24 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
     opening.lastIndex = end;
   }
   let inlineTag: RegExp | undefined;
+  let autolinkTail: RegExp | undefined;
   let match: RegExpExecArray | null;
   while ((match = opening.exec(input))) {
     // Raw element names are case-insensitive, but CDATA's marker is exact.
     if (match[0].startsWith('<![') && match[0] !== '<![CDATA[') continue;
     if (match[2]) {
       spans.push([match.index, opening.lastIndex]);
+      continue;
+    }
+    if (match[3]) {
+      // The opening < was not escaped or inside code. Backticks inside the
+      // URI itself are not code delimiters, so validate its unblanked tail.
+      autolinkTail ??= /[^<>\x00-\x20\x7f]*>/y;
+      autolinkTail.lastIndex = opening.lastIndex;
+      if (autolinkTail.test(original)) {
+        spans.push([match.index, autolinkTail.lastIndex]);
+        opening.lastIndex = autolinkTail.lastIndex;
+      }
       continue;
     }
     const preceding = input.slice(Math.max(0, match.index - 4), match.index);
