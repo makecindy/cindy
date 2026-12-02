@@ -43,6 +43,24 @@ describe('splitLocalLineSuffix', () => {
       href: 'https://example.com/a.ts:42',
     });
   });
+
+  // 行号锚点回归(桌面端对齐移动端 #13617 / #13623):模型常写 `[x](/abs/a.md#L25-L36)`,
+  // 旧逻辑把 `#L25-L36` 当成文件名一部分,点击提示「无法找到或访问文件」。
+  // 生产入口：splitLocalLineSuffix / classifyMarkdownLinkTarget 返回的 href 与 line 决定点击时
+  // 查找哪个文件、跳到哪一行。最小失败输入：'/repo/SKILL.md#L25-L36'。tier：unit(纯函数)。
+  it.each([
+    ['apps/desktop/src/App.tsx#L42', { href: 'apps/desktop/src/App.tsx', line: 42 }],
+    ['/repo/.claude/skills/x/SKILL.md#L25-L36', { href: '/repo/.claude/skills/x/SKILL.md', line: 25 }],
+    ['file:///repo/a.ts#L3', { href: 'file:///repo/a.ts', line: 3 }],
+    ['/repo/a.ts#L36-L25', { href: '/repo/a.ts#L36-L25' }],
+    ['/repo/a.md#section', { href: '/repo/a.md#section' }],
+  ])('parses GitHub-style line anchor %s', (input, expected) => {
+    expect(splitLocalLineSuffix(input)).toEqual(expected);
+  });
+
+  it('keeps # literal when fragments are disallowed', () => {
+    expect(splitLocalLineSuffix('/repo/a.md#L3', false)).toEqual({ href: '/repo/a.md#L3' });
+  });
 });
 
 describe('looksLikeBareFileReference', () => {
@@ -55,6 +73,18 @@ describe('looksLikeBareFileReference', () => {
 });
 
 describe('classifyMarkdownLinkTarget', () => {
+  it('opens explicit links with #L anchors at the start line, but not decoded xdt-file names', () => {
+    expect(classifyMarkdownLinkTarget('/repo/SKILL.md#L25-L36')).toMatchObject({
+      kind: 'local-candidate',
+      href: '/repo/SKILL.md',
+      line: 25,
+    });
+    // xdt-file 解码后的 `#` 是文件名里编码过的字面字符(#7618),不得被当成锚点拆掉。
+    const managed = classifyMarkdownLinkTarget('xdt-file:///repo/a.md%23L3');
+    expect(managed).toMatchObject({ href: '/repo/a.md#L3' });
+    expect(managed).not.toHaveProperty('line');
+  });
+
   it('keeps supported external links clickable', () => {
     expect(classifyMarkdownLinkTarget('https://example.com/docs')).toEqual({
       kind: 'external',
