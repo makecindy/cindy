@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
+import { createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
 import { DeviceLinkClient, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingTransport, buildAgentNetSharingInvitation,
   parseAgentNetSharingInvitation,
@@ -855,6 +856,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
             guestSubject: route.v === 3 ? 'guest:' + business(state, route).options.signer.identity.signingKey : agentNetSharingSubject(getCurrentUserId()!, getActiveAuthRealm(), route.region) } });
         state.leases.add(lease);
       }
+      const diagnostic = createAgentNetSharingDiagnostics({ ...route, role: route.memberId ? 'guest' : 'host' });
       scoped = new DeviceLinkClient({ ...target.options, scopedPeersOnly: true, frameAuth: undefined, directRuntime: undefined,
         getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net' + (lease ? '/guest' : '') + '/ws',
         transportAllowed: () => { try { guard(); return true; } catch { return false; } },
@@ -862,28 +864,58 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
         createWebSocket: async () => {
           guard();
           let api = member;
-          if (lease && identity) {
-            const delegation = await lease.acquire(); guard();
-            api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
-              createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
+          let startedAt = Date.now();
+          let stage: 'acquire' | 'connect' = lease ? 'acquire' : 'connect';
+          diagnostic({ stage, outcome: 'started' });
+          try {
+            if (lease && identity) {
+              const delegation = await lease.acquire(); guard();
+              diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt });
+              api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
+                createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
+            }
+            if (!api) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
+            stage = 'connect'; startedAt = Date.now();
+          } catch (error) {
+            diagnostic({ stage, outcome: 'failed', error, startedAt }); throw error;
           }
-          if (!api) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
-          const socket = await openScopedAgentNetAppSocket(api, guard); guard();
-          const live = { api, socket }; state.sockets.set(key, live);
+          // The callback exists before open; its lease snapshot belongs to that
+          // exact network connection, including a replacement not yet committed.
+          const live = { api };
+          let socket: Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+          try { socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, serverReason, _localReason, grant) => {
+            diagnostic({ stage: 'relay-close', outcome: 'closed', grant, closeCode, serverReason });
+          }); guard(); }
+          catch (error) { diagnostic({ stage, outcome: 'failed', error, grant: api.delegation, startedAt }); throw error; }
+          diagnostic({ stage, outcome: 'ok', grant: api.delegation, startedAt });
+          state.sockets.set(key, Object.assign(live, { socket }));
           let renewal: ReturnType<typeof setTimeout> | undefined, ended = false;
           const schedule = (retry = false) => {
             if (ended || !lease || !identity || !live.api.delegation) return;
             renewal = setTimeout(() => { void renew(); }, retry ? 5000 : Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000)); renewal.unref();
           };
           const renew = async () => {
+            let startedAt = Date.now(), grant = live.api.delegation;
+            let stage: 'renew' | 'replace' = 'renew';
             try {
               guard(); if (ended || state.sockets.get(key) !== live || !lease || !identity) return;
+              diagnostic({ stage, outcome: 'started', grant: live.api.delegation });
               const delegation = await lease.acquire(); guard(); if (ended || state.sockets.get(key) !== live) return;
+              grant = delegation;
+              diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt });
+              stage = 'replace'; startedAt = Date.now();
               const next = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, live.api.transport);
-              await socket.replaceClient(next); guard(); live.api = next; schedule();
-            } catch { if (!ended && state.sockets.get(key) === live) schedule(true); }
+              await socket.replaceClient(next); guard(); live.api = next;
+              diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt }); schedule();
+            } catch (error) { if (!ended && state.sockets.get(key) === live) {
+              diagnostic({ stage, outcome: 'failed', grant, activeGrant: stage === 'replace' ? live.api.delegation : undefined,
+                error, startedAt, retryMs: 5000 }); schedule(true);
+            } }
           };
-          schedule(); socket.once('close', () => { ended = true; if (renewal) clearTimeout(renewal); });
+          schedule(); socket.once('close', (closeCode: number) => {
+            diagnostic({ stage: 'close', outcome: 'closed', grant: live.api.delegation, closeCode });
+            ended = true; if (renewal) clearTimeout(renewal);
+          });
           return socket;
         } });
       if (lease) leaseOf.set(scoped, lease);

@@ -4,16 +4,18 @@
  * 最小失败输入：两个实例从同一旧 seed 初始化；错账号旧证书；损坏 V2 私钥。tier：unit，现有宿主边界注入。
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { AgentNetWorkerSocket, type AgentNetAppSocket } from '@cindy/agent-net';
 import { DeviceLinkRegistrationRemovedError, providerShareHostPeer } from '@cindy/device-link';
-import { generateIdentity, issueCertificate, publicBytes } from '@cindy/agent-net-relay';
+import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, publicBytes } from '@cindy/agent-net-relay';
+import { MAX_GRANT_LIFETIME_MS, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 const state = vi.hoisted(() => ({ owner: 'membership-a', pending: false, enabled: true, onlyEncrypted: false, secrets: null as any, writes: [] as any[],
-  official: false, officialBase: 'https://agent-net.example.test', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit' }));
+  official: false, officialBase: 'https://agent-net.example.test', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit', diagnostics: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostics, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { getAppPath: () => '/unit-only-app' } }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.owner, getDeviceId: () => 'device-a' }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.owner, isAppSessionBoundaryPending: () => state.pending }));
@@ -37,6 +39,7 @@ import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLega
   isAgentNetActive, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
   setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
+import { installAgentNetSharingPolicy } from '../agentNetSharingPolicy.js';
 import { AGENT_NET_UDP_PORT_ENV, resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery.js';
 import { projectAgentNetDevice, readCurrentDeviceDirectory } from '../agentNetDeviceDirectory.js';
 
@@ -177,9 +180,66 @@ it('reports a removal instead of opening a connection every computer of the acco
 });
 const relayId = '11111111-1111-4111-8111-111111111111';
 beforeEach(() => { state.owner = 'membership-a'; state.pending = false; state.enabled = true; state.onlyEncrypted = false; state.writes = [];
+  state.diagnostics.mockClear();
   state.official = false; state.officialBase = 'https://agent-net.example.test'; state.officialApi = null; state.officialEnsure.mockReset(); state.relayCredential = 'unit';
   resetPeerOfficialStunCacheForTest(); delete process.env[AGENT_NET_UDP_PORT_ENV]; });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); resetPeerOfficialStunCacheForTest(); delete process.env[AGENT_NET_UDP_PORT_ENV]; });
+// Reported 4410: guest logs alone cannot distinguish denied membership from
+// failed signing/commit. Unit, real Main approver/policy; worker and HTTP replaced.
+// Minimal input: one authenticated CSR, then allow, deny/throw before issuance,
+// or fail the commit (even with an authorization-looking code). No host accumulator:
+// each coalesced request reports its actual phase, without invented retry totals.
+it.each(['issued', 'denied', 'auth-failed', 'issue-denied', 'failed', 'network', 'timeout'] as const)('diagnoses host authorization and grant issuance (%s)', async outcome => {
+  const host = generateIdentity('PRIVATE_HOST'), guest = generateIdentity('PRIVATE_GUEST');
+  const { bootstrap } = createPrivateNetwork('Unit sharing diagnostics', host);
+  const api = new AgentNetClient('https://unit.example.test', host, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: outboundFetch });
+  const requestedAt = Date.now();
+  const request: DelegationRequest = { id: randomUUID(), kind: 'shared-task', resourceId: 'PRIVATE_RESOURCE',
+    networkId: bootstrap.networkId, hostDeviceId: host.deviceId, guestDeviceId: guest.deviceId,
+    guestSigningKey: guest.signingKey, guestTransportKey: guest.transportKey,
+    requestedAt, expiresAt: requestedAt + MAX_GRANT_LIFETIME_MS,
+    scope: { memberId: 'PRIVATE_MEMBER', memberVersion: 2, guestSubject: 'PRIVATE_ACCOUNT' } };
+  const grant = createDelegation(host, bootstrap.ownerCertificate, { ...request, guest, id: request.id });
+  const commit = vi.spyOn(api, 'acceptDelegationRequest');
+  if (outcome === 'network') vi.mocked(outboundFetch).mockRejectedValue(new TypeError('PRIVATE_URL'));
+  else if (outcome === 'timeout') vi.mocked(outboundFetch).mockImplementation(async (_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new DOMException('PRIVATE_URL', 'AbortError')), { once: true });
+  }));
+  else if (outcome === 'failed') commit.mockRejectedValue(new TypeError('PRIVATE_URL', { cause: { code: 'ECONNRESET' } }));
+  else if (outcome === 'issue-denied') commit.mockRejectedValue(new Error('SHARING_AUTHORIZATION_DENIED'));
+  else commit.mockResolvedValue(grant);
+  const uninstall = installAgentNetSharingPolicy(async () => {
+    if (outcome === 'auth-failed') throw new Error('SHARING_AUTHORIZATION_FAILED');
+    return outcome !== 'denied';
+  });
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+  const socket = Object.assign(new EventEmitter(), { close: vi.fn() });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValue(socket as unknown as AgentNetWorkerSocket);
+  vi.useFakeTimers();
+  try {
+    const closed = vi.fn();
+    await openScopedAgentNetAppSocket(api, () => {}, closed);
+    open.mock.calls[0][0].onRelayClosed!(4410, 'access unavailable');
+    expect(closed).toHaveBeenCalledWith(4410, 'access unavailable');
+    open.mock.calls[0][0].onDelegationRequests!([request]);
+    await vi.advanceTimersByTimeAsync(outcome === 'timeout' ? 21_000 : 1000);
+    const records = state.diagnostics.mock.calls.map(([line]) => String(line))
+      .filter(line => line.startsWith('agent-net sharing diagnostic ')).map(line => JSON.parse(line.slice('agent-net sharing diagnostic '.length)));
+    expect(records).toContainEqual(expect.objectContaining({ stage: 'authorize', outcome: outcome === 'denied' ? 'denied' : outcome === 'auth-failed' ? 'failed' : 'ok', memberVersion: 2 }));
+    if (outcome === 'denied' || outcome === 'auth-failed') {
+      expect(records.filter(row => row.stage === 'issue')).toEqual([]);
+      expect(commit).not.toHaveBeenCalled();
+    } else expect(records).toContainEqual(expect.objectContaining({ stage: 'issue', outcome: outcome === 'issued' ? 'ok' : 'failed',
+      ...(outcome === 'failed' ? { code: 'ECONNRESET' } : outcome === 'network' ? { code: 'AGENT_NET_NETWORK_ERROR' }
+        : outcome === 'timeout' ? { code: 'AGENT_NET_REQUEST_TIMEOUT' } : outcome === 'issue-denied' ? { code: 'SHARING_AUTHORIZATION_DENIED' } : {}) }));
+    expect(records.some(row => 'failures' in row || 'suppressed' in row)).toBe(false);
+    expect(JSON.stringify(records)).not.toContain('PRIVATE_');
+    expect(JSON.stringify(records)).not.toContain(request.id);
+    expect(new Set(records.map(row => row.request)).size).toBe(1);
+  } finally { socket.close(); uninstall(); vi.mocked(outboundFetch).mockReset(); }
+});
 // A still-valid cached certificate skips enrollment, so a failed first relay connection must also reveal confirmed removal.
 it.each([true, false])('routes confirmed removal on a cached desktop identity (encrypted only=%s)', async (onlyEncrypted) => {
   state.official = true;

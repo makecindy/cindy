@@ -4,7 +4,7 @@ import { createPrivateKey, randomUUID } from 'node:crypto';
 import { app } from 'electron';
 import { currentLinkTraffic } from './linkTraffic.desktop.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
-import { AgentNetWorkerSocket, type AgentNetAppSocket, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
+import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOptions, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
 import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
@@ -20,6 +20,7 @@ import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAg
 import { acceptTransportStatement } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
 import { authorizeAgentNetSharingRequest, prepareAgentNetSharingPrimary } from './agentNetSharingPolicy.js';
+import { createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
 import { createLogger } from '../logger';
 import { AgentNetMembership } from '@cindy/agent-net';
 import { isMobilePlatform } from './controllerPlatform.js';
@@ -191,6 +192,30 @@ export function agentNetDeviceAccepted(deviceId: string): boolean {
 }
 /** 资源专用连接（openScopedAgentNetAppSocket）：受邀者凭证上的连接，或本机在另一个网络上的分享资源。 */
 const scopedSockets = new Set<AgentNetAppSocket>();
+function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => void) {
+  return createDelegationApprover(api, assertCurrent, async request => {
+    const diagnostic = createAgentNetSharingDiagnostics({ ...request, role: 'host' });
+    const context = { requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion };
+    const startedAt = Date.now();
+    diagnostic({ ...context, stage: 'authorize', outcome: 'started' });
+    try {
+      const allowed = await authorizeAgentNetSharingRequest(request);
+      diagnostic({ ...context, stage: 'authorize', outcome: allowed ? 'ok' : 'denied', startedAt });
+      return allowed;
+    } catch (error) {
+      diagnostic({ ...context, stage: 'authorize', outcome: 'failed', error, startedAt }); throw error;
+    }
+  }, (_code, request, error, phase) => {
+    // Authorization already reports its own denial/error. Error names cannot
+    // identify the failed phase: a commit may reject with the same code.
+    if (phase !== 'issue') return;
+    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'failed',
+      requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion, error });
+  }, (request, delegation) => {
+    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'ok', grant: delegation,
+      requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion });
+  });
+}
 /**
  * 跨账号对端的会话该用哪条连接：它在 Device Link 那边登记的那条（agentNetSharing.ts 的 installRoute），
  * 会话只出现在原来分享帧会走的地方。'primary' 是主连接；null 是不用会话（停用、已退出、没登记）。
@@ -713,7 +738,8 @@ function agentNetNative(): { binding: string } | undefined {
 }
 /** Resource-only sockets do not replace the main topology/presence connection.
  * DeviceLink's routing owner closes them on resource/account disposal. */
-export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCurrent: () => void): Promise<AgentNetAppSocket> {
+export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCurrent: () => void,
+  onRelayClosed?: AgentNetSocketOptions['onRelayClosed']): Promise<AgentNetAppSocket> {
   assertCurrent();
   const module = await loadCore(); assertCurrent();
   let primaryStun: string | null = lastUdpServer.get(api.base) ?? null;
@@ -770,7 +796,7 @@ export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCur
     path.join(app.getAppPath(), 'resources', 'agent-net', 'node-worker.mjs'),
     path.join(app.getAppPath(), '..', '..', 'packages', 'agent-net', 'dist', 'node-worker.mjs')].find(file => fs.existsSync(file));
   if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
-  const approver = api.delegation ? null : createDelegationApprover(api, assertCurrent, authorizeAgentNetSharingRequest);
+  const approver = api.delegation ? null : sharingDelegationApprover(api, assertCurrent);
   const connectedAt = new Map<string, number>();
   try {
     const socket = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent, module, log: agentNetLog,
@@ -778,7 +804,7 @@ export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCur
       ...(relayUdpServer ? { relayUdpServer } : {}),
       ...(isOfficialBase ? { webrtcRuntime: desktopAgentNetRtcRuntime, webrtcRole: 'responder' as const } : {}),
       observeUdpTraffic: read => currentLinkTraffic().track('agent-net', read), native: agentNetNative(),
-      userId: authManager.getCurrentUserId() ?? '', scoped: true,
+      userId: authManager.getCurrentUserId() ?? '', scoped: true, onRelayClosed,
       onDelegationRequests: requests => approver?.update(requests),
       onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); } });
     try { assertCurrent(); } catch (error) { socket.close(); throw error; }
@@ -882,7 +908,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     path.join(app.getAppPath(), 'resources', 'agent-net', 'node-worker.mjs'),
     path.join(app.getAppPath(), '..', '..', 'packages', 'agent-net', 'dist', 'node-worker.mjs')].find((file) => fs.existsSync(file));
   if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
-  let approver = createDelegationApprover(api, assertOwner, authorizeAgentNetSharingRequest);
+  let approver = sharingDelegationApprover(api, assertOwner);
   // 每次和对端换上一条连接都会报一次路径（之前的连接带着它的会话一起关了），断开时报 null。
   const connectedAt = new Map<string, number>();
   const notifyCovered = new Set<string>();
@@ -974,7 +1000,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
         assertOwner(); if (current !== socket) return;
         if (next.certificate.signature !== activeCertificate) {
           await socket.replaceClient(next);
-          approver.close(); approver = createDelegationApprover(next, assertOwner, authorizeAgentNetSharingRequest);
+          approver.close(); approver = sharingDelegationApprover(next, assertOwner);
           activeCertificate = next.certificate.signature;
         }
         scheduleRenewal(next.certificate.expiresAt);
