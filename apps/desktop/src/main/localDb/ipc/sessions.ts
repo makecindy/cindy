@@ -51,7 +51,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { ipcMain, app, BrowserWindow } from 'electron';
-import { eq, ne, and, desc, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { eq, ne, and, or, desc, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 
 import {
   clearPiSubagentDeletedTombstone,
@@ -65,7 +65,7 @@ import { getDbClient } from '../client/current';
 import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { SessionsSetTerminalStatusResult } from '../client/tx/types';
-import { sessions, messages, orcaTeams } from '../schema';
+import { sessions, messages, orcaTeams, sessionTaskTags, taskTags } from '../schema';
 import { clearSessionAttention } from '../../appBadgeService';
 import {
   selectOrdinarySessionListRows,
@@ -1157,7 +1157,7 @@ export async function persistSessionTitleIfStillDraft(
     return !!current && current.title === cleanTitle;
   }
 
-  const setObj = sessionPatchToRow({ title: cleanTitle }, { bumpUpdatedAt: false });
+  const setObj = sessionPatchToRow({ title: cleanTitle, titleSource: 'auto' }, { bumpUpdatedAt: false });
   await db
     .update(sessions)
     .set(setObj)
@@ -1940,6 +1940,9 @@ export async function updateSessionInDb(
     const setObj = sessionPatchToRow(rowPatch as Parameters<typeof sessionPatchToRow>[0], {
       bumpUpdatedAt: !isSettingsOnly,
     });
+    if (typeof p.title === 'string') {
+      setObj.titleSource = 'user';
+    }
     if (p.clearedAt !== undefined) {
       setObj.summary = null;
       setObj.listPreview = null;
@@ -2330,6 +2333,9 @@ export async function patchSessionMetaInDb(
         ? { archivedAt: options.archivedAt }
         : {}),
   });
+  if (patch.title !== undefined) {
+    setObj.titleSource = 'user';
+  }
   // 控制端远程改名走这条,与本机改名同口径(同样先记号后写库)。
   checkArchiveNotBusy();
   if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());
@@ -2482,6 +2488,103 @@ export interface RenameSessionMetaItem {
   newTitle: string;
   workingDir: string | null;
   updatedAt: string;
+}
+
+export type AutoRenameSessionTitleSkipReason = 'tagged' | 'user_customized' | 'not_active';
+
+export type AutoRenameSessionTitleResult =
+  | {
+      ok: true;
+      sessionId: string;
+      title: string;
+      skipped: boolean;
+      skipReason?: AutoRenameSessionTitleSkipReason;
+    }
+  | {
+      ok: false;
+      errorCode: 'NOT_FOUND';
+      message: string;
+    };
+
+/**
+ * 宿主级自动改名守门（`set_current_session_title({ mode: 'auto' })` 统一入口）。
+ *
+ * 使用单条 SQLite 条件 UPDATE 原子守门，不依赖调用方提前查标签或标题来源：
+ * - 非活跃任务（已归档/已删除）跳过；
+ * - 标题已由用户手动修改（`title_source = 'user'`）跳过；
+ * - 任务已打有效标签（`session_task_tags` JOIN `task_tags`）跳过。
+ * 通过守门后写入 `title_source = 'auto'`，不触发 `noteUserTitleWritten`。
+ */
+export async function autoRenameSessionTitleInDb(
+  sessionId: string,
+  title: string,
+): Promise<AutoRenameSessionTitleResult> {
+  const ownerScope = captureOwnerScope();
+  const cleanTitle = title.trim().replace(/\s+/g, ' ');
+  const db = getDbClient().drizzle;
+
+  const [updated] = await db
+    .update(sessions)
+    .set({ title: cleanTitle, titleSource: 'auto' })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        eq(sessions.status, 'active'),
+        or(isNull(sessions.titleSource), ne(sessions.titleSource, 'user')),
+        sql`NOT EXISTS (SELECT 1 FROM session_task_tags st INNER JOIN task_tags t ON t.id = st.tag_id WHERE st.session_id = ${sessions.id})`,
+      ),
+    )
+    .returning({
+      id: sessions.id,
+      title: sessions.title,
+      status: sessions.status,
+      workingDir: sessions.workingDir,
+      workspaceKind: sessions.workspaceKind,
+    });
+
+  if (updated) {
+    notifyAgentIslandSessionPatch(updated.id, {
+      status: updated.status,
+      title: updated.title,
+      workingDir: updated.workingDir,
+      workspaceKind: updated.workspaceKind,
+    });
+    if (isOwnerScopeCurrent(ownerScope)) {
+      broadcastSessionPatched(sessionId, { title: updated.title }, ownerScope);
+    }
+    return { ok: true, sessionId: updated.id, title: updated.title, skipped: false };
+  }
+
+  const [existing] = await db
+    .select({
+      id: sessions.id,
+      title: sessions.title,
+      status: sessions.status,
+      titleSource: sessions.titleSource,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+
+  if (!existing) {
+    return { ok: false, errorCode: 'NOT_FOUND', message: `Session 不存在: ${sessionId}` };
+  }
+  if (existing.status !== 'active') {
+    return { ok: true, sessionId: existing.id, title: existing.title, skipped: true, skipReason: 'not_active' };
+  }
+  if (existing.titleSource === 'user') {
+    return { ok: true, sessionId: existing.id, title: existing.title, skipped: true, skipReason: 'user_customized' };
+  }
+  const [tagRow] = await db
+    .select({ tagId: sessionTaskTags.tagId })
+    .from(sessionTaskTags)
+    .innerJoin(taskTags, eq(taskTags.id, sessionTaskTags.tagId))
+    .where(eq(sessionTaskTags.sessionId, sessionId))
+    .limit(1);
+  if (tagRow) {
+    return { ok: true, sessionId: existing.id, title: existing.title, skipped: true, skipReason: 'tagged' };
+  }
+  return { ok: true, sessionId: existing.id, title: existing.title, skipped: true };
 }
 
 export async function renameSessionTitlesInDb(

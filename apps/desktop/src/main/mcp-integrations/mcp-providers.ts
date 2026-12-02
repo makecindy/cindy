@@ -177,6 +177,7 @@ import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionRevocati
 import {
   getSessionRowSnapshot,
   getSessionRowSnapshotStrict,
+  autoRenameSessionTitleInDb,
   patchSessionMetaInDb,
   renameSessionTitlesInDb,
   setSessionsStatusInDb,
@@ -1435,11 +1436,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           });
         },
       },
-      setCurrentSessionTitle: async ({ sessionId, title }) => {
+      setCurrentSessionTitle: async ({ sessionId, title, mode }) => {
         if (!tryGetDbClient()) {
           return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
         }
         try {
+          if (mode === 'auto') {
+            return await autoRenameSessionTitleInDb(sessionId, title);
+          }
           const updated = await patchSessionMetaInDb(sessionId, { title });
           return { ok: true, sessionId: updated.id, title: updated.title ?? title };
         } catch (err) {

@@ -290,7 +290,7 @@ export function declaredGhostHostToolGroups(manifest: { agent?: { hostTools?: un
 }
 
 export interface GhostAgentNeeds {
-  /** Independently approved groups of the same Host tools exposed to Agents. */
+  /** Whole-package install/update approved groups of the same Host tools exposed to Agents. */
   hostTools?: string[];
   background?: boolean;
   errand?: boolean;
@@ -482,7 +482,7 @@ export interface GhostCindyNeeds {
  * message = 已保存的用户/助手消息内容，task-state = 任务与运行状态字段。
  * 两项分别展示权限并记录显式批准；旧元数据主题的批准语义保持。
  */
-export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
+export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'activity', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
 export type GhostSubscribeTopic = (typeof GHOST_SUBSCRIBE_TOPICS)[number];
 
 /**

@@ -59,9 +59,10 @@ cindy.onHostMessage(async function (msg) {
   可选配对 `data-ghost-model-clear-action="<动作id>"` 与 `data-ghost-model-clear-label="跟随当前任务"`(≤64 字),
   新版电脑端会在下拉框顶部加一项恢复默认选项,点选后派发 `clearAction`(不带 `modelSelection`),新版手机端也同步透出;旧版忽略这两条属性。
   选的是远程模型时它多一个 `agentDeviceId`(运行位置),请原样存下并放回下拉框的值;要显示名字可用
-  `GET /agent-models?agent_device_id=…` 读那个位置的模型目录。`cindy.pickModel` 只认本机模型,
-  兜底时别把带 `agentDeviceId` 的值当 `initial` 传给它。手机和旧版客户端照常派发不带
-  `modelSelection` 的动作,这时请自己调用 `cindy.pickModel({ initial, mobilePageId })` 兜底;
+  `GET /agent-models?agent_device_id=…` 读那个位置的模型目录。兜底调用 `cindy.pickModel` 时，
+  如需选择或回显带 `agentDeviceId` 的远程模型，须传 `allowRemote: true`（详见 `plugin-agent-models.md`）；
+  未传 `allowRemote: true` 时勿把带 `agentDeviceId` 的值当 `initial` 传入。手机和旧版客户端照常派发不带
+  `modelSelection` 的动作,这时请自己调用 `cindy.pickModel({ initial, allowRemote: true, mobilePageId })` 兜底;
 - **分段/设置区呈现提示**:按钮可加空值属性 `data-ghost-selected` 声明当前选中态(供手机端原生地渲染分段控件选中项);
   PR/MR 设置面板容器 `div` 可加 `data-ghost-pr-settings="PR 设置"`(≤64 字或空串),标题栏弹窗与手机端据此定位设置区并取标题,旧版自动忽略;
 - **可编辑文本表单**:一张卡至多声明一个 div，其 `data-ghost-form` 属性为经 HTML 属性转义的
