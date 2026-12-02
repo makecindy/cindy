@@ -140,7 +140,7 @@ import {
   rewriteSessionModelIdForRoute,
 } from './provider-route.js';
 import type { CodexSubagentRouteSnapshot } from './codex-subagent-config.js';
-import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed } from './session-provider-store.js';
+import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed, wasHostedSessionModelAccessRevoked } from './session-provider-store.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
 import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, readPoolExecutionRoute } from '../subscription-accounts/session.js';
@@ -432,7 +432,8 @@ type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownsh
 const downshiftByThread = new Map<string, DownshiftRequest>();
 const downshiftByRequestHeaders = new WeakMap<RequestTransformCtx['headers'], DownshiftRequest>();
 const upstreamCapacityByThread = new Map<string, CodexUpstreamCapacitySignal>();
-const wsAccessFallbackByThread = new Set<string>();
+const MAX_WS_FALLBACK_SESSIONS = 512;
+const wsAccessFallbackBySession = new Set<string>();
 const hostedWebSocketSessionIds = new Set<string>();
 const upstreamCapacityListenersBySession = new Map<
   string,
@@ -4398,6 +4399,16 @@ async function createCodexProxyHandle(
     });
     return recovered;
   };
+  const stableWsThreadId = (headers: Readonly<Record<string, string>>): string => {
+    const threadId = headerValue(headers, 'thread-id');
+    if (threadId) return threadId;
+    const selected = selectedThreadIdFromHeaders(headers);
+    return selected !== 'unknown' && threadToSession.has(selected) ? selected : '';
+  };
+  const forgetProvenWsThread = (headers: Readonly<Record<string, string>>): void => {
+    const stableThreadId = stableWsThreadId(headers);
+    if (stableThreadId) proxyHandle?.forgetWebSocketStateForThread?.(stableThreadId);
+  };
   const isWebSocketCancelFrame = (body: Record<string, unknown>): boolean =>
     body.type === 'response.cancel'
     && !('model' in body)
@@ -4405,18 +4416,26 @@ async function createCodexProxyHandle(
     && !('instructions' in body)
     && !('tools' in body)
     && !('generate' in body);
-  const markWebSocketAccessFallback = (wsThreadId: string, isGuest: boolean): void => {
+  const markWebSocketAccessFallback = (
+    headers: Readonly<Record<string, string>>,
+    isGuest: boolean,
+    fallbackSessionId?: string | null,
+  ): void => {
     if (isGuest) guestWsFallbackToHttp = true;
-    if (wsThreadId && wsThreadId !== 'unknown') {
-      wsAccessFallbackByThread.add(wsThreadId);
-      proxyHandle?.forgetWebSocketStateForThread?.(wsThreadId);
+    if (fallbackSessionId) {
+      wsAccessFallbackBySession.delete(fallbackSessionId);
+      if (wsAccessFallbackBySession.size >= MAX_WS_FALLBACK_SESSIONS) {
+        const oldest = wsAccessFallbackBySession.values().next().value;
+        if (oldest !== undefined) wsAccessFallbackBySession.delete(oldest);
+      }
+      wsAccessFallbackBySession.add(fallbackSessionId);
     }
+    forgetProvenWsThread(headers);
   };
   const canUseGuestWebSocket = (headers: Readonly<Record<string, string>>): boolean => {
+    if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return false;
     if (!guestProviderId || !guestSessionId) return false;
-    if (guestWsFallbackToHttp) return false;
-    const threadId = selectedThreadIdFromHeaders(headers);
-    if (threadId !== 'unknown' && wsAccessFallbackByThread.has(threadId)) return false;
+    if (guestWsFallbackToHttp || wsAccessFallbackBySession.has(guestSessionId)) return false;
     if (headerValue(headers, 'x-openai-subagent') || subagentRouteFromHeaders(headers)) return false;
     if (readPoolExecutionRoute(guestSessionId)) return false;
     const requestSessionId = sessionIdFromHeaders(headers);
@@ -4431,14 +4450,14 @@ async function createCodexProxyHandle(
     } catch {
       return false;
     }
-    if (guestAccount?.sharedProviderId) {
-      return guestAccount.sharedProviderId === guestProviderId && liveAccount === guestAccount;
+    if (guestAccount?.sharedProviderId || liveAccount?.sharedProviderId) {
+      return guestAccount?.sharedProviderId === guestProviderId && liveAccount === guestAccount;
     }
     return isOpenAiSubscriptionProviderId(guestProviderId);
   };
   const canUseHostedOwnerWebSocket = (sessionId: string, headers: Readonly<Record<string, string>>): boolean => {
-    const threadId = selectedThreadIdFromHeaders(headers);
-    if (threadId !== 'unknown' && wsAccessFallbackByThread.has(threadId)) return false;
+    if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return false;
+    if (wsAccessFallbackBySession.has(sessionId) || wasHostedSessionModelAccessRevoked(sessionId)) return false;
     if (headerValue(headers, 'x-openai-subagent') || subagentRouteFromHeaders(headers)) return false;
     if (readPoolExecutionRoute(sessionId)) return false;
     if (!hasHostedSessionModelAccess(sessionId)) return false;
@@ -4469,14 +4488,15 @@ async function createCodexProxyHandle(
     bound?: BoundWebSocketAccess,
   ) => {
     const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
-    const pendingGuestUsageRecorders: Array<(value: unknown) => void> = [];
+    const pendingGuestUsageRecorders: Array<{ responseId?: string; record: (value: unknown) => void }> = [];
     return codexTextOnlyWebSocketTransforms(
       () => isCodexTextOnly(wsThreadId),
       true,
       async (message, signal) => {
         const body: unknown = JSON.parse(message.toString('utf8'));
         let authorizedGuestModel: string | null = null;
-        let revalidateAfterFit: (() => boolean) | undefined;
+        let fallbackSessionId: string | null = guestSessionId ?? null;
+        let revalidateAfterFit: (() => boolean | Promise<boolean>) | undefined;
         if (guestProviderId) {
           const activeGuest = bound?.kind === 'guest'
             ? bound.binding
@@ -4488,75 +4508,95 @@ async function createCodexProxyHandle(
             && activeGuest.providerId === guestProviderId
             && activeGuest.isCurrent()
             && canUseGuestWebSocket(ctx.headers);
+          const authorizeGuestModel = async (model: string): Promise<boolean> => {
+            if (!guestValid()) return false;
+            const allowed = await guestProviderModelAllowed(guestProviderId, model, guestSessionId);
+            if (!allowed || !guestValid()) return false;
+            const offered = await guestProviderOffersModel(guestProviderId, 'codex', model, guestSessionId);
+            return offered && guestValid();
+          };
           if (!guestValid() || !isPlainObject(body)) {
-            markWebSocketAccessFallback(wsThreadId, true);
+            markWebSocketAccessFallback(ctx.headers, true, guestSessionId);
             throw new Error('CODEX_WEBSOCKET_GUEST_ACCESS_DENIED');
           }
           if (!isWebSocketCancelFrame(body)) {
             const model = typeof body.model === 'string' ? body.model.trim() : '';
-            if (!model || gatewayProviderIdForRewrittenModel(model) !== null) {
-              markWebSocketAccessFallback(wsThreadId, true);
-              throw new Error('CODEX_WEBSOCKET_GUEST_MODEL_DENIED');
-            }
-            const allowed = await guestProviderModelAllowed(guestProviderId, model, guestSessionId);
-            const offered = allowed
-              && await guestProviderOffersModel(guestProviderId, 'codex', model, guestSessionId);
-            if (!allowed || !offered || !guestValid()) {
-              markWebSocketAccessFallback(wsThreadId, true);
+            if (!model || gatewayProviderIdForRewrittenModel(model) !== null
+              || !await authorizeGuestModel(model)) {
+              markWebSocketAccessFallback(ctx.headers, true, guestSessionId);
               throw new Error('CODEX_WEBSOCKET_GUEST_MODEL_DENIED');
             }
             authorizedGuestModel = model;
           }
-          revalidateAfterFit = guestValid;
+          revalidateAfterFit = authorizedGuestModel
+            ? () => authorizeGuestModel(authorizedGuestModel!)
+            : guestValid;
         } else if (bound?.kind === 'hosted') {
+          fallbackSessionId = bound.sessionId;
           const hostedValid = (): boolean => alive
             && !signal.aborted
             && bound.access.isCurrent()
             && getSessionProvider(bound.sessionId) === bound.providerId
-            && (!bound.account || (() => {
+            && (() => {
               try { return getSessionSubscriptionAccount(bound.sessionId) === bound.account; }
               catch { return false; }
-            })())
+            })()
             && canUseHostedOwnerWebSocket(bound.sessionId, ctx.headers);
+          const authorizeHostedModel = (model: string): boolean =>
+            hostedValid()
+            && hostedProviderOffersModel(bound.sessionId, bound.providerId, 'codex', model)
+            && hostedValid();
           if (!hostedValid() || !isPlainObject(body)) {
-            markWebSocketAccessFallback(wsThreadId, false);
+            markWebSocketAccessFallback(ctx.headers, false, bound.sessionId);
             throw new Error('CODEX_WEBSOCKET_HOSTED_ACCESS_DENIED');
           }
+          let authorizedHostedModel: string | null = null;
           if (!isWebSocketCancelFrame(body)) {
             const model = typeof body.model === 'string' ? body.model.trim() : '';
             if (!model || gatewayProviderIdForRewrittenModel(model) !== null
-              || !hostedProviderOffersModel(bound.sessionId, bound.providerId, 'codex', model)
-              || !hostedValid()) {
-              markWebSocketAccessFallback(wsThreadId, false);
+              || !authorizeHostedModel(model)) {
+              markWebSocketAccessFallback(ctx.headers, false, bound.sessionId);
               throw new Error('CODEX_WEBSOCKET_HOSTED_MODEL_DENIED');
             }
+            authorizedHostedModel = model;
           }
-          revalidateAfterFit = hostedValid;
+          revalidateAfterFit = authorizedHostedModel
+            ? () => authorizeHostedModel(authorizedHostedModel!)
+            : hostedValid;
         } else {
           const liveSessionId = sessionIdFromHeaders(ctx.headers);
           if (liveSessionId && (
             guestProviderRouteForSession(liveSessionId)
             || hostedWebSocketSessionIds.has(liveSessionId)
             || hasHostedSessionModelAccess(liveSessionId)
+            || wasHostedSessionModelAccessRevoked(liveSessionId)
           )) {
+            fallbackSessionId = liveSessionId;
             if (guestProviderRouteForSession(liveSessionId)
               || !canUseHostedOwnerWebSocket(liveSessionId, ctx.headers)
               || !isPlainObject(body)) {
-              markWebSocketAccessFallback(wsThreadId, false);
+              markWebSocketAccessFallback(ctx.headers, false, liveSessionId);
               throw new Error('CODEX_WEBSOCKET_HOSTED_ACCESS_DENIED');
             }
             const liveProviderId = getSessionProvider(liveSessionId);
+            const authorizeLiveHosted = (model: string | null): boolean => alive
+              && !signal.aborted
+              && !guestProviderRouteForSession(liveSessionId)
+              && canUseHostedOwnerWebSocket(liveSessionId, ctx.headers)
+              && !!liveProviderId
+              && getSessionProvider(liveSessionId) === liveProviderId
+              && (model === null || hostedProviderOffersModel(liveSessionId, liveProviderId, 'codex', model));
+            let liveHostedModel: string | null = null;
             if (!isWebSocketCancelFrame(body)) {
               const model = typeof body.model === 'string' ? body.model.trim() : '';
-              if (!model || !liveProviderId || gatewayProviderIdForRewrittenModel(model) !== null
-                || !hostedProviderOffersModel(liveSessionId, liveProviderId, 'codex', model)) {
-                markWebSocketAccessFallback(wsThreadId, false);
+              if (!model || gatewayProviderIdForRewrittenModel(model) !== null
+                || !authorizeLiveHosted(model)) {
+                markWebSocketAccessFallback(ctx.headers, false, liveSessionId);
                 throw new Error('CODEX_WEBSOCKET_HOSTED_MODEL_DENIED');
               }
+              liveHostedModel = model;
             }
-            revalidateAfterFit = () => alive
-              && !signal.aborted
-              && canUseHostedOwnerWebSocket(liveSessionId, ctx.headers);
+            revalidateAfterFit = () => authorizeLiveHosted(liveHostedModel);
           }
         }
         // A subsequent WebSocket sample also supersedes any HTTP compaction denial
@@ -4572,8 +4612,8 @@ async function createCodexProxyHandle(
         const request = next ? Buffer.from(JSON.stringify(next)) : message;
         const fullReplay = isFullCodexWebSocketReplay(body);
         let fitted = await fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal);
-        if (revalidateAfterFit && !revalidateAfterFit()) {
-          markWebSocketAccessFallback(wsThreadId, Boolean(guestProviderId));
+        if (revalidateAfterFit && !await revalidateAfterFit()) {
+          markWebSocketAccessFallback(ctx.headers, Boolean(guestProviderId), fallbackSessionId);
           throw new Error('CODEX_WEBSOCKET_ACCESS_REVOKED');
         }
         // Re-check fast policy after async fitting so a mid-flight policy tightening cannot leak Fast intent.
@@ -4586,7 +4626,7 @@ async function createCodexProxyHandle(
           const recorder = captureGuestRequestUsage(guestSessionId, authorizedGuestModel);
           if (recorder) {
             if (pendingGuestUsageRecorders.length >= 32) pendingGuestUsageRecorders.shift();
-            pendingGuestUsageRecorders.push(recorder);
+            pendingGuestUsageRecorders.push({ record: recorder });
           }
         }
         return fitted;
@@ -4596,19 +4636,36 @@ async function createCodexProxyHandle(
         observeInboundWebSocketUsage(ctx.headers, wsThreadId, message);
         if (guestSessionId && pendingGuestUsageRecorders.length > 0
           && message.length > 0 && message.length <= CODEX_USAGE_WS_INSPECT_MAX_BYTES
-          && (message.includes('"response.completed"')
+          && (message.includes('"response.created"')
+            || message.includes('"response.completed"')
             || message.includes('"response.incomplete"')
             || message.includes('"response.failed"')
             || message.includes('"response.cancelled"')
             || message.includes('"error"'))) {
           const parsed = parseJsonObject(message.toString('utf8'));
           const type = typeof parsed?.type === 'string' ? parsed.type : '';
-          if (type === 'response.completed' || type === 'response.incomplete'
-            || type === 'response.failed' || type === 'response.cancelled' || type === 'error') {
-            const recorder = pendingGuestUsageRecorders.shift();
-            if (recorder && (type === 'response.completed' || type === 'response.incomplete')) {
-              recorder(parsed);
+          const responseObj = isPlainObject(parsed?.response) ? parsed.response : null;
+          const responseId = typeof responseObj?.id === 'string' ? responseObj.id : '';
+          if (type === 'response.created') {
+            if (responseId) {
+              const unbound = pendingGuestUsageRecorders.find((entry) => !entry.responseId);
+              if (unbound) unbound.responseId = responseId;
             }
+          } else if (type === 'response.completed' || type === 'response.incomplete'
+            || type === 'response.failed' || type === 'response.cancelled') {
+            const idx = responseId
+              ? pendingGuestUsageRecorders.findIndex((entry) => entry.responseId === responseId)
+              : -1;
+            const targetIdx = idx >= 0 ? idx : 0;
+            const [entry] = pendingGuestUsageRecorders.splice(targetIdx, 1);
+            if (entry && (type === 'response.completed' || type === 'response.incomplete')) {
+              entry.record(parsed);
+            }
+          } else if (type === 'error') {
+            // Only pop a request that never received response.created; once a response
+            // was created, its terminal response.failed/completed event owns settlement.
+            const unstartedIdx = pendingGuestUsageRecorders.findIndex((entry) => !entry.responseId);
+            if (unstartedIdx >= 0) pendingGuestUsageRecorders.splice(unstartedIdx, 1);
           }
         }
       },
@@ -4678,16 +4735,19 @@ async function createCodexProxyHandle(
     // Accepted WebSockets route exclusively to CODEX_OAUTH_UPSTREAM (see resolver below).
     webSocketTransforms: ctx => buildWebSocketTransforms(ctx),
     prepareWebSocketRequest: async (ctx) => {
-      const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
       const authInjection = frozenAuthInjection ?? getCodexProxyAuthInjection();
       const baseHeaders = { ...ctx.headers };
-      if (!alive || authInjection !== 'oauth-bearer' || (ctx.url && isCodexCustomProviderNamespacePath(ctx.url))) {
+      const rejectPrepared = () => {
+        forgetProvenWsThread(ctx.headers);
         return { headers: baseHeaders, signal: AbortSignal.abort(), authorize: () => false };
+      };
+      if (!alive || authInjection !== 'oauth-bearer' || (ctx.url && isCodexCustomProviderNamespacePath(ctx.url))) {
+        return rejectPrepared();
       }
       if (guestProviderId) {
         const captured = guestSessionId ? captureGuestProviderRoute(guestSessionId) : null;
         if (!guestSessionId || !captured || captured.providerId !== guestProviderId || !canUseGuestWebSocket(ctx.headers)) {
-          return { headers: baseHeaders, signal: AbortSignal.abort(), authorize: () => false };
+          return rejectPrepared();
         }
         const signals: AbortSignal[] = [
           proxyAliveAbort.signal,
@@ -4697,11 +4757,9 @@ async function createCodexProxyHandle(
         const accountSignal = getSessionSubscriptionAccountSignal(guestSessionId);
         if (accountSignal) signals.push(accountSignal);
         const signal = AbortSignal.any(signals);
-        if (wsThreadId && wsThreadId !== 'unknown') {
-          signal.addEventListener('abort', () => {
-            proxyHandle?.forgetWebSocketStateForThread?.(wsThreadId);
-          }, { once: true });
-        }
+        signal.addEventListener('abort', () => {
+          forgetProvenWsThread(ctx.headers);
+        }, { once: true });
         return {
           headers: baseHeaders,
           signal,
@@ -4711,9 +4769,9 @@ async function createCodexProxyHandle(
       }
       const sessionId = sessionIdFromHeaders(ctx.headers);
       if (sessionId && (hasHostedSessionModelAccess(sessionId) || hostedWebSocketSessionIds.has(sessionId)
-        || guestProviderRouteForSession(sessionId))) {
+        || wasHostedSessionModelAccessRevoked(sessionId) || guestProviderRouteForSession(sessionId))) {
         if (guestProviderRouteForSession(sessionId)) {
-          return { headers: baseHeaders, signal: AbortSignal.abort(), authorize: () => false };
+          return rejectPrepared();
         }
         const access = captureHostedSessionModelAccess(sessionId);
         const initialProviderId = getSessionProvider(sessionId);
@@ -4721,10 +4779,10 @@ async function createCodexProxyHandle(
         try {
           initialAccount = getSessionSubscriptionAccount(sessionId);
         } catch {
-          return { headers: baseHeaders, signal: AbortSignal.abort(), authorize: () => false };
+          return rejectPrepared();
         }
         if (!access || !initialProviderId || !canUseHostedOwnerWebSocket(sessionId, ctx.headers)) {
-          return { headers: baseHeaders, signal: AbortSignal.abort(), authorize: () => false };
+          return rejectPrepared();
         }
         hostedWebSocketSessionIds.add(sessionId);
         const signals: AbortSignal[] = [
@@ -4735,11 +4793,9 @@ async function createCodexProxyHandle(
         const accountSignal = getSessionSubscriptionAccountSignal(sessionId);
         if (accountSignal) signals.push(accountSignal);
         const signal = AbortSignal.any(signals);
-        if (wsThreadId && wsThreadId !== 'unknown') {
-          signal.addEventListener('abort', () => {
-            proxyHandle?.forgetWebSocketStateForThread?.(wsThreadId);
-          }, { once: true });
-        }
+        signal.addEventListener('abort', () => {
+          forgetProvenWsThread(ctx.headers);
+        }, { once: true });
         const bound: BoundWebSocketAccess = {
           kind: 'hosted',
           sessionId,
@@ -4753,10 +4809,10 @@ async function createCodexProxyHandle(
           authorize: () => alive
             && access.isCurrent()
             && getSessionProvider(sessionId) === initialProviderId
-            && (!initialAccount || (() => {
+            && (() => {
               try { return getSessionSubscriptionAccount(sessionId) === initialAccount; }
               catch { return false; }
-            })())
+            })()
             && canUseHostedOwnerWebSocket(sessionId, ctx.headers),
           transforms: () => buildWebSocketTransforms(ctx, bound),
         };
@@ -4770,6 +4826,7 @@ async function createCodexProxyHandle(
         signal: localSignal,
         authorize: () => {
           if (!alive) return false;
+          if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return false;
           if (hostedSignal?.aborted) return false;
           const liveSessionId = sessionIdFromHeaders(ctx.headers);
           if (!liveSessionId) return true;
@@ -4777,6 +4834,7 @@ async function createCodexProxyHandle(
           // revocation signal; abort it so Codex reconnects through the gated path.
           return !hostedWebSocketSessionIds.has(liveSessionId)
             && !hasHostedSessionModelAccess(liveSessionId)
+            && !wasHostedSessionModelAccessRevoked(liveSessionId)
             && !guestProviderRouteForSession(liveSessionId);
         },
       };
@@ -4929,7 +4987,8 @@ async function createCodexProxyHandle(
       }
       const sessionId = sessionIdFromHeaders(headers);
       if (sessionId && guestProviderRouteForSession(sessionId)) return null;
-      if (sessionId && (hasHostedSessionModelAccess(sessionId) || hostedWebSocketSessionIds.has(sessionId))) {
+      if (sessionId && (hasHostedSessionModelAccess(sessionId) || hostedWebSocketSessionIds.has(sessionId)
+        || wasHostedSessionModelAccessRevoked(sessionId))) {
         if (!canUseHostedOwnerWebSocket(sessionId, headers)) return null;
         hostedWebSocketSessionIds.add(sessionId);
         return CODEX_OAUTH_UPSTREAM;
@@ -5278,6 +5337,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThread.delete(sessionId);
   reviewerModelBySession.delete(sessionId);
   hostedWebSocketSessionIds.delete(sessionId);
+  wsAccessFallbackBySession.delete(sessionId);
   for (const threadId of threadIds) {
     if (threadToSession.get(threadId) === sessionId) {
       // Session 关闭既可能是普通释放，也可能是 OAuth ↔ 第三方模型的 route 切换。
@@ -5289,7 +5349,6 @@ function clearSessionThreads(sessionId: string): string[] {
       threadToSession.delete(threadId);
       downshiftByThread.delete(threadId);
       upstreamCapacityByThread.delete(threadId);
-      wsAccessFallbackByThread.delete(threadId);
       registry.delete(threadId);
       subagentRouteByParentThread.delete(threadId);
       subagentRouteByThread.delete(threadId);
@@ -5329,7 +5388,7 @@ function clearSessionThreads(sessionId: string): string[] {
   threadToSession.clear();
   downshiftByThread.clear();
   upstreamCapacityByThread.clear();
-  wsAccessFallbackByThread.clear();
+  wsAccessFallbackBySession.clear();
   hostedWebSocketSessionIds.clear();
   upstreamCapacityListenersBySession.clear();
   subagentRouteByParentThread.clear();

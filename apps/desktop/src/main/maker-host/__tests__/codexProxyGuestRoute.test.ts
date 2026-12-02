@@ -472,6 +472,7 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     fastAllowed?: () => boolean;
     authorizeInbound?: ProxyOptions['authorizeInbound'];
     extraOpenAiProviders?: ReadonlySet<string>;
+    onFitRequest?: () => Promise<void>;
   }) {
     const host = createCodexProxyHost({
       bearerKeyFromHeaders: () => null,
@@ -479,7 +480,10 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
       createAttachmentRecovery: () => () => null,
       createRequestSizeController: (_resolve: unknown, preprocessor: import('@cindy/anthropic-compat-proxy').InlineImagePreprocessor) => ({
         preprocessor,
-        control: async () => null,
+        control: async () => {
+          await opts.onFitRequest?.();
+          return null;
+        },
       }),
       restrictSubscriptionRequest: (body: unknown) => (opts.fastAllowed?.() === false ? standardSpeedRequest(body) : null),
       withSubscriptionFastRequestPolicy: (decision: RoutingDecision | null) => decision,
@@ -854,5 +858,145 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     // 4) Unregistered guest session (e.g. fork proxy) -> 426
     await host.ensureCodexCustomContextProxyReady('scope-unreg', 'oauth-bearer', [], 'openai', 'unregistered-guest');
     await expectUpgradeStatus(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-unreg')), authHeaders, 426);
+  });
+
+  // Review regression (Greptile P1 / PR #14835): model grants and member budgets
+  // can tighten while fitWebSocketRequest awaits image compression or attachment
+  // recovery with the session binding unchanged. Both guest and hosted-owner WS
+  // paths must re-verify live model/budget access after fitting before forwarding.
+  it.each(['guest', 'hosted-owner'] as const)('blocks %s WS frame when model access or budget is revoked during async fitWebSocketRequest', async (mode) => {
+    setDiscoveredCodexModels([{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null }]);
+    const upstream = await startLoopbackWsUpstream();
+    let resolveFitStarted!: () => void;
+    let releaseFit!: () => void;
+    const fitStarted = new Promise<void>((resolve) => { resolveFitStarted = resolve; });
+    const fitGate = new Promise<void>((resolve) => { releaseFit = resolve; });
+    const host = createLiveCodexHost({
+      upstreamUrl: upstream.url,
+      onFitRequest: async () => {
+        resolveFitStarted();
+        await fitGate;
+      },
+    });
+    let modelAllowed = true;
+    const sessionId = `midfit-session-${mode}`;
+    const threadId = `midfit-thread-${mode}`;
+    let endpoint: string;
+    if (mode === 'guest') {
+      const guest = registerGuestProviderRoute(sessionId, 'openai', async (model) => modelAllowed && model === 'gpt-5.5', () => true);
+      cleanups.push(() => guest.release());
+      host.registerComposed(sessionId, threadId, 'prompt');
+      await host.ensureCodexCustomContextProxyReady(`scope-${mode}`, 'oauth-bearer', [], 'openai', sessionId);
+      endpoint = host.getCodexCustomContextProxyEndpoint(`scope-${mode}`);
+    } else {
+      host.setCodexProxyAuthInjection('oauth-bearer');
+      await host.ensureCodexProxyReady();
+      endpoint = host.getCodexProxyEndpoint();
+      const owner = bindHostedSessionProvider(sessionId, 'openai', (provider, model) => modelAllowed && provider === 'openai' && model === 'gpt-5.5');
+      cleanups.push(() => owner.release());
+      host.registerComposed(sessionId, threadId, 'prompt');
+    }
+
+    const client = await openClientWs(wsUrl(endpoint), { 'thread-id': threadId });
+    const closed = once(client, 'close');
+    client.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
+
+    // Pre-fit check passed; now revoke model/budget while fitWebSocketRequest is suspended.
+    await fitStarted;
+    modelAllowed = false;
+    releaseFit();
+    await closed;
+
+    expect(upstream.received).toHaveLength(0);
+    await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': threadId }, 426);
+  });
+
+  // Self-audit regressions: (1) a hosted owner binding released before its first
+  // WS upgrade must stay declined rather than slipping into local WS; (2) changing
+  // shared-proxy authInjection off oauth-bearer aborts an established hosted WS on
+  // the next chunk; (3) response.id correlation keeps guest usage metering aligned
+  // when a failed response emits both response.failed and a trailing error frame.
+  it('blocks pre-WS revoked hosted sessions, enforces live authInjection changes, and correlates guest WS usage by response.id', async () => {
+    setDiscoveredCodexModels([
+      { id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null },
+      { id: 'gpt-5.5-mini', name: 'GPT-5.5 Mini', contextWindow: 128_000, efforts: [], defaultEffort: null },
+    ]);
+    const upstream = await startLoopbackWsUpstream((ws, parsed, count) => {
+      if (count === 1) {
+        ws.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_fail' } }));
+        ws.send(JSON.stringify({ type: 'response.failed', response: { id: 'resp_fail', error: { code: 'server_error' } } }));
+        ws.send(JSON.stringify({ type: 'error', error: { code: 'server_error', message: 'trailing error' } }));
+      } else {
+        ws.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_ok' } }));
+        ws.send(JSON.stringify({
+          type: 'response.completed',
+          response: {
+            id: 'resp_ok',
+            model: parsed.model,
+            usage: { input_tokens: 90, output_tokens: 15, input_tokens_details: { cached_tokens: 10 } },
+          },
+        }));
+      }
+    });
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    await host.ensureCodexProxyReady();
+    const sharedEndpoint = host.getCodexProxyEndpoint();
+
+    // 1) Hosted owner revoked before its very first WS upgrade -> still 426, never local WS.
+    const preRevoked = bindHostedSessionProvider('pre-revoked-owner', 'openai', () => true);
+    host.registerComposed('pre-revoked-owner', 'pre-revoked-thread', 'prompt');
+    preRevoked.release();
+    await expectUpgradeStatus(wsUrl(sharedEndpoint), { 'thread-id': 'pre-revoked-thread' }, 426);
+
+    // 2) Active hosted WS aborts immediately if shared authInjection leaves oauth-bearer.
+    const liveOwner = bindHostedSessionProvider('auth-switch-owner', 'openai', () => true);
+    cleanups.push(() => liveOwner.release());
+    host.registerComposed('auth-switch-owner', 'auth-switch-thread', 'prompt');
+    const ownerWs = await openClientWs(wsUrl(sharedEndpoint), { 'thread-id': 'auth-switch-thread' });
+    host.setCodexProxyAuthInjection('env-key');
+    const ownerClosed = once(ownerWs, 'close');
+    ownerWs.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
+    await ownerClosed;
+    expect(upstream.received).toHaveLength(0);
+
+    // 3) Guest WS usage metering stays correlated by response.id across response.failed + trailing error.
+    const usageSamples: GuestRequestUsage[] = [];
+    const guest = registerGuestProviderRoute(
+      'guest-corr-session',
+      'openai',
+      async (model) => model === 'gpt-5.5' || model === 'gpt-5.5-mini',
+      () => true,
+      undefined,
+      (sample) => usageSamples.push(sample),
+    );
+    cleanups.push(() => guest.release());
+    host.registerComposed('guest-corr-session', 'guest-corr-thread', 'prompt');
+    await host.ensureCodexCustomContextProxyReady('scope-corr', 'oauth-bearer', [], 'openai', 'guest-corr-session');
+    const guestWs = await openClientWs(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-corr')), { 'thread-id': 'guest-corr-thread' });
+
+    const waitMessages = (expected: number) => new Promise<Array<Record<string, unknown>>>((resolve) => {
+      const collected: Array<Record<string, unknown>> = [];
+      const onMsg = (raw: WebSocket.RawData) => {
+        collected.push(JSON.parse(raw.toString('utf8')) as Record<string, unknown>);
+        if (collected.length === expected) {
+          guestWs.off('message', onMsg);
+          resolve(collected);
+        }
+      };
+      guestWs.on('message', onMsg);
+    });
+
+    const firstTurn = waitMessages(3);
+    guestWs.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
+    await firstTurn;
+    expect(usageSamples).toHaveLength(0);
+
+    const secondTurn = waitMessages(2);
+    guestWs.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5-mini', input: [] }));
+    await secondTurn;
+    expect(usageSamples).toEqual([
+      { model: 'gpt-5.5-mini', inputTokens: 80, outputTokens: 15, cacheReadTokens: 10, cacheCreateTokens: 0 },
+    ]);
   });
 });
