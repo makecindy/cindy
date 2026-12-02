@@ -3564,6 +3564,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (!project.deviceId || !project.workingDir) return;
     void projectArchiveAction.run({
       deviceId: project.deviceId,
+      deviceName: project.deviceName,
       directory: project.workingDir,
       projectTitle: project.title,
       action: projectBulkArchiveMode,

@@ -685,17 +685,40 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     deviceId: string;
     rows: RemoteRecentWorkdirRow[];
   }>({ deviceId: '', rows: [] });
+  const recentWorkdirsUnsupportedRef = useRef<{ deviceId: string; epoch: number } | null>(null);
+  const recentWorkdirsConnectionEpoch = selectedDeviceId
+    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
+    : connectionEpoch;
+  const recentWorkdirsPresenceEpoch = selectedDeviceId
+    ? (getDevicePresenceEpoch?.(selectedDeviceId) ?? presenceVersion)
+    : presenceVersion;
   useEffect(() => {
     if (!selectedDeviceId || deviceLinkStatus !== 'online') return;
+    if (
+      recentWorkdirsUnsupportedRef.current
+      && recentWorkdirsUnsupportedRef.current.deviceId === selectedDeviceId
+      && recentWorkdirsUnsupportedRef.current.epoch === recentWorkdirsConnectionEpoch
+    ) {
+      return;
+    }
     let cancelled = false;
     void loadRemoteRecentWorkdirs(invoke, selectedDeviceId).then((res) => {
-      if (cancelled || res.kind !== 'ok') return;
+      if (cancelled) return;
+      if (res.kind === 'unsupported') {
+        recentWorkdirsUnsupportedRef.current = {
+          deviceId: selectedDeviceId,
+          epoch: recentWorkdirsConnectionEpoch,
+        };
+        return;
+      }
+      if (res.kind !== 'ok') return;
+      recentWorkdirsUnsupportedRef.current = null;
       setHostRecentWorkdirs({ deviceId: selectedDeviceId, rows: res.rows });
     });
     return () => {
       cancelled = true;
     };
-  }, [connectionEpoch, deviceLinkStatus, invoke, presenceVersion, selectedDeviceId]);
+  }, [deviceLinkStatus, invoke, recentWorkdirsConnectionEpoch, recentWorkdirsPresenceEpoch, selectedDeviceId]);
   const liveWorkspaces = useMemo(
     () => buildRecentWorkspaceOptions(
       sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
@@ -733,7 +756,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               if (res.ok) {
                 setHostRecentWorkdirs((prev) =>
                   prev.deviceId === selectedDeviceId
-                    ? { ...prev, rows: prev.rows.filter((row) => row.path !== path) }
+                    ? { ...prev, rows: prev.rows.filter((row) => !workspacePathsEqual(row.path, path)) }
                     : prev,
                 );
               } else {
@@ -1890,7 +1913,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     deviceId: selectedDeviceId,
     baseRepo: worktreeBranchBaseRepo || null,
     supported: worktreeHostSupportsCheckout && worktreeEligibility.status === 'eligible',
-    autoRefresh: !worktreeChecked,
+    autoRefresh: false,
     onBranchSwitched: handleCheckoutBranchSwitched,
   });
   const branchSelectsWorktreeSource = worktreeChecked || !worktreeHostSupportsCheckout;
@@ -6276,7 +6299,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       await createMessageSession();
       return;
     }
-    if (creatingRef.current || voiceIsBusy) return;
+    if (creatingRef.current || voiceIsBusy || mainCheckoutBusyRef.current) return;
     if (attachmentsRef.current.length > 0 || pendingUploads.length > 0) {
       setError(t('session.screen.goalCommandAttachments'));
       return;
@@ -6488,9 +6511,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                         ]}
                       />
                       <Pressable
-                        accessibilityLabel={t('session.new.selectWorktreeBranchA11y', {
-                          branch: displayedWorktreeBranch.replace(/^refs\/remotes\//, ''),
-                        })}
+                        accessibilityLabel={
+                          branchSelectsWorktreeSource
+                            ? t('session.new.selectWorktreeBranchA11y', {
+                                branch: displayedWorktreeBranch.replace(/^refs\/remotes\//, ''),
+                              })
+                            : `${t('session.checkout.switchBranchTitle')}, ${displayedWorktreeBranch.replace(/^refs\/remotes\//, '')}`
+                        }
                         accessibilityRole="button"
                         accessibilityState={{
                           busy: Boolean(worktreeBranchPreferenceSaving || mainCheckoutBusy),

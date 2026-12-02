@@ -280,3 +280,49 @@ describe('createMobileCheckoutOperationId', () => {
     }
   });
 });
+
+describe('previewRemoteProjectArchive cancellation and old-host short-circuit', () => {
+  it('stops worktree:removal-preview fan-out when isCurrent turns false or host rejects the channel', async () => {
+    const members = Array.from({ length: 10 }, (_, idx) => ({
+      id: `s-${idx}`,
+      title: `Task ${idx}`,
+      hasWorktree: true,
+      blocked: null,
+    }));
+
+    // 1. Old host returning DEVICE_LINK_CHANNEL_NOT_ALLOWED short-circuits remaining worktrees.
+    let callsUnsupported = 0;
+    const invokeUnsupported = async <T,>(_dev: string, channel: string): Promise<T> => {
+      if (channel === 'local-db:sessions:project-archive') return members as unknown as T;
+      callsUnsupported += 1;
+      throw new Error('DEVICE_LINK_CHANNEL_NOT_ALLOWED');
+    };
+    const res1 = await previewRemoteProjectArchive({
+      invoke: invokeUnsupported,
+      deviceId: 'dev-old',
+      directory: '/repo',
+      action: 'archive',
+    });
+    expect(res1.ok).toBe(true);
+    // At most the initial concurrency wave (<= 4), never all 10.
+    expect(callsUnsupported).toBeLessThanOrEqual(4);
+
+    // 2. isCurrent returning false stops remaining removal-preview probes immediately.
+    let active = true;
+    let callsCancelled = 0;
+    const invokeCancelled = async <T,>(_dev: string, channel: string): Promise<T> => {
+      if (channel === 'local-db:sessions:project-archive') return members as unknown as T;
+      callsCancelled += 1;
+      active = false;
+      return { hasWorktree: true, dirty: true } as unknown as T;
+    };
+    await previewRemoteProjectArchive({
+      invoke: invokeCancelled,
+      deviceId: 'dev-1',
+      directory: '/repo',
+      action: 'archive',
+      isCurrent: () => active,
+    });
+    expect(callsCancelled).toBeLessThanOrEqual(4);
+  });
+});

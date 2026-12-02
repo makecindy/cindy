@@ -497,7 +497,7 @@ export function useMobileCheckout(input: {
         if (reply.status.current) onBranchSwitched?.(normalizeCheckoutBranch(reply.status));
         update({
           receipt: undefined,
-          notice: { message: t('session.checkout.undone') },
+          notice: reply.blocked ? undefined : { message: t('session.checkout.undone') },
         });
       }
     },

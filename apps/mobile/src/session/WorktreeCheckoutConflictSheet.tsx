@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 import {
   Archive,
   ArrowRight,
@@ -63,6 +63,9 @@ export function WorktreeCheckoutConflictSheet({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { dialog, busy } = checkout;
+  const lastDialogRef = useRef(dialog);
+  if (dialog) lastDialogRef.current = dialog;
+  const activeDialog = dialog ?? lastDialogRef.current;
 
   const [snap, setSnap] = useState<ContextSheetSnap>('half');
   const [strategy, setStrategy] = useState<CheckoutStrategyChoice>('carry');
@@ -90,20 +93,18 @@ export function WorktreeCheckoutConflictSheet({
     }
   }, [dialog?.status.carryAllowed, onUseWorktree, strategy]);
 
-  if (!dialog) return null;
-
-  const targetBranch = dialog.branch.replace(/^refs\/remotes\//, '');
-  const currentBranch = dialog.status.current;
-  const idleSessions = dialog.status.sessions.filter((s) => !s.running);
-  const files = dialog.status.files;
+  const targetBranch = activeDialog ? activeDialog.branch.replace(/^refs\/remotes\//, '') : '';
+  const currentBranch = activeDialog?.status.current ?? '';
+  const idleSessions = activeDialog ? activeDialog.status.sessions.filter((s) => !s.running) : [];
+  const files = activeDialog?.status.files ?? [];
   const previewFiles = files.slice(0, 5);
   const extraFileCount = Math.max(0, files.length - previewFiles.length);
 
   const handleConfirm = () => {
-    if (busy) return;
+    if (busy || !activeDialog) return;
     if (strategy === 'worktree') {
       if (!onUseWorktree) return;
-      onUseWorktree(dialog.branch);
+      onUseWorktree(activeDialog.branch);
       checkout.usedWorktree();
       return;
     }
@@ -113,15 +114,18 @@ export function WorktreeCheckoutConflictSheet({
   return (
     <SheetModal
       backdropTestID="newSession.checkoutConflictSheet.backdrop"
-      nativePresentation
       onBackdropPress={() => {
         if (!busy) checkout.closeDialog();
+      }}
+      onClosed={() => {
+        if (!dialog) lastDialogRef.current = undefined;
       }}
       onRequestClose={() => {
         if (!busy) checkout.closeDialog();
       }}
-      visible
+      visible={Boolean(dialog)}
     >
+      {activeDialog ? (
       <SheetSurface
         bottomInset={bottomInset}
         heights={sheetHeights}
@@ -171,7 +175,7 @@ export function WorktreeCheckoutConflictSheet({
                   return next;
                 });
               }}
-              hitSlop={6}
+              hitSlop={10}
               style={({ pressed }) => [styles.toggleFilesBtn, pressed && styles.pressed]}
               testID="newSession.checkoutToggleFiles"
             >
@@ -187,14 +191,12 @@ export function WorktreeCheckoutConflictSheet({
           </View>
 
           {filesOpen ? (
-            <ScrollView
-              nestedScrollEnabled
-              style={styles.filesCardScroll}
-              contentContainerStyle={styles.filesCard}
+            <View
+              style={styles.filesCard}
               testID="newSession.checkoutFilesList"
             >
               {previewFiles.map((file) => {
-                const detail = dialog.status.fileDetails?.[file];
+                const detail = activeDialog.status.fileDetails?.[file];
                 const { fileName, dirPath } = splitFilePath(file);
                 const metaLabel =
                   detail?.kind === 'new'
@@ -225,21 +227,22 @@ export function WorktreeCheckoutConflictSheet({
                   {t('session.checkout.moreFiles', { count: extraFileCount })}
                 </Text>
               ) : null}
-            </ScrollView>
+            </View>
           ) : null}
 
           {/* Strategy options */}
+          <Text style={styles.questionHeading}>{t('session.checkout.question')}</Text>
           <View style={styles.options}>
             <StrategyOptionCard
               icon={<ArrowRight color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
               title={t('session.checkout.carry', { branch: targetBranch })}
               description={
-                dialog.status.carryAllowed
+                activeDialog.status.carryAllowed
                   ? t('session.checkout.carryDescription', { branch: targetBranch })
                   : t('session.checkout.carryConflict', { branch: targetBranch })
               }
               selected={strategy === 'carry'}
-              disabled={!dialog.status.carryAllowed || busy}
+              disabled={!activeDialog.status.carryAllowed || busy}
               onPress={() => setStrategy('carry')}
               testID="newSession.checkoutStrategy.carry"
               styles={styles}
@@ -292,6 +295,7 @@ export function WorktreeCheckoutConflictSheet({
           ) : null}
         </View>
       </SheetSurface>
+      ) : null}
     </SheetModal>
   );
 }
@@ -318,7 +322,7 @@ function StrategyOptionCard({
   return (
     <Pressable
       accessibilityRole="radio"
-      accessibilityState={{ selected, disabled: disabled || undefined }}
+      accessibilityState={{ checked: selected, selected, disabled: disabled || undefined }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
@@ -376,16 +380,18 @@ const makeStyles = (colors: ThemeColors) =>
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.medium,
     },
-    filesCardScroll: {
-      maxHeight: 168,
-      borderRadius: radius.container,
-      backgroundColor: colors.surfaceChip,
-      overflow: 'hidden',
-    },
     filesCard: {
       gap: spacing.sm,
+      borderRadius: radius.container,
+      backgroundColor: colors.surfaceChip,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm + 2,
+    },
+    questionHeading: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.medium,
     },
     fileRow: {
       flexDirection: 'row',

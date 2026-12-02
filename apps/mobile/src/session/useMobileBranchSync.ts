@@ -154,8 +154,10 @@ export function useMobileBranchSync(input: {
 
   useEffect(() => {
     busyRef.current = false;
-    continuationRef.current = undefined;
-    setSnapshot({ key });
+    if (continuationRef.current && continuationRef.current.key !== key) {
+      continuationRef.current = undefined;
+    }
+    setSnapshot((old) => (old.key === key ? old : { key }));
     if (enabled && deviceId && baseRepo && branch) {
       void refresh();
     }
@@ -206,6 +208,12 @@ export function useMobileBranchSync(input: {
       }, 3_500);
     } catch (error) {
       if (currentKey.current !== key || id !== requestRef.current) return;
+      if (isWorktreeChannelNotAllowedError(error)) {
+        continuationRef.current = undefined;
+        unsupportedDeviceRef.current = deviceId;
+        setSnapshot({ key, unsupported: true });
+        return;
+      }
       const message = extractErrorMessage(error);
       if (message.startsWith(BRANCH_SYNC_ERROR_PREFIX)) {
         continuationRef.current = undefined;
@@ -288,7 +296,8 @@ export function useMobileBranchSync(input: {
     || !branch
     || state.busy
     || state.unsupported
-    || (status?.blocked && status.blocked !== 'changed' && status.blocked !== 'missing-remote'),
+    || (!status && !state.error)
+    || (status?.blocked && status.blocked !== 'changed'),
   );
 
   return {

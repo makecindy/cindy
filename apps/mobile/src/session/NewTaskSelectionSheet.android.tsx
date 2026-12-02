@@ -345,7 +345,7 @@ function SwipeableWorkspaceRow({
               onRemove();
             }}
             style={({ pressed }) => ({
-              minHeight: 40,
+              minHeight: 44,
               minWidth: 68,
               paddingHorizontal: spacing.md,
               borderRadius: radius.container,

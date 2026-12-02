@@ -50,6 +50,7 @@ export async function previewRemoteProjectArchive(input: {
   deviceId: string;
   directory: string;
   action: ProjectArchiveAction;
+  isCurrent?: () => boolean;
 }): Promise<
   | { ok: true; summary: ProjectArchivePreviewSummary }
   | { ok: false; unsupported?: boolean; error: unknown }
@@ -62,6 +63,18 @@ export async function previewRemoteProjectArchive(input: {
         action: input.action,
       },
     ]);
+    if (input.isCurrent && !input.isCurrent()) {
+      return {
+        ok: true,
+        summary: {
+          eligible: [],
+          skippedPinned: 0,
+          skippedRunning: 0,
+          skippedAttached: 0,
+          dirtyWorktreeCount: 0,
+        },
+      };
+    }
     if (!Array.isArray(raw)) {
       return { ok: false, error: new Error('Invalid project archive preview response') };
     }
@@ -78,10 +91,12 @@ export async function previewRemoteProjectArchive(input: {
       const worktreeMembers = eligible.filter((m) => m.hasWorktree);
       if (worktreeMembers.length > 0) {
         let nextIndex = 0;
+        let removalPreviewUnsupported = false;
         const workerCount = Math.min(REMOVAL_PREVIEW_CONCURRENCY, worktreeMembers.length);
         await Promise.all(
           Array.from({ length: workerCount }, async () => {
             while (nextIndex < worktreeMembers.length) {
+              if (removalPreviewUnsupported || (input.isCurrent && !input.isCurrent())) break;
               const member = worktreeMembers[nextIndex++];
               if (!member) break;
               try {
@@ -93,7 +108,11 @@ export async function previewRemoteProjectArchive(input: {
                 if (preview?.hasWorktree === true && preview?.dirty === true) {
                   dirtyWorktreeCount += 1;
                 }
-              } catch {
+              } catch (error) {
+                if (isWorktreeChannelNotAllowedError(error)) {
+                  removalPreviewUnsupported = true;
+                  break;
+                }
                 // Best-effort preview; keep counting remaining worktrees.
               }
             }

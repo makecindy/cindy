@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -147,15 +147,21 @@ export function WorktreeBranchSheet({
     onClose();
   };
 
+  useEffect(() => {
+    if (!visible) setQuery('');
+  }, [visible]);
+
   const title = worktreeEnabled || !supportsCheckout
     ? t('session.new.worktreeSourceBranch')
     : t('session.checkout.switchBranchTitle');
 
   const showSyncCard = !sync.unsupported && Boolean(activeBranch);
+  const syncButtonDisabled = Boolean(sync.disabled || checkout.busy || disabled);
 
   return (
     <SheetModal
       backdropTestID="newSession.worktreeBranchSheet.backdrop"
+      keyboardAvoiding
       nativePresentation
       onBackdropPress={handleClose}
       onClosed={onClosed}
@@ -202,14 +208,14 @@ export function WorktreeBranchSheet({
               </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={t('session.branchSync.syncButton')}
-                accessibilityState={{ busy: sync.busy || undefined, disabled: sync.disabled || checkout.busy || undefined }}
-                disabled={sync.disabled || checkout.busy || disabled}
+                accessibilityLabel={sync.busy ? t('session.branchSync.syncingShort') : t('session.branchSync.syncButton')}
+                accessibilityState={{ busy: Boolean(sync.busy), disabled: syncButtonDisabled || undefined }}
+                disabled={syncButtonDisabled}
                 onPress={() => void sync.sync()}
                 hitSlop={6}
                 style={({ pressed }) => [
                   styles.syncButton,
-                  (sync.disabled || checkout.busy || disabled) && styles.disabled,
+                  syncButtonDisabled && styles.disabled,
                   pressed && styles.pressed,
                 ]}
                 testID="newSession.worktreeBranchSyncButton"
@@ -316,8 +322,12 @@ export function WorktreeBranchSheet({
                 <Text style={styles.noticeSubtext}>
                   {t(
                     canUseWorktree
-                      ? 'session.checkout.runningWithWorktree'
-                      : 'session.checkout.runningWait',
+                      ? runningSessions.length === 1
+                        ? 'session.checkout.runningWithWorktree_one'
+                        : 'session.checkout.runningWithWorktree'
+                      : runningSessions.length === 1
+                        ? 'session.checkout.runningWait_one'
+                        : 'session.checkout.runningWait',
                     { count: runningSessions.length, name: runningSessions[0]?.name },
                   )}
                 </Text>
@@ -342,10 +352,15 @@ export function WorktreeBranchSheet({
             <View style={styles.idleNoticeStrip} testID="newSession.checkoutIdleNotice">
               <Info color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
               <Text style={styles.idleNoticeText} numberOfLines={2}>
-                {t('session.checkout.idleSessions', {
-                  count: checkoutIdleCount,
-                  name: checkoutStatus?.sessions[0]?.name ?? '',
-                })}
+                {t(
+                  checkoutIdleCount === 1
+                    ? 'session.checkout.idleSessions_one'
+                    : 'session.checkout.idleSessions',
+                  {
+                    count: checkoutIdleCount,
+                    name: checkoutStatus?.sessions[0]?.name ?? '',
+                  },
+                )}
               </Text>
               {canUseWorktree && onUseWorktree ? (
                 <Pressable
@@ -355,7 +370,7 @@ export function WorktreeBranchSheet({
                     onUseWorktree();
                     handleClose();
                   }}
-                  hitSlop={8}
+                  hitSlop={10}
                   style={({ pressed }) => [styles.inlineLinkBtn, pressed && styles.pressed]}
                   testID="newSession.checkoutUseWorktreeButton"
                 >
@@ -385,7 +400,7 @@ export function WorktreeBranchSheet({
                 <Pressable
                   accessibilityLabel={t('shared.clear')}
                   accessibilityRole="button"
-                  hitSlop={8}
+                  hitSlop={14}
                   onPress={() => setQuery('')}
                 >
                   <X color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
@@ -505,7 +520,7 @@ function BranchOptionRow({
   const { t } = useTranslation();
   return (
     <Pressable
-      accessibilityLabel={[label, details].filter(Boolean).join(', ')}
+      accessibilityLabel={[label, running ? t('session.checkout.running') : undefined, details].filter(Boolean).join(', ')}
       accessibilityRole="button"
       accessibilityState={{ selected, disabled: disabled || undefined }}
       disabled={disabled}

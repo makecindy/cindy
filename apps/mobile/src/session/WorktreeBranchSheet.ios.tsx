@@ -164,10 +164,15 @@ export function WorktreeBranchSheet({
         : sync.details || sync.hint;
 
   const idleFooterText = !worktreeEnabled && !checkoutRunningBlocked && checkoutIdleCount > 0
-    ? t('session.checkout.idleSessions', {
-        count: checkoutIdleCount,
-        name: checkoutStatus?.sessions[0]?.name ?? '',
-      })
+    ? t(
+        checkoutIdleCount === 1
+          ? 'session.checkout.idleSessions_one'
+          : 'session.checkout.idleSessions',
+        {
+          count: checkoutIdleCount,
+          name: checkoutStatus?.sessions[0]?.name ?? '',
+        },
+      )
     : undefined;
 
   return (
@@ -497,8 +502,12 @@ export function WorktreeBranchSheet({
                   >
                     {t(
                       canUseWorktree
-                        ? 'session.checkout.runningWithWorktree'
-                        : 'session.checkout.runningWait',
+                        ? runningSessions.length === 1
+                          ? 'session.checkout.runningWithWorktree_one'
+                          : 'session.checkout.runningWithWorktree'
+                        : runningSessions.length === 1
+                          ? 'session.checkout.runningWait_one'
+                          : 'session.checkout.runningWait',
                       { count: runningSessions.length, name: runningSessions[0]?.name },
                     )}
                   </Text>

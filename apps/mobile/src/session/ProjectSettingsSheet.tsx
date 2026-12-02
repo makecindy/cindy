@@ -762,13 +762,14 @@ export function ProjectSettingsSheet({
                           : "devices.list.projectActions.archiveAll",
                       )}
                       accessibilityState={{
-                        busy: projectArchive.busy || undefined,
+                        busy: Boolean(projectArchive.busy),
                         disabled: (busy || imageBusy || projectArchive.busy) || undefined,
                       }}
                       disabled={busy || imageBusy || projectArchive.busy}
                       onPress={() => {
                         void projectArchive.run({
                           deviceId,
+                          deviceName,
                           directory,
                           projectTitle: name.trim() || defaultName,
                           action: archiveAction,

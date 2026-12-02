@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { FolderX, RefreshCw, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
@@ -63,6 +63,7 @@ export function WorktreeRestoreBanner({
   const [variant, setVariant] = useState<WorktreeRestoreBannerVariant>('missing');
   const [worktreePath, setWorktreePath] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedbackIsError, setFeedbackIsError] = useState(false);
   const generationRef = useRef(0);
   const restoringRef = useRef(false);
 
@@ -71,6 +72,7 @@ export function WorktreeRestoreBanner({
     restoringRef.current = false;
     setPhase('hidden');
     setFeedback(null);
+    setFeedbackIsError(false);
     if (!online || !hasWorktree || !deviceId || !sessionId) return;
 
     let cancelled = false;
@@ -114,6 +116,7 @@ export function WorktreeRestoreBanner({
     const generation = generationRef.current;
     setPhase('restoring');
     setFeedback(null);
+    setFeedbackIsError(false);
     try {
       const result = await invoke<MobileWorktreeRestoreResult>(
         deviceId,
@@ -126,6 +129,7 @@ export function WorktreeRestoreBanner({
           setVariant('pending');
           setPhase('restorable');
           setFeedback(t('session.worktreeRestore.restoredNoSnapshot'));
+          setFeedbackIsError(false);
         } else {
           setPhase('hidden');
           await clearWorktreeRestoreBannerDismissal(deviceId, sessionId);
@@ -139,7 +143,7 @@ export function WorktreeRestoreBanner({
         });
         setPhase('restorable');
         setFeedback(message);
-        Alert.alert(t('session.worktreeRestore.restoreAction'), message);
+        setFeedbackIsError(true);
       }
     } catch {
       if (generation !== generationRef.current) return;
@@ -148,6 +152,7 @@ export function WorktreeRestoreBanner({
       });
       setPhase('restorable');
       setFeedback(message);
+      setFeedbackIsError(true);
     } finally {
       if (generation === generationRef.current) {
         restoringRef.current = false;
@@ -171,7 +176,7 @@ export function WorktreeRestoreBanner({
   const restoring = phase === 'restoring';
   const pending = variant === 'pending';
   const name = worktreeNameFromPath(worktreePath);
-  const hasError = Boolean(feedback);
+  const hasError = Boolean(feedback) && feedbackIsError;
 
   return (
     <View style={styles.box} testID="session.worktreeRestoreBanner">
@@ -194,7 +199,10 @@ export function WorktreeRestoreBanner({
               : t('session.worktreeRestore.text', { name })}
           </Text>
           {feedback ? (
-            <Text accessibilityLiveRegion="polite" style={styles.feedback}>
+            <Text
+              accessibilityLiveRegion="polite"
+              style={hasError ? styles.feedback : styles.feedbackNotice}
+            >
               {feedback}
             </Text>
           ) : null}
@@ -300,6 +308,12 @@ const makeStyles = (colors: ThemeColors) =>
     },
     feedback: {
       color: colors.errorText,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+    },
+    feedbackNotice: {
+      color: colors.textSecondary,
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,

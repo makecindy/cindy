@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -12,6 +12,7 @@ import {
 
 export interface RunProjectArchiveInput {
   deviceId: string;
+  deviceName?: string | null;
   directory: string;
   projectTitle: string;
   action: ProjectArchiveAction;
@@ -28,11 +29,20 @@ export function useProjectArchiveAction() {
   const { invoke } = useDeviceLink();
   const [busy, setBusy] = useState(false);
   const lockRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const run = useCallback(
-    async ({ deviceId, directory, projectTitle, action, onCompleted }: RunProjectArchiveInput) => {
+    async ({ deviceId, deviceName, directory, projectTitle, action, onCompleted }: RunProjectArchiveInput) => {
       if (lockRef.current || !deviceId || !directory) return;
       const owner = getMobileAuthOwner();
+      const isActive = () => mountedRef.current && isMobileAuthOwnerCurrent(owner);
       lockRef.current = true;
       setBusy(true);
       try {
@@ -41,8 +51,9 @@ export function useProjectArchiveAction() {
           deviceId,
           directory,
           action,
+          isCurrent: isActive,
         });
-        if (!isMobileAuthOwnerCurrent(owner)) return;
+        if (!isActive()) return;
         if (!preview.ok) {
           Alert.alert(
             t('devices.list.alert.actionFailed'),
@@ -91,21 +102,23 @@ export function useProjectArchiveAction() {
           skipParts.push(t('devices.list.projectArchive.skipAttached', { count: skippedAttached }));
         }
         const skipText = skipParts.join(t('devices.list.projectArchive.skipSeparator'));
+        const trimmedDevice = deviceName?.trim();
+        const projectDisplay = trimmedDevice ? `${projectTitle} · ${trimmedDevice}` : projectTitle;
 
         let description =
           action === 'unarchive'
             ? t('devices.list.projectArchive.unarchiveDescription', {
-                name: projectTitle,
+                name: projectDisplay,
                 count: eligible.length,
               })
             : skipText
               ? t('devices.list.projectArchive.archiveDescriptionWithSkip', {
-                  name: projectTitle,
+                  name: projectDisplay,
                   count: eligible.length,
                   skip: skipText,
                 })
               : t('devices.list.projectArchive.archiveDescription', {
-                  name: projectTitle,
+                  name: projectDisplay,
                   count: eligible.length,
                 });
 
@@ -137,7 +150,7 @@ export function useProjectArchiveAction() {
           );
         });
 
-        if (!confirmed || !isMobileAuthOwnerCurrent(owner)) return;
+        if (!confirmed || !isActive()) return;
 
         const result = await applyRemoteProjectArchive({
           invoke,
@@ -150,7 +163,7 @@ export function useProjectArchiveAction() {
             remoteSessionStore.applySessionPatch(deviceId, sessionId, { status: nextStatus });
           },
         });
-        if (!isMobileAuthOwnerCurrent(owner)) return;
+        if (!isActive()) return;
 
         if (result.succeededIds.length > 0) {
           onCompleted?.(result.succeededIds.length);
@@ -169,7 +182,7 @@ export function useProjectArchiveAction() {
         }
       } finally {
         lockRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     },
     [invoke, t],
