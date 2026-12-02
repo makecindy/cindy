@@ -111,19 +111,18 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     },
   });
   function scheduleCardSync() {
-    if (!current() || followingCards) return;
     try {
-      if (!core.hasFollowedTaskCards()) return;
+      if (followingCards || !current() || !core.hasFollowedTaskCards()) return;
       followingCards = setInterval(async () => {
-        await core.syncTaskCards();
         try {
+          await core.syncTaskCards();
           if (current() && !core.hasFollowedTaskCards()) {
             clearInterval(followingCards); followingCards = undefined;
           }
-        } catch (error) { report(error, 'task cards'); }
+        } catch (error) { report(error, 'task cards', !disposed); }
       }, LEASE_HEARTBEAT_MS);
       followingCards.unref();
-    } catch (error) { report(error, 'task cards'); }
+    } catch (error) { report(error, 'task cards', !disposed); }
   }
   function releaseRoom(id: string) {
     roomWatches.get(id)?.();
@@ -324,8 +323,9 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       schedule();
     }
   }
-  function report(error: unknown, phase: string) {
-    if (current() && !(error instanceof WorkRequestDeferred))
+  // A failed card sync can originate in current() itself. Its error path only needs the executor lifetime.
+  function report(error: unknown, phase: string, active = current()) {
+    if (active && !(error instanceof WorkRequestDeferred))
       ports.runtime.log?.warn('Host group work failed', { phase, ...chatErrorDiagnostic(error) });
   }
   function pump() {

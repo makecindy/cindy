@@ -331,7 +331,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
-      endpoint: () => 'https://chat.test', token: () => 'test-account-token', profileHoldGeneration: () => 0, profileHeld: () => false,
+      endpoint: () => 'https://chat.test', token: () => 'test-account-token', profileHeld: () => false,
+      profileHoldGeneration: () => { lose('profile-generation'); return 0; },
       request, captureAccess: () => () => { if (!authority) throw new Error('NO_CONTROL'); },
       openSocket: async () => {
         const socket = Object.assign(new EventEmitter(), {
@@ -691,7 +692,16 @@ test('runs an authorized group handoff and retries task card updates after the l
   assert.equal(source.sent.length, 1);
   const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
   const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
+  await f.advance(1_000);
   f.waiting.add(target.id);
+  // The group lease has ended. A failed scope read on the card timer must leave the next tick usable.
+  f.loss('profile-generation', 2);
+  for (const count of [1, 2]) {
+    await f.advance(15_000);
+    const warnings = f.failures.filter(failure => failure.fields?.phase === 'task cards');
+    assert.deepEqual(warnings.map(warning => warning.fields.code), Array(count).fill('REQUEST_TIMEOUT'));
+    assert.equal(edits().length, 0);
+  }
   await f.advance(15_000);
   const waiting = await until(() => edits()[0], 'the detached task waiting for input');
   assert.equal(readBotGroupLiveTaskCard(waiting.body.content[0])?.state, 'waiting');
