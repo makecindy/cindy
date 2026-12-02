@@ -12,7 +12,6 @@ import { effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, isMo
 
 import { remoteProviderDisableKey, isProviderDisabled } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
-import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow.js';
 
@@ -136,14 +135,14 @@ export function resolveDeviceHandoffWindow(
 }
 
 /** 与普通任务共用授权目录；失败不回落到本机的同名供应商。 */
-export async function readRemoteProviderRoute(route: {
+interface RemoteProviderRoute {
   agentDeviceId: string;
   agentKind: AgentKind;
   providerId: string | null;
   model: string;
-}) {
-  const { remoteBackgroundInvoke } = await import('../../device-link');
-  const catalog = await readDeviceProviderCatalog(remoteBackgroundInvoke, route.agentDeviceId);
+}
+
+export function resolveRemoteProviderRoute(route: RemoteProviderRoute, catalog: DeviceProviderCatalogRead) {
   const providers = catalog.views;
   // 已有远程任务可以未指定来源；只在执行端授权目录内按原生默认规则解析。
   // 显式来源失效仍拒绝，不换到另一个同名模型账号。
@@ -159,35 +158,6 @@ export async function readRemoteProviderRoute(route: {
   };
 }
 
-/** Read visible, remote-invocation-enabled built-in providers for one execution location, preserving stale metadata. */
-export async function readRemoteVisibleProviders(
-  deviceId: string,
-  options: { live?: boolean; preSend?: () => void } = {},
-): Promise<DeviceProviderCatalogRead> {
-  const { remoteBackgroundInvoke } = await import('../../device-link');
-  return readDeviceProviderCatalog(remoteBackgroundInvoke, deviceId, {
-    visibleOnly: true,
-    ...(options.live ? { live: true } : {}),
-    ...(options.preSend ? { preSend: options.preSend } : {}),
-  });
-}
-
-/** Read the authorized plugin engine catalog for one execution location. */
-export async function readRemotePluginEngines(deviceId: string, options: { live?: boolean; preSend?: () => void } = {}) {
-  const { remoteBackgroundInvoke } = await import('../../device-link');
-  const invokeOptions: { liveProviderMetadata?: true; preSend?: () => void } = {
-    ...(options.live ? { liveProviderMetadata: true } : {}),
-    ...(options.preSend ? { preSend: options.preSend } : {}),
-  };
-  const reply = Object.keys(invokeOptions).length > 0
-    ? await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], invokeOptions)
-    : await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
-  if (!reply.ok) {
-    throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
-  }
-  const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
-  return parseOfferedPluginEngines(reply.result).map((engine) =>
-    access && isProviderDisabled(access, remoteProviderDisableKey(deviceId, engine.providerId))
-      ? { ...engine, suspended: true as const }
-      : engine);
+export async function readRemoteProviderRoute(route: RemoteProviderRoute, invoke: RemoteInvoke) {
+  return resolveRemoteProviderRoute(route, await readDeviceProviderCatalog(invoke, route.agentDeviceId));
 }

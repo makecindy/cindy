@@ -71,7 +71,7 @@ function fakeControl(
         connected: true,
       })),
     }),
-    act: vi.fn(async (action: string, payload: Record<string, unknown>) => {
+    act: vi.fn(async (action: string, payload: Record<string, unknown>, _options?: { taskId?: string }) => {
       jobs.push([action, payload]);
       const scripted = responses.get(action);
       if (scripted) return scripted(payload);
@@ -1628,5 +1628,29 @@ describe('automatic browser startup', () => {
     expect(internals.recipePumps.size).toBe(0);
     expect(internals.sessionTabs.size).toBe(0);
     expect(fake.jobs.some(([action, payload]) => action === 'cdp' && payload.op === 'end')).toBe(true);
+  });
+
+  // Production entry: UserBrowserBackend.call + clearSessionMarks -> bridge.act options.
+  // Protects browser-extension-bridge-in-host.md open-task-v1 contract: page actions and unmark
+  // forward __mcpSessionId via options.taskId (never inside payload), while tabs omits taskId.
+  it('forwards __mcpSessionId as bridge.act options.taskId without polluting job payloads', async () => {
+    const fake = fakeControl({ version: '0.4.73' });
+    fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, url: payload.url, title: 'Opened' }));
+    const b = backend(fake.control);
+    const actMock = fake.control.bridge.act as ReturnType<typeof vi.fn>;
+
+    await call(b, { action: 'tabs', __mcpSessionId: 'task-1' });
+    await call(b, { action: 'open', url: 'https://example.test/work', __mcpSessionId: 'task-1' });
+    await call(b, { action: 'snapshot', targetId: 't1', __mcpSessionId: 'task-1' });
+    await call(b, { action: 'act', targetId: 't1', request: { kind: 'click', ref: 'r1' }, __mcpSessionId: 'task-1' });
+    await b.clearSessionMarks('task-1');
+
+    const calls = actMock.mock.calls as Array<[string, Record<string, unknown>, { taskId?: string } | undefined]>;
+    expect(calls.find(([action]) => action === 'tabs')?.[2]).toBeUndefined();
+    for (const action of ['open', 'snapshot', 'click', 'unmark']) {
+      const match = calls.find(([kind]) => kind === action);
+      expect(match?.[2]).toEqual({ taskId: 'task-1' });
+      expect('taskId' in (match?.[1] ?? {})).toBe(false);
+    }
   });
 });

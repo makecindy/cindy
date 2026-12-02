@@ -486,7 +486,7 @@ import { GhostConnectionManager, normalizeGhostConnectionHost } from './ghostCon
 import { getResolvedMainLocale, rawMainString, t } from '../i18n.desktop.js';
 import { refreshGhostLocalizationIfChanged } from './ghostLocalizationRefresh.js';
 import type { SupportedLocale } from '../../shared/locale.js';
-import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings } from '../deepLink.js';
+import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession } from '../deepLink.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
 import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
@@ -5366,6 +5366,11 @@ export function getGhostBrowserExtensionSlot(): GhostBrowserExtensionSlot {
       },
       policyDir: () => ownerScopedUserDataPath('browser-extension'),
       ownerScopeKey: () => activeOwnerScopeKey(),
+      onOpenTask: (sessionId) => {
+        if (!getDeepLinkMainWindow()) return false;
+        openMainWindowSession(sessionId, { focus: true });
+        return true;
+      },
       log,
     });
   }
