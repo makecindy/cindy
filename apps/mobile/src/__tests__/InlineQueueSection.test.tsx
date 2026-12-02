@@ -195,6 +195,12 @@ it('shows the steer-unsupported notice only while running with queued items and 
   await show({ projection: { ...base, pendingQueue: [{ clientId: 'remote-exec-bg:batch-1' } as never] }, isRunning: true });
   expect(notice()).toBeNull();
 
+  await show({
+    projection: { ...base, queuePaused: true, pendingQueue: [{ clientId: 'remote-exec-bg:batch-1' } as never] },
+    isRunning: false,
+  });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).toBeNull();
+
   await show({ projection: { ...base, queuePaused: true }, isRunning: true });
   expect(notice()).toBeNull();
 

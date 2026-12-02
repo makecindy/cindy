@@ -91,7 +91,9 @@ export function buildQueuePanelSummary(
   collapsedVisibleRows = 3,
   localizer?: PresentationLocalizer,
 ): QueuePanelSummary {
-  const queueCount = projection.pendingQueue.length;
+  const queueCount = projection.pendingQueue.filter(
+    (item) => !isHiddenPendingQueueClientId((item as { clientId?: unknown } | null)?.clientId),
+  ).length;
   const expanded = projection.queueExpanded || queueCount <= collapsedVisibleRows;
   const visibleCount = expanded ? queueCount : Math.max(0, collapsedVisibleRows);
   const hiddenCount = Math.max(0, queueCount - visibleCount);

@@ -4,9 +4,11 @@ import { createElement, type PropsWithChildren } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
+import { PendingQueuePanel } from '@/components/new-chat/PendingQueuePanel';
 import { appendPendingQueueItems } from '@/components/chat/pendingQueueItems';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
-import { describe, expect, it } from 'vitest';
+import { Tooltip } from '@/components/ui/tooltip';
+import { describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { stringifyUserContent } from '@/lib/imageRef';
 import { updateQueuedMessageText } from '../../shared/agentInputQueue';
@@ -492,5 +494,57 @@ describe('pending queue timeline', () => {
     const result = appendPendingQueueItems([delivered], [first, second], [first]);
     expect(result).toEqual([delivered, pending[1]]);
     expect(result[0]).toBe(delivered);
+  });
+});
+
+// Unit: PendingQueuePanel must hide remote-exec-bg wakeups, render nothing when
+// only hidden entries exist, and map keyboard reorder targets across hidden rows.
+describe('PendingQueuePanel hidden remote-exec wakeups', () => {
+  it('returns null when only remote-exec-bg entries are queued', () => {
+    const bg = queuedMessage({
+      clientId: 'remote-exec-bg:only-1',
+      text: `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`,
+    });
+    const { container } = render(
+      createElement(
+        Tooltip.Provider,
+        null,
+        createElement(PendingQueuePanel, {
+          queue: [bg],
+          expanded: false,
+          onToggle: () => {},
+          onRemove: () => {},
+        }),
+      ),
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('filters hidden wakeups in collapsed mode and maps ArrowDown across hidden rows', () => {
+    const onReorder = vi.fn();
+    const bg = queuedMessage({
+      clientId: 'remote-exec-bg:mid-1',
+      text: `${UI_ACTION_TRIGGER_PREFIX}Background command bg_2 exited.`,
+    });
+    const rows = ['u1', 'u2', 'u3', 'u4', 'u5'].map((id) => queuedMessage({ clientId: id, text: `msg ${id}` }));
+    const { container } = render(
+      createElement(
+        Tooltip.Provider,
+        null,
+        createElement(PendingQueuePanel, {
+          queue: [rows[0], bg, rows[1], rows[2], rows[3], rows[4]],
+          expanded: false,
+          onToggle: () => {},
+          onRemove: () => {},
+          onReorder,
+        }),
+      ),
+    );
+    expect(container.textContent).not.toContain('系统指令');
+    expect(container.querySelectorAll('[role="listitem"]').length).toBe(3);
+    const firstHandle = container.querySelector('.pending-queue-drag-handle') as HTMLButtonElement;
+    fireEvent.keyDown(firstHandle, { key: 'ArrowDown' });
+    // Moving u1 (visible 0) down past u2 (visible 1) inserts before u3 (raw index 3 in [u1, bg, u2, u3, u4, u5]).
+    expect(onReorder).toHaveBeenCalledWith('u1', 3);
   });
 });

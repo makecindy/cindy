@@ -88,9 +88,12 @@ export function InlineQueueSection({
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
 
-  const hasVisiblePendingQueue = (projection.pendingQueue ?? []).some(
+  const pendingQueue = projection.pendingQueue;
+  const hasVisiblePendingQueue = (pendingQueue ?? []).some(
     (item) => !isHiddenPendingQueueClientId(item.clientId),
   );
+  const onlyHiddenPendingQueue = Array.isArray(pendingQueue) && pendingQueue.length > 0 && !hasVisiblePendingQueue;
+  const showPausedBanner = projection.queuePaused && !onlyHiddenPendingQueue;
   const showSteerUnsupportedNotice = projection.steerUnsupported === true
     && hasVisiblePendingQueue
     && isRunning === true
@@ -100,7 +103,7 @@ export function InlineQueueSection({
   const hasBanner = !!projection.error
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending
-    || projection.queuePaused
+    || showPausedBanner
     || showSteerUnsupportedNotice;
   if (!hasBanner) return null;
 
@@ -239,7 +242,7 @@ export function InlineQueueSection({
           <ActivityIndicator color={colors.textTertiary} size="small" />
           <Text style={styles.bannerText}>{t('message.queue.aborting')}</Text>
         </View>
-      ) : projection.queuePaused ? (
+      ) : showPausedBanner ? (
         <View style={styles.banner} testID="queue.inline.pausedBanner">
           <Pause color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
           <Text style={styles.bannerText}>{t('message.queue.paused')}</Text>

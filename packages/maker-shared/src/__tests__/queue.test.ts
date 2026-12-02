@@ -419,16 +419,53 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(isHiddenPendingQueueClientId(null)).toBe(false);
   });
 
-  it('maps visible insertion indices back to the full queue across hidden entries', () => {
-    const bg = queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}1`);
+  it('maps visible insertion indices back to the full queue across hidden entries and preserves move semantics', () => {
+    const h1 = queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}1`);
+    const h2 = queued('question-reply:answered:req-1');
+    const h3 = queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}2`);
     const a = queued('a');
     const b = queued('b');
     const c = queued('c');
 
-    expect(mapVisibleQueueTargetIndex([bg, a, b], [a, b], 0)).toBe(1);
-    expect(mapVisibleQueueTargetIndex([bg, a, b], [a, b], 2)).toBe(3);
-    expect(mapVisibleQueueTargetIndex([a, bg, b, c], [a, b, c], 2)).toBe(3);
-    expect(mapVisibleQueueTargetIndex([a, bg, b, c], [a, b, c], 1)).toBe(2);
-    expect(mapVisibleQueueTargetIndex([a, bg, b, c], [a, b, c], 3)).toBe(4);
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], -1)).toBe(0);
+    expect(mapVisibleQueueTargetIndex([], [], 0)).toBe(0);
+    expect(mapVisibleQueueTargetIndex([h1], [], 0)).toBe(1);
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 0)).toBe(1);
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 2)).toBe(3);
+
+    // End-to-end check against pre-removal insertion semantics across [H1, A, H2, B, H3, C].
+    const applyVisibleMove = (full: { clientId: string }[], id: string, visibleTarget: number) => {
+      const visible = full.filter((item) => !isHiddenPendingQueueClientId(item.clientId));
+      const rawTarget = mapVisibleQueueTargetIndex(full, visible, visibleTarget);
+      const from = full.findIndex((item) => item.clientId === id);
+      const next = full.filter((item) => item.clientId !== id);
+      next.splice(rawTarget > from ? rawTarget - 1 : rawTarget, 0, full[from]);
+      return next.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).map((item) => item.clientId);
+    };
+    const full = [h1, a, h2, b, h3, c];
+    expect(applyVisibleMove(full, 'a', 2)).toEqual(['b', 'a', 'c']);
+    expect(applyVisibleMove(full, 'a', 3)).toEqual(['b', 'c', 'a']);
+    expect(applyVisibleMove(full, 'b', 0)).toEqual(['b', 'a', 'c']);
+    expect(applyVisibleMove(full, 'b', 3)).toEqual(['a', 'c', 'b']);
+    expect(applyVisibleMove(full, 'c', 0)).toEqual(['c', 'a', 'b']);
+    expect(applyVisibleMove(full, 'c', 1)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('excludes hidden entries from buildQueuePanelSummary counts', () => {
+    const summary = buildQueuePanelSummary({
+      error: null,
+      errorRetryText: null,
+      pendingQueue: [
+        queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}1`),
+        queued('a'),
+        queued('question-reply:answered:req-1'),
+      ],
+      queueAbortPending: false,
+      queueExpanded: false,
+      queuePaused: false,
+    });
+    expect(summary.visibleCount).toBe(1);
+    expect(summary.hiddenCount).toBe(0);
+    expect(summary.detail).toContain('1 条消息');
   });
 });

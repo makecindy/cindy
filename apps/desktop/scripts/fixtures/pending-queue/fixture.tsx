@@ -1,5 +1,5 @@
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
-import { mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { useState } from 'react';
 import { appendPendingQueueItems } from '../../../src/renderer/components/chat/pendingQueueItems';
@@ -68,11 +68,13 @@ function Fixture() {
           onRemove={(id) => setQueue((q) => q.filter((e) => e.clientId !== id))}
           onMove={(id, visibleTarget) =>
             setQueue((q) => {
-              const currentVisible = q.filter((e) => visibleIds.has(e.clientId));
+              const currentVisible = q.filter((e) => !isHiddenPendingQueueClientId(e.clientId));
               const target = mapVisibleQueueTargetIndex(q, currentVisible, visibleTarget);
               const from = q.findIndex((e) => e.clientId === id);
+              if (from < 0) return q;
               const result = q.filter((e) => e.clientId !== id);
-              result.splice(target > from ? target - 1 : target, 0, q[from]);
+              const insertAt = Math.max(0, Math.min(result.length, target > from ? target - 1 : target));
+              result.splice(insertAt, 0, q[from]);
               return result;
             })
           }
