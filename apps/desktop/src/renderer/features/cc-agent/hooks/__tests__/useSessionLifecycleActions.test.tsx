@@ -2,8 +2,7 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearSessionScroll, readSessionScroll, saveSessionScroll } from '@/lib/sessionScrollStore';
-import { readFollowLatestRequestKey } from '@/components/chat/autoFollowIntent';
+import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -339,6 +338,28 @@ describe('archive uses current state after asynchronous checks', () => {
     expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(2, 'selected', 'session-1', 'active');
     expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected');
     expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['archive', 'delete'] as const)('only clears the selected device bookmark on remote %s', async (action) => {
+    const sessionId = `session-device-scroll-${action}`;
+    const target = { kind: 'device-link', deviceId: 'selected' } as const;
+    const selected = sessionScrollKey(sessionId, target.deviceId);
+    const other = sessionScrollKey(sessionId, 'other');
+    const bookmark = { windowAnchorKey: null, viewportTopKey: 'history', offset: 40, isNearBottom: false };
+    for (const key of [sessionId, selected, other]) saveSessionScroll(key, bookmark);
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    try {
+      await act(async () => {
+        expect(await result.current.runSessionAction(sessionId, action, {
+          activeSessionId: null, statusWriteTarget: target,
+        })).toBe(true);
+      });
+      expect(readSessionScroll(selected)).toBeUndefined();
+      expect(readSessionScroll(sessionId)).toEqual(bookmark);
+      expect(readSessionScroll(other)).toEqual(bookmark);
+    } finally {
+      for (const key of [sessionId, selected, other]) clearSessionScroll(key);
+    }
   });
 
   it('keeps a route changed while resolving the status write target', async () => {
@@ -983,7 +1004,6 @@ it('resets saved scroll bookmark on archive and clears it on delete', async () =
   });
   const prevHash = window.location.hash;
   window.location.hash = `#/cc-agent/${sessionId}`;
-  const followBefore = readFollowLatestRequestKey(sessionId);
   const { result } = renderHook(() => useSessionLifecycleActions());
 
   try {
@@ -995,7 +1015,6 @@ it('resets saved scroll bookmark on archive and clears it on delete', async () =
 
     const afterArchive = readSessionScroll(sessionId);
     expect(afterArchive === undefined || afterArchive.isNearBottom === true).toBe(true);
-    expect(readFollowLatestRequestKey(sessionId)).toBeGreaterThan(followBefore);
   } finally {
     window.location.hash = prevHash;
   }

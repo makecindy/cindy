@@ -76,7 +76,7 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
     <div className="app-wallpaper-surface flex h-full min-h-0 flex-col bg-[var(--surface)]">
       {request && (
         <CindyMakePreflightDialog
-          key={ctx.sessionId}
+          key={JSON.stringify([ctx.deviceLinkDeviceId ?? null, ctx.sessionId])}
           request={request}
           sessionId={ctx.sessionId}
           onOpenChange={(open) => !open && setRequest(null)}

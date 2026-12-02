@@ -146,6 +146,8 @@ import {
   readSessionScroll,
   resetSessionScrollToLatest,
   saveSessionScroll,
+  sessionScrollKey,
+  subscribeSessionScrollInvalidation,
   shouldRestoreSessionScrollSnapshot,
   updateRenderWindowFloor,
   clearRenderWindowFloor,
@@ -3463,9 +3465,16 @@ export function MessageStream({
   if (!hasOutline && canUseRawTail) readingTailRef.current = currentTail;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(
-    sessionId ? readSessionScroll(sessionId) : undefined,
-  );
+  const scrollKey = sessionId ? sessionScrollKey(sessionId, ownerDeviceId) : undefined;
+  const initialSavedScrollRef = useRef(scrollKey ? readSessionScroll(scrollKey) : undefined);
+  const bookmarkInvalidatedRef = useRef(false);
+  useLayoutEffect(() => {
+    bookmarkInvalidatedRef.current = false;
+    if (!scrollKey) return;
+    return subscribeSessionScrollInvalidation(scrollKey, () => {
+      bookmarkInvalidatedRef.current = true;
+    });
+  }, [scrollKey]);
   const entryTailReady = historyLoaded && (hasOutline ? !historySnapshot.stale : canUseRawTail
     && (historyReadSource === 'raw' || (!ownerDeviceId && historyReadSource === undefined)));
   const rawEntryReady = entryTailReady && !hasOutline;
@@ -3946,14 +3955,14 @@ export function MessageStream({
   // viewId 按挂载视图记录:同会话双面板各自跟踪，卸载时清掉自己的。
   const floorViewId = useMemo(() => `floor-${++floorViewSeq}`, []);
   useEffect(() => {
-    if (!sessionId) return;
-    return () => clearRenderWindowFloor(sessionId, floorViewId);
-  }, [sessionId, floorViewId]);
+    if (!scrollKey) return;
+    return () => clearRenderWindowFloor(scrollKey, floorViewId);
+  }, [scrollKey, floorViewId]);
   useEffect(() => {
-    if (!sessionId) return;
+    if (!scrollKey) return;
     const floor = renderWindowFloorClientId(visibleRenderItems);
-    if (floor) updateRenderWindowFloor(sessionId, floor, floorViewId);
-  }, [sessionId, visibleRenderItems, floorViewId]);
+    if (floor) updateRenderWindowFloor(scrollKey, floor, floorViewId);
+  }, [scrollKey, visibleRenderItems, floorViewId]);
   const visibleMetadataItems = visibleMetadataProjection(visibleRenderItems);
 
   // 镜像 ref：unmount cleanup / ResizeObserver / 落定回调里读最新值（闭包会 stale）。
@@ -4448,6 +4457,7 @@ export function MessageStream({
       return;
     }
     lastMissingFocusRef.current = null;
+    bookmarkInvalidatedRef.current = false;
     // A search owns the reading position even while rebuilding its window.
     // Otherwise a newly clamped history window can be mistaken for tail follow.
     restoringRef.current = false;
@@ -4838,26 +4848,26 @@ export function MessageStream({
   // A cached outline can already settle the DOM anchor. Check the first fresh
   // entry tail independently, but never move the viewport after user takeover.
   useLayoutEffect(() => {
-    if (droppedStaleRestoreOnMountRef.current && sessionId) {
+    if (droppedStaleRestoreOnMountRef.current && scrollKey) {
       droppedStaleRestoreOnMountRef.current = false;
-      resetSessionScrollToLatest(sessionId);
+      resetSessionScrollToLatest(scrollKey);
     }
     if (!entryTailReady || entryTailCheckedRef.current) return;
     entryTailCheckedRef.current = true;
     if (!restoringRef.current || restoreCancelledRef.current) return;
     const snap = restoreSnapshotRef.current;
-    if (!snap || !sessionId) return;
+    if (!snap || !scrollKey) return;
     if (shouldRestoreSessionScrollSnapshot(snap, readingTailRef.current)) return;
     restoreLoadRef.current = 'settled';
     restoringRef.current = false;
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setFirstVisibleItemKey(null);
-    resetSessionScrollToLatest(sessionId);
+    resetSessionScrollToLatest(scrollKey);
     // A provenance-only update can leave the default tail window unchanged.
     // An anchored window will pin when the reset above commits the tail window.
     if (firstVisibleItemKeyRef.current === null) pinToBottomRef.current(true);
-  }, [entryTailReady, sessionId]);
+  }, [entryTailReady, scrollKey]);
 
   // An explicit saved reading position is independent of automatic tail fill.
   // Run after intrinsic-size seeding, before paint, so a bounded remount does
@@ -4922,7 +4932,7 @@ export function MessageStream({
     (includeHeights = false) => {
       // Do not overwrite the reading position with the temporary tail while loading it.
       if (restoringRef.current && restoreLoadRef.current !== 'settled') return;
-      if (!sessionId) return;
+      if (!scrollKey) return;
       const items = itemsRef.current;
       const container = scrollRef.current;
       // 离开时若仍在真实尾部的近底容差内（例如只点开过底部折叠卡或轻碰滚轮），
@@ -4935,11 +4945,12 @@ export function MessageStream({
         container.scrollHeight - container.scrollTop - container.clientHeight <= 100;
       const savedIsNearBottom = isNearBottomRef.current || withinBottomToleranceOnLeave;
       const measured = refreshViewportAnchor(true);
+      if (bookmarkInvalidatedRef.current) return;
       if (!measured) {
         // Leaving at the bottom (or within bottom tolerance) when the viewport
         // cannot be measured (e.g. hidden pane) must still clear any stale
         // non-bottom bookmark from an earlier visit.
-        if (savedIsNearBottom) resetSessionScrollToLatest(sessionId);
+        if (savedIsNearBottom) resetSessionScrollToLatest(scrollKey);
         return;
       }
       let itemHeights: SessionScrollSnapshot['itemHeights'];
@@ -4974,9 +4985,9 @@ export function MessageStream({
       const readingTail = savedIsNearBottom
         ? undefined
         : (readingTailRef.current ??
-          readSessionScroll(sessionId)?.readingTail ??
+          readSessionScroll(scrollKey)?.readingTail ??
           resolveHistoryReadingTail(undefined, messagesRef.current, undefined, isEphemeralHistoryRow));
-      saveSessionScroll(sessionId, {
+      saveSessionScroll(scrollKey, {
         windowAnchorKey: savedIsNearBottom ? null : firstVisibleItemKeyRef.current,
         viewportTopKey: measured.viewportTopKey,
         offset: measured.offset,
@@ -4998,7 +5009,7 @@ export function MessageStream({
             : undefined,
       });
     },
-    [sessionId, refreshViewportAnchor],
+    [scrollKey, refreshViewportAnchor],
   );
 
   // perf-baseline (见 perfLog 注释):
@@ -5502,6 +5513,7 @@ export function MessageStream({
       clearChipJumpSuppression();
       if (isUpwardWheelIntent(event)) {
         if (hasNestedScrollableAncestorThatCanScrollUp(root, event.target)) return;
+        bookmarkInvalidatedRef.current = false;
         if (
           shouldUnpinOnWheel({
             deltaX: event.deltaX,
@@ -5517,6 +5529,7 @@ export function MessageStream({
       }
       if (event.deltaY > 0) {
         if (hasNestedScrollableAncestorThatCanScrollDown(root, event.target)) return;
+        bookmarkInvalidatedRef.current = false;
         const distanceFromBottom = root.scrollHeight - root.scrollTop - root.clientHeight;
         if (
           shouldRepinOnWheel({
@@ -5540,6 +5553,7 @@ export function MessageStream({
       if (currentY - startY > TOUCH_HISTORY_INTENT_THRESHOLD_PX) {
         userHistoryTouchStartYRef.current = currentY;
         if (hasNestedScrollableAncestorThatCanScrollUp(root, event.target)) return;
+        bookmarkInvalidatedRef.current = false;
         if (
           shouldUnpinOnUpIntent({
             scrollHeight: root.scrollHeight,
@@ -5554,6 +5568,7 @@ export function MessageStream({
       if (startY - currentY > TOUCH_HISTORY_INTENT_THRESHOLD_PX) {
         userHistoryTouchStartYRef.current = currentY;
         if (hasNestedScrollableAncestorThatCanScrollDown(root, event.target)) return;
+        bookmarkInvalidatedRef.current = false;
         const distanceFromBottom = root.scrollHeight - root.scrollTop - root.clientHeight;
         if (shouldRepinOnDownIntent({ distanceFromBottom })) {
           pinAutoFollowForUserDownIntent();
@@ -5654,6 +5669,7 @@ export function MessageStream({
       }
       if (!HISTORY_NAVIGATION_KEYS.has(event.key)) return;
       if (editableTargetConsumesKey(event.target, event.key)) return;
+      bookmarkInvalidatedRef.current = false;
       clearChipJumpSuppression();
       const el = scrollRef.current;
       if (
@@ -5678,6 +5694,10 @@ export function MessageStream({
   useNavigationKeyListener(clearChipJumpSuppression, ownsHardwareScrollActions);
 
   const runViewportProgrammaticScroll = useCallback((write: () => void) => {
+    if (programmaticScrollRef.current) {
+      write();
+      return;
+    }
     const generation = beginProgrammaticScroll();
     write();
     requestAnimationFrame(() => {
@@ -6509,6 +6529,10 @@ export function MessageStream({
       draggingScrollbar &&
       currentScrollTop < prevScrollTopRef.current - SCROLL_DIRECTION_DEAD_ZONE_PX;
     if (!programmaticScrollRef.current || draggingScrollbar) {
+      const delta = currentScrollTop - prevScrollTopRef.current;
+      if (draggingScrollbar && Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX) {
+        bookmarkInvalidatedRef.current = false;
+      }
       // 用户手动滚动 = 接管浏览,退出「还原中」,后续恢复正常 auto-follow 判定。
       restoringRef.current = false;
       // 持续保存浏览位置（rAF 节流，DOM 必然存活），内含删除前快照刷新——纯滚动后
@@ -6528,7 +6552,6 @@ export function MessageStream({
       // 方向增量 — 比较当前 scrollTop 与 prevScrollTopRef(在本函数末尾才会被
       // 覆盖,这里读的还是上一次值)。跟随态迁移与 jump-down chip 共用。
       // programmatic scroll 不进本分支 — auto-follow 自己滚不该参与判定。
-      const delta = currentScrollTop - prevScrollTopRef.current;
       // 滚动条上拖:前 100px 内 resolveNearBottomOnScroll 会保持跟随。流式 pin
       // 下一帧又钉回,必须在这里按拖拽上移立即解除。
       if (

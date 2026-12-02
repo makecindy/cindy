@@ -33,8 +33,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { requestFollowLatest } from '@/components/chat/autoFollowIntent';
-import { clearSessionScroll, resetSessionScrollToLatest } from '@/lib/sessionScrollStore';
+import { clearSessionScroll, invalidateSessionScrollBookmark, sessionScrollKey } from '@/lib/sessionScrollStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import { sessionsStore, type SessionStatusTransitionToken } from '@/lib/sessionsStore';
@@ -143,8 +142,6 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const archivedRowStaysInList = listFilter === 'all';
       const leaveArchivedSession = () => {
         if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
-          resetSessionScrollToLatest(sessionId);
-          requestFollowLatest(sessionId);
           navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
         }
       };
@@ -213,8 +210,6 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         if (!remoteStatus) {
           remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, activeSessionId);
         } else if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
-          resetSessionScrollToLatest(sessionId);
-          requestFollowLatest(sessionId);
           navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
         }
       } else if (action === 'archive') {
@@ -244,8 +239,6 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         const archivedRowStaysInList = listFilter === 'all';
         const leaveArchivedSession = () => {
           if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
-            resetSessionScrollToLatest(sessionId);
-            requestFollowLatest(sessionId);
             navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
           }
         };
@@ -332,11 +325,9 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       // The host patch owns remote cleanup. The controller's ID-only cache is unsafe here.
       if (!rowTarget || !isDeviceLinkSession) makerChatStore.purgeSession(sessionId);
       if (action === 'archive') {
-        resetSessionScrollToLatest(sessionId);
-      } else if (!rowTarget || !isDeviceLinkSession) {
-        clearSessionScroll(sessionId);
+        invalidateSessionScrollBookmark(sessionId, deviceId);
       } else {
-        resetSessionScrollToLatest(sessionId);
+        clearSessionScroll(sessionScrollKey(sessionId, deviceId));
       }
       if (action === 'delete') {
         if (!rowTarget || !isDeviceLinkSession) {
@@ -384,7 +375,6 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       // 上下文时会传入按当前可见顺序解析好的 route；否则回落到 /cc-agent
       // 让 CCAgentIndexRedirect 做默认恢复。
       if (action === 'delete' && sessionId === activeSessionId) {
-        requestFollowLatest(sessionId);
         const route = deleteRedirectRoute ?? '/cc-agent';
         if (route === '/cc-agent/new') {
           navigate(route, { state: { workspacePrompt: 'generic' } });

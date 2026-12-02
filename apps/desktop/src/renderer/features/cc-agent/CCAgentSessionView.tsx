@@ -6768,7 +6768,7 @@ function CCAgentSessionContent({
         )}
         {pendingMcpSetup ? <McpSetupPrompt key={pendingMcpSetup.requestId} request={pendingMcpSetup} teammate={!!botChatIdentity} /> : null}
       </>}
-      key={sessionId}
+      key={JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, sessionId])}
       sessionId={sessionId}
       quoteDraftKey={draftKeyProp ? composerDraftKey : undefined}
       sessionTitle={session?.title ?? null}

@@ -19,12 +19,14 @@ import {
   type RenderItem,
 } from '../components/chat/MessageStream';
 import { requestFollowLatest } from '../components/chat/autoFollowIntent';
+import * as focusAnimation from '../components/chat/animateFocusScroll';
+import * as messageViewport from '../components/chat/useMessageViewport';
 import { findRenderItemElement, measureRestoredScrollGeometry, viewportAnchorCorrection } from '../components/chat/messageViewportCompensation';
 import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider';
 import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../lib/makerChatStore';
 import * as makerChatModule from '../lib/makerChatStore';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
-import { clearSessionScroll, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
+import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
 
 // Run the actual capture and positioning callbacks with a deterministic layout.
 // jsdom cannot lay out, so rectangles model a message moving into a work group.
@@ -407,6 +409,58 @@ describe('MessageStream follow-latest lifecycle', () => {
       act(() => view.root.render(null));
 
       expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('still centers a search result after the viewport corrects its scroll position mid-jump', () => {
+    const useViewport = messageViewport.useMessageViewport;
+    const viewportHook = vi.spyOn(messageViewport, 'useMessageViewport');
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    let correctViewport = false;
+    viewportHook.mockImplementation((options) => {
+      const viewport = useViewport(options);
+      return { ...viewport, syncViewport: () => {
+        if (correctViewport) {
+          correctViewport = false;
+          options.runProgrammaticScroll?.(() => { options.scrollRef.current!.scrollTop += 30; });
+        }
+        viewport.syncViewport();
+      } };
+    });
+    const view = mountStream('focus-during-viewport-correction', older.clientId);
+    try {
+      act(() => view.renderStream([older, recent]));
+      const target = view.viewport.querySelector<HTMLElement>('[data-message-client-id="older"]')!;
+      target.scrollIntoView = vi.fn();
+      const animation = focus.mock.calls.at(-1)![0];
+      act(() => {
+        correctViewport = true;
+        animation.reconcile();
+        animation.onFinish();
+      });
+      expect(correctViewport).toBe(false);
+      expect(target.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+    } finally {
+      view.dispose();
+      focus.mockRestore();
+      viewportHook.mockRestore();
+    }
+  });
+
+  it('does not recreate a handled task bookmark when its mounted history view leaves', () => {
+    const sessionId = 'handled-before-leaving-history';
+    const view = mountStream(sessionId);
+    try {
+      view.viewport.scrollTop = 100;
+      fireEvent.wheel(view.viewport, { deltaY: -100 });
+      fireEvent.scroll(view.viewport);
+      invalidateSessionScrollBookmark(sessionId);
+      view.viewport.scrollTop = 80;
+      fireEvent.scroll(view.viewport);
+      act(() => flushSync(() => view.root.render(null)));
+      expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true, viewportTopKey: '' });
     } finally {
       view.dispose();
     }
