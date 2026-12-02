@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   probeRemoteGitDir,
+  readSshDraftGitHead,
   resolveAuthoritativeSessionGitTarget,
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
@@ -79,6 +80,62 @@ describe('resolveReadyRemoteGitHost', () => {
         getHost: vi.fn().mockReturnValue(host),
       }),
     ).resolves.toBeNull();
+  });
+});
+
+// #14750: the draft has no session ID. Unit coverage of its production reader
+// verifies the selected saved POSIX project is required before any SSH access.
+// Existing session-resolver tests assume a resolved host and cannot check this.
+describe('readSshDraftGitHead', () => {
+  const project = { remoteHostId: 'ssh-1', workingDir: '/srv/project' };
+
+  function setup(stdout = 'branch:feature/remote\n') {
+    const { host, exec } = makeHost(stdout);
+    const deps = {
+      findProject: vi.fn().mockResolvedValue(project),
+      isCurrentOwner: vi.fn().mockReturnValue(true),
+      getHost: vi.fn().mockReturnValue(host),
+    };
+    return { deps, exec };
+  }
+
+  it.each([
+    ['branch:feature/remote\n', { kind: 'branch', branch: 'feature/remote', shortSha: null }],
+    ['detached:deadbeef\n', { kind: 'detached', branch: null, shortSha: 'deadbeef' }],
+    ['', null],
+  ])('projects a fixed HEAD read for the exact saved directory (%j)', async (stdout, expected) => {
+    const { deps, exec } = setup(stdout);
+    await expect(readSshDraftGitHead(project, deps)).resolves.toEqual(expected);
+    expect(deps.findProject).toHaveBeenCalledExactlyOnceWith('ssh-1', '/srv/project');
+    expect(exec).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("git -C '/srv/project' symbolic-ref --short HEAD"),
+      expect.objectContaining({ timeoutMs: 5_000, maxOutputBytes: 1_024 }),
+    );
+  });
+
+  it.each([
+    { ...project, remoteHostId: 'another-host' },
+    { ...project, workingDir: '/srv/project/other' },
+  ])('does not connect with an unbound host or directory (%j)', async (input) => {
+    const { deps, exec } = setup();
+    await expect(readSshDraftGitHead(input, deps)).resolves.toBeNull();
+    expect(deps.getHost).not.toHaveBeenCalled();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('drops the in-flight result after an account switch', async () => {
+    const { deps, exec } = setup();
+    const running = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<{ stdout: string }>();
+    exec.mockImplementation(() => {
+      running.resolve();
+      return reply.promise;
+    });
+    const result = readSshDraftGitHead(project, deps);
+    await running.promise;
+    deps.isCurrentOwner.mockReturnValue(false);
+    reply.resolve({ stdout: 'branch:previous-account\n' });
+    await expect(result).resolves.toBeNull();
   });
 });
 

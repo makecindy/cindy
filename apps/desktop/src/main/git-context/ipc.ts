@@ -46,7 +46,7 @@ import { prStatusKey, isPrHost, parseSessionPrUrl, sessionPrUrl } from '@cindy/m
 import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime';
 import { GITHUB_EVENT_CACHE_TTL_MS, type GithubPrRefresh } from '../scheduler-host/webhook/github';
 import { cachedGithubPrHeads, refreshGithubPrEvents } from './githubPrEvents';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 import path from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { getMakerIfReady } from '../maker-host/index.js';
@@ -72,6 +72,7 @@ import {
   resolveSessionGitDirLive,
 } from './sessionDirResolver.js';
 import {
+  readSshDraftGitHead,
   resolveAuthoritativeSessionGitTarget,
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
@@ -111,6 +112,7 @@ const log = createLogger('git-context/ipc');
 export const GIT_CONTEXT_INVOKE = {
   GET: 'git-context:get',
   GET_FOR_SESSION: 'git-context:get-for-session',
+  GET_FOR_SSH_DRAFT: 'git-context:get-for-ssh-draft',
   FIND_LINKED_WORKTREE: 'git-context:find-linked-worktree',
   WATCH: 'git-context:watch',
   UNWATCH: 'git-context:unwatch',
@@ -524,6 +526,40 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     const obj = payload as { sessionId?: unknown };
     const sessionId = requireString(obj?.sessionId, 'sessionId');
     return findLiveLinkedWorktreeLive(sessionId);
+  });
+
+  // Local-only display read. The renderer pair selects a saved project in the
+  // current account's DB; only the stored directory is passed to SSH.
+  ipcMain.handle(GIT_CONTEXT_INVOKE.GET_FOR_SSH_DRAFT, async (event, payload: unknown) => {
+    if (isDeviceLinkInvoke()) return null;
+    assertTrustedAppRendererEvent(event);
+    const owner = getCurrentDbClientSnapshot();
+    if (!owner) return null;
+
+    try {
+      return await readSshDraftGitHead(payload, {
+        isCurrentOwner: () =>
+          !isAppSessionBoundaryPending() && owner === getCurrentDbClientSnapshot(),
+        findProject: async (hostId, workingDir) => {
+          const [row] = await owner.client.drizzle
+            .select({ remoteHostId: sessions.remoteHostId, workingDir: sessions.workingDir })
+            .from(sessions)
+            .where(and(
+              eq(sessions.workingDir, workingDir),
+              eq(sessions.remoteHostId, hostId),
+              eq(sessions.workspaceKind, 'project'),
+              ne(sessions.status, 'deleted'),
+              isNull(sessions.hiddenAt),
+            ))
+            .limit(1);
+          return row;
+        },
+        getHost: (hostId) => getRemoteSshPool().get(hostId),
+      });
+    } catch {
+      // This optional label should disappear if the project or DB is unavailable.
+      return null;
+    }
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, async (_e, workdir: unknown) => {

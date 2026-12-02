@@ -120,6 +120,39 @@ export async function probeRemoteGitDir(
   }
 }
 
+/** Resolve only the selected project, without session telemetry or worktree fallbacks. */
+export async function readSshDraftGitHead(
+  payload: unknown,
+  deps: {
+    findProject: (hostId: string, workingDir: string) => Promise<{
+      remoteHostId: string | null;
+      workingDir: string | null;
+    } | undefined>;
+    isCurrentOwner: () => boolean;
+    getHost: (hostId: string) => RemoteGitHost | null | undefined;
+  },
+): Promise<GitHeadInfo | null> {
+  const input = payload as { remoteHostId?: unknown; workingDir?: unknown } | null;
+  const hostId = input?.remoteHostId;
+  const dir = input?.workingDir;
+  if (typeof hostId !== 'string' || !hostId.trim() || hostId.length > 512 ||
+      typeof dir !== 'string' || !dir.startsWith('/') || dir.length > 4096 || /[\r\n\0]/.test(dir) ||
+      !deps.isCurrentOwner()) return null;
+
+  const project = await deps.findProject(hostId, dir);
+  if (!project || project.remoteHostId !== hostId || project.workingDir !== dir ||
+      !deps.isCurrentOwner()) return null;
+
+  // Connecting can also trigger the host's agent environment setup. A draft
+  // label only uses a connection that is already available.
+  const host = deps.getHost(project.remoteHostId);
+  if (!host) return null;
+
+  const head = await probeRemoteGitDir(host, project.workingDir);
+  return deps.isCurrentOwner() && deps.getHost(project.remoteHostId) === host &&
+    host.getStatus() === 'ready' ? head : null;
+}
+
 export async function resolveRemoteSessionGitDir(input: {
   telemetryPath?: string | null;
   fallbackWorktreePath: string | null;
