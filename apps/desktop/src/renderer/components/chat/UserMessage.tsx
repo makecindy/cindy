@@ -39,6 +39,7 @@ import {
   Target,
 } from 'lucide-react';
 import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
+import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import {
   projectSlashCommandsInText,
   slashCommandDisplayLabel,
@@ -1256,7 +1257,12 @@ export function UserMessage({
   // 错乱时间线,不如让用户先发送/清空队列再编辑。点击时读快照即可(非响应式):
   // mid-edit 队列突增的竞态由 commitEditAndResend 的同名硬守卫兜底。
   const handleEdit = useCallback(() => {
-    if (sessionId && makerChatStore.getSnapshot(sessionId).pendingQueue.length > 0) {
+    if (
+      sessionId &&
+      makerChatStore.getSnapshot(sessionId).pendingQueue.some(
+        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+      )
+    ) {
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }

@@ -59,11 +59,12 @@ import { createFileTransferProgressValues } from '@/lib/fileTransferProgress';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { Tip } from '@/components/ui/tooltip';
 import {
   acquireFindInPage,
   getTextPreviewHost,
 } from '@/components/find-in-page/findInPageOwnership';
-import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { useAppShortcut, useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import {
   PlaintextEditor,
   type PlaintextEditorHandle,
@@ -218,6 +219,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   ref,
 ) {
   const { t } = useTranslation();
+  const saveFileShortcut = useAppShortcutDisplay('save-file');
   // chat-text-quote:正文根容器 ref,SelectionQuoteButton 用它判定选区归属。
   // 必须在所有条件 return 之前声明(hooks 顺序不可变)。
   const bodyRootRef = useRef<HTMLDivElement>(null);
@@ -1219,9 +1221,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
               >
                 <Save className="mr-2 h-3.5 w-3.5 shrink-0" />
                 <span className="relative top-px">{t('ccAgent.workdirBrowse.fileBody.menuSave')}</span>
-                <span className="ml-auto pl-4 text-11 text-[var(--cmd-palette-item-meta)]">
-                  {window.electronAPI?.platform === 'darwin' ? '⌘S' : 'Ctrl+S'}
-                </span>
+                {saveFileShortcut ? (
+                  <span
+                    aria-hidden="true"
+                    className="ml-auto pl-4 text-11 text-[var(--cmd-palette-item-meta)]"
+                  >
+                    {saveFileShortcut}
+                  </span>
+                ) : null}
               </button>
             )}
           </div>,
@@ -1253,6 +1260,7 @@ function EditingChip({
   saving?: boolean;
 }) {
   const { t } = useTranslation();
+  const saveFileShortcut = useAppShortcutDisplay('save-file');
   // 保存中指示同样延迟门控:本地写盘 <50ms,闪一帧"保存中"反而像抖动;
   // 远程慢通道超过阈值后才切换文案 + 转圈(见 useDelayedFlag 注释)。
   const showSaving = useDelayedFlag(saving);
@@ -1266,7 +1274,7 @@ function EditingChip({
       : dirty
         ? t('ccAgent.workdirBrowse.fileBody.chip.editingUnsaved')
         : t('ccAgent.workdirBrowse.fileBody.chip.editing');
-  return (
+  const chip = (
     <div
       role="status"
       aria-live="polite"
@@ -1292,6 +1300,14 @@ function EditingChip({
       {text}
     </div>
   );
+  if (dirty && !showSaving && saveFileShortcut) {
+    return (
+      <Tip text={t('ccAgent.workdirBrowse.fileBody.menuSave')} shortcut={saveFileShortcut} side="bottom">
+        {chip}
+      </Tip>
+    );
+  }
+  return chip;
 }
 
 
