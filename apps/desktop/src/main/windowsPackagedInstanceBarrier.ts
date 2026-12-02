@@ -77,7 +77,11 @@ try {
     [uint32]$ownerPid = 0
     [void]$nativeProbe::GetWindowThreadProcessId($window, [ref]$ownerPid)
     if ($ownerPid -ne [uint32]$env:CINDY_SINGLETON_SELF_PID) {
-      [Console]::Out.WriteLine((@{ status = 'occupied'; pid = $ownerPid } | ConvertTo-Json -Compress))
+      # Only a UInt32 varies in this fixed response. Avoid initializing the
+      # general JSON serializer while holding the mutex and probe deadline.
+      [Console]::Out.WriteLine(
+        '{"status":"occupied","pid":' + $ownerPid.ToString([Globalization.CultureInfo]::InvariantCulture) + '}'
+      )
       [Console]::Out.Flush()
       exit 3
     }

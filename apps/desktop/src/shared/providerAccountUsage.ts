@@ -9,6 +9,7 @@
  * `error`，renderer 按 code 渲染分类文案与重试入口。快照本身不含任何密钥材料。
  */
 
+import type { CommandCodeUsageSnapshot } from './commandCodeUsage';
 import type { KimiCodingUsageSnapshot } from './kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from './opencodeGoUsage';
 
@@ -59,7 +60,8 @@ export type ProviderAccountUsageSnapshot =
   | DeepSeekAccountUsageSnapshot
   | ZhipuCodingPlanQuotaSnapshot
   | KimiCodingUsageSnapshot
-  | OpenCodeGoUsageSnapshot;
+  | OpenCodeGoUsageSnapshot
+  | CommandCodeUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {

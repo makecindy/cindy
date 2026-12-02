@@ -603,7 +603,8 @@ describe('isNewSessionRuntimePending', () => {
     // 目标模式是独立创建入口:表单禁用 + 函数内兜底。
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
-    expect(source).toContain('disabled={worktreeCreateBlocked || runtimePending}');
+    expect(source).toContain('disabled={worktreeCreateBlocked || creationPending}');
+    expect(source).toContain('pluginEngineChoice.controlledDeviceId === selectedDeviceId');
   });
 
   it('aborts creation instead of sending an empty model after the submit-time catalog check', () => {
@@ -1603,6 +1604,9 @@ describe('new session model', () => {
       workingDir: '/repo',
       firstMessage: '',
     }, { attachmentCount: 1 })).toBeNull();
+    // P1-3 / unit. A failed second attachment must keep even a valid text submission in its editor.
+    expect(validateNewSessionDraft({ ...DRAFT_WITH_MODEL, workingDir: '/repo', firstMessage: 'run tests' },
+      { attachmentCount: 2, failedAttachmentName: 'two.jpg' })).toBe('重试上传 two.jpg');
   });
 
   // Standard regression for PR #11549: a computer can offer only plugin engines.
@@ -2257,7 +2261,7 @@ describe('new session worktree wiring (source locks)', () => {
     expect(pipeline).toBeGreaterThan(preparation);
     const handoff = newSessionPageSource.slice(preparation, pipeline);
     expect(handoff).toContain('if (!prepared) return;');
-    expect(handoff).toContain('effectiveDraft = prepared.effectiveDraft;');
+    expect(handoff).toContain('if (precreatedWorktree) effectiveDraft = { ...effectiveDraft, workingDir: precreatedWorktree.path };');
     expect(handoff).toMatch(/const \{ sessionId,[\s\S]*?\} = prepared;/);
   });
 
@@ -2273,9 +2277,9 @@ describe('new session worktree wiring (source locks)', () => {
       detectEffect,
     );
     const detectBlock = newSource.slice(detectEffect, preferenceEffect);
-    expect(detectBlock).toContain('connectionEpoch,');
+    expect(detectBlock).toContain('worktreeConnectionEpoch,');
     expect(detectBlock).toContain('deviceLinkStatus,');
-    expect(detectBlock).toContain('presenceVersion,');
+    expect(detectBlock).toContain('worktreePresenceEpoch,');
   });
 
   it('settles an unowned cleanup obligation before creating another worktree', () => {
@@ -2287,7 +2291,7 @@ describe('new session worktree wiring (source locks)', () => {
       recovery,
     );
     const sessionId = newSource.indexOf(
-      'const sessionId = recoveryIdentity?.sessionId ?? createNewSessionId();',
+      'const sessionId = recoveryIdentity?.sessionId ?? input.attachmentEntry?.sessionId ?? createNewSessionId();',
       pendingGuard,
     );
     const worktreeCreate = newSource.indexOf(
@@ -2306,7 +2310,7 @@ describe('new session worktree wiring (source locks)', () => {
       'recovery.retained > 0',
     );
     expect(newSource.slice(pendingGuard, sessionId)).toContain(
-      "setError(t('session.new.worktreeCleanupPending'))",
+      "reportError(t('session.new.worktreeCleanupPending'))",
     );
   });
 
@@ -2368,8 +2372,9 @@ describe('new session worktree wiring (source locks)', () => {
     expect(newSource).toContain('const worktreeTarget = {');
     expect(newSource).toContain('deviceId: selectedDeviceId ??');
     expect(newSource).toContain('worktreeEligibilityForTarget(worktreeProbe, worktreeTarget)');
-    expect(newSource).toContain('probeGeneration: `${connectionEpoch}\\u0000${presenceVersion}`');
+    expect(newSource).toContain('probeGeneration: `${worktreeConnectionEpoch}\\u0000${worktreePresenceEpoch}`');
     expect(newSource).toContain('worktreeSourceBranchFromPreference(');
+    expect(newSource).toContain('settleWorktreeSourceBranchForDisplay({');
     expect(newSource).toContain('shouldAcceptWorktreeBranchListResult({');
     expect(newSource).toContain('sourceBranch: worktreeIntent.sourceBranch,');
     expect(newSource).toContain('const worktreeIntent = prepareWorktreeCreateIntent(');
@@ -2525,7 +2530,8 @@ describe('submit guard catalog wiring (source locks)', () => {
     // create:apply 后零 await 直至 handoff(同一 turn)。Standards P1:endpoint 必须
     // 在 apply 之后(endpoint 前移会让空 slice 假通过零 await)。
     const createApply = createSlice.indexOf('applyGuard(guardResult);');
-    const createHandoff = createSlice.indexOf('startNewSessionCreation({');
+    const createHandoff = createSlice.indexOf('return commitCreation({');
+    expect(createSlice).toContain('prepareHostCreation(sendAttachments, startNewSessionCreation)');
     expect(createApply).toBeGreaterThan(-1);
     expect(createHandoff).toBeGreaterThan(createApply);
     const createBetween = createSlice
@@ -2928,9 +2934,9 @@ describe('new.tsx worktree 探测 effect 的离线起始态(#4046,源码契约)'
     const depsEnd = source.indexOf(']);', depsStart);
     const deps = source.slice(depsStart, depsEnd);
     for (const dep of [
-      'connectionEpoch',
+      'worktreeConnectionEpoch',
       'deviceLinkStatus',
-      'presenceVersion',
+      'worktreePresenceEpoch',
       'worktreeDetectRetryNonce',
       'selectedDeviceId',
       'draft.workspaceKind',

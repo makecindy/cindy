@@ -28,6 +28,109 @@ function responses() {
 // Integration tier: public PiAgent -> generated bridge -> official Pi -> loopback
 // HTTP, covering #5878/#6570/#6649/#9785, both adapters, one transcript input and TTL.
 describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTTP', () => {
+  // #14305, integration: previous cache-only requests could not expose mixed
+  // strict serialization. Real Pi + generated MCP bridge, synthetic 12-tool
+  // set, actual read and follow-up; not the reporter's original 15-tool gateway.
+  // Also cover exact 400 -> strict-free 502 -> Pi native retry: the previous
+  // contrast-only case could not expose restoration of rejected strict flags.
+  it.each([
+    { rejectsMixed: true, retry502: false },
+    { rejectsMixed: false, retry502: false },
+    { rejectsMixed: true, retry502: true },
+  ])('preserves strict unless the endpoint rejects mixing (%j)', async ({ rejectsMixed, retry502 }) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-mixed-strict-'));
+    const fixtureFile = path.join(root, 'fixture.txt');
+    writeFileSync(fixtureFile, 'STRICT_FIXTURE_READ');
+    const received: any[] = [];
+    const gateway = createServer(async (req, res) => {
+      let raw = ''; for await (const chunk of req) raw += chunk;
+      const payload = JSON.parse(raw);
+      if (req.url === '/mcp') {
+        if (payload.id === undefined) { res.writeHead(202); res.end(); return; }
+        const result = payload.method === 'initialize'
+          ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+          : { tools: [{ name: 'list_machines', description: 'Synthetic helper',
+            inputSchema: { type: 'object', properties: {} } }] };
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id, result })); return;
+      }
+      received.push(payload);
+      const mixed = payload.tools.some((tool: any) => tool.function.strict === true)
+        && payload.tools.some((tool: any) => tool.function.strict !== true);
+      if (rejectsMixed && mixed) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'error', message: 'Cannot use strict tool with non-strict tool in the same request',
+          type: 'BadRequest', param: null, code: 400 })); return;
+      }
+      if (retry502 && received.length === 2) {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'temporary gateway failure' } })); return;
+      }
+      const readResult = payload.messages.find((message: any) => message.role === 'tool');
+      const delta = readResult ? { role: 'assistant', content: 'OK' }
+        : { role: 'assistant', tool_calls: [{ index: 0, id: 'read_fixture', type: 'function',
+          function: { name: 'read', arguments: JSON.stringify({ path: fixtureFile }) } }] };
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n'
+        + 'data: ' + JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: readResult ? 'stop' : 'tool_calls' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }) + '\n\ndata: [DONE]\n\n');
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+      const address = gateway.address(); if (!address || typeof address === 'string') throw new Error('missing listener');
+      const endpoint = 'http://127.0.0.1:' + address.port;
+      const agent = new PiAgent({ binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' }, resolvePiAgentHome: () => path.join(root, 'agent'),
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'strict-fixture', name: 'Strict fixture',
+          apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE', baseUrl: endpoint + '/v1', api: 'openai-completions',
+          models: [{ id: 'deepseek-flash', reasoning: true, contextWindow: 32768, maxTokens: 100,
+            compat: { supportsStrictMode: true, supportsStore: false } }] }], env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: path.join(root, 'xdg') },
+          mcpBridge: { token: 'fixture-token', servers: [{ name: 'cindy_helper', url: endpoint + '/mcp' }] } }),
+      });
+      handle = await agent.startSession({ sessionId: 'mixed-strict', workingDir: root, model: 'deepseek-flash',
+        providerId: 'strict-fixture', effort: 'high', permissionMode: 'bypassPermissions' });
+      const run = async () => {
+        const events: AgentEvent[] = [];
+        const done = (async () => { for await (const event of handle!.events()) {
+          events.push(event); if (event.type === 'done') return;
+        } })();
+        await handle!.send({ type: 'user', content: 'Read the fixture and reply OK' }); await done;
+        expect(events.filter(event => event.type === 'error' && (event.data as any)?.willRetry !== true)).toEqual([]);
+        expect(events.find(event => event.type === 'done')?.data).toMatchObject({ status: 'completed' });
+        return events;
+      };
+      const first = await run(); await run();
+      expect(first.filter(event => event.type === 'error')).toHaveLength(retry502 ? 1 : 0);
+      if (retry502) expect(first.find(event => event.type === 'error')?.data)
+        .toMatchObject({ isTerminal: false, willRetry: true, sdkError: expect.stringContaining('502:') });
+      expect(first.some(event => event.type === 'tool_result')).toBe(true);
+      expect(received).toHaveLength(rejectsMixed ? (retry502 ? 5 : 4) : 3);
+      expect(JSON.stringify(received.at(-1).messages)).toContain('STRICT_FIXTURE_READ');
+      expect(received[0].tools.some((tool: any) => tool.function.strict === true)).toBe(true);
+      expect(received[0].tools.some((tool: any) => tool.function.strict === false)).toBe(true);
+      for (const payload of received) {
+        expect(payload.tools).toHaveLength(12);
+        expect(payload.tools.find((tool: any) => tool.function.name === 'cindy_mcp_call_tool')
+          .function.parameters.properties.args.additionalProperties).toBe(true);
+      }
+      if (rejectsMixed) {
+        const normalized = { ...received[0], tools: received[0].tools.map((tool: any) => {
+          const { strict: _strict, ...definition } = tool.function; return { ...tool, function: definition };
+        }) };
+        expect(received[1]).toEqual(normalized);
+        expect(received.slice(1).every(payload => payload.tools.every((tool: any) => !('strict' in tool.function)))).toBe(true);
+      } else expect(received.every(payload => payload.tools.some((tool: any) => tool.function.strict === true))).toBe(true);
+    } finally {
+      await handle?.close(); gateway.closeAllConnections();
+      await new Promise<void>(resolve => gateway.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
+
   // #7561: real Pi registry, not a mock of its registration semantics. The
   // former object wrapper destroyed name/config registrations even without 400.
   it('preserves both registration forms, model headers, class receivers and later owners', () => {
@@ -120,6 +223,82 @@ export default function(pi) {
       }
       for (const call of result.calls.slice(0,2)) expect(call.headers).toMatchObject({ 'x-provider': 'provider-header', 'x-model': 'model-header' });
     } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 30000);
+
+  // #12924, integration: previous unit fixtures simulated a dropped frame, but
+  // could not prove real navigation and exactly one dispatch past the RPC limit.
+  it('retries a failed input in a native transcript larger than 16 MiB', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-retry-'));
+    const transcript = path.join(root, 'retry.jsonl');
+    const timestamp = new Date().toISOString();
+    const input = 'Retry this once';
+    const entries = [
+      { type: 'session', version: 3, id: 'retry-session', cwd: root },
+      { type: 'custom', id: 'parent', parentId: null, customType: 'fixture', data: null },
+      ...Array.from({ length: 16 }, (_, i) => ({
+        type: 'message', id: 'other-' + i, parentId: i ? 'other-' + (i - 1) : 'parent',
+        message: { role: 'toolResult', toolName: 'fixture', toolCallId: 'old-' + i,
+          content: [{ type: 'text', text: 'x'.repeat(1024 * 1024) }] },
+      })),
+      { type: 'message', id: 'accepted', parentId: 'parent', message: { role: 'user', content: input } },
+      { type: 'message', id: 'failed', parentId: 'accepted', message: { role: 'assistant',
+        api: 'openai-responses', provider: 'fixture', model: 'fixture', content: [], stopReason: 'error', errorMessage: '400' } },
+    ];
+    writeFileSync(transcript, entries.map(entry => JSON.stringify({ timestamp, ...entry })).join('\n') + '\n');
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(responses());
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('missing listener');
+      const agent = new PiAgent({
+        binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }), triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' },
+        resolvePiAgentHome: () => path.join(root, 'agent'),
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'fixture', sourceProviderId: 'fixture', name: 'Fixture',
+          apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE', baseUrl: 'http://127.0.0.1:' + address.port + '/v1', api: 'openai-responses',
+          models: [{ id: 'fixture', contextWindow: 32768, maxTokens: 100 }] }], env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: path.join(root, 'xdg') } }),
+      });
+      handle = await agent.startSession({ sessionId: 'retry', resumeSessionId: transcript, workingDir: root,
+        model: 'fixture', providerId: 'fixture' });
+      await handle.send({ type: 'user', content: input }, { retryTranscriptUserEntryId: 'accepted' });
+      for await (const event of handle.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event));
+        if (event.type === 'done') break;
+      }
+      expect(requests).toBe(1);
+      const history = readFileSync(transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const users = history.filter(entry => entry.message?.role === 'user');
+      expect(users).toHaveLength(2);
+      // Pi may append native settings or extension entries between navigation
+      // and prompt acceptance. Verify the actual ancestry of the new input.
+      const ancestors: string[] = [];
+      let parent = users[1].parentId;
+      for (const entry of history.slice().reverse()) {
+        if (entry.id !== parent) continue;
+        ancestors.push(parent);
+        parent = entry.parentId;
+      }
+      expect(ancestors).toContain('parent');
+      expect(ancestors).not.toContain('accepted');
+      expect(history.find(entry => entry.id === 'failed')?.parentId).toBe('accepted');
+      await expect(handle.send({ type: 'user', content: input }, { retryTranscriptUserEntryId: users[1].id }))
+        .rejects.toThrow('Pi retry would discard output or session state');
+      expect(requests).toBe(1);
+    } finally {
+      await handle?.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
   }, 30000);
 
   it('merges learning from two official Pi processes sharing one execution-side store', async () => {

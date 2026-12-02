@@ -15,7 +15,7 @@ import { AtSign, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } fro
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
 import { BOT_GROUP_NAME_MAX_CHARS, type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
-import { groupAssistantComputerOptions, chatGroupHumanDisplayName, chatGroupMembership, isActiveBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import { groupAssistantComputerOptions, chatGroupHumanDisplayName, chatGroupMembership, isActiveBotGroupMember, sortBotGroupMembers } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { botGroupMentionDisplayName } from './botGroupMentions';
 import { useAuth } from '@/auth/AuthContext';
@@ -178,12 +178,13 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   // 邀请朋友: a join link from an eligible joined actor, in a system dialog with 复制.
   async function inviteFriends() {
     if (!management) return;
-    let invite: { link: string; expiresAt: string | null; reusable?: boolean } | null = null;
+    let invite: { link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean } | null = null;
     if (!await run(async () => { invite = await management.invite(); }) || !invite) return;
-    const { link, expiresAt, reusable } = invite as { link: string; expiresAt: string | null; reusable?: boolean };
+    const { link, expiresAt, reusable, publicAddress } = invite as { link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean };
     const validity = reusable ? k('reusableLink') : k('singleUseUntil', { date: expiresAt ? new Date(expiresAt).toLocaleString(i18n.language) : '' });
+    const note = publicAddress ? k('publicAddressHint') : `${k('inviteLinkNote')} ${validity}`;
     const captured = live.current;
-    if (!await showConfirm({ title: k('inviteTitle'), message: `${k('inviteLinkNote')} ${validity}\n\n${link}`,
+    if (!await showConfirm({ title: k('inviteTitle'), message: `${note}\n\n${link}`,
       cancelLabel: k('close'), confirmLabel: k('copy') }) || live.current !== captured) return;
     try {
       const Clipboard = await import('expo-clipboard');
@@ -391,7 +392,8 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
-  const searchMembers = useMemo(() => createBotGroupMemberSearch(group.members, botGroupMentionDisplayName), [group.members]);
+  const orderedMembers = useMemo(() => sortBotGroupMembers(group.members), [group.members]);
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(orderedMembers, botGroupMentionDisplayName), [orderedMembers]);
   const shown = useMemo(() => searchMembers(query), [searchMembers, query]);
   return <>
     <TextInput value={query} onChangeText={setQuery} accessibilityLabel={k('searchMembers')} placeholder={k('searchMembers')}
