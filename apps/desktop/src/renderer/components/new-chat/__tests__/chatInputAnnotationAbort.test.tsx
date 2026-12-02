@@ -32,6 +32,8 @@ import { useAttachments } from '@/hooks/useAttachments';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { useRemoteStartFeedback } from '@/features/cc-agent/lib/useRemoteStartFeedback';
+import { clearSessionStarting, getStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import {
   __testing as promptRecommendations,
@@ -246,6 +248,97 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
   return { ...view, props };
 }
+
+// #11720 / unit: the real editor sends through makerChatStore while the session
+// view's production feedback hook observes the same starting store. Existing hook
+// tests seed that store directly; they cannot catch a broken send-to-status link or
+// a failed SSH send leaking into the next session. Minimum input: an SSH send whose
+// enqueue stays pending, followed by rejection, with or without a session switch.
+// The existing 68-case editor file took 17.22s locally, including module collection.
+it.each(['same session', 'switch session'] as const)(
+  'shows SSH preparation after clicking send and isolates a failed send: %s',
+  async (scenario) => {
+    const sshId = `ssh-wait-${scenario}`;
+    const localId = `local-after-${scenario}`;
+    const model = 'gpt-6.2-sol';
+    h.remoteProviders = [sshNativeCodexProvider([sshModel(model)])];
+    h.localProviders = [sshProvider('openai', [sshModel(model)], 'codex')];
+    let rejectSsh!: (reason: Error) => void;
+    localEnqueue.mockReset()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSsh = reject; }))
+      .mockImplementation(async (id: string, item: AgentInputQueuedMessage): Promise<AgentInputProjection> => ({
+        sessionId: id, pendingQueue: [item], steeringQueueClientIds: [], queuePaused: false,
+        queueExpanded: false, queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false,
+        error: null, recovery: null, errorRetryText: null, credentialSwitchWait: null,
+      }));
+    makerChatStore.setSessionRuntime(sshId, {
+      agentKind: 'codex', remoteHostId: 'ssh-host', sessionProviderId: 'openai', autoTitleDisabled: true,
+    });
+    makerChatStore.setSessionRuntime(localId, {
+      agentKind: 'codex', sessionProviderId: 'openai', autoTitleDisabled: true,
+    });
+    const feedback = renderHook(({ sessionId, remoteHostId }) => useRemoteStartFeedback({
+      sessionId, remoteHostId, agentDeviceId: null, status: '', isRunning: false,
+      messages: [], pendingQueue: [], queuePaused: false, credentialSwitchWait: null,
+      pendingPermission: null, pendingAskUser: null, pendingPluginSetup: null, pendingPlanReview: null,
+    }), { initialProps: { sessionId: sshId, remoteHostId: 'ssh-host' as string | null } });
+    const sendFor = (sessionId: string): ComponentProps<typeof ChatInput>['onSend'] =>
+      (text, selectedModel, effort, permission, files, mentions) => makerChatStore.sendMessage(
+        sessionId, text, selectedModel, effort, permission, '/synthetic-workspace', files, mentions,
+      );
+    const view = renderComposer({
+      sessionId: sshId, draftKey: sshId, remoteHostId: 'ssh-host', runtimeAgentKind: 'codex',
+      vendorKey: 'codex', initialWorkingDir: '/synthetic-workspace', initialModel: model,
+      initialProviderId: 'openai', onSend: sendFor(sshId),
+    });
+    const switchToLocal = async () => {
+      feedback.rerender({ sessionId: localId, remoteHostId: null });
+      view.rerender(<ChatInput key={localId} {...view.props} sessionId={localId} draftKey={localId}
+        remoteHostId={null} onSend={sendFor(localId)} />);
+      await waitFor(() => expect(h.editor).not.toBeNull());
+    };
+    try {
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      await act(async () => { h.editor!.commands.setContent('<p>SSH message</p>'); });
+      fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+      await waitFor(() => expect(localEnqueue).toHaveBeenCalledTimes(1));
+      expect(feedback.result.current).toEqual({
+        waitingRemoteStart: true, status: 'Waiting for remote response',
+      });
+
+      if (scenario === 'switch session') {
+        await switchToLocal();
+        await act(async () => { h.editor!.commands.setContent('<p>Local draft</p>'); });
+        expect(feedback.result.current.waitingRemoteStart).toBe(false);
+      }
+      await act(async () => { rejectSsh(new Error('SSH preflight failed')); });
+      await waitFor(() => expect(getStartingSessionIds().has(sshId)).toBe(false));
+      if (scenario === 'same session') {
+        await waitFor(() => expect(h.editor!.getText().trim()).toBe('SSH message'));
+        expect(feedback.result.current.waitingRemoteStart).toBe(false);
+        await switchToLocal();
+        await act(async () => { h.editor!.commands.setContent('<p>Local draft</p>'); });
+      } else {
+        expect(h.editor!.getText()).toBe('Local draft');
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+      await waitFor(() => expect(localEnqueue).toHaveBeenCalledTimes(2));
+      expect(localEnqueue.mock.calls[1][0]).toBe(localId);
+      expect(localEnqueue.mock.calls[1][1]).toEqual(expect.objectContaining({ text: 'Local draft' }));
+      expect(feedback.result.current.waitingRemoteStart).toBe(false);
+    } finally {
+      view.unmount();
+      feedback.unmount();
+      clearSessionStarting(sshId);
+      clearSessionStarting(localId);
+      makerChatStore.purgeSession(sshId);
+      makerChatStore.purgeSession(localId);
+      clearDraft(sshId);
+      clearDraft(localId);
+      localEnqueue.mockReset();
+    }
+  },
+);
 
 // #13622 / unit: exercise the real editor, send dispatch and queue serialization.
 // With nine distinct links the old composer reached the enqueue port and briefly
