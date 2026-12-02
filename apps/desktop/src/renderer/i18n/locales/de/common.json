@@ -12586,6 +12586,7 @@
       "working": "Wird aktualisiert…",
       "actionFailed": "Die Aktion wurde nicht abgeschlossen. Versuch es gleich noch einmal.",
       "deleteFailed": "Der Freund wurde nicht gelöscht.",
+      "localCopyDeleted": "Nur die Kopie des Freundes auf diesem Computer wurde gelöscht.",
       "restart": "Freund neu starten",
       "restartDescription": "Stoppe den aktuellen Lauf und bereite einen Neustart vor. Gesprächsverlauf, Erinnerungen und Dateien bleiben erhalten.",
       "restarting": "Neustart läuft…",

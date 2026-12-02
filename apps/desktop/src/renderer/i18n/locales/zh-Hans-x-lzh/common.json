@@ -12536,6 +12536,7 @@
       "working": "方更…",
       "actionFailed": "操作未竟，请稍后再试。",
       "deleteFailed": "删除未竟。",
+      "localCopyDeleted": "仅删此机之同伴副本。",
       "restart": "重启同伴",
       "restartDescription": "止当前之行而重备，言谈录、记忆与卷皆存。",
       "restarting": "方重启…",

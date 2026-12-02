@@ -12536,6 +12536,7 @@
       "working": "업데이트 중…",
       "actionFailed": "작업이 완료되지 않았습니다. 잠시 후 다시 시도하세요.",
       "deleteFailed": "삭제가 완료되지 않았습니다.",
+      "localCopyDeleted": "이 컴퓨터에 있는 동반자 사본만 삭제했습니다.",
       "restart": "동반자 다시 시작",
       "restartDescription": "현재 실행을 중지하고 새로 시작할 준비를 합니다. 대화 기록, 메모리, 파일은 유지됩니다.",
       "restarting": "다시 시작하는 중…",

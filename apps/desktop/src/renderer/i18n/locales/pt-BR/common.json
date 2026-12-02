@@ -12680,6 +12680,7 @@
       "working": "Atualizando…",
       "actionFailed": "A ação não foi concluída. Tente novamente em instantes.",
       "deleteFailed": "O amigo não foi excluído.",
+      "localCopyDeleted": "Somente a cópia do amigo neste computador foi excluída.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Interrompa a execução atual e prepare um novo início. O histórico da conversa, as memórias e os arquivos são mantidos.",
       "restarting": "Reiniciando…",
