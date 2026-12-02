@@ -13,7 +13,11 @@ vi.mock('react-i18next', async (original) => ({
   useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }),
 }));
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
-import { remoteProjectsStore, useRemoteUnreadScheduleRows } from '@/features/device-link/remoteProjectsStore';
+import {
+  remoteProjectsStore,
+  useRemoteProjectSessions,
+  useRemoteUnreadScheduleRows,
+} from '@/features/device-link/remoteProjectsStore';
 const following = vi.hoisted(() => new Set<Session>());
 const mockNavigate = vi.hoisted(() => vi.fn());
 vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
@@ -33,7 +37,10 @@ vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction }
   onClick={() => { void onAction(entries[0].session.id, 'complete'); }} /></div> }));
 vi.mock('@/components/ui/ConfettiBurst', () => ({ ConfettiBurst: ({ origin }: { origin: { x: number; y: number } }) =>
   <div data-testid="confetti" data-origin={`${origin.x},${origin.y}`} /> }));
-const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUntil: string | null }) => meta));
+const patchMeta = vi.hoisted(() => vi.fn(async (
+  _id: string,
+  meta: { snoozedUntil: string | null },
+): Promise<Pick<Session, 'snoozedUntil' | 'snoozedAt'>> => meta));
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import {
@@ -638,6 +645,66 @@ describe('clearing Pending', () => {
     other.rerender(<TaskInbox {...base([])} />);
     expect(other.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
     expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it.each([
+    { name: 'moves only the targeted row on a snooze acknowledgement without a push', saved: true },
+    { name: 'keeps the targeted row in Pending if the host did not save snooze', saved: false },
+  ])('$name', async ({ saved }) => {
+    const id = 'shared-id';
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [task(id)]);
+    remoteProjectsStore.setDeviceSessions('other', 'Other', [task(id)]);
+    function RemoteInbox() {
+      return <TaskInbox {...base(useRemoteProjectSessions())} />;
+    }
+    const view = render(<RemoteInbox />);
+    const session = remoteProjectsStore.getDeviceSessions('studio')[0];
+    const { result } = renderHook(() => useSessionSnooze(session));
+    const rowDevices = (section: 'inbox' | 'snoozed') => Array.from(
+      view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
+      (row) => row.getAttribute('data-device'),
+    ).sort();
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const snoozedAt = new Date().toISOString();
+    let acknowledge!: () => void;
+    patchMeta.mockImplementationOnce(() => new Promise(resolve => {
+      acknowledge = () => resolve(saved ? { snoozedUntil: until, snoozedAt } : { snoozedUntil: null });
+    }));
+    let inFlight!: Promise<void>;
+    act(() => { inFlight = result.current.snooze(until); });
+    expect(rowDevices('inbox')).toEqual(['other', 'studio']);
+    expect(rowDevices('snoozed')).toEqual([]);
+
+    await act(async () => {
+      acknowledge();
+      await inFlight;
+    });
+    expect(rowDevices('inbox')).toEqual(saved ? ['other'] : ['other', 'studio']);
+    expect(rowDevices('snoozed')).toEqual(saved ? ['studio'] : []);
+  });
+
+  it('does not overwrite a remote wake already applied before the snooze reply arrives', async () => {
+    const id = 'remote-wake';
+    const now = Date.now();
+    const until = new Date(now + 3_600_000).toISOString();
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [task(id, {
+      snoozedUntil: new Date(now + 1_800_000).toISOString(),
+      snoozedAt: new Date(now - 1_000).toISOString(),
+    })]);
+    const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
+    let acknowledge!: () => void;
+    patchMeta.mockImplementationOnce(() => new Promise(resolve => {
+      acknowledge = () => resolve({ snoozedUntil: until, snoozedAt: new Date(now).toISOString() });
+    }));
+    let inFlight!: Promise<void>;
+    act(() => { inFlight = result.current.snooze(until); });
+    act(() => remoteProjectsStore.applyPatch('studio', id, { snoozedUntil: null, snoozedAt: null }));
+
+    await act(async () => {
+      acknowledge();
+      await inFlight;
+    });
+    expect(remoteProjectsStore.getDeviceSessions('studio')[0].snoozedUntil).toBeNull();
   });
 
   it('does not reuse a failed snooze when a background change later clears Pending', async () => {
