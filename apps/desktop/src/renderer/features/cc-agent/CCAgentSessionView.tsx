@@ -6749,8 +6749,7 @@ function CCAgentSessionContent({
                 outputLimit={outputLimit}
                 isRecoverable={errorIsRecoverable}
                 retryText={errorRetryText}
-                queuedSendRecovery={queueHeadRetry && !remoteDeviceId && Boolean(session?.agentDeviceId
-                  && !isProviderShareAgentDeviceId(session.agentDeviceId))}
+                queuedSendRecovery={queueHeadRetry && !remoteDeviceId}
                 onRetry={handleRetry}
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}

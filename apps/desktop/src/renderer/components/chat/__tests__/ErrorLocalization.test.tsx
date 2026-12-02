@@ -69,17 +69,29 @@ it.each([
 // #12240, unit: the live banner must explain both options for a retained
 // queue head. The same network error without that recovery cannot promise
 // that the original input is still waiting to be sent.
-it.each([true, false])('describes the original input only for a queue-head retry (%s)', async queuedSendRecovery => {
+const cleanupFailure = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
+// #14861: local cleanup can fail on either side of acceptance. Only the
+// retained manual queue head gives the banner evidence to offer the original.
+it.each([
+  [remoteFailure, 'other-computer', true],
+  [remoteFailure, 'other-computer', false],
+  [cleanupFailure, undefined, true],
+  [cleanupFailure, undefined, false],
+] as const)('describes the original input only for a queue-head retry (%s, %s, %s)', async (error, agentDeviceId, queuedSendRecovery) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
   const retry = vi.fn();
   render(<I18nextProvider i18n={i18n}>
-    <ErrorBanner error="LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms"
-      agentKind="codex" agentDeviceId="other-computer" queuedSendRecovery={queuedSendRecovery}
+    <ErrorBanner error={error}
+      agentKind="codex" agentDeviceId={agentDeviceId} queuedSendRecovery={queuedSendRecovery}
       retryText="original input" onRetry={retry} />
   </I18nextProvider>);
   const hint = screen.queryByText('Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.');
   expect(Boolean(hint)).toBe(queuedSendRecovery);
+  if (error === cleanupFailure) {
+    expect(screen.getByText(queuedSendRecovery ? en.newChat.pendingQueue.queued : en.chat.errorBanner.replyFailed)).toBeTruthy();
+  }
   fireEvent.click(screen.getByRole('button', { name: en.chat.errorBanner.retry }));
   expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
 });

@@ -7225,14 +7225,15 @@ describe('AgentInputCoordinator send transaction', () => {
     const sid = 'send-rollback';
     const first = makeItem('q-1', 'first');
 
-    h.sendToAgent.mockRejectedValueOnce(new Error('ipc down'));
+    const cleanupError = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+    h.sendToAgent.mockRejectedValueOnce(new Error(cleanupError));
 
     h.coordinator.enqueue(sid, first);
     await flush();
 
     let projection = latestProjection(h.projections);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-1']);
-    expect(projection.error).toBe('ipc down');
+    expect(projection.error).toBe(cleanupError);
     expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-1' });
     expect(projection.errorRetryText).toBe('first');
     expect(mocks.createMessage).not.toHaveBeenCalled();
