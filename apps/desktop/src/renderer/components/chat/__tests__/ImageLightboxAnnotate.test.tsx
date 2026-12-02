@@ -22,7 +22,8 @@
  * - 保存成功后提交笔迹基线再结算待处理换图；锁定挂载后解锁建立的父级所有权
  *   在再次锁定、writer 消失时仍保留。
  * - 工具栏直接发送在途时共享换源守卫；历史窗口裁剪不会静默卸载带未保存标注的浮窗。
- * - 仅提交实际发送的笔迹快照；文件预览宿主切换类型前先结算图片离开守卫。
+ * - 仅提交实际发送的笔迹快照；异步保存/发送在途时冻结编辑器，避免后续笔迹丢失；
+ *   文件预览宿主切换类型前先结算图片离开守卫。
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -1374,16 +1375,17 @@ describe('ImageLightbox annotate mode', () => {
   });
 
   // 测试价值
-  // - 生产入口与可观察结果：发送在途期间新增的笔迹不被误记为已发送；缓存完成后，
-  //   待处理换源仍要求保存/放弃这份后续改动，而不是静默切图丢失用户操作。
-  // - Bug／规则依据：#11952 round 35 review PRRT_kwDOTgdRUs6-CvVE；
-  //   docs/design-rules/attachment-preview.md「笔迹一经提交就写回待发附件草稿」。
+  // - 生产入口与可观察结果：发送到对话在途时冻结编辑器；缓存完成后只切换一次到 B，
+  //   不把未提交的后续笔迹误记为已发送，也不出现第二次保存确认。
+  // - Bug／规则依据：#11952 round 35/36 review PRRT_kwDOTgdRUs6-CvVE、
+  //   PRRT_kwDOTgdRUs6-Eg6P；docs/design-rules/attachment-preview.md「宿主把
+  //   浮窗改指到新图时先走确认」。
   // - 现有覆盖缺口：直接发送用例只覆盖发送后无后续编辑的快路径，未覆盖异步发送期间
   //   继续落笔时把完成时 strokesRef 全量提交为基线。
-  // - 最小失败输入：画第一笔 -> 直接发送并挂起缓存 -> 画第二笔 -> 请求 B -> 缓存完成；
-  //   修复前直接切到 B 且第二笔无确认。
+  // - 最小失败输入：画第一笔 -> 直接发送并挂起缓存 -> 尝试再画第二笔 -> 请求 B -> 缓存完成；
+  //   修复前第二笔进入编辑器但仍直接切到 B，用户操作被静默丢弃。
   // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
-  it('keeps strokes drawn after a send started unsaved', async () => {
+  it('holds the editor still while a direct send is in flight', async () => {
     const HTTP_SRC = 'https://example.test/a.png';
     let resolveCache: ((meta: {
       name: string;
@@ -1439,7 +1441,10 @@ describe('ImageLightbox annotate mode', () => {
         );
       });
       await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
-      drawStroke({ x: 80, y: 20 }, { x: 120, y: 60 });
+      // The frozen snapshot is the only one sent; a second pointer stroke is
+      // held outside the editor until this operation settles.
+      drawStroke({ x: 80, y: 20 }, { x: 120, y: 60 }, 2);
+      expect(committedPaths('stroke')).toHaveLength(1);
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'open next' }));
       });
@@ -1454,19 +1459,68 @@ describe('ImageLightbox annotate mode', () => {
           url: HTTP_SRC,
         });
       });
-      const pendingDialog = await screen.findByRole('alertdialog');
-      await act(async () => {
-        fireEvent.click(
-          within(pendingDialog).getByRole('button', {
-            name: label('chat.media.annotateDiscardConfirmAction'),
-          }),
-        );
-      });
       await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
       expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
     } finally {
       delete (window as unknown as { electronAPI?: unknown }).electronAPI;
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：宿主换源确认选择“保存”后，异步 onSave 在途期间编辑器
+  //   不接受新笔迹；只保存确认时的快照，并在保存成功后切换一次到 B。
+  // - Bug／规则依据：#11952 round 36 review PRRT_kwDOTgdRUs6-Eg6P，与直接发送
+  //   路径同一失败族；docs/design-rules/attachment-preview.md「宿主改指新图前先确认」。
+  // - 现有覆盖缺口：直接发送用例不经过 annotationEdit.onSave 的确认保存路径。
+  // - 最小失败输入：A 画第一笔 -> 请求 B 并选择保存且挂起 onSave -> 尝试第二笔；
+  //   修复前第二笔进入编辑器，保存完成仍直接切到 B。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
+  it('holds the editor still while a confirmation save is in flight', async () => {
+    let resolveSave!: () => void;
+    const save = new Promise<void>((resolve) => {
+      resolveSave = resolve;
+    });
+    const onSave = vi.fn(() => save);
+    function Host() {
+      const [source, setSource] = useState(SRC);
+      return (
+        <ConfirmDialogProvider>
+          <button type="button" onClick={() => setSource(NEXT_SRC)}>
+            open next
+          </button>
+          <ImageLightbox
+            src={source}
+            onClose={vi.fn()}
+            annotationEdit={{ initialStrokes: [], onSave }}
+            onSourceChangeCancelled={(displayed) => setSource(displayed.src)}
+          />
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open next' }));
+    });
+    const dialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: label('chat.media.annotateSave') }));
+    });
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    drawStroke({ x: 80, y: 20 }, { x: 120, y: 60 }, 2);
+    expect(committedPaths('stroke')).toHaveLength(1);
+
+    await act(async () => {
+      resolveSave();
+      await save;
+    });
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onSave).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a locked attachment preview read-only', () => {

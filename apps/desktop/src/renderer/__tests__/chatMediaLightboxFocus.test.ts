@@ -36,7 +36,11 @@ vi.mock('@google/model-viewer', () => {
 
 import { ChatImageView } from '../components/chat/ChatImageView';
 import { ModelLightbox } from '../components/chat/ModelLightbox';
-import { activateLightboxLayer, lightboxOwnsShortcutTarget } from '@/lib/lightboxLayer';
+import {
+  activateLightboxLayer,
+  isLightboxCovered,
+  lightboxOwnsShortcutTarget,
+} from '@/lib/lightboxLayer';
 import { toast } from '@/lib/toast';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
@@ -186,6 +190,31 @@ describe('lightbox shortcut ownership', () => {
       expect(lightboxOwnsShortcutTarget(child, panel)).toBe(true);
     } finally {
       panel.remove();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：包含嵌套 [data-text-lightbox-card] 的文本预览外框
+  //   仍是自己的前景层；第二下 Esc 不会被内层标记误判为「被遮挡」而吞掉。
+  // - Bug／规则依据：#11952 round 37 合并后回归；docs/design-rules/attachment-preview.md
+  //   「Esc 只由最上层消费」。
+  // - 现有覆盖缺口：body 目标测试只有单层 panel，没有覆盖外层选择器命中子层。
+  // - 最小失败输入：外层 [data-lightbox-layer] + 内层 [data-text-lightbox-card]；
+  //   修复前 isLightboxCovered(outer) 返回 true。
+  // - tier：unit；合并进现有 jsdom 文件，单独运行低于 5s。
+  it('does not treat a nested preview card as a covering layer', () => {
+    const outer = document.createElement('div');
+    outer.setAttribute('data-text-lightbox-overlay', '');
+    outer.setAttribute('data-lightbox-layer', '');
+    const card = document.createElement('div');
+    card.setAttribute('data-text-lightbox-card', '');
+    outer.append(card);
+    document.body.append(outer);
+    try {
+      expect(isLightboxCovered(outer)).toBe(false);
+      expect(lightboxOwnsShortcutTarget(card, outer)).toBe(true);
+    } finally {
+      outer.remove();
     }
   });
 });

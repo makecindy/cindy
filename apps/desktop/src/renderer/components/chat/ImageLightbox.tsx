@@ -158,6 +158,7 @@ import {
 } from './AttachmentCollection';
 import {
   AttachmentCollectionContext,
+  MessageStreamPreviewScope,
   normalizedLiveCollectionItem,
   type AttachmentCollectionItem,
 } from './AttachmentCollectionContext';
@@ -243,6 +244,9 @@ function ImagePreviewWindowActions({
     </>
   );
 }
+
+/** A save/send commits one frozen stroke snapshot; a newer editor must re-settle its leave. */
+type AnnotationSaveOutcome = 'applied' | 'failed' | 'resettle';
 
 function ImagePreviewResizeHandle({
   onResizeStart,
@@ -430,6 +434,7 @@ export type ImageSourceSnapshot = Omit<
   | 'initialItemId'
   | 'pendingSourceRef'
   | 'onLeaveSettled'
+  | 'trackPresence'
 >;
 
 function sourceSnapshotFromProps({
@@ -439,6 +444,7 @@ function sourceSnapshotFromProps({
   initialItemId,
   pendingSourceRef,
   onLeaveSettled,
+  trackPresence,
   ...source
 }: ImageLightboxProps): ImageSourceSnapshot {
   void onClose;
@@ -447,6 +453,7 @@ function sourceSnapshotFromProps({
   void initialItemId;
   void pendingSourceRef;
   void onLeaveSettled;
+  void trackPresence;
   return source;
 }
 
@@ -751,6 +758,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
   }
   const contentProps: ImageLightboxContentProps = {
     ...activeSource,
+    trackPresence: props.trackPresence,
     onClose: props.onClose,
     onLeaveSettled: requestSettleAfterLeave,
     pendingSourceRef,
@@ -816,6 +824,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
     return {
       ...contentProps,
       ...imageProps,
+      trackPresence: contentProps.trackPresence,
       onLeaveSettled: requestSettleAfterLeave,
       pendingSourceRef,
       // The accepted source owns committed draft ownership; a transient composer
@@ -1045,8 +1054,14 @@ function ImageLightboxContent({
   // 仍会收到同一事件)。
   const confirmPendingRef = useRef(false);
   // Direct toolbar save/send and close-confirm save share one in-flight state so
-  // a host source request waits instead of starting a second leave guard.
+  // a host source request waits instead of starting a second leave guard. The
+  // state mirrors the ref so the render-window marker updates synchronously.
+  const [annotationOperationInFlight, setAnnotationOperationInFlightState] = useState(false);
   const annotationOperationInFlightRef = useRef(false);
+  const setAnnotationOperationInFlight = useCallback((inFlight: boolean) => {
+    annotationOperationInFlightRef.current = inFlight;
+    setAnnotationOperationInFlightState(inFlight);
+  }, []);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -1100,6 +1115,9 @@ function ImageLightboxContent({
 
   /** Single writer for viewer strokes and the owning attachment draft. */
   const syncAnnotationDraft = useCallback((next: AnnotationStroke[]) => {
+    // A save/send has frozen its snapshot. Keep the editor unchanged until the
+    // operation settles, so no later strokes can be silently dropped by its leave.
+    if (annotationOperationInFlightRef.current) return;
     strokesRef.current = next;
     setStrokes(next);
     if (annotationDisabledRef.current) return;
@@ -1170,7 +1188,9 @@ function ImageLightboxContent({
     current: readonly AnnotationStroke[],
     snapshot: readonly AnnotationStroke[],
   ): boolean =>
-    current.length === snapshot.length && current.every((s, i) => s === snapshot[i]);
+    draftStrokeRef.current === null &&
+    current.length === snapshot.length &&
+    current.every((s, i) => s === snapshot[i]);
 
   const confirmDialog = useOptionalConfirmDialog();
   /**
@@ -1207,6 +1227,7 @@ function ImageLightboxContent({
   // once-bound keydown handler 通过 ref 调用最新的放弃逻辑(依赖 confirmDialog 等
   // 每次渲染的值)。
   const activeCollection = useContext(ActivePreviewCollection);
+  const messageStreamTrimHost = useContext(MessageStreamPreviewScope);
   /** Single leave guard for close, collection switch, source retarget and unmount. */
   const requestClose = async (leave = handleClose): Promise<PreviewLeaveOutcome> => {
     if (confirmPendingRef.current || annotationOperationInFlightRef.current) return 'busy';
@@ -1253,10 +1274,13 @@ function ImageLightboxContent({
       }
       if (choice === 'confirm') {
         if (annotationDisabledRef.current) return 'cancelled';
-        const saved = annotationEditRef.current
+        const saved: AnnotationSaveOutcome = annotationEditRef.current
           ? await handleAnnotationSave(leave)
           : await handleSendToChat(leave);
-        return saved ? 'applied' : 'cancelled';
+        // A newer stroke set keeps the editor and re-opens this leave through
+        // onLeaveSettled below; 'busy' stops the wrapper from cancelling it.
+        if (saved === 'resettle') return 'busy';
+        return saved === 'applied' ? 'applied' : 'cancelled';
       }
       return 'cancelled';
     } finally {
@@ -1676,7 +1700,12 @@ function ImageLightboxContent({
 
   /** 画笔起笔:仅主键(鼠标左键 / 触屏 / 笔尖接触),平移修饰键按住时不画。 */
   function handleAnnotatePointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    if (annotationDisabled || (e.button !== 0 && e.button !== 1)) return;
+    if (
+      annotationDisabled ||
+      annotationOperationInFlightRef.current ||
+      (e.button !== 0 && e.button !== 1)
+    )
+      return;
     focusPreviewPanel();
     // Middle-button / Space pan shares the same captured pointer lifecycle as
     // ordinary image pan, so releasing inside a background iframe still ends it.
@@ -1713,10 +1742,8 @@ function ImageLightboxContent({
     scheduleDraftPaint();
   }
 
-  /** 收笔(pointerup / 失去 capture 走这里,较长的 pointercancel 也经此提交;幂等)。 */
-  function finishAnnotateStroke(e: React.PointerEvent<HTMLDivElement>) {
-    if (annotationDisabled || e.pointerId !== drawingPointerIdRef.current) return;
-    const draft = draftStrokeRef.current;
+  /** Commit a pointer stroke, or finalize it before a save freezes the snapshot. */
+  function commitDraftStroke(draft: AnnotationStroke | null) {
     drawingPointerIdRef.current = null;
     draftStrokeRef.current = null;
     if (draftRafRef.current !== null) {
@@ -1730,6 +1757,18 @@ function ImageLightboxContent({
       draftPathCacheRef.current = null;
       writeDraftPath('');
     }
+  }
+
+  /** 收笔(pointerup / 失去 capture 走这里,较长的 pointercancel 也经此提交;幂等)。 */
+  function finishAnnotateStroke(e: React.PointerEvent<HTMLDivElement>) {
+    if (annotationDisabled || e.pointerId !== drawingPointerIdRef.current) return;
+    commitDraftStroke(draftStrokeRef.current);
+  }
+
+  /** Freeze the exact committed stroke set an async save/send will publish. */
+  function freezeStrokeSnapshot(): AnnotationStroke[] {
+    if (draftStrokeRef.current) commitDraftStroke(draftStrokeRef.current);
+    return [...strokesRef.current];
   }
 
   /**
@@ -1772,12 +1811,11 @@ function ImageLightboxContent({
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       // 放弃确认框打开期间,按键归确认框(含关闭它的那次 Esc)。
-      if (confirmPendingRef.current || e.defaultPrevented || isEditableKeyboardTarget(e.target)) return;
-      // Portaled Radix menus own their keyboard work; do not turn menu
-      // arrows/Enter into image shortcuts or a second Escape close.
-      if (e.target instanceof Element && e.target.closest('[role="menu"]')) return;
+      if (confirmPendingRef.current || e.defaultPrevented) return;
       const annotationShortcutsEnabled =
         !annotationDisabledRef.current && isAnnotatingRef.current;
+      // Escape belongs to the foreground preview even when focus is in a
+      // background editable control; ChatInput already yields its Escape there.
       if (e.key === 'Escape') {
         if (e.repeat || e.isComposing || e.keyCode === 229) return;
         const overlay = overlayRef.current;
@@ -1797,14 +1835,19 @@ function ImageLightboxContent({
         e.preventDefault();
         e.stopPropagation();
         // 标注模式中 Esc = 放弃标注(清笔迹退出),再按一次才关 lightbox。
-        if (annotationShortcutsEnabled) {
+        // Background focus closes through the same unsaved-annotation guard.
+        if (annotationShortcutsEnabled && lightboxOwnsShortcutTarget(e.target, overlay)) {
           if (!hasUnsavedStrokeChanges()) annotationWriterRef.current.discard();
           else void requestCloseRef.current();
           return;
         }
-        handleClose();
+        void requestCloseRef.current();
         return;
       }
+      // Other shortcuts stay with the background conversation. Portaled Radix
+      // menus own their keyboard work as well.
+      if (isEditableKeyboardTarget(e.target)) return;
+      if (e.target instanceof Element && e.target.closest('[role="menu"]')) return;
       // 非模态:焦点已经移到背景对话时,缩放/翻页/标注快捷键不能抢走键盘。
       if (!lightboxOwnsShortcutTarget(e.target, overlayRef.current)) return;
       // 标注模式按住 Space = 平移修饰键(焦点在输入 / 按钮类控件上时让位)。
@@ -2009,14 +2052,14 @@ function ImageLightboxContent({
    * useAttachments(刷新托盘)与 ChatInput(重设文本并聚焦末尾——正好把焦点
    * 交还输入框,与手机版"回会话页聚焦 composer"一致)。成功后关闭 lightbox。
    */
-  async function handleSendToChat(afterSave = handleClose): Promise<boolean> {
-    if (!chatSessionId || annotationOperationInFlightRef.current) return false;
-    annotationOperationInFlightRef.current = true;
+  async function handleSendToChat(afterSave = handleClose): Promise<AnnotationSaveOutcome> {
+    if (!chatSessionId || annotationOperationInFlightRef.current) return 'failed';
+    // Finalize an active pointer stroke before freezing the snapshot, then hold
+    // the editor still until the async send settles.
+    const strokes = freezeStrokeSnapshot();
+    setAnnotationOperationInFlight(true);
     setMenuPos(null);
     try {
-      // Freeze the exact strokes sent to the composer; later edits during the
-      // async cache write must not be implied in this save's baseline.
-      const strokes = [...strokesRef.current];
       let attached: AttachedFile;
       if (
         strokes.length > 0 &&
@@ -2137,19 +2180,18 @@ function ImageLightboxContent({
         { preserveRemoteOptimisticRecovery: true },
       );
       toast.success(t('chat.media.sentToChat'));
-      if (!mountedRef.current) return false;
-      // Only the exact sent snapshot is committed. Strokes drawn while the
-      // cache write was in flight remain unsaved and keep the leave guard.
-      if (sameStrokeSnapshot(strokesRef.current, strokes)) {
-        baselineStrokesRef.current = strokes;
-      }
+      if (!mountedRef.current) return 'failed';
+      // The leave may only follow a snapshot still owned by this editor. An
+      // out-of-band newer stroke set re-settles the leave instead of switching.
+      if (!sameStrokeSnapshot(strokesRef.current, strokes)) return 'resettle';
+      baselineStrokesRef.current = strokes;
       afterSave();
-      return true;
+      return 'applied';
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
-      return false;
+      return 'failed';
     } finally {
-      annotationOperationInFlightRef.current = false;
+      setAnnotationOperationInFlight(false);
       // A direct toolbar send has no confirm-dialog finally to settle leaves.
       if (!confirmPendingRef.current && pendingSourceRef?.current) onLeaveSettled?.();
     }
@@ -2159,33 +2201,33 @@ function ImageLightboxContent({
    * 编辑模式出口:把当前笔迹(可能为空——用户撤光了之前的编辑)交回调用方
    * 更新托盘附件。惰性烧录:这里不产位图,发送消息时统一物化。
    */
-  async function handleAnnotationSave(afterSave = handleClose): Promise<boolean> {
+  async function handleAnnotationSave(afterSave = handleClose): Promise<AnnotationSaveOutcome> {
     const writer = annotationEditRef.current;
     if (
       annotationDisabledRef.current ||
       !writer ||
       annotationOperationInFlightRef.current
     )
-      return false;
-    annotationOperationInFlightRef.current = true;
+      return 'failed';
+    // Finalize an active pointer stroke before freezing the snapshot, then hold
+    // the editor still until the async save settles.
+    const savedStrokes = freezeStrokeSnapshot();
+    setAnnotationOperationInFlight(true);
     try {
-      // Freeze the exact stroke set handed to onSave; edits made while an async
-      // save is in flight must still be treated as unsaved.
-      const savedStrokes = [...strokesRef.current];
       await writer.onSave({
         strokes: savedStrokes.map((stroke) => ({ points: [...stroke.points] })),
       });
-      if (!mountedRef.current) return false;
-      if (sameStrokeSnapshot(strokesRef.current, savedStrokes)) {
-        baselineStrokesRef.current = savedStrokes;
-      }
+      if (!mountedRef.current) return 'failed';
+      // A newer stroke set keeps the editor and re-settles the pending leave.
+      if (!sameStrokeSnapshot(strokesRef.current, savedStrokes)) return 'resettle';
+      baselineStrokesRef.current = savedStrokes;
       afterSave();
-      return true;
+      return 'applied';
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.annotateSaveFailed'));
-      return false;
+      return 'failed';
     } finally {
-      annotationOperationInFlightRef.current = false;
+      setAnnotationOperationInFlight(false);
       if (!confirmPendingRef.current && pendingSourceRef?.current) onLeaveSettled?.();
     }
   }
@@ -2221,6 +2263,12 @@ function ImageLightboxContent({
     ...WINDOW_NO_DRAG_STYLE,
   } as React.CSSProperties;
 
+  // Parent-owned drafts survive outside the message render window. Only a
+  // viewer-local unsaved/in-flight editor can be lost by trimming its host.
+  const viewerLocalAnnotationPending =
+    !draftOwnedByParent &&
+    (hasUnsavedStrokeChanges() || annotationOperationInFlight);
+
   const overlay = (
     // FocusScope 只负责打开时把焦点移入浮窗、卸载时还给触发器;trapped=false
     // 让 Tab 能穿过非模态浮窗进入背景对话。
@@ -2237,10 +2285,9 @@ function ImageLightboxContent({
       ref={overlayRef}
       data-lightbox-layer
       data-preview-window-mode={panelMode}
-      data-preview-annotation-unsaved={
-        hasUnsavedStrokeChanges() || annotationOperationInFlightRef.current
-          ? 'true'
-          : undefined
+      data-preview-annotation-unsaved={viewerLocalAnnotationPending ? 'true' : undefined}
+      data-preview-annotation-trim-host={
+        viewerLocalAnnotationPending && messageStreamTrimHost ? '' : undefined
       }
       role="dialog"
       aria-modal={false}

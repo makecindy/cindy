@@ -8,7 +8,8 @@
  *   停靠/调整尺寸改变面板矩形、Esc 与关闭按钮仍工作、放大后图片内容仍走 pan；
  *   换图后显示新源、重操作浮窗后键盘焦点归位、Esc 只关最上层、集合方向键不抢背景；
  *   混合集合从图片切到文档后清除旧图片面板的键盘范围；激活层同时取得最高叠放层级；
- *   指针操作普通控件或阻止原生聚焦的标注控件时，键盘焦点进入对应浮窗。
+ *   指针操作普通控件或阻止原生聚焦的标注控件时，键盘焦点进入对应浮窗；
+ *   背景输入框的 Esc 仍关闭前景浮窗，按键连发不会连带关闭下一层。
  * - Bug／规则依据：主人 2026-11-20 报告「预览窗无法拖动且盖住主要对话区域」；
  *   #11952 review threads 指出复用浮窗换图、键盘焦点归属、多浮窗 Esc 与集合方向键
  *   的对称路径；后续 thread 指出混合集合卸载时 scopeRef 清理失效。
@@ -222,6 +223,74 @@ describe('ImageLightbox non-modal window', () => {
 
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 1000 });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：焦点在背景 ChatInput 可编辑控件时，一次 Esc 仍由前景
+  //   图片浮窗消费并关闭；其它快捷键不抢背景输入。
+  // - Bug／规则依据：#11952 round 37 review PRRT_kwDOTgdRUs6-XeXm；
+  //   docs/design-rules/attachment-preview.md「背景焦点仍可操作对话」与「Esc 关闭浮窗」。
+  // - 现有覆盖缺口：既有 Esc 测试只从 document 或浮窗内部触发，未覆盖可编辑目标
+  //   被顶层 editable 过滤提前 return 的路径。
+  // - 最小失败输入：打开图片 + 聚焦 textarea + 按一次 Esc；修复前 onClose 不调用。
+  // - tier：unit；合并进现有 jsdom 文件，单独运行沿用 5.12s 收集预算。
+  it('closes the preview with Escape from a background editable control', async () => {
+    const onClose = vi.fn();
+    render(
+      <>
+        <textarea aria-label="background composer" />
+        <ImageLightbox src={SRC} onClose={onClose} />
+      </>,
+    );
+    const composer = screen.getByRole('textbox', { name: 'background composer' });
+    composer.focus();
+    fireEvent.keyDown(composer, { key: 'Escape' });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 1000 });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：两个图片浮窗同时存在时，按住一次 Esc 的后续 repeat
+  //   keydown 不会在前一层退场后继续关闭下一层。
+  // - Bug／规则依据：#11952 round 37 review PRRT_kwDOTgdRUs6-XeXw；
+  //   docs/design-rules/attachment-preview.md「Esc 只由最上层消费」。
+  // - 现有覆盖缺口：既有「closes only the foreground preview」只派发一次 keydown，
+  //   defaultPrevented 能隔离同一事件但挡不住后续按键连发。
+  // - 最小失败输入：两层浮窗 + Escape 后一层卸载 + repeat:true 的第二次 keydown；
+  //   修复前第二层 onClose 也会执行。
+  // - tier：unit；合并进现有 jsdom 文件，单独运行沿用 5.12s 收集预算。
+  it('ignores repeated Escape events after the foreground preview closes', async () => {
+    const firstClose = vi.fn();
+    const secondClose = vi.fn();
+    function Layers() {
+      const [showFirst, setShowFirst] = React.useState(true);
+      return (
+        <>
+          {showFirst ? (
+            <ImageLightbox
+              src={SRC}
+              onClose={() => {
+                setShowFirst(false);
+                firstClose();
+              }}
+            />
+          ) : null}
+          <ImageLightbox src={NEXT_SRC} onClose={secondClose} />
+        </>
+      );
+    }
+    render(<Layers />);
+    const [first] = panels();
+    const firstSurface = imageSurface();
+    fireEvent.mouseDown(firstSurface, { button: 0, clientX: 200, clientY: 200 });
+    expect(first.hasAttribute('data-preview-active')).toBe(true);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(firstClose).toHaveBeenCalledTimes(1), { timeout: 1000 });
+    fireEvent.keyDown(document, { key: 'Escape', repeat: true });
+    await act(async () => {
+      // real-wait: one preview close animation must finish before asserting the repeat was ignored.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(secondClose).not.toHaveBeenCalled();
   });
 
   it('closes with the header close button', async () => {

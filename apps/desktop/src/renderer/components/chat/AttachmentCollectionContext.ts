@@ -48,6 +48,8 @@ export type PreviewLeaveGuard = (leave: () => void) => Promise<PreviewLeaveOutco
 export const AttachmentCollectionContext = createContext<
   readonly AttachmentCollectionItem[] | null
 >(null);
+/** Marks previews whose host lives in MessageStream's trimmable render window. */
+export const MessageStreamPreviewScope = createContext(false);
 export const ActivePreviewCollection = createContext<{
   items: readonly AttachmentCollectionItem[];
   index: number;

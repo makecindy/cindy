@@ -397,6 +397,7 @@ import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } fr
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
+import { focusBlockingAnnotationPreview } from './messageStreamAnnotationGuard';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
@@ -4652,6 +4653,11 @@ export function MessageStream({
   windowCoversEndRef.current = windowCoversEnd;
   const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
   firstVisibleItemKeyRef.current = firstVisibleItemKey;
+  // One predicate for every path that trims the historical render window.
+  const blockAnnotationRenderWindowTrim = useCallback(
+    () => focusBlockingAnnotationPreview(firstVisibleItemKeyRef.current !== null),
+    [],
+  );
   const anchoredForwardItemsRef = useRef(anchoredForwardItems);
   anchoredForwardItemsRef.current = anchoredForwardItems;
 
@@ -5628,6 +5634,9 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    // Sending a message also clears the historical window. Keep a viewer-local
+    // annotation editor mounted and focused until its leave is settled.
+    if (blockAnnotationRenderWindowTrim()) return;
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -5647,6 +5656,7 @@ export function MessageStream({
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
   }, [
+    blockAnnotationRenderWindowTrim,
     cancelFocusJump,
     finishChipJump,
     focusMessageClientId,
@@ -5661,16 +5671,9 @@ export function MessageStream({
   //   - 原生 smooth 由浏览器接管（~300ms），不手写 rAF
   //   - 动画期间 ResizeObserver 仍可正常 pinToBottom，auto-follow 无缝接入
   const scrollToBottomSmooth = useCallback(() => {
-    // A historical image preview can own unsaved strokes or an in-flight save.
-    // Clearing the anchor would unmount its message row without requestClose(),
-    // so keep the current render window and return focus to that preview.
-    const blockingPreview = document.querySelector<HTMLElement>(
-      '[data-preview-annotation-unsaved="true"]',
-    );
-    if (blockingPreview) {
-      blockingPreview.focus({ preventScroll: true });
-      return;
-    }
+    // Only a viewer-local annotation editor inside the historical window is
+    // unmounted by clearing its anchor. Parent-owned composer drafts are safe.
+    if (blockAnnotationRenderWindowTrim()) return;
     const el = scrollRef.current;
     if (!el) return;
     if (contentRef.current) contentRef.current.style.minHeight = '';
@@ -5694,6 +5697,7 @@ export function MessageStream({
     }, CHIP_JUMP_SAFETY_MS);
   }, [
     beginProgrammaticScroll,
+    blockAnnotationRenderWindowTrim,
     cancelFocusJump,
     finishChipJump,
     finishProgrammaticScroll,

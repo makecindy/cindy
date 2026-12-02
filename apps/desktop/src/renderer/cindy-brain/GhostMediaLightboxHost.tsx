@@ -1,7 +1,23 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { ImageLightbox, imageSourceSnapshotFields } from '@/components/chat/ImageLightbox';
 import { VideoLightbox } from '@/components/chat/VideoLightbox';
+import {
+  type PreviewLeaveGuard,
+  type PreviewLeaveOutcome,
+} from '@/components/chat/AttachmentCollectionContext';
+
+type MediaRequest = {
+  src: string;
+  kind: 'image' | 'video';
+  originSessionId?: string;
+  galleryId?: string;
+  filename?: string;
+  enableGallery?: boolean;
+  annotationFallbackSrc?: string;
+  autoAnnotate?: boolean;
+  annotationDisabled?: boolean;
+};
 
 /**
  * GhostMediaLightboxHost — 意识面板「点开产物大图」的主窗口承接端。
@@ -23,18 +39,54 @@ export function GhostMediaLightboxHost({
    *  图片 lightbox 显示「发送到对话」——预览的图一键落进该会话的附件托盘。 */
   sessionId?: string;
 }): ReactNode {
-  const [media, setMedia] = useState<{ src: string; kind: 'image' | 'video';
-    originSessionId?: string;
-    galleryId?: string;
-    filename?: string;
-    enableGallery?: boolean;
-    annotationFallbackSrc?: string;
-    autoAnnotate?: boolean;
-    annotationDisabled?: boolean;
-  } | null>(null);
+  const [media, setMedia] = useState<MediaRequest | null>(null);
+  const mediaRef = useRef<MediaRequest | null>(null);
+  mediaRef.current = media;
+  const imageLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
+  // While a guard is settling, keep only the newest request from the panel.
+  const pendingMediaRef = useRef<MediaRequest | null>(null);
+  const guardInFlightRef = useRef(false);
 
   const openingSession = useRef(sessionId);
   openingSession.current = sessionId;
+
+  const applyMedia = useCallback((request: MediaRequest | null) => {
+    pendingMediaRef.current = null;
+    mediaRef.current = request;
+    setMedia(request);
+  }, []);
+
+  const requestMedia = useCallback(
+    (request: MediaRequest) => {
+      // Switching away from an image unmounts its annotation editor. Settle
+      // the same leave guard used by the file-preview host before switching.
+      if (mediaRef.current?.kind === 'image' && request.kind !== 'image') {
+        if (guardInFlightRef.current) {
+          pendingMediaRef.current = request;
+          return;
+        }
+        const guard = imageLeaveGuardRef.current;
+        if (guard) {
+          guardInFlightRef.current = true;
+          pendingMediaRef.current = request;
+          void guard(() => {
+            applyMedia(pendingMediaRef.current ?? request);
+          }).then((outcome: PreviewLeaveOutcome) => {
+            guardInFlightRef.current = false;
+            if (outcome === 'applied') return;
+            // A later image request can retarget the still-mounted viewer;
+            // cancelled or busy video switches keep the current image.
+            const pending = pendingMediaRef.current;
+            if (pending?.kind === 'image') applyMedia(pending);
+            else pendingMediaRef.current = null;
+          });
+          return;
+        }
+      }
+      applyMedia(request);
+    },
+    [applyMedia],
+  );
 
   useEffect(() => {
     const api = window.electronAPI?.ghosts;
@@ -47,13 +99,19 @@ export function GhostMediaLightboxHost({
       const active = document.activeElement;
       if (active instanceof HTMLElement) active.blur();
       // 旧 main(重启前)不带 kind:按图片处理,与历史行为一致。
-      setMedia({ src: next, kind: kind ?? 'image', originSessionId: openingSession.current });
+      requestMedia({
+        src: next,
+        kind: kind ?? 'image',
+        originSessionId: openingSession.current,
+      });
     });
-  }, []);
+  }, [requestMedia]);
+
+  const closeMedia = useCallback(() => applyMedia(null), [applyMedia]);
 
   if (media == null) return null;
   if (media.kind === 'video') {
-    return <VideoLightbox src={media.src} onClose={() => setMedia(null)} />;
+    return <VideoLightbox src={media.src} onClose={closeMedia} />;
   }
   return (
     <ImageLightbox
@@ -64,7 +122,8 @@ export function GhostMediaLightboxHost({
       annotationFallbackSrc={media.annotationFallbackSrc}
       autoAnnotate={media.autoAnnotate}
       annotationDisabled={media.annotationDisabled}
-      onClose={() => setMedia(null)}
+      onClose={closeMedia}
+      leaveGuardRef={imageLeaveGuardRef}
       onSourceChangeCancelled={(displayed) =>
         setMedia((current) =>
           current

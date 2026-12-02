@@ -45,6 +45,7 @@ import { ImageLightbox, imageSourceSnapshotFields } from './ImageLightbox';
 import { ImageGalleryContext, ImageGalleryScopeContext, type GalleryImage } from './ImageGalleryContext';
 import {
   AttachmentCollectionContext,
+  MessageStreamPreviewScope,
   type AttachmentCollectionItem,
   type PreviewLeaveGuard,
   type PreviewLeaveOutcome,
@@ -230,7 +231,8 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   const value = useMemo(() => ({ open }), [open]);
 
   return (
-    <FilePreviewLightboxContext.Provider value={value}>
+    <MessageStreamPreviewScope.Provider value={true}>
+      <FilePreviewLightboxContext.Provider value={value}>
       {children}
       {preview?.kind === 'diff' ? (
         <ToolPayloadLightbox
@@ -273,6 +275,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
           changedBadge={changed ? <FileChangedBadge onClick={refresh} /> : undefined}
         />
       ) : null}
-    </FilePreviewLightboxContext.Provider>
+      </FilePreviewLightboxContext.Provider>
+    </MessageStreamPreviewScope.Provider>
   );
 }

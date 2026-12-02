@@ -7,9 +7,13 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { expect, it, vi } from 'vitest';
 
-// Execute the real callback against React commits: the old history window and
+import { focusBlockingAnnotationPreview } from '../components/chat/messageStreamAnnotationGuard';
+
+// Execute the real callbacks against React commits: the old history window and
 // the latest window have different heights. A source-string contract would not
-// detect measuring the old DOM before React finishes switching windows.
+// detect measuring the old DOM before React finishes switching windows. The
+// force-follow callback is extracted from the same production component so a
+// second jump entry point cannot silently skip the annotation leave guard.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -20,16 +24,32 @@ const statement = component.body!.statements.find(node => ts.isVariableStatement
 const code = ts.transpileModule(statement.getText(source) + '\nreturn scrollToBottomSmooth;', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const forceFollowStatement = component.body!.statements.find(
+  (node): node is ts.ExpressionStatement =>
+    ts.isExpressionStatement(node) &&
+    ts.isCallExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) &&
+    node.expression.expression.text === 'useLayoutEffect' &&
+    node.getText(source).includes('prevFollowLatestRequestKeyRef.current === followLatestRequestKey') &&
+    node.getText(source).includes('pinToBottom(true)'),
+)!;
+const forceFollowCallback = (forceFollowStatement.expression as ts.CallExpression).arguments[0];
+const forceFollowCode = ts.transpileModule(
+  `return (${forceFollowCallback.getText(source)});`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+).outputText;
 
-it('measures the latest window after its React commit when jumping out of history', async () => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  vi.useFakeTimers();
+function mountJumpFixture(
+  preview: HTMLElement | null,
+  firstKey: string,
+  scrollHeight: number,
+) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   let jump: () => void = () => {};
   const scroll = vi.fn();
   function Fixture() {
-    const [firstKey, setFirstVisibleItemKey] = useState<string | null>('old-history');
+    const [windowKey, setFirstVisibleItemKey] = useState<string | null>(firstKey);
     const scrollRef = useRef<HTMLDivElement>(null);
     const bindings = {
       useCallback: (callback: () => void) => callback, flushSync, scrollRef,
@@ -40,69 +60,176 @@ it('measures the latest window after its React commit when jumping out of histor
       beginProgrammaticScroll: () => 1, setFirstVisibleItemKey,
       syncMessageViewport: vi.fn(),
       finishProgrammaticScroll: () => false, refreshViewportAnchor: vi.fn(), CHIP_JUMP_SAFETY_MS: 1000,
+      blockAnnotationRenderWindowTrim: () =>
+        focusBlockingAnnotationPreview(windowKey !== null),
     };
     jump = new Function(...Object.keys(bindings), code)(...Object.values(bindings));
-    return <div ref={scrollRef} data-window={firstKey ?? 'latest'} />;
+    return <div ref={scrollRef} data-window={windowKey ?? 'latest'} />;
   }
+  return {
+    host,
+    root,
+    scroll,
+    async render() {
+      await act(async () => root.render(<Fixture />));
+      const element = host.firstElementChild as HTMLDivElement;
+      Object.defineProperty(element, 'scrollHeight', {
+        configurable: true,
+        get: () => scrollHeight,
+      });
+      element.scrollTo = scroll;
+      return element;
+    },
+    jump: () => jump(),
+    async cleanup() {
+      await act(async () => root.unmount());
+      host.remove();
+      preview?.remove();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    },
+  };
+}
+
+// 测试价值
+// - 生产入口与可观察结果：真实 scrollToBottomSmooth 在无阻断预览时切到尾窗，
+//   并按 React commit 后的最新高度滚动。
+// - Bug／规则依据：#11952 round 34 review PRRT_kwDOTgdRUs6-BRkp。
+// - 现有覆盖缺口：历史窗口锚点切换与 DOM 高度测量需要在同一次 React commit 中验证。
+// - 最小失败输入：旧历史窗口 + 无阻断预览 -> 调用 jump；修复前测量旧高度。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('measures the latest window after its React commit when jumping out of history', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  const fixture = mountJumpFixture(null, 'old-history', 8000);
   try {
-    await act(async () => root.render(<Fixture />));
-    const element = host.firstElementChild as HTMLDivElement;
-    Object.defineProperty(element, 'scrollHeight', { get: () => element.dataset.window === 'latest' ? 8000 : 3000 });
-    element.scrollTo = scroll;
-    await act(async () => jump());
+    const element = await fixture.render();
+    Object.defineProperty(element, 'scrollHeight', {
+      get: () => element.dataset.window === 'latest' ? 8000 : 3000,
+    });
+    await act(async () => fixture.jump());
     expect(element.dataset.window).toBe('latest');
-    expect(scroll).toHaveBeenCalledWith({ top: 8000, behavior: 'smooth' });
+    expect(fixture.scroll).toHaveBeenCalledWith({ top: 8000, behavior: 'smooth' });
   } finally {
-    await act(async () => root.unmount()); host.remove(); vi.clearAllTimers(); vi.useRealTimers();
+    await fixture.cleanup();
   }
 });
 
 // 测试价值
-// - 生产入口与可观察结果：真实 scrollToBottomSmooth 在已有未保存标注浮窗时保留
-//   历史窗口，不把持有预览的消息行裁掉；背景跳到底部不会静默卸载浮窗与笔迹。
+// - 生产入口与可观察结果：真实 scrollToBottomSmooth 在消息流内未保存标注预览时
+//   保留历史窗口，不把持有预览的消息行裁掉；背景跳到底部不会静默卸载浮窗与笔迹。
 // - Bug／规则依据：#11952 round 34 review PRRT_kwDOTgdRUs6-BRkp、主人 2026-11-20
 //   「预览窗浮在原界面之上，背景消息保持可读/可滚动」以及未保存标注守卫。
 // - 现有覆盖缺口：既有 jump 测试只验证切到尾窗后的测量高度，没有覆盖前景浮窗
 //   与历史窗口裁剪的冲突。
-// - 最小失败输入：历史窗口 + data-preview-annotation-unsaved=true -> 调用 jump；
+// - 最小失败输入：历史窗口 + 消息流预览标记两个属性 -> 调用 jump；
 //   修复前 firstVisibleItemKey 被清空。
 // - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
-it('keeps the historical window while an image preview has unsaved annotation', async () => {
+it('keeps the historical window while a message image preview has unsaved annotation', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
-  const host = document.body.appendChild(document.createElement('div'));
   const preview = document.body.appendChild(document.createElement('div'));
   preview.dataset.previewAnnotationUnsaved = 'true';
+  preview.dataset.previewAnnotationTrimHost = '';
   preview.tabIndex = -1;
-  const root = createRoot(host);
-  let jump: () => void = () => {};
-  const scroll = vi.fn();
-  function Fixture() {
-    const [firstKey, setFirstVisibleItemKey] = useState<string | null>('old-history');
-    const scrollRef = useRef<HTMLDivElement>(null);
-    const bindings = {
-      useCallback: (callback: () => void) => callback, flushSync, scrollRef,
-      contentRef: { current: null },
-      restoringRef: { current: false }, cancelFocusJump: vi.fn(),
-      chipJumpGenerationRef: { current: null }, finishChipJump: vi.fn(),
-      setUnreadKeys: vi.fn(), NO_UNREAD_KEYS: new Set(), setIsNearBottom: vi.fn(), isNearBottomRef: { current: false },
-      beginProgrammaticScroll: () => 1, setFirstVisibleItemKey,
-      syncMessageViewport: vi.fn(),
-      finishProgrammaticScroll: () => false, refreshViewportAnchor: vi.fn(), CHIP_JUMP_SAFETY_MS: 1000,
-    };
-    jump = new Function(...Object.keys(bindings), code)(...Object.values(bindings));
-    return <div ref={scrollRef} data-window={firstKey ?? 'latest'} />;
-  }
+  const fixture = mountJumpFixture(preview, 'old-history', 8000);
   try {
-    await act(async () => root.render(<Fixture />));
-    const element = host.firstElementChild as HTMLDivElement;
-    Object.defineProperty(element, 'scrollHeight', { get: () => 8000 });
-    element.scrollTo = scroll;
-    await act(async () => jump());
+    const element = await fixture.render();
+    await act(async () => fixture.jump());
     expect(element.dataset.window).toBe('old-history');
-    expect(scroll).not.toHaveBeenCalled();
+    expect(fixture.scroll).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(preview);
   } finally {
-    await act(async () => root.unmount()); host.remove(); preview.remove(); vi.clearAllTimers(); vi.useRealTimers();
+    await fixture.cleanup();
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 scrollToBottomSmooth 在托盘父级已持有草稿时仍
+//   正常跳到底部；消息流外的预览不再全局阻断滚动。
+// - Bug／规则依据：#11952 round 37 review PRRT_kwDOTgdRUs6-XeXr。
+// - 现有覆盖缺口：上一轮保护只按 data-preview-annotation-unsaved 全局查询，
+//   会把不会被历史窗口裁剪卸载的托盘草稿也当作阻断条件。
+// - 最小失败输入：历史窗口 + 仅有未保存标记的托盘预览（无消息流作用域标记）-> jump；
+//   修复前 scrollTo 从未调用。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('does not let a composer-owned tray draft block jump-to-bottom', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  const preview = document.body.appendChild(document.createElement('div'));
+  preview.dataset.previewAnnotationUnsaved = 'true';
+  const fixture = mountJumpFixture(preview, 'old-history', 8000);
+  try {
+    const element = await fixture.render();
+    await act(async () => fixture.jump());
+    expect(element.dataset.window).toBe('latest');
+    expect(fixture.scroll).toHaveBeenCalledWith({ top: 8000, behavior: 'smooth' });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实发送消息的强制跟随 effect 在历史图片预览持有
+//   viewer-local 未保存笔迹时保留历史窗口、不 pinToBottom，并把焦点交还预览。
+// - Bug／规则依据：#11952 round 36 review PRRT_kwDOTgdRUs6-Eg6X。
+// - 现有覆盖缺口：上一轮只保护了 scrollToBottomSmooth；发送入口直接清空
+//   firstVisibleItemKey，绕过该守卫。
+// - 最小失败输入：历史窗口 + 消息流预览标记 -> followLatestRequestKey 变化；
+//   修复前 setFirstVisibleItemKey(null) 与 pinToBottom 都会执行并卸载消息行。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('keeps the historical window when force-follow would unmount an annotation preview', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  const preview = document.body.appendChild(document.createElement('div'));
+  preview.dataset.previewAnnotationUnsaved = 'true';
+  preview.dataset.previewAnnotationTrimHost = '';
+  preview.tabIndex = -1;
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  let forceFollow: () => void = () => {};
+  const setFirstVisibleItemKey = vi.fn();
+  const pinToBottom = vi.fn();
+  const blockAnnotationRenderWindowTrim = vi.fn(() => true);
+  try {
+    function Fixture() {
+      const [firstKey, setWindowKey] = useState<string | null>('old-history');
+      const bindings = {
+        prevFollowLatestRequestKeyRef: { current: null },
+        followLatestRequestKey: 1,
+        blockAnnotationRenderWindowTrim,
+        cancelFocusJump: vi.fn(),
+        chipJumpGenerationRef: { current: null }, finishChipJump: vi.fn(),
+        setHighlightMessageClientId: vi.fn(),
+        lastAppliedFocusRef: { current: null },
+        focusMessageClientId: null, focusMessageRequestId: null,
+        lastMissingFocusRef: { current: null },
+        restoreCancelledRef: { current: false },
+        setFirstVisibleItemKey: (next: string | null) => {
+          setFirstVisibleItemKey(next);
+          setWindowKey(next);
+        },
+        restoringRef: { current: false },
+        isNearBottomRef: { current: false }, setIsNearBottom: vi.fn(),
+        setUnreadKeys: vi.fn(), NO_UNREAD_KEYS: new Set(),
+        contentRef: { current: null }, pinToBottom,
+      };
+      forceFollow = new Function(...Object.keys(bindings), forceFollowCode)(
+        ...Object.values(bindings),
+      );
+      return <div data-window={firstKey ?? 'latest'} />;
+    }
+    await act(async () => root.render(<Fixture />));
+    await act(async () => forceFollow());
+    expect(host.firstElementChild?.getAttribute('data-window')).toBe('old-history');
+    expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledTimes(1);
+    expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
+    expect(pinToBottom).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    preview.remove();
+    vi.clearAllTimers();
+    vi.useRealTimers();
   }
 });
