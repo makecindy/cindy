@@ -214,7 +214,9 @@ function StructureSpecimen() {
   });
   const filter = useSidebarFilter(hidden, snapshot);
   const [query, setQuery] = useState('');
+  const [activityArrived, setActivityArrived] = useState(false);
   const showTeammates = ctx.case.startsWith('buddy-folders');
+  const compact = ctx.case === 'buddy-folders-compact';
   const task = {
     ...sessions[0],
     workingDir: '/workspace/Cindy',
@@ -231,14 +233,23 @@ function StructureSpecimen() {
   const projects = groupSessions(filterSidebarTasks(source, filter, new Map())).projects;
   const [projectCollapsed, setProjectCollapsed] = useState(true);
   return (
-    <div data-buddy-folders-frame={showTeammates || undefined} className="min-h-screen max-w-full bg-sidebar text-foreground p-2" style={{ width: Number(ctx.data.sidebarWidth) || 320 }}>
+    <div data-buddy-folders-frame={showTeammates || undefined} className={
+      compact ? 'h-[240px] max-w-full overflow-y-auto bg-sidebar text-foreground p-2' : 'min-h-screen max-w-full bg-sidebar text-foreground p-2'
+    } style={{ width: Number(ctx.data.sidebarWidth) || 320 }}>
       {/* Same placement as the sidebar's top chrome row (back / forward), right end. */}
       <div data-fixture-top-row="" className="flex h-[46px] items-center justify-end pr-2">
         <TaskListModeToggle hasUnread={hasUnread} />
       </div>
       {showTeammates && <>
-        <input data-ui-page-control aria-label="Search roster" value={query} onChange={event => setQuery(event.target.value)} />
-        <OrganizationSearch value={query} />
+        {compact && <button type="button" data-ui-page-control className="fixed top-0 right-0" onClick={() => {
+          ctx.data.unread = { free: 1 };
+          setActivityArrived(true);
+          window.dispatchEvent(new Event('focus'));
+        }} disabled={activityArrived}>Simulate new activity</button>}
+        {!compact && <>
+          <input data-ui-page-control aria-label="Search roster" value={query} onChange={event => setQuery(event.target.value)} />
+          <OrganizationSearch value={query} />
+        </>}
         <TeammatesSection />
         <PinnedSection
           inboxMode={mode === 'inbox'} sortBy="manual" onSortByChange={noop}

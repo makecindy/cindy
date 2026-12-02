@@ -37,7 +37,7 @@ export default {
   real: 'TaskInbox, ProjectsSection, PinnedSection, TaskListModeToggle, TeammatesSection, TeammateSearchResults, SessionEntryRows and shared inbox classifier',
   notCovered: 'Live devices, mobile native sheets, account footer, complete sidebar filtering',
   stubs: {
-    'src/renderer/features/bots/botStore': { partial: 'export const useBotProfiles=()=>window.__uiPage.ctx.data.profiles || []; export const useBotUnreadCounts=()=>({}); export const useBotProfilesLoadState=()=>"ready"; export const hasLoadedBotProfiles=()=>true;' },
+    'src/renderer/features/bots/botStore': { partial: 'export const useBotProfiles=()=>window.__uiPage.ctx.data.profiles || []; export const useBotUnreadCounts=()=>window.__uiPage.ctx.data.unread || {}; export const useBotProfilesLoadState=()=>"ready"; export const hasLoadedBotProfiles=()=>true;' },
     'src/renderer/features/bots/useRemoteBots': { partial: 'export const useRemoteBots=()=>window.__uiPage.ctx.data.remoteBots || [];' },
     'src/renderer/features/bots/companionCloudStore': { partial: 'const snapshot={enabled:false,actors:[],demotedBotIds:[]}; export const useCompanionCloud=()=>snapshot;' },
     'src/renderer/features/bots/botGroupStore': { partial: 'export const useBotGroupList=()=>({groups:[],loaded:true});' },
@@ -50,6 +50,15 @@ export default {
     'buddy-folders-320': folderCase,
     'buddy-folders-390': { ...folderCase, viewport: { width: 390, height: 1120 }, data: { ...folderCase.data, sidebarWidth: 390 } },
     'buddy-folders-desktop': { ...folderCase, viewport: { width: 960, height: 1120 } },
+    'buddy-folders-compact': {
+      ...folderCase,
+      about: 'Pinned buddies keep both visible avatar slots after selection and activity. Overflow opens a temporary list.',
+      viewport: { width: 320, height: 400 },
+      data: { ...folderCase.data, sidebarWidth: 178, profiles: [
+        localBuddy('pin', '松果', 30, 40), localBuddy('pin-2', '小麦', 60, 30), localBuddy('pin-3', '灯灯', 5, 20),
+        localBuddy('free', '云朵', 1),
+      ], remoteBots: [] },
+    },
     'worktree-roundtrip': {
       about: 'A dismissed worktree group stays hidden after switching to the list and back',
     },
@@ -89,6 +98,61 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'buddy-folders-compact') {
+      const roster = page.locator('[data-sidebar-section=teammates]');
+      const frame = page.locator('[data-buddy-folders-frame]');
+      const header = roster.getByRole('button', { name: await ui.t('bots.title'), exact: true });
+      const style = roster.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true });
+      const icons = await ui.t('bots.list.viewIcons');
+      const pins = roster.getByRole('region', { name: await ui.t('bots.folders.pinned'), exact: true });
+      const rows = root => root.locator('[data-teammate-organization-key]');
+      const pinOrder = () => rows(pins).evaluateAll(nodes => nodes.map(node => JSON.parse(node.dataset.teammateOrganizationKey).at(-1)));
+      assert.deepEqual(await pinOrder(), ['pin', 'pin-2', 'pin-3']);
+      assert.equal(await frame.evaluate(node => node.scrollHeight > node.clientHeight), true);
+      await header.press('Enter');
+      assert.deepEqual(await pinOrder(), ['pin', 'pin-2', 'pin-3']);
+      await header.press('Enter');
+      await ui.capture('compact-list');
+      await style.press('Enter');
+      await page.getByRole('menuitem', { name: icons, exact: true }).click();
+      const overflow = roster.getByRole('button', { name: /\+2/ });
+      const compactOrder = () => roster.locator('button[data-teammate-organization-key]:visible').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')));
+      await overflow.waitFor();
+      assert.deepEqual(await compactOrder(), ['松果', '小麦']);
+      await overflow.press('Enter');
+      const back = roster.getByRole('button', { name: icons, exact: true });
+      await back.waitFor();
+      await page.waitForFunction(label => document.activeElement?.textContent?.trim() === label, icons);
+      await roster.getByText('云朵', { exact: true }).click();
+      await back.press('Enter');
+      await overflow.waitFor();
+      await page.waitForFunction(() => document.activeElement?.textContent?.trim() === '+2');
+      assert.deepEqual(await compactOrder(), ['松果', '小麦']);
+      await header.press('Enter');
+      await page.getByRole('button', { name: 'Simulate new activity' }).click();
+      assert.deepEqual((await compactOrder()).slice(0, 3), ['松果', '小麦', '灯灯']);
+      await header.press('Enter');
+      await overflow.waitFor();
+      assert.deepEqual(await compactOrder(), ['松果', '小麦']);
+      await page.locator('[data-task-list-mode-toggle]').click();
+      await page.locator('[data-task-inbox-section=inbox]').waitFor();
+      assert.deepEqual(await compactOrder(), ['松果', '小麦']);
+      await page.locator('[data-task-list-mode-toggle]').click();
+      assert.equal(await page.evaluate(() => localStorage.getItem('sidebar.teammatesView.v1.owner.fixture')), 'icons');
+      await ui.capture('compact-avatars');
+      const secondPin = roster.getByRole('button', { name: '小麦', exact: true });
+      await secondPin.press('Shift+F10');
+      await page.getByRole('menuitem', { name: await ui.t('bots.folders.pinUp'), exact: true }).click();
+      assert.deepEqual(await compactOrder(), ['小麦', '松果']);
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '小麦');
+      await style.press('Enter');
+      await page.getByRole('menuitem', { name: await ui.t('bots.folders.show'), exact: true }).click();
+      const daily = roster.locator('[data-teammate-folder-toggle=daily]');
+      await daily.press('Enter');
+      assert.equal(await daily.getAttribute('aria-expanded'), 'false');
+      assert.deepEqual(await pinOrder(), ['pin-2', 'pin', 'pin-3']);
+      return;
+    }
     if (ui.case.startsWith('buddy-folders')) {
       const roster = page.locator('[data-sidebar-section=teammates]');
       const folder = id => roster.locator('[data-teammate-folder-toggle=' + id + ']');
