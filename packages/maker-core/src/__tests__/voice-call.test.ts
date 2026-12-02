@@ -667,20 +667,19 @@ describe("realtime voice AI harness helpers", () => {
     expect(enSession).toContain("Fix auth expiry");
     expect(enSession).toContain("Cindy");
 
-    expect(
-      summarizeVoiceCallTaskProgress([
-        {
-          role: "tool_use",
-          content: JSON.stringify({
-            toolName: "Bash",
-            input: { command: "pnpm vitest run src/auth.test.ts" },
-          }),
-        },
-      ]),
-    ).toEqual({
-      key: "tool:run-tests",
-      summary: "正在运行测试验证改动",
-    });
+    for (const command of ["pnpm vitest run src/auth.test.ts", "pnpm --filter desktop run test:unit"]) {
+      expect(
+        summarizeVoiceCallTaskProgress([
+          {
+            role: "tool_use",
+            content: JSON.stringify({ toolName: "Bash", input: { command } }),
+          },
+        ]),
+      ).toEqual({
+        key: "tool:run-tests",
+        summary: "正在运行测试验证改动",
+      });
+    }
     expect(
       summarizeVoiceCallTaskProgress([
         {

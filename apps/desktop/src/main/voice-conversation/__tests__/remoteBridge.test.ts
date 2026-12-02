@@ -458,6 +458,9 @@ describe('RemoteVoiceCallBridge', () => {
       protocolLocked: true,
       defaultVoice: 'alloy',
     };
+    const mp3Model = {
+      ...speechModel, id: 'minimax/speech-2.8-turbo', providerId: 'openrouter', outputFormat: 'mp3' as const,
+    };
     const fakeService = {
       isBusy: () => false,
       models: () => [speechModel],
@@ -538,7 +541,7 @@ describe('RemoteVoiceCallBridge', () => {
         };
       },
       realtimeModels: () => [gatewayModel()],
-      speechModels: () => [speechModel],
+      speechModels: () => [mp3Model, speechModel],
       idleTimeoutMs: 60_000,
     });
     bridges.push(bridge);
@@ -568,6 +571,22 @@ describe('RemoteVoiceCallBridge', () => {
       sendPush,
     ) as { companionOverride?: { speechVoice?: string } | null };
     expect(updatedOverride.companionOverride?.speechVoice).toBe('coral');
+
+    const pcmSettings = settings;
+    const mp3Selection = {
+      providerId: mp3Model.providerId, agent: mp3Model.agent, modelId: mp3Model.id, voice: 'custom',
+    };
+    settings = normalizeVoiceInputSettings({ ...settings, conversationSelection: mp3Selection });
+    await expect(bridge.handleInvoke('mobile-1', { op: 'probe', sessionId: 'sess-plain' }, sendPush))
+      .resolves.toEqual({ available: false, reason: 'model_unavailable' });
+    await expect(bridge.handleInvoke('mobile-1', {
+      op: 'start', callId: 'call-mp3', sessionId: 'sess-plain',
+    }, sendPush)).rejects.toThrow('model_unavailable');
+    expect(start).not.toHaveBeenCalled();
+    await expect(bridge.handleInvoke('mobile-1', {
+      op: 'set-settings', scope: 'global', speechSelection: mp3Selection,
+    }, sendPush)).rejects.toThrow('model_unavailable');
+    settings = pcmSettings;
 
     // Ordinary local session probe & start (no botId) runs speech mode.
     const probe = await bridge.handleInvoke('mobile-1', { op: 'probe', sessionId: 'sess-plain' }, sendPush);

@@ -2022,8 +2022,11 @@ it.each(['speech', 'realtime'] as const)('edits voices against the global route 
   }));
 
   renderSettings();
-  const picker = await openVoices('bots.voiceMode.companionOverride.voiceLabel');
-  fireEvent.click(await picker.findByRole('button', { name: 'Coral' }));
+  const label = 'bots.voiceMode.companionOverride.voiceLabel';
+  fireEvent.click((await openVoices(label)).getByRole('button', { name: 'bots.voiceMode.manualVoice' }));
+  expect(screen.getByRole('textbox', { name: 'bots.voiceMode.voiceId' })).toBeTruthy();
+  expect(api.setCompanionOverride).not.toHaveBeenCalled();
+  fireEvent.click(await (await openVoices(label)).findByRole('button', { name: 'Coral' }));
   expect(api.voices).toHaveBeenCalledWith(expect.objectContaining({ modelId: globalModel.id, providerId: globalModel.providerId }));
   expect(api.voices).not.toHaveBeenCalledWith(expect.objectContaining({ modelId: legacyModel.id }));
   await waitFor(() => expect(api.setCompanionOverride).toHaveBeenCalledWith('bot', {
@@ -2110,6 +2113,41 @@ it('shows per-minute cost hints for Cindy Realtime and Realtime Pro in global vo
     expect(screen.getByText('settings.voiceInput.conversation.realtimeModel.hint')).toBeTruthy(),
   );
   expect(screen.queryByText('bots.voiceMode.realtime.proCostHint: $0.06–$0.15')).toBeNull();
+});
+
+it('edits a manual realtime voice directly from the inherited companion choice', async () => {
+  const model = {
+    id: 'custom-realtime', name: 'Custom Realtime', providerId: 'byok', providerName: 'BYOK',
+    protocol: 'openai-realtime' as const, protocolLocked: false,
+  };
+  const realtimeSelection = {
+    mode: 'realtime' as const, providerId: model.providerId, modelId: model.id,
+    protocol: model.protocol, voice: 'alloy',
+  };
+  const api = window.electronAPI.voiceConversation;
+  api.realtimeModels = vi.fn(async () => [model]);
+  api.globalPreference = vi.fn(async () => ({
+    mode: 'realtime' as const, modeCustomized: true, realtimeSelection, speechSelection: null,
+    sentencePlayback: true, sentencePlaybackCustomized: false, customized: true,
+  }));
+  api.effectiveConfig = vi.fn(async () => ({
+    mode: 'realtime' as const, modeExplicit: true, modeAutoFallback: false, selection: realtimeSelection,
+    realtimeSelection, speechSelection: null, voiceOverrideFallback: false, sentencePlayback: true,
+  }));
+  api.setCompanionOverride = vi.fn(async (_botId, override) => ({
+    selection: null, customized: true, companionOverride: override ?? undefined,
+  }));
+  renderSettings();
+
+  const label = 'bots.voiceMode.companionOverride.voiceLabel';
+  fireEvent.click((await openVoices(label)).getByRole('button', { name: 'bots.voiceMode.manualVoice' }));
+  const input = screen.getByRole('textbox', { name: 'bots.voiceMode.voiceId' });
+  expect(api.setCompanionOverride).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: 'private-voice' } });
+  fireEvent.blur(input);
+  await waitFor(() => expect(api.setCompanionOverride).toHaveBeenCalledWith('bot', {
+    realtimeVoice: 'private-voice', realtimeProtocol: model.protocol,
+  }));
 });
 
 it('prefers live server-computed per-minute estimates over static fallback in global voice settings', async () => {

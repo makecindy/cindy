@@ -26,6 +26,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 vi.mock('../../cindy-brain/index.js', () => ({ hasEnabledGhostAssistantHook: () => false }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
+  getXdGatewayModels: () => [],
   getActiveCatalog: () => h.catalog ?? ({
     providers: [
       {

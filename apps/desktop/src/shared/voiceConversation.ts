@@ -207,6 +207,8 @@ export type VoiceConversationModel = {
   providerName?: string;
   agent?: AgentKind;
   protocol?: SpeechProtocol;
+  /** Routes that require encoded audio are unavailable for remote PCM playback. */
+  outputFormat?: 'mp3';
   /** The official endpoint fixes protocol; saved overrides cannot select another adapter. */
   protocolLocked?: boolean;
   /** Host-owned route capability. Absent uses protocol defaults; null omits speed.

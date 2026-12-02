@@ -24,6 +24,7 @@
      - `set-question`: `{ op: 'set-question', callId, pending }`
      - `ping`: `{ op: 'ping', callId }`
      - `end`: `{ op: 'end', callId }`
+   - The remote TTS catalog lists PCM-capable routes. Desktop-local MP3-only routes remain saved and usable on Desktop; mobile probe and start report `model_unavailable` before starting ASR or synthesis.
    - Priority & Agent-Net lane mapping:
      - `isInteractiveInvoke` returns `true` for live voice ops (`start`/`audio`/`finish-utterance`/`set-muted`/`interrupt`/`set-question`/`ping`/`end`), automatically mapping them to Agent-Net's highest-priority `'control'` lane (`agentNetSessionLane`).
      - `bypassInvokeScheduling` returns `true` for `ping`, `interrupt`, and `end` so keepalives, barge-ins, and hangups never queue behind background reads.

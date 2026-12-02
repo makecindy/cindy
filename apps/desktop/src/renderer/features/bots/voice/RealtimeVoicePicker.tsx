@@ -52,7 +52,7 @@ export function RealtimeVoicePicker({
   const catalog = list && result?.owner === owner ? result.catalog : undefined;
   const loading = !!list && (!catalog || result?.revision !== revision);
   const [manualDraft, setManualDraft] = useState<string>();
-  const manual = !inheritOption?.active && (manualDraft !== undefined || !voice);
+  const manual = manualDraft !== undefined || (!inheritOption?.active && !voice);
   useEffect(() => {
     if (!list) return;
     let active = true;
@@ -111,7 +111,7 @@ export function RealtimeVoicePicker({
               {...control}
               label={fieldLabel}
               groups={groups}
-              value={inheritOption?.active ? inheritOption.value : manual ? 'manual' : 'voice:' + voice}
+              value={manual ? 'manual' : inheritOption?.active ? inheritOption.value : 'voice:' + voice}
               disabled={disabled}
               className="min-w-0 flex-1"
               previewVoice={previewVoice}

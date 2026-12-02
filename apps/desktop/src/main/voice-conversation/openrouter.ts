@@ -19,3 +19,8 @@ export function openRouterSpeechBaseUrl(value: string): string | undefined {
   }
   return undefined;
 }
+
+/** The official MiniMax route only delivers MP3. */
+export function openRouterSpeechRequiresMp3(baseUrl: string, modelId: string): boolean {
+  return modelId.startsWith('minimax/speech-') && Boolean(openRouterSpeechBaseUrl(baseUrl));
+}

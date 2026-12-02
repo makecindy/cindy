@@ -355,7 +355,14 @@ export function summarizeVoiceCallTaskProgress(
       if (/\b(?:gh\s+(?:pr|issue|api|repo|run)|git\s+(?:log|shortlog|diff|show|status))\b/i.test(command)) {
         latestPhaseKey = 'query-git-gh';
         latestPhaseLabel = zh ? '正在查询代码仓库和 PR 记录' : 'checking repository commits and PR history';
-      } else if (/\b(?:vitest|jest|pytest|cargo\s+test|go\s+test|pnpm\s+(?:test|.*test))\b/i.test(command)) {
+      } else if (
+        /\b(?:vitest|jest|pytest|cargo\s+test|go\s+test)\b/i.test(command) ||
+        command.split(/[;&|\r\n]/).some((part) => {
+          const words = part.toLowerCase().split(/\s+/);
+          const pnpm = words.indexOf('pnpm');
+          return pnpm >= 0 && words.slice(pnpm + 1).some((word) => /(?:^|:)test(?:$|:)/.test(word));
+        })
+      ) {
         latestPhaseKey = 'run-tests';
         latestPhaseLabel = zh ? '正在运行测试验证改动' : 'running tests to verify the changes';
       } else if (/\b(?:tsc|typecheck|pnpm\s+(?:build|check|lint))\b/i.test(command)) {

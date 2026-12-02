@@ -98,9 +98,8 @@ export function SpeechVoicePicker({
     !listed &&
     ((!catalog && (initialLoading || failed)) || !!catalog?.customVoicesUnavailable);
   const showManual =
-    !inheritOption?.active &&
-    (manual ||
-      (!initialLoading && !showCachedLabel && ((!!voice && !listed) || !catalog?.voices.length)));
+    manual || (!inheritOption?.active && !initialLoading && !showCachedLabel &&
+      ((!!voice && !listed) || !catalog?.voices.length));
   const catalogHint = failed
     ? t('bots.voiceMode.voicesError')
     : catalog?.customVoicesUnavailable

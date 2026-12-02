@@ -58,6 +58,10 @@ import type { VoiceCallSender, VoiceConversationService } from './service.js';
 const DOWNLINK_PCM_COALESCE_BYTES = 4_800;
 const DOWNLINK_SAMPLE_RATE = 24_000;
 
+function supportsRemoteSpeech(model: VoiceConversationModel): boolean {
+  return model.outputFormat !== 'mp3';
+}
+
 export type RemoteVoiceCallPushSender = (
   channel: typeof DL_VOICE_CALL_EVENT_CHANNEL,
   payload: RemoteVoiceCallPushPayload,
@@ -387,13 +391,17 @@ export class RemoteVoiceCallBridge {
   }
 
   private readSpeechModels(): VoiceConversationModel[] {
-    if (this.deps.speechModels) return this.deps.speechModels();
-    return typeof this.deps.service.models === 'function' ? this.deps.service.models() : [];
+    return this.deps.speechModels?.() ?? this.deps.service.models?.() ?? [];
+  }
+
+  private requireRemoteSpeechFormat(selection: Pick<VoiceConversationSelection, 'providerId' | 'agent' | 'modelId'>): void {
+    const model = this.readSpeechModels().find((item) => voiceModelKey(item) === voiceModelKey(selection));
+    if (model && !supportsRemoteSpeech(model)) throw new Error('model_unavailable');
   }
 
   private resolveCallConfig(botId?: string): EffectiveVoiceCallConfig {
     const rtModels = this.deps.realtimeModels();
-    const spModels = this.readSpeechModels();
+    const spModels = this.readSpeechModels().filter(supportsRemoteSpeech);
     if (this.deps.readSettings) {
       return resolveEffectiveVoiceCallConfig({
         settings: this.deps.readSettings(),
@@ -422,7 +430,7 @@ export class RemoteVoiceCallBridge {
 
   private buildSettingsResult(botId?: string): RemoteVoiceCallSettingsResult {
     const rtModels = this.deps.realtimeModels();
-    const spModels = this.readSpeechModels();
+    const spModels = this.readSpeechModels().filter(supportsRemoteSpeech);
     if (!this.deps.readSettings) {
       const pref = botId
         ? this.deps.readPreference(botId)
@@ -808,6 +816,7 @@ export class RemoteVoiceCallBridge {
         if (this.deps.isChangingAccount()) throw new Error('changing_account');
         await this.deps.waitForCatalogReady?.();
         if (this.deps.isChangingAccount()) throw new Error('changing_account');
+        this.requireRemoteSpeechFormat(req);
         const catalog = await this.deps.service.voices({
           modelId: req.modelId,
           ...(req.providerId ? { providerId: req.providerId } : {}),
@@ -846,6 +855,7 @@ export class RemoteVoiceCallBridge {
                 ? null
                 : normalizeVoiceConversationSelection(req.speechSelection);
             if (normalized === undefined) throw new Error('invalid_request');
+            if (normalized) this.requireRemoteSpeechFormat(normalized);
             patch.speechSelection = normalized;
           }
           if ('sentencePlayback' in req && req.sentencePlayback !== undefined) {
