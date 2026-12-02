@@ -1127,6 +1127,34 @@ describe('plugin engine quota collection', () => {
     expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
   });
 
+  // review:周判定必须有界(6–8 天),30 天窗口不是周窗口,不得挤掉更紧的日窗口。
+  it('#14509: monthly windows are not weekly and keep the tightest-window fallback', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Monthly', remainingPercent: 90, resetsAt: NOW + 30 * 24 * 3_600_000, windowMinutes: 43200 },
+        { label: 'Daily', remainingPercent: 5, resetsAt: NOW + 24 * 3_600_000, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
+  });
+
+  // review:分类后详情仍须显示插件原始标签(模型组名),不能只剩重复的 Weekly/5-hour。
+  it('#14509: classified plugin windows keep the original label for display', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3_600_000 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 7 * 24 * 3_600_000 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => [w.kind, w.displayLabel])).toEqual([
+      ['session', 'Gemini Models · 5h'], ['week', 'Gemini Models · weekly'],
+    ]);
+  });
+
   it('keeps distinct plugin engines separate even with identical window percentages and collects remote offered engines', async () => {
     const localA = pluginEngineSource(
       { key: 'a:eng', providerId: 'acp-plugin:a:eng', name: 'Alpha' },

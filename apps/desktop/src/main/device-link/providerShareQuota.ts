@@ -11,7 +11,6 @@ import {
 } from '../../shared/subscriptionAccounts.js';
 import { providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
-import { pluginWindowKind } from '../../shared/pluginQuotaWindow.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getAuthState } from '../authManager.js';
@@ -44,6 +43,8 @@ const FRESH_MS = 30_000;
 const GROUP_FRESH_MS = 15_000;
 /** Short cache on transient unavailable results: still coalesces burst reads without stalling recovery. */
 const UNAVAILABLE_CACHE_MS = 3_000;
+const WEEK_MINUTES = 7 * 24 * 60;
+const SESSION_MAX_MINUTES = 6 * 60;
 const empty = (state: ProviderShareQuotaAccount['state']): ProviderShareQuotaAccount => ({
   state,
   updatedAt: null,
@@ -71,6 +72,17 @@ function captureQuotaScope() {
 
 function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
+}
+
+function pluginWindowKind(label: string, windowMinutes?: number): 'session' | 'week' | 'scoped' {
+  if (typeof windowMinutes === 'number' && Number.isFinite(windowMinutes) && windowMinutes > 0) {
+    if (windowMinutes >= WEEK_MINUTES) return 'week';
+    if (windowMinutes <= SESSION_MAX_MINUTES) return 'session';
+    return 'scoped';
+  }
+  if (/\b(?:week|weekly|7\s*d)\b/i.test(label)) return 'week';
+  if (/\b(?:5\s*h|session)\b/i.test(label)) return 'session';
+  return 'scoped';
 }
 
 function pluginEngineQuotaAccount(

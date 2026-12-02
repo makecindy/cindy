@@ -617,6 +617,38 @@ describe('plugin engine menubar and widget projection', () => {
     expect(view.sources[0]).toMatchObject({ value: '40', valueUnit: '%', fill: 0.4 });
   });
 
+  // review:30 天窗口不得被当成周窗口;只有日+月窗口时主数字仍取最紧(日 5%),低额度提醒不被抑制。
+  it('#14509: monthly window does not outrank the tighter daily window', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Monthly', remainingPercent: 90, resetsAt: NOW + 30 * DAY, windowMinutes: 43200 },
+        { label: 'Daily', remainingPercent: 5, resetsAt: NOW + DAY, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '5', valueUnit: '%', fill: 0.05 });
+    expect(isLowOnEverything(input([source]))).toBe(true);
+  });
+
+  // review:多组周窗口的详情图例保留插件原始标签;仅靠标签分类的 5h 窗口不显示成 0 小时。
+  it('#14509: detail legend keeps original plugin labels for classified windows', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 60, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.details[source.id].legend.map((item) => item.label)).toEqual([
+      'Gemini Models · 5h 40%', 'Gemini Models · weekly 80%', 'Claude and GPT models · weekly 60%',
+    ]);
+  });
+
   it('renders a balance-only plugin engine as a filled tube and keeps it in widgets and low-quota checks', () => {
     const positive: MenubarSubscriptionInput = {
       kind: 'subscription',

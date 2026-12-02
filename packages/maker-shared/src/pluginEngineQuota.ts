@@ -496,6 +496,15 @@ function isShortWindow(window: PluginQuotaWindow): boolean {
   return minutes !== null && minutes <= SHORT_WINDOW_MAX_MINUTES;
 }
 
+/** Bounded period classification for quota surfaces: only 6–8 day windows count as weekly. */
+export function pluginQuotaWindowKind(
+  window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>,
+): 'week' | 'session' | 'other' {
+  if (isWeeklyWindow(window)) return 'week';
+  if (isShortWindow(window)) return 'session';
+  return 'other';
+}
+
 function pickTightestWindow(windows: readonly PluginQuotaWindow[]): PluginQuotaWindow | null {
   return windows.reduce<PluginQuotaWindow | null>((lowest, row) => {
     if (!lowest) return row;
