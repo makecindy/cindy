@@ -1,5 +1,5 @@
 import { getActiveCatalog } from './active-catalog.js';
-import { readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { createModelContextProviderResolver } from './modelContextProvider.js';
 import { isCodexGatewayWireModel, type AgentKind, type Catalog, type Effort } from '@cindy/model-providers';
 
