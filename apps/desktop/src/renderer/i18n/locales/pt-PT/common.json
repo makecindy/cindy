@@ -4490,7 +4490,8 @@
           },
           "codexContextUnknown": "Configuração da CLI indisponível",
           "codexContextValues": "Total {{total}} · Utilizável {{usable}} · Compactação automática {{compact}} tokens",
-          "contextLimitGptHint": "GPT usa por predefinição um máximo de 272K; pode defini-lo como 1M aqui. Codex aplica a janela e o limiar de compactação automática em conjunto, mantendo uma margem de 5%. A capacidade real depende do serviço do modelo."
+          "contextLimitGptHint": "GPT usa por predefinição um máximo de 272K; pode defini-lo como 1M aqui. Codex aplica a janela e o limiar de compactação automática em conjunto, mantendo uma margem de 5%. A capacidade real depende do serviço do modelo.",
+          "contextLimitClaudeHint": "Os modelos Claude de 1M usam por predefinição um máximo de 400K de contexto para poupar utilização; pode ajustar até 1M aqui. Aplica-se a todos os motores disponíveis para este modelo nas execuções seguintes. A capacidade real depende do serviço do modelo."
         },
         "kindFilter": {
           "all": "Todos",
@@ -15473,6 +15474,7 @@
         "stepHint": "Só quem fez o pedido pode responder. Toque numa opção ou envie {{code}} seguido da resposta.",
         "stepSubmitHint": "Só quem fez o pedido pode responder. Escolha e toque em “{{action}}”; ou envie {{code}} seguido da resposta e depois {{code}} OK.",
         "stepTextHint": "Só quem fez o pedido pode responder. Envie {{code}} seguido da resposta.",
+        "fallbackTitle": "Precisa da sua resposta",
         "unanswered": "⚠️ Ainda sem resposta: pergunta {{numbers}}. Responda a todas as perguntas e depois envie.",
         "unansweredSingle": "⚠️ Ainda sem resposta. Escolha uma opção ou escreva uma resposta primeiro.",
         "numberSeparator": ", "

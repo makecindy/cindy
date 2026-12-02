@@ -4436,7 +4436,8 @@
           },
           "codexContextUnknown": "Konfigurasi CLI tidak terbaca",
           "codexContextValues": "Total jendela {{total}} · bisa dipakai {{usable}} · pemadatan otomatis {{compact}} token",
-          "contextLimitGptHint": "GPT default memakai paling banyak 272K; di sini bisa diatur sampai 1M. Codex menerapkan jendela dan ambang pemadatan otomatis bersamaan, menyisakan 5% ruang cadangan; kapasitas sebenarnya bergantung pada layanan model."
+          "contextLimitGptHint": "GPT default memakai paling banyak 272K; di sini bisa diatur sampai 1M. Codex menerapkan jendela dan ambang pemadatan otomatis bersamaan, menyisakan 5% ruang cadangan; kapasitas sebenarnya bergantung pada layanan model.",
+          "contextLimitClaudeHint": "Model Claude 1M secara default memakai paling banyak 400K konteks untuk menghemat pemakaian; di sini bisa diatur hingga 1M. Berlaku untuk semua engine yang tersedia bagi model ini pada proses berikutnya. Kapasitas sebenarnya tetap bergantung pada layanan model."
         },
         "kindFilter": {
           "all": "Semua",
@@ -15344,6 +15345,7 @@
         "stepHint": "Hanya pembuat pertanyaan yang bisa menjawab. Klik opsi untuk menjawab, atau balas {{code}} diikuti jawaban teks.",
         "stepSubmitHint": "Hanya pembuat pertanyaan yang bisa menjawab. Pilih lalu klik \"{{action}}\"; atau balas {{code}} diikuti jawaban teks, lalu balas {{code}} OK.",
         "stepTextHint": "Hanya pembuat pertanyaan yang bisa menjawab. Balas {{code}} diikuti jawabanmu.",
+        "fallbackTitle": "Perlu jawabanmu",
         "unanswered": "⚠️ Pertanyaan nomor {{numbers}} belum dijawab; jawab semuanya sebelum mengirim.",
         "unansweredSingle": "⚠️ Belum ada jawaban; pilih atau isi jawaban dulu.",
         "numberSeparator": ", "
