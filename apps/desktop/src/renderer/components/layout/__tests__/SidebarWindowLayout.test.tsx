@@ -29,6 +29,8 @@ vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => 
 vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost: () => null }));
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
+import { importTabSnapshot } from '@/features/right-sidebar/store';
+import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
 afterEach(cleanup);
 it('shows a global page without a task and retains the hidden-window placeholder', async () => {
@@ -54,4 +56,47 @@ it('shows a global page without a task and retains the hidden-window placeholder
   expect(screen.queryByText('rightSidebar.window.followPlaceholder')).toBeNull();
   await act(async () => { h.selection?.(null); });
   expect(screen.queryByText('rightSidebar.window.followPlaceholder')).not.toBeNull();
+});
+
+// The coordinator tests cover sender and destination checks, but cannot prove the
+// desktop layout exports its own memory-only bucket. One remote tab reproduces
+// the data loss on the real detached layout/IPC boundary (tier: unit).
+it('answers a task-window yield with the detached renderer’s own tab snapshot', async () => {
+  const subscribe = () => () => {};
+  const snapshot = {
+    sessionId: 'remote-detached',
+    tabs: [{ id: 'remote-tab', kind: 'web-browser', state: { url: 'https://example.com' } }],
+    activeTabId: 'remote-tab',
+    persistable: false as const,
+  };
+  importTabSnapshot(snapshot);
+  let requestYield: ((payload: SecondaryWindowYieldRightSidebarPayload) => void) | undefined;
+  const handoffToSecondaryWindow = vi.fn(async () => true);
+  window.electronAPI = {
+    platform: 'darwin',
+    rightSidebarWindow: {
+      getContext: async () => null,
+      onContextChanged: subscribe,
+      onTabHandoff: subscribe,
+      onYieldToSecondaryWindow: (listener: typeof requestYield) => {
+        requestYield = listener;
+        return () => {};
+      },
+      handoffToSecondaryWindow,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      onCommand: subscribe,
+      onVisibilityChanged: subscribe,
+    },
+  } as unknown as Window['electronAPI'];
+
+  await act(async () => { render(<SidebarWindowLayout />); });
+  requestYield?.({ sessionId: snapshot.sessionId, targetWindowId: 12 });
+
+  expect(handoffToSecondaryWindow).toHaveBeenCalledExactlyOnceWith({
+    sessionId: snapshot.sessionId,
+    targetWindowId: 12,
+    reveal: true,
+    snapshot,
+  });
 });

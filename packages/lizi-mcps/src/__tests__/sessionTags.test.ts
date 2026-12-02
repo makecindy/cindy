@@ -1,13 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry';
 import { registerSessionTagTools } from '../xdt-helper/session_tags';
-import type { TaskTagResult } from '@cindy/maker-shared';
+import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
+import type { LiziMcpSessionContext } from '../types';
 const parse = (r: any) => JSON.parse(r.content[0].text);
 describe('task label tools', () => {
-  function setup() {
+  function setup(context: Partial<LiziMcpSessionContext> = { sessionId: 'a' }) {
     const registry = new XdtHelperToolRegistry();
-    let caller = 'a';
-    const execute = vi.fn(async (_caller: string, request: any): Promise<TaskTagResult> => ({
+    const execute = vi.fn(async (_caller: string | undefined, request: TaskTagRequest): Promise<TaskTagResult> => ({
       tags: [],
       sessions: [],
       ...(request.action === 'previewDelete'
@@ -16,9 +16,9 @@ describe('task label tools', () => {
     }));
     registerSessionTagTools(registry, {
       getSessionContext: () => ({
-        sessionId: caller,
         agentKind: 'codex',
         workingDir: '/tmp/task-tags-test',
+        ...context,
       }),
       execute,
     });
@@ -26,7 +26,7 @@ describe('task label tools', () => {
       registry,
       execute,
       setCaller: (v: string) => {
-        caller = v;
+        context.sessionId = v;
       },
       call: async (name: string, args: object) => parse(await registry.call(name, args)),
     };
@@ -47,7 +47,7 @@ describe('task label tools', () => {
     });
     h.setCaller('');
     const r = await h.call('list_task_tags', {});
-    expect(r.errorCode).toBe('NO_SESSION_CONTEXT');
+    expect(r).toMatchObject({ errorCode: 'NO_SESSION_CONTEXT', data: { hint: 'No current Cindy task' } });
   });
   it('passes complete reorder and concurrency preconditions to the owner', async () => {
     const h = setup();
@@ -115,6 +115,32 @@ describe('task label tools', () => {
         })
       ).errorCode,
     ).toBe('INVALID_CONFIRMATION');
+  });
+
+  // Unit: the actual tool registry applies the host-supplied plugin identity.
+  // Task-scoped UI tests cannot catch omitted targets or a stale owner preview.
+  it('requires explicit plugin targets and binds a delete preview to its plugin and owner', async () => {
+    const caller = { kind: 'plugin' as const, pluginId: 'labels', dataOwnerId: 'owner', ownerGeneration: 1 };
+    const context = { hostCaller: caller };
+    const h = setup(context);
+    for (const [name, args] of [
+      ['get_task_tags', {}], ['add_task_tags', { tag_ids: ['red'] }],
+    ] as const) {
+      expect(await h.call(name, args)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(h.execute).not.toHaveBeenCalled();
+    expect(await h.call('add_task_tags', { session_ids: ['a'], tag_ids: ['red'] })).toMatchObject({ ok: true });
+    expect(h.execute).toHaveBeenLastCalledWith(undefined, { action: 'attach', sessionIds: ['a'], tagIds: ['red'] });
+
+    const { confirmation_token } = await h.call('delete_task_tag', { tag_id: 'red' });
+    const confirm = () => h.call('delete_task_tag', { tag_id: 'red', confirmation_token });
+    for (const change of [{ pluginId: 'other' }, { dataOwnerId: 'other-owner' }, { ownerGeneration: 2 }]) {
+      context.hostCaller = { ...caller, ...change };
+      expect(await confirm()).toMatchObject({ ok: false, errorCode: 'INVALID_CONFIRMATION' });
+    }
+    expect(h.execute).toHaveBeenCalledTimes(2);
+    context.hostCaller = caller;
+    expect(await confirm()).toMatchObject({ ok: true });
   });
 
   it('unwraps the XML-style {item:[...]} folded tag id arrays', async () => {

@@ -14,7 +14,8 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { hasRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
 import { taskActionRevocationCode, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
-import { validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
+import { RemoteTaskActionSourceControlDisabled, validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
+import { uiText } from '../uiText.js';
 import type {
   SessionControlRemotePluginCaller,
   SessionControlRemoteSteerSender,
@@ -36,6 +37,14 @@ import type { SessionQueueMoveResult, SessionQueueSteerResult } from './sessionQ
  * - 恢复不在运行的目标任务时按它落库的权限档启动，另一台电脑的来信不提权。
  */
 const MAX_MESSAGE_CHARS = 200_000;
+
+function initialTaskActionReceiptRejection(error: unknown) {
+  const message = error instanceof RemoteTaskActionSourceControlDisabled
+    ? uiText('ipcError.taskActionSourceControlOff',
+      'Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.')
+    : 'Task action authorization expired; no message was sent.';
+  return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message } as const;
+}
 
 export interface SessionHandoffSendParams {
   autoReviewUserText: AgentRequestReceipt | string;
@@ -206,8 +215,8 @@ export function createSessionHandoffHandler(deps: {
   refineTitle?(sessionId: string, subject: string, initialTitle: string): void;
   listProjects?(options: { includeHidden: boolean; offset: number; limit: number }): Promise<unknown>;
   sessionControl?: SessionHandoffControlDeps;
-  captureAccess?(controllerDeviceId: string): () => void;
-  validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void): Promise<boolean>;
+  captureAccess?(controllerDeviceId: string, write?: boolean): () => void;
+  validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void, explainSourceControlDisabled?: boolean): Promise<boolean>;
 }, sharedClaimed?: Map<string, number>) {
   // Claim before the first await. The sender receipt expires after one hour; retain
   // claims longer so transport replay cannot enqueue a second copy in that lifetime.
@@ -245,9 +254,9 @@ export function createSessionHandoffHandler(deps: {
       return { ok: false, errorCode: creation ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY', message: 'Task action already claimed or pending limit reached; inspect the target before retrying.' };
     const assertAccess = deps.captureAccess?.(controllerDeviceId);
     claimed.set(claimKey, Date.now() + 2 * 60 * 60_000);
-    const taskActionDeliveryGuard: TaskActionDeliveryGuard = async () => {
+    const taskActionDeliveryGuard = async (explainSourceControlDisabled = false) => {
       assertAccess?.();
-      if (!await deps.validate!(controllerDeviceId, { receiptId, ...actor, targetSessionId, message: body, ...(operation ? { operation } : {}) }, assertAccess))
+      if (!await deps.validate!(controllerDeviceId, { receiptId, ...actor, targetSessionId, message: body, ...(operation ? { operation } : {}) }, assertAccess, explainSourceControlDisabled))
         throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
       assertAccess?.();
     };
@@ -258,8 +267,8 @@ export function createSessionHandoffHandler(deps: {
       if (await deps.validate!(controllerDeviceId, { receiptId, ...actor,
         targetSessionId, message: body, release: true, ...(operation ? { operation } : {}) }, assertAccess)) claimed.delete(claimKey);
     };
-    try { await taskActionDeliveryGuard(); } catch {
-      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
+    try { await taskActionDeliveryGuard(true); } catch (error) {
+      return initialTaskActionReceiptRejection(error);
     }
     const titleOwner = deps.refineTitle && creation && !plugin && !creation.title?.trim() ? getCurrentDbClientSnapshot() : null;
     let created: RemoteSessionCreated | undefined;
@@ -339,7 +348,7 @@ async function handleRemoteSessionControlAction(
   }
   let assertAccess: (() => void) | undefined;
   try {
-    assertAccess = deps.captureAccess?.(controllerDeviceId);
+    assertAccess = deps.captureAccess?.(controllerDeviceId, action !== 'get-runtime' && action !== 'list-queue');
   } catch {
     return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
   }
@@ -360,16 +369,17 @@ async function handleRemoteSessionControlAction(
     return null;
   };
 
-  if (action === 'get-runtime') {
-    const result = await control.getSessionRuntime({ targetSessionId });
-    try { assertAccess?.(); } catch {
-      return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+  if (action === 'get-runtime' || action === 'list-queue') {
+    let result;
+    try {
+      result = action === 'get-runtime'
+        ? await control.getSessionRuntime({ targetSessionId })
+        : await control.listSessionQueue(targetSessionId);
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (!mapped) throw error;
+      result = mapped;
     }
-    return result;
-  }
-
-  if (action === 'list-queue') {
-    const result = await control.listSessionQueue(targetSessionId);
     try { assertAccess?.(); } catch {
       return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
     }
@@ -513,9 +523,9 @@ async function handleRemoteSessionControlAction(
     };
   }
   claimed.set(claimKey, Date.now() + 2 * 60 * 60_000);
-  const taskActionDeliveryGuard: TaskActionDeliveryGuard = async () => {
+  const taskActionDeliveryGuard = async (explainSourceControlDisabled = false) => {
     assertAccess?.();
-    if (!await deps.validate!(controllerDeviceId, { receiptId, ...parsed.actor, targetSessionId, message: body, operation }, assertAccess)) {
+    if (!await deps.validate!(controllerDeviceId, { receiptId, ...parsed.actor, targetSessionId, message: body, operation }, assertAccess, explainSourceControlDisabled)) {
       throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
     }
     assertAccess?.();
@@ -527,9 +537,9 @@ async function handleRemoteSessionControlAction(
     }
   };
   try {
-    await taskActionDeliveryGuard();
-  } catch {
-    return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
+    await taskActionDeliveryGuard(true);
+  } catch (error) {
+    return initialTaskActionReceiptRejection(error);
   }
 
   if (action === 'steer') {

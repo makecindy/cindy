@@ -5,6 +5,7 @@
  */
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
@@ -28,7 +29,6 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => navigate,
   useLocation: () => ({ pathname: deviceData.pathname, search: '' }),
 }));
-vi.mock('../feature-context', () => ({ useRegisterContentHeader: () => undefined }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span data-testid="bot-avatar" /> }));
 vi.mock('../BotGlancePopover', () => ({
   BotGlanceButton: ({ cloudHome }: { cloudHome: boolean }) => (
@@ -36,7 +36,8 @@ vi.mock('../BotGlancePopover', () => ({
   ),
 }));
 
-const { BotSessionContentHeader } = await import('../BotSessionContentHeader');
+const { BotSessionContentHeader, BotSessionContentHeaderRegistration } = await import('../BotSessionContentHeader');
+const { FeatureSidebarSlotProvider, useFeatureContentHeader } = await import('../../feature-context');
 const { resetCompanionCloudStoreForTests } = await import('../companionCloudStore');
 
 const bot = { id: 'bot-1', name: '小可' };
@@ -52,6 +53,7 @@ function appRegionOf(element: HTMLElement): string {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   resetCompanionCloudStoreForTests();
   navigate.mockClear();
   deviceData.local = [];
@@ -60,6 +62,27 @@ afterEach(() => {
 });
 
 describe('BotSessionContentHeader', () => {
+  // Unit/jsdom, Windows feedback on #14061: use the actual route registration
+  // instead of rendering the header alone. One teammate is enough to check that
+  // the sole settings action moves to the body only on Windows.
+  it.each(['win32', 'darwin'] as const)('places the settings button in the correct %s region', (platform) => {
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, platform });
+    function HeaderSlot() {
+      return <header data-testid="window-titlebar">{useFeatureContentHeader()}</header>;
+    }
+    render(
+      <FeatureSidebarSlotProvider isCollapsed={false}>
+        <HeaderSlot />
+        <main><BotSessionContentHeaderRegistration bot={bot} /></main>
+      </FeatureSidebarSlotProvider>,
+    );
+    const settings = screen.getByRole('button', { name: 'bots.settings' });
+    expect(screen.getByTestId('window-titlebar').contains(settings)).toBe(platform === 'darwin');
+    expect(screen.getByRole('main').contains(settings)).toBe(platform === 'win32');
+    fireEvent.click(settings);
+    expect(navigate).toHaveBeenCalledWith('/bots/bot-1/session/sess-1?settings=1');
+  });
+
   it('keeps voice startup in the composer and configuration behind settings', () => {
     render(<BotSessionContentHeader bot={bot} />);
     expect(screen.queryByRole('button', { name: 'bots.voiceMode.title' })).toBeNull();
@@ -130,14 +153,18 @@ describe('BotSessionContentHeader', () => {
     expect(screen.queryByText('Office')).toBeNull();
   });
 
-  it('keeps every colour on semantic tokens so both modes come out right', () => {
+  // Production header, DESIGN §14.6: the old colour-class assertion did not
+  // observe keyboard use or describe the icon. Two Tabs expose the missing Tip.
+  // Tier: unit/jsdom; actual themed colours are checked by the UI fixture.
+  it('describes settings on keyboard focus and opens them with Enter', async () => {
+    const user = userEvent.setup();
     render(<BotSessionContentHeader bot={bot} />);
-    const className = screen.getByLabelText('bots.settings').className;
-    expect(className).toMatch(/text-\[var\(--text-tertiary\)\]/);
-    expect(className).toMatch(/hover:bg-\[var\(--surface-hover\)\]/);
-    // Header action controls follow the current pill-first design rules.
-    expect(className).not.toMatch(/shadow|gradient/);
-    expect(className).toMatch(/rounded-full/);
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.settings' }));
+    expect((await screen.findByRole('tooltip')).textContent).toBe('bots.settings');
+    await user.keyboard('{Enter}');
+    expect(navigate).toHaveBeenCalledWith('/bots/bot-1/session/sess-1?settings=1');
   });
 
   it('hands a cloud companion to 近况 as one teammate instead of listing per-computer copies', () => {

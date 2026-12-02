@@ -107,6 +107,7 @@ export interface OrcaMcpDeps {
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
+    modelGroup?: string;
     effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
     fast?: boolean | 'ultrafast';
     label: string;
@@ -305,6 +306,8 @@ export interface OrcaWorkspaceInfo {
   } | null;
   ui_capacity: number;
   worker_count: number;
+  /** Internal provenance used by the host's approval context. Omitted from the tool payload. */
+  executionDirectoryAuthoritative?: true;
   workers: Array<{
     worker_id: string;
     session_id: string;

@@ -7,6 +7,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { isAcceptedTurnContinuationOnlyReason, isRemoteAgentRouteLostReason, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
 /** A model-specific rate limit leaves other models on the connection available. */
 export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorSignals): boolean {
@@ -18,7 +19,7 @@ export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorS
 export const BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON = 'bot-subscription-startup-admission';
 
 const PROVIDER_TURN_FAILURE_REASONS = new Set([
-  'pi-gateway-drop', 'upstream-overload', 'empty-response', 'turn-failed', 'acp-request-failed',
+  'pi-gateway-drop', 'upstream-overload', 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
   'acp-agent-exited', 'acp-auth-required',
   'provider_auth_or_access', 'provider_quota_limit', 'provider_rate_limit',
   'provider_server_error', 'model_unavailable', 'user_model_access_denied', 'agent-start-failed',
@@ -75,11 +76,14 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
 /**
  * How a model group answers a failed turn (model-groups.md §4.1):
  * - `transient`: retry on the same source first; switch only after two same-source retries failed.
+ * - `overload`: this model/source is at capacity (529 / `upstream-overload` / `acp-overloaded`); retry on the same
+ *   model/source first (expediting to 500ms if a healthy sibling account in the same pool can take over), then switch
+ *   immediately to the next route source after two same-source retries fail, without ruling out the whole connection.
  * - `model`: this model on this source can't serve; switch now, other models on the connection stay candidates.
  * - `connection`: the whole connection (account, quota, login) can't serve; switch now and skip every model on it.
  * `null`: switching would not help (or the failure is not a provider failure); leave it to the existing handling.
  */
-export type ModelGroupFailureScope = 'transient' | 'model' | 'connection';
+export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'connection';
 
 /** Same-source retries a transient failure gets before the model group switches source (model-groups.md §4.1). */
 export const MODEL_GROUP_SAME_SOURCE_RETRIES = 2;
@@ -197,6 +201,11 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (tag === 'permission_error' || /\bpermission denied\b/i.test(message)) return null;
   // §4.4: an engine that would not start switches to the next source at once, unless the host asked to retry shortly.
   if (startupFailure && !STARTUP_RETRY_SHORTLY_TEXT.test(message)) return 'model';
+  // §4.1: explicit capacity / 529 overload retries the same model/source first, then switches without banning the connection.
+  if (reason === 'upstream-overload' || reason === 'acp-overloaded' || signals.codexErrorInfo === 'serverOverloaded'
+    || status === 529 || isOverloadErrorMessage(message, status, signals.codexErrorInfo)) {
+    return 'overload';
+  }
   return 'transient';
 }
 
@@ -208,6 +217,14 @@ export interface ModelGroupRecovery {
   retrySameSource?: boolean;
   accountUnavailable: boolean;
   hasImages: boolean;
+  /** Runtime route keys for sources that recently failed in this task. */
+  coolingRoutes?: readonly string[];
+  /** The user clicked the banner offer (§6.1): switch to the offered source even when the route's auto-switch is off. */
+  manual?: true;
+  /** A verified banner click must apply this exact offer, independent of automatic fallback history. */
+  manualOffer?: ModelGroupSwitchOffer;
+  /** The provider group refused the whole group for this model (REMOTE_AGENT_GROUP_USAGE_LIMIT): skip its other own-computer members. */
+  providerGroupExhausted?: true;
 }
 
 /** The activity line's cause, the same words as a provider group's computer switch (agentInputQueue.ts AutoResumeAgentSwitchCause). */
@@ -225,11 +242,11 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
     || (signals.errorStatus ?? leadingHttpStatus(text)) === 401 || MODEL_GROUP_AUTH_TEXT.test(text)
     || SUBSCRIPTION_LOGIN_TEXT.test(text)) return 'auth';
-  if (scope === 'transient' &&
+  if (scope === 'overload' || (scope === 'transient' &&
     (signals.codexErrorInfo === 'rateLimitExceeded' ||
-      ['upstream-overload', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
+      ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
-      ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus))) return 'overload';
+      ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
   if (isRemoteAgentRouteLostReason(signals.reason) || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
     || tag === 'model_not_found') return 'unavailable';
   return 'failed';

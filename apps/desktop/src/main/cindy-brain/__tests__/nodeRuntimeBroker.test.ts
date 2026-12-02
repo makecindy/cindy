@@ -1,5 +1,9 @@
 /** nodeRuntimeBroker.test — 随包 Node / MCP stdio 中继的纯进程假体单测。 */
 
+import { session, utilityProcess } from 'electron';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { closeCliProxyBridge } from '../../maker-host/cli-proxy-bridge.js';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -2965,6 +2969,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     autoSpawnChild = true,
     hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'],
     networkRequest?: GhostNodeRuntimeBrokerDeps['networkRequest'],
+    onActivity?: GhostNodeRuntimeBrokerDeps['onActivity'],
   ) {
     const worker = new FakeControlProcess((message) => {
       if (message.id !== undefined && typeof message.method === 'string') {
@@ -2976,6 +2981,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       getGhost: () => ghost,
       hostToolRequest,
       networkRequest,
+      onActivity,
       spawnProcess: () => worker as unknown as NodeWorkerProcess,
       spawnChildProcess: (entryPath, _cwd, _ghostId, args, inheritEnv) => {
         const child = spawnChild?.() ?? new FakeRawChild();
@@ -3094,6 +3100,68 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       expect(worker.killed).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(worker.killed).toBe(true);
+    } finally { broker.destroyAll(); }
+  });
+
+  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.handleNetworkRequest / handleHostToolRequest
+  //   在开始和结束时均通过 onActivity 上报插件活跃，配合 hasPendingRequestsFor 防止多步自主任务间隙被闲时更新打断；
+  //   同时 handleRequest(..., { recordActivity: false }) 不触发 onActivity（供后台 liveScreen.list 轮询使用）。
+  // - Bug／规则依据：PR #14176 review（自主请求未记最近活跃、后台 15s liveScreen.list 轮询重置 5 分钟冷却）。
+  // - 现有覆盖缺口：既有自主 tool/network 测试仅校验 idleTimer 回收，未校验 onActivity 回调与 recordActivity: false。
+  // - 最小失败输入：单次自主 host-tool-request / network-request，以及带 { recordActivity: false } 的 handleRequest。
+  // - tier：unit（FakeControlProcess 进程假体）。
+  it.each(['tool', 'network'] as const)('reports onActivity at start and settle for autonomous %s requests', async kind => {
+    const ghost = childSpawnGhost();
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const onActivity = vi.fn();
+    const handler = vi.fn(async () => {
+      await gate;
+      return { content: [{ type: 'text', text: 'ok' }] };
+    });
+    const { broker, worker } = await bootWorker(
+      ghost,
+      undefined,
+      true,
+      kind === 'tool' ? handler : undefined,
+      kind === 'network' ? handler : undefined,
+      onActivity,
+    );
+    try {
+      onActivity.mockClear();
+      worker.emitControl(kind === 'tool'
+        ? { type: 'host-tool-request', reqId: 'act1', server: 'cindy_helper', tool: 'list_sessions', args: {} }
+        : { type: 'network-request', reqId: 'act1', request: { op: 'fetch', url: 'https://example.com' } });
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+      expect(broker.hasPendingRequestsFor('node-ghost')).toBe(true);
+      expect(onActivity).toHaveBeenCalledTimes(1);
+      expect(onActivity).toHaveBeenCalledWith('node-ghost');
+
+      finish();
+      await vi.waitFor(() => expect(worker.lastOf('node-host-result')).toMatchObject({ reqId: 'act1', ok: true }));
+      expect(broker.hasPendingRequestsFor('node-ghost')).toBe(false);
+      expect(onActivity).toHaveBeenCalledTimes(2);
+      expect(onActivity).toHaveBeenLastCalledWith('node-ghost');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('skips onActivity when handleRequest is called with recordActivity: false', async () => {
+    const ghost = childSpawnGhost();
+    const onActivity = vi.fn();
+    const { broker } = await bootWorker(ghost, undefined, true, undefined, undefined, onActivity);
+    try {
+      onActivity.mockClear();
+      await expect(
+        broker.handleRequest('node-ghost', rpcRequest('liveScreen.list'), { recordActivity: false }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(onActivity).not.toHaveBeenCalled();
+
+      await expect(
+        broker.handleRequest('node-ghost', rpcRequest('liveScreen.open')),
+      ).resolves.toMatchObject({ ok: true });
+      expect(onActivity).toHaveBeenCalledTimes(2);
+      expect(onActivity).toHaveBeenCalledWith('node-ghost');
     } finally { broker.destroyAll(); }
   });
 
@@ -3543,6 +3611,110 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     });
     return { broker, spawned, warn };
   }
+
+  async function verifySystemRoutes(proxyUrl: string): Promise<void> {
+    const upstream = http.createServer();
+    const direct = http.createServer();
+    const directConnection = vi.fn();
+    direct.on('connection', socket => {
+      directConnection();
+      socket.on('error', () => socket.destroy());
+    });
+    const targets: string[] = [];
+    upstream.on('connect', (req, socket) => {
+      targets.push(req.url!);
+      socket.end('HTTP/1.1 200 OK\r\n\r\n');
+    });
+    const connect = (authority: string) => new Promise<number | undefined>((resolve, reject) => {
+      const req = http.request(proxyUrl, { method: 'CONNECT', path: authority });
+      req.once('connect', (response, socket) => {
+        socket.destroy();
+        resolve(response.statusCode);
+      }).once('error', reject).end();
+    });
+    const saved = Object.getOwnPropertyDescriptor(session.defaultSession, 'resolveProxy');
+    try {
+      for (const server of [upstream, direct]) {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      }
+      const upstreamPort = (upstream.address() as AddressInfo).port;
+      const directPort = (direct.address() as AddressInfo).port;
+      const resolveProxy = vi.fn(async (url: string) =>
+        url === 'https://acp-fixture.invalid/' ? `PROXY 127.0.0.1:${upstreamPort}` : 'DIRECT');
+      Object.defineProperty(session.defaultSession, 'resolveProxy', { configurable: true, value: resolveProxy });
+      expect(await connect(`127.0.0.1:${directPort}`)).toBe(200);
+      expect(await connect('acp-fixture.invalid:443')).toBe(200);
+      expect(directConnection).toHaveBeenCalledTimes(1);
+      expect(targets).toEqual(['acp-fixture.invalid:443']);
+      expect(resolveProxy.mock.calls.flat()).toEqual([`https://127.0.0.1:${directPort}/`, 'https://acp-fixture.invalid/']);
+    } finally {
+      if (saved) Object.defineProperty(session.defaultSession, 'resolveProxy', saved);
+      else Reflect.deleteProperty(session.defaultSession, 'resolveProxy');
+      await closeCliProxyBridge();
+      for (const server of [upstream, direct]) {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    }
+  }
+
+  // #14456 · unit: spawnHarness through the desktop fork. Bridge-only tests cannot
+  // catch a missing HTTPS_PROXY in the actual engine environment after a GUI launch.
+  it.each(['system', 'explicit', 'remote'] as const)('selects the ACP child HTTPS proxy for %s', async mode => {
+    const original = process.env;
+    process.env = { ...original };
+    for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY']) {
+      delete process.env[key];
+    }
+    process.env.no_proxy = 'intranet.test';
+    if (mode === 'explicit') process.env.https_proxy = 'http://explicit.test:8080';
+    const child = new FakeUtilityProcess();
+    child.pid = undefined;
+    const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+      queueMicrotask(() => child.emit('message', { type: 'ready' }));
+      return child as never;
+    });
+    const ghost = harnessGhost();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost });
+    try {
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: mode === 'remote' });
+      const env = fork.mock.calls[0][2]!.env as NodeJS.ProcessEnv;
+      if (mode === 'system') {
+        expect(env.HTTPS_PROXY).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+        expect(env.https_proxy).toBe(env.HTTPS_PROXY);
+        await verifySystemRoutes(env.HTTPS_PROXY!);
+        expect(env.NO_PROXY?.split(',')).toEqual(expect.arrayContaining(['intranet.test', '127.0.0.1', '::1']));
+      } else {
+        expect(env.https_proxy).toBe(mode === 'explicit' ? 'http://explicit.test:8080' : undefined);
+        expect(env.HTTPS_PROXY).toBeUndefined();
+      }
+      expect(env.HTTP_PROXY ?? env.http_proxy).toBeUndefined();
+    } finally {
+      child.emit('exit', 0);
+      broker.destroyAll();
+      fork.mockRestore();
+      process.env = original;
+      await closeCliProxyBridge();
+    }
+  });
+
+  // The async listener startup introduces a new pre-fork approval window.
+  it('rechecks ACP approval after preparing the local bridge and before fork', async () => {
+    const ghost = harnessGhost();
+    const spawnChildProcess = vi.fn();
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      spawnChildProcess,
+      prepareLocalHarnessProxy: async () => {
+        ghost.enabled = false;
+        return 'http://127.0.0.1:8080';
+      },
+    });
+    try {
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      expect(spawnChildProcess).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
 
   // Unit: broker-only logging checks missed ACP's independent exit diagnostic.
   // A split synthetic secret followed by exit must stay opaque in both Host logs;

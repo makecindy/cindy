@@ -2,7 +2,8 @@
  * 测试价值
  * - 生产入口与可观察结果：withSourceRouteProviders(选模型面板列哪些供应商、点一行交出去的是谁)与
  *   implicitSourceRouteSelection(发送时这次任务经不经路由)。
- * - 规则依据：2026-11-24 用户裁决——合并后的路由在面板里是一个普通供应商，成员不再单列。
+ * - 规则依据：2026-11-30 用户裁决(取代 2026-11-24「成员不再单列」)——合并后的路由收在「智能路由」那一格里，成员照常
+ *   各占一格；在成员自己那一格里选是只用这一家，升级前只记了成员的选择照旧算作交给路由。
  * - 现有覆盖缺口：界面夹具 model-selector-source-routes 走的是点选的路径；草稿里原本就直接选着某个成员
  *   (升级前的草稿、最近、收藏)时既不经过点选，也没有别的测试覆盖。
  * - 最小失败输入：草稿直接选着成员的模型、没记路由——面板把它显示在合并条目下，发送却固定用那个成员；
@@ -11,14 +12,16 @@
  * - 实测耗时：单独运行不到 1 秒（pnpm exec vitest run src/renderer/features/model-groups/__tests__/sourceRouteProviders.test.ts）。
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
 import { visiblePluginEngineChoices, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
-import { refreshModelGroups, saveModelGroups } from '../modelGroupsClient';
+import { accountsRouteOf, refreshModelGroups, saveModelGroups } from '../modelGroupsClient';
 import {
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
+  sourceRouteMembersShow,
+  sourceRouteRowMember,
   userDefinedModelGroupRoutes,
   withSourceRoutePluginEngines,
   withSourceRouteProviders,
@@ -51,19 +54,66 @@ const config = (hidden = false): ModelGroupsConfig => ({
 describe('provider routes in the model picker', () => {
   it('lists one merged entry in the first member\'s place and maps a chosen row to a real member and its route', () => {
     const listed = withSourceRouteProviders(PROVIDERS, config());
-    // 合并后的条目排在普通供应商前面：侧栏里它与「智能路由」那一格是一组。
-    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd']);
+    // 合并后的条目排在前面(面板把它收进「智能路由」那一格)，成员照常各占一格。
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd', 'openai', 'byok-1']);
     expect(listed.hit('sroute:auto:openai', 'gpt-6-luna')).toMatchObject({ route: { id: 'src:luna' }, candidate: { providerId: 'openai', model: 'gpt-6-luna' } });
     expect(listed.hit('xd', 'gpt-5.5')).toBeNull();
-    // 草稿里记着的成员、或选着的那条路由，在面板里都显示为合并后的条目。
-    expect(listed.shownAs('openai')).toBe('sroute:auto:openai');
+    // 成员自己那一格里的行不是路由的行：点它交出去的就是这个成员。
+    expect(listed.hit('openai', 'gpt-6-luna')).toBeNull();
+    // 只记着一个成员的选择留在成员自己那一格；选着那条路由才显示成合并后的条目。
+    expect(listed.shownAs('openai')).toBeNull();
     expect(listed.shownAs(null, 'src:luna')).toBe('sroute:auto:openai');
   });
 
-  it('keeps a member listed while the draft holds a model only that member writes this way', () => {
-    const listed = withSourceRouteProviders(PROVIDERS, config(), { providerId: 'byok-1', modelId: 'byok/only-here' });
-    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd', 'byok-1']);
-    expect(listed.shownAs('byok-1')).toBeNull();
+  // 升级前存下的收藏、最近只记了成员：它们照旧算作交给路由，靠 mergedOf 找回合并后的那一行(成员写法不同的也对上)。
+  // 失效后果：老用户的收藏升级后悄悄变成只用一个成员、出问题不再换来源。最小输入：两个成员、其中一个带自己的前缀。
+  it('finds the merged row for a stored member selection, including a member with its own model prefix', () => {
+    const listed = withSourceRouteProviders(PROVIDERS, config());
+    expect(listed.mergedOf('openai', 'gpt-6-luna')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6-luna' });
+    expect(listed.mergedOf('byok-1', 'byok/gpt-6-luna')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6-luna' });
+    expect(listed.mergedOf('xd', 'gpt-5.5')).toBeNull();
+  });
+
+  // 2026-11-29 用户裁决：合并路由下显不显示某个模型默认跟着成员的显示开关(有一个参与的成员显示就显示)，用户在路由里
+  // 点名显示的(展开出来的那一条带 shown)不再按成员的开关收起；定为不显示的那一条带 hidden，根本不列出来。
+  // 失效后果：成员都没显示、用户在路由里打开的模型在面板里仍然看不到；或这条路由下不显示的模型仍被列出来。
+  // 最小输入：合并条目下三个模型——跟着成员的、路由里点名显示的、路由里定为不显示的；成员一律不显示。
+  it('follows the members\' display switches for a merged model unless the user set it on the route', () => {
+    const openai = provider('openai', ['gpt-6-luna', 'gpt-pinned', 'gpt-off']);
+    const base = config();
+    const child = (id: string, model: string, extra: object) => ({ id, name: model, strategy: 'expiring' as const,
+      parent: { id: 'auto:openai', name: 'OpenAI', model }, candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model }], ...extra });
+    const listed = withSourceRouteProviders([openai, PROVIDERS[2]], {
+      ...base, routes: [...base.routes, child('src:pinned', 'gpt-pinned', { shown: true }), child('src:off', 'gpt-off', { hidden: true })],
+    });
+    expect(listed.providers[0].models?.codex?.map((model) => model.id)).toEqual(['gpt-6-luna', 'gpt-pinned']);
+    const memberShows = vi.fn(() => false);
+    expect(listed.isModelVisible('sroute:auto:openai', 'gpt-6-luna', 'codex', memberShows)).toBe(false);
+    expect(listed.isModelVisible('sroute:auto:openai', 'gpt-pinned', 'codex', memberShows)).toBe(true);
+    expect(listed.isModelVisible('sroute:auto:openai', 'gpt-6-luna', 'codex', (member) => member.providerId === 'byok-1')).toBe(true);
+  });
+
+  // 用户把最后一个模型也设为不显示后，合并后的条目仍在(空的)，成员照常各占一格。
+  // 真实入口：桌面模型选择器；此前没有覆盖零可见模型。最小输入：两成员一模型，child.hidden。Tier: unit。
+  it('keeps the merged entry, now empty, when every child model is hidden', () => {
+    const hidden = { ...config(), routes: config().routes.map((child) => ({ ...child, hidden: true as const })) };
+    const listed = withSourceRouteProviders(PROVIDERS, hidden);
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd', 'openai', 'byok-1']);
+    expect(listed.providers[0]?.models?.codex).toBeUndefined();
+    expect(listed.hit('sroute:auto:openai', 'gpt-6-luna')).toBeNull();
+  });
+
+  // 2026-11-29 用户裁决：本机供应商的账号按账号进了一条没隐藏的合并路由时，经路由开的任务用哪个账号由路由定，
+  // 供应商页不再放选法与账号排序(调了没用)。失效后果：路由隐藏了、账号被取消参与、或只是整个供应商参与时，
+  // 供应商页的选法与排序也跟着消失，用户没有地方调。最小输入：一个供应商在路由里各种参与方式。
+  it('says a provider\'s accounts are managed by a route only while they join a visible route account by account', () => {
+    const route = (sources: object[], hidden = false) => ({ routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, ...(hidden ? { hidden: true } : {}), sources }] }) as ModelGroupsConfig;
+    expect(accountsRouteOf(route([{ providerId: 'openai', accountId: 'a' }, { providerId: 'openai', accountId: 'b', off: true }]), 'openai')?.name).toBe('OpenAI');
+    expect(accountsRouteOf(route([{ providerId: 'openai', accountId: 'a' }], true), 'openai')).toBeNull();
+    expect(accountsRouteOf(route([{ providerId: 'openai', accountId: 'a', off: true }]), 'openai')).toBeNull();
+    expect(accountsRouteOf(route([{ providerId: 'openai' }, { providerId: 'openai', accountId: 'a', agentDeviceId: 'mac-mini' }]), 'openai')).toBeNull();
+    expect(accountsRouteOf(route([{ providerId: 'openai', accountId: 'a' }]), 'anthropic')).toBeNull();
   });
 
   it('leaves the list alone when the user hid the route', () => {
@@ -126,16 +176,63 @@ describe('provider routes in the model picker', () => {
         },
       ],
     };
-    const listed = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], acpConfig, null, (name, n) => `${name} (${n})`);
-    expect(listed.engines.map((e) => e.providerId)).toEqual(['sroute:auto:antigravity', 'acp-plugin:dsh:dsh']);
+    const label = (name: string, n: number) => `${name} (${n})`;
+    const listed = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], acpConfig, null, label);
+    // 2026-12-02：合并后的插件引擎收进「智能路由」二级菜单，真实成员照常保留在左栏，不再隐藏成员。
+    expect(listed.engines.map((e) => e.providerId)).toEqual([
+      'sroute:auto:antigravity',
+      'acp-plugin:antigravity:agy',
+      'acp-plugin:antigravity:agy',
+      'acp-plugin:dsh:dsh',
+    ]);
     expect(listed.engines[0]?.name).toBe('Antigravity (2)');
+    expect(listed.shortName('sroute:auto:antigravity')).toBe('Antigravity');
     expect(listed.engines[0]?.reportsUsage).toBeUndefined();
     expect(listed.hit('sroute:auto:antigravity', 'gemini-4-neon')).toMatchObject({
       route: { id: 'src:neon' },
       candidate: { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
     });
-    expect(listed.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBe('sroute:auto:antigravity');
+    expect(listed.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBeNull();
     expect(listed.shownAs(null, 'src:neon')).toBe('sroute:auto:antigravity');
+    // 多账号本机插件引擎拆平后的 3 个来源：合并条目展示 3 个来源，不重复列出底层引擎。
+    const flattenedAgy = withSourceRoutePluginEngines([localAgy], {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy', accountId: 'default' },
+          { providerId: 'acp-plugin:antigravity:agy', accountId: 'acc-2' },
+          { providerId: 'acp-plugin:antigravity:agy', accountId: 'acc-3' },
+        ],
+      }],
+      routes: [{
+        id: 'src:neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity', model: 'gemini-4-neon' },
+        candidates: [
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'default', model: 'gemini-4-neon' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'acc-2', model: 'gemini-4-neon' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'acc-3', model: 'gemini-4-neon' },
+        ],
+      }],
+    }, null, label);
+    expect(flattenedAgy.engines.map((e) => e.providerId)).toEqual(['sroute:auto:antigravity', 'acp-plugin:antigravity:agy']);
+    expect(flattenedAgy.engines[0]?.name).toBe('Antigravity (3)');
+    expect(flattenedAgy.shortName('sroute:auto:antigravity')).toBe('Antigravity');
+    // 最后一个模型被隐藏时仍保留合并条目(空)，成员照旧保留。Tier: unit。
+    const hidden = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], {
+      ...acpConfig, routes: acpConfig.routes.map((child) => child.id === 'src:neon' ? { ...child, hidden: true } : child),
+    });
+    expect(hidden.engines.map((engine) => engine.providerId)).toEqual([
+      'sroute:auto:antigravity',
+      'acp-plugin:antigravity:agy',
+      'acp-plugin:antigravity:agy',
+      'acp-plugin:dsh:dsh',
+    ]);
+    expect(hidden.hit('sroute:auto:antigravity', 'gemini-4-neon')).toBeNull();
   });
 
   it('keeps a merged ACP route visible and selectable when the first member is unavailable or suspended while another member is available', () => {
@@ -171,7 +268,10 @@ describe('provider routes in the model picker', () => {
     };
     const partial = withSourceRoutePluginEngines([unavailableFirst, availableSecond], acpConfig);
     expect(partial.engines[0]?.availability.state).toBe('available');
-    expect(visiblePluginEngineChoices(partial.engines).map((e) => e.providerId)).toEqual(['sroute:manual:agy']);
+    expect(visiblePluginEngineChoices(partial.engines).map((e) => e.providerId)).toEqual([
+      'sroute:manual:agy',
+      'acp-plugin:antigravity:agy',
+    ]);
     expect(partial.hit('sroute:manual:agy', 'gemini-4-neon')?.candidate).toMatchObject({
       agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:dash-agy',
     });
@@ -182,6 +282,73 @@ describe('provider routes in the model picker', () => {
     );
     expect(bothDown.engines[0]?.availability.state).toBe('unavailable');
     expect(visiblePluginEngineChoices(bothDown.engines)).toEqual([]);
+  });
+
+  // 2026-11-29 用户裁决：别家的插件引擎(Antigravity)里同名的模型自动算作这一家合并路由的来源，但它只并那几个模型，
+  // 自己别的模型(Gemini)还要在它那一格里选。依据 docs/product-rules/model-groups.md §3.5「别家引擎里同名的模型」。
+  // 覆盖缺口：此前路由里的来源要么整个并进去、要么被取消参与，没有「只并同名模型」这一种。
+  // 失效后果：Antigravity 从选择器里消失(Gemini 选不到)；在 Antigravity 那一格里点 GPT，任务却被悄悄改走 OpenAI 路由。
+  // 最小输入：OpenAI 路由 = 一个 OpenAI 连接 + 一个只并同名模型的插件引擎，OpenAI 连接参与或被取消参与两种。
+  it('keeps a plugin engine that only lends its same-named models listed on its own', () => {
+    const AGY = 'acp-plugin:antigravity:agy';
+    const engine: PluginEngineChoice = {
+      key: 'antigravity:agy', providerId: AGY, ghostId: 'antigravity', harnessId: 'agy',
+      name: 'Antigravity', availability: { state: 'available' }, reportsUsage: true,
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }, { id: 'gpt-6-luna', displayName: 'GPT-6 Luna' }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    };
+    const lent = (openAiOff = false): ModelGroupsConfig => ({
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
+        sources: [{ providerId: 'openai', ...(openAiOff ? { off: true } : {}) }, { providerId: AGY, sameModelsOnly: true }] }],
+      routes: [{ id: 'src:luna', name: 'GPT-6-LUNA', strategy: 'expiring', parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-luna', ...(openAiOff ? { off: true } : {}) },
+          { agentKind: 'acp', providerId: AGY, model: 'gpt-6-luna' },
+        ] }],
+    });
+    const listed = withSourceRouteProviders(PROVIDERS, lent(), undefined, (name, members) => `${name} · ${members}`);
+    // OpenAI 并进合并条目，来源数把引擎也算上；引擎那一格照旧在。
+    expect(listed.providers.map((item) => [item.id, item.name])).toEqual([['sroute:auto:openai', 'OpenAI · 2'], ['xd', 'xd'], ['openai', 'openai'], ['byok-1', 'byok-1']]);
+    expect(withSourceRoutePluginEngines([engine], lent()).engines.map((item) => item.providerId)).toEqual([AGY]);
+    // 这一家自己的成员被取消参与后，路由里只剩引擎：也不把引擎拼成合并条目。
+    expect(withSourceRoutePluginEngines([engine], lent(true)).engines.map((item) => item.providerId)).toEqual([AGY]);
+    // 在引擎那一格里选的就是它自己；这一家自己的成员照旧经路由。
+    expect(implicitSourceRouteSelection(lent(), { providerId: AGY, model: 'gpt-6-luna' })).toBeNull();
+    expect(implicitSourceRouteSelection(lent(), { providerId: 'openai', model: 'gpt-6-luna' })).toEqual({ type: 'route', id: 'src:luna' });
+  });
+
+  // 2026-11-30 自审：选择器里一个模型只占一行、算在一个引擎下，只问用这个引擎的成员显不显示(#13641)；设置页「显示的模型」
+  // 的默认状态原来不分引擎地问全部成员。依据 model-groups.md §3.5「显示哪些模型」：默认跟着成员，与选择器同一条规则。
+  // 覆盖缺口：只测过成员都用同一个引擎。失效后果：设置里开关显示为开，选择器里这一行却没有，而且因为「与默认一致就不记」，
+  // 用户在路由里怎么拨都点不出来。最小输入：同一个模型，成员 A 用 codex 且自己不显示它，成员 B 用 pi 且显示它。
+  it('asks the members of the row\'s own engine whether a merged model is shown, as the picker does', () => {
+    const viaCodex = provider('openai', ['gpt-6-luna']);
+    const viaPi = { ...provider('byok-1', []), agents: ['pi'], routing: { pi: {} }, models: { pi: [{ id: 'gpt-6-luna', name: 'gpt-6-luna', efforts: [] }] } } as unknown as ProviderView;
+    const child = { candidates: [
+      { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6-luna' },
+      { agentKind: 'pi' as const, providerId: 'byok-1', model: 'gpt-6-luna' },
+    ] };
+    const memberOf = (candidate: { providerId: string }) => {
+      const found = [viaCodex, viaPi].find((item) => item.id === candidate.providerId);
+      return found ? { provider: found } : undefined;
+    };
+    const row = sourceRouteRowMember(child, memberOf);
+    expect(row).toMatchObject({ agent: 'codex', candidate: { providerId: 'openai' } });
+    const shownBy = (agent?: AgentKind) => sourceRouteMembersShow(
+      child,
+      (candidate, candidateAgent) => memberOf(candidate)?.provider.models?.[candidateAgent]?.find((item) => item.id === candidate.model),
+      (member) => member.providerId === 'byok-1',
+      agent,
+    );
+    // 这一行算在 codex 下：用 codex 的成员没显示它，这一行就不显示——即使用 pi 的成员显示着。
+    expect(shownBy(row!.agent)).toBe(false);
+    expect(shownBy()).toBe(true);
+    // 排在前面的成员隐藏或停用时，代表换成后面能用的那个，引擎跟着换。
+    const hiddenFirst = sourceRouteRowMember(child, (candidate) => {
+      const found = memberOf(candidate);
+      return found && candidate.providerId === 'openai' ? { provider: { ...found.provider, hidden: true } as ProviderView } : found;
+    });
+    expect(hiddenFirst).toMatchObject({ agent: 'pi', candidate: { providerId: 'byok-1' } });
   });
 
   // 2026-11-27 回归：用户在供应商路由里把某个来源取消勾选(source.off=true)后，
@@ -213,25 +380,21 @@ describe('provider routes in the model picker', () => {
         ],
       }],
     };
-    const listed = withSourceRouteProviders(PROVIDERS, pausedConfig, undefined, remoteMap, (name, count) => `${name} (${count})`);
-    // 取消参与的本机 byok-1 与分享 openai 均独立保留，合并条目只计入仍启用的 1 个来源。
-    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd', 'byok-1']);
+    const listed = withSourceRouteProviders(PROVIDERS, pausedConfig, remoteMap, (name, count) => `${name} (${count})`);
+    // 合并条目只计入仍启用的 1 个来源；取消参与的本机 byok-1 与分享 openai 不算作它的成员。
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd', 'openai', 'byok-1']);
     expect(listed.providers[0]?.name).toBe('OpenAI (1)');
-    expect(listed.shownAs('byok-1')).toBeNull();
-    expect(listed.shownAs('openai', null, shareDeviceId)).toBeNull();
-    expect(listed.hidesRemote(shareDeviceId, 'openai')).toBe(false);
-    // 仍启用的 openai 照常映射并走隐式路由；已取消参与的成员不再跳回智能路由。
-    expect(listed.shownAs('openai')).toBe('sroute:auto:openai');
+    expect(listed.mergedOf('byok-1', 'byok/gpt-6-luna')).toBeNull();
+    expect(listed.mergedOf('openai', 'gpt-6-luna', shareDeviceId)).toBeNull();
+    // 仍启用的 openai 照常对上合并后的那一行并走隐式路由；已取消参与的成员不再跳回智能路由。
+    expect(listed.mergedOf('openai', 'gpt-6-luna')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6-luna' });
     expect(implicitSourceRouteSelection(pausedConfig, { providerId: 'openai', model: 'gpt-6-luna' })).toEqual({ type: 'route', id: 'src:luna' });
     expect(implicitSourceRouteSelection(pausedConfig, { providerId: 'byok-1', model: 'byok/gpt-6-luna' })).toBeNull();
     expect(implicitSourceRouteSelection(pausedConfig, { providerId: 'openai', model: 'gpt-6-luna', agentDeviceId: shareDeviceId })).toBeNull();
   });
 
-  // 2026-11-27 回归：
-  // 1) 已解除托管 / 未绑定智能路由的进行中任务(keepMember: true)运行在某个合并成员上时，必须保留该具体成员单列，
-  //    不能隐藏它或强行映射回 sroute:，否则远程/分享来源点「全部」后会消失；
-  // 2) 托管中的任务落在带不同 wire 前缀的成员(byok-1 的 byok/gpt-6-luna)上时，合并条目应映射回代表模型 id(gpt-6-luna)
-  //    并不把 byok-1 漏回左侧栏。
+  // 托管中的任务落在带不同 wire 前缀的成员(byok-1 的 byok/gpt-6-luna)上时，合并条目应映射回代表模型 id(gpt-6-luna)；
+  // 没有托管、只是运行在某个成员上的任务留在成员自己那一格(2026-11-30 起成员一律照常列出，包括分享来的)。
   it('keeps detached concrete members visible and maps cross-prefix managed member wire ids', () => {
     const shareDeviceId = 'share:yan-1';
     const remoteMap = new Map<string, readonly ProviderView[]>([[shareDeviceId, [provider('openai', ['gpt-6-luna'])]]]);
@@ -255,26 +418,15 @@ describe('provider routes in the model picker', () => {
         ],
       }],
     };
-    // 已解除托管运行在远端分享上：该分享保持可见、不隐藏，也不误映射成 sroute:auto:openai。
-    const detachedRemote = withSourceRouteProviders(
-      PROVIDERS,
-      sharedConfig,
-      { providerId: 'openai', modelId: 'gpt-6-luna', agentDeviceId: shareDeviceId, keepMember: true },
-      remoteMap,
-    );
-    expect(detachedRemote.hidesRemote(shareDeviceId, 'openai')).toBe(false);
-    expect(detachedRemote.shownAs('openai', null, shareDeviceId)).toBeNull();
-    // 仍在托管中且运行在带前缀的 byok-1 上：byok-1 不漏出，代表模型映射回 gpt-6-luna。
-    const managedPrefixed = withSourceRouteProviders(
-      PROVIDERS,
-      sharedConfig,
-      { providerId: 'byok-1', modelId: 'byok/gpt-6-luna', keepMember: false },
-      remoteMap,
-    );
-    expect(managedPrefixed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd']);
-    expect(managedPrefixed.shownAs('byok-1', 'src:luna')).toBe('sroute:auto:openai');
-    expect(managedPrefixed.shownModelId('byok-1', 'byok/gpt-6-luna', 'src:luna')).toBe('gpt-6-luna');
-    expect(managedPrefixed.shownModelId('byok-1', 'byok/gpt-6-luna', null)).toBe('gpt-6-luna');
+    const listed = withSourceRouteProviders(PROVIDERS, sharedConfig, remoteMap);
+    // 没有托管、运行在远端分享上：不映射成 sroute:auto:openai。
+    expect(listed.shownAs('openai', null, shareDeviceId)).toBeNull();
+    // 仍在托管中且运行在带前缀的 byok-1 上：代表模型映射回 gpt-6-luna。
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd', 'openai', 'byok-1']);
+    expect(listed.shownAs('byok-1', 'src:luna')).toBe('sroute:auto:openai');
+    expect(listed.shownModelId('byok-1', 'byok/gpt-6-luna', 'src:luna')).toBe('gpt-6-luna');
+    expect(listed.shownModelId('byok-1', 'byok/gpt-6-luna', null)).toBeNull();
+    expect(listed.mergedOf('byok-1', 'byok/gpt-6-luna')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6-luna' });
   });
 
   // 2026-11-28 Auto 展示层按本机用量优先级上浮高频模型；非 Auto（如按顺序）保持原有目录顺序。
@@ -456,6 +608,22 @@ describe('modelSelectorSmartRouting', () => {
     expect(choices[0]?.config.routes.map((r) => r.id)).toEqual(['r-ok', 'r-private', 'r-hours']);
   });
 
+  // 2026-11-30 用户裁决：在某个供应商自己那一格里选的模型是「只用这一家」，面板不再把它算进合并后的供应商；
+  // 升级前存下、没有这个标记的草稿照旧算作交给路由(老用户的行为不变)。
+  // 失效后果：用户明确只选了一家，面板和发送却仍然走路由；或老草稿升级后悄悄失去自动换来源。
+  // 最小输入：草稿只记着合并成员的模型、没记路由，带与不带标记各一次。
+  it('treats a draft the user picked on a member\'s own cell as that member only, and an unmarked draft as routed', () => {
+    const input = {
+      hasUnifiedSelect: true, providersOverride: false, sshCatalog: false,
+      currentProviderId: 'openai', modelId: 'gpt-6-luna', remoteAgentDeviceId: null,
+    };
+    const routes = { config: config(), active: null, onSelect: vi.fn(), onAttach: vi.fn() };
+    expect(resolveModelSelectorRoutingMode({ ...input, modelGroups: routes }).effectiveActive).toEqual({ type: 'route', id: 'src:luna' });
+    const pinned = resolveModelSelectorRoutingMode({ ...input, modelGroups: { ...routes, memberPinned: true } });
+    expect(pinned.effectiveActive).toBeNull();
+    expect(pinned.activeSourceRouteAtOpen).toBe(false);
+  });
+
   it('keeps routing mode, catalog host fallback, panel sanitization, trigger projection, and stored identity consistent', () => {
     const cfg = config();
     // 远控会话无 remoteAgent 时，跨机目录宿主必须回退到 deviceIdProp。
@@ -536,10 +704,38 @@ describe('modelSelectorSmartRouting', () => {
     const shareOnlyMerged = withSourceRouteProviders(
       [],
       shareOnlyConfig,
-      undefined,
       new Map([['share:s1', [provider('openai', ['gpt-6-luna'])]]]),
     );
     expect(resolveStoredSourceRouteIdentity(shareOnlyMerged, 'sroute:manual:share-only', 'gpt-6-luna')).toBeNull();
+  });
+
+  // 2026-12-02 用户反馈（PR #14390）：顶部二级页签只展示简短路由名，不带「· 路由（N 个来源）」；
+  // 远端旧主机下发的 auto 路由若带单账号邮箱，渲染层也兜底剥离。Tier: unit。
+  it('exposes shortName without merged-label suffix and strips account details on auto routes', () => {
+    const xai = { ...provider('xai', ['grok-4.7']), name: 'xAI · dashhuang@gmail.com', logoKind: 'xai' } as ProviderView;
+    const xai2 = { ...provider('xai-2', ['grok-4.7']), name: 'xAI', logoKind: 'xai' } as ProviderView;
+    const cfg: ModelGroupsConfig = {
+      sourceRoutes: [
+        { id: 'auto:xai', name: 'xAI · dashhuang@gmail.com', strategy: 'expiring', auto: true, sources: [{ providerId: 'xai' }, { providerId: 'xai-2' }] },
+        { id: 'manual:team', name: '团队主力', strategy: 'order', sources: [{ providerId: 'xai' }, { providerId: 'xai-2' }] },
+      ],
+      routes: [
+        { id: 'src:auto-grok', name: 'Grok 4.7', strategy: 'expiring', parent: { id: 'auto:xai', name: 'xAI · dashhuang@gmail.com' }, candidates: [
+          { agentKind: 'codex', providerId: 'xai', model: 'grok-4.7' },
+          { agentKind: 'codex', providerId: 'xai-2', model: 'grok-4.7' },
+        ] },
+        { id: 'src:manual-grok', name: 'Grok 4.7', strategy: 'order', parent: { id: 'manual:team', name: '团队主力' }, candidates: [
+          { agentKind: 'codex', providerId: 'xai', model: 'grok-4.7' },
+          { agentKind: 'codex', providerId: 'xai-2', model: 'grok-4.7' },
+        ] },
+      ],
+    };
+    const listed = withSourceRouteProviders([xai, xai2], cfg, undefined, (name, count) => `${name} · 路由（${count} 个来源）`);
+    expect(listed.shortName('sroute:auto:xai')).toBe('xAI');
+    expect(listed.providers.find((item) => item.id === 'sroute:auto:xai')?.name).toBe('xAI · 路由（2 个来源）');
+    expect(listed.shortName('sroute:manual:team')).toBe('团队主力');
+    expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队主力 · 路由（2 个来源）');
+    expect(listed.shortName('xai')).toBeNull();
   });
 });
 

@@ -547,18 +547,24 @@ function setupCheckout(supportsCheckout = true, overrides = {}) {
 }
 function CheckoutRow({
   deviceId,
+  onEnabledChange,
   onSourceChange,
   remembered = 'remembered-source',
   defaultSource,
   branchView,
   cwd = '/repo',
+  checkboxDisabled,
+  branchDisabled,
 }: {
   deviceId?: string;
   cwd?: string;
+  onEnabledChange?: (enabled: boolean) => void;
   onSourceChange?: (branch: string) => void;
   remembered?: string;
   defaultSource?: (value: { sourceBranch: string }) => void;
   branchView?: (value: CheckoutBranchView | null) => void;
+  checkboxDisabled?: boolean;
+  branchDisabled?: boolean;
 } = {}) {
   const [enabled, setEnabled] = React.useState(false);
   const [source, setSource] = React.useState(remembered);
@@ -567,7 +573,10 @@ function CheckoutRow({
       cwd={cwd}
       deviceLinkDeviceId={deviceId}
       enabled={enabled}
-      onEnabledChange={setEnabled}
+      onEnabledChange={(next) => {
+        onEnabledChange?.(next);
+        setEnabled(next);
+      }}
       sourceBranch={source}
       onDefaultSourceBranchChange={defaultSource}
       onCheckoutBranchViewChange={branchView}
@@ -575,6 +584,8 @@ function CheckoutRow({
         onSourceChange?.(branch);
         setSource(branch);
       }}
+      checkboxDisabled={checkboxDisabled}
+      branchDisabled={branchDisabled}
       variant="advancedOnly"
     />
   );
@@ -670,12 +681,160 @@ it('shows actual checkout when off and the remembered source when on; toggles ne
   await waitFor(() => expect(branchName()).toBe('feature'));
   expect(branchView.mock.lastCall?.[0]?.displayedBranch).toBe('feature');
 });
-it('disables checkout choices while a task is running; explicit worktree keeps the menu open', async () => {
+// Feature regression (Scheme A): when main checkout is blocked by a running task or
+// in-progress Git operation and worktree is available, picking another branch (such as
+// origin/main) automatically enables worktree with that branch and persists preference,
+// while the explicit startWorktree button still keeps the menu open. Tier: unit.
+it.each([
+  {
+    name: 'busy main repo auto-enables worktree on picking origin/main',
+    overrides: {
+      current: 'cindy/old-branch',
+      blocked: 'busy',
+      sessions: [{ id: 'a', name: 'Active', running: true }],
+    },
+    pickOption: /^origin\/main/,
+    expectedBranch: 'refs/remotes/origin/main',
+    expectedLabel: 'origin/main',
+  },
+  {
+    name: 'merge/rebase operation auto-enables worktree on picking origin/main',
+    overrides: { blocked: 'operation' },
+    pickOption: /^origin\/main/,
+    expectedBranch: 'refs/remotes/origin/main',
+    expectedLabel: 'origin/main',
+  },
+  {
+    name: 'occupied branch auto-enables worktree on picking origin/main when main is occupied',
+    overrides: { current: 'feature', occupied: ['main'] },
+    pickOption: /^origin\/main/,
+    expectedBranch: 'refs/remotes/origin/main',
+    expectedLabel: 'origin/main',
+  },
+  {
+    name: 'occupied local branch auto-enables worktree on picking it',
+    overrides: { current: 'main', occupied: ['feature'] },
+    pickOption: 'feature',
+    expectedBranch: 'feature',
+    expectedLabel: 'feature',
+  },
+])('$name', async ({ overrides, pickOption, expectedBranch, expectedLabel }) => {
+  const checkout = setupCheckout(true, overrides);
+  const onEnabledChange = vi.fn();
+  const onSourceChange = vi.fn();
+  render(<CheckoutRow onEnabledChange={onEnabledChange} onSourceChange={onSourceChange} />);
+  await waitFor(() => expect(branchName()).toBe(overrides.current ?? 'main'));
+  await openPopover();
+  const option = await screen.findByRole('option', { name: pickOption });
+  expect(option.getAttribute('aria-disabled')).toBe('false');
+  if (expectedBranch === 'refs/remotes/origin/main') {
+    expect(option.textContent).toContain('newChat.checkout.remoteAutoWorktreeSub');
+  }
+  await act(async () => {
+    fireEvent.click(option);
+  });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(onEnabledChange).toHaveBeenCalledWith(true);
+  expect(onSourceChange).toHaveBeenCalledWith(expectedBranch);
+  expect(branchName()).toBe(expectedLabel);
+  expect(screen.getByTestId('create-agent-worktree-indicator')).toBeTruthy();
+  expect(mocks.info).toHaveBeenCalledWith(
+    mocks.t('newChat.checkout.autoWorktreeEnabled', { branch: expectedLabel }),
+    { duration: 4000 },
+  );
+  expect(mocks.toast).not.toHaveBeenCalled();
+  expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
+});
+
+it('falls back to worktree when fresh checkout preflight discovers busy, operation, or occupied', async () => {
+  for (const blocked of ['busy', 'operation', 'occupied'] as const) {
+    cleanup();
+    vi.clearAllMocks();
+    const checkout = setupCheckout();
+    checkout.mockImplementation(async (req) => ({
+      status: {
+        ...checkoutStatus,
+        ...(req.branch === 'refs/remotes/origin/main' ? { blocked } : {}),
+      },
+    }));
+    const onEnabledChange = vi.fn();
+    const onSourceChange = vi.fn();
+    render(<CheckoutRow onEnabledChange={onEnabledChange} onSourceChange={onSourceChange} />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await openPopover();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('option', { name: /^origin\/main/ }));
+    });
+    await waitFor(() => expect(onEnabledChange).toHaveBeenCalledWith(true));
+    expect(onSourceChange).toHaveBeenCalledWith('refs/remotes/origin/main');
+    expect(branchName()).toBe('origin/main');
+    expect(mocks.info).toHaveBeenCalledWith(
+      mocks.t('newChat.checkout.autoWorktreeEnabled', { branch: 'origin/main' }),
+      { duration: 4000 },
+    );
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
+  }
+});
+
+// Regression for review #13974: a device-link preference write can finish after
+// the menu closes. The toast must describe the confirmed result, not the click.
+it.each([true, false])('waits for both preference writes before reporting auto-worktree (saved=%s)', async (saved) => {
+  setupCheckout(true, { blocked: 'busy' });
+  let finishSave!: () => void;
+  function DelayedSaveRow() {
+    const [enabled, setEnabled] = React.useState(false);
+    const [source, setSource] = React.useState('remembered-source');
+    const [saving, setSaving] = React.useState(false);
+    const [error, setError] = React.useState(false);
+    finishSave = () => {
+      if (saved) {
+        setSource('refs/remotes/origin/main');
+        setEnabled(true);
+      } else {
+        setError(true);
+      }
+      setSaving(false);
+    };
+    return (
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled={enabled}
+        sourceBranch={source}
+        onEnabledChange={() => setSaving(true)}
+        onSourceBranchChange={() => setSaving(true)}
+        preferenceSaving={saving}
+        branchPreferenceSaving={saving}
+        branchPreferenceError={error}
+        variant="advancedOnly"
+      />
+    );
+  }
+  render(<DelayedSaveRow />);
+  await waitFor(() => expect(branchName()).toBe('main'));
+  await openPopover();
+  await act(async () => fireEvent.click(await screen.findByRole('option', { name: /^origin\/main/ })));
+  expect(mocks.info).not.toHaveBeenCalled();
+  expect(mocks.toast).not.toHaveBeenCalled();
+  await act(async () => finishSave());
+  if (saved) {
+    expect(mocks.info).toHaveBeenCalledWith(
+      mocks.t('newChat.checkout.autoWorktreeEnabled', { branch: 'origin/main' }),
+      { duration: 4000 },
+    );
+    expect(mocks.toast).not.toHaveBeenCalled();
+  } else {
+    expect(mocks.info).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith('newChat.checkout.autoWorktreeSaveFailed');
+  }
+});
+
+it('keeps explicit startWorktree menu open and still disables choices when worktree toggle is disabled', async () => {
   const checkout = setupCheckout(true, {
     blocked: 'busy',
     sessions: [{ id: 'a', name: 'Active', running: true }],
   });
-  render(<CheckoutRow />);
+  const view = render(<CheckoutRow checkboxDisabled />);
   await waitFor(() => expect(branchName()).toBe('main'));
   await openPopover();
   await waitFor(() =>
@@ -690,6 +849,8 @@ it('disables checkout choices while a task is running; explicit worktree keeps t
     screen.getByText(mocks.t('newChat.checkout.runningTitle_one', { count: 1, name: 'Active' })),
   ).toBeTruthy();
   expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
+
+  view.rerender(<CheckoutRow />);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'newChat.checkout.startWorktree' }));
   });
@@ -941,9 +1102,8 @@ it.each(['unmount', 'directory'])(
   },
 );
 
-// Occupancy remains a write preflight rule, but no longer decorates or disables
-// the option. The clicked branch must be named, with no mutation on rejection.
-it('allows picking an occupied branch and reports its name only after preflight', async () => {
+// When worktree cannot be enabled, occupancy remains a preflight error naming the branch.
+it('reports occupied branch error after preflight when worktree is disabled', async () => {
   const checkout = setupCheckout();
   checkout.mockImplementation(async (req) => ({
     status: {
@@ -952,7 +1112,7 @@ it('allows picking an occupied branch and reports its name only after preflight'
       ...(req.branch === 'feature' ? { blocked: 'occupied' } : {}),
     },
   }));
-  render(<CheckoutRow />);
+  render(<CheckoutRow checkboxDisabled />);
   await waitFor(() => expect(branchName()).toBe('main'));
   await openPopover();
   const option = await screen.findByRole('option', { name: 'feature' });
@@ -966,7 +1126,7 @@ it('allows picking an occupied branch and reports its name only after preflight'
   expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
 });
 
-// Unit regression: an occupied-branch error must not linger over the next successful
+// Unit regression: a previous checkout error must not linger over the next successful
 // switch. Existing tests only checked the error itself, not its lifetime across picks.
 it('dismisses the previous checkout error when another branch switch starts', async () => {
   const checkout = setupCheckout();
@@ -977,7 +1137,7 @@ it('dismisses the previous checkout error when another branch switch starts', as
       status: {
         ...checkoutStatus,
         current,
-        ...(req.branch === 'feature' ? { blocked: 'occupied' } : {}),
+        ...(req.branch === 'feature' ? { blocked: 'diverged' } : {}),
       },
     };
   });
@@ -1157,7 +1317,7 @@ it('places one busy notice outside the scrollable branch list', async () => {
   await waitFor(() => expect(branchName()).toBe('main'));
   fireEvent.click(branchButton());
   const option = await screen.findByRole('option', { name: 'feature' });
-  expect(option.getAttribute('aria-disabled')).toBe('true');
+  expect(option.getAttribute('aria-disabled')).toBe('false');
   expect(screen.getAllByText('newChat.checkout.errors.busy')).toHaveLength(1);
   expect(screen.getByRole('listbox').contains(screen.getByTestId('checkout-menu-notices'))).toBe(
     false,
@@ -1490,8 +1650,8 @@ it('refreshes an open checkout menu on relevant running edges and coalesces burs
     });
     expect(checkout.mock.calls.slice(before).map(([req]) => req.action)).toEqual(['status']);
     expect(screen.queryByRole('button', { name: 'newChat.checkout.startWorktree' })).toBeNull();
-    expect(screen.getByRole('option', { name: 'feature' }).getAttribute('aria-disabled')).toBe(
-      'false',
+    expect(screen.getByRole('option', { name: /^origin\/main/ }).textContent).toContain(
+      'newChat.workspaceCapsule.remoteOptionSub',
     );
     expect(screen.getByRole('button', { name: 'newChat.checkout.useWorktree' })).toBeTruthy();
     checkout.mockResolvedValue({
@@ -1511,8 +1671,8 @@ it('refreshes an open checkout menu on relevant running edges and coalesces burs
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(screen.getByRole('button', { name: 'newChat.checkout.startWorktree' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'feature' }).getAttribute('aria-disabled')).toBe(
-      'true',
+    expect(screen.getByRole('option', { name: /^origin\/main/ }).textContent).toContain(
+      'newChat.checkout.remoteAutoWorktreeSub',
     );
     const beforeToggle = checkout.mock.calls.length;
     mocks.running.set('a', { isRunning: false });
@@ -1571,8 +1731,8 @@ it('refreshes remote checkout status only for the matching device activity', asy
     });
     expect(checkout.mock.calls.slice(before).map(([req]) => req.action)).toEqual(['status']);
     expect(screen.queryByRole('button', { name: 'newChat.checkout.startWorktree' })).toBeNull();
-    expect(screen.getByRole('option', { name: 'feature' }).getAttribute('aria-disabled')).toBe(
-      'false',
+    expect(screen.getByRole('option', { name: /^origin\/main/ }).textContent).toContain(
+      'newChat.workspaceCapsule.remoteOptionSub',
     );
   } finally {
     view.unmount();
