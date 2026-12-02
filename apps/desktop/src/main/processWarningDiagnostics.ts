@@ -40,11 +40,33 @@ const SENSITIVE_EVENT_KEYWORD_RE =
 const EMITTER_FROM_MESSAGE_RE = /added to \[([^\]]+)\]/;
 const COUNT_FROM_MESSAGE_RE = /\b(\d+)\s+\S+\s+listeners added to \[/;
 const WIN_HOME_SEGMENT_RE = /([A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/])([^/\\\s:*?"<>|]+)/g;
-const V8_STACK_FRAME_RE =
-  /^\s+at\s+(?:async\s+)?(?:\S[\s\S]*?\s+\((?:.+:\d+:\d+|native|<anonymous>|eval at [\s\S]+)\)|(?:.+:\d+:\d+|native|<anonymous>))$/;
+const V8_AT_PREFIX_RE = /^\s+at\s+(?:async\s+)?/;
+const V8_PAREN_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>|index \d+)$/;
+const V8_BARE_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>)$/;
 
+const MAX_STACK_LINE_LENGTH = 2048;
 const MAX_STACK_FRAMES = 12;
 const MAX_FRAME_LENGTH = 240;
+
+function isV8StackFrame(line: string): boolean {
+  if (line.length === 0 || line.length > MAX_STACK_LINE_LENGTH) return false;
+  const prefixMatch = V8_AT_PREFIX_RE.exec(line);
+  if (!prefixMatch) return false;
+  const rest = line.slice(prefixMatch[0].length);
+  if (!rest) return false;
+
+  if (rest.endsWith(')')) {
+    const openIdx = rest.lastIndexOf(' (');
+    if (openIdx > 0 && V8_PAREN_LOCATION_RE.test(rest.slice(openIdx + 2, -1))) {
+      return true;
+    }
+    if (rest.indexOf(' (eval at ') > 0) {
+      return true;
+    }
+  }
+
+  return V8_BARE_LOCATION_RE.test(rest);
+}
 
 function resolveHomeDir(explicit?: string): string | undefined {
   if (explicit !== undefined) return explicit;
@@ -162,7 +184,7 @@ function extractSanitizedStackFrames(warning: MaxListenersWarningLike, homeDir?:
   let currentBlock: string[] = [];
   let lastBlock: string[] = [];
   for (const line of body.split('\n')) {
-    if (V8_STACK_FRAME_RE.test(line)) {
+    if (isV8StackFrame(line)) {
       currentBlock.push(line);
       lastBlock = currentBlock;
     } else if (currentBlock.length > 0) {

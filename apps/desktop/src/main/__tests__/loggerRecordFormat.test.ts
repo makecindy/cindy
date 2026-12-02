@@ -450,6 +450,32 @@ describe('main 日志的记录边界（写侧）', () => {
           '  at realCaller (c:\\users\\<user>\\src\\app.ts:42:9)',
         ].join('\n'),
       },
+      {
+        label: 'Promise.all (index N) 异步组合帧不截断上方真实泄漏调用点',
+        warning: {
+          name: 'MaxListenersExceededWarning',
+          emitter: new EventEmitter(),
+          type: 'closed',
+          count: 11,
+          message: 'Possible EventEmitter memory leak detected. 11 closed listeners added to [EventEmitter].',
+          stack: [
+            'MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 closed listeners added to [EventEmitter].',
+            '    at _addListener (node:events:597:17)',
+            '    at EventEmitter.once (node:events:644:8)',
+            '    at WatcherManager.doStart (/Users/alice/Project CINDY/watcher.ts:393:12)',
+            '    at async Promise.all (index 0)',
+            '    at async bootFileBrowser (/Users/alice/Project CINDY/index.ts:120:5)',
+          ].join('\n'),
+        },
+        expected: [
+          'MaxListenersExceededWarning emitter=EventEmitter event=closed count=11',
+          '  at _addListener (node:events:597:17)',
+          '  at EventEmitter.once (node:events:644:8)',
+          '  at WatcherManager.doStart (/Users/<user>/Project CINDY/watcher.ts:393:12)',
+          '  at async Promise.all (index 0)',
+          '  at async bootFileBrowser (/Users/<user>/Project CINDY/index.ts:120:5)',
+        ].join('\n'),
+      },
     ];
 
     for (const tc of cases) {
