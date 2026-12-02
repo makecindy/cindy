@@ -4714,22 +4714,34 @@ function completeChatToolHistory(payload, model) {
   if (model?.api !== 'openai-completions' || !Array.isArray(payload?.messages)) return payload;
   const nonempty = value => typeof value === 'string' && value.trim().length > 0;
   let changed = false;
-  let removedIds = new Set();
+  let resultOccurrences = new Map();
   const messages = [];
   for (const message of payload.messages) {
     if (message?.role === 'assistant') {
-      // IDs are not globally unique across turns. A bad call must not suppress
-      // a later valid reuse or a valid sibling in this same batch.
-      removedIds = new Set();
+      // IDs can repeat within a batch and across turns. Pi records results in
+      // call order, so preserve each valid occurrence rather than the whole ID.
+      resultOccurrences = new Map();
       if (Array.isArray(message.tool_calls)) {
+        const removedIds = new Set();
         const kept = message.tool_calls.filter(call => {
           if (call?.type !== 'function') return true;
           if (nonempty(call.id) && nonempty(call.function?.name)) return true;
           removedIds.add(call.id);
           return false;
         });
-        for (const call of kept) removedIds.delete(call?.id);
         if (kept.length !== message.tool_calls.length) {
+          // Only malformed IDs need occurrence tracking; normal batches keep
+          // their existing projection, including complete unknown tool names.
+          for (const call of message.tool_calls) {
+            if (!removedIds.has(call?.id)) continue;
+            let occurrences = resultOccurrences.get(call?.id);
+            if (!occurrences) {
+              occurrences = { keep: [], next: 0 };
+              resultOccurrences.set(call?.id, occurrences);
+            }
+            occurrences.keep.push(call?.type !== 'function'
+              || (nonempty(call.id) && nonempty(call.function?.name)));
+          }
           changed = true;
           const next = { ...message };
           if (kept.length) next.tool_calls = kept;
@@ -4745,12 +4757,14 @@ function completeChatToolHistory(payload, model) {
         }
       }
     } else if (message?.role === 'tool') {
-      if (!nonempty(message.tool_call_id) || removedIds.has(message.tool_call_id)) {
+      const occurrences = resultOccurrences.get(message.tool_call_id);
+      if (!nonempty(message.tool_call_id)
+          || (occurrences && occurrences.keep[occurrences.next++] !== true)) {
         changed = true;
         continue;
       }
     } else {
-      removedIds = new Set();
+      resultOccurrences = new Map();
     }
     messages.push(message);
   }

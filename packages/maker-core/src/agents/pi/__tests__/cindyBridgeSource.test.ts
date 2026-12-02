@@ -771,15 +771,25 @@ describe('cindy-bridge extension source', () => {
     expect((await callback({ payload: invalidOnly }, { model })).messages).toEqual([
       { role: 'assistant', content: 'keep text' }, invalidOnly.messages[4],
     ]);
-    // Duplicate IDs are scoped to their batch. Never drop a valid sibling merely
-    // because an incomplete call has the same ID, or reject unknown tool names.
-    const duplicate = { messages: [
-      { role: 'assistant', tool_calls: [call('same', ''), call('same', 'future_tool')] },
-      { role: 'tool', tool_call_id: 'same', content: 'valid sibling result' },
-    ] };
-    expect((await callback({ payload: duplicate }, { model })).messages).toEqual([
-      { ...duplicate.messages[0], tool_calls: [call('same', 'future_tool')] }, duplicate.messages[1],
-    ]);
+    // Codex review #14601: Pi emits one result per call, even for a malformed
+    // sibling sharing an ID. Pair occurrences in either order, not just IDs.
+    for (const invalidFirst of [true, false]) {
+      const calls = [call('same', ''), call('same', 'future_tool')];
+      const results = [
+        { role: 'tool', tool_call_id: 'same', content: 'invalid call error' },
+        { role: 'tool', tool_call_id: 'same', content: 'valid sibling result' },
+      ];
+      const validResult = results[1];
+      if (!invalidFirst) { calls.reverse(); results.reverse(); }
+      const duplicate = { messages: [
+        { role: 'assistant', tool_calls: calls }, ...results,
+      ] };
+      const before = JSON.stringify(duplicate);
+      expect((await callback({ payload: duplicate }, { model })).messages).toEqual([
+        { ...duplicate.messages[0], tool_calls: [call('same', 'future_tool')] }, validResult,
+      ]);
+      expect(JSON.stringify(duplicate)).toBe(before);
+    }
     const normal = { messages: [
       { role: 'assistant', tool_calls: [call('complete_late_id', 'read')] },
       { role: 'tool', tool_call_id: 'complete_late_id', content: 'fixture' },

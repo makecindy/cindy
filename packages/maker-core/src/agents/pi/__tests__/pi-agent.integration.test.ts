@@ -1314,7 +1314,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
   // #14523, integration: real PiAgent/official Pi → strict loopback Chat SSE →
   // native JSONL → resume/send. Existing signed-ID tests did not cover a call
   // ending without id/name. Keep a normal sibling and late metadata as controls.
-  it.each(['empty identity', 'empty name', 'late identity'])(
+  it.each(['empty identity', 'empty name', 'late identity', 'duplicate identity history', 'duplicate identity history reversed'])(
     'continues strict Chat after %s without rewriting history or rerunning tools',
     { timeout: 60_000 }, async scenario => {
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-incomplete-history-'));
@@ -1331,17 +1331,20 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         }], env: { CINDY_PI_HISTORY_TEST_KEY: 'test-only-key' },
       });
       validateRequest = request => {
-        const calls = new Set<string>();
+        const calls = new Map<string, number>();
         for (const message of request.messages ?? []) {
           for (const call of message.tool_calls ?? []) {
             if (!call.id?.trim() || !call.function?.name?.trim()) return 'empty tool call identity';
-            calls.add(call.id);
+            calls.set(call.id, (calls.get(call.id) ?? 0) + 1);
           }
-          if (message.role === 'tool' && (!message.tool_call_id?.trim() || !calls.has(message.tool_call_id))) {
-            return 'missing or unmatched tool_call_id';
+          if (message.role === 'tool') {
+            const count = calls.get(message.tool_call_id) ?? 0;
+            if (!message.tool_call_id?.trim() || !count) return 'missing or unmatched tool_call_id';
+            if (count === 1) calls.delete(message.tool_call_id);
+            else calls.set(message.tool_call_id, count - 1);
           }
         }
-        return undefined;
+        return calls.size ? 'missing tool result' : undefined;
       };
       const stream = (deltas: any[]) => deltas.map(delta => `data: ${JSON.stringify({
         id: 'history-stream', object: 'chat.completion.chunk', created: 1, model: 'history-test',
@@ -1350,7 +1353,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         id: 'history-stream', object: 'chat.completion.chunk', created: 1, model: 'history-test',
         choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
       })}\n\ndata: [DONE]\n\n`;
-      const firstId = scenario === 'empty name' ? 'call_name14523' : '';
+      const duplicate = scenario.startsWith('duplicate identity');
+      const firstId = duplicate || scenario === 'empty name' ? 'call_name14523' : '';
       const toolStream = stream([
         { role: 'assistant', content: 'preserve assistant text', tool_calls: [{ index: 0, id: firstId, type: 'function',
           function: { name: '', arguments: JSON.stringify({ path: fixture }) } }] },
@@ -1380,8 +1384,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         scriptedResponses.push(toolStream, chatCompletionsStreamBody('ok', 'history-test'));
         await send('Read the safe fixture.');
         await send('Ordinary follow-up, no tools.');
-        const nativeId = handle.id;
-        const original = readFileSync(nativeId, 'utf8');
+        let nativeId = handle.id;
+        let original = readFileSync(nativeId, 'utf8');
         const messages = (text: string) => text.trim().split('\n').map(line => JSON.parse(line))
           .filter(entry => entry.type === 'message').map(entry => entry.message);
         const native = messages(original);
@@ -1394,6 +1398,36 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         ]));
         expect(native.filter(message => message.role === 'toolResult')).toHaveLength(2);
         await handle.close();
+        if (duplicate) {
+          // Chat SSE coalesces equal IDs before persistence. Resume a separate
+          // synthetic legacy-history fixture instead; never rewrite Pi's file.
+          const sourceId = nativeId;
+          const source = original;
+          const entries = original.trim().split('\n').map(line => JSON.parse(line));
+          for (const entry of entries) {
+            const message = entry.message;
+            if (message?.role === 'assistant') {
+              for (const block of message.content) {
+                if (block.type === 'toolCall' && block.id === firstId) block.id = 'call_valid14523';
+              }
+            } else if (message?.role === 'toolResult' && message.toolCallId === firstId) {
+              message.toolCallId = 'call_valid14523';
+            }
+          }
+          if (scenario.endsWith('reversed')) {
+            for (const entry of entries) {
+              if (entry.message?.role !== 'assistant') continue;
+              const calls = entry.message.content.filter((block: any) => block.type === 'toolCall').reverse();
+              entry.message.content = entry.message.content.map((block: any) => block.type === 'toolCall' ? calls.shift() : block);
+            }
+            const results = entries.filter(entry => entry.message?.role === 'toolResult');
+            [results[0].message, results[1].message] = [results[1].message, results[0].message];
+          }
+          nativeId = path.join(workingDir, 'synthetic-duplicates.jsonl');
+          original = entries.map(entry => JSON.stringify(entry)).join('\n') + '\n';
+          writeFileSync(nativeId, original);
+          expect(readFileSync(sourceId, 'utf8')).toBe(source);
+        }
         handle = await agent.startSession({ ...options, resumeSessionId: nativeId });
         await send('Ordinary resumed follow-up, no tools.');
         expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
@@ -1406,10 +1440,15 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await send('Read the safe fixture again as a new call.');
         const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
         expect(requests).toHaveLength(6);
-        for (const request of requests.slice(1)) {
+        for (const [index, request] of requests.slice(1).entries()) {
           expect(validateRequest(request)).toBeUndefined();
           const ids = request.messages.flatMap((message: any) => (message.tool_calls ?? []).map((call: any) => call.id));
           expect(ids).toContain('call_valid14523');
+          if (duplicate && index >= 2) {
+            const results = request.messages.filter((message: any) => message.role === 'tool' && message.tool_call_id === 'call_valid14523');
+            expect(results).toHaveLength(1);
+            expect(results[0].content).toContain('INCOMPLETE_HISTORY_FIXTURE');
+          }
           expect(ids.includes('call_late14523')).toBe(scenario === 'late identity');
           expect(request.messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'preserve assistant text' }));
         }
