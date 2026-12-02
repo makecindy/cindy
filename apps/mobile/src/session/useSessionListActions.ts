@@ -87,7 +87,8 @@ export function useSessionListActions(options?: {
   isDeviceOfflineRef.current = options?.isDeviceOffline;
   const preferredRpcDeviceId = options?.preferredRpcDeviceId;
   const { t } = useTranslation();
-  const { invoke, status: linkStatus, connectionEpoch, getConnectionState, getPresenceAvailability } = useDeviceLink();
+  const { invoke, status: linkStatus, connectionEpoch, getConnectionState, getConnectionEpoch,
+    getPresenceAvailability, getDevicePresenceEpoch } = useDeviceLink();
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
   const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
   /** Where the options sheet was opened; undefined keeps the list mode's default. */
@@ -96,7 +97,7 @@ export function useSessionListActions(options?: {
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
   const [generatingFor, setGeneratingFor] = useState<string | null>(null);
   const pendingGeneration = useRef<{ sessionId: string; draftOnly: boolean } | null>(null);
-  const unsupportedHosts = useRef(new Map<string, number>());
+  const unsupportedHosts = useRef(new Map<string, string>());
   useEffect(() => () => { pendingGeneration.current = null; }, []);
 
   const discardRenameDraft = useCallback((editingSessionId?: string) => {
@@ -419,22 +420,27 @@ export function useSessionListActions(options?: {
     );
   }, [applyOfflineInboxAction, invoke, isSessionHostOffline, patchSession, preferredRpcDeviceId, swipeRegistry, t]);
 
+  const getTitleHostEpoch = useCallback((deviceId: string) => {
+    const relayEpoch = getConnectionEpoch?.(deviceId) ?? connectionEpoch ?? 0;
+    const presenceEpoch = getDevicePresenceEpoch?.(deviceId) ?? 0;
+    return `${relayEpoch}:${presenceEpoch}`;
+  }, [connectionEpoch, getConnectionEpoch, getDevicePresenceEpoch]);
+
   const canGenerateTitle = useCallback((session: RemoteSession | null) => {
     if (!session || !sessionMenuAllowsRename(session, isHostManagedSession(session))) return false;
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices || isSessionHostOffline(session) || getPresenceAvailability?.(devices.rpcDeviceId) === false) return false;
-    const connection = getConnectionState?.(devices.rpcDeviceId);
-    const status = connection?.status ?? linkStatus;
+    const status = getConnectionState?.(devices.rpcDeviceId).status ?? linkStatus;
     return (status === undefined || status === 'online')
-      && unsupportedHosts.current.get(devices.rpcDeviceId) !== (connection?.connectionEpoch ?? connectionEpoch ?? 0);
-  }, [connectionEpoch, getConnectionState, getPresenceAvailability, isSessionHostOffline, linkStatus, preferredRpcDeviceId]);
+      && unsupportedHosts.current.get(devices.rpcDeviceId) !== getTitleHostEpoch(devices.rpcDeviceId);
+  }, [getConnectionState, getPresenceAvailability, getTitleHostEpoch, isSessionHostOffline, linkStatus, preferredRpcDeviceId]);
 
   const generateTitle = useCallback(async (session: RemoteSession, draftOnly: boolean) => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices || !canGenerateTitle(session) || pendingGeneration.current) return;
     const currentScope = captureMobileRemoteControlScope(devices.rpcDeviceId);
     const request = { sessionId: session.id, draftOnly };
-    const epoch = getConnectionState?.(devices.rpcDeviceId).connectionEpoch ?? connectionEpoch ?? 0;
+    const epoch = getTitleHostEpoch(devices.rpcDeviceId);
     const write = sessionMetaWriteGuard.begin(session.id, [], ['title', 'status']);
     const current = () => pendingGeneration.current === request && currentScope() && write.isLatest();
     pendingGeneration.current = request;
@@ -458,7 +464,7 @@ export function useSessionListActions(options?: {
         setGeneratingFor(null);
       }
     }
-  }, [canGenerateTitle, connectionEpoch, getConnectionState, invoke, patchSession, preferredRpcDeviceId, t]);
+  }, [canGenerateTitle, getTitleHostEpoch, invoke, patchSession, preferredRpcDeviceId, t]);
 
   const applySessionSheetAction = useCallback((session: RemoteSession, action: SessionSwipeAction) => {
     if (action === 'delete') {
@@ -505,7 +511,7 @@ export function useSessionListActions(options?: {
     const session = actionSheetSession;
     setActionSheetSession(null);
     if (!session) return;
-    if (action === 'rename' || action === 'aiRename' || action === 'delete' || action === 'archive' || action === 'snooze' || action === 'wake') {
+    if (action === 'rename' || action === 'delete' || action === 'archive' || action === 'snooze' || action === 'wake' || action === 'aiRename') {
       // Android Compose BottomSheet、iOS Expo BottomSheet、系统 Alert 都不能在 Sheet
       // dismiss 过程中再 present,否则会被吞掉或压在后面。归档可能弹自动化确认,同样延后。
       pendingSheetActionRef.current = () => applySessionSheetAction(session, action);

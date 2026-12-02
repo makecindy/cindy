@@ -18,7 +18,7 @@ import {
   takeInboxClear,
 } from '@/session/inboxClearCelebration';
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), online: true }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), online: true, presenceEpochs: new Map<string, number>() }));
 vi.mock('@react-native-async-storage/async-storage', () => {
   const values = new Map<string, string>();
   return { default: {
@@ -34,7 +34,12 @@ vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: mocks.invoke, getPresenceAvailability: () => mocks.online }) }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
+  invoke: mocks.invoke,
+  connectionEpoch: 12,
+  getPresenceAvailability: () => mocks.online,
+  getDevicePresenceEpoch: (deviceId: string) => mocks.presenceEpochs.get(deviceId) ?? 0,
+}) }));
 vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: (error: Error) => error.message }));
 vi.mock('@/session/newSessionCreation', () => ({ withNewSessionCreationRemoval: vi.fn() }));
 
@@ -59,6 +64,7 @@ async function markRead(session = task) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.online = true;
+  mocks.presenceEpochs.clear();
   resetScheduleIndexThrottleForTesting();
   resetInboxClearCelebrationForTest();
   remoteSessionStore.clear();
@@ -145,6 +151,30 @@ describe('home AI rename', () => {
     choose('rename');
     expect(actions.renameSessionTarget?.id).toBe(row.id);
     expect(actions.generateAiRename).toBeUndefined();
+  });
+  it('restores AI rename only for the host that reconnects on the same relay', async () => {
+    const other = { ...row, id: 'other-task', canonicalDeviceId: 'other-host' };
+    mocks.invoke.mockRejectedValue(new Error('CHANNEL_NOT_ALLOWED'));
+    mount();
+    choose('aiRename');
+    await act(async () => {});
+    choose('aiRename', other);
+    await act(async () => {});
+
+    mocks.presenceEpochs.set('other-host', 1);
+    act(() => actions.showSessionOptions(row));
+    expect(actions.allowMenuAiRename).toBe(false);
+
+    choose('aiRename', other);
+    await act(async () => {});
+    mocks.presenceEpochs.set('host', 2);
+    act(() => actions.showSessionOptions(other));
+    expect(actions.allowMenuAiRename).toBe(false);
+    choose('rename');
+    expect(actions.generateAiRename).toBeTypeOf('function');
+    mocks.invoke.mockResolvedValueOnce({ title: 'Generated after upgrade' });
+    await act(async () => actions.generateAiRename?.());
+    expect(actions.renameSessionDraft).toBe('Generated after upgrade');
   });
 });
 
