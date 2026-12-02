@@ -1104,6 +1104,17 @@ function safeMarkdownChunkBoundary(
   let result = boundary;
   const maxAdjustments = links.length + formatting.length + 4;
   for (let attempts = 0; attempts < maxAdjustments; attempts += 1) {
+    const marker = text[result];
+    if ((marker === "*" || marker === "_") && text[result - 1] === marker) {
+      let runStart = result - 1;
+      while (runStart > 0 && text[runStart - 1] === marker) runStart -= 1;
+      if (runStart > chunkStart) {
+        result = runStart;
+      } else {
+        while (text[result] === marker) result += 1;
+      }
+      continue;
+    }
     const link = links.find((span) => span.start < result && result < span.end);
     if (link) {
       const next = link.start > chunkStart ? link.start : link.end;

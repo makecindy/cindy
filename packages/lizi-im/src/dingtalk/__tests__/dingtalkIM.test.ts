@@ -267,6 +267,24 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it("keeps a combined opening run together at the chunk boundary", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = "x".repeat(3498);
+    const emphasis = "***bold italic***";
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: prefix + emphasis, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toEqual([prefix, emphasis]);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([
     ["bold formatting", `**${"long text".repeat(401)}**`],
     ["combined star emphasis", `***${"x".repeat(4000)}***`],
