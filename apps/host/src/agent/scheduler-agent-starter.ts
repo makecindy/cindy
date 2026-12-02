@@ -14,9 +14,13 @@ import {
 } from '../../../desktop/src/main/remote-agent/controller/projectFiles.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, remoteAgentInvoker } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
 import { startRemoteAgentSession } from '../../../desktop/src/main/remote-agent/controller/startRemote.js';
+import { createAttachmentRecoveryService } from '../../../desktop/src/main/maker-host/oversizedAttachmentRecoveryCore.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange } from '../../../desktop/src/main/turn-change-set/store.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { createHostDeviceLink } from '../device-link.js';
+import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
+import { hostOutbound } from '../outbound.mjs';
 
 type Link = Pick<ReturnType<typeof createHostDeviceLink>, 'captureRemoteAgentAccess' | 'invokeRemoteAgent'>;
 
@@ -33,6 +37,10 @@ export function createHostScheduleAgentStarter(deps: {
   ghostRoster?: AgentDeps['getGhostRosterPrompt'];
 }): NonNullable<MakerDeps['startDeviceAgentSession']> {
   const log = createLogger('host-remote-agent');
+  const { attachmentPreservation, attachmentStorageRoots } = createAttachmentRecoveryService({
+    getUserDataDir,
+    media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal },
+  });
   // One poll and connection pool per authorized destination, shared by its scheduled sessions.
   const peers = new Map<string, ReturnType<typeof connect>>();
   function connect(deviceId: string, link: Link) {
@@ -71,12 +79,15 @@ export function createHostScheduleAgentStarter(deps: {
     opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
     return startRemoteAgentSession(agentKind, opts, {
       assertStartupCurrent: assertAccess,
+      attachmentPreservation: sessionId => attachmentPreservation(sessionId, assertAccess),
+      attachmentStorageRoots,
       invoke: poller.invoke,
       poller,
       pool,
       rgPath: deps.rgPath(),
       codexPath: () => deps.codexPath,
       nativeHistoryBackup: true,
+      fetchMcp: (url, init) => hostOutbound.outboundFetch(url, init),
       prepareMcp: async ({ kind, opts: startOpts, vendorOptions }) => {
         const extra = await deps.prepareMcpBridge(deps.mcpProviders, {
           agentKind: kind,

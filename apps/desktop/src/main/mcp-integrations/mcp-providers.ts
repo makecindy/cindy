@@ -9,7 +9,8 @@ import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindCo
 import { getSessionRuntimeControlSnapshot } from '../maker-ipc/sessionRuntimeControl.js';
 import { pluginEngineDescriptors } from '../maker-ipc/pluginEnginesIpc.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
-import { readDeviceProviderCatalog, readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.js';
+import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { readSessionQuota } from './sessionQuota.js';
 import { createSessionToolCatalogExecutor } from '../maker-ipc/sessionToolCatalog.js';
 import { updateProjectInfo } from '../localDb/ipc/projectAliases.js';

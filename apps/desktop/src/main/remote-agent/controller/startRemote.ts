@@ -159,6 +159,7 @@ export interface StartRemoteAgentDeps {
    * 本机 MCP 身份要立即看到，所以登记时必须保留同一个引用。
    */
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
+  fetchMcp?: typeof fetch;
   /** 本机「每轮改动对比」的抓取钩子(按任务绑定)。 */
   capture?(input: { kind: RemoteAgentEngineKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
   /** 读取要同步到对方影子目录的项目说明类文件。 */
@@ -645,7 +646,7 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments });
+  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
 
   // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
   let model = opts.model;

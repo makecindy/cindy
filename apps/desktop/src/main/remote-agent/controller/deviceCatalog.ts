@@ -12,7 +12,6 @@ import { effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, isMo
 
 import { remoteProviderDisableKey, isProviderDisabled } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
-import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow.js';
 
@@ -139,9 +138,8 @@ export async function readRemoteProviderRoute(route: {
   agentKind: AgentKind;
   providerId: string | null;
   model: string;
-}, invoke?: RemoteInvoke) {
-  const remoteInvoke = invoke ?? (await import('../../device-link')).remoteBackgroundInvoke;
-  const catalog = await readDeviceProviderCatalog(remoteInvoke, route.agentDeviceId);
+}, invoke: RemoteInvoke) {
+  const catalog = await readDeviceProviderCatalog(invoke, route.agentDeviceId);
   const providers = catalog.views;
   // 已有远程任务可以未指定来源；只在执行端授权目录内按原生默认规则解析。
   // 显式来源失效仍拒绝，不换到另一个同名模型账号。
@@ -155,14 +153,4 @@ export async function readRemoteProviderRoute(route: {
     provider, model,
     verifiedContextWindow: resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, providerId),
   };
-}
-
-/** Read the authorized plugin engine catalog for one execution location. */
-export async function readRemotePluginEngines(deviceId: string) {
-  const { remoteBackgroundInvoke } = await import('../../device-link');
-  const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
-  if (!reply.ok) {
-    throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
-  }
-  return parseOfferedPluginEngines(reply.result);
 }

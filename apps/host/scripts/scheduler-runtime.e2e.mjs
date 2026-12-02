@@ -14,6 +14,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
 import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-starter.ts';
+import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/attachmentPreservation.ts';
 import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
 import { createRemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.ts';
 import { REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -208,6 +209,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const remoteStarts = [];
   const remoteSends = [];
   const remoteMemory = [];
+  const hostedRuns = [];
   const archivedRemoteSessions = new Set();
   const remotePeer = 'scheduled-agent-computer';
   let remoteAccess = true;
@@ -221,6 +223,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     isControllerAuthorized: id => id === 'schedule-host' && remoteAccess,
     isAgentAvailable: kind => kind === 'claude-code',
     async startHosted(input) {
+      hostedRuns.push(input);
       remoteStarts.push({ providerId: input.options.providerId, model: input.options.model });
       remoteMemory.push({ enabled: input.options.makerMemoryEnabled, index: input.options.makerMemoryIndexSnapshot });
       const handle = await fixtureAgent(input.kind).startSession({ ...input.options, sessionId: remotePeer + remoteStarts.length }, false);
@@ -805,6 +808,26 @@ setInterval(() => {}, 1000);
   const localStartsBeforeRemote = nativeStarts.length;
   const remoteInput = { ...input, name: 'Remote Agent plan', agentDeviceId: remotePeer,
     model: 'fixture-model', providerId: 'remote-provider' };
+  // The Host starter must expose the same hosted recovery as Desktop. 600 kB crosses the transport's chunk boundary.
+  async function assertRecoveredAttachment(sessionId, fill) {
+    const { hostSessionId, tunnel } = hostedRuns.at(-1);
+    const batch = hostedAttachmentPreservation(hostSessionId);
+    assert.equal(typeof batch, 'function', 'the Host scheduled Agent accepts attachment preservation');
+    const bytes = Buffer.alloc(600_000, fill);
+    const reference = await batch(new AbortController().signal, preserve => preserve(bytes, 'application/octet-stream', 0));
+    assert.match(reference, /[\/]additional[\/]attachments[\/]files[\/]/);
+    const response = await fetch(new URL('/exec/fs.read', tunnel.url), {
+      method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ path: reference, encoding: 'base64' }),
+    });
+    assert.equal(response.status, 200);
+    const read = await response.json();
+    assert.ok(Buffer.from(read.data, 'base64').equals(bytes));
+    const attachmentDir = path.join(profile, 'hook-attachments', sessionId);
+    const matches = await Promise.all((await fs.readdir(attachmentDir)).map(async file =>
+      (await fs.readFile(path.join(attachmentDir, file))).equals(bytes)));
+    assert.ok(matches.includes(true), 'preservation writes to the task computer and the original task directory');
+  }
   const remotePlan = await invoke('create', remoteInput);
   const manualRemote = await invoke('run-now', remotePlan.id);
   let [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
@@ -813,7 +836,8 @@ setInterval(() => {}, 1000);
   assert.deepEqual(remoteStarts, [{ providerId: 'remote-provider', model: 'fixture-model' }]);
   assert.equal(remoteSends.length, 1);
   assert.equal((await storage.get(remoteRun.sessionId)).agentDeviceId, remotePeer);
-  assert.equal((await storage.get(remoteRun.sessionId)).workDir, profile);
+  assert.equal(path.normalize((await storage.get(remoteRun.sessionId)).workDir), path.normalize(profile));
+  await assertRecoveredAttachment(remoteRun.sessionId, 7);
   await maker.closeSession(remoteRun.sessionId);
 
   assert.deepEqual(remoteMemory, [{ enabled: true, index: 'fixture Host memory index' }]);
@@ -827,7 +851,10 @@ setInterval(() => {}, 1000);
   }
   assert.equal(remoteSends.length, 2, 'an archived scheduled task still sends on its saved device');
   assert.equal(opened.db.prepare('SELECT status FROM sessions WHERE id = ?').get(resumedId).status, 'active');
+  await assertRecoveredAttachment(resumedId, 8);
   await maker.closeSession(resumedId);
+  assert.equal(hostedAttachmentPreservation(hostedRuns.at(-1).hostSessionId), undefined);
+  console.log('PASS Host scheduled Agent: 600,000-byte attachment preserved and read through the execution tunnel for a new and a restored task');
 
   const automaticRemote = await invoke('create', { ...remoteInput, name: 'Automatic remote Agent plan', manual: false,
     intervalMs: 250, kind: 'interval' });
