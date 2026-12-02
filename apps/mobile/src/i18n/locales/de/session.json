@@ -475,6 +475,7 @@
     "enterProjectPath": "Gib den Projektpfad auf dem Computer ein.",
     "enterModel": "Gib ein Modell ein.",
     "modelLoading": "Modell wird geladen…",
+    "pluginEngineUnavailable": "Diese Engine ist nicht verfügbar. Tippe, um eine andere zu wählen.",
     "enterFirstMessageOrAttachment": "Gib eine erste Nachricht ein oder füge einen Anhang hinzu.",
     "noSessionIdReturned": "Es konnte nicht bestätigt werden, dass die neue Sitzung auf dem Remote-Computer erstellt wurde. Synchronisiere zur Prüfung erneut.",
     "sessionIdNotAdopted": "Die Cindy-Version auf dem Remote-Computer ist nicht kompatibel. Aktualisiere sie und versuch es erneut.",

@@ -33,6 +33,7 @@ import {
   formatPluginEnginePickerQuota,
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   getCachedControlledPluginEngines,
+  hasSettledControlledPluginEngineCatalogue,
   getCachedPluginEngines,
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
@@ -927,4 +928,26 @@ describe('a task running on a plugin engine', () => {
       vi.useRealTimers();
     }
   });
+});
+
+// #14511: after a failed creation the draft waits for the recovered engine's
+// catalogue. A successful read that no longer lists the engine is proof it is
+// gone, while a failed read must keep the page waiting instead.
+it('settles a source catalogue only after a successful read', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(false);
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('settled-host', 'settled-studio', emptyInvoke, { force: true });
+    expect(getCachedControlledPluginEngines('settled-host', 'settled-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(true);
+
+    const failingInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('settled-host', 'settled-other', failingInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-other')).toBe(false);
+  } finally {
+    setMobileAuthOwner(null);
+  }
 });

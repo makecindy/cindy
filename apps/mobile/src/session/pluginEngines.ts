@@ -1339,6 +1339,19 @@ export function getCachedControlledPluginEngines(
   return controlledCache.get(controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId))?.engines ?? EMPTY_ENGINES;
 }
 
+/**
+ * Same distinction for a controlled computer's sources: read through this computer,
+ * the answer arrives as an engine list, so a successful empty read means the engine is
+ * gone while a rejected or timed-out read says nothing about it.
+ */
+export function hasSettledControlledPluginEngineCatalogue(
+  controlledDeviceId: string | null | undefined,
+  agentDeviceId: string | null | undefined,
+): boolean {
+  if (!controlledDeviceId || !agentDeviceId) return false;
+  return controlledCache.get(controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId))?.supported === true;
+}
+
 const EVICT_CONTROLLED_CATALOG_ERROR_CODES = new Set([
   'CHANNEL_NOT_ALLOWED',
   'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
@@ -1603,6 +1616,15 @@ export function getCachedPluginEngines(deviceId: string | null | undefined): rea
 
 export function hasCachedPluginEngineCatalogue(deviceId: string | null | undefined): boolean {
   return !!deviceId && cache.has(deviceId);
+}
+
+/**
+ * Whether this computer's engine catalogue was actually read. A failed or unsupported
+ * read also leaves an empty cache entry, so only `supported` separates "no engines" from
+ * "we never heard back" — a recovered draft must not call an engine gone on a timeout.
+ */
+export function hasSettledPluginEngineCatalogue(deviceId: string | null | undefined): boolean {
+  return !!deviceId && cache.get(deviceId)?.supported === true;
 }
 
 /** Whether a local or same-account remote plugin engine declares `reportsUsage: true`. */

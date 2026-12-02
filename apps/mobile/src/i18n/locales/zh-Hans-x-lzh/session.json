@@ -475,6 +475,7 @@
     "enterProjectPath": "请书电脑端之案路径。",
     "enterModel": "请书模型。",
     "modelLoading": "方读模型…",
+    "pluginEngineUnavailable": "原引擎不堪用，点此改选",
     "enterFirstMessageOrAttachment": "请书首讯或增附件。",
     "noSessionIdReturned": "未能确认远方之机已立新差事，请重新同步后察之。",
     "sessionIdNotAdopted": "远方之机上之 Cindy 版本不兼容，请更新后再试。",

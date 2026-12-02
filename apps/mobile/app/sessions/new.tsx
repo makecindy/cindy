@@ -276,6 +276,7 @@ import {
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
+  resolveRecoveredPluginEngineState,
   normalizeRemoteDirectoryDrives,
   shouldRetryRemoteBrowseDrives,
   normalizeCreateSessionResult,
@@ -454,6 +455,10 @@ import {
   findPluginEngine,
   pluginEngineModelName,
   resolveNewSessionPluginEngineSelection,
+  pluginEngineModelRows,
+  pluginEnginePermissionMode,
+  hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
   resolvePluginEngineEffort,
   useControlledRemotePluginEngines,
   usePluginEngines,
@@ -1711,10 +1716,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   });
   // A recovered plugin choice is separate from the draft and cannot be validated until
   // the plugin catalog returns. Never submit the draft's built-in fallback in that gap.
-  const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true
+  // Once that source's catalog has been read and the engine is gone, waiting is no longer
+  // useful: keep the choice (and the submit guard) but tell the user to pick another one.
+  const recoveredPluginEngineCatalogueSettled = pluginEngineChoice?.recoveryPending === true
     && pluginEngineChoice.controlledDeviceId === selectedDeviceId
-    && !activePluginEngineRaw;
-  const creationPending = runtimePending || recoveredPluginEnginePending;
+    && (pluginEngineChoice.selection.deviceId
+      ? hasSettledControlledPluginEngineCatalogue(pluginEngineChoice.controlledDeviceId, pluginEngineChoice.selection.deviceId)
+      : hasSettledPluginEngineCatalogue(selectedDeviceId));
+  const recoveredPluginEngineState = resolveRecoveredPluginEngineState({
+    recoveryPending: pluginEngineChoice?.recoveryPending,
+    controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
+    selectedDeviceId,
+    engineAvailable: !!activePluginEngineRaw,
+    catalogueSettled: recoveredPluginEngineCatalogueSettled,
+  });
+  const recoveredPluginEnginePending = recoveredPluginEngineState === 'pending';
+  const recoveredPluginEngineUnavailable = recoveredPluginEngineState === 'unavailable';
+  const creationPending = runtimePending || recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
+  // 恢复中的原引擎已不可用：等下去也不会有结果，改为让用户改选(不静默换成内置模型)。
+  const pendingModelLabel = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailable')
+    : t('session.new.modelLoading');
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
   useEffect(() => {
@@ -1778,7 +1800,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         effortLabelFromRuntime({ currentModel: null, effortOptions: runtimeOptions.effortOptions }, remoteAgentPick.effort),
       ].filter(Boolean).join(' · ')
     : creationPending
-      ? t('session.new.modelLoading')
+      ? pendingModelLabel
       : draft.model.trim()
         ? runtimeSummary.modelSummary
         : t('session.new.noModelSelected'));
@@ -2090,9 +2112,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   ]);
   const selectedDraft = useMemo(() => applyPluginEnginePick(draft, pluginEnginePick), [draft, pluginEnginePick]);
   const createValidation = useMemo(() => {
-    if (creationPending) return t('session.new.modelLoading');
+    if (creationPending) return pendingModelLabel;
     return validateNewSessionDraft(selectedDraft, draftContent);
-  }, [selectedDraft, draftContent, creationPending, t]);
+  }, [selectedDraft, draftContent, creationPending, pendingModelLabel, t]);
   const composerHasMessage = draft.firstMessage.trim().length > 0;
   // 「按下即录」的乐观反馈(与会话页/桌面同款,详见 [sessionId].tsx 同名状态注释)。
   const voiceStartPendingSeqRef = useRef(0);
@@ -7593,7 +7615,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             busy={goalBusy}
             disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}
             disabledHint={creationPending
-              ? t('session.new.modelLoading')
+              ? pendingModelLabel
               : worktreeCreateBlocked && worktreeControlCaptionKey
                 ? t(worktreeControlCaptionKey)
                 : undefined}
