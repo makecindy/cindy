@@ -1250,8 +1250,64 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await until(() => count('provider.bind.cancel') === 1, readTestLog);
     assert.deepEqual((await cli('list')).bindings.map(row => row.bindingId), [orgBinding.bindingId]);
     assert.equal(count('provider.bind.revoke'), 0);
+    // A live explicit authorization survives a socket reconnect without a new link.
+    // The real CLI and relay must agree on which attempt may be cancelled.
+    await sendTurn(orgBinding, 'feishu-org-before-cancel');
+    for (const reconnect of [false, true]) {
+      const oldAttempt = pendingFeishu;
+      await cli('connect', storeApp.appId);
+      const currentAttempt = pendingFeishu.attemptId;
+      const starts = count('provider.bind.start');
+      const cancels = count('provider.bind.cancel');
+      const revokes = count('provider.bind.revoke');
+      if (reconnect) {
+        deferFeishuSnapshot = true;
+        const connected = once(feishuRelay, 'connection');
+        feishuSocket.close(1011);
+        await connected;
+        await until(async () => (await cli('list')).status === 'connected', readTestLog);
+        assert.equal((await cli('list')).authoritative, false);
+        assert.deepEqual(await cli('cancel'), { cancelled: false }, 'wait for the new application snapshot');
+        deferFeishuSnapshot = false;
+        sendFeishuSnapshot();
+      }
+      await until(async () => (await cli('list')).authoritative, readTestLog);
+      sendFeishu(makeProviderBindUpdate({
+        ...unboundFeishu, replyTo: null, state: 'expired', attemptId: oldAttempt.attemptId,
+        reason: 'authorization-expired', actions: ['retry'],
+      }));
+      await sendTurn(orgBinding, reconnect ? 'feishu-org-reconnected' : 'feishu-org-connected');
+      assert.deepEqual(await cli('cancel'), { cancelled: true });
+      await until(() => count('provider.bind.cancel') === cancels + 1, readTestLog);
+      assert.deepEqual(feishuFrames.filter(frame => frame.type === 'provider.bind.cancel').slice(cancels)
+        .map(frame => frame.payload.attemptId), [currentAttempt]);
+      assert.deepEqual(await cli('cancel'), { cancelled: false });
+      assert.equal(count('provider.bind.start'), starts);
+      assert.equal(count('provider.bind.revoke'), revokes);
+      assert.deepEqual((await cli('list')).bindings.map(row => row.bindingId), [orgBinding.bindingId]);
+      await sendTurn(orgBinding, reconnect ? 'feishu-org-after-reconnect-cancel' : 'feishu-org-after-connected-cancel');
+    }
+
+    // An invalidated owner cannot cancel, and a fresh owner runtime cannot adopt the old attempt.
+    await cli('connect', storeApp.appId);
+    const ownerBoundaryCancels = count('provider.bind.cancel');
+    runtimeCurrent = false;
+    try {
+      await assert.rejects(cli('cancel'));
+      await shutdownRuntime();
+    } finally {
+      runtimeCurrent = true;
+    }
+    await boot();
+    await until(async () => (await cli('list')).authoritative, readTestLog);
+    assert.deepEqual(await cli('cancel'), { cancelled: false });
+    assert.equal(count('provider.bind.cancel'), ownerBoundaryCancels);
+
     await cli('connect', storeApp.appId);
     await confirm(storeBinding);
+    const endedCancels = count('provider.bind.cancel');
+    assert.deepEqual(await cli('cancel'), { cancelled: false });
+    assert.equal(count('provider.bind.cancel'), endedCancels);
     const status = await cli('list');
     assert.equal(status.authoritative, true);
     assert.equal(status.coverage, 'applications');
@@ -1359,9 +1415,16 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal((await cli('list')).coverage, 'single-binding');
     const cancels = () => feishuFrames.filter(frame => frame.type === 'provider.bind.cancel').length;
     const cancelled = cancels();
+    const connects = feishuConnections;
+    const attempt = pendingFeishu.attemptId;
+    const connected = once(feishuRelay, 'connection');
+    feishuSocket.close(1011);
+    await connected;
+    await until(async () => feishuConnections === connects + 1 && (await cli('list')).authoritative, readTestLog);
     assert.deepEqual(await cli('cancel'), { cancelled: true });
     await until(() => feishuRelay.clients.size === 0, readTestLog);
     assert.equal(cancels(), cancelled + 1);
+    assert.equal(feishuFrames.findLast(frame => frame.type === 'provider.bind.cancel')?.payload.attemptId, attempt);
     await cli('connect', storeApp.appId);
     sendFeishu(makeProviderBindUpdate({
       ...pendingFeishu, replyTo: null, state: 'expired', connectUrl: null, bindCode: null, expiresAt: null,
@@ -1369,6 +1432,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }));
     await until(() => feishuRelay.clients.size === 0, readTestLog);
     assert.equal((await cli('list')).status, 'disabled');
+    assert.deepEqual(await cli('cancel'), { cancelled: false });
+    assert.equal(cancels(), cancelled + 1);
 
     for (const [mode, coverage] of [['single', 'single-binding'], ['store', 'current-app']]) {
       feishuMode = mode;
