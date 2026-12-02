@@ -583,6 +583,7 @@ describe('validateLibraryCandidateLocation', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await fs.promises.rm(tmp, { recursive: true, force: true });
   });
 
@@ -640,5 +641,107 @@ describe('validateLibraryCandidateLocation', () => {
     });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.errorCode).toBe('DISK_FULL');
+  });
+
+  it('探针文件 stat 返回 ino=0n → PATH_INVALID（提示换到本机硬盘）且关闭并删除探针', async () => {
+    const targetDir = path.join(tmp, 'zero-ino-disk');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    let probedPath: string | null = null;
+    let statOptions: unknown;
+    const events: string[] = [];
+
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      const fh = await realOpen(filePath, ...rest);
+      const p = String(filePath);
+      if (path.basename(p).startsWith('.cindy-probe-')) {
+        probedPath = p;
+        const realStat = fh.stat.bind(fh);
+        vi.spyOn(fh, 'stat').mockImplementation((async (opts?: fs.StatOptions) => {
+          events.push('stat');
+          statOptions = opts;
+          if (opts?.bigint) {
+            const st = await realStat({ bigint: true });
+            return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino: 0n });
+          }
+          return realStat(opts);
+        }) as typeof fh.stat);
+        const realClose = fh.close.bind(fh);
+        vi.spyOn(fh, 'close').mockImplementation(async () => {
+          events.push('close');
+          return realClose();
+        });
+      }
+      return fh;
+    });
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (filePath) => {
+      if (probedPath !== null && String(filePath) === probedPath) {
+        events.push('unlink');
+      }
+      return realUnlink(filePath);
+    });
+
+    const res = await validateLibraryCandidateLocation({
+      candidate: targetDir,
+      ghostId: GHOST_ID,
+      deps,
+    });
+    expect(res).toEqual({
+      ok: false,
+      errorCode: 'PATH_INVALID',
+      message: '该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）',
+    });
+    expect(statOptions).toEqual({ bigint: true });
+    expect(probedPath).not.toBeNull();
+    expect(fs.existsSync(probedPath!)).toBe(false);
+    expect(await fs.promises.readdir(targetDir)).toEqual([]);
+    expect(events).toEqual(['stat', 'close', 'unlink']);
+  });
+
+  it('探针文件 stat 失败 → LIBRARY_UNAVAILABLE 且关闭并清理探针', async () => {
+    const targetDir = path.join(tmp, 'stat-fail-disk');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    let probedPath: string | null = null;
+    const events: string[] = [];
+
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      const fh = await realOpen(filePath, ...rest);
+      const p = String(filePath);
+      if (path.basename(p).startsWith('.cindy-probe-')) {
+        probedPath = p;
+        vi.spyOn(fh, 'stat').mockImplementation((async () => {
+          events.push('stat');
+          throw Object.assign(new Error('probe stat EIO'), { code: 'EIO' });
+        }) as typeof fh.stat);
+        const realClose = fh.close.bind(fh);
+        vi.spyOn(fh, 'close').mockImplementation(async () => {
+          events.push('close');
+          return realClose();
+        });
+      }
+      return fh;
+    });
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (filePath) => {
+      if (probedPath !== null && String(filePath) === probedPath) {
+        events.push('unlink');
+      }
+      return realUnlink(filePath);
+    });
+
+    const res = await validateLibraryCandidateLocation({
+      candidate: targetDir,
+      ghostId: GHOST_ID,
+      deps,
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.errorCode).toBe('LIBRARY_UNAVAILABLE');
+      expect(res.message).toContain('probe stat EIO');
+    }
+    expect(probedPath).not.toBeNull();
+    expect(fs.existsSync(probedPath!)).toBe(false);
+    expect(await fs.promises.readdir(targetDir)).toEqual([]);
+    expect(events).toEqual(['stat', 'close', 'unlink']);
   });
 });
