@@ -6,8 +6,10 @@ import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
 
 import { mapJsonPathText, pathTextContext, type ExecutorWorkspace, type PathTextContext } from '../executor/workspace';
 
+const FILE_URL_SCHEMES = new Set(['file', 'xdt-file', 'xdt-audio', 'xdt-image']);
 // 文件链接仍按 Markdown 分隔符与中文标点取路径；其它 URL 的括号、IPv6 方括号等属于地址，不能当成本机路径正文。
-const URL_TEXT = /(?:file|xdt-(?:file|audio|image)):\/\/[^\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]+|[a-z][a-z0-9+.-]*:\/\/[^\s\x60"'<>]+/gi;
+const FILE_URL_BODY = /[^\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]+/y;
+const GENERIC_URL_BODY = /[^\s\x60"'<>]+/y;
 /** Markdown 链接 `[名称](file:///绝对路径)` 与 `[名称](xdt-file:///绝对路径)` 开头；支持前导水平空白。 */
 const MARKDOWN_FILE_LINK_OPEN = /\]\(([ \t]*(?:file:\/\/|xdt-(?:file|image):\/\/\/))/gi;
 const FILE_URL_SCHEME = /^(?:file|xdt-(?:file|audio|image)):\/\//i;
@@ -212,6 +214,44 @@ function localFileUrl(value: string, workspace: ExecutorWorkspace): string {
   return value;
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isUrlSchemeChar(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
+}
+
+/**
+ * 线性时间定位从 `from` 起下一段 `<scheme>://<body>` URL。
+ * 先按字面 `://` 锚定再向左收紧 scheme，避免不含 `://` 的长单行 Base64/标识符
+ * 触发 `[a-z][a-z0-9+.-]*://` 的二次回溯。
+ */
+function nextUrlToken(value: string, from: number): { start: number; end: number } | null {
+  let cursor = from;
+  for (;;) {
+    const sep = value.indexOf('://', cursor);
+    if (sep < 0) return null;
+    let runStart = sep;
+    while (runStart > cursor && isUrlSchemeChar(value.charCodeAt(runStart - 1))) runStart -= 1;
+    let start = runStart;
+    while (start < sep && !isAsciiLetter(value.charCodeAt(start))) start += 1;
+    if (start < sep) {
+      const bodyStart = sep + 3;
+      const scheme = value.slice(start, sep).toLowerCase();
+      if (FILE_URL_SCHEMES.has(scheme)) {
+        FILE_URL_BODY.lastIndex = bodyStart;
+        const body = FILE_URL_BODY.exec(value);
+        if (body) return { start, end: bodyStart + body[0].length };
+      }
+      GENERIC_URL_BODY.lastIndex = bodyStart;
+      const body = GENERIC_URL_BODY.exec(value);
+      if (body) return { start, end: bodyStart + body[0].length };
+    }
+    cursor = sep + 3;
+  }
+}
+
 /** 事件正文与 MCP 文本入参共用的还原；URL、JSON 转义和源码分隔符沿用同一判据。 */
 export function localText(value: string, workspace: ExecutorWorkspace, context: PathTextContext = 'text'): string {
   // 先处理 JSON 字符串，保留 Windows 转义、正文格式和非字符串字节。
@@ -242,12 +282,13 @@ export function localText(value: string, workspace: ExecutorWorkspace, context: 
   // URL 分词会在裸空格处截断路径，Markdown 文件链接先按括号取完整地址；未映射的保持原文。
   value = replaceMarkdownFileLinks(value, workspace);
   // URL 单独解析；HTTP 与媒体仓标识不得被普通路径替换改写。
+  let match = nextUrlToken(value, 0);
+  if (!match) return workspace.mapTextFromAgent(value, context);
   const parts: string[] = [];
   let end = 0;
-  for (const match of value.matchAll(URL_TEXT)) {
-    const start = match.index!;
-    if (start < end) continue;
-    let raw = match[0];
+  while (match) {
+    const { start } = match;
+    let raw = value.slice(start, match.end);
     let mapped = localFileUrl(raw, workspace);
     if (mapped === raw && FILE_URL_SCHEME.test(raw)) {
       const extended = extendDelimitedFileUrl(value, start, raw, workspace);
@@ -258,6 +299,7 @@ export function localText(value: string, workspace: ExecutorWorkspace, context: 
     }
     parts.push(workspace.mapTextFromAgent(value.slice(end, start), context), mapped);
     end = start + raw.length;
+    match = nextUrlToken(value, end);
   }
   parts.push(workspace.mapTextFromAgent(value.slice(end), context));
   return parts.join('');

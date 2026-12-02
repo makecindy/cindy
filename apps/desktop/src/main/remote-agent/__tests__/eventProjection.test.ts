@@ -617,3 +617,82 @@ it('preserves native image bytes and marks source-local paths across the control
   const [output] = await eventsFrom(controller, [input]);
   expect(output.data).toEqual({ ...(input.data as object), pathOrigin: 'remote-agent' });
 });
+
+// 远程文件变更的 diff（或任意长单行 Base64 正文）经 RemoteEventProjection -> localValue -> localText
+// 扫描 URL 时，旧正则 `[a-z][a-z0-9+.-]*://` 会在无 `/` 的长 Base64 上触发 O(n^2) 回溯并卡死主进程。
+// tier：unit（纯内存与临时目录，无真实等待）。
+describe('linear-time URL scanning in remote event projection', () => {
+  it('projects a Codex file_change event with a 100k single-line Base64 diff without quadratic backtracking', async () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, controller } = setup(virtual);
+    const base64Line = Buffer.from(JSON.stringify({
+      items: Array.from({ length: 1700 }, (_, index) => ({ id: index, result: 'tool-history-receipt-' + index })),
+    })).toString('base64');
+    expect(base64Line.length).toBeGreaterThanOrEqual(100_000);
+    expect(base64Line).not.toContain('://');
+
+    const diff = `@@ -0,0 +1,2 @@\n+${base64Line}\n+${virtual}/receipt-note.txt`;
+    const started = performance.now();
+    const output = await eventsFrom(controller, [{
+      type: 'tool_use',
+      source: 'codex',
+      data: {
+        toolUseId: 'fc-large-b64',
+        toolName: 'file_change',
+        input: {
+          changes: [{ kind: { type: 'add' }, path: virtual + '/receipt.txt', diff }],
+        },
+      },
+    }]);
+    const elapsed = performance.now() - started;
+
+    expect(output[0].data).toMatchObject({
+      toolUseId: 'fc-large-b64',
+      input: {
+        changes: [{
+          path: path.join(real, 'receipt.txt'),
+          diff: `@@ -0,0 +1,2 @@\n+${base64Line}\n+${written(path.join(real, 'receipt-note.txt'))}`,
+        }],
+      },
+    });
+    expect(elapsed).toBeLessThan(500);
+  });
+
+  it('keeps URL scheme boundaries and linear scan time when long tokens mix with URLs and file links', async () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, controller } = setup(virtual);
+    const localFile = path.join(real, 'report.txt');
+    const localFileUrl = pathToFileURL(localFile).href;
+    const remoteFile = 'file://' + virtual + '/report.txt';
+    const externalWithVirtual = 'https://example.com' + virtual + '/report.txt';
+    const ipv6Url = 'http://[::1]:8080/a(b)';
+    const longAlpha = 'a'.repeat(100_000);
+    const longDigits = '1'.repeat(100_000);
+    const payload = [
+      `${longAlpha}:// ${longDigits}://`,
+      `(${remoteFile})，123${remoteFile})`,
+      `foo+${remoteFile})`,
+      `FILE://${virtual}/report.txt)file://) file:// `,
+      `://${virtual}/report.txt`,
+      `${remoteFile})${externalWithVirtual} ${ipv6Url}`,
+    ].join('\n');
+
+    const started = performance.now();
+    const output = await eventsFrom(controller, [{
+      type: 'text',
+      source: 'codex',
+      data: { text: payload, isFinal: true },
+    }]);
+    const elapsed = performance.now() - started;
+
+    expect(text(output[0])).toBe([
+      `${longAlpha}:// ${longDigits}://`,
+      `(${localFileUrl})，123${localFileUrl})`,
+      `foo+${remoteFile})`,
+      `${localFileUrl})file://) file:// `,
+      `://${written(localFile)}`,
+      `${localFileUrl})${externalWithVirtual} ${ipv6Url}`,
+    ].join('\n'));
+    expect(elapsed).toBeLessThan(500);
+  });
+});
