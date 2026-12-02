@@ -199,6 +199,10 @@ export interface GhostInstallConsentRequest {
   facts: GhostInstallConsentFacts;
 }
 
+export function validRunningEngineTurnCount(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
 /** 与插件详情页「权限」区同口径：Agent 工具不算权限。 */
 export function ghostConsentPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
   return ghostPermissionItems(manifest).filter((item) => item.kind !== 'tool');

@@ -20,6 +20,7 @@ import {
   ghostInstallConsentOriginSourceText,
   ghostInstallSourceChangedNoticeKey,
   ghostInstallSourceNoticeKey,
+  validRunningEngineTurnCount,
   type GhostInstallConsentRequest,
 } from '../../shared/ghostInstallConsent.js';
 import { deviceName } from '../device-link/deviceName.js';
@@ -103,12 +104,7 @@ export function renderGhostInstallConsentText(
   const source = ghostInstallConsentSourceText(translate, request);
   const lines: string[] = [];
   const targetLines = ghostInstallTargetText(translate, request.target);
-  const runningEngineTurnCount =
-    typeof request.runningEngineTurnCount === 'number' &&
-    Number.isSafeInteger(request.runningEngineTurnCount) &&
-    request.runningEngineTurnCount > 0
-      ? request.runningEngineTurnCount
-      : 0;
+  const runningEngineTurnCount = validRunningEngineTurnCount(request.runningEngineTurnCount);
   if (facts.kind === 'install') {
     lines.push(consentText(translate, 'installMeta', { version: facts.version, source }));
     lines.push(...targetLines);

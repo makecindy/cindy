@@ -20,11 +20,14 @@ import {
   ghostInstallConsentOriginSourceText,
   ghostInstallSourceChangedNoticeKey,
   ghostInstallSourceNoticeKey,
+  validRunningEngineTurnCount,
   type GhostInstallConsentFacts,
   type GhostInstallConsentRequest,
   type GhostInstallConsentRisk,
   type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent';
+
+export { validRunningEngineTurnCount } from '../../shared/ghostInstallConsent';
 
 type Translate = ReturnType<typeof useTranslation>['t'];
 
@@ -276,10 +279,6 @@ function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInsta
       ) : null}
     </section>
   );
-}
-
-export function validRunningEngineTurnCount(value: unknown): number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
 export function GhostInstallConsentContent({ facts, origin, communityMarket, capabilityOnly = false, replacement = false, sourceChanged = false, originSourceChanged = false, originSource, runningEngineTurnCount }: {
