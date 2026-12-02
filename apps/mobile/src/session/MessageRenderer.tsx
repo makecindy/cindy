@@ -2098,12 +2098,22 @@ export function MessageRenderer({
       replyBaselineContentHeightRef.current = { key: reply.key, height: contentHeight };
     }
     const replyGrowthDeltaPx = Math.max(0, contentHeight - replyBaselineContentHeightRef.current.height);
+    const topOverlayInset = typeof topOverlayHeightRef !== 'undefined' && typeof topOverlayHeightRef.current === 'number' && Number.isFinite(topOverlayHeightRef.current)
+      ? Math.max(0, topOverlayHeightRef.current)
+      : (typeof topOverlayHeight === 'number' && Number.isFinite(topOverlayHeight) ? Math.max(0, topOverlayHeight) : 0);
+    const bottomOverlayInset = typeof listBottomPaddingRef !== 'undefined' && typeof listBottomPaddingRef.current === 'number' && Number.isFinite(listBottomPaddingRef.current) && listBottomPaddingRef.current > 0
+      ? listBottomPaddingRef.current
+      : (typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
+        ? Math.max(0, bottomOverlayHeightRef.current)
+        : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0));
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       contentHeight,
       replyGrowthDeltaPx,
+      topInsetPx: topOverlayInset,
+      bottomInsetPx: bottomOverlayInset,
     });
     const decision = evaluateMobileTurnTopAnchor({
       replyKey: reply.key,
@@ -2121,7 +2131,11 @@ export function MessageRenderer({
       setIsAwayFromBottom(true);
       tailFollowerRef.current?.reset();
       if (decision.targetIndex !== null) {
-        scrollToIndexProgrammatically(decision.targetIndex, 0, DEFAULT_TURN_TOP_PADDING_PX);
+        scrollToIndexProgrammatically(
+          decision.targetIndex,
+          0,
+          topOverlayInset + DEFAULT_TURN_TOP_PADDING_PX,
+        );
       }
       return 'anchor-reply-top';
     }

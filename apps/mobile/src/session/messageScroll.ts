@@ -454,18 +454,25 @@ export function doesMobileReplyOverflowViewport(input: {
   viewportHeight: number;
   contentHeight: number;
   replyGrowthDeltaPx?: number;
+  topInsetPx?: number;
+  bottomInsetPx?: number;
 }): boolean {
-  if (input.viewportHeight <= 0 || input.contentHeight <= input.viewportHeight) {
+  const topInset = typeof input.topInsetPx === 'number' && Number.isFinite(input.topInsetPx) ? Math.max(0, input.topInsetPx) : 0;
+  const bottomInset = typeof input.bottomInsetPx === 'number' && Number.isFinite(input.bottomInsetPx) ? Math.max(0, input.bottomInsetPx) : 0;
+  const unobscuredHeight = Math.max(0, input.viewportHeight - topInset - bottomInset);
+
+  if (input.viewportHeight <= 0 || input.contentHeight <= input.viewportHeight || unobscuredHeight <= 0) {
     return false;
   }
+  const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
   if (
     typeof input.replyGrowthDeltaPx === 'number'
     && Number.isFinite(input.replyGrowthDeltaPx)
-    && input.replyGrowthDeltaPx > Math.max(240, input.viewportHeight - 80)
+    && input.replyGrowthDeltaPx > threshold
   ) {
     return true;
   }
   const estimatedLines = Math.max(input.lineCount, Math.ceil(input.textLength / 22));
   const estimatedHeight = estimatedLines * 22;
-  return estimatedHeight > input.viewportHeight - 80;
+  return estimatedHeight > threshold;
 }
