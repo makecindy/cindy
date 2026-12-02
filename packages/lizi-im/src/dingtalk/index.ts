@@ -379,8 +379,13 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     if (output.terminal === "done" && hasSupportedMarkdown(text)) {
       // Keep unsent image references visible without embedding them. Native
       // images use the guarded upload path above.
-      for (const chunk of chunkMarkdownText(text.replace(/!\[/g, "!\\["))) {
-        await api.sendMarkdown(target, chunk);
+      const chunks = chunkMarkdownText(text.replace(/!\[/g, "!\\["));
+      if (chunks) {
+        for (const chunk of chunks) await api.sendMarkdown(target, chunk);
+      } else {
+        // Pathological delimiter nesting cannot fit its balancing markers in
+        // one message. Preserve the reply through the existing text transport.
+        await this.sendText(output.userId, text);
       }
     } else {
       await this.sendText(output.userId, text);
@@ -972,8 +977,21 @@ interface MarkdownChunkSpan {
   atomic: boolean;
 }
 
-function chunkMarkdownText(text: string): string[] {
+function chunkMarkdownText(text: string): string[] | null {
   const { links, formatting } = findMarkdownChunkSpans(text);
+  const delimiterRuns: Array<{ start: number; end: number }> = [];
+  const delimiters = formatting.flatMap((span) => [
+    { start: span.start, end: span.start + span.opening.length },
+    { start: span.end - span.closing.length, end: span.end },
+  ]).sort((left, right) => left.start - right.start);
+  for (const delimiter of delimiters) {
+    const previous = delimiterRuns[delimiterRuns.length - 1];
+    if (previous && previous.end >= delimiter.start) {
+      previous.end = Math.max(previous.end, delimiter.end);
+    } else {
+      delimiterRuns.push({ ...delimiter });
+    }
+  }
   const chunks: string[] = [];
   let activeFormatting: MarkdownChunkSpan[] = [];
   let start = 0;
@@ -995,7 +1013,7 @@ function chunkMarkdownText(text: string): string[] {
       splitAt = start + maxSourceLength;
     }
 
-    splitAt = safeMarkdownChunkBoundary(splitAt, start, text, links, formatting);
+    splitAt = safeMarkdownChunkBoundary(splitAt, start, text, links, formatting, delimiterRuns);
     let chunkFormatting: MarkdownChunkSpan[] = [];
     let reopening = "";
     let closing = "";
@@ -1023,6 +1041,7 @@ function chunkMarkdownText(text: string): string[] {
         text,
         links,
         formatting,
+        delimiterRuns,
         true,
       );
       if (nextSplitAt >= splitAt) break;
@@ -1037,6 +1056,7 @@ function chunkMarkdownText(text: string): string[] {
         text,
         links,
         formatting,
+        delimiterRuns,
       );
       chunkFormatting = formatting.filter(
         (span) => span.start < splitAt && span.end > start,
@@ -1053,7 +1073,9 @@ function chunkMarkdownText(text: string): string[] {
         .join("");
     }
 
-    chunks.push(formatMarkdownChunk(text.slice(start, splitAt), reopening, closing));
+    const chunk = formatMarkdownChunk(text.slice(start, splitAt), reopening, closing);
+    if (splitAt <= start || chunk.length > OUTBOUND_CHUNK_SIZE) return null;
+    chunks.push(chunk);
     activeFormatting = chunkFormatting.filter((span) => span.end > splitAt);
     start = splitAt;
   }
@@ -1062,7 +1084,9 @@ function chunkMarkdownText(text: string): string[] {
       .sort((left, right) => left.start - right.start)
       .map((span) => span.opening)
       .join("");
-    chunks.push(formatMarkdownChunk(text.slice(start), reopening, ""));
+    const chunk = formatMarkdownChunk(text.slice(start), reopening, "");
+    if (chunk.length > OUTBOUND_CHUNK_SIZE) return null;
+    chunks.push(chunk);
   }
   return chunks;
 }
@@ -1099,25 +1123,16 @@ function safeMarkdownChunkBoundary(
   text: string,
   links: MarkdownChunkSpan[],
   formatting: MarkdownChunkSpan[],
+  delimiterRuns: Array<{ start: number; end: number }>,
   preferBeforeDelimiter = false,
 ): number {
   let result = boundary;
   const maxAdjustments = links.length + formatting.length + 4;
   for (let attempts = 0; attempts < maxAdjustments; attempts += 1) {
-    const marker = text[result];
-    if ((marker === "*" || marker === "_") && text[result - 1] === marker) {
-      let runStart = result - 1;
-      while (runStart > 0 && text[runStart - 1] === marker) runStart -= 1;
-      let runEnd = result;
-      while (text[runEnd] === marker) runEnd += 1;
-      const isFormattingRun = formatting.some((span) =>
-        (span.start >= runStart && span.start < runEnd) ||
-        (span.end > runStart && span.end <= runEnd),
-      );
-      if (isFormattingRun) {
-        result = runStart > chunkStart ? runStart : runEnd;
-        continue;
-      }
+    const run = delimiterRuns.find((span) => span.start < result && result < span.end);
+    if (run) {
+      result = run.start > chunkStart ? run.start : run.end;
+      continue;
     }
     const link = links.find((span) => span.start < result && result < span.end);
     if (link) {

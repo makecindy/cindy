@@ -285,17 +285,39 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["*", "_"])("bounds long literal %s runs in Markdown replies", async (marker) => {
+  it.each([
+    ["*", ""], ["_", ""], ["*", "x**"], ["_", "x__"],
+  ])("bounds long literal %s runs with suffix %s in Markdown replies", async (marker, suffix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
-    const text = `# title\n${marker.repeat(4000)}`;
+    const text = `# title\n${marker.repeat(4000)}${suffix}`;
     try {
       await im.init();
       await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
       const chunks = fetcher.mock.calls
         .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
         .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("")).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("uses bounded text messages when delimiter nesting cannot fit a Markdown message", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `${"*".repeat(4000)}x${"*".repeat(4000)}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleText")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).content as string);
       expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
       expect(chunks.join("")).toBe(text);
     } finally {
