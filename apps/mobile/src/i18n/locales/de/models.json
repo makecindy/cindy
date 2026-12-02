@@ -142,6 +142,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "In dieser Route deaktiviert",
+      "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
+      "limited": "Kontingent aufgebraucht",
+      "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
+      "noVision": "Die Nachricht enthält Bilder, und diese Quelle kann keine Bilder sehen",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
       "expiring": "Nach Kontingent an erster Stelle",
       "order": "Die erste verfügbare Quelle",

@@ -17654,6 +17654,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       return { ok: true, images };
     },
+    hasSavedModelChoice: async (sessionId) => !!(await modelChoiceStore.read(sessionId)),
     applyPendingAgentSwitch: (sessionId) =>
       applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
     hasPendingAgentSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
@@ -19253,6 +19254,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         readBotProfileModelGroup: readBotProfileModelGroupSelection,
         evaluateTurnRouting: evaluateDesktopModelGroupBeforeSend,
         readDeferredChoice: modelChoiceStore.read,
+        clearDeferredChoice: modelChoiceStore.clear,
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
           await modelChoiceStore.write(sid, { kind: 'applied', binding: commit.binding }, commit.expected);

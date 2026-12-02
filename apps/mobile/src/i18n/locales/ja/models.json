@@ -142,6 +142,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "このルートではオフ",
+      "unavailable": "未接続、またはこのモデルは今選べません",
+      "limited": "クォータを使い切りました",
+      "tight": "5 時間のクォータがほぼ上限のため、今は使いません",
+      "noVision": "メッセージに画像があり、このソースは画像を扱えません",
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
       "expiring": "クォータの順で先頭",
       "order": "利用できる先頭のソース",

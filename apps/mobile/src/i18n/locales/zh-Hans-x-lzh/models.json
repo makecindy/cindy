@@ -142,6 +142,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "已于此路停用",
+      "unavailable": "未连线，或此模型今不可择",
+      "limited": "限额已尽",
+      "tight": "五小时限额将满，姑不用",
+      "noVision": "讯中有图，彼不能观图",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
       "expiring": "依限额居首",
       "order": "居首之可用者",

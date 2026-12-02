@@ -142,6 +142,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "已在這個路由裡停用",
+      "unavailable": "沒有連線，或這個模型現在不可選",
+      "limited": "配額用完了",
+      "tight": "5 小時配額快滿了，先不用",
+      "noVision": "訊息裡有圖片，它看不了圖",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
       "expiring": "按配額排在最前",
       "order": "排在最前面的可用來源",

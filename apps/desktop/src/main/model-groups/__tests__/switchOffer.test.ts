@@ -934,6 +934,34 @@ describe('model group session bindings', () => {
     },
   );
 
+  // Unit, #14225: a deleted choice wedged the original queue head; an existing route
+  // with no usable source must still block it and identify that route.
+  it.each(['missing', 'unavailable'] as const)('handles a saved route resolving to %s', async outcome => {
+    const store = testModelChoiceStore(() => 'owner');
+    const id = 'saved-route';
+    const selection = { type: 'route', id: 'old' } as const;
+    await store.write(id, { kind: 'route', selection, options: {} });
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: outcome === 'missing' ? [] : [{
+        ...route('order'), id: selection.id, name: 'My route', candidates: [{ ...CANDIDATES[0], off: true }],
+      }] }),
+      views: async () => [], agents: () => ['pi'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+    });
+    const send = runModelGroupBeforeSend({
+      readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
+      resolveDeferredSelection: request => resolver.resolve(request),
+      applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
+    }, id);
+    if (outcome === 'missing') {
+      await expect(send).resolves.toEqual({ switched: false });
+      expect(await store.read(id)).toBeNull();
+    } else {
+      await expect(send).rejects.toThrow(/My route.*off/);
+      expect((await store.read(id))?.choice.kind).toBe('route');
+    }
+  });
+
   // #13658 review (unit): the task row has only the base route, but recovery needs
   // to recognize the binding and preserve the suffix when the provider has several accounts.
   it('keeps the selected account when matching an ordinary task for recovery', async () => {

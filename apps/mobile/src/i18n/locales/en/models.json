@@ -142,6 +142,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Off in this route",
+      "unavailable": "Not connected, or this model cannot be selected now",
+      "limited": "Out of quota",
+      "tight": "Its 5-hour quota is almost full, so it is skipped for now",
+      "noVision": "The message has images and it cannot see images",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
       "expiring": "First by quota",
       "order": "The first available source",

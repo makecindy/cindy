@@ -147,6 +147,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Désactivée dans cette route",
+      "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
+      "limited": "Quota épuisé",
+      "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
+      "noVision": "Le message contient des images et cette source ne peut pas les voir",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
       "expiring": "Première selon le quota",
       "order": "La première source disponible",
