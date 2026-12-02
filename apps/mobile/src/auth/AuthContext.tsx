@@ -1798,14 +1798,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!initialized) return;
     if (!user?.id) { void clearTapdbUser(); return; }
-    const bind = () => { void setTapdbUser(user.tapdbChargeAlias, user.tapdbUsageAlias); };
+    const bind = () => { void setTapdbUser(user.tapdbUsageAlias); };
     if (AppState.currentState === 'active') bind();
     else void clearTapdbUser();
     const foreground = AppState.addEventListener('change', state => {
       if (state === 'active') bind();
     });
     return () => foreground.remove();
-  }, [initialized, user?.id, user?.tapdbChargeAlias, user?.tapdbUsageAlias]);
+  }, [initialized, user?.id, user?.tapdbUsageAlias]);
 
   useEffect(() => {
     if (!initialized) return;

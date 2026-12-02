@@ -128,20 +128,31 @@ describe('header/home shared navigation', () => {
     h.set.mockClear();
     await render();
     expect(result.showCollapsedTeammateAvatars).toBe(true);
+    expect(result.teammatesViewMode).toBe('list');
     expect(result.teammatesCollapsed).toBe(true);
     expect(h.set).not.toHaveBeenCalled();
     expect(await readHomeNavigationPreferences(result.owner)).toEqual({ teammatesCollapsed: true });
+    await act(async () => result.setTeammatesViewMode('icons'));
+    expect(result.teammatesViewMode).toBe('icons');
     await act(async () => result.setShowCollapsedTeammateAvatars(false));
     expect(result.teammatesCollapsed).toBe(true);
     await act(async () => root!.unmount()); root = undefined;
-    await render(); expect(result.showCollapsedTeammateAvatars).toBe(false);
+    await render();
+    expect(result.showCollapsedTeammateAvatars).toBe(false);
+    expect(result.teammatesViewMode).toBe('icons');
     h.user = { ...h.user, id: 'avatar-other-account' }; await render();
     expect(result.showCollapsedTeammateAvatars).toBe(true);
+    expect(result.teammatesViewMode).toBe('list');
     expect(result.teammatesCollapsed).toBe(false);
     expect(await readHomeNavigationPreferences(result.owner)).toEqual({});
     h.user = originalUser; await render();
     expect(result.showCollapsedTeammateAvatars).toBe(false);
-    expect(await readHomeNavigationPreferences(result.owner)).toEqual({ teammatesCollapsed: true, showCollapsedTeammateAvatars: false });
+    expect(result.teammatesViewMode).toBe('icons');
+    expect(await readHomeNavigationPreferences(result.owner)).toEqual({
+      teammatesCollapsed: true,
+      teammatesViewMode: 'icons',
+      showCollapsedTeammateAvatars: false,
+    });
     await act(async () => result.setShowCollapsedTeammateAvatars(true));
     expect(result.showCollapsedTeammateAvatars).toBe(true);
     expect(result.teammatesCollapsed).toBe(true);

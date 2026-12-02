@@ -15,6 +15,7 @@ import type { ComposerNativeRowProps } from "./ComposerNativeRow";
 export function ComposerNativeRow({
   leading,
   accessory,
+  quickMenu,
   optionsIcon,
   selectionIcon,
   title,
@@ -78,6 +79,7 @@ export function ComposerNativeRow({
             : null}
         </HStack>
       </Button>
+      {quickMenu}
       {onOptions ? (
         <Button
           onPress={onOptions}

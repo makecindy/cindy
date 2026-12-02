@@ -125,6 +125,7 @@ import {
   isReceivedSharesReady,
   getReceivedSharesSnapshot,
   leaveProviderShare,
+  notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
   refreshReceivedShares,
@@ -150,6 +151,7 @@ import {
   applyLocalRequestDecision,
   clearProviderShareRequestQuiet,
   ensureProviderSharePeerKnown,
+  getProviderShareHostCompleteSnapshot,
   getProviderShareHostSnapshot,
   getProviderShareQuietRequestIds,
   getProviderShareWatchedRequests,
@@ -632,6 +634,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   startProviderShareGuest({
     catalogChanged(deviceId) {
       emit(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed', payload: {} });
+      notifyReceivedShareCatalogChanged(deviceId);
       notifyControlledModelCatalogChanged();
     },
     changed(received, changed) {
@@ -1226,8 +1229,46 @@ function insightsFailureCode(error: { code: unknown; message?: string }): IpcErr
     : 'DEVICE_LINK_UNAVAILABLE';
 }
 
-async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined): Promise<unknown> {
+function requireCompleteProviderShareSnapshot() {
+  const shares = getProviderShareHostCompleteSnapshot();
+  if (!shares) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share authority unavailable');
+  return shares;
+}
+
+/** Persist a member setting only for the same completely confirmed incarnation. */
+function captureProviderShareMemberWrite(memberId: string, providerId?: string): () => void {
+  const read = () => {
+    for (const share of requireCompleteProviderShareSnapshot()) {
+      if (providerId !== undefined && share.providerId !== providerId) continue;
+      const member = share.members.find(item => item.memberId === memberId);
+      if (member) return { share, member };
+    }
+    throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
+  };
+  const { share: original, member } = read();
+  const identity = { shareId: original.shareId, providerId: original.providerId, hostDeviceId: original.hostDeviceId, joinedAt: member.joinedAt };
+  return () => {
+    const share = requireCompleteProviderShareSnapshot().find(row => row.shareId === identity.shareId);
+    const current = share?.members.find(row => row.memberId === memberId);
+    if (!share || !current) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
+    if (share.providerId !== identity.providerId || share.hostDeviceId !== identity.hostDeviceId || current.joinedAt !== identity.joinedAt) {
+      throwIpcError('PRECONDITION_FAILED', 'Provider share membership changed');
+    }
+  };
+}
+
+async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined, membershipFresh = false): Promise<unknown> {
   assertCurrent();
+  if (command.action === 'approve' || command.action === 'reject' || command.action === 'set-member') {
+    requireRunning();
+    if (!membershipFresh) {
+      const assertOwner = captureProviderManagementScope();
+      await refreshProviderShareHost('management');
+      assertOwner();
+      assertCurrent();
+    }
+    requireCompleteProviderShareSnapshot();
+  }
   switch (command.action) {
     case 'get-fast-policy':
     case 'set-fast-policy': {
@@ -1260,11 +1301,13 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'get-model-access':
     case 'set-model-access': {
       const assertOwner = captureProviderManagementScope();
-      const assertScope = () => { assertCurrent(); assertOwner(); };
+      let assertMember: () => void = () => undefined;
+      const assertScope = () => { assertCurrent(); assertOwner(); assertMember(); };
       if (command.memberId) {
         requireRunning();
         await refreshProviderShareHost('management');
         assertScope();
+        if (command.action === 'set-model-access') assertMember = captureProviderShareMemberWrite(command.memberId, command.providerId);
         const found = getProviderShareHostSnapshot().some((share) => share.providerId === command.providerId
           && share.members.some((member) => member.memberId === command.memberId));
         if (!found) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
@@ -1429,7 +1472,7 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       requireRunning();
       const result = await providerShareApi.setMember(command.memberId, command.status);
       assertCurrent();
-      applyLocalMemberChange(command.memberId, result.status);
+      applyLocalMemberChange(command.memberId, result.status, result.authorityCommit);
       void refreshProviderShareHost('member');
       return { ok: true };
     }
@@ -1440,9 +1483,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       await refreshProviderShareHost('management');
       assertCurrent();
       assertOwner();
-      const member = getProviderShareHostSnapshot().some((share) => share.members.some((item) => item.memberId === command.memberId));
-      if (!member) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
-      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); });
+      const assertMember = captureProviderShareMemberWrite(command.memberId);
+      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); assertMember(); });
       emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
       return { ok: true };
     }
@@ -1523,6 +1565,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
     requireRunning();
     await refreshProviderShareHost('management');
     assertCurrent();
+    requireCompleteProviderShareSnapshot();
     const shares = getProviderShareHostSnapshot();
     const found = command.action === 'set-member'
       ? shares.some((share) => share.members.some((member) => member.memberId === command.memberId))
@@ -1540,7 +1583,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
   // A committed server mutation must finish owner-local revocation/cleanup even
   // if the caller stops while REST is in flight. Its result is still withheld.
   const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member';
-  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent);
+  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
   assertCurrent();
   if (command.action === 'owned') {
     const { ready, shares, includeUsage } = result as ProviderShareOwnerState;
