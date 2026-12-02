@@ -10,7 +10,7 @@
 
 升级必须保留原有未移除关联的可见性。0144 将这些 `legacy` 关系恢复为 `explicit`，缺少来源时记为 `upgrade`；保留 ID、固定、排序、手动标记和时间。历史补扫使用新的完成标记，覆盖自动提取停用期间遗漏的消息；外部编程工具导入消息也走同一提取语义。清空、回退及用户或助手正文更新（含普通插件改写）按仍可见消息重算自动关联，保留手动关联。移除优先：普通 attach、再次提及、补扫和迁移都不能复活已移除项，必须显式 restore。固定最多三条，工具列表不受顶栏数量限制。
 
-关联沿 `session_pr_refs` 原表和 `managePrRefs` 的单任务写队列执行，保留原 ID、排序和时间。实时提取、导入、历史补扫和重算均在队列内读取实际落库且仍可见的消息，并复用 `messageToCamel` 的公开内容投影；MCP App 的私有输入、结构化结果与元数据不参与普通关联提取，导入事务跳过的行也不得形成关联。带 `[UI_ACTION_TRIGGER]` 前缀（裸文本或 `{text}` 包裹）或 `autoResume=true` 的隐藏用户行不算可见提及，其中复制的续跑摘要不能创建或保留 PR 关联。来源由宿主记录 UI、调用任务或同账号远程入口，模型不能提供来源字段。账号切换时在途写操作不得跨账号生效。手动管理所需的 GitHub 校验在任务 PR 写锁外执行，返回后重新入锁读取并核验当前任务及关联；网络等待不得经助手终态校正阻塞所有任务共用的消息持久化队列。
+关联沿 `session_pr_refs` 原表和 `managePrRefs` 的单任务写队列执行，保留原 ID、排序和时间。实时提取、导入、历史补扫和重算均在队列内读取实际落库且仍可见的消息，并复用 `messageToCamel` 的公开内容投影；MCP App 的私有输入、结构化结果与元数据不参与普通关联提取，导入事务跳过的行也不得形成关联。带 `[UI_ACTION_TRIGGER]` 前缀（裸文本或 `{text}` 包裹）或 `autoResume=true` 的隐藏用户行不算可见提及，其中复制的续跑摘要不能创建或保留 PR 关联。关联来源由宿主记录，涵盖界面、Agent 任务、插件实例和同账号远程入口。插件写入在目标电脑保存宿主核验的 `plugin:<id>`，来源字段由宿主控制。账号切换时在途写操作不得跨账号生效。手动管理所需的 GitHub 校验在任务 PR 写锁外执行，返回后重新入锁读取并核验当前任务及关联；网络等待不得经助手终态校正阻塞所有任务共用的消息持久化队列。
 
 ## 公共入口
 
@@ -23,11 +23,22 @@
 | `get_pr_status` | 状态、当前 head 的 CI 汇总、评审汇总、采集时间、版本、来源电脑和完整性 |
 | `get_pr_changes` | 首次建立基线，后续按独立游标读取观察到的提交、生命周期、CI、评论、评审和线程变化 |
 | `get_pr_details` | `checks / threads / comments / reviews / rules`，可筛条目、分页、明确刷新 |
-| `manage_session_prs` | `list / attach / detach / restore / pin / unpin / reorder`；省略任务标识使用宿主绑定的当前任务 |
+| `find_pr_sessions` | 按 PR 查找目标电脑上的有效任务关联，返回标题、状态和任务链接 |
+| `manage_session_prs` | `list / attach / detach / restore / pin / unpin / reorder`。插件须显式提供 `session_id`，Agent 可以省略以使用当前任务 |
 
 PR 选择器只能是完整 GitHub PR URL，或 `{repo:"owner/repo",number:123}`。不接受裸编号，不根据工作目录、最近搜索结果或任务关联推断 PR。查当前任务的 PR，先 list，再选择查询对象。
 
 脚本宿主的 `github.get_pr_status / github.get_pr_changes / github.get_pr_details` 需要 `github.read` 能力，复用同一个运行时入口。脚本只读取执行电脑的 GitHub 身份；MCP 可以显式选择同账号电脑。工具不返回凭证。
+
+Desktop 插件声明 `agent.hostTools: ["github"]`，在启用且整包安装批准有效后，可通过
+`cindy.host.call` 与 Agent 共用这五个工具。省略 `device` 使用本机，可显式选择同账号已连接电脑。
+PR 读取与反查无需当前任务。需要管理另一台电脑的关联时，也可把 `deviceId::sessionId` 用作任务标识。
+
+反查直接读取目标电脑的 owner 任务库，使用规范化的 GitHub 仓库和 PR 编号查询未移除的有效关联。
+返回当前普通任务列表范围内的任务，包括归档任务。隐藏、已删除和仅在本机可见的远端草稿不出现在结果中。
+响应为 `source_device` 及 `sessions[]`，每条含 `session_id`、`title`、`status` 和带源电脑的 `sessionUrl`。
+远程任务 ID 带设备前缀。每页默认 50 条、最多 100 条，`has_more` 为真时以 `next_cursor` 作为同一 PR、同一电脑的 `after`。
+零结果是正常成功。查找不调用 GitHub，也不会创建关联或启动跟进。
 
 ## 缓存与完整性
 
@@ -97,6 +108,10 @@ PR 选择器只能是完整 GitHub PR URL，或 `{repo:"owner/repo",number:123}`
 
 `git-context:github-read` 是同账号公共入口，以 `github-read-v1` 能力协商。旧电脑未声明能力时明确返回不支持；原 PR 链接和旧关联状态接口仍可用。共享任务访客不获得这个任意 PR 读取/管理入口，旧 `pr-status` 远程关联过滤保持原边界。
 
+仅支持原方法的电脑收到反查或带来源的插件关联写入时会拒绝新方法，调用方收到
+`GITHUB_READ_UNSUPPORTED`。插件写入不会降级到会丢失来源的旧方法，也不会改在本机执行。
+Agent 调用原有方法和插件的任务关联列表继续使用原协议。Node Host 当前未装配这组工具。
+
 迁移只追加，不改写已发布的历史 migration，也不删除历史引用。0144 同时覆盖直接从旧版升级和已执行 0141–0143 的数据库：只恢复当时仍未移除的旧关联，不创建自动跟进；再次启动不会重新恢复用户后来移除的关联。共享 GitHub 查询 API 保持只读；自动关联恢复在消息持久化层，旧版和新版控制端共用宿主的提取、回填及状态投影。旧客户端缺少来源/CI 字段时保留旧展示兼容，不能推断未知 CI 通过。
 
 ## 回归重点
@@ -107,6 +122,9 @@ PR 状态变化只触发引用该 PR 的定时任务、首见不触发、失败�
 GitHub 登录框或回报 ready（`ghostWorkdirGate.test.ts`、`githubSetupIpc.test.ts`）。
 
 真实工具发现和调用、读无关联副作用；明确管理及移除优先；非空旧库升级并再次启动；可见消息写入、导入与历史补扫自动关联，清空、rewind 与正文编辑按可见历史重算并保护手动关联；隐藏续跑指令和私有卡片数据不关联；显式关联可添加，已移除关系只允许显式 restore；head 不匹配和分页失败显式未知；多读取者、重启、游标过期；账号切换与在途失效；固定批次重试、消息持久化后回执；同账号远程与共享任务权限；iOS/Android 历史引用恢复。
+
+整包授权与显式目标见 `hostToolSlot.test.ts` 和 `lizi_xdtHelperMcpServer.test.ts`。
+在途撤权、跨电脑来源、任务反查与旧端回执见 `sessionPrManagement.test.ts`。
 
 ## GitLab MR 的界面状态与关联
 
@@ -127,6 +145,7 @@ provider / host / owner / repo / number。不同 GitLab 实例上的同名项目
 重定向不得跨 origin 或降级 HTTP。没有令牌不请求 API；插件令牌被 401 拒绝时只暂停插件这一路 30 秒，不影响 glab，
 glab 被 401 拒绝视为未登录。两边都没有时分别提示安装或登录 glab（同时说明可在 GitLab 插件里添加该实例）；令牌及 CLI
 stdout 不写日志，不返回客户端。
+上述缺失／未登录提示只留在 MR 浮窗内按需展示，不升格为侧边栏全局环境健康提醒，避免未配置或非标准 v4 的自建域名持续告警；仅当已配置的插件连接或本机 glab 凭证被主机 401 拒绝（失效）时，才在本地标记 `authExpired` 并上报环境健康提醒（远端查询结果剥离该字段）。
 窗口恢复焦点时只清除 glab 令牌负缓存和 GitLab 认证失败结果，保留成功缓存与在途
 请求；终端登录后无需额外刷新按钮。
 远程、SSH 和只读任务不展示本机登录引导；GitLab 不使用 GitHub 安装登录窗口。

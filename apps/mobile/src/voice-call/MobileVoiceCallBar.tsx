@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, AppState, Easing, Pressable, StyleSheet, View } from 'react-native';
 import {
   CircleAlert,
   FileText,
@@ -38,9 +38,21 @@ import {
 const BAR_WEIGHTS = [0.45, 0.78, 1.0, 0.72, 0.42] as const;
 const BAR_MIN_HEIGHT = 4;
 const BAR_MAX_HEIGHT = 18;
+const BAR_MIN_SCALE = BAR_MIN_HEIGHT / BAR_MAX_HEIGHT;
 const CONTROL_BUTTON_SIZE = 36;
 const WAVEFORM_BAR_WIDTH = 3;
 const STATUS_DOT_SIZE = 8;
+
+function useIsAppActive(): boolean {
+  const [active, setActive] = useState(() => AppState.currentState === 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      setActive(next === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+  return active;
+}
 
 type Props = {
   mode: 'inline' | 'floating';
@@ -140,15 +152,17 @@ function VoiceLevelBars({
   level,
   muted,
   reconnecting,
+  active,
 }: {
   phase: MobileVoiceCallPhase;
   level: number;
   muted: boolean;
   reconnecting: boolean;
+  active: boolean;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const anims = useRef(BAR_WEIGHTS.map(() => new Animated.Value(BAR_MIN_HEIGHT))).current;
+  const anims = useRef(BAR_WEIGHTS.map(() => new Animated.Value(BAR_MIN_SCALE))).current;
 
   const barColor = useMemo(() => {
     if (phase === 'error') return colors.statusError;
@@ -160,6 +174,13 @@ function VoiceLevelBars({
   }, [colors, phase, muted, reconnecting]);
 
   useEffect(() => {
+    // Pause waveform animations while the phone screen is locked/backgrounded (e.g. CarPlay
+    // audio background mode) and always use transform scaleY with useNativeDriver: true so
+    // animations never trigger JS-driven Fabric setNativeProps / ShadowTree commits.
+    if (!active) {
+      anims.forEach((val) => val.stopAnimation());
+      return undefined;
+    }
     const isAnimatedIdle =
       reconnecting || phase === 'connecting' || phase === 'microphone' || phase === 'thinking' || phase === 'preparing';
     if (isAnimatedIdle) {
@@ -167,16 +188,16 @@ function VoiceLevelBars({
         Animated.loop(
           Animated.sequence([
             Animated.timing(val, {
-              toValue: BAR_MIN_HEIGHT + 8 * BAR_WEIGHTS[idx]!,
+              toValue: (BAR_MIN_HEIGHT + 8 * BAR_WEIGHTS[idx]!) / BAR_MAX_HEIGHT,
               duration: motionDuration.enter + idx * 45,
               easing: Easing.inOut(Easing.ease),
-              useNativeDriver: false,
+              useNativeDriver: true,
             }),
             Animated.timing(val, {
-              toValue: BAR_MIN_HEIGHT,
+              toValue: BAR_MIN_SCALE,
               duration: motionDuration.enter + idx * 45,
               easing: Easing.inOut(Easing.ease),
-              useNativeDriver: false,
+              useNativeDriver: true,
             }),
           ]),
         ),
@@ -191,25 +212,26 @@ function VoiceLevelBars({
       ? 0
       : Math.max(0.08, Math.min(1, level));
     anims.forEach((val, idx) => {
-      const targetHeight =
-        BAR_MIN_HEIGHT + (BAR_MAX_HEIGHT - BAR_MIN_HEIGHT) * clamped * BAR_WEIGHTS[idx]!;
+      const targetScale =
+        (BAR_MIN_HEIGHT + (BAR_MAX_HEIGHT - BAR_MIN_HEIGHT) * clamped * BAR_WEIGHTS[idx]!) /
+        BAR_MAX_HEIGHT;
       Animated.timing(val, {
-        toValue: targetHeight,
+        toValue: targetScale,
         duration: motionDuration.instant,
-        useNativeDriver: false,
+        useNativeDriver: true,
       }).start();
     });
     return undefined;
-  }, [anims, level, muted, phase, reconnecting]);
+  }, [active, anims, level, muted, phase, reconnecting]);
 
   return (
     <View style={styles.waveform} accessible={false}>
-      {anims.map((height, idx) => (
+      {anims.map((scaleY, idx) => (
         <Animated.View
           key={idx}
           style={[
             styles.waveBar,
-            { height, backgroundColor: barColor },
+            { backgroundColor: barColor, transform: [{ scaleY }] },
           ]}
         />
       ))}
@@ -222,6 +244,7 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { target, snapshot, startedAtMs } = useMobileVoiceCallState();
+  const appActive = useIsAppActive();
 
   const isLive =
     snapshot.phase === 'listening' ||
@@ -231,7 +254,7 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
     snapshot.phase === 'connecting' ||
     snapshot.phase === 'microphone';
 
-  const durationSeconds = useCallDurationSeconds(startedAtMs, isLive);
+  const durationSeconds = useCallDurationSeconds(startedAtMs, isLive && appActive);
 
   if (!target || snapshot.phase === 'idle') return null;
 
@@ -403,6 +426,7 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
               level={snapshot.level}
               muted={snapshot.muted}
               reconnecting={Boolean(snapshot.reconnecting)}
+              active={appActive}
             />
             <View style={styles.textColumn}>
               <View style={styles.titleLine}>
@@ -629,6 +653,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     waveBar: {
       borderRadius: radius.pill,
+      height: BAR_MAX_HEIGHT,
       width: WAVEFORM_BAR_WIDTH,
     },
     textColumn: {

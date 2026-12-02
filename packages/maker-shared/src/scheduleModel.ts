@@ -5,7 +5,7 @@ import type {
   RemoteScheduleStatus,
   RemoteTimestamp,
 } from './scheduleTypes';
-import { parseAgentErrorCode } from './errorRedaction.js';
+import { isAcpSignInRequiredStartupError, parseAgentErrorCode } from './errorRedaction.js';
 import {
   presentationDate,
   presentationText,
@@ -711,10 +711,68 @@ export function isScheduleActionExpired(message?: string): boolean {
   return detail === 'TASK_ACTION_AUTHORIZATION_EXPIRED';
 }
 
+/** Canonical structured prefix stored in `schedule_runs.error_msg` for upstream model overload. */
+export const SCHEDULE_UPSTREAM_OVERLOADED_CODE = 'UPSTREAM_OVERLOADED';
+
+const SCHEDULE_UPSTREAM_OVERLOADED_PREFIX_RE = /^\[UPSTREAM_OVERLOADED\](?:\s|$)/;
+
+/**
+ * Legacy IM-localized overload headlines written into `schedule_runs.error_msg` by hosts
+ * before runner persistence switched to the structured `[UPSTREAM_OVERLOADED]` envelope.
+ * Anchored at the start of the stripped error detail so arbitrary script/tool output never matches.
+ */
+const LEGACY_LOCALIZED_OVERLOAD_PREFIXES: readonly string[] = [
+  '⚠️ 模型服务繁忙：',
+  '⚠️ 模型服務繁忙：',
+  '⚠️ The model service is busy',
+  '⚠️ Der Modelldienst ist ausgelastet',
+  '⚠️ El servicio del modelo está ocupado',
+  '⚠️ Le service du modèle est occupé',
+  '⚠️ モデルサービスが混雑しています',
+  '⚠️ 모델 서비스가 혼잡합니다',
+  '⚠️ O serviço do modelo está ocupado',
+];
+
+const BOUND_PLUGIN_ENGINE_REFUSAL_RE =
+  /^Scheduled tasks is not available for tasks running on a plugin engine(?:\.|$)/;
+
+const SCHEDULE_ROUTE_UNAVAILABLE_RE = /^schedule (?:route unavailable|remote route unavailable before dispatch):/;
+
+const PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES: ReadonlySet<string> = new Set([
+  'MODEL_CATALOG_UNCONFIRMED',
+  'MODEL_SELECTION_UNAVAILABLE',
+  'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
+  'SSH_HARNESS_SWITCH_UNSUPPORTED',
+  'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED',
+  'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+  'SUBSCRIPTION_POOL_MODEL_LIMITED',
+  'SUBSCRIPTION_ACCOUNT_LIMITED',
+  'SUBSCRIPTION_ACCOUNTS_FULL',
+]);
+
+/** Format an upstream model overload error into the locale-independent `[UPSTREAM_OVERLOADED]` envelope. */
+export function formatScheduledUpstreamOverloadError(detail?: string, errorStatus?: number): string {
+  const trimmed = detail?.trim() ?? '';
+  if (trimmed && SCHEDULE_UPSTREAM_OVERLOADED_PREFIX_RE.test(trimmed)) return trimmed;
+  const clean =
+    trimmed && !LEGACY_LOCALIZED_OVERLOAD_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
+      ? trimmed
+      : '';
+  const body =
+    clean ||
+    (typeof errorStatus === 'number'
+      ? `HTTP ${errorStatus} overloaded_error`
+      : 'Upstream model service is temporarily overloaded.');
+  return `[${SCHEDULE_UPSTREAM_OVERLOADED_CODE}] ${body}`;
+}
+
 /** Only classify host/provider overload details, not bare numeric tokens or pre-run hook output. */
 export function isScheduleModelOverloaded(message?: string): boolean {
   const detail = message?.replace(/^scheduled task auto-resume failed: /, '').trim();
-  if (!detail || /^pre-run hook\b/i.test(detail)) return false;
+  if (!detail || /^pre-run hook\b/i.test(detail) || SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return false;
+  if (SCHEDULE_UPSTREAM_OVERLOADED_PREFIX_RE.test(detail)) return true;
+  if (LEGACY_LOCALIZED_OVERLOAD_PREFIXES.some((prefix) => detail.startsWith(prefix))) return true;
   return (
     /\bat capacity\b/i.test(detail) ||
     /\bcurrently overloaded\b/i.test(detail) ||
@@ -722,6 +780,23 @@ export function isScheduleModelOverloaded(message?: string): boolean {
     // Collapse whitespace once so the status pattern never backtracks over whitespace runs.
     /\b(?:HTTP|API Error:?|status(?: ?code)? ?[:=]?) ?529\b/i.test(detail.replace(/\s+/g, ' '))
   );
+}
+
+/**
+ * Execution errors that reflect a schedule-specific authorization, model-config,
+ * plugin-engine admission, or account/quota blocker rather than a turn-scoped glitch.
+ * Subsequent ordinary turns on the bound session do not prove these blockers are resolved.
+ */
+export function isPersistentScheduleExecutionBlocker(message?: string): boolean {
+  if (!message) return false;
+  if (isScheduleActionExpired(message) || isOneTimeModelRebuildFailure(message)) return true;
+  const detail = message.replace(/^scheduled task auto-resume failed: /, '').trim();
+  if (!detail) return false;
+  if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return true;
+  if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return true;
+  if (isAcpSignInRequiredStartupError(detail)) return true;
+  const code = parseAgentErrorCode(detail)?.code;
+  return Boolean(code && PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES.has(code));
 }
 
 export interface ScheduleSessionProgress {
@@ -733,32 +808,40 @@ export interface ScheduleSessionProgress {
 }
 
 /**
- * True when a `scheduled task auto-resume failed` run has already been superseded
- * by strictly newer progress on its bound session (newer user input, or a newer turn
- * that started after the failure finished and ended without an active error tail).
+ * True when a non-persistent execution failure on a bound session has already been
+ * superseded by strictly newer clean progress on that session:
+ * - A newer turn that started after `finishedAt` and ended without an active error tail
+ *   (applies to both direct scheduled execution runs and `scheduled task auto-resume failed` runs), OR
+ * - Strictly newer user input (`userSendAt > finishedAt`) for `scheduled task auto-resume failed`
+ *   runs (preserving compatibility with older hosts lacking turn timestamps).
+ *
+ * Precheck failures and persistent schedule-level blockers (auth expiry, unconfirmed/unavailable
+ * model, subscription pool limits, bound plugin-engine refusals) are never superseded here.
  */
-export function isAutoResumeFailureSupersededBySession(
-  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind'> | null | undefined,
+export function isScheduleFailureSupersededBySession(
+  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind' | 'preRunBlocked'> | null | undefined,
   session: ScheduleSessionProgress | null | undefined,
 ): boolean {
   if (!run?.finishedAt || !session) return false;
   if (run.failureKind && run.failureKind !== 'execution') return false;
-  if (!/^scheduled task auto-resume failed(?::|$)/.test(run.errorMsg ?? '')) return false;
-  const detail = (run.errorMsg ?? '').replace(/^scheduled task auto-resume failed: /, '');
-  if (
-    isScheduleActionExpired(run.errorMsg) ||
-    parseAgentErrorCode(detail)?.code === 'MODEL_CATALOG_UNCONFIRMED'
-  ) {
-    return false;
-  }
+  if (run.preRunBlocked === true) return false;
+  const raw = run.errorMsg ?? '';
+  if (/^pre-run hook\b/i.test(raw.trim())) return false;
+  if (isPersistentScheduleExecutionBlocker(raw)) return false;
   if (session.hasErrorTail === true) return false;
   const finishedAt = toMillis(run.finishedAt);
   if (finishedAt <= 0) return false;
-  if (toMillis(session.userSendAt) > finishedAt) return true;
   const startedAt = toMillis(session.activeTurnStartedAt);
   const endedAt = toMillis(session.lastTurnEndedAt);
-  return startedAt > finishedAt && endedAt >= startedAt;
+  if (startedAt > finishedAt && endedAt >= startedAt) return true;
+  if (/^scheduled task auto-resume failed(?::|$)/.test(raw) && toMillis(session.userSendAt) > finishedAt) {
+    return true;
+  }
+  return false;
 }
+
+/** Backwards-compatible alias for callers expecting the previous name. */
+export const isAutoResumeFailureSupersededBySession = isScheduleFailureSupersededBySession;
 
 /** The run may be gone by the time a diagnosis task is opened. */
 export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {

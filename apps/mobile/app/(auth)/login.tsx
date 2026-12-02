@@ -1370,11 +1370,11 @@ export function LoginScreen({
   const foldedLogin = loginWindow.regions.some(r => r.kind === 'division');
   const scrollForKeyboard = foldedLogin || (stage.mode === 'compact-wide' && stage.viewportHeight < 480
     && (!keyboard.visible || (keyboard.rect != null && keyboard.rect.width >= loginWindow.width * 0.95)));
-  // consent PR:identifier 主视图下方多出协议行(行底 622 超出组高 560 共 62 设计px)。
-  // 流程底边全步骤恒取 622(含协议行的最低内容):一防步骤切换时 lift 释放产生
-  // 整组纵向跳变(规则 7,codex 审查 P1),二让下方外层/内层容器 bounds 恒包住
-  // 协议行——RN(尤其 Android)对父 bounds 外子节点不派发触摸,协议行必须在界内。
-  const flowBottomDesignPx = loginSizes.flowHeight + LOGIN_CONSENT_ROW.bottomOverflow;
+  // consent PR:identifier 主视图下方多出协议行(视觉底 622、居中触摸区底 648 超出组高 560 共 88 设计px)。
+  // 流程底边全步骤恒取 648(含协议行完整触摸区):一防步骤切换时 lift 释放产生
+  // 整组纵向跳变(规则 7,codex 审查 P1),二让下方外层/ScrollView/内层容器 bounds 恒包住
+  // 协议行下半触摸区——RN(ScrollView clipsToBounds / Android)对父 bounds 外子节点不派发触摸。
+  const flowBottomDesignPx = loginSizes.flowHeight + LOGIN_CONSENT_ROW.hitBottomOverflow;
   const { x: groupLeftPx, y: groupTopPx, height: groupVisibleHeight, scale: groupScale } = resolveLoginGroupPlacement(
     loginWindow, stage, flowBottomDesignPx,
     scrollForKeyboard && keyboard.visible && keyboard.rect && keyboard.rect.width >= loginWindow.width * 0.95
