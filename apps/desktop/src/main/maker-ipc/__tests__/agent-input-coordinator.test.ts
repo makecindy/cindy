@@ -21805,6 +21805,32 @@ describe('queue message hold (stop point)', () => {
     expect(queuedIds(h, sid)).toEqual(['question-reply:answered:q1', 'c']);
   });
 
+  it('never leaves the stop point on a hidden background wakeup row', async () => {
+    // 后台命令唤醒行同样从队列界面隐藏:停点落上去既没有「继续发送」入口,
+    // 也不进持久化快照 —— 重启后停点还会静默消失。挂点与删除迁移共用
+    // acceptsQueueHold,一处拒绝两个入口都关死。
+    const h = createHarness();
+    const sid = 'hold-wakeup-hidden';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('remote-exec-bg:job-hold', `${UI_ACTION_TRIGGER_PREFIX}Background command job_h exited.`));
+    h.coordinator.enqueue(sid, makeItem('c', 'last'));
+    await flush();
+    const hasHold = () => h.coordinator.getProjection(sid).pendingQueue.some((item) => item.held === true);
+
+    // 直接挂到唤醒行上:拒绝。
+    h.coordinator.hold(sid, 'remote-exec-bg:job-hold');
+    expect(hasHold()).toBe(false);
+
+    // 删除持有停点的可见条目:停点越过隐藏的唤醒行,落到下一条可见消息。
+    h.coordinator.hold(sid, 'a');
+    expect(hasHold()).toBe(true);
+    h.coordinator.remove(sid, 'a');
+    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(queuedIds(h, sid)).toEqual(['remote-exec-bg:job-hold', 'c']);
+  });
+
   it('never hands the stop point to a row that is being steered', async () => {
     // 插话回执会把这行从队列里滤掉;停点挂到它身上只会跟着消失,后面的消息
     // 于是悄悄恢复自动发送。继承候选必须跳过正在投递的行。

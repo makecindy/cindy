@@ -20,7 +20,7 @@ import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 /**
  * AgentInputCoordinator — main 侧排队输入事务协调器。
  *
@@ -4066,7 +4066,9 @@ export class AgentInputCoordinator {
    * 迟早会分叉出「停点落在没有恢复入口的条目上」。
    */
   private acceptsQueueHold(state: SessionInputState, clientId: string): boolean {
-    if (isAnsweredAsyncQuestionClientId(clientId)) return false;
+    // 界面上隐藏的条目(已回答的异步问题、后台命令唤醒)没有「继续发送」入口,
+    // 停点落在它们上面就再也解不开 —— 与「删除时迁移停点」共用这一个判定。
+    if (isHiddenPendingQueueClientId(clientId)) return false;
     if (state.steeringQueueClientIds.includes(clientId)) return false;
     if (state.directSteeringItems.some((item) => item.clientId === clientId)) return false;
     // 刚派发、还没跨过 accepted 边界的条目已经在往模型走,同样回不去队列。
