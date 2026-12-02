@@ -77,6 +77,12 @@ export function DirectoryContents({
   // 右键菜单:与项目文件树同款做法 —— 记下被右键的条目与鼠标位置,菜单挂在
   // 一个 width/height=0 的占位元素上(Radix 负责边界翻转 / Esc / 焦点管理)。
   const [menu, setMenu] = useState<{ entry: DirEntry; pos: { x: number; y: number } } | null>(null);
+  // 关闭菜单时把焦点还给被右键的行按钮(见 DropdownMenuContent 的
+  // onCloseAutoFocus)。用 ref 而不是 state:菜单关闭先 setMenu(null) 再卸载,
+  // 卸载时的回调读到的是新一轮渲染, state 里的 source 已经是 null。
+  const menuSourceRef = useRef<HTMLElement | null>(null);
+  // 右键菜单经由指针点击外部关闭时不抢焦点(用户点的才是目标)。
+  const menuOutsideRef = useRef(false);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -186,7 +192,16 @@ export function DirectoryContents({
                     if (!onRevealInFolder) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    setMenu({ entry, pos: { x: event.clientX, y: event.clientY } });
+                    // 键盘 Context Menu 键 / Shift+F10 派发的 contextmenu 坐标是
+                    // 0,0;锚到行按钮上,否则菜单会出现在视口左上角。
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const pos =
+                      event.clientX === 0 && event.clientY === 0
+                        ? { x: rect.left, y: rect.bottom }
+                        : { x: event.clientX, y: event.clientY };
+                    menuSourceRef.current = event.currentTarget;
+                    menuOutsideRef.current = false;
+                    setMenu({ entry, pos });
                   }}
                   onKeyDown={(event) => {
                     const index = row.index * columns + offset;
@@ -281,7 +296,23 @@ export function DirectoryContents({
             }}
           />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" sideOffset={2}>
+        <DropdownMenuContent
+          align="start"
+          sideOffset={2}
+          onInteractOutside={() => {
+            menuOutsideRef.current = true;
+          }}
+          onCloseAutoFocus={(event) => {
+            // Trigger 是 0×0 占位 span,Radix 默认把焦点还给它(实际落到 body);
+            // 还给被右键的行按钮,保住列表位置与键盘导航。指针点外部关闭时
+            // 不抢焦点 —— 用户点击的目标才是想去的地方。
+            const source = menuSourceRef.current;
+            if (source && !menuOutsideRef.current) {
+              event.preventDefault();
+              source.focus();
+            }
+          }}
+        >
           <DropdownMenuItem
             onClick={() => {
               const entry = menu?.entry;

@@ -448,3 +448,32 @@ it('offers no reveal action for a remote session listing', async () => {
     restoreViewport();
   }
 });
+
+// #14724, unit: closing the context menu returns focus to the row that opened it.
+// The menu's trigger is a 0×0 placeholder, so without onCloseAutoFocus Radix would
+// drop focus to <body> and a keyboard user would lose their place in the list.
+it('returns focus to the row after the directory-list context menu closes', async () => {
+  const workdir = '/project';
+  const showItemInFolder = vi.fn(async () => ({ success: true }));
+  const listDir = vi.fn(async ({ relPath }: { relPath: string }) =>
+    relPath ? [] : [{ name: 'example.txt', relPath: 'example.txt', type: 'file', size: 12, mtimeMs: 1 }]);
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+    showItemInFolder,
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const restoreViewport = stubViewportSize();
+  try {
+    const view = mountBrowser(workdir, { selectedFilePath: null });
+    const row = await view.findByText('example.txt');
+    const button = row.closest('button')!;
+    fireEvent.contextMenu(button);
+    await view.findByText(i18n.t('ccAgent.workdirBrowse.treeMenu.showInFolder'));
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    view.unmount();
+  } finally {
+    restoreViewport();
+  }
+});
