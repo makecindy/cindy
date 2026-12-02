@@ -1534,8 +1534,6 @@ function ModelSelectorContentView({
   referencePricing: ModelPricingCatalog | null;
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
-  // 用途只是声明(§1.2 入口表)，面板行为各入口一致；留在参数里让漏写在编译期报错。
-  void purpose;
   const confirmDialog = useOptionalConfirmDialog();
   // 面板打开时请插件引擎刷新模型列表(或读取同账号其他电脑开放的插件引擎)，与供应商模型在同一时机自动刷新(冷却由 main 控制)。
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
@@ -4318,6 +4316,7 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
+            keepWidthSizer={purpose === 'route-source' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             // 选中插件模型或自定义智能路由(含进行中任务持续托管，非合并供应商路由)时，普通模型行不再同时显示选中底色。
             // 首行「跟随…」选中时，模型行(哪怕是解析出的同一个模型)不同时显示选中底色。
