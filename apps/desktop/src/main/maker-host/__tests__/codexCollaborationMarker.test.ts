@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createCodexCollaborationMarkerTransform } from '../codex-collaboration-marker.js';
+import { PassThrough } from 'node:stream';
+import { createCodexCollaborationMarkerTransform, prepareCodexPlaintextCollaborationRequest } from '../codex-collaboration-marker.js';
 
 // #9183: the production SSE boundary must mark plaintext before native Codex
 // classifies it. Existing null-array/exec tests do not cover this field. Unit
@@ -7,8 +8,8 @@ import { createCodexCollaborationMarkerTransform } from '../codex-collaboration-
 const response = { contentType: 'text/event-stream; charset=utf-8', contentEncoding: '' };
 const item = { type: 'function_call', namespace: 'collaboration', name: 'spawn_agent', arguments: '{"message":"正文"}' };
 const frame = (event: unknown) => `data: ${JSON.stringify(event)}\n\n`;
-async function pump(wire: string, split = wire.length): Promise<string> {
-  const transform = createCodexCollaborationMarkerTransform(response)!;
+async function pump(wire: string, split = wire.length, plaintext = true): Promise<string> {
+  const transform = createCodexCollaborationMarkerTransform({ ...response, plaintext }) ?? new PassThrough();
   const chunks: Buffer[] = [];
   const output = (async () => { for await (const chunk of transform) chunks.push(Buffer.from(chunk)); })();
   const bytes = Buffer.from(wire);
@@ -19,6 +20,41 @@ async function pump(wire: string, split = wire.length): Promise<string> {
 }
 
 describe('Codex collaboration plaintext marker (#9183)', () => {
+  it('negotiates plaintext only in collaboration schemas, preserving history and literal encrypted properties', () => {
+    const tool = { type: 'function', name: 'spawn_agent', parameters: { type: 'object', properties: {
+      message: { type: 'string', encrypted: true }, encrypted: { type: 'string' },
+    } } };
+    const namespace = { type: 'namespace', name: 'collaboration', tools: [tool, { ...tool, name: 'other' }] };
+    const body = { tools: [namespace, { ...namespace, name: 'unrelated' }], input: [
+      { ...item, encrypted_function_args: ['message'] },
+      { type: 'additional_tools', tools: [namespace] },
+    ] };
+    const prepared = prepareCodexPlaintextCollaborationRequest(body) as typeof body;
+    expect(prepared.tools[0]!.tools[0]!.parameters.properties).toEqual({ message: { type: 'string' }, encrypted: { type: 'string' } });
+    expect(prepared.tools[0]!.tools[1]).toBe(body.tools[0]!.tools[1]);
+    expect(prepared.tools[1]).toBe(body.tools[1]);
+    expect(prepared.input[0]).toBe(body.input[0]);
+    expect(prepared.input[1]).toEqual({ type: 'additional_tools', tools: [prepared.tools[0]] });
+    expect(tool.parameters.properties.message.encrypted).toBe(true);
+    expect(prepareCodexPlaintextCollaborationRequest(prepared)).toBe(prepared);
+  });
+
+  // #11584 regression: a native Responses call can omit the field while carrying
+  // ciphertext. Only the host's translation boundary proves plaintext; payload
+  // text (including a token-looking but literal task) cannot establish provenance.
+  it('preserves missing markers on unclassified Responses, across all delivery snapshots', async () => {
+    const events = ['spawn_agent', 'send_message', 'followup_task'].flatMap(name => {
+      const call = { ...item, name, arguments: '{"message":"synthetic opaque encrypted payload"}' };
+      return [
+        { type: 'response.output_item.added', item: call },
+        { type: 'response.output_item.done', item: call },
+        { type: 'response.completed', response: { output: [call] } },
+      ];
+    });
+    const wire = events.map(frame).join('');
+    expect(await pump(wire, wire.length, false)).toBe(wire);
+  });
+
   it.each(['collaboration', 'multi_agent_v1', 'multi_agent_v2'])('repairs three tools and terminal snapshots for %s', async namespace => {
     for (const name of ['spawn_agent', 'send_message', 'followup_task']) {
       const call = { ...item, namespace, name };
@@ -54,7 +90,8 @@ describe('Codex collaboration plaintext marker (#9183)', () => {
   });
 
   it('leaves compressed and non-SSE responses untouched', () => {
-    expect(createCodexCollaborationMarkerTransform({ ...response, contentEncoding: 'gzip' })).toBeNull();
-    expect(createCodexCollaborationMarkerTransform({ ...response, contentType: 'application/json' })).toBeNull();
+    expect(createCodexCollaborationMarkerTransform({ ...response, plaintext: true, contentEncoding: 'gzip' })).toBeNull();
+    expect(createCodexCollaborationMarkerTransform({ ...response, plaintext: true, contentType: 'application/json' })).toBeNull();
+    expect(createCodexCollaborationMarkerTransform(response)).toBeNull();
   });
 });

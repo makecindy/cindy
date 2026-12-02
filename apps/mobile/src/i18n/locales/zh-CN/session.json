@@ -404,7 +404,6 @@
     "forkConfirm": "开启新任务",
     "forkCancel": "取消",
     "modelSwitchPreparation": {
-      "pending": "下条消息",
       "preparing": "准备中…",
       "failed": "切换失败",
       "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"
