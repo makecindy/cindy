@@ -18,7 +18,7 @@
 #include <sys/shm.h>
 #endif
 
-#define X11_EXCLUDED_MAX 4
+#define X11_EXCLUDED_MAX 16
 #define X11_HISTORY 2
 struct x11_rect {
   int x, y, width, height;
