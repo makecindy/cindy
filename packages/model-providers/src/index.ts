@@ -1,4 +1,5 @@
 export { parseModelDisplayPricing, type ModelDisplayPricing, type ModelDisplayPricingSummary, type SummaryQuote } from './modelDisplayPricing.js';
+export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
 export { remoteInvocationModels, withEffectiveModelContextWindows } from './remoteModels.js';
 /**
@@ -363,5 +364,5 @@ export {
   selectionAliasTargets, type SelectionAliasGroup, type SelectionAliasPreferences,
 } from './selectionAliasGroups.js';
 
-export { sameSubscriptionAccounts, subscriptionAccountsWithin, sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy, listedSourceFolds, effectiveRunLocation, RUN_LOCATION_LOCAL } from './subscriptionIdentity.js';
+export { xaiAccountKey, effectiveSubscriptionAccountKeys, sameSubscriptionAccounts, subscriptionAccountsWithin, sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy, listedSourceFolds, effectiveRunLocation, RUN_LOCATION_LOCAL } from './subscriptionIdentity.js';
 export type { ListedSourceComputer, ListedSourceRef, ListedSourcesInput, ListedSourceFolds } from './subscriptionIdentity.js';

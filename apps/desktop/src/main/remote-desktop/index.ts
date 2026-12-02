@@ -103,6 +103,7 @@ import {
   readGnomeDesktopSupport,
 } from './gnomeDesktop';
 import { LinuxDesktopMute, supportsLinuxMute } from './linuxMute';
+import { readLinuxX11PrivacyInputSupport } from './privacyInput';
 import { PrivacyScreen } from './privacyScreen';
 import {
   coverDesktopLockFailure,
@@ -327,11 +328,22 @@ export function isLinuxAwayCoverUp(): boolean {
   return linuxPrivacy.inputShielded;
 }
 
-const supportsPrivacyScreen =
-  (process.platform === 'darwin' &&
-    typeof process.getSystemVersion === 'function' &&
-    Number(process.getSystemVersion().split('.')[0]) >= 14) ||
-  (process.platform === 'win32' && Number(osRelease().split('.')[2]) >= 19041);
+function supportsNativePrivacyScreen(): boolean {
+  return (
+    (process.platform === 'darwin' &&
+      typeof process.getSystemVersion === 'function' &&
+      Number(process.getSystemVersion().split('.')[0]) >= 14) ||
+    (process.platform === 'win32' && Number(osRelease().split('.')[2]) >= 19041)
+  );
+}
+async function supportsX11PrivacyScreen(): Promise<boolean> {
+  return (
+    isX11Desktop() &&
+    (await readLinuxX11CaptureSupport()) &&
+    (await readLinuxX11LocalOnlySupport()) &&
+    (await readLinuxX11PrivacyInputSupport())
+  );
+}
 // Windows honours content protection in capture; modern macOS capture needs the
 // explicit filter. Same platform floor as the privacy masks. X11 shows it only
 // while the native helper rebuilds its area from the windows beneath (x11.h).
@@ -371,7 +383,7 @@ function syncControlledOverlay(): void {
   if (!state) x11LocalCapture = false;
   // A phone using a plugin screen controls nothing on this desktop.
   controlledOverlay.update(
-    (supportsPrivacyScreen || x11LocalCapture) &&
+    (supportsNativePrivacyScreen() || x11LocalCapture) &&
       state &&
       displayId &&
       !liveSession &&
@@ -1087,7 +1099,12 @@ function handoffWindowDeps(): Pick<
 }
 
 async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promise<void> {
-  if (enabled && process.platform === 'darwin' && videoLease && nativeDisplay) {
+  if (
+    enabled &&
+    (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&
+    videoLease &&
+    nativeDisplay
+  ) {
     nativeOverlay = true;
     await privacyScreen.set(true, current);
     try {
@@ -1187,7 +1204,9 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       clipboardSync: desktopClipboard,
       clipboardInline: desktopClipboard,
       privacyScreen:
-        supportsPrivacyScreen || (enabled && nativeWayland() && (await supportsLinuxPrivacy())),
+        supportsNativePrivacyScreen() ||
+        (enabled && nativeWayland() && (await supportsLinuxPrivacy())) ||
+        (enabled && (await supportsX11PrivacyScreen())),
       hostMute:
         process.platform === 'darwin' || process.platform === 'win32' || supportsLinuxMute(),
       clipboardText: desktopClipboard,
@@ -1287,8 +1306,19 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     }
     if (cursorOverlay === true && (await x11CursorCapture(displayId))) {
       const frame = await nativeCapture.frame(displayId, true, nativeSettings);
-      // A failed helper falls back to the screenshot below, pointer included.
+      // A failed helper falls back to the screenshot below, pointer included,
+      // unless local-only privacy masks or overlays are up.
       if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+    }
+    if (process.platform === 'linux' && (privacyExcluded.length || awayExcluded.length)) {
+      // Never fall back to Chromium's screenshot while X11 privacy masks are active;
+      // the root thumbnail would expose the local blackout masks to the remote viewer.
+      // A pointer-less request still reads the mask-excluded native frame.
+      if (cursorOverlay !== true && (await x11CursorCapture(displayId))) {
+        const frame = await nativeCapture.frame(displayId, false, nativeSettings);
+        if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+      }
+      return null;
     }
     if (process.platform === 'linux' && overlayExcluded.length) {
       // The screenshot would contain the local-only overlay: remove it first.
@@ -1317,8 +1347,13 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   clipboardVersion: () => clipboardCounter.read(),
   stopClipboardVersion: () => clipboardCounter.stop(),
   privacyScreen: async (enabled, current) => {
-    if (process.platform === 'linux') return linuxPrivacy.set(enabled, current);
-    if (!supportsPrivacyScreen) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    if (process.platform === 'linux' && !isX11Desktop()) return linuxPrivacy.set(enabled, current);
+    if (process.platform === 'linux') {
+      if (enabled && (!x11LocalCapture || !(await supportsX11PrivacyScreen())))
+        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    } else if (!supportsNativePrivacyScreen()) {
+      throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    }
     // The masks replace the overlay: remove it before they appear, restore it
     // after they are gone, so the privacy filter only ever covers masks.
     if (enabled) {

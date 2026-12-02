@@ -44,15 +44,30 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'notifications.feishuEnabled',
   'notifications.wecomGroupEnabled',
   'notifications.agentIslandEnabled',
+  'notifications.agentIslandLiveActivity',
   'notifications.agentIslandSubtleReminders',
   'notifications.agentIslandSoundSettings',
   'notifications.agentIslandMascotSkin',
   'chat.streamFadePreference',
+  'chat.runningIndicatorStyle',
+  'chat.runningIndicatorOrbColor',
+  'chat.runningIndicatorSparkleColor',
   'chat.messageNavRail.enabled',
   'chat.sendShortcutPreference',
   'chat.followUpBehavior',
   'chat.linkOpenPreference',
   'chat.webLinkOpenPreference',
+  'bots.chat.showReplyTarget',
+  'fileBrowser.showIgnoredDirs',
+  'home.usageDashboard.enabled',
+  'worktree.modelNaming.enabled',
+  'sidebar.cardMode',
+  'sidebar.mainListMode',
+  'sidebar.collapse.dialogueLimit',
+  'sidebar.collapse.projectLimit',
+  'sidebar.collapse.projectSessionLimit',
+  'chip.metrics.selected',
+  'cindy.richAnswer.viewState.v1',
   // The window-behavior settings file only caches this for macOS window creation; the
   // switch and the Windows click handling read this key, so both must move together.
   'input.swallowActivationClick',
@@ -136,6 +151,8 @@ export interface SetupMigrationSkillItem extends ItemBase {
   version: string | null;
   catalogScope: 'market' | 'team' | null;
   enabledOnSource: boolean;
+  /** True when a local/handwritten skill will be transferred encrypted after source confirmation (v2+). */
+  localTransfer?: true;
 }
 
 export interface SetupMigrationSettingsItem extends ItemBase {
@@ -211,6 +228,7 @@ export type SetupMigrationChecklistKind =
   | 'provider-connection'
   | 'provider-sign-in'
   | 'local-model'
+  | 'local-mcp'
   | 'mcp-token'
   | 'builtin-key'
   | 'im-channel'
@@ -232,6 +250,10 @@ export interface SetupMigrationChecklistItem {
   done?: boolean;
   /** This run copied the known non-URL MCP credentials; not inferred from an old token. */
   mcpCredentialsCopied?: true;
+  /** This run copied the full custom provider connection (including URL credentials). */
+  providerConnectionCopied?: true;
+  /** SSH host was added locally before connectivity verification failed; require ready status to auto-complete. */
+  sshAddedUnverified?: true;
 }
 
 export interface SetupMigrationPlan {

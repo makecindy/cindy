@@ -379,7 +379,28 @@ export function captureSharedTaskPush(source: string, channel: string, payload: 
       sharedTaskMetadataTopic(channel, payload) !== null ||
       channel.startsWith('usage:message-') || channel === 'usage:session-spend-changed' || channel === 'usage:session-tokens-changed')) return null;
   if (channel === 'maker:event:batch' && (!Array.isArray(row.events) || row.events.some((event) => record(event)?.sessionId !== sessionId))) return null;
-  // 代输入 is the owner's own sign-in step; guests never see or answer it.
-  if (channel === 'maker:interaction-request' && ['input_handoff', 'issue_confirm'].includes(String(record(row.request)?.kind))) return null;
+  // 代输入, feedback drafts, and host file grants are owner-only; guests never see or answer them.
+  // Identify real grants by either remoteConfirmSupported or their ghost-grant- prefix so mobile
+  // compaction cannot turn them into guest-visible notices while redacted mcp_setup (desktop-confirm-*)
+  // stays aligned with GET_PENDING_INTERACTIONS.
+  const interaction = channel === 'maker:interaction-request' ? record(row.request) : null;
+  if (
+    interaction &&
+    (interaction.kind === 'input_handoff' ||
+      interaction.kind === 'issue_confirm' ||
+      (interaction.kind === 'ghost_grant_confirm' &&
+        (interaction.remoteConfirmSupported === true ||
+          (typeof interaction.requestId === 'string' &&
+            interaction.requestId.startsWith('ghost-grant-')))))
+  ) {
+    return null;
+  }
+  if (
+    channel === 'maker:interaction-dismissed' &&
+    typeof row.requestId === 'string' &&
+    row.requestId.startsWith('ghost-grant-')
+  ) {
+    return null;
+  }
   return () => capture.isCurrent();
 }

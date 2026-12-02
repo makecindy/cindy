@@ -762,5 +762,24 @@
       "action1": "查看下方的错误提示了解具体中断原因，并确认是否需要重试。",
       "action2": "可以直接点击重试或发送新消息继续，已保留的内容仍可作参考，无需从头说明。"
     }
+  },
+  "botStartedTasks": {
+    "started": "开出的任务",
+    "handedTo": "交出的任务",
+    "open": "打开任务「{{title}}」",
+    "untitled": "未命名任务",
+    "startedOne": "开了任务",
+    "handedToOne": "交给任务",
+    "status": {
+      "running": "运行中",
+      "needsAction": "待确认",
+      "error": "出错",
+      "idle": "空闲"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "回信",
+    "toggle": "展开或收起「{{title}}」的回信",
+    "openTask": "打开任务"
   }
 }

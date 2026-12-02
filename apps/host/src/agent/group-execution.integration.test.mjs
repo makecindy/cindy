@@ -31,6 +31,7 @@ import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/loc
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.ts';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.ts';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.ts';
+import { chatServerTaskCards } from '../../../desktop/src/main/maker-ipc/chatServerWorkspaces.ts';
 import { createChatExecutionCore } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -232,8 +233,12 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       const source = say(bot ?? human, '', { conversationId: room.id, content: body.content, ...(body.threadRootId ? { threadRootId: body.threadRootId } : {}) });
       const receipt = { id: source.id, revision: 1 };
       receipts.set(body.operationId, receipt);
-      if (!bot && !body.deferExecution && body.mentions?.includes(botActor)) enqueue(source);
-      if (!bot && !body.deferExecution && body.mentions?.includes(assistantId)) enqueue(source, { bot_id: assistantId });
+      if (!bot && !body.deferExecution) {
+        for (const mentioned of body.mentions ?? []) {
+          if (mentioned === assistantId || actors.some(a => a.id === mentioned && a.kind === 'bot' && a.homeDeviceId === hostId))
+            enqueue(source, { bot_id: mentioned });
+        }
+      }
       if (body.operationId?.startsWith('task-reply:')) lose('task-reply');
       if (body.operationId?.startsWith('task-card:')) lose('task-card');
       return receipt;
@@ -284,6 +289,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   let maker;
   let toolService;
   let confirmations;
+  let pausedCardActivity;
+  let failCardRegistration = false;
+  let profileGeneration = 0;
+  let profileGenerationReads = 0;
   function launch() {
     maker = createFakeMaker();
     const messageStore = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: e => emitted.push(e) });
@@ -327,7 +336,12 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
-      endpoint: () => 'https://chat.test', token: () => 'test-account-token', profileHoldGeneration: () => 0, profileHeld: () => false,
+      endpoint: () => 'https://chat.test', token: () => 'test-account-token', profileHeld: () => false,
+      profileHoldGeneration() {
+        profileGenerationReads++;
+        lose('profile-generation');
+        return profileGeneration;
+      },
       request, captureAccess: () => () => { if (!authority) throw new Error('NO_CONTROL'); },
       openSocket: async () => {
         const socket = Object.assign(new EventEmitter(), {
@@ -341,17 +355,33 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         return socket;
       },
       execution: { deviceId: () => hostId, log: error => failures.push(error),
-        bind: captured => bindHostGroupExecutionRuntime(captured, {
-          input: queue, maker: () => maker, worktree, authority: toolAuthority,
-          companionCanClaim: id => actors.some(a => a.externalId === id && a.homeDeviceId === hostId),
-          readPrimaryRoute: async () => ({ harness: 'claude', model: 'stored-model', providerId: 'xd' }),
-          openDefaults: async () => ({ agentKind: 'cc', model: 'stored-model', providerId: 'xd' }),
-          sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: id => waiting.has(id), readLocalActivity, translate: key => key,
-          decidePlan: async () => ({ needsPlan: true, steps: [
-            { botId: botActor, task: 'Draft the proposal' }, { botId: peerActor, task: 'Review the proposal' },
-            ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
-          ] }), log: { warn: (message, fields) => failures.push({ message, fields }) },
-        }),
+        bind(captured) {
+          const bindings = bindHostGroupExecutionRuntime(captured, {
+            input: queue, maker: () => maker, worktree, authority: toolAuthority,
+            companionCanClaim: id => actors.some(a => a.externalId === id && a.homeDeviceId === hostId),
+            readPrimaryRoute: async () => ({ harness: 'claude', model: 'stored-model', providerId: 'xd' }),
+            openDefaults: async () => ({ agentKind: 'cc', model: 'stored-model', providerId: 'xd' }),
+            sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: id => waiting.has(id), translate: key => key,
+            async readLocalActivity(id) {
+              const gate = pausedCardActivity;
+              if (gate?.id === id) {
+                pausedCardActivity = undefined;
+                gate.entered.resolve();
+                await gate.resume.promise;
+              }
+              return readLocalActivity(id);
+            },
+            decidePlan: async () => ({ needsPlan: true, steps: [
+              { botId: botActor, task: 'Draft the proposal' }, { botId: peerActor, task: 'Review the proposal' },
+              ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
+            ] }), log: { warn: (message, fields) => failures.push({ message, fields }) },
+          });
+          if (failCardRegistration) {
+            failCardRegistration = false;
+            lostReceipts.set('profile-generation', 1);
+          }
+          return bindings;
+        },
       },
     });
     bound.refreshExecution();
@@ -382,7 +412,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, requests, sockets, messages, members, failures, executions, plans, waiting,
+  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
@@ -396,8 +426,20 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       actors.find(actor => actor.id === id).homeDeviceId = homeDeviceId;
       push(sockets.at(-1), null, [{ type: 'actor.changed', entityId: id }]);
     },
+    refreshExecution({ failRegistration = false } = {}) {
+      failCardRegistration = failRegistration;
+      bound.refreshExecution();
+    },
+    pauseCardActivity(id) {
+      const gate = { id, entered: Promise.withResolvers(), resume: Promise.withResolvers() };
+      pausedCardActivity = gate;
+      t.after(() => gate.resume.resolve());
+      return gate;
+    },
     queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
     executionReady: () => bound.executionReady(), stopExecution: () => bound.stopExecution(),
+    invalidateProfileGeneration() { profileGeneration++; },
+    profileGenerationReads: () => profileGenerationReads,
     async restart() { await closeRuntime(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
     revoke: () => { authority = false; },
   };
@@ -661,9 +703,7 @@ test('denies revoked group tools and keeps failures and continue in the same gro
   assert.equal([...f.executions.values()].at(-1).source_message_id, row.source_message_id);
 });
 
-// The ordinary task outlives the group run. Its pending POST and PATCH still complete (§10).
-test('runs an authorized group handoff and retries task card updates after the last lease ends', async t => {
-  const f = await fixture(t);
+async function startDetachedReview(f) {
   const row = f.enqueue(f.say(f.human, 'Make a separate task for the review'));
   await f.advance();
   const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'asking the model for a task');
@@ -684,12 +724,38 @@ test('runs an authorized group handoff and retries task card updates after the l
   const hidden = await f.sendToSession(target.id, { target_session_id: source.id, message: 'Return directly to the group lane' });
   assert.equal(hidden.ok, false);
   assert.equal(source.sent.length, 1);
+  return target;
+}
+
+// Integration regression for #14792: a card saved by the original executor must still follow its task
+// after a failed owner read during registration, even if no feed event arrives after reactivation.
+test('runs an authorized group handoff and retries task card updates after the last lease ends', async t => {
+  const f = await fixture(t);
+  const emptyProfileReads = f.profileGenerationReads();
+  await f.advance(15_000);
+  assert.equal(f.profileGenerationReads(), emptyProfileReads, 'a confirmed empty card store does not start a timer');
+  const target = await startDetachedReview(f);
   const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
   const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
+  await f.advance(1_000);
   f.waiting.add(target.id);
+  f.stopExecution();
+  f.refreshExecution({ failRegistration: true });
+  await until(() => f.executionReady(), 'replacement group executor');
+  const cardWarnings = () => f.failures.filter(failure => failure.fields?.phase === 'task cards')
+    .map(warning => warning.fields.code);
+  assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT']);
+  // Let startup reconciliation finish before faulting the card timer's own scope checks.
+  await f.advance(1_000);
+  f.loss('profile-generation', 2);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.advance(15_000);
+    assert.equal(edits().length, 0);
+  }
   await f.advance(15_000);
   const waiting = await until(() => edits()[0], 'the detached task waiting for input');
   assert.equal(readBotGroupLiveTaskCard(waiting.body.content[0])?.state, 'waiting');
+  assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT', 'REQUEST_TIMEOUT', 'REQUEST_TIMEOUT']);
   f.waiting.delete(target.id);
   f.loss('task-reply');
   f.loss('task-card-edit');
@@ -705,6 +771,53 @@ test('runs an authorized group handoff and retries task card updates after the l
   const cardMessage = f.messages.find(message => message.id === messageId);
   assert.deepEqual(cardMessage.content, edits()[2].body.content);
   assert.equal(readBotGroupLiveTaskCard(cardMessage.content[0])?.state, 'idle');
+
+  f.invalidateProfileGeneration();
+  await f.advance(15_000);
+  const retiredProfileReads = f.profileGenerationReads();
+  await f.advance(15_000);
+  assert.equal(f.profileGenerationReads(), retiredProfileReads, 'a stale executor stops checking cards');
+});
+
+// Integration regression for #14792: a terminal queues a second pass while the first pass reads
+// activity. One failing owner check in each pass must leave the reply available for the next tick.
+test('recovers the queued task card refresh after a terminal overlaps the Host timer', async t => {
+  const f = await fixture(t);
+  const target = await startDetachedReview(f);
+  await f.advance(1_000);
+  const gate = f.pauseCardActivity(target.id);
+  await f.advance(15_000);
+  await gate.entered.promise;
+
+  const replies = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
+  const cardStore = chatServerTaskCards('https://chat.test', f.human.id, () => true);
+  done(target, 'Review complete');
+  const operation = await until(() => Object.values(cardStore.read()).find(card => card.taskId === target.id)?.outbox?.[0]?.op,
+    'the task reply to be saved during the first pass');
+  f.loss('profile-generation', 2);
+  gate.resume.resolve();
+  await tick();
+  assert.equal(replies().length, 0);
+  assert.deepEqual(f.failures.filter(failure => failure.fields?.phase === 'task cards').map(failure => failure.fields.code),
+    ['REQUEST_TIMEOUT']);
+
+  await f.advance(15_000);
+  await until(() => replies().some(req => req.body.operationId === operation), 'the saved task reply on the next tick');
+  await until(() => f.messages.some(message => readBotGroupLiveTaskCard(message.content[0])?.state === 'idle'), 'the idle task card');
+
+  // Disposing an executor during a read must suppress later writes and timer work for its old scope.
+  const disposedRead = f.pauseCardActivity(target.id);
+  f.waiting.add(target.id);
+  await f.advance(60_000);
+  await disposedRead.entered.promise;
+  f.stopExecution();
+  const before = f.requests.length;
+  disposedRead.resume.resolve();
+  await tick();
+  await f.advance(60_000);
+  assert.equal(f.requests.length, before);
+  assert.deepEqual(replies().map(req => req.body.operationId), [operation]);
+  assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'Review complete')).length, 1);
 });
 
 // Group Cindy is an ordinary visible opener. A child may answer it while the task card receipt
@@ -939,4 +1052,144 @@ test('keeps old Chat Server capabilities at G1 without idle probes', async t => 
   await f.advance(60_000);
   assert.equal(f.requests.length, reads);
   assert.equal(f.requests.filter(req => req.route.startsWith('/executions/')).length, 0);
+});
+
+// Integration (G2 live-acceptance P1 #1): during a WAN companion move, actor.changed
+// reaches group-executor before materializeCompanion inserts the bot_profiles row.
+// When materialization later finishes and calls refreshExecution(), the companion must
+// become mentionable by local botId and claimable without waiting for another actor.changed.
+test('refreshes local bot_profiles on companion materialization after actor.changed', async t => {
+  const f = await fixture(t);
+  const lateActorId = randomUUID();
+  const lateBotId = 'late-cloud-buddy';
+  const lateActor = { id: lateActorId, kind: 'bot', externalId: lateBotId, name: 'Late buddy', homeDeviceId: hostId };
+  f.actors.push(lateActor);
+  f.members.push({ ...lateActor, state: 'joined', role: 'member', ownerActorId: f.human.id, guestAccess: 'chat', accessRevision: 1 });
+  // actor.changed arrives while bot_profiles does not yet contain lateBotId.
+  f.push(f.sockets[0], null, [{ type: 'actor.changed', entityId: lateActorId }]);
+  await f.advance(500);
+  // Before materialization, mentioning by local botId fails because bot_profiles has no row yet.
+  await assert.rejects(f.send('Too early by botId', [lateBotId]), /MENTION_UNAVAILABLE/);
+  // Queue work directly by actorId before materialization completes, mirroring a mention sent mid-move.
+  await f.send('Wait for materialize', [lateActorId]);
+  await f.advance(500);
+  const queued = [...f.executions.values()].find(row => row.bot_id === lateActorId);
+  assert.equal(queued?.status, 'queued', 'unmaterialized companion must stay unclaimed');
+  // Materialize completes and companionAssembly fires changed() -> refreshExecution().
+  await f.database.drizzle.insert(botProfiles).values({ id: lateBotId, displayName: 'Late buddy', createdAt: t0, updatedAt: t0 }).run();
+  await f.database.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: lateBotId, version: 1, createdAt: t0 }).run();
+  f.refreshExecution();
+  // Mentioning by local botId must resolve immediately (no MENTION_UNAVAILABLE) without another actor.changed.
+  await f.send('Mention by local botId', [lateBotId]);
+  await f.advance(250);
+  await f.advance(250);
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'late companion claims work after refreshExecution');
+  done(session, 'Claimed after materialize');
+  await until(() => queued.status === 'succeeded', 'queued execution settles after materialize');
+  // Settle the second message triggered by the botId mention.
+  await f.advance(250);
+  await f.advance(250);
+  const second = await until(() => [...f.executions.values()].find(row => row.bot_id === lateActorId && row.id !== queued.id && row.status === 'running'), 'second execution claimed');
+  done(session, 'Second reply after materialize');
+  await until(() => second.status === 'succeeded', 'second execution completes');
+  // Drain post-turn claim check, then verify a no-op refreshExecution() triggers no Chat Server reads.
+  await f.advance(500);
+  const reqsBefore = f.requests.length;
+  f.refreshExecution();
+  await f.advance(1_000);
+  assert.equal(f.requests.length, reqsBefore, 'no-op refreshExecution must not re-fetch /actors or /availability');
+});
+
+// Integration (reverse race): local bot_profiles materializes before actor.changed arrives
+// on the group socket. A single refreshExecution() discovers the new actor from /actors.
+test('discovers newly materialized local companion even before actor.changed arrives', async t => {
+  const f = await fixture(t);
+  const earlyActorId = randomUUID();
+  const earlyBotId = 'early-materialized-buddy';
+  const earlyActor = { id: earlyActorId, kind: 'bot', externalId: earlyBotId, name: 'Early buddy', homeDeviceId: hostId };
+  f.actors.push(earlyActor);
+  f.members.push({ ...earlyActor, state: 'joined', role: 'member', ownerActorId: f.human.id, guestAccess: 'chat', accessRevision: 1 });
+  await f.database.drizzle.insert(botProfiles).values({ id: earlyBotId, displayName: 'Early buddy', createdAt: t0, updatedAt: t0 }).run();
+  await f.database.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: earlyBotId, version: 1, createdAt: t0 }).run();
+  f.refreshExecution();
+  await f.advance(500);
+  await f.send('Reach early materialized buddy', [earlyBotId]);
+  await f.advance(500);
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'early companion claims work');
+  done(session, 'Done from reverse race');
+  await until(() => [...f.executions.values()].some(row => row.bot_id === earlyActorId && row.status === 'succeeded'), 'early execution completes');
+});
+
+// Regression (Host agentTools hidden-room priority): when supportsListRemoval is enabled,
+// Host must sync personal hidden state so a hidden group never causes AMBIGUOUS_GROUP_NAME
+// or preempts a visible group during name resolution.
+test('host agentTools prioritizes visible groups over personally hidden groups during name resolution', async t => {
+  await fixture(t);
+  const selfId = randomUUID();
+  const visibleId = randomUUID();
+  const hiddenSameNameId = randomUUID();
+  const hiddenExactPrefixId = randomUUID();
+  const baseRoom = (id, name) => ({
+    id, kind: 'group', name, topic: '', avatar: null, state: 'joined', role: 'owner',
+    archived: false, dissolved_at: null, latest_seq: '1', created_at: '2026-12-01T00:00:00.000Z',
+  });
+  const rooms = [
+    baseRoom(visibleId, '产品讨论'),
+    baseRoom(hiddenSameNameId, '产品讨论'),
+    baseRoom(hiddenExactPrefixId, '产品'),
+  ];
+  const hiddenIds = new Set([hiddenSameNameId, hiddenExactPrefixId]);
+  let listStateReads = 0;
+  const clock = 1_000;
+  const entry = createHostGroupEntry({
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    now: () => clock,
+    captureAccess: () => () => {},
+    request: async route => {
+      if (route === '/me') {
+        return {
+          actor: { id: selfId, kind: 'user', name: 'Owner' },
+          capabilities: { conversationListStateVersion: 1, messageSearch: 1 },
+        };
+      }
+      if (route === '/actors') return [{ id: selfId, kind: 'user', name: 'Owner' }];
+      if (route.startsWith('/conversation-list-state')) {
+        listStateReads += 1;
+        return [...hiddenIds].map(conversationId => ({ conversationId, hidden: true, revision: 1 }));
+      }
+      if (route === '/conversations' || route.startsWith('/conversations?')) {
+        const includeHidden = route.includes('includeHidden=true');
+        return includeHidden ? rooms : rooms.filter(r => !hiddenIds.has(r.id));
+      }
+      const snap = route.match(/^\/conversations\/([^/]+)\/snapshot$/);
+      if (snap) {
+        const room = rooms.find(r => r.id === snap[1]);
+        return { room, members: [{ id: selfId, kind: 'user', name: 'Owner', state: 'joined', role: 'owner' }], messages: [], cursor: '1' };
+      }
+      throw new Error(`Unexpected route: ${route}`);
+    },
+  });
+
+  // Same-name hidden group must not cause AMBIGUOUS_GROUP_NAME.
+  const sameName = await entry.agentTools.getGroup({ groupId: '产品讨论' });
+  assert.equal(sameName.ok, true, JSON.stringify(sameName));
+  assert.equal(sameName.group_id, visibleId);
+
+  // Exact-name hidden group must not preempt a visible partial match.
+  const partialMatch = await entry.agentTools.getGroup({ groupId: '产品' });
+  assert.equal(partialMatch.ok, true, JSON.stringify(partialMatch));
+  assert.equal(partialMatch.group_id, visibleId);
+
+  // Within LIST_TTL_MS, personal list state is reused without extra requests.
+  assert.equal(listStateReads, 1);
+
+  // Default list_groups excludes hidden rooms; includeArchived returns all.
+  const active = await entry.agentTools.listGroups({});
+  assert.equal(active.ok, true);
+  assert.deepEqual(active.groups.map(g => g.group_id), [visibleId]);
+  const all = await entry.agentTools.listGroups({ includeArchived: true });
+  assert.equal(all.ok, true);
+  assert.equal(all.groups.length, 3);
+  entry.dispose();
 });

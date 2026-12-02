@@ -77,7 +77,7 @@ import { createRuntimePluginHost, type RuntimePluginHostPorts } from '../../../d
 import { summarizeLegacyPluginApprovals, type LegacyPluginApprovals } from './legacy-approvals.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
-import { verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
+import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { classifyGhostLocalUpdateSource } from '../../../desktop/src/main/cindy-brain/ghostLocalUpdateSource.js';
 import { throwHostPluginInstallError, throwHostPluginMutationError } from './remote-mutation-errors.js';
 import { revealAllPluginHiddenTasks, revokePluginTaskOwnership } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
@@ -104,7 +104,7 @@ interface PluginRuntimeOptions {
   publish(channel: string, payload: unknown): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
-  onTaskRevealed?(id: string, time: string): void;
+  onTaskRevealed?(id: string, time: string, status: string): void;
   log?: Logger;
   chromium?: HostChromiumReadiness;
   chromiumExecutable?: string;
@@ -502,6 +502,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     broadcastGhostWindowPush: (channel, payload, stamp) => {
       if (current() && (!stamp || stampCurrent(stamp))) publish(channel, payload);
     },
+    warmNodeWorker: ghost => node.warmOnDemand(ghost),
     modelRouteSources: options.modelRouteSources,
     log,
   });
@@ -707,8 +708,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       pause.resuming = false;
     }
   }
-  const setSessionHidden = createSetSessionHidden((sessionId, hidden, time) => {
-    if (!hidden) options.onTaskRevealed?.(sessionId, time);
+  const setSessionHidden = createSetSessionHidden((sessionId, hidden, time, status) => {
+    if (!hidden) options.onTaskRevealed?.(sessionId, time, status);
   });
   function captureManagementMutation() {
     assertPluginAvailable();
@@ -858,6 +859,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const previous = requireInstallation(id, token);
       assertLocalPackageUpdate(previous, inspected);
       const approval = verifyGhostPackageApproval(consent, previous, inspected.manifest, inspected.packageSha256);
+      assertGhostEngineInterruptionConsent(consent, previous);
       const release = mutation.acquire();
       let committed = false;
       let safeToResume = true;

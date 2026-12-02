@@ -53,7 +53,75 @@
       "memory": "Memory",
       "lastSeen": "Last online",
       "deviceId": "Device ID"
-    }
+    },
+    "quickActionsSection": "Quick actions",
+    "infoSection": "Device info",
+    "manageSection": "Manage",
+    "liveStatus": {
+      "sectionTitle": "Live status",
+      "refreshA11y": "Refresh live status",
+      "loading": "Reading live status…",
+      "updateRequired": "Update Cindy on this computer to view live status.",
+      "unavailable": "Unable to read live status right now.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "Memory",
+      "diskLabel": "Disk",
+      "cpuValue": "{{percent}}% · {{cores}} cores",
+      "cpuCoresOnly": "{{cores}} cores",
+      "memoryValue": "{{available}} free / {{total}}",
+      "diskValue": "{{free}} free / {{total}}",
+      "activeNow": "Active now",
+      "idleMinutes": "Idle {{count}}m",
+      "idleHours": "Idle {{count}}h",
+      "onBattery": "Battery",
+      "onBatteryShort": "Battery",
+      "pluggedIn": "Plugged in",
+      "noRunningTasks": "Idle",
+      "runningTasksCount": "{{count}} running",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "RAM {{size}} free",
+      "compactDiskFree": "Disk {{size}} free",
+      "availableShort": "free",
+      "freeShort": "free",
+      "totalAndUsed": "{{total}} total · {{percent}}% used",
+      "totalOnly": "{{total}} total",
+      "coresMeta": "{{cores}} cores",
+      "loadMeta": "Load {{load}}",
+      "refreshShort": "Refresh"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Cindy update",
+      "checking": "Checking for updates…",
+      "availableTitle": "Version {{version}} available",
+      "currentVersion": "Current version {{version}}",
+      "action": "Update",
+      "actionA11y": "Update Cindy to {{version}}",
+      "downloading": "Downloading {{version}}…",
+      "relaunching": "Restarting to install {{version}}…",
+      "updatingShort": "Updating",
+      "updatingFooter": "Cindy will reconnect automatically after restarting. You can leave this screen.",
+      "upToDate": "Up to date",
+      "recheckA11y": "Check for Cindy updates again",
+      "checkFailed": "Could not check for updates.",
+      "listBadgeA11y": "Update {{name}} to Cindy {{version}}",
+      "confirm": {
+        "title": "Update Cindy on “{{name}}”?",
+        "description": "Cindy will update from {{from}} to {{to}} and restart on that device. Remote connections will drop briefly.",
+        "busyWarning": "Running tasks or background work on that device will be interrupted by the restart.",
+        "linuxPermissionHint": "Managed Linux installations may prompt for a system password on the target computer.",
+        "windowsPermissionHint": "Installations in a protected folder may prompt for system permission on the target computer.",
+        "action": "Update now"
+      },
+      "feedback": {
+        "started": "Updating “{{name}}” to {{version}}",
+        "relaunching": "“{{name}}” is restarting to install {{version}}",
+        "versionChanged": "The available version on “{{name}}” changed. Review it and update again.",
+        "noUpdate": "No installable update is available on “{{name}}”.",
+        "busy": "“{{name}}” is already running an update. Try again shortly.",
+        "failed": "Could not update Cindy on “{{name}}”."
+      }
+    },
+    "systemSection": "System & version"
   },
   "common": {
     "cancel": "Cancel",
@@ -443,7 +511,8 @@
       "view": {
         "card": "Cards",
         "text": "Text",
-        "list": "List"
+        "list": "List",
+        "avatars": "Avatars"
       },
       "taskInfoHeading": "Session info",
       "taskInfo": {
@@ -474,6 +543,32 @@
         "restore": "Restore task",
         "process": "Mark processed (archive)",
         "empty": "Inbox is clear",
+        "cleared": {
+          "coffee": {
+            "title": "All done",
+            "body": "Pending is clear. Grab a coffee and take a breather."
+          },
+          "sun": {
+            "title": "Nice work today",
+            "body": "Everything that needed you is handled. Step outside and catch some sun."
+          },
+          "moon": {
+            "title": "Time to rest easy",
+            "body": "Nothing is waiting on you. New results will show up here."
+          },
+          "sprout": {
+            "title": "Fresh and clear",
+            "body": "Take a deep breath, stretch, and leave yourself a little space."
+          },
+          "armchair": {
+            "title": "Inbox zero",
+            "body": "Get comfortable and unwind. You earned it."
+          },
+          "music": {
+            "title": "Play yourself a song",
+            "body": "Your work is wrapped up for now. Put on your headphones and enjoy."
+          }
+        },
         "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
         "hours": "In {{count}} hours",
         "hours_one": "In {{count}} hour",
@@ -495,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "Switch to inbox",
         "leaveInbox": "Switch to task list"
+      },
+      "sortByHeading": "Sort by",
+      "groupHint": {
+        "device": "Outermost",
+        "dialogue": "Sessions without a project",
+        "automation": "Automation runs"
+      },
+      "sortByHint": {
+        "priority": "Waiting on you first",
+        "recency": "Latest activity first",
+        "created": "Newest first"
+      },
+      "projectOrderHint": {
+        "custom": "Hold and drag project rows"
+      },
+      "filterSelectedHarnesses": "{{count}} selected",
+      "filterVendorPluginHeading": "From plugins",
+      "hideHeading": "Hide",
+      "hideOptions": {
+        "automations": "Automation tasks",
+        "taskCreated": "Tasks from other tasks",
+        "teammates": "Buddy tasks"
+      },
+      "taskInfoSection": {
+        "identity": "Session markers",
+        "meta": "Right-side details · shown in the order you select"
       }
     },
     "search": {
@@ -545,6 +666,8 @@
       "saveA11y": "Save device name"
     },
     "renameSession": {
+      "aiAction": "Rename with AI",
+      "aiGenerate": "Generate with AI",
       "title": "Rename Session",
       "placeholder": "Session title",
       "savingA11y": "Saving session title",
@@ -868,7 +991,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "Voice Call"
+    "voice": "Voice Call",
+    "wallpaper": "Wallpaper"
   },
   "companionImport": {
     "title": "Import a buddy",

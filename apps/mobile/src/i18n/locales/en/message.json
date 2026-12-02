@@ -762,5 +762,24 @@
       "action1": "Check the error card below for the specific failure reason and whether you should retry.",
       "action2": "Click Retry or send a follow-up message to continue—you can reference the partial text without starting over."
     }
+  },
+  "botStartedTasks": {
+    "started": "Tasks started",
+    "handedTo": "Tasks handed to",
+    "open": "Open task “{{title}}”",
+    "untitled": "Untitled task",
+    "startedOne": "Started",
+    "handedToOne": "Handed to",
+    "status": {
+      "running": "Running",
+      "needsAction": "Waiting for you",
+      "error": "Error",
+      "idle": "Idle"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "replied",
+    "toggle": "Show or hide the reply from “{{title}}”",
+    "openTask": "Open task"
   }
 }

@@ -110,20 +110,26 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       if (waitingForLane.delete(actor)) noteWork(actor);
     },
   });
+  function stopCardSync() {
+    clearInterval(followingCards);
+    followingCards = undefined;
+  }
   function scheduleCardSync() {
-    if (!current() || followingCards) return;
+    if (followingCards || disposed) return;
     try {
       if (!core.hasFollowedTaskCards()) return;
-      followingCards = setInterval(async () => {
+    } catch (error) {
+      // A failed read cannot tell us whether this executor still has cards to follow.
+      report(error, 'task cards', !disposed);
+    }
+    followingCards = setInterval(async () => {
+      try {
+        if (!current()) { stopCardSync(); return; }
         await core.syncTaskCards();
-        try {
-          if (current() && !core.hasFollowedTaskCards()) {
-            clearInterval(followingCards); followingCards = undefined;
-          }
-        } catch (error) { report(error, 'task cards'); }
-      }, LEASE_HEARTBEAT_MS);
-      followingCards.unref();
-    } catch (error) { report(error, 'task cards'); }
+        if (!core.hasFollowedTaskCards()) stopCardSync();
+      } catch (error) { report(error, 'task cards', !disposed); }
+    }, LEASE_HEARTBEAT_MS);
+    followingCards.unref();
   }
   function releaseRoom(id: string) {
     roomWatches.get(id)?.();
@@ -324,8 +330,9 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       schedule();
     }
   }
-  function report(error: unknown, phase: string) {
-    if (current() && !(error instanceof WorkRequestDeferred))
+  // A failed card sync can originate in current() itself. Its error path only needs the executor lifetime.
+  function report(error: unknown, phase: string, active = current()) {
+    if (active && !(error instanceof WorkRequestDeferred))
       ports.runtime.log?.warn('Host group work failed', { phase, ...chatErrorDiagnostic(error) });
   }
   function pump() {
@@ -412,16 +419,16 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   schedule();
   return {
     core, trackAutoContinueRoom,
-    refreshOwnership() {
+    refreshOwnership(force = false) {
       const actors = support.actors.filter(actor => actor.id !== ports.assistantActorId && core.claimable(actor)).map(actor => actor.id);
       if (ports.assistantActorId && ports.boundAssistantDevice) actors.push(ports.assistantActorId);
-      if (actors.sort().join(',') === ownership) return;
+      if (!force && actors.sort().join(',') === ownership) return;
       reconcileFeed(null);
     },
     dispose() {
       disposed = true;
       stopListening();
-      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); clearInterval(followingCards);
+      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); stopCardSync();
       for (const id of roomWatches.keys()) releaseRoom(id);
       core.dispose();
     },

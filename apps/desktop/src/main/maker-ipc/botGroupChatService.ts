@@ -114,6 +114,8 @@ export interface BotGroupLaneTerminal {
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   /** Delivery failed before an Agent turn existed; discard the hidden queued input. */
   undispatched?: boolean;
+  /** The local adapter refused this image prompt before writing it. */
+  imageBudgetRejected?: boolean;
 }
 
 /** Ordinary and recovery-held replies must read their fallback text after queued writes. */
@@ -606,6 +608,8 @@ export function buildMemberTurnPrompt(input: {
   lines.push(
     'It is your turn in the group. Use your memory, skills and tools as usual if they help.',
     'Your final reply is posted to the group exactly as written: one concise message in your own voice, in the language the group is using, without repeating what others already said.',
+    'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
+    'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
     'If you have nothing useful to add, reply with exactly NO_REPLY.',
   );
   return lines.join('\n');
@@ -690,6 +694,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   };
 
   const toMemberView = (row: MemberRow): BotGroupMemberView => ({
+    actorKind: 'bot',
     botId: row.botId,
     name: row.name,
     avatar: row.avatar,
@@ -2327,4 +2332,5 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
+  agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };
