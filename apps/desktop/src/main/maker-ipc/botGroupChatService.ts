@@ -2332,4 +2332,5 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
+  agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };
