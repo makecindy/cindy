@@ -449,23 +449,35 @@ export function useMobileLocalAttachments(
   /** 限额口径的在途占坑数(见接口 doc):上传中任务 + 粘贴占位。 */
   const getPendingSlotCount = () => controller.pendingCount() + getPastePlaceholderTotal();
 
-  /** 限额检查 + 防重入的公共前奏;返回 null 表示不能继续。 */
-  const beginPick = (): { remainingSlots: number } | null => {
+  /** 当前同步剩余附件槽位(可为负,调用方按 <= 0 截断)。 */
+  const getRemainingSlots = () => (
+    MOBILE_MAX_ATTACHMENTS
+    - optionsRef.current.getAttachmentCount()
+    - getPendingSlotCount()
+  );
+
+  /** 限额检查的公共前奏(不触碰系统选择器互斥锁);返回 null 表示不能继续。 */
+  const claimAttachmentSlots = (): { remainingSlots: number } | null => {
     if (!isAttachmentScopeActive()) return null;
-    if (pickerBusyRef.current) return null;
     // 占坑数读同步真源 getPendingSlotCount(上传中 + 粘贴占位),不读 React state:
     // 连续入队场景不受 state commit 滞后影响(review P1);占位期间从相册再加图
     // 不能超限,addPastedImages 自己会在进本函数前出列本批占位,不会双扣。
-    const remainingSlots = MOBILE_MAX_ATTACHMENTS
-      - optionsRef.current.getAttachmentCount()
-      - getPendingSlotCount();
+    const remainingSlots = getRemainingSlots();
     if (remainingSlots <= 0) {
       optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
       return null;
     }
-    pickerBusyRef.current = true;
     optionsRef.current.onError(null);
     return { remainingSlots };
+  };
+
+  /** 限额检查 + 系统选择器防重入的公共前奏;返回 null 表示不能继续。 */
+  const beginPick = (): { remainingSlots: number } | null => {
+    if (pickerBusyRef.current) return null;
+    const claimed = claimAttachmentSlots();
+    if (!claimed) return null;
+    pickerBusyRef.current = true;
+    return claimed;
   };
 
   const addImages = async (source: 'library' | 'camera'): Promise<void> => {
@@ -496,9 +508,16 @@ export function useMobileLocalAttachments(
           }
           // 原图尚未从 iCloud 取回也能立即入队、claim 到乐观消息。
           // 读取与上传共用既有取消/重试/作用域生命周期，不另建下载队列。
-          for (const candidate of candidates.slice(begun.remainingSlots)) candidate.onAbandoned?.();
-          const accepted = candidates.slice(0, begun.remainingSlots);
-          if (accepted.length === 0) return;
+          // 选择器打开期间可能有粘贴图入队占掉槽位,按实时剩余槽位再截断一次防超限。
+          const limit = Math.max(0, Math.min(begun.remainingSlots, getRemainingSlots()));
+          for (const candidate of candidates.slice(limit)) candidate.onAbandoned?.();
+          const accepted = candidates.slice(0, limit);
+          if (accepted.length === 0) {
+            if (candidates.length > 0 && limit <= 0) {
+              optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+            }
+            return;
+          }
           enqueueUploads(accepted, { token: optionsRef.current.getAccessToken() });
           optionsRef.current.onPicked?.();
           return;
@@ -522,8 +541,13 @@ export function useMobileLocalAttachments(
       if (!isAttachmentScopeActive()) return;
       if (picked.canceled) return;
 
+      const limit = Math.max(0, Math.min(begun.remainingSlots, getRemainingSlots()));
+      if (picked.assets.length > 0 && limit <= 0) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+        return;
+      }
       const candidates: MobileLocalAttachmentUploadCandidate[] = picked.assets
-        .slice(0, begun.remainingSlots)
+        .slice(0, limit)
         .map((asset, index) => {
           if (asset.type !== 'video') return { kind: 'image', ...buildMobileImageAttachmentCandidate(asset, index) };
           const uri = asset.uri.trim();
@@ -566,6 +590,10 @@ export function useMobileLocalAttachments(
         ? asset.size
         : 0;
       if (!isAttachmentScopeActive()) return;
+      if (getRemainingSlots() <= 0) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+        return;
+      }
       // 立即入 pending 托盘(带文件名 chip,不先 await token,同 addImages):大 PDF 不再卡住托盘。
       enqueueUploads([{
         kind: 'file',
@@ -600,8 +628,11 @@ export function useMobileLocalAttachments(
     // 同一同步段,React 批处理保证占位卡 → pending 卡之间没有空帧。
     const replacesPastePlaceholder = getPastePlaceholderTotal() > 0;
     shiftPastePlaceholderBatch();
-    const begun = beginPick();
-    if (!begun) {
+    // 粘贴不弹出系统选择器,不能复用 pickerBusyRef:慢粘贴(如跨设备通用剪贴板)期间
+    // 用户打开相册/文件选择器时,占位兑现若被 pickerBusyRef 拦截会静默删掉临时文件,
+    // 且若误清该锁会破坏打开中选择器的防重入与 hasAttachmentInput。
+    const claimed = claimAttachmentSlots();
+    if (!claimed) {
       void cleanupPastedImageLocalUris(ownedUris);
       return;
     }
@@ -609,8 +640,8 @@ export function useMobileLocalAttachments(
       // 同步段就入队,绝不先 await token:粘贴没有 picker modal 遮挡,token 走网络 refresh
       // 的等待窗里用户可直接点发送——任务不在队里的话 waitForIdle 立即返回,刚粘贴的图
       // 会被静默丢弃(#589 用 attachmentBusy 门堵的就是这个,乐观管线用「先入队」替代)。
-      const acceptedUris = uris.slice(0, begun.remainingSlots);
-      const rejectedUris = uris.slice(begun.remainingSlots).filter(isComposerPastedImageUri);
+      const acceptedUris = uris.slice(0, claimed.remainingSlots);
+      const rejectedUris = uris.slice(claimed.remainingSlots).filter(isComposerPastedImageUri);
       if (rejectedUris.length > 0) void cleanupPastedImageLocalUris(rejectedUris);
       enqueueUploads(acceptedUris.map((uri, index) => {
         const classified = classifyPastedImageUri(uri);
@@ -632,8 +663,6 @@ export function useMobileLocalAttachments(
       }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
-    } finally {
-      pickerBusyRef.current = false;
     }
   };
 
