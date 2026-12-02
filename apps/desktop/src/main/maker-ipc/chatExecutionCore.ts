@@ -92,7 +92,7 @@ export interface ChatExecutionCorePorts {
   replacePlanIntent: (roomId: string) => Promise<unknown>;
   trackAutoContinueRoom?: (roomId: string, active: boolean) => void;
   quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean) => Promise<BotGroupQuoteView>;
-  projection: Pick<GroupProjection, 'memberName' | 'messageView' | 'isAssistant'>;
+  projection: Pick<GroupProjection, 'memberName' | 'publicMemberName' | 'agentMemberName' | 'messageView' | 'isAssistant'>;
   workspaces: () => WorkspaceStore;
   projectFolders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
   ensureLaneRoom: (room: Room, localBotIds: () => string[]) => Promise<void>;
@@ -286,7 +286,7 @@ export function buildChatExecutionContext<T extends ChatExecutionContextMessage>
 export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const { current, request: api, workRequest: workApi, runtime: deps, readSnapshot, subscribe,
     changed, workspaces, projectFolders, media, localBot, translate: t } = ports;
-  const { memberName, messageView, isAssistant } = ports.projection;
+  const { memberName, publicMemberName, agentMemberName, messageView, isAssistant } = ports.projection;
   const laneContext = (sessionId: string) => {
     try { return deps.readLaneContext?.(sessionId) ?? null; } catch { return null; }
   };
@@ -428,11 +428,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const { execution } = run;
     if (execution.mask_owner_id) return;
     const member = (actorId?: string) => s.members.find(m => m.id === actorId);
-    const name = (actorId?: string) => { const m = member(actorId); return m ? memberName(m, s.members) : ''; };
+    // Everyone in the group reads the card, so companions keep their owner's name.
+    const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, s.members) : ''; };
     const requester = member(execution.requester_id);
     const quote = readMessage(execution.conversation_id, execution.source_message_id).catch(() => undefined)
       .then(source => source && !source.deleted && source.origin !== 'system' ? botGroupQuoteFromMessage({
-        ...messageView(source, s.members), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
+        ...messageView(source, s.members), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
     await taskCards.post({ ...task, openerTaskId: run.sessionId, executionId: execution.id, roomId: execution.conversation_id, botId: execution.bot_id,
       threadRootId: threadRootId ?? null, requesterName: name(execution.requester_id),
       botName: name(execution.bot_id) || ports.actors.find(actor => actor.id === execution.bot_id)?.name || '',
@@ -493,6 +494,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     recent?: Execution[] | (() => Promise<Execution[]>),
     onLegacy?: () => void,
     includeLocalDiagnostics = true,
+    nameOf: (member: Member, members: readonly Member[]) => string = memberName,
   ): Promise<BotGroupExecutionFailureView[]> {
     const sources = new Set(sourceIds);
     let rows: unknown[] = [];
@@ -521,7 +523,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const cachedCode = failureCodes.get(failureKey);
       const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
       return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
-        botName: member ? memberName(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
+        botName: member ? nameOf(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
         // Older servers may normalize a newly introduced category to RUNTIME_ERROR.
         code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
         ...(localDiagnostic ? { localDiagnostic } : {}) }];
@@ -537,7 +539,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       message,
       author: (() => {
         const member = s.members.find(candidate => candidate.id === message.authorId);
-        return member ? memberName(member, s.members) : message.author.name;
+        return member ? agentMemberName(member, s.members) : message.author.name;
       })(),
       text: bodyText(message),
     })), { maxMessages: limit, maxChars: MAIN_GROUP_CONTEXT_CHARS });
@@ -604,7 +606,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
         groupThread: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-          speakerName: speaker ? memberName(speaker, s.members) : source.author.name } },
+          speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name } },
       // A task started again after a restart keeps its own permission and plan mode.
       resumeWithStoredPermissionMode: true,
       assertDispatchCurrent: () => {
@@ -629,7 +631,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   /** Reads one message by ID; a message the reader can no longer see resolves to undefined. */
   async function readMessage(roomId: string, messageId: string, work = false): Promise<Message | undefined> {
     try {
-      const message = await (work ? workApi : api)<Message>(`/conversations/${roomId}/messages/${id.parse(messageId)}`);
+      const message = await (work ? workApi : api)<Message>(`/conversations/${id.parse(roomId)}/messages/${id.parse(messageId)}`);
       return message?.id === messageId && Array.isArray(message.content) ? message : undefined;
     } catch (error) {
       if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) return undefined;
@@ -681,8 +683,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!ports.supportsTeammateMentions) return undefined;
     const bots = snapshot.members.filter(member => member.kind === 'bot' && member.state === 'joined');
     if (!bots.some(member => member.id !== speakerId)) return undefined;
-    return bots.map(member => ({ botId: member.id, name: memberName(member, snapshot.members),
-      displayName: member.displayName, nickname: member.nickname }));
+    // A teammate may still write 「@伙伴名 (主人)」 from earlier turns, before its own companions dropped the suffix.
+    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, snapshot.members),
+      displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, snapshot.members)] }));
   }
 
   /** Only inputs actually handed to this speaker can identify what their public reply answers. */
@@ -813,7 +816,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-            speakerName: speaker ? memberName(speaker, s.members) : source.author.name } },
+            speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name } },
         ...(attachments.length ? { attachments } : {}),
         resumeWithStoredPermissionMode: true,
         assertDispatchCurrent: () => {
@@ -1009,6 +1012,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             undefined,
             () => { coverage = 'recent-executions'; },
             false,
+            // Named as in this turn's participants, so a failed companion is not taken for a namesake.
+            agentMemberName,
           )).map(({ localDiagnostic: _omitted, ...publicFailure }) => publicFailure);
           return { coverage, sourceMessageIds, failures };
         } catch (error) {
@@ -1252,7 +1257,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const participants = {
         columns: ['name', 'kind', 'owner', 'description', 'you'],
         rows: s.members.filter(m => m.state === 'joined').map(m => {
-          const row: Array<string | boolean | null> = [memberName(m, s.members), m.kind];
+          const row: Array<string | boolean | null> = [agentMemberName(m, s.members), m.kind];
           if (m.kind === 'bot') {
             row.push(chatGroupOwnerName(m, s.members));
             const description = localBot(m.id)?.description?.trim().slice(0, 300);
@@ -1311,6 +1316,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         execution.access_mode === 'chat' ? 'Chat-only access: use only public identity and group messages. Private memory, owner files and tools are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for members other than your owner, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
           : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group; tasks you start show as group cards and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
+        ...(execution.access_mode === 'chat' || incremental ? [] : [
+          'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
+          'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
+        ]),
         ...(talk ? discussionTurnBrief(talk, execution.plan_step!, briefHistory) : run.plan ? [run.workspace ? buildPlanStepBrief({ groupName: s.room.name, botName: bot.displayName, request: run.plan.request_text,
           attachments: attachments.map(a => a.name), attachmentsIncluded: true, steps: run.plan.steps, position: execution.plan_step!, workDir: run.workspace.workDir, branch: run.workspace.branch,
           recent: [], userNotes: run.plan.note_message_ids?.length ? { kind: 'more', texts: history.filter(m => run.plan!.note_message_ids!.includes(m.id)).map(bodyText) } : undefined, handoffs: run.plan.steps.filter(step => step.position < execution.plan_step!).flatMap(step => { const result = history.find(m => m.id === step.resultMessageId);

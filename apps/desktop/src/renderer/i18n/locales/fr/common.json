@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Les hooks d’outils prennent uniquement en charge Claude Code et Pi en local.",
     "title": "Plugins de la tâche",
     "description": "Choisissez les plugins de cette tâche. Les changements prennent effet au prochain message.",
-    "unsupported": "Le traitement de chaque requête est disponible uniquement avec Pi en local. Le moteur de cette tâche ne le prend pas en charge.",
+    "unsupported": "Le traitement de chaque requête est pris en charge pour Pi, Claude Code et Codex en local. Le moteur ou l’emplacement de cette tâche ne le prend pas en charge.",
     "failed": "Impossible de charger ou d’enregistrer ces réglages. Rouvrez ce panneau pour réessayer."
   },
   "sharedTaskRecovery": {
@@ -2690,6 +2690,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -4797,6 +4798,7 @@
         "enableProvider": "Activer ce fournisseur",
         "icon": "Icône de connexion",
         "appearance": "Nom et icône",
+        "resetName": "Rétablir le nom par défaut",
         "ownImage": "Choisir une image",
         "imageError": "Choisissez une image PNG, JPG ou WebP de moins de 10 Mo.",
         "connectionIcon": {
@@ -9353,7 +9355,13 @@
         "localOidcUnavailable": "Cette copie de développement ne peut pas utiliser l’identité de l’organisation. Pour la tester, installez-la explicitement dans votre organisation actuelle via Forge.",
         "personalTarget": "Personnel",
         "sourceChanged": "Cette mise à jour passe à une source locale. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour.",
-        "otherCopies": "Il existe {{count}} autres copies de ce plugin. Elles resteront installées et conserveront leur état d'activation actuel. Une copie distincte nécessite ses propres connexions de compte."
+        "otherCopies": "Il existe {{count}} autres copies de ce plugin. Elles resteront installées et conserveront leur état d'activation actuel. Une copie distincte nécessite ses propres connexions de compte.",
+        "originRepository": "Dépôt {{repository}}",
+        "originRepositoryRef": "Dépôt {{repository}} ({{ref}})",
+        "originLocalFolder": "Dossier local",
+        "originSourceChanged": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour. Continuez uniquement si vous faites confiance au dépôt indiqué ci-dessus.",
+        "sourceChangedIsolated": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour.",
+        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour."
       },
       "trust": {
         "official": "Plugin Cindy officiel",
@@ -9434,6 +9442,8 @@
         "hostTools_handoffDetail": "Utiliser les outils de Cindy pour envoyer des messages aux tâches existantes. Une opération nécessitant le contexte de la tâche actuelle exige une cible explicite.",
         "hostTools_usage": "Lire l’utilisation et l’état des groupes d'ordinateurs",
         "hostTools_usageDetail": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex locaux connectés à votre compte Cindy. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages. Lire aussi le quota des tâches accessibles, y compris sur un ordinateur autorisé du même compte ou via un fournisseur partagé qui autorise l’affichage du quota.",
+        "hostTools_github": "PR GitHub et associations aux tâches",
+        "hostTools_githubDetail": "Sur cet ordinateur ou sur d’autres ordinateurs connectés au même compte Cindy, lire l’état, les changements et les détails des pull requests GitHub, et rechercher ou gérer leurs associations aux tâches.",
         "hostTools_settings": "Paramètres de l’application",
         "hostTools_settingsDetail": "Utiliser les outils de Cindy pour lire et modifier la configuration. Aucun secret n’est renvoyé et les saisies confidentielles restent à votre charge.",
         "hostTools_scheduler": "Gestion des automatisations",
@@ -9520,11 +9530,11 @@
         "subscribeStartTurn": "Peut choisir un modèle avant chaque réponse dans les tâches sélectionnées",
         "subscribeStartTurnDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent le message actuel. Il peut choisir un modèle connecté, l’effort de raisonnement et Fast. Les erreurs suivent le réglage de la tâche ; il ne peut pas approuver d’actions à votre place.",
         "subscribeModelRequest": "Peut traiter chaque requête au modèle dans les tâches sélectionnées",
-        "subscribeModelRequestDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent leurs requêtes au modèle. Il peut ajuster les modèles, les paramètres et le contenu des requêtes. Seul Pi local est actuellement pris en charge ; les erreurs suivent le réglage de la tâche. Les identifiants de connexion sont exclus.",
+        "subscribeModelRequestDetail": "Seules les tâches où vous sélectionnez ce plugin lui transmettent leurs requêtes au modèle. Il peut lire et réécrire le contexte complet de la conversation, les sorties d’outils et les paramètres envoyés au modèle (y compris les contenus volumineux) avec Pi, Claude Code et Codex en local. Les erreurs suivent le réglage de la tâche. Les identifiants de connexion sont exclus.",
         "subscribeToolCall": "Peut traiter les appels d’outils des tâches sélectionnées",
         "subscribeToolCallDetail": "Peut lire, modifier ou refuser les paramètres selon les capacités du moteur. Ne peut pas approuver des opérations à votre place.",
         "subscribeToolResult": "Peut traiter les résultats d’outils des tâches sélectionnées",
-        "subscribeToolResultDetail": "Peut lire les résultats et ajouter du contexte ou les remplacer si le moteur le permet. N’annule pas les opérations déjà effectuées.",
+        "subscribeToolResultDetail": "Peut lire les résultats complets des outils (y compris les sorties volumineuses) et ajouter du contexte ou les remplacer si le moteur le permet. N’annule pas les opérations déjà effectuées.",
         "subscribeStartTask": "Peut choisir le modèle des nouvelles tâches",
         "subscribeStartTaskDetail": "Lorsqu’une nouvelle tâche utilise un modèle qu’il propose, il lit le premier message et choisit l’un de vos modèles connectés. Ce point intervient uniquement avant le premier message.",
         "card": "Affiche des cartes de message",
@@ -12592,7 +12602,7 @@
       "pinFailed": "Impossible de modifier l’épinglage de l’ami.",
       "hideFailed": "Impossible de masquer ou d’afficher l’ami.",
       "moreActions": "Plus d'actions pour {{name}}",
-      "viewIcons": "Icônes",
+      "viewIcons": "Avatars",
       "showCollapsedTeammateAvatars": "Afficher les avatars en mode réduit",
       "sectionExpand": "Développer les amis",
       "showLess": "Afficher moins",
@@ -16221,6 +16231,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Le moteur a été changé, mais le nouveau moteur n'a pas pu démarrer ; une nouvelle tentative aura lieu à l'envoi d'un message",
+        "waitingForCompaction": "En attente de la fin de la compression du contexte pour changer de modèle…",
         "failed": "Échec du changement de moteur ; non appliqué",
         "deferred": "Changement programmé : passage à {{agent}} · {{model}} à l'envoi de votre prochain message"
       }
@@ -19374,6 +19385,7 @@
           }
         },
         "unresolved": "Fils de revue non résolus : {{count}}",
+        "checksFailed": "Vérifications en échec : {{count}}",
         "summaryAria": "Voir le résumé de la PR #{{number}}",
         "unresolvedLabel": "Fils de revue non résolus",
         "checks": "Vérifications",
@@ -20097,7 +20109,8 @@
         "onFailure": {
           "allow": "Exécuter normalement",
           "skip": "Ignorer cette exécution",
-          "block": "Arrêter et marquer comme échouée"
+          "block": "Arrêter et marquer comme échouée",
+          "skip-optimization": "Ignorer l’optimisation et continuer"
         }
       },
       "validation": {
@@ -22061,6 +22074,19 @@
     },
     "rolePill": {
       "unread": "Mise à jour non lue",
+      "identifier": "ID du Worker",
+      "copyIdentifier": "Copier l’identifiant du Worker",
+      "identifierCopied": "Identifiant du Worker copié",
+      "identifierCopyFailed": "Impossible de copier l’identifiant du Worker.",
+      "deviceLabel": "Appareil d’exécution",
+      "modelLabel": "Modèle",
+      "statusAwaiting": "Action requise",
+      "status": {
+        "idle": "Inactif",
+        "running": "En cours",
+        "done": "Terminé",
+        "error": "Erreur"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en cours d'exécution",
@@ -22079,9 +22105,8 @@
       "scrollWorkersRight": "Faire défiler vers d'autres Workers",
       "scrollWorkersLeftEdge": "Vous êtes déjà au premier Worker",
       "scrollWorkersRightEdge": "Vous êtes déjà au dernier Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Un Worker a rencontré une erreur",
-      "awaitingBadgeAria": "Un Worker attend votre réponse",
+      "awaitingBadgeAria": "Un Worker nécessite une action",
       "executionDevice": "S'exécute sur {{device}}",
       "deviceUnreachable": "État indisponible",
       "unknownDevice": "Un autre ordinateur",
@@ -22936,7 +22961,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24126,7 +24153,9 @@
         "offline": "Hors ligne. Ouvrez Cindy sur cet ordinateur-là pour lancer le transfert depuis celui-ci",
         "remote-control-off": "Activez d'abord « Autoriser les appareils du même compte à contrôler cette machine » sur cet ordinateur-là",
         "control-disabled": "Le contrôle de cet ordinateur-là est désactivé ici. Réactivez-le dans Connexion à distance"
-      }
+      },
+      "thisComputer": "cet ordinateur",
+      "refresh": "Actualiser"
     },
     "reading": "Lecture des réglages de « {{name}} »…",
     "errors": {
@@ -24211,7 +24240,9 @@
       "sshDescription": "Cet ordinateur crée une nouvelle clé SSH, « {{name}} » l'ajoute à ces serveurs une fois autorisé là-bas, puis chaque serveur est testé. Les clés privées ne quittent jamais leur ordinateur.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · Les identifiants peuvent être copiés avec Clés",
-      "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste."
+      "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste.",
+      "partialSections": "Une partie du contenu de cet ordinateur-là n'a pas pu être lue cette fois ({{sections}}). Seul ce qui a été lu est listé ci-dessous.",
+      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)"
     },
     "permissions": {
       "title": "Confirmer les autorisations des plugins",
@@ -24263,7 +24294,16 @@
       "SSH_HOST_NOT_FOUND": "Ce serveur n'existe plus sur l'autre ordinateur",
       "SSH_AUTH_FAILED": "La clé a été ajoutée, mais le serveur a refusé cet ordinateur",
       "SSH_CONNECT_FAILED": "Cet ordinateur ne peut pas joindre le serveur ; il n'est peut-être accessible que depuis le réseau de l'autre ordinateur",
-      "SSH_KEY_FILE_NOT_FOUND": "Le nouveau fichier de clé est introuvable sur cet ordinateur"
+      "SSH_KEY_FILE_NOT_FOUND": "Le nouveau fichier de clé est introuvable sur cet ordinateur",
+      "SKILL_TOO_LARGE": "L'archive du Skill dépasse la limite de 10 Mo ; copiez-le manuellement",
+      "SKILL_NOT_FOUND": "Ce Skill n'est plus sur l'autre ordinateur",
+      "SKILL_INVALID": "Le paquet du Skill est invalide et n'a pas pu être importé",
+      "SKILL_INVALID_NAME": "Le nom du Skill ne peut pas être importé automatiquement ; copiez-le manuellement",
+      "SKILL_INVALID_FRONTMATTER": "Les métadonnées de SKILL.md sont incomplètes ; copiez-le manuellement",
+      "SKILL_MISSING_SKILL_MD": "SKILL.md est absent du paquet du Skill",
+      "SKILL_CONFLICT_USER_OWNED": "Un Skill du même nom existe déjà ici",
+      "SKILL_TRANSFER_FAILED": "Impossible de transférer ce Skill depuis l'autre ordinateur ; copiez-le manuellement",
+      "SKILL_BUSY": "Ce Skill est occupé par une autre installation ; réessayez bientôt"
     },
     "checklist": {
       "done": "Terminé",
@@ -24344,7 +24384,17 @@
       },
       "startAll_one": "Parcourir {{count}} élément",
       "startAll_other": "Parcourir {{count}} éléments",
-      "startAll_many": "Parcourir {{count}} éléments"
+      "startAll_many": "Parcourir {{count}} éléments",
+      "local-mcp": {
+        "title": "Configurer le MCP local « {{name}} » sur cet ordinateur",
+        "detail": "Les serveurs MCP locaux tournent sur l'ordinateur d'origine ; configurez-le séparément sur cet ordinateur",
+        "action": "Ouvrir les outils"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Apparence",
@@ -24366,7 +24416,16 @@
       "modelCatalogOverrides": "Paramètres de modèle modifiés",
       "modelPriceOverrides": "Prix des modèles",
       "autoUpdate": "Installer les mises à jour en cas d'inactivité",
-      "updateChannel": "Canal bêta"
+      "updateChannel": "Canal bêta",
+      "displayLanguage": "Langue d'affichage",
+      "appShortcuts": "Raccourcis clavier",
+      "screenshotTranslation": "Langue de traduction des captures",
+      "browserBackend": "Moteur de navigateur",
+      "lspMode": "Analyse de code LSP",
+      "sharedGlobalSkills": "Partager les Skills globaux entre Agents",
+      "pluginEnginePrefs": "Moteurs de plugins et modèles",
+      "providerFastPolicy": "Mode rapide",
+      "pluginConcurrency": "Limites de concurrence des plugins"
     },
     "settings": {
       "title": "Assistant de migration",
@@ -24398,8 +24457,21 @@
         "notice": "Si vous n'êtes pas vous-même en train de configurer un nouvel ordinateur, refusez.",
         "more": "et {{count}} de plus",
         "allow": "Autoriser",
-        "deny": "Refuser"
+        "deny": "Refuser",
+        "skills": "Skills locaux (copie chiffrée vers cet ordinateur-là ; les Skills ici restent inchangés) :"
       }
+    },
+    "sections": {
+      "settings": "Réglages",
+      "rendererPrefs": "Préférences d'interface",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Fournisseurs de modèles",
+      "builtinTools": "Outils intégrés",
+      "access": "Réglages d'accès",
+      "hints": "Indications de connexion",
+      "sshHosts": "Serveurs SSH"
     }
   },
   "featureIntro": {
@@ -24861,7 +24933,7 @@
       },
       "order": {
         "title": "Dans l'ordre",
-        "hint": "Passe à la source suivante seulement si celle du dessus est inutilisable."
+        "hint": "Commence toujours par la première source ; passe à la suivante uniquement si elle est inutilisable, puis y revient dès son rétablissement."
       },
       "rotate": {
         "title": "À tour de rôle",
@@ -24872,7 +24944,7 @@
         "hint": "Utilise d'abord les abonnements qui ont encore du quota, sans coût supplémentaire ; le reste suit du prix affiché le plus bas au plus élevé, et les sources sans prix passent en dernier."
       },
       "drain": {
-        "title": "Épuiser puis passer",
+        "title": "Épuiser une source puis passer",
         "hint": "Continue d’utiliser la dernière source jusqu’à épuisement de son quota ou indisponibilité, puis passe à la suivante ; ne revient pas en arrière quand les précédentes se rétablissent."
       },
       "headroom": {
@@ -24880,8 +24952,8 @@
         "hint": "Utilise d’abord la source qui a la plus grande part de quota restant (le quota hebdomadaire s’il existe) ; les sources sans quota lisible passent en dernier."
       },
       "weighted": {
-        "title": "Par poids",
-        "hint": "Répartit les nouvelles tâches entre les sources selon leur poids, en alternance ; les sources indisponibles ne participent pas cette fois."
+        "title": "Répartir par ratio",
+        "hint": "Répartit les nouvelles tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
       }
     },
     "picker": {
@@ -24890,6 +24962,7 @@
       "deviceTitle": "Routage intelligent · {{device}}",
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : elle n’a pas été choisie.",
       "mergedLabel_many": "{{name}} · route ({{count}} sources)",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
@@ -24898,7 +24971,11 @@
       "quotaOf": "Quota : {{name}}",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
-      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé."
+      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
+      "autoTab": "Auto",
+      "routeDefault": "Défaut de route",
+      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
+      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
     },
     "why": {
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
@@ -24921,7 +24998,7 @@
       "drainNext": "La source précédente était épuisée ou indisponible, d’où le passage à celle-ci",
       "headroom": "Le plus de quota restant",
       "headroomQuota": "Il lui reste {{left}} % de quota, plus que toute autre source",
-      "weighted": "Son tour selon le poids",
+      "weighted": "Son tour selon le ratio",
       "noVision": "Le message contient des images et cette source ne peut pas les voir",
       "exceptionImage": "Le message contient des images : seules les sources capables de les voir ont été prises en compte",
       "exceptionImageFallback": "Le message contient des images, mais aucune source ne peut les voir : choix habituel",
@@ -24963,7 +25040,7 @@
       "effortHint": "Si le modèle choisi ne prend pas en charge ce niveau, il s'exécute avec sa valeur par défaut.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
-      "weightHint": "Avec « Par poids », un poids plus élevé reçoit plus de nouvelles tâches. 1–1000.",
+      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
       "sourcesEmptyMerged": "Aucune source pour l'instant. Ajoutez ci-dessous un fournisseur connecté.",

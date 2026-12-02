@@ -24,7 +24,8 @@ export interface SocketClient {
   readonly identity: { deviceId: string; signingKey: string; transportKey: string };
   readonly delegation?: Delegation;
   connect(): Promise<SocketUplink>;
-  directory?(): Promise<DeviceView[]>;
+  directory?(signal?: AbortSignal): Promise<DeviceView[]>;
+  directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
 }
 export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
 /**
@@ -60,8 +61,9 @@ export interface PortableSocketOptions {
   peerRule?: PeerRule;
   onDirectory?(directory: DeviceView[]): void;
   onRelayReplaced?(): void;
-  /** The relay connection ended; `serverReason` came from the relay and `localReason` came from this client. The socket reconnects itself. */
-  onRelayClosed?(code: number, serverReason?: string, localReason?: string): void;
+  /** The relay connection ended; `serverReason` came from the relay and `localReason` came from this client.
+   * Node workers optionally provide the exact connection's credential snapshot for diagnostics, never authorization. */
+  onRelayClosed?(code: number, serverReason?: string, localReason?: string, grant?: Pick<Delegation, 'id' | 'expiresAt'>): void;
   onDelegationRequests?(requests: DelegationRequest[]): void;
   onDelegations?(delegations: Delegation[]): void;
   onPathChanged?(deviceId: string, path: 'direct' | 'relay' | null): void;

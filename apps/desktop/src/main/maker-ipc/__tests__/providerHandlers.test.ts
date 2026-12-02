@@ -1,4 +1,5 @@
 import { streamSimple as streamPiChat } from '@earendil-works/pi-ai/api/openai-completions';
+import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { readProviderOrder, setProviderOrder, stageProviderOrderClear, __testing as orderTesting } from '../../maker-host/provider-order-store.js';
 import * as customProviderStore from '../../maker-host/custom-provider-store.js';
@@ -4265,6 +4266,31 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(deps.setModelsDisabled).toHaveBeenCalled();
   });
 
+  // PR #13558 review (P1), unit: clearing a deleted provider's custom name read the presentation
+  // file strictly; an unreadable file threw after credentials were already removed, skipping
+  // the catalog refresh and provider-group cleanup. Real entry: PROVIDER_CUSTOM_DELETE.
+  // Minimal failing input: one custom provider and an unreadable presentation store. Tier: unit.
+  it('finishes provider deletion when the presentation file is unreadable', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const kickProviderGroupReshare = vi.fn();
+    const deps = makeDeps({ kickProviderGroupReshare });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, validConfig, { codex: 'delete-me' });
+    const read = vi.spyOn(providerPresentation, 'readProviderPresentation').mockImplementation(() => {
+      throw new Error('PROVIDER_PRESENTATION_UNREADABLE');
+    });
+    try {
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'openrouter')).resolves.toEqual({ ok: true });
+      expect(read).toHaveBeenCalled();
+      expect(await listCustomProviders()).toEqual([]);
+      expect(deps.broadcastPricingChanged).toHaveBeenCalled();
+      expect(kickProviderGroupReshare).toHaveBeenCalledWith('provider-delete');
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('deletes (idempotent) + broadcasts; bad providerId → INVALID_PARAMS', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -6555,13 +6581,16 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
     expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('Old');
   });
 
-  it.each([undefined, 'https://relay.example/v1/models?client_version=0.147.0'])
-  ('keeps the discovered source when a Codex manifest falls back (%s)', async modelsUrl => {
+  it.each([
+    { modelsUrl: undefined, fallback: true },
+    { modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0', fallback: true },
+    { modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0', fallback: false },
+  ])('keeps the discovered source after refreshing a saved Sub2API manifest ($modelsUrl, fallback=$fallback)', async ({ modelsUrl, fallback }) => {
     mountDb();
     const config: CustomProviderConfig = { id: 'codex-fallback-source', name: 'Gateway',
       auth: { method: 'apiKey' },
       runtimes: { codex: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-responses',
-        modelsUrl,
+        modelsUrl, catalogPresetId: 'sub2api',
         models: [{ id: 'vendor/gpt-6.1-sol-oneai', name: 'GPT', opaqueModelId: true }] } } };
     await createCustomProvider(config);
     const { fetchProviderModels } = await import('../../maker-host/provider-model-fetch');
@@ -6569,10 +6598,13 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
     const harness = new IpcHarness();
     registerProviderHandlers(harness, makeDeps({
       readCustomProviderKeyForMutation: () => 'fixture-key',
-      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.codex!.baseUrl, modelsUrl: config.runtimes.codex!.modelsUrl ?? null }),
-      fetchModels: spec => fetchProviderModels(spec, async () => {
+      readSavedProviderRoute: () => ({ ...config.runtimes.codex!, modelsUrl: modelsUrl ?? null }),
+      fetchModels: spec => fetchProviderModels(spec, async url => {
         calls++;
-        if (calls === 1) return new Response('{}', { status: 404 });
+        if (calls === 1) {
+          expect(new URL(String(url)).searchParams.get('client_version')).toBe(codexPackage.version);
+          if (fallback) return new Response('{}', { status: 404 });
+        }
         return new Response(JSON.stringify({ data: [{ id: 'vendor/gpt-6.1-sol-oneai',
           display_name: 'GPT', owned_by: 'New account', magpie_label: 'GPT · New account' }] }));
       }),
@@ -6582,7 +6614,7 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
       authMethod: 'apiKey', apiKey: 'fixture-key', wireProtocol: 'openai-responses', modelsUrl,
     }) as { ok: boolean; models: DiscoveredModel[] };
     expect(fetched.ok).toBe(true);
-    expect(calls).toBe(2);
+    expect(calls).toBe(fallback ? 2 : 1);
     expect(fetched.models[0].discoveredSource?.providerId).toBe('New account');
     const updated = structuredClone(config);
     updated.runtimes.codex!.models = mergeDiscoveredRuntimeModels(config.runtimes.codex!.models, fetched.models);

@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具掛鉤僅支援本機 Claude Code 與 Pi。",
     "title": "任務插件",
     "description": "為這個任務選擇插件。修改從下一則訊息起生效。",
-    "unsupported": "每次請求前處理僅支援本機 Pi，目前任務的引擎不支援。",
+    "unsupported": "每次請求前處理支援本機 Pi、Claude Code 與 Codex，目前任務的引擎或執行位置不支援。",
     "failed": "無法讀取或儲存設定，請重新開啟此面板再試。"
   },
   "sharedTaskRecovery": {
@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -4698,6 +4699,7 @@
         "enableProvider": "啟用此供應商",
         "icon": "連線圖示",
         "appearance": "名稱與圖示",
+        "resetName": "恢復預設名稱",
         "ownImage": "選擇自己的圖片",
         "imageError": "請選擇 10 MB 以內的 PNG、JPG 或 WebP 圖片。",
         "connectionIcon": {
@@ -9233,7 +9235,13 @@
         "localOidcUnavailable": "此開發副本不會取得企業身分。需要自測時，請透過 Forge 明確安裝到目前企業。",
         "personalTarget": "個人",
         "sourceChanged": "這次更新會改為本機來源。舊帳號和資料會隔離保留，需要重新連接帳號。",
-        "otherCopies": "已有 {{count}} 份同名插件；它們不會被覆蓋或停用。另裝的插件需要單獨連接帳號。"
+        "otherCopies": "已有 {{count}} 份同名插件；它們不會被覆蓋或停用。另裝的插件需要單獨連接帳號。",
+        "originRepository": "儲存庫 {{repository}}",
+        "originRepositoryRef": "儲存庫 {{repository}}（{{ref}}）",
+        "originLocalFolder": "本機資料夾",
+        "originSourceChanged": "這次更新的來源與已安裝的版本不同。舊帳號和資料會隔離保留，需要重新連接帳號。請確認你信任上面顯示的儲存庫後再繼續。",
+        "sourceChangedIsolated": "這次更新的來源與已安裝的版本不同。舊帳號和資料會隔離保留，需要重新連接帳號。",
+        "marketSourceChanged": "這次更新會改為插件市場裡的版本。舊帳號和資料會隔離保留，需要重新連接帳號。"
       },
       "trust": {
         "official": "Cindy 官方插件",
@@ -9314,6 +9322,8 @@
         "hostTools_handoffDetail": "透過 Cindy 的任務工具向現有任務傳送訊息。需要目前任務情境的操作須明確指定任務。",
         "hostTools_usage": "讀取用量與電腦組狀態",
         "hostTools_usageDetail": "讀取目前 Cindy 帳號在本機已連接的 Claude/Codex 帳號識別碼、方案、配額時段及更新時間，以及本機或同帳號已授權其他電腦上已記錄的每日/型號用量、估算費用、電腦組設定與狀態、可見的成員和裝置識別碼、名稱及頭像。無法讀取訂閱登入電子郵件、帳號目錄、內部指紋、憑證或檔案，也無法修改帳號或設定。還可讀取有權存取的任務配額，包括同帳號已授權的電腦及允許查看配額的分享供應商。",
+        "hostTools_github": "GitHub PR 與任務關聯",
+        "hostTools_githubDetail": "在本機或同一 Cindy 帳號下已連線的其他電腦上，讀取 GitHub PR 的狀態、變更和詳細資料，並尋找或管理任務的 PR 關聯。",
         "hostTools_settings": "應用程式設定",
         "hostTools_settingsDetail": "透過 Cindy 的設定工具讀取及修改應用程式設定；不傳回金鑰，也不代你完成機密輸入。",
         "hostTools_scheduler": "自動化管理",
@@ -9400,11 +9410,11 @@
         "subscribeStartTurn": "可在選定任務的每次回覆前選擇模型",
         "subscribeStartTurnDetail": "僅在你為任務選擇此插件時，讀取本則訊息並選擇已連接的模型、推理強度及 Fast。出錯按該任務的設定處理，不能替你批准操作。",
         "subscribeModelRequest": "可在選定任務中處理每次模型請求",
-        "subscribeModelRequestDetail": "僅在你為任務選擇此插件時，讀取並處理傳送給模型的請求內容，調整模型和參數。目前僅支援本機 Pi；出錯按任務設定處理，不包含連接憑證。",
+        "subscribeModelRequestDetail": "僅在你為任務選擇此插件時，讀取並改寫傳送給模型的完整對話上下文、工具輸出與參數（含大載荷），支援本機 Pi、Claude Code 與 Codex；出錯按任務設定處理，不包含連接憑證。",
         "subscribeToolCall": "可處理所選任務的工具呼叫",
         "subscribeToolCallDetail": "可讀取、修改或拒絕工具參數，實際支援隨引擎而異；不能替你批准操作。",
         "subscribeToolResult": "可處理所選任務的工具結果",
-        "subscribeToolResultDetail": "可讀取結果，按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
+        "subscribeToolResultDetail": "可讀取完整工具結果（含大載荷輸出），按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
         "subscribeStartTask": "可為新任務選模型",
         "subscribeStartTaskDetail": "新任務選了它提供的模型時，它會看第一則訊息，從你已連接的模型裡選一個。這個節點只在第一則訊息送出前執行一次。",
         "card": "渲染訊息卡片",
@@ -12448,7 +12458,7 @@
       "pinFailed": "未能變更夥伴的置頂狀態",
       "hideFailed": "未能變更夥伴的隱藏狀態",
       "moreActions": "{{name}} 的更多操作",
-      "viewIcons": "圖示",
+      "viewIcons": "頭像",
       "showCollapsedTeammateAvatars": "收起時顯示頭像",
       "sectionExpand": "展開夥伴",
       "showLess": "收起",
@@ -16035,6 +16045,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切換，但新引擎啟動失敗；傳送訊息時會自動重試",
+        "waitingForCompaction": "正在等待上下文壓縮完成，隨後登記模型切換…",
         "failed": "引擎切換失敗，未生效",
         "deferred": "已登記切換：下一則訊息發出時將切換到 {{agent}} · {{model}}"
       }
@@ -19094,6 +19105,7 @@
           }
         },
         "unresolved": "{{count}} 條未解決的 review 評論",
+        "checksFailed": "{{count}} 項檢查失敗",
         "summaryAria": "查看 PR #{{number}} 摘要",
         "unresolvedLabel": "未解決的 review 評論",
         "checks": "檢查",
@@ -19814,7 +19826,8 @@
         "onFailure": {
           "allow": "照常執行",
           "skip": "跳過這次",
-          "block": "停止並記為失敗"
+          "block": "停止並記為失敗",
+          "skip-optimization": "跳過最佳化並繼續"
         }
       },
       "validation": {
@@ -21760,6 +21773,19 @@
     },
     "rolePill": {
       "unread": "未讀更新",
+      "identifier": "Worker 識別碼",
+      "copyIdentifier": "複製 Worker 識別碼",
+      "identifierCopied": "已複製 Worker 識別碼",
+      "identifierCopyFailed": "無法複製 Worker 識別碼。",
+      "deviceLabel": "執行裝置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待處理",
+      "status": {
+        "idle": "閒置",
+        "running": "執行中",
+        "done": "已完成",
+        "error": "發生錯誤"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 執行中",
@@ -21777,9 +21803,8 @@
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左側的 Worker",
       "scrollWorkersRightEdge": "已是最右側的 Worker",
-      "errorBadge": "錯誤",
       "errorBadgeAria": "有 Worker 出錯",
-      "awaitingBadgeAria": "有 Worker 等待你回覆",
+      "awaitingBadgeAria": "有 Worker 待處理",
       "executionDevice": "在 {{device}} 執行",
       "deviceUnreachable": "暫時無法取得狀態",
       "unknownDevice": "另一台電腦",
@@ -22619,7 +22644,9 @@
       "bytedance": "字節跳動",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "階躍星辰"
     },
     "families": {
       "qwen": "千問",
@@ -23798,7 +23825,9 @@
         "offline": "離線。開啟那台電腦上的 Cindy 後可以遷移",
         "remote-control-off": "需要先在那台電腦開啟「允許同帳號裝置控制本機」",
         "control-disabled": "這台電腦已關閉對它的控制，可在「遠端連線」中重新開啟"
-      }
+      },
+      "thisComputer": "這台電腦",
+      "refresh": "重新整理"
     },
     "reading": "正在讀取「{{name}}」上的設定…",
     "errors": {
@@ -23875,7 +23904,9 @@
       "sshDescription": "這台電腦會產生一把新的 SSH 金鑰，由「{{name}}」加到這些伺服器上（同樣需要在那台電腦上允許），再逐台測試連線。私鑰不會離開各自的電腦。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 存取憑證可隨「金鑰」一起複製",
-      "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。"
+      "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。",
+      "partialSections": "那台電腦上有部分內容這次沒能讀取（{{sections}}），下面只列出讀到的內容。",
+      "skillLocalTransfer": "將從「{{name}}」加密傳輸到這台電腦（需在那台電腦確認）"
     },
     "permissions": {
       "title": "確認插件權限",
@@ -23923,7 +23954,16 @@
       "SSH_HOST_NOT_FOUND": "那台電腦上已經沒有這台伺服器",
       "SSH_AUTH_FAILED": "新金鑰已加好，但伺服器拒絕了這台電腦的連線",
       "SSH_CONNECT_FAILED": "這台電腦連不上這台伺服器，它可能只在那台電腦的網路裡可達",
-      "SSH_KEY_FILE_NOT_FOUND": "找不到這台電腦上的新金鑰檔案"
+      "SSH_KEY_FILE_NOT_FOUND": "找不到這台電腦上的新金鑰檔案",
+      "SKILL_TOO_LARGE": "技能壓縮包超過 10 MB 上限，請手動複製到這台電腦",
+      "SKILL_NOT_FOUND": "那台電腦上已經找不到這個技能",
+      "SKILL_INVALID": "技能包格式無效，無法自動匯入",
+      "SKILL_INVALID_NAME": "技能名稱不符合匯入格式，請手動複製",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 中繼資料不完整，請手動複製",
+      "SKILL_MISSING_SKILL_MD": "技能包缺少 SKILL.md，無法自動匯入",
+      "SKILL_CONFLICT_USER_OWNED": "這台電腦上已有同名技能",
+      "SKILL_TRANSFER_FAILED": "未能從那台電腦傳回這個技能，請手動複製",
+      "SKILL_BUSY": "這個技能正在被其他安裝任務佔用，請稍後重試"
     },
     "checklist": {
       "done": "已完成",
@@ -24002,7 +24042,17 @@
         "action": "開啟遠端連線"
       },
       "startAll_one": "依次完成（{{count}} 項）",
-      "startAll_other": "依次完成（{{count}} 項）"
+      "startAll_other": "依次完成（{{count}} 項）",
+      "local-mcp": {
+        "title": "在這台電腦上設定本機 MCP「{{name}}」",
+        "detail": "本機 MCP 服務執行在原來的電腦上，需要在這台電腦上單獨安裝並啟動",
+        "action": "前往設定"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外觀",
@@ -24024,7 +24074,16 @@
       "modelCatalogOverrides": "模型參數調整",
       "modelPriceOverrides": "模型單價",
       "autoUpdate": "空閒時自動安裝更新",
-      "updateChannel": "Beta 測試管道"
+      "updateChannel": "Beta 測試管道",
+      "displayLanguage": "顯示語言",
+      "appShortcuts": "快速鍵",
+      "screenshotTranslation": "截圖翻譯語言",
+      "browserBackend": "瀏覽器引擎",
+      "lspMode": "LSP 程式碼分析",
+      "sharedGlobalSkills": "跨 Agent 共享全域技能",
+      "pluginEnginePrefs": "插件引擎與模型",
+      "providerFastPolicy": "快速模式",
+      "pluginConcurrency": "插件並行上限"
     },
     "settings": {
       "title": "遷移助理",
@@ -24055,8 +24114,21 @@
         "notice": "如果不是你自己在設定新電腦，請拒絕。",
         "more": "以及另外 {{count}} 項",
         "allow": "允許",
-        "deny": "拒絕"
+        "deny": "拒絕",
+        "skills": "本機技能（加密複製到那台電腦，這台電腦上的技能保持不變）："
       }
+    },
+    "sections": {
+      "settings": "設定",
+      "rendererPrefs": "介面偏好",
+      "plugins": "插件",
+      "skills": "技能",
+      "mcpServers": "MCP",
+      "providers": "模型供應商",
+      "builtinTools": "內建工具",
+      "access": "存取設定",
+      "hints": "連線提示",
+      "sshHosts": "SSH 伺服器"
     }
   },
   "featureIntro": {
@@ -24515,8 +24587,8 @@
         "hint": "剩得多又快重設的訂閱配額先用，不浪費；讀不到配額的來源排在後面。"
       },
       "order": {
-        "title": "按順序",
-        "hint": "排在前面的用不了，才用下一個。"
+        "title": "按順序用",
+        "hint": "總先用排在最前面的；它用不了才換下一個，恢復後會換回來。"
       },
       "rotate": {
         "title": "輪流",
@@ -24527,16 +24599,16 @@
         "hint": "還有配額的訂閱先用，不另外花錢；其餘按標價從低到高，沒有標價的排在後面。"
       },
       "drain": {
-        "title": "用完再換",
+        "title": "用完一個再換",
         "hint": "一直用上一次的來源，它配額用完或用不了才換下一個；前面的恢復了也不換回去。"
       },
       "headroom": {
-        "title": "餘量最多的先用",
+        "title": "剩得最多的先用",
         "hint": "剩餘配額占比最高的先用（有週配額看週配額）；讀不到配額的來源排在後面。"
       },
       "weighted": {
-        "title": "按權重",
-        "hint": "新任務按各來源的權重比例交錯分配；用不了的來源這次不參與。"
+        "title": "按比例分配",
+        "hint": "新任務按各來源設定的比例交錯分配；用不了的來源這次不參與。"
       }
     },
     "picker": {
@@ -24545,13 +24617,18 @@
       "deviceTitle": "智慧路由 · {{device}}",
       "switched": "「{{name}}」把這個任務換成了 {{model}}",
       "switchUnavailable": "「{{name}}」裡現在沒有能給這個任務用的來源，模型沒換。",
+      "selectedRouteUnavailable": "所選路由暫時沒有可用來源，訊息未傳送。",
       "chooseUnavailable": "「{{name}}」裡現在沒有能用的來源，沒有選它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 個來源）",
       "routeDecides": "這次用哪個來源由路由「{{name}}」決定",
       "quotaOf": "配額：{{name}}",
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
-      "detached": "已解除智慧路由託管，保留目前模型"
+      "detached": "已解除智慧路由託管，保留目前模型",
+      "autoTab": "自動",
+      "routeDefault": "路由預設",
+      "taskEffortHint": "僅對目前任務生效，路由「{{name}}」預設不變",
+      "draftEffortHint": "僅對這個新任務生效，路由「{{name}}」預設不變"
     },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
@@ -24574,7 +24651,7 @@
       "drainNext": "上一個來源用完或用不了，換到它",
       "headroom": "剩餘配額最多",
       "headroomQuota": "還剩 {{left}}% 配額，比其他來源都多",
-      "weighted": "按權重這次分到它",
+      "weighted": "按比例這次分到它",
       "noVision": "訊息裡有圖片，它看不了圖",
       "exceptionImage": "訊息裡有圖片，只在能看圖的來源裡選",
       "exceptionImageFallback": "訊息裡有圖片，但沒有能看圖的來源，照常選",
@@ -24616,7 +24693,7 @@
       "effortHint": "選中的模型不支援這一檔時，按它的預設檔執行。",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
-      "weightHint": "按權重分配時，權重越大分到的新任務越多，1–1000。",
+      "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",
       "sourcesEmptyMerged": "還沒有來源。從下面加入已經連線的供應商。",
@@ -24763,9 +24840,9 @@
     "balance": {
       "current": "正在使用",
       "sources": "全部來源",
-      "expiringShort": "快到期",
-      "expiringTitle_one": "{{count}} 份配額快到期，還沒用完",
-      "expiringTitle_other": "{{count}} 份配額快到期，還沒用完",
+      "expiringShort": "快過期",
+      "expiringTitle_one": "{{count}} 份配額快過期，還沒用完",
+      "expiringTitle_other": "{{count}} 份配額快過期，還沒用完",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
       "expiringHint": "重置後不保留，趁現在多用。"

@@ -127,6 +127,10 @@ export default {
       about: 'A local pick flies to its badge and plays once even offline; reduced motion goes straight to the selected state',
       data: { ...base, bubbles: true, reactionMotion: true },
     },
+    'reaction-recents': {
+      about: 'An accepted reaction leads the six shortcuts on the next message',
+      data: { ...base, bubbles: true, reactionRecents: true },
+    },
     'reaction-colors': {
       about: 'The picker replaces message actions without moving the bubble; keyboard focus and full-color emoji are preserved',
       data: { ...base, bubbles: true, reactionMotion: true },
@@ -243,6 +247,23 @@ export default {
       await stop.waitFor();
       assert.equal(await stop.isEnabled(), true, 'My local planning stays cancellable with a foreign organizer');
       await ui.capture('planning');
+      return;
+    }
+    if (ui.case === 'reaction-recents') {
+      const label = await ui.t('bots.groupChat.server.addReaction');
+      const open = async id => {
+        const row = page.locator(`[data-bot-group-message-id="${id}"]`);
+        await row.hover();
+        await row.getByRole('button', { name: label, exact: true }).click();
+      };
+      await open('a1');
+      await page.getByRole('dialog').getByRole('button', { name: '🎉', exact: true }).click();
+      await open('b1');
+      const buttons = page.getByRole('dialog').locator('button[aria-pressed]');
+      await buttons.first().waitFor();
+      assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),
+        ['🎉', '👍', '❤️', '😂', '👀', '🙏']);
+      await ui.capture('recent-first');
       return;
     }
     if (ui.case === 'reaction-motion') {
@@ -765,6 +786,10 @@ export default {
       await page.getByRole('menuitem', { name: await ui.t('chat.shareImage.entry'), exact: true }).click();
       await page.mouse.move(0, 0);
       await ui.capture('share-mode');
+      // UI regression: the group share actions used to sit flush against the window.
+      const copyImage = page.getByRole('button', { name: await ui.t('chat.shareImage.copy'), exact: true });
+      assert.equal(await copyImage.evaluate(button => innerHeight - button.getBoundingClientRect().bottom), 20,
+        'group share actions keep the same bottom inset as the session composer');
       const shared = await page.evaluate(() => [...document.querySelectorAll('[data-testid=read-receipt]')].map(node => [node.tagName, node.hasAttribute('data-share-exclude')]));
       assert.ok(shared.length === 11 && shared.every(([tag, excluded]) => tag === 'SPAN' && excluded), `checks are not clickable while sharing: ${JSON.stringify(shared)}`);
       return;
