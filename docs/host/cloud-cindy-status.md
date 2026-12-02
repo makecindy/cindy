@@ -46,6 +46,28 @@
 后续为官方 Discord 和飞书／Lark 提取共用的 Host 显式绑定控制器，让两者共用授权、取消和
 断线后核对服务端绑定的流程。
 
+### 无图形 Linux 的插件运行
+
+2026-12-03 在 Debian 13 ARM64 来宾上，用包含 [#14452](https://github.com/makecindy/cindy/pull/14452)
+的源码 `5dc12185975` 验证了 Chromium 156 原生沙箱。普通用户通过
+[Host 的 Chromium 探针](../../apps/host/src/plugins/chromium-readiness.ts)。
+[签名控制端回环](../../apps/host/src/plugins/remote-management.test.mjs)通过 2 项、无跳过，
+覆盖插件包上传、发起控制端批准以及拒绝其他控制端代批。
+
+沿用[已安装插件夹具](../../apps/host/scripts/plugins-installed.e2e.mjs)，在同一测试资料目录中分两个
+独立进程验证。第二个进程沿用原安装，批准状态、启用状态和插件 KV 均保留，两次经 Agent MCP
+调用插件声明的宿主工具 `cindy_helper.list_projects` 都返回同一个预置项目。回环和重启验证使用合成账号。
+
+在同一 Debian ARM64 来宾上，通过正式 `cindy-host login` 完成 PKCE 登录。签名控制端经 WebRTC
+上传专用测试插件包，随后通过远程管理接口批准安装。控制端断开后有序停止 `cindy-host serve`，
+再以新进程打开同一资料目录，原控制端重新连接。插件实例、原批准和启用状态一致，两次 Host 进程均正常退出。
+
+重启前后各通过正式 Host 发起一次普通聊天任务。原生 Claude Code 经任务权限卡和插件 MCP 调用
+`cindy_helper.list_projects`，两次均返回同一个测试项目。首轮写入插件 KV，重启后只读并取得同一值。
+登录服务和模型响应均由本地协议夹具提供，Chromium 沙箱和系统钥匙环为来宾原生运行环境。
+
+**待实机验收。** 用专用账号登录，沿同一流程安装、批准并由真实模型调用插件，再验证完整重启后的复调。
+
 ### IM 代码审查后的状态与后续项
 
 六个渠道均已完成代码级审查，仍未进行真实平台实测，待同事实测。本轮逐条状态如下：
