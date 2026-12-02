@@ -54,6 +54,8 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options: Record<string, string | number> = {}) => {
       const templates: Record<string, string> = {
         'quotaCard.usageTitle': '用量明细',
+        'quotaCard.expandDetails': '展开用量明细',
+        'quotaCard.collapseDetails': '收起用量明细',
         'quotaCard.staleData': '数据更新于 {{minutes}} 分钟前',
         'todaySpend.openXaiUsage': '打开 Grok 用量页面',
         'todaySpend.codex.sessionTokensLine': '本任务 Token {{tokens}}',
@@ -262,6 +264,8 @@ function openCardFromHover() {
 }
 
 beforeEach(() => {
+  // Existing detail-card cases keep the expanded view; the compact default has its own case.
+  localStorage.setItem('usageChip.collapsed', 'false');
   const history = new QuotaFullCelebrations();
   vi.spyOn(quotaFullCelebrations, 'observe').mockImplementation(history.observe.bind(history));
   vi.useFakeTimers();
@@ -304,6 +308,46 @@ afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+// #14690 / unit: the production chip must default to a compact label, persist explicit
+// expansion, and show details on hover without changing the saved collapse preference.
+// Existing coverage asserted expanded labels only; it did not exercise collapse state.
+it('collapses usage by default and persists only an explicit display choice', () => {
+  localStorage.clear();
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY },
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY },
+  };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5h 剩余 84%');
+  expect(trigger.textContent).not.toContain('本任务');
+  expect(trigger.getAttribute('aria-label')).toBeNull();
+  expect(trigger.textContent).toContain('展开用量明细');
+  expect(localStorage.getItem('usageChip.collapsed')).toBeNull();
+
+  fireEvent.click(trigger);
+  expect(trigger.textContent).toContain('本任务');
+  expect(localStorage.getItem('usageChip.collapsed')).toBe('false');
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('本任务');
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  fireEvent.mouseLeave(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  fireEvent.click(screen.getByTestId('task-usage-collapse'));
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('本任务');
+  expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
+
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
 });
 
 // PR #7031: replace the brittle three-route source regex with actual navigation.
@@ -1494,7 +1538,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
       },
     ];
     render(<TodaySpendChip vendorKey={vendorKey} modelId={modelId} />);
-    fireEvent.mouseEnter(screen.getByRole('button'));
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
     act(() => vi.advanceTimersByTime(300));
     expect(screen.getByText(`${id}@example.com`)).toBeTruthy();
   });

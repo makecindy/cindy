@@ -21,9 +21,11 @@ import { useProviders } from '@/hooks/useProviders';
 
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
+import { ChevronUp, X } from 'lucide-react';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
+import { useUsageChipCollapsed } from '@/hooks/useUsageChipCollapsed';
+import { UsageChipLabel } from './UsageChipLabel';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { summarizeCodexRateLimitReset } from '@cindy/maker-shared/session-controls';
@@ -935,6 +937,7 @@ export function TodaySpendChip({
   mixedBalance = null,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
+  const { collapsed, setCollapsed } = useUsageChipCollapsed();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
   const formatterLocale = i18n.resolvedLanguage ?? i18n.language;
   // 账号余量从哪台电脑读:Agent 在任务所在电脑时就是那台(本机,或 deviceLinkDeviceId 的被控端);
@@ -1319,6 +1322,7 @@ export function TodaySpendChip({
     if (quotaPopoverOpen) refreshRemoteCodex();
   }, [quotaPopoverOpen, refreshRemoteCodex]);
   const costDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
+  const expanded = !collapsed;
   // 浮层宿主：紧跟触发器之后（见 popover.tsx 的 portalContainer 注释）。portal 到 body
   // 末尾时，键盘焦点一旦进卡就再也 Tab 不回底栏（用户实测）。
   const [quotaPopoverPortalHost, setQuotaPopoverPortalHost] = React.useState<HTMLDivElement | null>(
@@ -1810,6 +1814,7 @@ export function TodaySpendChip({
       : <span className="uppercase">{t('menubar.detail.apiKey')}</span>;
   }
   let labelNode: React.ReactNode;
+  let summaryNode: React.ReactNode;
   let account: UsageCardAccount = { title: t('quotaCard.usageTitle'), windows: [] };
   // 订阅(codex/xai/claude)与 codex-api 两个形态共用的「有没有用量数据」判定（#12149）：
   // 只在这里调一次 getCodexApiEmptyState，两个空态分支各按自身条件取用，避免同一判定
@@ -1819,6 +1824,7 @@ export function TodaySpendChip({
     // device-link 远程会话不读取本机账号形态；金额仍使用同一个会话合计投影。
     // (形态已解析的远程会话不走这里——落到下方对应形态分支,用被控端镜像渲染。)
     const chipSegments = sessionSegment ? [sessionSegment] : [];
+    summaryNode = chipSegments[0] ?? null;
     labelNode =
       chipSegments.length > 0 ? (
         renderSegmentedLabel(chipSegments)
@@ -1843,6 +1849,8 @@ export function TodaySpendChip({
       );
     }
     if (sessionSegment) chipSegments.push(sessionSegment);
+    // Prefer the nearest quota window or balance over the task's cumulative spend.
+    summaryNode = windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
     // 订阅形态没有可展示的额度窗口、也没有金额时（典型：SSH 远程 Codex —— 账号快照
     // 读不到、反向隧道计费为 0），回退展示会话已记录的 token；与下方 codex-api 分支
     // 同一把尺子（#12149）：有额度或金额保持原展示，都没有而有 token 显示会话 token，
@@ -2011,12 +2019,14 @@ export function TodaySpendChip({
     labelNode = chipSegments.length
       ? renderSegmentedLabel(chipSegments)
       : <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>;
+    summaryNode = chipSegments[0] ?? null;
   }
 
   if (mixed) {
     // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
     // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
     labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t), ...(sessionSegment ? [sessionSegment] : [])]);
+    summaryNode = mixedBalanceSegments(mixed, t)[0] ?? sessionSegment ?? null;
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
@@ -2043,7 +2053,9 @@ export function TodaySpendChip({
   const buttonClass = cn(
     isClaudeSubscription
       ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
-      : 'inline-flex h-5 shrink-0 items-center',
+      : collapsed
+        ? 'inline-flex h-5 min-w-0 max-w-full items-center'
+        : 'inline-flex h-5 shrink-0 items-center',
     'text-12 font-medium leading-none tabular-nums',
     chipAlertingFallback
       ? 'text-[var(--error-fg)] hover:text-[var(--error-fg-strong)]'
@@ -2078,6 +2090,7 @@ export function TodaySpendChip({
             type="button"
             onClick={(event) => {
               event.preventDefault();
+              if (collapsed) setCollapsed(false);
               openQuotaPopoverImmediately();
             }}
             onMouseEnter={handleQuotaPopoverTriggerMouseEnter}
@@ -2097,12 +2110,30 @@ export function TodaySpendChip({
               closeQuotaPopoverImmediately();
             }}
             className={buttonClass}
-            aria-label={t('quotaCard.usageTitle')}
+            aria-label={collapsed ? undefined : t('quotaCard.usageTitle')}
             data-testid="task-usage-trigger"
           >
-            {labelNode}
+            <UsageChipLabel collapsed={!expanded} label={labelNode} summary={summaryNode} />
           </button>
         </PopoverTrigger>
+        {!collapsed ? (
+          <Tip text={t('quotaCard.collapseDetails')}>
+            <button
+              type="button"
+              aria-label={t('quotaCard.collapseDetails')}
+              data-testid="task-usage-collapse"
+              onClick={() => {
+                quotaPopoverPointerInsideRef.current = false;
+                quotaPopoverFocusInsideRef.current = false;
+                closeQuotaPopoverImmediately();
+                setCollapsed(true);
+              }}
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-0 bg-transparent p-0 text-[var(--msg-tool-card-chevron)] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <ChevronUp className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </Tip>
+        ) : null}
         {/* 浮层挂到触发器紧跟其后的宿主：DOM 顺序 = 视觉顺序，Tab 才能从卡片继续走到
             右边下一枚 chip（原实现 portal 到 body 末尾，焦点进卡后就出不来了）。 */}
         <div ref={setQuotaPopoverPortalHost} className="contents" />

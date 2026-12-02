@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import {
@@ -10,6 +11,7 @@ import {
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useUsageChipCollapsed } from '@/hooks/useUsageChipCollapsed';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
@@ -20,11 +22,13 @@ import {
   type StatusBarCardHandle,
 } from '@/lib/statusBarCards';
 import { cn } from '@/lib/utils';
+import { Tip } from '@/components/ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
 import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { QuotaHoverCard } from './QuotaHoverCard';
+import { UsageChipLabel } from './UsageChipLabel';
 import { QuotaResetConfetti } from './QuotaResetConfetti';
 import { quotaFullCelebrations } from './quotaFullCelebrations';
 import {
@@ -112,6 +116,7 @@ export function PluginEngineUsageChip({
   modelName?: string | null;
 }) {
   const { t, i18n } = useTranslation();
+  const { collapsed, setCollapsed } = useUsageChipCollapsed();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
   const [usage, setUsage] = useState<GhostHarnessUsage | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -220,6 +225,7 @@ export function PluginEngineUsageChip({
 
   // Popover state & status-bar exclusivity, matching TodaySpendChip verbatim.
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const expanded = !collapsed;
   const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
@@ -456,7 +462,7 @@ export function PluginEngineUsageChip({
   });
 
   const buttonClass = cn(
-    'inline-flex h-5 shrink-0 items-center',
+    collapsed ? 'inline-flex h-5 min-w-0 max-w-full items-center' : 'inline-flex h-5 shrink-0 items-center',
     'text-12 font-medium leading-none tabular-nums',
     'text-[var(--msg-tool-card-chevron)] hover:text-foreground',
     'border-0 bg-transparent p-0 m-0',
@@ -479,6 +485,7 @@ export function PluginEngineUsageChip({
             type="button"
             onClick={(event) => {
               event.preventDefault();
+              if (collapsed) setCollapsed(false);
               openImmediately();
             }}
             onMouseEnter={() => {
@@ -504,12 +511,31 @@ export function PluginEngineUsageChip({
               closeImmediately();
             }}
             className={buttonClass}
-            aria-label={t('quotaCard.usageTitle')}
+            aria-label={collapsed ? undefined : t('quotaCard.usageTitle')}
             data-testid="task-usage-trigger"
           >
-            {renderSegmentedLabel(chipSegments)}
+            <UsageChipLabel collapsed={!expanded} label={renderSegmentedLabel(chipSegments)}
+              summary={chipSegments[0]} />
           </button>
         </PopoverTrigger>
+        {!collapsed ? (
+          <Tip text={t('quotaCard.collapseDetails')}>
+            <button
+              type="button"
+              aria-label={t('quotaCard.collapseDetails')}
+              data-testid="task-usage-collapse"
+              onClick={() => {
+                pointerInsideRef.current = false;
+                focusInsideRef.current = false;
+                closeImmediately();
+                setCollapsed(true);
+              }}
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-0 bg-transparent p-0 text-[var(--msg-tool-card-chevron)] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <ChevronUp className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </Tip>
+        ) : null}
         <div ref={setPopoverPortalHost} className="contents" />
         <PopoverContent
           ref={contentRef}

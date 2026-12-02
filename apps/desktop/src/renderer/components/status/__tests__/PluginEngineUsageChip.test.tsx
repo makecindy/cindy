@@ -12,19 +12,25 @@
  * - 最小失败输入与 tier：unit(jsdom)；Gemini 任务显示 Claude and GPT 组、仅显示单窗口、整段文字被染红、
  *   或 reset-pending 窗口被直接隐藏。
  */
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { pluginEngineUsageAccount } from '../pluginEngineUsageAccount';
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+beforeEach(() => {
+  // Existing label-parity cases assert the expanded view.
+  localStorage.setItem('usageChip.collapsed', 'false');
 });
 
 async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
@@ -37,6 +43,8 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
           'todaySpend.claude.windowSegment': '{{label}} 剩余 {{remaining}}',
           'todaySpend.resetPendingSegment': '{{label}} 重置中',
           'quotaCard.usageTitle': '用量',
+          'quotaCard.expandDetails': '展开用量明细',
+          'quotaCard.collapseDetails': '收起用量明细',
           'quotaCard.resetPending': '重置中',
           'quotaCard.fiveHourLabel': '5 小时限额',
           'quotaCard.weeklyLabel': '每周限额',
@@ -59,6 +67,8 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
           'todaySpend.claude.windowSegment': '{{label}} {{remaining}} left',
           'todaySpend.resetPendingSegment': '{{label}} resetting',
           'quotaCard.usageTitle': 'Usage',
+          'quotaCard.expandDetails': 'Expand usage details',
+          'quotaCard.collapseDetails': 'Collapse usage details',
           'quotaCard.resetPending': 'Resetting',
           'quotaCard.fiveHourLabel': '5-hour limit',
           'quotaCard.weeklyLabel': 'Weekly limit',
@@ -189,5 +199,48 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).toContain('5h resetting…');
     expect(trigger.textContent).toContain('5d 72% left');
     expect(trigger.textContent).not.toContain('0%');
+  });
+
+  // #14690 / unit: the real plugin chip must honor the same compact preference and
+  // expose every window on hover without persisting an expansion. Existing parity
+  // cases covered expanded labels only, so they could not catch a collapsed popover.
+  it('shows all quota windows on hover while the shared chip preference stays collapsed', async () => {
+    localStorage.clear();
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-collapsed');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+        { label: 'weekly', windowMinutes: 10080, remainingPercent: 95, resetsAt: now + 86_400_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="agy-parity-collapsed:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('剩余 80%');
+    expect(trigger.textContent).not.toContain('剩余 95%');
+    fireEvent.mouseEnter(trigger);
+    act(() => vi.advanceTimersByTime(300));
+    const card = screen.getByTestId('quota-hover-card');
+    expect(card.textContent).toContain('5 小时限额');
+    expect(card.textContent).toContain('每周限额');
+    expect(trigger.textContent).not.toContain('剩余 95%');
+    expect(localStorage.getItem('usageChip.collapsed')).toBeNull();
   });
 });

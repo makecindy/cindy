@@ -238,6 +238,8 @@ function renderRemoteChip(providerId: string | null) {
 }
 
 beforeEach(() => {
+  // Existing remote-label cases assert the expanded view.
+  localStorage.setItem('usageChip.collapsed', 'false');
   vi.useFakeTimers();
   mocks.codexAuthInjection = null;
   mocks.localProviders = [];
@@ -279,6 +281,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -480,7 +483,7 @@ describe('TodaySpendChip device-link remote sessions', () => {
     expect(mocks.localCodexReadKinds).not.toContain('codex');
     expect(mocks.localCodexLimitsEnabled.length).toBeGreaterThan(0);
     expect(mocks.localCodexLimitsEnabled.every(enabled => !enabled)).toBe(true);
-    fireEvent.mouseEnter(screen.getByRole('button'));
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
     act(() => vi.advanceTimersByTime(300));
     expect(mocks.remoteCodexLive).toContain(true);
     expect(mocks.remoteCodexPoll.every(value => value === false)).toBe(true);

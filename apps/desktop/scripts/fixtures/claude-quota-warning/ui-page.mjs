@@ -17,6 +17,7 @@ export default {
     'official-plan-name': { about: 'Official Ultra display name wins over the native pro machine code', data: { totalUsed: 76, planDisplayName: 'Ultra' } },
     'official-plan-name-narrow': { about: 'Official Ultra display name at 320-pixel content width', viewport: { width: 320, height: 400 }, data: { totalUsed: 76, planDisplayName: 'Ultra' } },
     default: { about: 'Hidden total week is shown in yellow, with neutral task value', data: { totalUsed: 76 } },
+    collapsed: { about: 'Compact label keeps the nearest quota and hover reveals every window without changing the preference', data: { totalUsed: 76, collapsed: true } },
     normal: { about: 'Healthy total week stays compact', data: { totalUsed: 20 } },
     critical: { about: 'Only the depleted total-week percentage turns red', data: { totalUsed: 95 } },
     rejected: { about: 'Request rejection is a separate red status with quota details', data: { totalUsed: 76, rejected: true } },
@@ -28,6 +29,21 @@ export default {
   },
   async check(page, ui) {
     const trigger = page.getByTestId('task-usage-trigger');
+    if (ui.case === 'collapsed') {
+      await ui.capture('chip');
+      const compact = (await trigger.textContent()) ?? '';
+      const taskPrefix = (await ui.t('todaySpend.codex.sessionValueLabel', { cost: '' })).trim();
+      assert.ok(compact.includes('75%'), `compact label keeps the nearest quota: ${compact}`);
+      assert.equal(compact.includes(taskPrefix), false);
+      assert.equal(await page.evaluate(() => localStorage.getItem('usageChip.collapsed')), 'true');
+      await trigger.hover();
+      const card = page.getByTestId('quota-hover-card');
+      await card.waitFor();
+      assert.ok(((await card.textContent()) ?? '').includes(taskPrefix));
+      assert.equal(await page.evaluate(() => localStorage.getItem('usageChip.collapsed')), 'true');
+      await ui.capture('collapsed-hover');
+      return;
+    }
     assert.ok(!(await trigger.getAttribute('class')).includes('error-fg'));
     const box = await trigger.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= await page.evaluate(() => window.innerWidth), 'quota chip stays inside the viewport');
