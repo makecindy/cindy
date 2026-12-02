@@ -668,10 +668,14 @@
       "saveA11y": "Simpan nama perangkat"
     },
     "renameSession": {
+      "aiAction": "Ganti nama dengan AI",
+      "aiGenerate": "Buat dengan AI",
       "title": "Ganti nama sesi",
       "placeholder": "Judul sesi",
       "savingA11y": "Menyimpan judul sesi",
-      "saveA11y": "Simpan judul sesi"
+      "saveA11y": "Simpan judul sesi",
+      "aiAction": "Ganti nama dengan AI",
+      "aiGenerate": "Buat dengan AI"
     },
     "revoked": {
       "title": "Akses dicabut",

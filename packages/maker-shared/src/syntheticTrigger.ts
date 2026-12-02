@@ -12,6 +12,17 @@ import { requiresAgentErrorConfigurationChange } from './errorRedaction.js';
 export const UI_ACTION_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
 
 /**
+ * 远程执行器（`cindy_exec`）后台命令自然退出时自动唤醒的隐藏队列项 clientId 前缀。
+ * 它只负责把后台命令退出事件交回模型继续处理，不是用户发出的消息；排队期间不在桌面
+ * 或手机的消息流与队列 UI 里显示为「系统指令」气泡，避免用户误解。
+ */
+export const REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX = 'remote-exec-bg:';
+
+export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean {
+  return typeof clientId === 'string' && clientId.startsWith(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX);
+}
+
+/**
  * 旧版桌面启动扫尾给中断会话补写的 role='error' 行的 content.reason 值(现行桌面
  * 已不再产生,仅历史行遗留;详见桌面 interruptedTurn.ts 文件头)。两端 error-tail
  * 判定共用:命中它 → 中断语义(「继续任务」),否则普通失败语义(「重试」)。

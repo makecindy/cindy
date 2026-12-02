@@ -7,7 +7,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike } from '../client.js';
 import {
   PROTOCOL_VERSION,
   DeviceLinkError,
@@ -13081,6 +13081,100 @@ describe('confirmed duplicate-open gap repair', () => {
       f.ack(undefined, 1);
       expect(copies()).toBe(1);
     } finally { f.h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：被控端 DeviceLinkClient 对同一 link-open 再到一份时写出的 link-accept 与链路状态。
+ * - Bug／规则依据：2026-12-01 Nara SYNC_TIMEOUT 的修复会让控制端以原 id 重发 link-open，原件也可能送到；第二次应答若
+ *   推高 transportBaseSeq，控制端只认第一份，被控端等不到确认，发往控制端的推送停住。
+ * - 现有覆盖缺口：只覆盖了换 id 的重复 open，没有同 id 的重复 link-open。
+ * - 最小失败输入：open-1 建链确认、排一条 push、本机再向对端建好出站链路（互控）后，又收到 open-1；第二次应答须与第一次相同，并向调用方报告是重发。
+ * - tier：unit，真实 DeviceLinkClient，fake socket 与 fake 计时器。 */
+describe('repeated link-open on the controlled device', () => {
+  const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
+
+  it('answers a repeated link-open with the accept it already sent, without moving its baseline', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack();
+      const replayed: boolean[] = [];
+      h.client.onFrame(e => {
+        if (e.kind === 'link-open' && e.id && e.src) replayed.push(h.client.sendLinkAccept(e.src, e.id, { appVersion: '1', allowlistHash: 'hash' }));
+      });
+      const open = async (id: string) => {
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'link-open', id, src: 'phone', payload: {
+          ...payload, transportStreamId: 'phone-stream', transportBaseSeq: 1,
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM],
+        } });
+        await vi.advanceTimersByTimeAsync(1);
+      };
+      const accepts = () => h.current().sent.filter(e => e.kind === 'link-accept');
+      await open('open-1');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'push', src: 'phone', payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: (accepts()[0]!.payload as { transportStreamId: string }).transportStreamId, ackSeq: 0, linkRequestId: 'open-1' } } });
+      h.client.sendPush('phone', 'test:state', { n: 1 });
+      // 互控：本机对 phone 的出站链路在两份之间建好，也推进同一个 peer 的链路代次。
+      const outbound = h.client.openLink('phone', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const outboundId = h.current().sent.filter(e => e.kind === 'link-open').at(-1)!.id;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: outboundId, src: 'phone', payload: { appVersion: '1', allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'phone-stream', transportBaseSeq: 1 } });
+      await outbound;
+      await open('open-1');
+      expect(accepts()).toHaveLength(2);
+      expect(accepts()[1]).toEqual(accepts()[0]);
+      expect(replayed).toEqual([false, true]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：控制端 DeviceLinkClient 收到本机 Agent-Net socket 的 LINK_OPEN_LOST 通知后写出的 link-open。
+ * - Bug／规则依据：2026-12-01 Nara SYNC_TIMEOUT：link-open 写在对端重拨换掉的连接上随它丢了，被控端把可靠帧当作
+ *   建链前丢弃，直到 30 秒请求超时。
+ * - 现有覆盖缺口：没有覆盖 link-open 本身丢失后的重发。
+ * - 最小失败输入：一次 openLink 后收到通知；对照：对端发来的同码帧、已重发过、已取消和睡眠后按墙钟已过期的不重发。
+ * - tier：unit，真实 DeviceLinkClient，fake socket 与 fake 计时器。 */
+describe('link-open lost with a replaced connection', () => {
+  const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
+  const opens = (h: Harness) => h.current().sent.filter(e => e.kind === 'link-open').map(e => e.id);
+  const lost = (h: Harness, id: string, src?: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id,
+    ...(src ? { src } : {}), payload: { code: LINK_OPEN_LOST, message: 'lost', dst: 'desktop' } });
+
+  it('re-sends it once with its id while the caller still waits, never after a cancel or timeout', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 1_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack(); await vi.advanceTimersByTimeAsync(1);
+      const waiting = h.client.openLink('desktop', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const [first] = opens(h);
+      lost(h, first!, 'desktop');
+      expect(opens(h)).toEqual([first]);
+      lost(h, first!); lost(h, first!);
+      expect(opens(h)).toEqual([first, first]);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: first, src: 'desktop', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(waiting).resolves.toMatchObject({ appVersion: '1' });
+
+      const cancelled = h.client.openLink('desktop', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const second = opens(h).at(-1)!;
+      h.client.closeLink('desktop', 'user');
+      lost(h, second);
+      expect(opens(h).filter(id => id === second)).toHaveLength(1);
+      expect(await cancelled).toMatchObject({ code: 'LINK_NOT_OPEN' });
+
+      // 设备睡眠：墙钟已过请求期限，超时计时器还没来得及触发。
+      const slept = h.client.openLink('desktop', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const third = opens(h).at(-1)!;
+      vi.setSystemTime(Date.now() + 1_500);
+      lost(h, third);
+      expect(opens(h).filter(id => id === third)).toHaveLength(1);
+      expect(await slept).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    } finally { h.client.stop(); vi.useRealTimers(); }
   });
 });
 

@@ -97,6 +97,17 @@ export function isAcpAccountVerificationRequiredError(message: string, reason?: 
 }
 
 /**
+ * A plugin engine's Google account has no license for the product (Antigravity's
+ * "⚠ You do not have a valid license of this product. … (#3501)" reply). Persisted and remote rows
+ * carry only this reason and message, so clients explain the license instead of a bare sign-in prompt.
+ */
+export const ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE = 'The Google account has no valid license for this product.';
+
+export function isAcpAccountLicenseRequiredError(message: string, reason?: unknown): boolean {
+  return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
+}
+
+/**
  * A plugin engine refused to open or resume a session until its account signs in (ACP auth-required
  * on `session/new` / `session/load`). The startup path carries only this message (wrapped in
  * `LAZY_CREATE_FAILED:` and similar), no reason, so clients match the fixed text.
@@ -573,6 +584,34 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
     || code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
     || code === 'DEVICE_LINK_CONTROL_DISABLED'
     || code === 'REMOTE_AGENT_RESUME_UNAVAILABLE';
+}
+
+const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
+const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+
+export function formatUnavailableModelGroup(name: string, reasons: string[]): string {
+  return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });
+}
+
+/** Keep the existing error code for older clients. Only translate reasons the resolver supplied. */
+export function localizeUnavailableModelGroup(
+  message: string,
+  translate: (key: string, options?: { name: string }) => string,
+): string | null {
+  const parsed = parseAgentErrorCode(message);
+  if (parsed?.code !== 'MODEL_SELECTION_UNAVAILABLE' || !parsed.fallback.startsWith(UNAVAILABLE_MODEL_GROUP_PREFIX)) return null;
+  try {
+    const { name, reasons } = JSON.parse(parsed.fallback.slice(UNAVAILABLE_MODEL_GROUP_PREFIX.length));
+    if (typeof name !== 'string' || !Array.isArray(reasons)) return null;
+    const summary = name.trim()
+      ? translate('modelGroups.picker.switchUnavailable', { name })
+      : translate('modelGroups.picker.selectedRouteUnavailable');
+    const explanations = reasons.filter(reason => MODEL_GROUP_SKIP_REASONS.has(reason))
+      .map(reason => translate(`modelGroups.why.${reason}`));
+    return [summary, ...explanations].join(' ');
+  } catch {
+    return null;
+  }
 }
 
 function subscriptionRetryTime(fallback: string, locale?: string): string | undefined {

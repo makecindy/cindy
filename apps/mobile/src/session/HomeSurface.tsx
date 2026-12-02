@@ -2939,7 +2939,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onCommit: commitDisplayOrder,
   });
   const searchResults = indexedSearch.results;
-  const sections = useMemo(() => {
+  const sections = useMemo<HomeSection[]>(() => {
     if (!shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status)) return homeSections;
     // SectionList counts section headers/footers even with no rows, suppressing
     // ListEmptyComponent. Leave the list truly empty while searching or on no hits.

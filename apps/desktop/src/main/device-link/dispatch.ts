@@ -1,4 +1,5 @@
 import {
+  orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
   parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
   TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
 } from '@cindy/device-link';
@@ -1231,12 +1232,16 @@ function projectInvokeResultForTunnel(
     ))) {
     const complete = !Array.isArray(result);
     const rows = Array.isArray(result) ? result : (result as { sessions: unknown[] }).sessions;
+    const workerModelIds = new Set(sameAccountController ? orcaWorkerModelSessionIds(options) : []);
     const projected = rows.map((item: unknown) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
       const row = item as Record<string, unknown>;
+      const workerModelIdentity = typeof row.sessionId === 'string' && workerModelIds.has(row.sessionId)
+        ? readOrcaWorkerModelIdentity(row.workerModelIdentity) : undefined;
       return {
         sessionId: row.sessionId,
         isTurnRunning: row.isTurnRunning,
+        ...(workerModelIdentity ? { workerModelIdentity } : {}),
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
         ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'
@@ -1617,6 +1622,8 @@ const acceptedLinkControllers = new Map<string, {
   background: boolean;
   catalogInvalidations: boolean;
   githubPluginOrigin: boolean;
+  /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
+  openKey?: string;
   pendingCatalog?: LatestStatePushStage;
   pendingPluginCatalog?: LatestStatePushStage;
 }>();
@@ -1720,7 +1727,13 @@ function readConnectionEpoch(client: PeerLinks): number | undefined {
   return candidate.getConnectionEpoch?.();
 }
 
-function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilities: readonly string[] = []): void {
+/**
+ * `sameLink`：client 只原样重发了这条入站链路的 accept（重复的同一 link-open），且连接与连接代次都没变。入站链路没换，只把
+ * 记录的链路代次原位更新（互控时出站 accept 也推进它），不换记录，保留待发的目录状态，已捕获的守卫照常有效。
+ */
+function markControllerLinkActive(
+  client: PeerLinks, deviceId: string, capabilities: readonly string[] = [], sameLink = false,
+): void {
   const connection = connectionOf(client, deviceId);
   const epoch = readConnectionEpoch(connection);
   if (epoch !== undefined) controllerConnectionEpochByDevice.set(deviceId, epoch);
@@ -1737,6 +1750,10 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilit
   // Learn authority from link-open only. A generic subscribe cannot attest a Host-origin write.
   const githubPluginOrigin = capabilities.includes(GITHUB_PLUGIN_ORIGIN_CAPABILITY);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
+  if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0)) {
+    previous.generation = generation;
+    return;
+  }
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
       previous.generation !== generation || previous.background !== background ||
       previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
@@ -3929,10 +3946,16 @@ function handleLinkOpen(
     topicSubscriptionControllers.has(src)
     || rememberedModernTopics
     || capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
+  // 控制端在连接被换掉后会以原 id 重发 link-open，原件也可能已送到：该控制端仍是这条请求建起的活动链路、client 也只是
+  // 原样重发了这条入站链路的应答时，这里不清历史视图、不重装订阅。不比链路代次：互控时本机出站方向的 accept 也会推进它。
+  // 链路已失活（如 presence 下线）或 client 已重建入站链路则照常重新激活。
+  const openKey = `${requestId}\u0000${JSON.stringify(payload ?? null)}`;
+  const repeated = acceptedLinkControllers.get(src)?.openKey === openKey;
+  let replayedAccept: boolean;
   // 先确认 link-accept 已经进入 socket/可靠层，再提交本地订阅状态。弱网背压下
   // accept 发送失败时不能留下“控制端未连上、被控端却显示已受控”的幽灵订阅。
   try {
-    client.sendLinkAccept(src, requestId, {
+    replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
       capabilities: ports.sameAccountCapabilities?.() ?? [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1],
@@ -3946,7 +3969,18 @@ function handleLinkOpen(
     scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
     return;
   }
+  if (repeated && replayedAccept) {
+    const accepted = acceptedLinkControllers.get(src);
+    const connection = connectionOf(client, src);
+    if (accepted?.connection === connection && accepted.epoch === (readConnectionEpoch(connection) ?? 0)) {
+      markControllerLinkActive(client, src, capabilities, true);
+      log.info(`control link re-accepted for a repeated link-open from ${shortId(src)}`);
+      return;
+    }
+  }
   markControllerLinkActive(client, src, capabilities);
+  const link = acceptedLinkControllers.get(src);
+  if (link) link.openKey = openKey;
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {
@@ -6881,6 +6915,7 @@ const __testing = {
   sessionActivityStageMaxKeys: SESSION_ACTIVITY_STAGE_MAX_KEYS,
   sessionActivityDrainRetryMs: SESSION_ACTIVITY_DRAIN_RETRY_MS,
   handleLinkOpen,
+  captureInboundController,
   handleInvoke,
   handleSubscriptionFrame,
   purgeRevokedController,

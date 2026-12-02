@@ -149,9 +149,19 @@ export function matchModelGroupRows(rows: readonly PickerRow[], query: string): 
   return matches(rows, query).length;
 }
 
+/** 临时偏好覆写（如插件表单 / 选模弹窗内点星标只留在当前草稿，不写全局 localStorage）。 */
+export interface ModelGroupFavoritesOverride {
+  items: readonly string[];
+  toggle(id: string): void;
+}
+
 /** 「收藏」里有几个收藏的模式(已删除的模式不算)。 */
-export function useFavoriteModelGroupCount(config: ModelGroupsConfig): number {
-  const favorites = useModelGroupFavorites();
+export function useFavoriteModelGroupCount(
+  config: ModelGroupsConfig,
+  favoriteIds?: readonly string[],
+): number {
+  const storedFavorites = useModelGroupFavorites();
+  const favorites = favoriteIds ?? storedFavorites;
   return config.routes.filter((route) => favorites.includes(route.id)).length;
 }
 
@@ -174,6 +184,7 @@ export function ModelGroupsPickerSection({
   hideSectionTitle = false,
   activeEffort = null,
   overlayClassName,
+  favoritesOverride,
 }: {
   picker: ModelGroupsPickerProps;
   query: string;
@@ -186,6 +197,8 @@ export function ModelGroupsPickerSection({
   /** 当前选中自定义路由的行尾实时思考强度快捷菜单（草稿或进行中托管任务，交互与普通模型行一致）。 */
   activeEffort?: ModelGroupQuickEffortConfig | null;
   overlayClassName?: string;
+  /** 可选临时收藏存储；传入时星标只改当前草稿，不写全局 localStorage。 */
+  favoritesOverride?: ModelGroupFavoritesOverride;
 }) {
   const { t } = useTranslation();
   const selectionInFlight = useRef(false);
@@ -200,7 +213,8 @@ export function ModelGroupsPickerSection({
   const device = deviceId ? picker.devices?.find((item) => item.deviceId === deviceId) : undefined;
   const rows = useModelGroupPickerRows(device?.config ?? picker.config, device?.deviceId);
   const starEnabled = !device;
-  const favorites = useModelGroupFavorites();
+  const storedFavorites = useModelGroupFavorites();
+  const favorites = favoritesOverride?.items ?? storedFavorites;
   const shown = variant === 'favorites'
     ? favorites.flatMap((id) => rows.filter((row) => row.selection.id === id))
     : matches(rows, query);
@@ -335,7 +349,8 @@ export function ModelGroupsPickerSection({
                       aria-label={starLabel}
                       onClick={(event) => {
                         event.stopPropagation();
-                        toggleModelGroupFavorite(row.selection.id);
+                        if (favoritesOverride) favoritesOverride.toggle(row.selection.id);
+                        else toggleModelGroupFavorite(row.selection.id);
                       }}
                       onKeyDown={(event) => event.stopPropagation()}
                       className={cn(
