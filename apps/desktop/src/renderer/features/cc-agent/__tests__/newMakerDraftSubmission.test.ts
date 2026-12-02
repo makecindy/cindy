@@ -91,7 +91,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -1998,5 +1998,47 @@ describe('controlled-computer plugin engine submission', () => {
     expect(remoteDraft.modelGroup).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
     expect(remoteDraft.sourcePinned).toBe(false);
     expect(remotePatchDraft).not.toHaveBeenCalled();
+
+    // 3. 远控选择具体插件模型不污染本机持久草稿的 sourcePinned；切回本机后仍保留未钉选态，
+    // 远控期间则由 modelGroupsProps.memberPinned = draft.sourcePinned || !!dlPluginEngine 推导钉选。
+    controlledProps.onSelect({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'low',
+    });
+    expect(remoteDraft.modelGroup).toBeNull();
+    expect(remoteDraft.sourcePinned).toBe(false);
+    remotePatchDraft.mockClear();
+    controlledProps.onSelect({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    });
+    expect(remotePatchDraft).not.toHaveBeenCalled();
+    expect(remoteDraft.sourcePinned).toBe(false);
+
+    const buildModelGroupsProps = (dlPluginEngine: PluginEngineSelection | null) =>
+      runInNewContext(executable('modelGroupsProps'), {
+        modelGroupsAllowed: true,
+        modelGroupsConfig: { routes: [], sourceRoutes: [] },
+        effectiveDisplayModelGroup: null,
+        navigate: vi.fn(),
+        isDeviceLinkDraft: Boolean(dlPluginEngine),
+        effectiveRemoteHostId: null,
+        modelGroupDevices: [],
+        setAlternateModel: vi.fn(),
+        forgetRemoteAlternateDraftModel: vi.fn(),
+        setRemoteDraftPluginEngine,
+        attachAlternateModelGroup: vi.fn(() => false),
+        routeTaskEffortKey: null,
+        routeTaskEffortValue: null,
+        setRouteTaskEffort: vi.fn(),
+        getDraft: () => remoteDraft,
+        patchDraft: remotePatchDraft,
+        draft: remoteDraft,
+        dlPluginEngine,
+      })();
+    expect(buildModelGroupsProps(remoteSel?.selection ?? null)?.memberPinned).toBe(true);
+    expect(buildModelGroupsProps(null)?.memberPinned).toBe(false);
   });
 });

@@ -1496,7 +1496,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const selectPluginEngine = (selection: PluginEngineSelection) => {
         if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
           const currentDraft = getDraft();
-          if (currentDraft.agentDeviceId || currentDraft.modelGroup || !currentDraft.sourcePinned) {
+          if (currentDraft.agentDeviceId || currentDraft.modelGroup) {
             if (currentDraft.agentDeviceId) {
               setDlSel(null);
               dlSeedKeyRef.current = null;
@@ -1504,10 +1504,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               dlRuntimeTouchedRef.current = false;
               dlExplicitChoiceRef.current = false;
             }
+            // 远控插件选择只保存在按设备区分的 remoteDraftPluginEngine，不污染本机持久草稿的 sourcePinned；
+            // 远控期间的钉选态由 !!dlPluginEngine 实时推导（见 sourceRoutesImplicit / modelGroupsProps.memberPinned）。
             patchDraft({
               ...(currentDraft.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
               ...(currentDraft.modelGroup ? { modelGroup: null } : {}),
-              sourcePinned: true,
             });
           }
           setRemoteDraftPluginEngine((prev) => {
@@ -3114,8 +3115,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               patchDraft({ modelGroup: selection, sourcePinned: false });
             },
           }),
-          // 这份草稿是在某一家自己那一格里选的：面板不再把它算进合并后的供应商。
-          memberPinned: draft.sourcePinned,
+          // 这份草稿是在某一家自己那一格里选的（或被控电脑当前选了具体插件引擎）：面板不再把它算进合并后的供应商。
+          memberPinned: draft.sourcePinned || !!dlPluginEngine,
           // 「管理模型组」只在本机：另一台电脑的模式在那台上改。
           ...(isDeviceLinkDraft ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
           ...(modelGroupDevices.length > 0 ? { devices: modelGroupDevices } : {}),
@@ -3127,7 +3128,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned, dlPluginEngine],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
