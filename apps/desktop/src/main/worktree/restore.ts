@@ -310,10 +310,11 @@ async function findPendingSnapshot(
   baseRepo: string,
   sessionId: string,
   worktreeName: string,
+  options?: { strict: true },
 ): Promise<{ sha: string; source: 'snapshot' | 'stash' } | null> {
-  const snapshotSha = await getRestorableSnapshotSha(baseRepo, sessionId);
+  const snapshotSha = await getRestorableSnapshotSha(baseRepo, sessionId, options);
   if (snapshotSha) return { sha: snapshotSha, source: 'snapshot' };
-  const fallbackStashSha = await getRestorableAutoStashSha(baseRepo, sessionId, worktreeName);
+  const fallbackStashSha = await getRestorableAutoStashSha(baseRepo, sessionId, worktreeName, options);
   if (fallbackStashSha) return { sha: fallbackStashSha, source: 'stash' };
   return null;
 }
@@ -435,11 +436,18 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
     if (!registeredHere) {
       return { status: { state: 'gone', worktreePath }, parsed, recordUnreadable: true };
     }
-    // Legacy snapshots can exist independently of the journal. Preserve them and keep
-    // sends in retry while their contents are still missing from the registered checkout.
-    const pending = await findPendingSnapshot(restoreParsed.baseRepo, sessionId, restoreParsed.name);
+    // Legacy snapshots can exist independently of the journal. Only a successful
+    // probe that finds none allows sending from the registered checkout.
+    let hasSnapshot: boolean | undefined;
+    try {
+      hasSnapshot = (await findPendingSnapshot(
+        restoreParsed.baseRepo, sessionId, restoreParsed.name, { strict: true },
+      )) !== null;
+    } catch (probeError) {
+      log.warn('[restore] legacy snapshot probe failed for unreadable recycle record:', probeError);
+    }
     return {
-      status: { state: 'present', worktreePath, hasSnapshot: pending !== null },
+      status: { state: 'present', worktreePath, ...(hasSnapshot === undefined ? {} : { hasSnapshot }) },
       parsed: restoreParsed,
       recordUnreadable: true,
     };
@@ -529,6 +537,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
     }
   }
   if (status.state === 'present') {
+    if (plan.recordUnreadable) return { ok: true, snapshotApplied: status.hasSnapshot === false };
     const parsed = plan.parsed ?? parseManagedWorktreePath(status.worktreePath);
     if (!parsed) return { ok: true, snapshotApplied: true };
     const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
@@ -540,7 +549,6 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       }
       return { ok: true, snapshotApplied: true };
     }
-    if (plan.recordUnreadable) return { ok: true, snapshotApplied: false };
     if (!plan.branch) {
       log.warn(
         `[restore] preserved pending snapshot for ${status.worktreePath}: ` +

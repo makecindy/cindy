@@ -14,7 +14,8 @@ import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLoc
 const gitExecMock = vi.fn();
 const { MockGitExecError } = vi.hoisted(() => ({
   MockGitExecError: class extends Error {
-    constructor(public readonly stderr: string) {
+    readonly stdout = '';
+    constructor(public readonly stderr: string, public readonly exitCode: number | null = null) {
       super(stderr);
     }
   },
@@ -687,16 +688,26 @@ describe('worktree restore', () => {
     { name: 'truncated JSON, registered, directory present', raw: '{"version":1,"pha', status: 'gone', readiness: 'retry' },
     { name: 'pending with legacy snapshot ref', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref' },
     { name: 'pending with legacy auto-stash', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash' },
-  ])('unreadable recycle record ($name) never throws or rewrites the journal', async ({ raw, status, readiness, legacySnapshot }) => {
+    // A failed ref, stash or consumed-ref read is unknown. Once Git responds, the next
+    // preflight must still check for the snapshot rather than reuse a cached ready.
+    { name: 'pending with snapshot ref probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref', failedProbe: 'ref' },
+    { name: 'pending with auto-stash probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash', failedProbe: 'stash' },
+    { name: 'pending with consumed ref probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref', failedProbe: 'consumed' },
+  ])('unreadable recycle record ($name) never throws or rewrites the journal', async ({ raw, status, readiness, legacySnapshot, failedProbe }) => {
     fsSync.mkdirSync(wtPath, { recursive: true });
     storeGetMock.mockReturnValue({ sessionId: 's1', name: 'wt1', path: wtPath, baseRepo, branch: 'cindy/wt1', createdAt: '2026-12-01T00:00:00.000Z' });
+    let gitUnavailable = Boolean(failedProbe);
     if (legacySnapshot) {
       gitExecMock.mockImplementation(async (args: string[]) => {
-        if (legacySnapshot === 'ref' && args[0] === 'rev-parse' && args.includes('refs/xdt/snapshots/s1')) {
-          return { stdout: `${SHA}\n`, stderr: '' };
+        if (args[0] === 'rev-parse') {
+          const probe = args.includes('refs/xdt/snapshots/s1') ? 'ref' : 'consumed';
+          if (gitUnavailable && failedProbe === probe) throw new MockGitExecError('Git unavailable');
+          if (legacySnapshot === 'ref' && probe === 'ref') return { stdout: `${SHA}\n`, stderr: '' };
+          throw new MockGitExecError('', 1);
         }
         if (legacySnapshot === 'stash' && args[0] === 'stash' && args[1] === 'list') {
-          return { stdout: `${SHA}\tOn cindy/wt1: xdt-auto-stash: session s1 worktree=wt1\n`, stderr: '' };
+          if (gitUnavailable && failedProbe === 'stash') throw new MockGitExecError('Git unavailable');
+          return { stdout: `${AUTO_STASH}\n`, stderr: '' };
         }
         return { stdout: '', stderr: '' };
       });
@@ -708,6 +719,12 @@ describe('worktree restore', () => {
     try {
       await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: status });
       await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe(readiness);
+      if (failedProbe) {
+        const unknownStatus = await mod.getWorktreeRestoreStatus('s1');
+        expect(unknownStatus).not.toHaveProperty('hasSnapshot');
+        gitUnavailable = false;
+        await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+      }
       if (legacySnapshot) {
         await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ hasSnapshot: true });
         expect(gitExecMock.mock.calls.map(argsOf)).not.toContainEqual(['stash', 'apply', SHA]);
