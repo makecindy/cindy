@@ -2250,6 +2250,8 @@ it('backs off 404s on delegations/check exponentially without permanently blackl
     const before = Date.now();
     await expect(checkAgentNetProviderExecutor(pinnedInput)).rejects.toMatchObject({ status: 404, retryAt: before + 60_000 });
     expect(checkCalls()).toBe(4);
+    // Routine unchanged list refreshes call rememberAgentNetSharingHost() again; they must NOT reset 404 backoff.
+    rememberAgentNetSharingHost('provider-share', 'pinned-v2-share', route);
     vi.advanceTimersByTime(10_000);
     await expect(checkAgentNetProviderExecutor(pinnedInput)).rejects.toMatchObject({ status: 404, retryAt: before + 60_000 });
     expect(checkCalls()).toBe(4);
@@ -2317,5 +2319,43 @@ it('backs off guest sharing/transport 404s exponentially and wakes on state chan
     primary?.stop();
     stop?.();
     vi.useRealTimers();
+  }
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：活跃受邀连接在到期前 60s 续租窗口内遇到连续瞬态失败时，退避按剩余有效期折半封顶
+ *   （下限 5s），确保宿主机在到期前第 46s 恢复时仍能在租约过期前完成 `replaceClient` 续租；遇服务端 429 `Retry-After`
+ *   仍严格遵守服务端期限。
+ * - Bug／规则依据：PR #14803 Greptile review P1（原 5s→10s→30s→60s 瞬态退避在第 45s 失败后会跳到第 105s，
+ *   越过 60s 剩余有效期导致正在使用的分享中断）。
+ * - 现有覆盖缺口：已有续租测试未覆盖 60s 续租窗口内连续多次瞬态失败与到期前恢复的边界。
+ * - 最小失败输入：`runningSharedTaskGuest()` 进入 29m 续租点后连续 3 次 503，随后在第 46s 恢复为 200。
+ * - tier：unit（fake timers + 内存 mock HTTP，无真实网络）。
+ */
+it('bounds transient renewal backoff by remaining lease lifetime so recovery before expiry still renews in time', async () => {
+  const h = await runningSharedTaskGuest();
+  try {
+    const baseImpl = state.http.getMockImplementation()!;
+    let failUntil = 0;
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/sharing/transport') && Date.now() < failUntil) {
+        return Response.json({ error: { code: 'TEMPORARY_UNAVAILABLE' } }, { status: 503 });
+      }
+      return baseImpl(url, init);
+    });
+
+    // Advance to the 29m renewal mark (60s left before grant expiry).
+    const expiresAt = h.grants[0].expiresAt;
+    const renewAt = expiresAt - 60_000;
+    failUntil = renewAt + 46_000;
+    await vi.advanceTimersByTimeAsync(renewAt - Date.now());
+    // Host is down until +46s; with bounded backoff retries happen before +60s and renew succeeds before expiry.
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(1);
+    expect(Date.now()).toBeLessThan(expiresAt);
+  } finally {
+    h.connection.stop();
+    h.stop();
   }
 });

@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { createProviderShareDelegationChecks, startProviderShareDelegationRechecks,
-  type DelegationCheckResult } from '../providerShareDelegationChecks';
+  wakeProviderShareDelegationRechecks, type DelegationCheckResult } from '../providerShareDelegationChecks';
 import { checkProviderShareDelegation, clearProviderShareDelegationChecks,
   grantProviderShareDelegation, revokeProviderShareDelegation } from '../providerShareApi';
 
@@ -719,5 +719,70 @@ describe('periodic delegation rechecks', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(invalidate).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：`wakeProviderShareDelegationRechecks()` 立即唤醒被本地 404 退避（非 429）推迟的
+   *   `startProviderShareDelegationRechecks` 后台检查；同时严格保留服务端 429 限流期限与共享 `minRetryAt`，
+   *   且不提前触发正常 60s 周期中的健康租约。
+   * - Bug／规则依据：PR #14803 Greptile review P2（`wakeAgentNetSharing()` 清空 `executorNotFoundBackoff` 后，
+   *   `startProviderShareDelegationRechecks` 的 `due` 排期仍停留在旧的 30m 期限上）。
+   * - 现有覆盖缺口：已有用例未覆盖 `retryAt` 推迟后的唤醒及 404 本地退避与 429 服务端限流的区分。
+   * - 最小失败输入：404 推迟 30 分钟的租约 + 429 推迟 5 分钟的租约 + 健康租约，在推迟窗口内调用 `wakeProviderShareDelegationRechecks()`。
+   * - tier：unit（fake timers，无网络 I/O）。
+   */
+  it('wakes locally 404-deferred rechecks immediately while preserving server 429 deadlines and healthy cadences', async () => {
+    const notFoundPeer = lease('not-found', 'one');
+    const ratePeer = lease('rate-limited', 'two');
+    const healthyPeer = lease('healthy', 'three');
+    let sharedFloor = 0;
+    const check = vi.fn(async (item: typeof notFoundPeer) => {
+      const now = Date.now();
+      if (item.peer === 'not-found' && check.mock.calls.filter(([arg]) => arg.peer === 'not-found').length === 1) {
+        throw Object.assign(new Error('NOT_FOUND'), { status: 404, retryAt: now + 30 * 60_000 });
+      }
+      if (item.peer === 'rate-limited') {
+        throw Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: now + 5 * 60_000 });
+      }
+      return { active: true, ownerDeviceId: 'owner' };
+    });
+    const invalidate = vi.fn();
+    const stop = startProviderShareDelegationRechecks({
+      leases: () => [notFoundPeer, ratePeer, healthyPeer],
+      check,
+      invalidate,
+      minRetryAt: () => sharedFloor,
+      random: () => 0,
+    });
+    try {
+      // Initial checks at t=30s, 31s, 32s run once per peer.
+      await vi.advanceTimersByTimeAsync(33_000);
+      expect(check.mock.calls.map(([arg]) => arg.peer)).toEqual(['not-found', 'rate-limited', 'healthy']);
+
+      // Advance 5s: still well inside 30m (404), 5m (429), and 60s (healthy) windows.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(check).toHaveBeenCalledTimes(3);
+
+      // Wake pulls forward ONLY the 404-deferred peer; 429 and healthy peers do not fire early.
+      wakeProviderShareDelegationRechecks();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(check.mock.calls.map(([arg]) => arg.peer)).toEqual(['not-found', 'rate-limited', 'healthy', 'not-found']);
+
+      // When shared account 429 floor is active, wake respects sharedFloor instead of probing early.
+      const callsBefore = check.mock.calls.length;
+      check.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('NOT_FOUND'), { status: 404, retryAt: Date.now() + 30 * 60_000 });
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(check.mock.calls.slice(callsBefore).map(([arg]) => arg.peer)).toContain('not-found');
+      const afterSecond404 = check.mock.calls.length;
+      sharedFloor = Date.now() + 120_000;
+      wakeProviderShareDelegationRechecks();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(check.mock.calls.slice(afterSecond404).filter(([arg]) => arg.peer === 'not-found')).toHaveLength(0);
+    } finally {
+      stop();
+    }
   });
 });

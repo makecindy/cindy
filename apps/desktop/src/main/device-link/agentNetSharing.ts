@@ -37,6 +37,7 @@ import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderSha
 import { createProviderShareApi, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
+import { wakeProviderShareDelegationRechecks } from './providerShareDelegationChecks.js';
 
 const providerListLog = createLogger('provider-share:authority');
 /** 4xx 持续性失败指数退避阶梯（1m → 2m → 5m → 15m → 30m 上限）：避免每 60s 重复撞 400/404，同时保留自愈窗口。 */
@@ -308,17 +309,20 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
   if (old && (old.v !== route.v || old.server !== route.server || old.rootPublicKey !== route.rootPublicKey || old.networkId !== route.networkId
     || old.hostDeviceId !== route.hostDeviceId || old.region !== route.region || !newAdmission && old.memberId !== route.memberId))
     throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-  if (route.kind === 'provider-share') clearExecutorNotFoundForShare(state, route.resourceId);
   if (old) {
     const next = { ...old, ...route, aliases: { ...old.aliases, ...route.aliases } };
     if (JSON.stringify(old) !== JSON.stringify(next)) {
       save(state, { ...state.vault, routes: state.vault.routes.map(r => r === old ? next : r) }, route.v);
-      if (old.memberId !== next.memberId || old.seed !== next.seed || old.retired !== next.retired) dropConnection(state, key);
+      if (old.memberId !== next.memberId || old.seed !== next.seed || old.retired !== next.retired) {
+        if (route.kind === 'provider-share') clearExecutorNotFoundForShare(state, route.resourceId);
+        dropConnection(state, key);
+      }
     }
     installRoute(state, next); return next;
   }
   if (state.vault.routes.filter(r => r.v === route.v).length >= 1024) throw new Error('AGENT_NET_SHARING_ROUTE_LIMIT');
   save(state, { ...state.vault, routes: [...state.vault.routes, route] }, route.v);
+  if (route.kind === 'provider-share') clearExecutorNotFoundForShare(state, route.resourceId);
   installRoute(state, route); return route;
 }
 const leaseOf = new WeakMap<DeviceLinkClient, AgentNetSharingTransport>();
@@ -1367,7 +1371,11 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
                 retryMs = sharing4xxBackoffDelayMs(renewRejectedFailures);
               } else {
                 renewTransientFailures += 1;
-                retryMs = RENEW_TRANSIENT_BACKOFF_MS[Math.min(renewTransientFailures - 1, RENEW_TRANSIENT_BACKOFF_MS.length - 1)];
+                const rawTransientMs = RENEW_TRANSIENT_BACKOFF_MS[Math.min(renewTransientFailures - 1, RENEW_TRANSIENT_BACKOFF_MS.length - 1)];
+                const remainingMs = live.api.delegation ? Math.max(0, live.api.delegation.expiresAt - Date.now()) : 0;
+                retryMs = remainingMs > 0
+                  ? Math.min(rawTransientMs, Math.max(RENEW_TRANSIENT_BACKOFF_MS[0], Math.floor(remainingMs / 2)))
+                  : rawTransientMs;
               }
               const serverWait = renewServerRetryUntil > Date.now() ? renewServerRetryUntil - Date.now() : 0;
               retryMs = Math.max(retryMs, serverWait);
@@ -1430,12 +1438,14 @@ export function bindAgentNetSharing(client: RoutedDeviceLinkClient, options: Sco
 /** 网络恢复、系统唤醒或 Agent-Net 主连接就绪时清除本地 4xx 退避，立刻重新探测（不绕过服务端 429 Retry-After）。 */
 export function wakeAgentNetSharing(): void {
   const state = session;
-  if (!state) return;
-  state.originBackoff = undefined;
-  state.executorNotFoundBackoff.clear();
-  for (const key of [...state.transportControls.keys()]) {
-    wakeTransportControl(state, key);
+  if (state) {
+    state.originBackoff = undefined;
+    state.executorNotFoundBackoff.clear();
+    for (const key of [...state.transportControls.keys()]) {
+      wakeTransportControl(state, key);
+    }
   }
+  wakeProviderShareDelegationRechecks();
 }
 function safeRelayHost(server: string): string | null {
   try {
