@@ -291,7 +291,7 @@ describe('main 日志的记录边界（写侧）', () => {
   // 回归(#14944) + log-upload-and-redaction.md：新增诊断须验证默认 INFO → 正式 writer → collectLogs。
   it('MaxListenersExceededWarning 在 INFO 级别落盘到 process scope 并经 collectLogs 保留类型与脱敏调用栈、不泄露敏感信息', async () => {
     const prevLevel = getLogLevel();
-    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('/Users/alice_secret');
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('C:\\Users\\John Smith');
     setLogLevel('info');
     try {
       class BrowserWindow extends EventEmitter {
@@ -316,9 +316,12 @@ describe('main 日志的记录边界（写侧）', () => {
           `MaxListenersExceededWarning: ${multilineMessage}`,
           '    at _addListener (node:events:597:17)',
           '    at BrowserWindow.once (node:events:659:8)',
-          '    at WatcherManager.doStart (/Users/alice_secret/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
-          '    at RemoteWatchRegistry.start (file:///C:/Users/BobSecret/work/cindy/remote-watch.ts:90:5)',
-          '    at lowerWinPath (file:///c:/users/CharlieSecret/work/cindy/win-watch.ts:14:2)',
+          '    at WatcherManager.doStart (/Users/John Smith/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
+          '    at RemoteWatchRegistry.start (C:\\Users\\John Smith\\work\\cindy\\remote-watch.ts:90:5)',
+          '    at encodedWinPath (file:///C:/Users/John%20Smith/work/cindy/encoded-watch.ts:12:3)',
+          '    at lowerWinPath (file:///c:/users/Charlie Secret/work/cindy/win-watch.ts:14:2)',
+          '    at posixHomePath (/home/Jane Doe/work/cindy/linux-watch.ts:18:4)',
+          '    at customHomePath (D:\\Work\\John Smith\\cindy\\custom.ts:7:1)',
           '    at syncHook (https://example.com/hook?api_key=PRIVATE_QUERY_SECRET&user=alice.secret@example.com:12:3)',
           '    at leakTrace (https://example.com/trace?token=sk-ant-PRIVATE_SK_KEY_1234567890:8:1)',
           '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_STACK_FORGED_HEADER',
@@ -328,7 +331,7 @@ describe('main 日志的记录边界（写侧）', () => {
       process.emit('warning', warning);
 
       const content = await readMainLogContaining('MaxListenersExceededWarning emitter=BrowserWindow');
-      // 写盘阶段就必须已完成脱敏与边界清洗，而非仅靠 collectLogs 二次脱敏兜底。
+      // 写盘阶段就必须已完成脱敏与边界清洗（含带空格的 Windows/POSIX 用户名），而非仅靠 collectLogs 二次脱敏兜底。
       expect(content).not.toContain('PRIVATE_EMITTER_TOKEN');
       expect(content).not.toContain('PRIVATE_WINDOW_TITLE');
       expect(content).not.toContain('PRIVATE_USER_MESSAGE');
@@ -338,9 +341,12 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(content).not.toContain('PRIVATE_QUERY_SECRET');
       expect(content).not.toContain('PRIVATE_SK_KEY_1234567890');
       expect(content).not.toContain('PRIVATE_STACK_FORGED_HEADER');
-      expect(content).not.toContain('alice_secret');
-      expect(content).not.toContain('BobSecret');
-      expect(content).not.toContain('CharlieSecret');
+      expect(content).not.toContain('John');
+      expect(content).not.toContain('Smith');
+      expect(content).not.toContain('Charlie');
+      expect(content).not.toContain('Secret');
+      expect(content).not.toContain('Jane');
+      expect(content).not.toContain('Doe');
       expect(content).not.toContain('alice.secret@example.com');
 
       const collected = await collectLogs(
@@ -359,7 +365,7 @@ describe('main 日志的记录边界（写侧）', () => {
             );
           },
           now: Date.now,
-          homeDir: '/Users/alice_secret',
+          homeDir: 'C:\\Users\\John Smith',
           joinPath: path.join,
           yieldToEventLoop: async () => {},
         },
@@ -377,13 +383,19 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(record).toContain('emitter=BrowserWindow event=closed count=11');
       expect(record).toContain('at _addListener (node:events:597:17)');
       expect(record).toContain('/Users/<user>/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12');
-      expect(record).toContain('file:///C:/Users/<user>/work/cindy/remote-watch.ts:90:5');
+      expect(record).toContain('C:\\Users\\<user>\\work\\cindy\\remote-watch.ts:90:5');
+      expect(record).toContain('file:///C:/Users/<user>/work/cindy/encoded-watch.ts:12:3');
       expect(record).toContain('file:///c:/users/<user>/work/cindy/win-watch.ts:14:2');
+      expect(record).toContain('/home/<user>/work/cindy/linux-watch.ts:18:4');
+      expect(record).toContain('D:\\Work\\<user>\\cindy\\custom.ts:7:1');
       expect(record).not.toContain('PRIVATE_');
       expect(record).not.toContain('forgedFromMsg');
-      expect(record).not.toContain('alice_secret');
-      expect(record).not.toContain('BobSecret');
-      expect(record).not.toContain('CharlieSecret');
+      expect(record).not.toContain('John');
+      expect(record).not.toContain('Smith');
+      expect(record).not.toContain('Charlie');
+      expect(record).not.toContain('Secret');
+      expect(record).not.toContain('Jane');
+      expect(record).not.toContain('Doe');
       expect(record).not.toContain('alice.secret@example.com');
       expect(
         collected.records.some(

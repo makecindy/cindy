@@ -12,7 +12,7 @@
  */
 
 import os from 'node:os';
-import { redact } from './log-upload/redact.js';
+import { homeUserName, redact } from './log-upload/redact.js';
 
 export interface MaxListenersWarningLike {
   name?: unknown;
@@ -39,7 +39,11 @@ const SENSITIVE_EVENT_KEYWORD_RE =
   /(?:password|passwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|bearer)/i;
 const EMITTER_FROM_MESSAGE_RE = /added to \[([^\]]+)\]/;
 const COUNT_FROM_MESSAGE_RE = /\b(\d+)\s+\S+\s+listeners added to \[/;
-const WIN_HOME_SEGMENT_RE = /([A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/])([^/\\\s:*?"<>|]+)/g;
+// 在 redact() 之前完整清理家目录用户名段（含带空格 / URL 编码的用户名以及大小写 Windows 路径）。
+// redact.ts 的 home-user-segment 在空白处停止，若先跑 redact() 会把 "C:\Users\John Smith\" 改成
+// "C:\Users\<user> Smith\"，导致后续完整用户名替换失配并把姓氏残留进 process 日志。
+const HOME_USER_DIR_SEGMENT_RE =
+  /(\/Users\/|\/home\/|[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/])([^/\\:*?"<>|(),;\r\n]+)(?=[/\\])/g;
 const V8_AT_PREFIX_RE = /^\s+at\s+(?:async\s+)?/;
 const V8_PAREN_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>|index \d+)$/;
 const V8_BARE_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>)$/;
@@ -135,10 +139,24 @@ function extractListenerCount(warning: MaxListenersWarningLike): number | null {
   return null;
 }
 
+function sanitizeHomeUserSegments(text: string, homeDir?: string): string {
+  let out = text.replace(HOME_USER_DIR_SEGMENT_RE, '$1<user>');
+  const userName = homeUserName(homeDir);
+  if (userName && userName.length >= 3) {
+    out = out.split(userName).join('<user>');
+    const encoded = encodeURIComponent(userName);
+    if (encoded !== userName) {
+      out = out.split(encoded).join('<user>');
+    }
+  }
+  return out;
+}
+
 function sanitizeStackFrame(rawLine: string, homeDir?: string): string {
   // 去掉控制字符并规整为单行，防止伪造换行/记录头。
   const compact = rawLine.replace(/[\r\t]+/g, ' ').trim();
-  const redacted = redact(compact, homeDir).replace(WIN_HOME_SEGMENT_RE, '$1<user>');
+  // 先完整清洗含空格/编码的家目录用户名段，再跑 log-upload 红线脱敏器。
+  const redacted = redact(sanitizeHomeUserSegments(compact, homeDir), homeDir);
   const bounded =
     redacted.length > MAX_FRAME_LENGTH ? `${redacted.slice(0, MAX_FRAME_LENGTH)}...` : redacted;
   return `  ${bounded}`;
