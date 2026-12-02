@@ -3321,6 +3321,82 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
     expect(hasExclusiveSharedLegacyUserDataAccess(root, (pid) => pid === 4242)).toBe(false);
     await expect(fs.readFile(recordPath, 'utf-8')).resolves.toBe(replacementRaw);
   });
+
+  it('never caches racy-window scans, caches aged steady-state checks, invalidates on clock rollback, and fails closed immediately on new peers', async () => {
+    const root = await tempRoot();
+    const ownerId = 'cloud-a';
+    const claimMarkerPath = path.join(root, __testing.CLAIM_MARKER);
+    await fs.writeFile(
+      claimMarkerPath,
+      JSON.stringify({ version: 1, ownerKey: dataOwnerStorageKey(ownerId), complete: true }),
+    );
+    await writeDevInstanceRecord(root, process.pid, root);
+    await writeDevInstanceRecord(root, 999_991, root);
+    await writeDevInstanceRecord(root, 999_992, root);
+
+    const readdirSpy = vi.spyOn(fsSync, 'readdirSync');
+    const readFileSpy = vi.spyOn(fsSync, 'readFileSync');
+
+    // 1. Scan captured inside the 50ms racy-mtime window MUST NOT populate the cache
+    // (otherwise a peer created in the same Windows ~15.6ms NTFS tick could be missed for 2s).
+    expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+    expect(readdirSpy).toHaveBeenCalledTimes(1);
+    expect(readFileSpy.mock.calls.map(([p]) => String(p))).toEqual([claimMarkerPath]);
+
+    // real-wait: let real NTFS/APFS dir & file mtime/ctime age past the 50ms racy-mtime guard and ~15.6ms Windows tick without skewing Date ahead of OS stat timestamps.
+    await new Promise((resolve) => setTimeout(resolve, 65));
+
+    // 2. First call AFTER files aged past 50ms must re-scan (proving step 1 did NOT cache),
+    // skips reading self/dead PID files, and populates the stat-validated cache.
+    readdirSpy.mockClear();
+    readFileSpy.mockClear();
+    expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+    expect(readdirSpy).toHaveBeenCalledTimes(1);
+    expect(readFileSpy.mock.calls.map(([p]) => String(p))).toEqual([claimMarkerPath]);
+
+    // 3. Subsequent calls on unchanged aged state hit the stat-validated cache (0 readdirSync, 0 readFileSync).
+    readdirSpy.mockClear();
+    readFileSpy.mockClear();
+    expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+    expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+    expect(readdirSpy).not.toHaveBeenCalled();
+    expect(readFileSpy).not.toHaveBeenCalled();
+
+    // 4. Negative system clock jump (NTP rollback) must immediately invalidate the TTL cache.
+    const nowBeforeRollback = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(nowBeforeRollback - 5_000);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Re-populate cache at real wall clock before testing live-peer fail-closed invalidation.
+    expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+
+    // 5. A newly started live peer writing `<pid>.json` must fail closed immediately (0ms stale window).
+    expect(process.ppid).toBeGreaterThan(0);
+    expect(process.ppid).not.toBe(process.pid);
+    const livePeerPid = process.ppid;
+    const peerPath = path.join(root, '.dev-instances', `${livePeerPid}.json`);
+    await writeDevInstanceRecord(root, livePeerPid, root);
+    expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(false);
+    expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+    await fs.rm(peerPath, { force: true });
+    expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+
+    // 6. A newly created SingletonLock for a live peer must also invalidate immediately.
+    await writeSingletonLock(root, livePeerPid);
+    expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+    await fs.rm(path.join(root, 'SingletonLock'), { recursive: true, force: true });
+    expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+
+    // 7. Removing CLAIM_MARKER invalidates the marker cache immediately.
+    await fs.rm(claimMarkerPath, { force: true });
+    expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(false);
+  });
 });
 
 describe('isSameUserDataDir', () => {

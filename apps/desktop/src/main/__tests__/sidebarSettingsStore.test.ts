@@ -25,6 +25,7 @@ const harness = vi.hoisted(() => ({
   destroyedSend: vi.fn(),
   assertTrusted: vi.fn(),
   sharedLegacyExclusive: true,
+  sharedLegacyExclusiveChecks: 0,
   legacyClaimOwner: 'current' as 'current' | 'other' | 'missing',
   loggerInfo: vi.fn(),
   loggerError: vi.fn(),
@@ -74,8 +75,10 @@ vi.mock('../appSessionState.js', () => ({
 }));
 
 vi.mock('../ownerNamespaceMigration.js', () => ({
-  hasExclusiveSharedLegacyUserDataAccess: () =>
-    process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1' && harness.sharedLegacyExclusive,
+  hasExclusiveSharedLegacyUserDataAccess: () => {
+    harness.sharedLegacyExclusiveChecks += 1;
+    return process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1' && harness.sharedLegacyExclusive;
+  },
   isLegacyOwnerNamespaceClaimOwnedBy: () => harness.legacyClaimOwner === 'current',
   isLegacyOwnerNamespaceClaimedByOtherOwner: () => harness.legacyClaimOwner === 'other',
 }));
@@ -186,6 +189,7 @@ describe('sidebarSettingsStore', () => {
     harness.destroyedSend.mockReset();
     harness.assertTrusted.mockReset();
     harness.sharedLegacyExclusive = true;
+    harness.sharedLegacyExclusiveChecks = 0;
     harness.legacyClaimOwner = 'current';
     harness.loggerInfo.mockReset();
     harness.loggerError.mockReset();
@@ -445,6 +449,74 @@ describe('sidebarSettingsStore', () => {
       canInitialize: false,
     });
     expect(fs.readFileSync(markerPath, 'utf-8')).toBe(markerBeforePeer);
+  });
+
+  it('reuses the stat-validated Renderer legacy marker and avoids double exclusivity scans in steady state', async () => {
+    // 1. Initial creation mutates disk and must perform both start + post-IO exclusivity checks.
+    harness.sharedLegacyExclusiveChecks = 0;
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: false,
+    });
+    expect(harness.sharedLegacyExclusiveChecks).toBeGreaterThanOrEqual(2);
+
+    // 2. While pinnedLegacyConsumed is false, currentPinnedOrderIsAuthoritative() performs I/O,
+    // so post-IO exclusivity re-check still runs.
+    harness.sharedLegacyExclusiveChecks = 0;
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: false,
+    });
+    expect(harness.sharedLegacyExclusiveChecks).toBeGreaterThanOrEqual(2);
+
+    // 3. Persist pinned order so pinnedLegacyConsumed flips true on the next claim.
+    await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order: [] } }));
+    const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: true,
+    });
+
+    // real-wait: let real NTFS/APFS marker mtime/ctime age past the 50ms racy-mtime guard without skewing Date ahead of OS stat timestamps.
+    await new Promise((resolve) => setTimeout(resolve, 65));
+
+    const readFileSpy = vi.spyOn(fs, 'readFileSync');
+    // First aged steady-state read populates the stat cache and checks exclusivity exactly once.
+    harness.sharedLegacyExclusiveChecks = 0;
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: true,
+    });
+    expect(harness.sharedLegacyExclusiveChecks).toBe(1);
+
+    // Second aged steady-state read hits the marker stat cache (0 marker reads) and checks exclusivity once.
+    readFileSpy.mockClear();
+    harness.sharedLegacyExclusiveChecks = 0;
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: true,
+    });
+    expect(harness.sharedLegacyExclusiveChecks).toBe(1);
+    expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(false);
+
+    // Replacing the marker on disk immediately invalidates the stat cache.
+    const replacementPath = `${markerPath}.replacement`;
+    fs.writeFileSync(
+      replacementPath,
+      JSON.stringify({ version: 1, ownerKey: 'key-owner-a', pinnedLegacyConsumed: false }),
+      'utf-8',
+    );
+    fs.renameSync(replacementPath, markerPath);
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: true,
+    });
   });
 
   it('does not claim the Renderer legacy namespace during an owner boundary', () => {
