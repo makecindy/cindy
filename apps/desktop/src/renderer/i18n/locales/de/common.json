@@ -12304,6 +12304,8 @@
     "usageCritical": "Hohe Nutzung",
     "usageWarning": "Erhöhte Nutzung",
     "usageTitle": "Nutzungsdetails",
+    "expandDetails": "Nutzungsdetails ausklappen",
+    "collapseDetails": "Nutzungsdetails einklappen",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Guthabenverbrauch",
     "dailyLabel": "Tägliches weiches Limit",

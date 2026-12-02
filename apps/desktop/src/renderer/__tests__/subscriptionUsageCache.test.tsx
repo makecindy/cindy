@@ -130,7 +130,7 @@ it('shows the pending balance after models change in the local catalogue', async
     await waitFor(() => expect(getPluginEngineUsage).toHaveBeenCalledTimes(1));
     await act(async () => { push([{ ...engine, models: [{ id: 'new-model' }] }]); });
     await act(async () => finish({ updatedAt: 1234, balances: [{ currency: 'USD', amount: '0' }] }));
-    expect(chip.getByRole('button').textContent).toContain('USD');
+    expect(chip.getByRole('button', { name: 'quotaCard.usageTitle' }).textContent).toContain('USD');
     expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
   } finally {
     cleanup();

@@ -12303,6 +12303,8 @@
     "usageCritical": "High usage",
     "usageWarning": "Elevated usage",
     "usageTitle": "Usage details",
+    "expandDetails": "Expand usage details",
+    "collapseDetails": "Collapse usage details",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Balance usage",
     "dailyLabel": "Daily soft limit",

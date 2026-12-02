@@ -12241,6 +12241,8 @@
     "usageCritical": "사용량이 높습니다",
     "usageWarning": "사용량이 다소 높습니다",
     "usageTitle": "사용량 상세",
+    "expandDetails": "사용량 세부 정보 펼치기",
+    "collapseDetails": "사용량 세부 정보 접기",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "잔액 사용량",
     "dailyLabel": "일일 소프트 한도",

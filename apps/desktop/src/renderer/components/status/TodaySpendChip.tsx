@@ -19,9 +19,11 @@ import { useProviders } from '@/hooks/useProviders';
 
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
+import { ChevronUp, X } from 'lucide-react';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
+import { useUsageChipCollapsed } from '@/hooks/useUsageChipCollapsed';
+import { UsageChipLabel } from './UsageChipLabel';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { summarizeCodexRateLimitReset } from '@cindy/maker-shared/session-controls';
@@ -837,6 +839,7 @@ export function TodaySpendChip({
   routingContext = null,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
+  const { collapsed, setCollapsed } = useUsageChipCollapsed();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
   const formatterLocale = i18n.resolvedLanguage ?? i18n.language;
   const accountDeviceId =
@@ -1233,6 +1236,7 @@ export function TodaySpendChip({
         usesOpenCodeGoForm ||
         usesZhipuCodingPlanForm),
   });
+  const expanded = !collapsed;
   const [quotaPopoverPortalHost, setQuotaPopoverPortalHost] = React.useState<HTMLDivElement | null>(
     null,
   );
@@ -1795,10 +1799,12 @@ export function TodaySpendChip({
       : <span className="uppercase">{t('menubar.detail.apiKey')}</span>;
   }
   let labelNode: React.ReactNode;
+  let summaryNode: React.ReactNode;
   let account: UsageCardAccount = { title: t('quotaCard.usageTitle'), windows: [] };
   const codexEmptyState = getCodexApiEmptyState(latestTurnUsage);
   if (isDeviceLinkRemote && !deviceLinkRemoteFormResolved) {
     const chipSegments = sessionSegment ? [sessionSegment] : [];
+    summaryNode = chipSegments[0] ?? null;
     labelNode =
       chipSegments.length > 0 ? (
         renderSegmentedLabel(chipSegments)
@@ -1827,6 +1833,7 @@ export function TodaySpendChip({
         : 'GitHub Copilot');
     }
     if (sessionSegment) chipSegments.push(sessionSegment);
+    summaryNode = windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
     const codexQuotaTokenFallback =
       codexFamilyQuotaForm && chipSegments.length === 0 && hasPositiveSessionTokens(sessionTokens);
     if (codexQuotaTokenFallback) {
@@ -2016,10 +2023,12 @@ export function TodaySpendChip({
     labelNode = chipSegments.length
       ? renderSegmentedLabel(chipSegments)
       : <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>;
+    summaryNode = chipSegments[0] ?? null;
   }
 
   if (mixed) {
     labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t, windowLabelNowMs), ...(sessionSegment ? [sessionSegment] : [])]);
+    summaryNode = mixedBalanceSegments(mixed, t, windowLabelNowMs)[0] ?? sessionSegment ?? null;
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
@@ -2084,7 +2093,9 @@ export function TodaySpendChip({
   const buttonClass = cn(
     isClaudeSubscription
       ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
-      : 'inline-flex h-5 shrink-0 items-center',
+      : collapsed
+        ? 'inline-flex h-5 min-w-0 max-w-full items-center'
+        : 'inline-flex h-5 shrink-0 items-center',
     'text-12 font-medium leading-none tabular-nums',
     chipAlertingFallback
       ? 'text-[var(--error-fg)] hover:text-[var(--error-fg-strong)]'
@@ -2116,6 +2127,7 @@ export function TodaySpendChip({
             type="button"
             onClick={(event) => {
               event.preventDefault();
+              if (collapsed) setCollapsed(false);
               openQuotaPopoverImmediately();
             }}
             onMouseEnter={handleQuotaPopoverTriggerMouseEnter}
@@ -2135,12 +2147,30 @@ export function TodaySpendChip({
               closeQuotaPopoverImmediately();
             }}
             className={buttonClass}
-            aria-label={t('quotaCard.usageTitle')}
+            aria-label={collapsed ? undefined : t('quotaCard.usageTitle')}
             data-testid="task-usage-trigger"
           >
-            {labelNode}
+            <UsageChipLabel collapsed={!expanded} label={labelNode} summary={summaryNode} />
           </button>
         </PopoverTrigger>
+        {!collapsed ? (
+          <Tip text={t('quotaCard.collapseDetails')}>
+            <button
+              type="button"
+              aria-label={t('quotaCard.collapseDetails')}
+              data-testid="task-usage-collapse"
+              onClick={() => {
+                quotaPopoverPointerInsideRef.current = false;
+                quotaPopoverFocusInsideRef.current = false;
+                closeQuotaPopoverImmediately();
+                setCollapsed(true);
+              }}
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-0 bg-transparent p-0 text-[var(--msg-tool-card-chevron)] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <ChevronUp className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </Tip>
+        ) : null}
         <div ref={setQuotaPopoverPortalHost} className="contents" />
         <PopoverContent
           ref={quotaPopoverContentRef}

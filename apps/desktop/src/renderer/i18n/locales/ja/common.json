@@ -12241,6 +12241,8 @@
     "usageCritical": "使用量が高い状態です",
     "usageWarning": "使用量がやや高い状態です",
     "usageTitle": "使用量の詳細",
+    "expandDetails": "使用量の詳細を展開",
+    "collapseDetails": "使用量の詳細を折りたたむ",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "残高の使用量",
     "dailyLabel": "1日のソフト上限",

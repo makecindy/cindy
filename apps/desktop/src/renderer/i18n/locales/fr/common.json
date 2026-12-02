@@ -12406,6 +12406,8 @@
     "usageCritical": "Consommation élevée",
     "usageWarning": "Consommation en hausse",
     "usageTitle": "Détail de la consommation",
+    "expandDetails": "Afficher les détails de consommation",
+    "collapseDetails": "Masquer les détails de consommation",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Consommation du solde",
     "dailyLabel": "Limite quotidienne indicative",
