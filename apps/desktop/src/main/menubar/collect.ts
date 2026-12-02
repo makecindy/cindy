@@ -1036,6 +1036,15 @@ export function zhipuSource(provider: ProviderView, result: ProviderAccountUsage
   };
 }
 
+/** The plugin's own name, without the login a taken-out provider appends after " · ". */
+function pluginBrand(declared: string | undefined, fallback: string): string {
+  const raw = declared?.trim() ?? '';
+  const head = raw.split(' · ')[0]?.trim() ?? '';
+  if (head && !head.includes('@')) return head;
+  if (raw && !raw.includes('@')) return raw;
+  return fallback.includes('@') ? head : fallback;
+}
+
 function signedInPluginAccounts(pool: SubscriptionPoolView): number {
   return pool.accounts.filter(account =>
     !account.paused && (account.status === 'ready' || account.status === 'limited')).length;
@@ -1077,10 +1086,9 @@ export function pluginEnginePoolSources(
     if (!source.windows.length && !source.balances?.length) return [];
     const accountLabel = typeof account.label === 'string' ? account.label.trim() : '';
     const label = accountLabel || (active.length === 1 ? customEngineName : '');
-    // Brand is read unmasked by the new-task button and accessibility label. A chosen name that
-    // contains an email stays on the maskable label and provider name; the brand keeps the plugin's name.
-    const declared = engine.declaredName?.trim() ?? '';
-    const brand = customEngineName.includes('@') && declared ? declared : source.brand;
+    // Brand is read unmasked. A taken-out provider's declared name is "Plugin · login", so a
+    // chosen name that contains an email must not copy that string into the brand.
+    const brand = customEngineName.includes('@') ? pluginBrand(engine.declaredName, source.brand) : source.brand;
     return [{
       ...source,
       id: account.id === 'default' ? baseId : `${baseId}:account:${account.id}`,

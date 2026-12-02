@@ -331,9 +331,12 @@ describe('collectMenubarInputs', () => {
     expect(divided.sources.map(source => source.name).sort()).toEqual(['Gemini', 'bra']);
   });
 
-  // Review #14695: a taken-out provider renamed to an email must not put that email in the
-  // unmasked brand. Real entry: collectMenubarInputs -> buildMenubarView with privacy on. Tier: unit.
+  // Issue #14759: a taken-out provider's declared name is "Plugin · login", and the settings
+  // rename is a different email. Real entry: collectMenubarInputs -> buildMenubarView and the
+  // widget snapshot. Privacy must hide both emails. Tier: unit.
   it('masks an email set as a taken-out plugin provider name', async () => {
+    const login = 'ada@example.test';
+    const chosen = 'work@example.test';
     const base = {
       key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
       name: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
@@ -342,7 +345,7 @@ describe('collectMenubarInputs', () => {
     };
     const work = {
       ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
-      name: 'work@example.test', declaredName: 'Antigravity',
+      name: chosen, declaredName: `Antigravity · ${login}`,
     };
     const raw = (key: string) => rawMainString(key, 'en');
     const view = buildMenubarView({
@@ -352,7 +355,7 @@ describe('collectMenubarInputs', () => {
         readPluginEnginePool: async id => ({
           providerId: id, configured: true, strategy: 'rotate' as const,
           accounts: id === work.providerId ? [{
-            id: 'work', identity: 'ada@example.test', plan: 'Pro', paused: false, running: 0,
+            id: 'work', identity: login, plan: 'Pro', paused: false, running: 0,
             status: 'ready' as const, limit: 1, weight: 1, directory: '',
             usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
           }] : [],
@@ -364,11 +367,11 @@ describe('collectMenubarInputs', () => {
       uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
       t: createMenubarTranslate('en', raw),
     });
+    const shown = JSON.stringify({ view, widget: buildUsageWidgetSnapshot(view, NOW, raw) });
     expect(view.sources.map(source => source.name)).toEqual(['w•••k@example.test']);
-    const detail = view.details[view.sources[0]!.id];
-    expect(detail?.actionLabel).not.toContain('work@example.test');
-    expect(view.sources[0]?.accessibilityLabel).not.toContain('work@example.test');
-    expect(JSON.stringify(view)).not.toContain('work@example.test');
+    expect(view.details[view.sources[0]!.id]?.actionLabel).toBe('Start a task with w•••k@example.test');
+    expect(shown).not.toContain(login);
+    expect(shown).not.toContain(chosen);
   });
 
   it.each([
