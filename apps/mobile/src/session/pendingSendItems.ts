@@ -1,4 +1,3 @@
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import type { UnsentInput } from '@cindy/device-link';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
@@ -19,7 +18,7 @@ import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source'
  * 未派发条目保持队列 / outbox 顺序。已派发气泡在分组前占据本地用户消息的位置，
  * 正式回流以同一个 clientId 原位替换，不比较控制端与主机的时钟。
  */
-import { queueItemVisibleText, type QueueRowPresentation } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, queueItemVisibleText, type QueueRowPresentation } from '@cindy/maker-shared/queue';
 import { syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
 import {
   isHookSchedulerOrigin,
@@ -426,7 +425,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
 
   const pushQueued = (item: QueuedRemoteMessage, phase: MobilePendingSendPhase, queueIndex: number | null,
     unsent?: UnsentInput<QueuedRemoteMessage>) => {
-    if ((!unsent && checkingHistory.has(item.clientId)) || isAnsweredAsyncQuestionClientId(item.clientId)
+    if ((!unsent && checkingHistory.has(item.clientId)) || isHiddenPendingQueueClientId(item.clientId)
       || seen.has(item.clientId) || input.hiddenClientIds.has(item.clientId)) return;
     seen.add(item.clientId);
     const attachments = queuedAttachmentThumbs(item, input.previewByOssRef, input.getImagePreview);
@@ -472,18 +471,21 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     if (input.queue.some((queued) => queued.clientId === item.clientId)) continue;
     pushQueued(item, 'settling', null);
   }
-  input.queue.forEach((item, index) => {
+  let visibleQueueIndex = 0;
+  input.queue.forEach((item) => {
+    if (isHiddenPendingQueueClientId(item.clientId)) return;
+    visibleQueueIndex += 1;
     const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
       ? 'editing'
       : input.steeringClientIds.has(item.clientId)
         || input.sendingClientIds.has(item.clientId)
         ? 'sending'
         : 'queued';
-    pushQueued(item, phase, index + 1);
+    pushQueued(item, phase, visibleQueueIndex);
   });
   // 本地 outbox 恒在最后:它们是最晚发出的消息。
   for (const item of input.outbox) {
-    if (isAnsweredAsyncQuestionClientId(item.clientId) || seen.has(item.clientId)
+    if (isHiddenPendingQueueClientId(item.clientId) || seen.has(item.clientId)
       || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) continue;
     seen.add(item.clientId);
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;

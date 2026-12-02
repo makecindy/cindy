@@ -24,7 +24,6 @@ import type {
   BotGroupSendResult,
 } from '../../../shared/botGroupChat';
 import { toBotGroupAttachmentInputs } from './botGroupAttachments';
-import { recordBotGroupMentionedTargets } from './botGroupMentionRecency';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupErrorKey } from './botGroupPresentation';
 import { botGroupApi, getBotGroupListSnapshot, subscribeBotGroups } from './botGroupStore';
@@ -591,10 +590,9 @@ async function submit(
 }
 
 function confirmSent(group: GroupOutbox, entry: BotGroupOutboxEntry, messageId: string): void {
-  const { groupId, clientId, mentions } = entry.input;
+  const { groupId, clientId } = entry.input;
   group.claimed = [...group.claimed, messageId].slice(-CLAIMED_LIMIT);
   update(groupId, clientId, { status: 'sent', messageId, receiptTick: ++tick, baseline: undefined });
-  recordBotGroupMentionedTargets(groupId, mentions.botIds);
 }
 
 async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry, owned: () => boolean): Promise<void> {
