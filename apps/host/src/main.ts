@@ -636,6 +636,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
+      void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
       telegram?.start();
       void orca?.restoreReportQueues();
@@ -902,6 +903,7 @@ const usagePricing = createHostUsagePricing({
  * The desktop's turn usage recorders over this process's owner database (release table row 13, 3d;
  * agent/usage-recording.ts). Reads only in-memory credentials: the gateway key and the Codex proxy mode.
  */
+let flushPendingDefaultXaiInvalidation: (() => Promise<void>) | null = null;
 const usageRecording = createHostUsageRecording({
   pricing: usagePricing,
   isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
@@ -3413,6 +3415,7 @@ function startDeviceLink(): void {
   );
   let lastDefaultXaiOwner = activeOwnerScopeKey();
   let lastDefaultXaiToken: string | null | undefined;
+  let defaultXaiInvalidationPending = false;
   const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
     readCredentials: async () => {
       if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
@@ -3449,12 +3452,21 @@ function startDeviceLink(): void {
     const currentToken = peekXaiAccessToken('xai');
     const ownerChanged = currentOwner !== lastDefaultXaiOwner;
     const tokenChanged = lastDefaultXaiToken !== undefined && currentToken !== lastDefaultXaiToken;
+    if (ownerChanged || tokenChanged) {
+      defaultXaiInvalidationPending = true;
+    }
+    if (defaultXaiInvalidationPending) {
+      if (inputQueue.isHeldForDesktop()) return;
+      lastDefaultXaiOwner = currentOwner;
+      lastDefaultXaiToken = currentToken;
+      defaultXaiInvalidationPending = false;
+      await xaiSubscriptionReader.syncForCredentialChange().catch(() => {});
+      return;
+    }
     lastDefaultXaiOwner = currentOwner;
     lastDefaultXaiToken = currentToken;
-    if ((ownerChanged || tokenChanged) && !inputQueue.isHeldForDesktop()) {
-      await xaiSubscriptionReader.syncForCredentialChange().catch(() => {});
-    }
   };
+  flushPendingDefaultXaiInvalidation = () => syncDefaultXaiIfTokenChanged();
   // Independent SuperGrok connections keep per-(owner, providerId) isolated caches and readers,
   // and invalidate on credential change / sign-out / account switch so stale usage is never served.
   const independentXaiReaders = new Map<string, {
@@ -3560,6 +3572,34 @@ function startDeviceLink(): void {
         if (entry) void entry.syncIfTokenChanged();
       }
     }
+  });
+  usageRecording.bindQuotaRefreshers({
+    triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+    triggerClaudeSubscriptionUsageRefresh: (providerId, options) => {
+      if (providerId && providerId !== 'anthropic') return;
+      if (inputQueue.isHeldForDesktop()) return;
+      const source = options?.source ?? 'turn';
+      if (source === 'turn') claudeSubscriptionReader.markActivity();
+      claudeSubscriptionReader.triggerRefresh(
+        source === 'manual' ? { manual: true } : { activity: source === 'turn' },
+      );
+    },
+    triggerXaiSubscriptionUsageRefresh: (providerId, options) => {
+      if (inputQueue.isHeldForDesktop()) return;
+      const source = options?.source ?? 'turn';
+      const refreshOpts = source === 'manual' ? { manual: true } : { activity: source === 'turn' };
+      if (!providerId || providerId === 'xai') {
+        void syncDefaultXaiIfTokenChanged().then(() => {
+          if (!inputQueue.isHeldForDesktop()) xaiSubscriptionReader.triggerRefresh(refreshOpts);
+        });
+        return;
+      }
+      if (!isXaiSubscriptionProviderId(providerId) && !providerConfig?.grok.hasGrokOAuthLogin(providerId)) return;
+      const entry = getIndependentXaiReader(providerId);
+      void entry.syncIfTokenChanged().then(() => {
+        if (!inputQueue.isHeldForDesktop()) entry.reader.triggerRefresh(refreshOpts);
+      });
+    },
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
@@ -3676,7 +3716,10 @@ function startDeviceLink(): void {
             lastDefaultXaiToken = currentToken;
           }
           if (inputQueue.isHeldForDesktop()) {
-            if (currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) return null;
+            if (defaultXaiInvalidationPending || currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
+              defaultXaiInvalidationPending = true;
+              return null;
+            }
             return options?.fresh === true ? null : readXaiSubscriptionUsageSnapshot();
           }
           await syncDefaultXaiIfTokenChanged();

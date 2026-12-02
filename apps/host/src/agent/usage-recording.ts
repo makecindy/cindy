@@ -88,6 +88,18 @@ interface RecordingContext {
   history: HistoryQueue;
 }
 
+export interface HostUsageQuotaRefreshers {
+  triggerClaudeAccountUsageRefresh?: (force?: boolean) => Promise<void>;
+  triggerClaudeSubscriptionUsageRefresh?: (
+    providerId?: string,
+    options?: { source?: 'turn' | 'poll' | 'manual' },
+  ) => void;
+  triggerXaiSubscriptionUsageRefresh?: (
+    providerId?: string,
+    options?: { source?: 'turn' | 'poll' | 'manual' },
+  ) => void;
+}
+
 export interface HostUsageRecordingOptions {
   pricing: Pick<HostUsagePricing, 'getGatewayModelPricing' | 'getGatewayModelPricingForModel' | 'getGatewayAccountCurrency'>;
   isOpenAiSubscriptionProviderId(providerId?: string | null): boolean;
@@ -107,6 +119,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
   let accepting = true;
   const tracked = new Set<Promise<unknown>>();
   let retryDeferred = false;
+  let quotaRefreshers: HostUsageQuotaRefreshers = {};
 
   /** Whether a write port may run now: inside a task context, for the current owner, before drain. */
   function writeAllowed(port: string): RecordingContext | null {
@@ -198,11 +211,16 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     rebroadcastTodaySpend: async () => {},
     rebroadcastCodexTodayUsage: () => {},
     broadcastSchedulerChanged: () => {},
-    // No request on the recording path in phase 1 (desktop-module-setters.ts).
-    triggerClaudeAccountUsageRefresh: async () => {},
-    triggerClaudeSubscriptionUsageRefresh: () => {},
+    // Delegate turn-end quota refreshes to the Host quota readers bound by main.ts.
+    triggerClaudeAccountUsageRefresh: (force) =>
+      quotaRefreshers.triggerClaudeAccountUsageRefresh?.(force) ?? Promise.resolve(),
+    triggerClaudeSubscriptionUsageRefresh: (providerId, opts) => {
+      quotaRefreshers.triggerClaudeSubscriptionUsageRefresh?.(providerId, opts);
+    },
     triggerCodexAccountUsageRefresh: () => {},
-    triggerXaiSubscriptionUsageRefresh: () => {},
+    triggerXaiSubscriptionUsageRefresh: (providerId, opts) => {
+      quotaRefreshers.triggerXaiSubscriptionUsageRefresh?.(providerId, opts);
+    },
     recordProviderAccountActivity: () => {},
   });
 
@@ -337,6 +355,9 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       claudeOutputLagTimingGuard.clear(sessionId);
       inTurn.delete(sessionId);
     },
+
+    /** Bind Host quota readers so turn-end refreshes and activity tracking fire after usage recording. */
+    bindQuotaRefreshers(next: HostUsageQuotaRefreshers): void { quotaRefreshers = next; },
 
     /** Pending Pi receipts once prices are ready (bootstrap-electron.ts :10384) or the profile is released. */
     retryPending,

@@ -615,3 +615,30 @@ test('usage-recording: no per-party usage file was written', () => {
   walk(root);
   assert.deepEqual(found, []);
 });
+
+// Case 13: bound quota refreshers fire on turn completion through the production turn-usage ports.
+test('usage-recording: bindQuotaRefreshers delegates turn-end quota refresh ports', async () => {
+  const {
+    triggerClaudeAccountUsageRefresh,
+    triggerClaudeSubscriptionUsageRefresh,
+    triggerXaiSubscriptionUsageRefresh,
+  } = await import('../../../desktop/src/main/maker-ipc/turnUsagePorts.ts');
+  const calls = [];
+  usage.bindQuotaRefreshers({
+    triggerClaudeAccountUsageRefresh: async (force) => { calls.push(['enterprise', force]); },
+    triggerClaudeSubscriptionUsageRefresh: (providerId, opts) => { calls.push(['claude-sub', providerId, opts]); },
+    triggerXaiSubscriptionUsageRefresh: (providerId, opts) => { calls.push(['xai-sub', providerId, opts]); },
+  });
+  try {
+    await triggerClaudeAccountUsageRefresh(true);
+    triggerClaudeSubscriptionUsageRefresh('anthropic', { source: 'turn' });
+    triggerXaiSubscriptionUsageRefresh('xai', { source: 'turn' });
+    assert.deepEqual(calls, [
+      ['enterprise', true],
+      ['claude-sub', 'anthropic', { source: 'turn' }],
+      ['xai-sub', 'xai', { source: 'turn' }],
+    ]);
+  } finally {
+    usage.bindQuotaRefreshers({});
+  }
+});
