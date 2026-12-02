@@ -62,7 +62,7 @@ import {
   type SubscriptionAccountView,
   type SubscriptionPoolView,
 } from '../../shared/subscriptionAccounts.js';
-import { concretePluginQuotaModels, PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import {
   newPluginEngineProviderSuffix,
@@ -525,9 +525,8 @@ function localQuotaModels(state: RuntimeState, key: string, nowMs: number): read
   if (!identity) return [];
   // Reservations use undefined until dispatch. A dispatched auto-model turn is different:
   // it may draw on an unknown group, so it also prevents falling back to the last receipt.
-  const dispatched = [...(state.running.get(key)?.values() ?? [])].filter(model => model !== undefined);
-  const running = concretePluginQuotaModels(dispatched);
-  if (!running) return [];
+  const running = [...new Set(state.running.get(key)?.values())].filter(model => model !== undefined);
+  if (running.some(model => !model || model === PLUGIN_ENGINE_DEFAULT_MODEL || model === 'unknown')) return [];
   if (running.length) return running;
   return recent?.identity === identity && nowMs - recent.at < QUOTA_FOCUS_MAX_AGE_MS ? recent.models : [];
 }

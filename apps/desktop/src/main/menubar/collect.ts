@@ -25,7 +25,7 @@ import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/m
 
 import type { MenubarModelUsage, MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
-import { concretePluginQuotaModels, isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
@@ -78,9 +78,6 @@ export interface MenubarSessionRow {
   source?: string | null;
   /** Provider the session sends to; marks the source a running task is drawing on. */
   providerId?: string | null;
-  routeUsesOtherMachine?: boolean;
-  /** Model reported by the live ACP handle, not the saved selection. */
-  effectivePluginModel?: string | null;
 }
 
 export interface MenubarCollectDeps {
@@ -233,8 +230,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   };
 
   const antigravityProviders = new Set(pluginEngines.filter(isAntigravityEngine).map(engine => engine.providerId));
-  const activities = deps.activities();
-  const tasks = (await collectTasks(deps, localUsage, today, safe, activities)).map(task =>
+  const tasks = (await collectTasks(deps, localUsage, today, safe)).map(task =>
     task.harness === 'acp' && task.providerId && antigravityProviders.has(task.providerId)
       ? { ...task, logoSvg: ANTIGRAVITY_LOGO }
       : task);
@@ -248,28 +244,6 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       Object.assign(source, currentZhipuQuota(source, collectedAt));
     }
     if (consuming.has(source.id) && !(source.kind === 'subscription' && source.pooled)) source.consuming = true;
-  }
-  // Engines without isolated account leases can use a live local route, but never the
-  // task ledger: even the controller's local history can include remotely executed ACP turns.
-  const runningRoutes = new Map(tasks.filter(task => task.running).map(task => [task.sessionId, task]));
-  const hasUnresolvedRoute = activities.some(activity => {
-    if (!isSessionActivityRunning(activity)) return false;
-    const route = runningRoutes.get(activity.sessionId);
-    // Don't expand task reads past the UI budget. A hidden, capped or unreadable route may
-    // still be using a legacy plugin account, so a partial view cannot narrow its groups.
-    return !route || (!route.routeUsesOtherMachine && (!route.routeAgentKind
-      || (isPluginEngineKind(route.routeAgentKind) && !route.providerId)));
-  });
-  if (!hasUnresolvedRoute) {
-    for (const source of sources) {
-      if (source.kind !== 'subscription' || source.family !== 'plugin' || source.pooled) continue;
-      const engine = pluginEngines.find(candidate => candidate.providerId === source.providerId);
-      const models = concretePluginQuotaModels([...runningRoutes.values()]
-        .filter(task => !task.routeUsesOtherMachine && task.providerId === source.providerId
-          && isPluginEngineKind(task.routeAgentKind))
-        .map(task => task.routeModel));
-      if (engine && models?.length) source.focusModels = pluginQuotaModelRefs(engine, models);
-    }
   }
   const distinct = distinctLocalSubscriptions(sources);
   sources.splice(0, sources.length, ...distinct, ...distinctRemoteSubscriptions(distinct, currentRemote));
@@ -709,7 +683,7 @@ export function consumingSourceIds(
     if (!task.running) continue;
     const explicit = task.providerId?.trim() || null;
     if (isPluginEngineKind(task.routeAgentKind)) {
-      if (!task.routeUsesOtherMachine && explicit && pluginEngines.some((engine) => engine.providerId === explicit)) ids.add(explicit);
+      if (explicit && pluginEngines.some((engine) => engine.providerId === explicit)) ids.add(explicit);
       continue;
     }
     let resolved: string | null = null;
@@ -935,7 +909,6 @@ async function collectTasks(
   usage: UsageHistoryPayload | null,
   today: string,
   safe: Safe,
-  activitySnapshots: readonly SessionActivitySnapshot[],
 ): Promise<MenubarTaskInput[]> {
   const tokensBySession = new Map<string, number>();
   const conversationTokensBySession = new Map<string, number>();
@@ -959,7 +932,7 @@ async function collectTasks(
     rates.set(row.model, rate);
   }
 
-  const activities = new Map(activitySnapshots.map((activity) => [activity.sessionId, activity]));
+  const activities = new Map(deps.activities().map((activity) => [activity.sessionId, activity]));
   const ids = new Set(tokensBySession.keys());
   for (const [sessionId, activity] of activities) {
     if (isSessionActivityRunning(activity)) ids.add(sessionId);
@@ -986,8 +959,6 @@ async function collectTasks(
         const tokens = tokensBySession.get(sessionId) ?? 0;
         const rate = rates.get(model);
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
-        // ACP may silently keep its engine default when the saved selection cannot be restored.
-        const routeModel = isPluginEngineKind(row?.agentKind) ? row?.effectivePluginModel?.trim() : model;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
@@ -1001,9 +972,8 @@ async function collectTasks(
           startedAtMs: running ? (activity?.startedAtMs ?? null) : null,
           lastActiveAtMs: activity?.lastActivityAtMs ?? info?.lastActiveAt ?? deps.nowMs,
           providerId: row?.providerId ?? null,
-          routeModel: routeModel || null,
+          routeModel: model || null,
           routeAgentKind: row?.agentKind ?? null,
-          routeUsesOtherMachine: row?.routeUsesOtherMachine,
         };
       }),
     );

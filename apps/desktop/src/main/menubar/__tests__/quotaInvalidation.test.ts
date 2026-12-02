@@ -74,7 +74,6 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: 
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => mocks.pool ? [{
   id: mocks.pool.providerId, name: mocks.providerName, source: 'builtin', ...(mocks.providerCustomName ? { customName: true as const } : {}), subscriptionAccountPool: mocks.pool.kind, connected: true, auth: { method: 'oauth', native: 'codex' },
 }] : [] }) }));
-vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: () => null }));
 vi.mock('../../maker-host/provider-presentation-store.js', () => ({
   onProviderPresentationChanged: (listener: () => void) => {
     mocks.presentationListeners.add(listener);

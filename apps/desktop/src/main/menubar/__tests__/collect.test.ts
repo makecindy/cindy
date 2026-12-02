@@ -1136,18 +1136,10 @@ describe('plugin engine quota collection', () => {
       usage?: UsageHistoryPayload;
       allUsage?: UsageHistoryPayload;
       runningModel?: string;
-      reportedModel?: string | null;
-      cachedTaskModel?: string;
-      remoteRoute?: boolean;
-      otherRunning?: Array<{ model: string | null; remote?: boolean }>;
       accountModels?: Record<string, string[]>;
       pools?: Record<string, SubscriptionPoolView['accounts']>;
     }) {
       const raw = (key: string) => rawMainString(key, 'en');
-      const routes = new Map<string, { model: string | null; remote?: boolean }>([
-        ...(options.runningModel ? [['agy-run', { model: options.runningModel, remote: options.remoteRoute }] as const] : []),
-        ...(options.otherRunning ?? []).map((route, index) => [`agy-extra-${index}`, route] as const),
-      ]);
       const collected = await collectMenubarInputs({
         nowMs: NOW,
         listProviders: async () => [],
@@ -1162,22 +1154,11 @@ describe('plugin engine quota collection', () => {
         readClaude: async () => null,
         readXai: async () => null,
         readBalance: async () => null,
-        readUsage: async (scope) => scope === 'all' && options.allUsage ? options.allUsage
-          : options.usage && options.cachedTaskModel
-          ? { ...options.usage, tasks: [{
-              taskKey: 'local:agy-run', deviceId: 'local', sessionId: 'agy-run', title: 'Antigravity task',
-              providerId: agy.providerId, model: options.cachedTaskModel,
-              contextTokens: 0, contextWindow: 0, lastActiveAt: NOW,
-            }] }
-          : options.usage ?? null,
-        activities: () => [...routes.keys()].map(sessionId => ({ sessionId, phase: 'running' } as never)),
-        sessionRow: async (sessionId) => {
-          const route = routes.get(sessionId);
-          return route ? { title: 'Antigravity task', model: route.model, agentKind: 'acp',
-            effectivePluginModel: sessionId === 'agy-run' && options.reportedModel !== undefined
-              ? options.reportedModel : route.model,
-            providerId: agy.providerId, routeUsesOtherMachine: route.remote } : null;
-        },
+        readUsage: async (scope) => scope === 'all' && options.allUsage ? options.allUsage : options.usage ?? null,
+        activities: () => options.runningModel ? [{ sessionId: 'agy-run', phase: 'running' } as never] : [],
+        sessionRow: async (sessionId) => sessionId === 'agy-run' && options.runningModel
+          ? { title: 'Antigravity task', model: options.runningModel, agentKind: 'acp', providerId: agy.providerId }
+          : null,
         selfDeviceName: 'Mac',
       });
       const built = buildMenubarView({
@@ -1195,47 +1176,22 @@ describe('plugin engine quota collection', () => {
         accountModels: { default: ['gemini-4-neon'] },
         pools: { [agy.providerId]: [account('default')] },
       }, '91', NOW + 5 * DAY_MS],
-      ['a running Claude task', { usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]), runningModel: 'claude-sonnet-5-5' }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['a running local Gemini task with cached Claude metadata', {
-        usage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 500)]),
-        runningModel: 'gemini-4-neon', cachedTaskModel: 'claude-sonnet-5-5',
-      }, '91', NOW + 5 * DAY_MS],
-      ['a legacy engine fell back from requested Gemini to actual Claude', {
-        runningModel: 'gemini-4-neon', reportedModel: 'claude-sonnet-5-5',
-      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['a requested model is not proof when the legacy engine reports no model', {
-        runningModel: 'gemini-4-neon', reportedModel: null,
-      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['a remote Gemini route is not a local running model', {
-        runningModel: 'gemini-4-neon', remoteRoute: true,
-      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['a local automatic route blocks narrowing to a concurrent Gemini route', {
-        runningModel: 'gemini-4-neon', otherRunning: [{ model: 'default' }],
-      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['a missing local model blocks narrowing to a concurrent Gemini route', {
-        runningModel: 'gemini-4-neon', otherRunning: [{ model: null }],
-      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['a remote automatic route does not block a local Gemini route', {
-        runningModel: 'gemini-4-neon', otherRunning: [{ model: 'default', remote: true }],
-      }, '91', NOW + 5 * DAY_MS],
-      ['an uninspected running task beyond the list cap blocks narrowing', {
+      ['a legacy engine without an account pool keeps its tightest weekly limit', {
         runningModel: 'gemini-4-neon',
-        otherRunning: [...Array.from({ length: 29 }, () => ({ model: 'gemini-4-neon' })), { model: 'default' }],
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a running pooled Claude task despite Gemini appearing in usage charts', {
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+        accountModels: { default: ['claude-sonnet-5-5'] },
+        pools: { [agy.providerId]: [account('default', 1)] },
       }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
       ['a finished remote task in the controller ledger is not account evidence', {
         usage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
         pools: { [agy.providerId]: [account('default')] },
       }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['local Claude despite heavier Gemini usage on a peer', {
-        usage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 500)]),
-        allUsage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 500), acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
+      ['peer usage is not account evidence', {
+        allUsage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
         pools: { [agy.providerId]: [account('default')] },
       }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      ['no local history despite available aggregate usage', {
-        allUsage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
-      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
-      // Other engines' rows and usage older than a week say nothing about this account.
-      ['no recent use of its models', { usage: history([acpRow('2026-10-11', 'deepseek-v4', 500), acpRow('2026-10-01', 'gemini-4-neon', 500)]) }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
     ])('%s', async (_name, options, value, resetsAtMs) => {
       const { built, widget } = await view(options);
       expect(built.sources[0]).toMatchObject({ id: agy.providerId, value, valueUnit: '%', resetsAtMs });
