@@ -676,6 +676,7 @@
     "toolUseLoopDetectedPingPongWithCount": "El modelo alternaba repetidamente entre llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno. Envía un mensaje nuevo para continuar.",
     "toolUseLoopDetectedRotationWithCount": "El modelo recorría repetidamente las mismas llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno para evitar que fuera infinito. Envía un mensaje nuevo para continuar.",
     "codexThreadLost": "El modo de autenticación de Codex cambió, por lo que esta sesión no puede continuar. Inicia una nueva sesión.",
+    "contextOverflow": "Esta solicitud supera el límite de contexto del modelo. Crea una tarea con tu objetivo y los datos necesarios para continuar. Si el texto o los archivos adjuntos son grandes, envíalos por partes.",
     "remoteCompactEncryptedContent": "La compactación del contexto falló porque el modelo no pudo leer el historial cifrado. La continuación automática no se completó. Reintenta para intentar recuperarla.",
     "encryptedContentInvalid": "El cambio de proveedor hizo que el cifrado no estuviera disponible, por lo que esta sesión solo funciona con el proveedor original. Resuélvelo en la computadora (usa “Iniciar nueva sesión desde aquí” para eliminar el contenido cifrado del protocolo y continuar en una nueva sesión).",
     "providerSafetyRefusal": "La política de seguridad del proveedor de modelos bloqueó esta respuesta. Ajusta tu solicitud y vuelve a enviarla.",

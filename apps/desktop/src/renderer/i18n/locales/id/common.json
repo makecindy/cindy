@@ -16998,7 +16998,7 @@
       "piManagerUnavailable": "Manajer Pi jarak jauh belum siap. Coba lagi nanti; jika terus gagal, pasang ulang Pi di “Pengaturan → Mesin jarak jauh”.",
       "piBundledNodeMissing": "Host jarak jauh belum punya runtime (Node.js). Buka “Pengaturan → Mesin jarak jauh”, bentangkan host tersebut, klik “Instal” di baris Claude Code atau Codex (sekaligus memasang Node.js), lalu buat tugas Pi.",
       "remoteCompactEncryptedContent": "Gagal merangkum konteks: model tidak bisa membaca konten terenkripsi di riwayat. Kelanjutan otomatis belum selesai; coba lagi untuk memulihkan.",
-      "contextOverflow": "Pesan ini sendiri sudah melebihi batas konteks model, jadi tidak bisa dilanjutkan otomatis dengan jendela baru di Agent saat ini. Perpendek input atau hapus lampiran yang terlalu besar, lalu coba lagi.",
+      "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",

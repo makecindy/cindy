@@ -16918,7 +16918,7 @@
       "piManagerUnavailable": "远程 Pi 管理器未就绪，请稍后再试；若屡败，请至「规制 → 远程机器」重装 Pi。",
       "piBundledNodeMissing": "远程缺运行环境（Node.js）。请至「规制 → 远程机器」展该主机，先于 Claude Code 或 Codex 列点「安装」（附带 Node.js），再立 Pi 差事。",
       "remoteCompactEncryptedContent": "整理上下文未成：模型不能读旧事中之加密内容。自动接续未竟，可再试以复之。",
-      "contextOverflow": "此讯本身已逾模型上下文之限，不能于今之 Agent 中自动换窗续行。请缩短所输，或去过大附件，再试。",
+      "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
       "attachmentAccessDeniedRecovery": "请将卷另存至「下载」或他可访问之卷匣，移除原附件，再以附件钮加入副本后遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲续，请修所请再发",

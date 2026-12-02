@@ -158,7 +158,7 @@ describe('resolveSessionTailBanner — error-tail', () => {
         reason: 'context-overflow',
       })],
     }));
-    expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t('session.tail.replyFailed'), retryable: true });
+    expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t('session.tail.contextOverflow'), retryable: false });
     expect((state as { text: string }).text).not.toContain(i18n.t('session.tail.remoteCompactEncryptedContent'));
   });
 

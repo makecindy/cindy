@@ -17110,7 +17110,7 @@
       "piManagerUnavailable": "O gerenciador remoto do Pi não está pronto. Tente novamente em breve; se o problema persistir, reinstale o Pi em Configurações → Máquinas remotas.",
       "piBundledNodeMissing": "O host remoto não tem o ambiente de execução necessário (Node.js). Expanda o host em Configurações → Máquinas remotas e clique em Instalar no Claude Code ou Codex primeiro (eles incluem o Node.js). Depois, inicie uma tarefa do Pi.",
       "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico criptografado. A continuação automática não foi concluída. Tente novamente para recuperar.",
-      "contextOverflow": "Esta mensagem sozinha excede a janela de contexto do modelo, então o Cindy não pode continuá-la em uma nova sessão do Agent. Reduza a entrada ou remova um anexo grande e tente novamente.",
+      "contextOverflow": "Esta solicitação excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os em partes.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo original; a mensagem não foi enviada.",
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação e tente enviar novamente.",

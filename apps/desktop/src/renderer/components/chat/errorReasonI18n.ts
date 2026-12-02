@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
@@ -107,5 +108,6 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (isAcpAccountLicenseRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.licenseRequired';
   }
+  if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;
 }

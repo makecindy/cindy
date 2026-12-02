@@ -562,7 +562,7 @@ export function ErrorBanner({
     && !isRecoverable && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE';
   const retryAction = safeRetryText
     ? () => onRetry(safeRetryText)
-    : !hideRetry && !isRecoverable && !requiresAgentErrorConfigurationChange(error)
+    : !hideRetry && !isRecoverable && errorReasonI18nKey !== 'chat.errorBanner.contextOverflow' && !requiresAgentErrorConfigurationChange(error)
       ? onContinueAfterError : undefined;
   const retryInFlight = useRef(false);
   const [retrying, setRetrying] = useState(false);
