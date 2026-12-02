@@ -89,6 +89,25 @@ describe('RunHistoryPane diagnosis ownership', () => {
     <MemoryRouter><RunHistoryPane schedule={value} {...actions} /></MemoryRouter>
   );
 
+  // #12544, unit/DOM: the real pane must keep the Run now action usable for
+  // a consumed one-shot with a busy failure; card-only tests do not click it.
+  it('offers Run now for an expired one-shot with an undispatched busy failure', () => {
+    actions.onRunNow.mockReset();
+    history.runsScheduleId = 'schedule-a';
+    history.runs = [{
+      id: 'busy-run', scheduleId: 'schedule-a', status: 'failed', firedAt: 1, finishedAt: 2,
+      errorMsg: '[SESSION_BUSY_BEFORE_DISPATCH] Target session was busy. The prompt was not sent.',
+    }];
+    const expired = {
+      ...schedule('schedule-a', 'target-a'), status: 'expired', manual: false, recurring: false,
+      cronExpr: '0 9 * * *', timezone: 'UTC', kind: 'cron',
+    } as Schedule;
+    render(pane(expired));
+    expect(screen.getByText('scheduler.runs.sessionBusyRecovery')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.button.runNow' }));
+    expect(actions.onRunNow).toHaveBeenCalledExactlyOnceWith(expired);
+  });
+
   it.each([undefined, 'recorded-task'])(
     'keeps retained run identity when switching schedules (recorded task: %s)',
     (sessionId) => {
@@ -201,6 +220,18 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.getByText('scheduler.runs.queueWaitTimeoutRecovery')).toBeTruthy();
     expect(screen.getByText('scheduler.runs.status.skipped')).toBeTruthy();
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.text')).toBeNull();
+  });
+
+  // Issue 12544, unit/DOM: both the failure and earlier saved skips need recovery copy.
+  it.each(['failed', 'skipped'] as const)('shows busy-session recovery for a %s run', (status) => {
+    const detail = '[SESSION_BUSY_BEFORE_DISPATCH] Target session was busy. The prompt was not sent.';
+    renderRun({ id: 'busy-before-dispatch', scheduleId: 'schedule-1', sessionId: 'busy-task',
+      firedAt: 1, finishedAt: 2, status,
+      ...(status === 'failed' ? { errorMsg: detail } : { readAt: 2, resultText: detail }),
+    });
+    expect(screen.getByText('scheduler.runs.sessionBusyRecovery')).toBeTruthy();
+    expect(screen.queryByText('scheduler.runs.queueWaitTimeoutRecovery')).toBeNull();
+    expect(screen.queryByText(/SESSION_BUSY_BEFORE_DISPATCH/)).toBeNull();
   });
 
   // A failed model selection is persisted in errorMsg, not an agent message.

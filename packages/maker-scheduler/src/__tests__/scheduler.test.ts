@@ -7257,6 +7257,41 @@ describe('Scheduler preRunHook results', () => {
     expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
   });
 
+  // #12544 / unit: tick records a pre-dispatch busy failure, then runNow can
+  // recover the consumed one-shot. The queue-timeout case above covers skips,
+  // not failed/unread records. Minimal input: one busy fire, then one manual run.
+  it('keeps a busy one-shot failure unread and permits manual recovery after expiry', async () => {
+    const reason = '[SESSION_BUSY_BEFORE_DISPATCH] Target session was busy. The prompt was not sent.';
+    let busy = true;
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        if (busy) {
+          ctx.onRunnerNotified?.('failure');
+          throw new Error(reason);
+        }
+        return { sessionId: 'bound-session', resultText: 'Recovered prompt' };
+      },
+    });
+    const sch = await h.scheduler.create({ ...baseInput, recurring: false, targetSessionId: 'bound-session' });
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+
+    expect(await h.scheduler.get(sch.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    const [failed] = await h.scheduler.listRuns(sch.id);
+    expect(failed).toMatchObject({ status: 'failed', errorMsg: reason });
+    expect(failed.readAt).toBeUndefined();
+    expect(h.fireCalls).toHaveLength(1);
+
+    busy = false;
+    h.clock.advance(60_000);
+    await h.scheduler.runNow(sch.id);
+    const runs = await h.scheduler.listRuns(sch.id);
+    expect(runs).toHaveLength(2);
+    expect(runs.find(run => run.status === 'success')?.resultText).toBe('Recovered prompt');
+    expect(h.fireCalls).toHaveLength(2);
+    expect((await h.scheduler.get(sch.id))?.nextFireAt).toBeUndefined();
+  });
+
   it.each([
     { recurring: true, manual: false, intervalMs: undefined },
     { recurring: true, manual: false, intervalMs: 600_000 },
