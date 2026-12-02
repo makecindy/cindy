@@ -13,6 +13,7 @@ import {
 import { Button, HStack, Image, Menu, Picker, RNHostView, ProgressView, ScrollView, Spacer, Text, TextField, Toggle, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits,
+  accessibilityHidden,
   accessibilityHint,
   accessibilityLabel,
   background,
@@ -22,6 +23,7 @@ import {
   font,
   frame,
   foregroundStyle,
+  layoutPriority,
   lineLimit,
   listRowInsets,
   listRowSeparator,
@@ -33,6 +35,7 @@ import {
   shapes,
   tag,
   tint,
+  truncationMode,
 } from "@expo/ui/swift-ui/modifiers";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -122,17 +125,11 @@ export function ContextSheetRow(props: ContextSheetRowProps) {
   const labelModifiers = props.destructive ? [foregroundStyle(colors.destructive)] : [];
   const press = () => (props.dismissBeforePress ? dismiss(props.onPress) : props.onPress());
   const inactive = !!props.disabled || !!props.busy;
-  const content = (extraModifiers: ReturnType<typeof frame>[]) => (
-    <HStack
-      modifiers={[
-        frame({ maxWidth: Infinity, minHeight: 44 }),
-        contentShape(shapes.rectangle()),
-        ...extraModifiers,
-      ]}
-    >
+  const leadingContent = (
+    <>
       {props.icon ? (
         <RNHostView matchContents>
-          <View style={{ width: 28, height: 28, justifyContent: "center" }}>
+          <View style={{ width: 28, height: 28, justifyContent: "center", opacity: inactive ? 0.38 : 1 }}>
             {props.icon}
           </View>
         </RNHostView>
@@ -145,10 +142,33 @@ export function ContextSheetRow(props: ContextSheetRowProps) {
       ) : (
         <Text modifiers={labelModifiers}>{props.label}</Text>
       )}
+    </>
+  );
+  const valueContent = props.value && !props.busy ? (
+    <Text
+      testID={props.valueTestID}
+      modifiers={[
+        ...(props.valueTone ? [font({ textStyle: 'footnote' })] : []),
+        foregroundStyle(props.valueTone === 'error' ? colors.errorText : colors.textSecondary),
+        lineLimit(1),
+        layoutPriority(1),
+      ]}
+    >
+      {props.value}
+    </Text>
+  ) : null;
+  const content = (extraModifiers: ReturnType<typeof frame>[], rowTestID?: string) => (
+    <HStack
+      testID={rowTestID}
+      modifiers={[
+        frame({ maxWidth: Infinity, minHeight: 44 }),
+        contentShape(shapes.rectangle()),
+        ...extraModifiers,
+      ]}
+    >
+      {leadingContent}
       <Spacer />
-      {props.value && !props.busy ? (
-        <Text modifiers={[foregroundStyle(colors.textSecondary), lineLimit(1)]}>{props.value}</Text>
-      ) : null}
+      {valueContent}
       {props.busy ? (
         <ProgressView />
       ) : props.trailing && props.trailing !== "chevron" ? (
@@ -167,6 +187,67 @@ export function ContextSheetRow(props: ContextSheetRowProps) {
     </HStack>
   );
   const accessibility = props.accessibilityHint ? [accessibilityHint(props.accessibilityHint)] : [];
+  if (props.trailingAction && !props.busy) {
+    // 带行尾独立动作按钮的行(如协同 Worker 行的「…」管理入口):
+    // 拆成两个平级原生交互区，避免父级 SwiftUI onTapGesture 吞掉右侧按钮点按，同时满足 44×44pt 触控热区。
+    const action = props.trailingAction;
+    const actionDisabled = inactive || !!action.disabled;
+    const longPress = props.onLongPress;
+    return (
+      <HStack
+        spacing={spacing.xs}
+        modifiers={[
+          listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 6 }),
+        ]}
+      >
+        <HStack
+          testID={props.testID}
+          modifiers={[
+            frame({ maxWidth: Infinity, minHeight: 44 }),
+            contentShape(shapes.rectangle()),
+            disable(inactive),
+            accessibilityAddTraits(['isButton']),
+            ...accessibility,
+            ...(inactive ? [] : [
+              onTapGesture(press),
+              ...(longPress ? [onLongPressGesture(longPress)] : []),
+            ]),
+          ]}
+        >
+          {leadingContent}
+          <Spacer />
+          {valueContent}
+        </HStack>
+        <Button
+          onPress={action.onPress}
+          testID={action.testID}
+          modifiers={[
+            buttonStyle("plain"),
+            disable(actionDisabled),
+            accessibilityLabel(action.accessibilityLabel),
+          ]}
+        >
+          {action.iosSystemName ? (
+            <Image
+              size={iconSize.md}
+              systemName={action.iosSystemName as any}
+              color={colors.textTertiary}
+              modifiers={[
+                frame({ width: 44, height: 44 }),
+                contentShape(shapes.rectangle()),
+              ]}
+            />
+          ) : (
+            <RNHostView matchContents>
+              <View style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", opacity: actionDisabled ? 0.38 : 1 }}>
+                {action.icon}
+              </View>
+            </RNHostView>
+          )}
+        </Button>
+      </HStack>
+    );
+  }
   if (props.onLongPress) {
     // 带长按的行(协同 Worker):SwiftUI Button 与长按手势会互相抢,改用同一视图上的
     // 点按 + 长按手势,点按直接执行,长按弹出管理操作。
@@ -177,7 +258,7 @@ export function ContextSheetRow(props: ContextSheetRowProps) {
       accessibilityAddTraits(['isButton']),
       ...accessibility,
       ...(inactive ? [] : [onTapGesture(press), onLongPressGesture(longPress)]),
-    ]);
+    ], props.testID);
   }
   return (
     <Button
@@ -240,12 +321,15 @@ export function ContextSheetInfoCard(props: ContextSheetInfoCardProps) {
       alignment="leading"
       spacing={spacing.xs}
       testID={props.testID}
-      modifiers={[listRowInsets({ top: 10, bottom: 10, leading: 16, trailing: 16 })]}
+      modifiers={[
+        frame({ maxWidth: Infinity, alignment: 'leading' }),
+        listRowInsets({ top: 10, bottom: 10, leading: 16, trailing: 16 }),
+      ]}
     >
       <HStack spacing={spacing.sm}>
         {props.icon ? (
           <RNHostView matchContents>
-            <View style={{ justifyContent: 'center' }}>{props.icon}</View>
+            <View accessibilityElementsHidden style={{ justifyContent: 'center' }}>{props.icon}</View>
           </RNHostView>
         ) : null}
         <Text modifiers={[font({ textStyle: 'subheadline', weight: 'medium' }), foregroundStyle(colors.textPrimary), lineLimit(1)]}>
@@ -258,6 +342,7 @@ export function ContextSheetInfoCard(props: ContextSheetInfoCardProps) {
               font({ textStyle: 'footnote' }),
               foregroundStyle(props.badgeTone === 'error' ? colors.errorText : colors.textSecondary),
               lineLimit(1),
+              layoutPriority(1),
             ]}
           >
             {props.badge}
@@ -271,8 +356,20 @@ export function ContextSheetInfoCard(props: ContextSheetInfoCardProps) {
       ) : null}
       {props.path ? (
         <HStack spacing={spacing.xs}>
-          <Image size={iconSize.xs} systemName="folder" color={colors.textTertiary} />
-          <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textTertiary), lineLimit(1)]}>
+          <Image
+            size={iconSize.xs}
+            systemName="folder"
+            color={colors.textTertiary}
+            modifiers={[accessibilityHidden(true)]}
+          />
+          <Text
+            modifiers={[
+              font({ textStyle: 'footnote' }),
+              foregroundStyle(colors.textTertiary),
+              lineLimit(1),
+              truncationMode('middle'),
+            ]}
+          >
             {props.path}
           </Text>
         </HStack>

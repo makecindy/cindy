@@ -70,9 +70,36 @@ vi.mock('@/session/ContextSheet', () => {
         {chips.map((chip) => <button key={chip.id} data-testid={`${testID}.${chip.id}`} onClick={() => onChange(chip.id)}>{chip.label}</button>)}
       </div>
     ),
-    ContextSheetRow: ({ testID, onPress, disabled, trailing, label }: { testID?: string; onPress?(): void; disabled?: boolean; trailing?: ReactNode; label?: string }) => (
+    ContextSheetRow: ({
+      testID,
+      onPress,
+      disabled,
+      trailing,
+      trailingAction,
+      value,
+      valueTestID,
+      label,
+    }: {
+      testID?: string;
+      onPress?(): void;
+      disabled?: boolean;
+      trailing?: ReactNode;
+      trailingAction?: { testID?: string; onPress(): void; disabled?: boolean; accessibilityLabel?: string };
+      value?: string;
+      valueTestID?: string;
+      label?: string;
+    }) => (
       <div>
         <button data-testid={testID} disabled={disabled} onClick={onPress}>{label}</button>
+        {value ? <span data-testid={valueTestID}>{value}</span> : null}
+        {trailingAction ? (
+          <button
+            aria-label={trailingAction.accessibilityLabel}
+            data-testid={trailingAction.testID}
+            disabled={disabled || trailingAction.disabled}
+            onClick={trailingAction.onPress}
+          />
+        ) : null}
         {typeof trailing !== 'string' ? trailing : null}
       </div>
     ),

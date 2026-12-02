@@ -1295,22 +1295,29 @@ function WorkerMenuActions({
   // 确认弹窗在面板仍展开时弹出,确认后由 onClose 收起(见 SessionMenuWorkerActions.onArchive)。
   const archive = onArchive ? () => onArchive(onClose) : undefined;
   if (Platform.OS === 'ios') {
+    // 遵循 ios-native-design.md §4：危险操作（归档 Worker）独立成组，与常规操作（置为空闲）分离。
     return (
-      <SessionDetailsNativeActions
-        actions={[
-          ...(idle ? [{
-            label: t('session.collab.idleAction'),
-            onPress: idle,
-            testID: 'session.workerIdle',
-          }] : []),
-          ...(archive ? [{
-            label: t('session.collab.archiveConfirm'),
-            danger: true,
-            onPress: archive,
-            testID: 'session.workerArchive',
-          }] : []),
-        ]}
-      />
+      <>
+        {idle ? (
+          <SessionDetailsNativeActions
+            actions={[{
+              label: t('session.collab.idleAction'),
+              onPress: idle,
+              testID: 'session.workerIdle',
+            }]}
+          />
+        ) : null}
+        {archive ? (
+          <SessionDetailsNativeActions
+            actions={[{
+              label: t('session.collab.archiveConfirm'),
+              danger: true,
+              onPress: archive,
+              testID: 'session.workerArchive',
+            }]}
+          />
+        ) : null}
+      </>
     );
   }
   return (

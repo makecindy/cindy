@@ -8,7 +8,7 @@ import { LoginNativeButton } from "../components/LoginNativeButton.ios";
 import { ShareImageNativeButton } from "../session/ShareImageNativeButton.ios";
 import { useNativeGlassButtonStyle } from "../platform/chrome/nativeGlassButtonStyle.ios";
 import { NewTaskSelectionSheet } from "../session/NewTaskSelectionSheet.ios";
-import { ContextSheetFooterButton, ContextSheetRow } from "../session/ContextSheet.ios";
+import { ContextSheetFooterButton, ContextSheetInfoCard, ContextSheetRow } from "../session/ContextSheet.ios";
 import { PermissionGuideView } from "../remote-desktop/PermissionGuideView.ios";
 import { HomeDisplayMenu } from "../session/HomeDisplayMenu.ios";
 import { NativePreviewHeader } from "../session/PreviewNativeChrome.ios";
@@ -24,17 +24,19 @@ vi.mock("@/theme", () => ({
       dark: { foreground: "white", scrim: "dark-scrim" },
     },
   },
-  iconSize: { action: 20 },
+  iconSize: { xs: 12, sm: 14, md: 16, lg: 18, action: 20 },
   iconStroke: { regular: 2 },
   radius: { pill: 9999 },
   typeScale: { body: 16 },
-  spacing: { sm: 8, md: 12, lg: 16 },
+  spacing: { xs: 4, sm: 8, md: 12, lg: 16 },
   textStyles: { caption: {} },
   useTheme: () => ({
     mode: state.mode,
     colors: {
       textPrimary: "primary",
       textSecondary: "secondary",
+      textTertiary: "tertiary",
+      errorText: "error-text",
       cta: state.mode === "dark" ? "white" : "black",
       ctaText: state.mode === "dark" ? "black" : "white",
       destructive: "danger",
@@ -110,8 +112,21 @@ vi.mock("@expo/ui/swift-ui", async () => {
   const { useRef } = await import("react");
   const Container = ({ children }: any) => <div>{children}</div>;
   return {
-    HStack: ({ children, modifiers }: any) => <div data-hstack-style={JSON.stringify(modifiers)}>{children}</div>,
-    VStack: Container,
+    HStack: ({ children, modifiers, testID }: any) => (
+      <div
+        data-testid={testID}
+        data-hstack-style={JSON.stringify(modifiers)}
+        onClick={() => {
+          const tap = (modifiers ?? []).find((m: any) => m?.name === "onTapGesture");
+          tap?.value?.();
+        }}
+      >
+        {children}
+      </div>
+    ),
+    VStack: ({ children, modifiers, testID }: any) => (
+      <div data-testid={testID} data-vstack-style={JSON.stringify(modifiers)}>{children}</div>
+    ),
     Spacer: () => null,
     RNHostView: Container,
     ContextMenu: Object.assign(Container, { Trigger: Container, Items: Container }),
@@ -143,7 +158,9 @@ vi.mock("@expo/ui/swift-ui", async () => {
     Section: Container,
     Divider: () => null,
     LabeledContent: Container,
-    Image: () => null,
+    Image: ({ systemName, modifiers }: any) => (
+      <span data-system-name={systemName} data-image-style={JSON.stringify(modifiers)} />
+    ),
     Label: ({ title, modifiers }: any) => (
       <span data-label-style={JSON.stringify(modifiers)}>{title}</span>
     ),
@@ -171,12 +188,17 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => {
     "frame",
     "glassEffect",
     "accessibilityElement",
+    "accessibilityHidden",
+    "accessibilityHint",
     "accessibilityLabel",
     "accessibilityAddTraits",
     "disabled",
     "font",
     "labelStyle",
+    "layoutPriority",
     "lineLimit",
+    "onLongPressGesture",
+    "onTapGesture",
     "truncationMode",
     "tint",
     "pickerStyle",
@@ -401,6 +423,82 @@ it("lets custom trailing text keep its content size and preserves busy-row behav
   expect(busyHost.querySelector('[role="progressbar"]')).not.toBeNull();
   expect(busyHost.textContent).not.toContain("✓");
   expect(busyHost.querySelector("button")!.disabled).toBe(true);
+});
+
+// 依据：iOS 原生 SwiftUI Form 中带 onLongPress 与尾部「…」按钮的协同 Worker 行在实机测试中发现父级 onTapGesture 会吞掉内嵌 RN Pressable 点按，且 infoCard 文件夹图标被读作「移动」；
+// 缺口：此前无测试约束 iOS ContextSheetRow 的 trailingAction 独立交互与 ContextSheetInfoCard 路径中间省略/图标无障碍隐藏；
+// 最小失败输入：带 onPress/onLongPress/trailingAction 的单条 Worker 行与带 path 的 ContextSheetInfoCard；tier: unit。
+it("isolates iOS ContextSheetRow trailingAction from row tap gestures and configures ContextSheetInfoCard truncation/a11y", () => {
+  const onRowPress = vi.fn();
+  const onRowLongPress = vi.fn();
+  const onManagePress = vi.fn();
+  const rowHost = mount(
+    <ContextSheetRow
+      detail="Windows Work PC · claude-sonnet-4-6"
+      label="tester #win-e2e"
+      onLongPress={onRowLongPress}
+      onPress={onRowPress}
+      testID="collab.worker.w-remote"
+      trailingAction={{
+        accessibilityLabel: "Manage tester #win-e2e",
+        icon: <span>...</span>,
+        iosSystemName: "ellipsis",
+        onPress: onManagePress,
+        testID: "collab.workerManage.w-remote",
+      }}
+      value="Error"
+      valueTestID="collab.workerStatus.w-remote"
+      valueTone="error"
+    />,
+  );
+  const mainRow = rowHost.querySelector<HTMLDivElement>('[data-testid="collab.worker.w-remote"]')!;
+  const manageBtn = rowHost.querySelector<HTMLButtonElement>('[data-testid="collab.workerManage.w-remote"]')!;
+  expect(mainRow).not.toBeNull();
+  expect(manageBtn).not.toBeNull();
+  // Trailing button must not sit inside the row's tap gesture container.
+  expect(mainRow.contains(manageBtn)).toBe(false);
+  act(() => manageBtn.click());
+  expect(onManagePress).toHaveBeenCalledTimes(1);
+  expect(onRowPress).not.toHaveBeenCalled();
+  act(() => mainRow.click());
+  expect(onRowPress).toHaveBeenCalledTimes(1);
+  const ellipsisImg = manageBtn.querySelector('[data-system-name="ellipsis"]')!;
+  expect(JSON.parse(ellipsisImg.getAttribute("data-image-style")!)).toContainEqual({
+    name: "frame",
+    value: { width: 44, height: 44 },
+  });
+  const statusText = rowHost.querySelector('[data-testid="collab.workerStatus.w-remote"]')!;
+  expect(JSON.parse(statusText.getAttribute("data-text-style")!)).toContainEqual({
+    name: "foregroundStyle",
+    value: "error-text",
+  });
+
+  const cardHost = mount(
+    <ContextSheetInfoCard
+      badge="Running"
+      badgeTone="error"
+      path={"D:\\projects\\cindy"}
+      subtitle="claude-sonnet-4-6"
+      testID="collab.workerInfoCard"
+      title="Windows Work PC"
+    />,
+  );
+  const folderImg = cardHost.querySelector('[data-system-name="folder"]')!;
+  expect(JSON.parse(folderImg.getAttribute("data-image-style")!)).toContainEqual({
+    name: "accessibilityHidden",
+    value: true,
+  });
+  const texts = Array.from(cardHost.querySelectorAll("[data-text-style]"));
+  const pathNode = texts.find((el) => el.textContent === "D:\\projects\\cindy")!;
+  expect(JSON.parse(pathNode.getAttribute("data-text-style")!)).toContainEqual({
+    name: "truncationMode",
+    value: "middle",
+  });
+  const badgeNode = texts.find((el) => el.textContent === "Running")!;
+  expect(JSON.parse(badgeNode.getAttribute("data-text-style")!)).toContainEqual({
+    name: "layoutPriority",
+    value: 1,
+  });
 });
 it("prevents disabled glass actions", () => {
   const click = vi.fn();

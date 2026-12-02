@@ -14,7 +14,7 @@
  */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import {
   Archive,
   ChevronDown,
@@ -36,7 +36,6 @@ import {
   type OrcaWorkerAgentKind,
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
-import { Text } from '@/components/AppText';
 import {
   ContextSheetChipRow,
   ContextSheetChoiceRow,
@@ -64,16 +63,10 @@ import {
   usePluginEngineFor,
 } from '@/session/pluginEngines';
 import {
-  fontWeight,
   iconSize,
   iconStroke,
-  lineHeight,
   radius,
-  spacing,
-  typeScale,
   useTheme,
-  useThemedStyles,
-  type ThemeColors,
 } from '@/theme';
 import type { OrcaExecutionDeviceView, OrcaWorkerPermissionPreference } from '@cindy/device-link';
 import type { OrcaWorkerEditDraft } from '@/session/useSessionOrcaCollab';
@@ -434,7 +427,6 @@ function OrcaTeamWorkerRow({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const styles = useThemedStyles(makeCollabViewStyles);
   const modelSummary = useWorkerModelSummary(deviceId, worker);
   const unreachable = worker.executionDevice?.reachable === false;
   const detailText = worker.executionDevice
@@ -454,37 +446,17 @@ function OrcaTeamWorkerRow({
       onLongPress={onWorkerLongPress && (() => onWorkerLongPress(worker))}
       onPress={() => onWorkerPress(worker)}
       testID={`collab.worker.${worker.workerId}`}
-      trailing={(
-        <View style={styles.workerTrailing}>
-          {showStatusWord ? (
-            <Text
-              style={[
-                styles.workerStatusText,
-                worker.status === 'error' ? styles.workerStatusError : undefined,
-              ]}
-              testID={`collab.workerStatus.${worker.workerId}`}
-            >
-              {orcaWorkerStatusLabel(worker.status)}
-            </Text>
-          ) : null}
-          {onWorkerLongPress ? (
-            <Pressable
-              accessibilityLabel={t('session.collab.manageWorkerAccessibility', { name: orcaWorkerDisplayName(worker) })}
-              accessibilityRole="button"
-              disabled={busy}
-              hitSlop={10}
-              onPress={(event) => {
-                event.stopPropagation?.();
-                onWorkerLongPress(worker);
-              }}
-              style={({ pressed }) => [styles.workerManageBtn, pressed && styles.workerManageBtnPressed]}
-              testID={`collab.workerManage.${worker.workerId}`}
-            >
-              <Ellipsis color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-            </Pressable>
-          ) : null}
-        </View>
-      )}
+      trailingAction={onWorkerLongPress ? {
+        accessibilityLabel: t('session.collab.manageWorkerAccessibility', { name: orcaWorkerDisplayName(worker) }),
+        disabled: busy,
+        icon: <Ellipsis color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} />,
+        iosSystemName: 'ellipsis',
+        onPress: () => onWorkerLongPress(worker),
+        testID: `collab.workerManage.${worker.workerId}`,
+      } : undefined}
+      value={showStatusWord ? orcaWorkerStatusLabel(worker.status) : undefined}
+      valueTestID={showStatusWord ? `collab.workerStatus.${worker.workerId}` : undefined}
+      valueTone={worker.status === 'error' ? 'error' : 'secondary'}
     />
   );
 }
@@ -798,36 +770,4 @@ export function OrcaWorkerEditView({
       ) : null}
     </>
   );
-}
-
-function makeCollabViewStyles(colors: ThemeColors) {
-  return {
-    workerTrailing: {
-      flexDirection: 'row' as const,
-      alignItems: 'center' as const,
-      flexShrink: 0,
-      gap: spacing.xs,
-    },
-    workerStatusText: {
-      color: colors.textSecondary,
-      flexShrink: 0,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-    },
-    workerStatusError: {
-      color: colors.errorText,
-    },
-    workerManageBtn: {
-      width: 32,
-      height: 32,
-      flexShrink: 0,
-      borderRadius: radius.pill,
-      alignItems: 'center' as const,
-      justifyContent: 'center' as const,
-    },
-    workerManageBtnPressed: {
-      backgroundColor: colors.surfaceChip,
-    },
-  };
 }

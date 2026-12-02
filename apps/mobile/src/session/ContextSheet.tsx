@@ -173,6 +173,17 @@ function flattenChildren(children: ReactNode): ReactNode[] {
   return [children];
 }
 
+export interface ContextSheetRowTrailingAction {
+  /** Android / fallback 图标（Lucide）。 */
+  icon: ReactNode;
+  /** iOS 原生 SF Symbol 名称；传入时 iOS 用原生 SwiftUI Button + Image 承载。 */
+  iosSystemName?: string;
+  accessibilityLabel: string;
+  onPress: () => void;
+  disabled?: boolean;
+  testID?: string;
+}
+
 export interface ContextSheetRowProps {
   /** Dismiss the sheet before presenting a system picker. */
   dismissBeforePress?: boolean;
@@ -181,6 +192,9 @@ export interface ContextSheetRowProps {
   label: string;
   /** 右侧取值(16/22 400 textSecondary),在箭头之前;过长截断。 */
   value?: string;
+  /** 右侧取值语义色；传入时用于紧凑状态词（如出错标红）。 */
+  valueTone?: 'secondary' | 'error';
+  valueTestID?: string;
   onPress: () => void;
   /** 长按(如协同 Worker 行的管理操作);不传则只有点按。 */
   onLongPress?: () => void;
@@ -188,6 +202,8 @@ export interface ContextSheetRowProps {
   trailing?: 'chevron' | ReactNode;
   /** 自定义尾部图标的方形承载尺寸；文字等尾部内容不传，继续按内容布局。 */
   trailingSize?: number;
+  /** 行尾独立动作按钮（如 Worker 行的「…」管理入口）；iOS 拆为独立 SwiftUI Button 避免与行手势竞争。 */
+  trailingAction?: ContextSheetRowTrailingAction;
   disabled?: boolean;
   busy?: boolean;
   accessibilityHint?: string;
@@ -205,10 +221,13 @@ export function ContextSheetRow({
   icon,
   label,
   value,
+  valueTone,
+  valueTestID,
   onPress,
   onLongPress,
   trailing,
   trailingSize,
+  trailingAction,
   disabled,
   busy,
   accessibilityHint,
@@ -245,8 +264,8 @@ export function ContextSheetRow({
       </View>
       <View style={[
         styles.rowTrailing,
-        !value && styles.rowTrailingFixed,
-        !busy && trailing && trailing !== 'chevron' && trailingSize != null
+        (!value || trailingAction) && styles.rowTrailingFixed,
+        !busy && !trailingAction && trailing && trailing !== 'chevron' && trailingSize != null
           ? { width: trailingSize, height: trailingSize, justifyContent: 'center' as const }
           : undefined,
       ]}>
@@ -254,8 +273,34 @@ export function ContextSheetRow({
           <ActivityIndicator color={colors.textSecondary} size="small" />
         ) : (
           <>
-            {value ? <Text numberOfLines={1} style={styles.rowValue}>{value}</Text> : null}
-            {trailing === 'chevron' ? (
+            {value ? (
+              <Text
+                numberOfLines={1}
+                style={[
+                  valueTone ? styles.rowStatusValue : styles.rowValue,
+                  valueTone === 'error' && styles.rowValueError,
+                ]}
+                testID={valueTestID}
+              >
+                {value}
+              </Text>
+            ) : null}
+            {trailingAction ? (
+              <Pressable
+                accessibilityLabel={trailingAction.accessibilityLabel}
+                accessibilityRole="button"
+                disabled={disabled || busy || trailingAction.disabled}
+                hitSlop={10}
+                onPress={(event) => {
+                  event.stopPropagation?.();
+                  trailingAction.onPress();
+                }}
+                style={({ pressed }) => [styles.rowTrailingAction, pressed && styles.rowTrailingActionPressed]}
+                testID={trailingAction.testID}
+              >
+                {trailingAction.icon}
+              </Pressable>
+            ) : trailing === 'chevron' ? (
               <ChevronRight color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
             ) : (
               trailing ?? null
@@ -747,6 +792,27 @@ function makeContextSheetStyles(colors: ThemeColors) {
       lineHeight: lineHeight.body,
       fontWeight: fontWeight.regular,
       maxWidth: '60%' as const,
+    },
+    rowStatusValue: {
+      color: colors.textSecondary,
+      flexShrink: 0,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+    },
+    rowValueError: {
+      color: colors.errorText,
+    },
+    rowTrailingAction: {
+      alignItems: 'center' as const,
+      borderRadius: radius.pill,
+      flexShrink: 0,
+      height: 32,
+      justifyContent: 'center' as const,
+      width: 32,
+    },
+    rowTrailingActionPressed: {
+      backgroundColor: colors.surfaceChip,
     },
     rowTextColumn: {
       flexShrink: 1,
