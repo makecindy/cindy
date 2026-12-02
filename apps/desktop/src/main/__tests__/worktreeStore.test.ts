@@ -57,6 +57,25 @@ describe('worktreeStore', () => {
     expect(setWorktreePathInDbMock).toHaveBeenCalledWith(meta.sessionId, meta.path);
   });
 
+  it('can defer DB sync while publishing metadata for a pending session commit', async () => {
+    const store = await import('../worktree/worktreeStore');
+    const meta: WorktreeMeta = {
+      sessionId: 'deferred-db-sync',
+      name: 'auto-test',
+      path: '/repo/.xdt-worktrees/auto-test',
+      baseRepo: '/repo',
+      branch: 'xdt/auto-test',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+      ephemeral: false,
+    };
+
+    await store.set(meta.sessionId, meta, undefined, { syncDb: false });
+
+    expect(store.get(meta.sessionId)).toEqual(meta);
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
+  });
+
   it('adds and removes pending safe.directory cleanup paths (deduped)', async () => {
     const store = await import('../worktree/worktreeStore');
 

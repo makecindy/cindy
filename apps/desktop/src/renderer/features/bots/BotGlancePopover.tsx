@@ -10,6 +10,8 @@ import { isCloudDeviceId } from '@cindy/device-link';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Tip } from '@/components/ui/tooltip';
+import '@/components/ui/button.css';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
@@ -495,21 +497,20 @@ export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; clou
   return (
     <>
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+      <Tip text={label}><PopoverTrigger asChild>
         <button
           type="button"
           data-testid="bot-glance-button"
           aria-label={label}
-          title={label}
           className={cn(
-            'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
-            open && 'bg-[var(--surface-hover)] text-[var(--text-primary)]',
+            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            open && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
           )}
           style={WINDOW_NO_DRAG_STYLE}
         >
-          <LayoutGrid size={15} />
+          <LayoutGrid size={15} aria-hidden />
         </button>
-      </PopoverTrigger>
+      </PopoverTrigger></Tip>
       <PopoverContent
         align="end"
         sideOffset={6}

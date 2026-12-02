@@ -19,6 +19,7 @@ import {
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
+import type { SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
 import { bindModelGroupSession, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
@@ -93,7 +94,7 @@ export interface RunModelGroupBeforeSendPorts {
     providerId: string;
     effort: string | null;
     fastMode: boolean | 'ultrafast';
-    cause?: ModelGroupTurnDecisionSwitch['cause'];
+    routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
   }): Promise<{
     deferred?: boolean;
     superseded?: boolean;
@@ -112,7 +113,7 @@ export interface RunModelGroupBeforeSendPorts {
     effort?: string;
     fastMode?: boolean | 'ultrafast';
     skipBootstrap: boolean;
-    cause?: ModelGroupTurnDecisionSwitch['cause'];
+    routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
     /** 目标是本机某个账号槽位(智能路由按账号拆开的来源)：切换提交后把任务改绑到它。 */
     accountId?: string;
     /** 同一供应商内换账号：引擎、模型、位置不变也要关闭旧原生会话重新交接(原生历史属于原账号)。 */
@@ -150,7 +151,9 @@ export async function runModelGroupBeforeSend(
     signal?: AbortSignal;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
-  if (options.signal?.aborted || options.scheduled) return { switched: false };
+  // 定时任务发到已有任务且未临时覆盖模型时，同样按任务自己的模型组做发前预检(model-groups.md §6.3)；
+  // 存在临时模型覆盖的任务由宿主 readSession 读到 scheduledModelBaseline 后返回 null 跳过。
+  if (options.signal?.aborted) return { switched: false };
 
   let applyingDeferredChoice = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
@@ -200,6 +203,7 @@ export async function runModelGroupBeforeSend(
           ...(keepTaskEffort ? { taskEffort: true } : {}),
           fastMode: deferred.options.fastMode || undefined,
           ...(options.hasImages ? { hasImages: true } : {}),
+          ...(options.scheduled ? { scheduled: true } : {}),
         },
       });
       options.signal?.throwIfAborted();
@@ -235,6 +239,7 @@ export async function runModelGroupBeforeSend(
       decision = await ports.evaluateTurnRouting(sessionId, current, {
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
+        scheduled: options.scheduled === true,
         overrideSelection,
       });
     }
@@ -257,6 +262,9 @@ export async function runModelGroupBeforeSend(
       expected: stored.raw, binding: { selection: decision.selection, pickedKey: modelGroupCandidateKey(decision.target) },
     } : undefined;
     const choiceOptions = modelChoiceCommit ? { modelChoiceCommit } : {};
+    const routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution> = modelChoiceCommit
+      ? { by: 'user', reason: 'explicit' }
+      : { by: 'model-group', reason: decision.cause };
     let routeCommitted = false;
     const commitRoute = () => {
       if (routeCommitted || modelChoiceCommit) return;
@@ -291,7 +299,7 @@ export async function runModelGroupBeforeSend(
         providerId: decision.target.providerId,
         effort: decision.target.effort ?? row.effort ?? null,
         fastMode: nextFastMode,
-        cause: decision.cause,
+        routeChangeAttribution,
       });
       if (sameRes.contextWindowConfirmationRequired) {
         // 触发窗口缩容确认时自动升级为有界交接，避免阻塞任务发送。
@@ -305,7 +313,7 @@ export async function runModelGroupBeforeSend(
           effort: decision.target.effort,
           fastMode: decision.target.agentKind === 'acp' ? false : selectedFastMode,
           skipBootstrap: !options.bootstrapAfterSwitch,
-          cause: decision.cause,
+          routeChangeAttribution,
           ...localRoute,
         });
         switched = crossRes.switched;
@@ -325,7 +333,7 @@ export async function runModelGroupBeforeSend(
         effort: decision.target.effort,
         fastMode: decision.target.agentKind === 'acp' ? false : selectedFastMode,
         skipBootstrap: !options.bootstrapAfterSwitch,
-        cause: decision.cause,
+        routeChangeAttribution,
         ...localRoute,
       });
       switched = crossRes.switched;

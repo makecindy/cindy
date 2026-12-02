@@ -27,6 +27,20 @@ import { withSessionRouteLock } from '../sessionRouteLock.js';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
 
 const log = createLogger('local-db-sessions');
+// Tracks in-flight localPluginWorktree creations per DB owner snapshot so duplicate
+// concurrent creates for the same session id are rejected immediately without holding
+// the short-lived per-session send/route lock across a multi-minute Git/Multibox checkout.
+const inflightLocalPluginWorktreeCreates = new WeakMap<object, Set<string>>();
+
+function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
+  let set = inflightLocalPluginWorktreeCreates.get(owner);
+  if (!set) {
+    set = new Set<string>();
+    inflightLocalPluginWorktreeCreates.set(owner, set);
+  }
+  return set;
+}
+
 export interface UserSessionCreatePorts {
   senderId: number;
   userDataDir: string;
@@ -210,34 +224,61 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
         if (worktreeRequest && worktrees) {
-          // Do not publish a base-repo task while checkout is still in flight.
-          // Model admission is already complete, before the first Git write.
+          // Do not publish a base-repo task while checkout is still in flight, and
+          // do not hold the per-session send/route lock across a potentially
+          // multi-minute Git/Multibox checkout (sendToSessionLock warns at 30s and
+          // bails out at 5 min, which would drop protection before the DB insert).
           const request = worktreeRequest;
+          const ownerInflight = getInflightLocalPluginWorktreeCreates(owner!);
+          const isUnclaimed = async () => {
+            assertCurrent();
+            const [existing] = await db.select({ id: sessions.id }).from(sessions)
+              .where(eq(sessions.id, id)).limit(1);
+            assertCurrent();
+            return !existing;
+          };
           await withSessionRouteLock(id, async () => {
-            const isUnclaimed = async () => {
-              assertCurrent();
-              const [existing] = await db.select({ id: sessions.id }).from(sessions)
-                .where(eq(sessions.id, id)).limit(1);
-              assertCurrent();
-              return !existing;
-            };
-            if (!(await isUnclaimed())) throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+            assertCurrent();
+            if (ownerInflight.has(id) || !(await isUnclaimed())) {
+              throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+            }
+            ownerInflight.add(id);
+          }, undefined, () => 'createUserSession:reserve');
+          try {
             const result = await worktrees.create(request, assertCurrent);
             if (!result.ok) throwIpcError('PRECONDITION_FAILED', 'Could not create the task worktree');
             const worktreePath = normalizeWorkingDirForStorage(result.meta.path)!;
+            const isWorktreeUnclaimed = async () => {
+              assertCurrent();
+              const [existing] = await db.select({
+                id: sessions.id,
+                workingDir: sessions.workingDir,
+                worktreePath: sessions.worktreePath,
+              }).from(sessions).where(eq(sessions.id, id)).limit(1);
+              assertCurrent();
+              if (!existing) return true;
+              return existing.workingDir !== worktreePath && existing.worktreePath !== worktreePath;
+            };
             try {
-              await withWorktreeMutation([worktreePath], async () => {
-                assertCurrent();
-                await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
-              });
+              await withSessionRouteLock(id, async () => {
+                await withWorktreeMutation([worktreePath], async () => {
+                  assertCurrent();
+                  if (!(await isUnclaimed())) {
+                    throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+                  }
+                  await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
+                });
+              }, undefined, () => 'createUserSession:commit');
             } catch (error) {
-              // A committed row or an unavailable owner/DB is never safe to discard.
-              await worktrees.discard(id, result.meta.path, isUnclaimed).catch(() => {
+              // A committed row using this worktree or an unavailable owner/DB is never safe to discard.
+              await worktrees.discard(id, result.meta.path, isWorktreeUnclaimed).catch(() => {
                 log.warn('Could not discard an unclaimed plugin task worktree', { sessionId: id });
               });
               throw error;
             }
-          });
+          } finally {
+            ownerInflight.delete(id);
+          }
           return;
         }
         const resource = !prepared.remoteHostId && prepared.workingDir
