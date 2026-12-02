@@ -268,12 +268,12 @@ export function parseMobileMarkdownDocument(
   const hasReferenceContext = options?.hasReferenceContext
     ?? (definitions.size > 0 || REFERENCE_DEFINITION_CANDIDATE.test(normalized));
   const pendingInlines: Array<() => void> = [];
-  const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp, closesLiteralHtml = false, referenceStart = 0, htmlLimit = Infinity) => {
+  const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp, closesLiteralHtml = false, referenceStart = 0, htmlLimit = Infinity, quoteHtmlSpans?: Array<[number, number]>) => {
     if (!hasReferenceContext) return parseMobileMarkdownInlines(text, inComment, localImages);
     const result: MobileMarkdownInline[] = [];
     // The block owns its entire closing line, even after the terminating marker.
     const referenceLimit = Math.min(htmlLimit, closesLiteralHtml ? text.lastIndexOf('\n') + 1 : Infinity);
-    pendingInlines.push(() => result.push(...parseMobileMarkdownInlines(text, inComment, localImages, definitions, rawEnd, referenceLimit, referenceStart)));
+    pendingInlines.push(() => result.push(...parseMobileMarkdownInlines(text, inComment, localImages, definitions, rawEnd, referenceLimit, referenceStart, quoteHtmlSpans)));
     return result;
   };
   const lines = normalized.split('\n');
@@ -394,16 +394,17 @@ export function parseMobileMarkdownDocument(
 
   const advanceReferenceCommentState = (line: string, inComment: boolean, initialEnd?: RegExp) => {
     if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
-    const rawSpans = markdownReferenceLiteralSpans(blankEscapedAngles(blankCodeSpans(line)), inComment, initialEnd, false);
-    if (!rawSpans.length) return advanceHtmlCommentState(line, inComment);
+    const scan = blankReferenceCodeSpans(line);
+    const rawSpans = markdownReferenceLiteralSpans(blankEscapedAngles(scan), inComment, initialEnd, false);
+    if (!rawSpans.length) return advanceHtmlCommentState(scan, inComment, true);
     const parts: string[] = [];
     let cursor = 0;
     for (const [start, end] of rawSpans) {
-      parts.push(line.slice(cursor, start), ' '.repeat(end - start));
+      parts.push(scan.slice(cursor, start), ' '.repeat(end - start));
       cursor = end;
     }
-    parts.push(line.slice(cursor));
-    return advanceHtmlCommentState(parts.join(''), inComment);
+    parts.push(scan.slice(cursor));
+    return advanceHtmlCommentState(parts.join(''), inComment, true);
   };
 
   const advanceDocumentCommentState = (line: string, inComment: boolean, initialEnd = referenceHtmlEnd, htmlLine = line) => {
@@ -659,8 +660,8 @@ export function parseMobileMarkdownDocument(
     const htmlLimit = referenceHtmlBlock ? 0 : Infinity;
     // Keep the existing rendering of separators; only end reference collection
     // before a valid root definition on the next physical line.
-    const endsAtThematicBreak = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
-      && REFERENCE_THEMATIC_BREAK.test(line)
+    const endsAtReferenceBlock = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
+      && (REFERENCE_THEMATIC_BREAK.test(line) || (paragraph.length > 0 && /^ {0,3}=+[\t ]*$/.test(line)))
       && !(referenceListColumns[0] !== undefined && leadingIndentColumns(line) >= referenceListColumns[0])
       && readMarkdownReferenceDefinition(lines[index + 1] ?? '') !== null;
 
@@ -699,13 +700,16 @@ export function parseMobileMarkdownDocument(
       }
       index -= 1;
       const quoteText = quoteLines.join('\n');
-      const referenceStart = Math.max(0, literalPrefixEnd - (quoteText.length - quoteText.trimStart().length));
+      const trimOffset = quoteText.length - quoteText.trimStart().length;
+      const referenceStart = Math.max(0, literalPrefixEnd - trimOffset);
+      const quoteHtmlSpans = hasReferenceContext && htmlLimit !== 0 && quoteText.includes('<')
+        ? collectQuoteReferenceHtmlSpans(quoteLines, literalPrefixEnd, trimOffset, lineStartsInComment, referenceLineHtmlEnd) : undefined;
       rememberContainerParagraph(quoteText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock);
       pushBlock({
         type: 'blockquote',
         key: `quote:${lineNumber(quoteStart)}:${blockNumber()}`,
         ...(withSrc ? { srcLine: lineNumber(quoteStart) } : {}),
-        inlines: parseDocumentInlines(quoteText.trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, false, referenceStart, htmlLimit),
+        inlines: parseDocumentInlines(quoteText.trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, false, referenceStart, htmlLimit, quoteHtmlSpans),
       }, quoteStart, index + 1);
       continue;
     }
@@ -767,11 +771,20 @@ export function parseMobileMarkdownDocument(
       const markerColumn = leadingIndentColumns(padding[0].slice(0, -padding[2].length).replace(/\S/g, ' '));
       const contentColumn = paddedColumn - markerColumn > 4 ? markerColumn + 1 : paddedColumn;
       while (referenceListColumns.length && referenceListColumns.at(-1)! > indent) referenceListColumns.pop();
-      if (!endsAtThematicBreak) referenceListColumns.push(contentColumn);
+      if (!endsAtReferenceBlock) referenceListColumns.push(contentColumn);
       const marker = list[2];
       const task = list[3].match(/^\[([ xX])\]\s+(.+)$/);
       const itemText = task ? task[2] : list[3];
-      if (!endsAtThematicBreak) rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
+      // A standalone HTML tag at the start of a list item owns its indented
+      // continuation even if the next physical line is not a definition.
+      const opensListHtml = hasReferenceContext && !endsAtReferenceBlock && !inHtmlComment && !referenceHtmlEnd
+        && !insideReferenceHtml && !referenceHtmlBlock && paddedColumn - markerColumn <= 4
+        && startsReferenceHtmlBlock(list[3], true);
+      if (opensListHtml) {
+        referenceHtmlBlock = true;
+        listHtmlIndent = contentColumn;
+      }
+      if (!endsAtReferenceBlock) rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
       pushBlock({
         type: 'list_item',
         key: `li:${lineNumber(index)}:${blockNumber()}`,
@@ -780,7 +793,7 @@ export function parseMobileMarkdownDocument(
         marker,
         ...(depth ? { depth } : {}),
         checked: task ? task[1].toLowerCase() === 'x' : undefined,
-        inlines: parseDocumentInlines(itemText, lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesLiteralHtml, 0, htmlLimit),
+        inlines: parseDocumentInlines(itemText, lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesLiteralHtml, 0, opensListHtml ? 0 : htmlLimit),
       }, index, index + 1);
       continue;
     }
@@ -794,7 +807,7 @@ export function parseMobileMarkdownDocument(
     paragraph.push(line);
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.
-    if (closesLiteralHtml || endsAtThematicBreak) flushParagraph(index + 1, closesLiteralHtml);
+    if (closesLiteralHtml || endsAtReferenceBlock) flushParagraph(index + 1, closesLiteralHtml);
   }
 
   if (code) {
@@ -1580,8 +1593,9 @@ export function parseMobileMarkdownInlines(
   referenceRawEnd?: RegExp,
   referenceLimit = Infinity,
   referenceStart = 0,
+  quoteHtmlSpans?: Array<[number, number]>,
 ): MobileMarkdownInline[] {
-  return parseInlines(input, startsInsideHtmlComment, false, allowLocalHtmlImages, references, referenceRawEnd, referenceLimit, referenceStart);
+  return parseInlines(input, startsInsideHtmlComment, false, allowLocalHtmlImages, references, referenceRawEnd, referenceLimit, referenceStart, quoteHtmlSpans);
 }
 
 function parseInlines(
@@ -1593,12 +1607,13 @@ function parseInlines(
   referenceRawEnd?: RegExp,
   referenceLimit = Infinity,
   referenceStart = 0,
+  quoteHtmlSpans?: Array<[number, number]>,
 ): MobileMarkdownInline[] {
   const out: MobileMarkdownInline[] = [];
   // Emphasis already checks the surrounding literal span before passing any
   // definitions down. Its legacy comment hint only applies to ordinary inlines.
   const referenceStartsInsideComment = !imagesAsText && startsInsideHtmlComment;
-  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages, references, referenceRawEnd, referenceStartsInsideComment, referenceLimit, referenceStart);
+  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages, references, referenceRawEnd, referenceStartsInsideComment, referenceLimit, referenceStart, quoteHtmlSpans);
   let cursor = 0;
   while (cursor < input.length) {
     const token = findNextInlineToken(input, cursor, context);
@@ -1659,7 +1674,7 @@ function mobileMarkdownWrapMarker(prefix: string): string | null {
 // Image guards inspect the whole paragraph, not the remaining suffix: a later
 // disallowed HTML tag must still suppress an earlier image. Prepare those masks
 // lazily once rather than copying/scanning the paragraph for every inline token.
-function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false, references: MarkdownReferenceDefinitions = new Map(), referenceRawEnd?: RegExp, referenceStartsInsideComment = startsInsideHtmlComment, referenceLimit = Infinity, referenceStart = 0) {
+function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false, references: MarkdownReferenceDefinitions = new Map(), referenceRawEnd?: RegExp, referenceStartsInsideComment = startsInsideHtmlComment, referenceLimit = Infinity, referenceStart = 0, quoteHtmlSpans?: Array<[number, number]>) {
   let probe: string | undefined;
   let imagesAllowed: boolean | undefined;
   let bareUrl: ReturnType<typeof matchBareUrl> | undefined;
@@ -1680,14 +1695,17 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
       if (!references.size) return false;
       if (index < referenceStart || index >= referenceLimit) return true;
       if (!literalSpans) {
-        if (referenceStart > 0) {
-          // References after a literal HTML closing line start with clean
-          // literal state. Do not scan markers in that excluded quote prefix.
-          const probe = blankEscapedAngles(blankCodeSpans(input.slice(referenceStart)));
-          literalSpans = markdownReferenceLiteralSpans(probe, false)
-            .map(([start, end]) => [start + referenceStart, end + referenceStart]);
-        } else {
-          literalSpans = markdownReferenceLiteralSpans(commentProbe(), referenceStartsInsideComment, referenceRawEnd);
+        // Quote-local raw block bodies are blanked before scanning inline
+        // markup so a comment inside literal HTML cannot leak out of the block.
+        const source = quoteHtmlSpans?.length ? blankReferenceRanges(input, quoteHtmlSpans) : input;
+        const body = source.slice(referenceStart);
+        const runs = referenceStart === 0 && source === input ? getCodeSpanEnds() : undefined;
+        const probe = blankEscapedAngles(blankReferenceCodeSpans(body, runs));
+        literalSpans = markdownReferenceLiteralSpans(probe, referenceStart === 0 && referenceStartsInsideComment, referenceStart === 0 ? referenceRawEnd : undefined)
+          .map(([start, end]) => [start + referenceStart, end + referenceStart]);
+        if (quoteHtmlSpans?.length) {
+          literalSpans.push(...quoteHtmlSpans);
+          literalSpans.sort(([a], [b]) => a - b);
         }
       }
       let left = 0;
@@ -2104,8 +2122,8 @@ const HTML_IMG_HINT_RE = /<img/i;
 // 与 inline matcher 同口径,标记检测在 code-span 空白填充的副本上做:文档文本里的字面 `<!--`
 // 不能把状态卡在"注释内"、吞掉后续段落的图片(review 实捉)。取舍:注释内部文本里的反引号
 // 本无 code-span 语义,填充可能漏掉恰好被反引号夹住的 -->,该形态远罕于字面 `<!--` 的文档场景。
-function advanceHtmlCommentState(line: string, inComment: boolean): boolean {
-  const scan = blankCodeSpans(line);
+function advanceHtmlCommentState(line: string, inComment: boolean, codeAlreadyBlanked = false): boolean {
+  const scan = codeAlreadyBlanked ? line : blankCodeSpans(line);
   let pos = 0;
   let state = inComment;
   while (pos < scan.length) {
@@ -2126,6 +2144,21 @@ function advanceHtmlCommentState(line: string, inComment: boolean): boolean {
 
 // code span 以等长空白填充(偏移保持):`<div>` / `<!--` 这类行内代码里的字面标记是代码文本、
 // 不是任意 HTML,不参与拒转判定;等长填充让注释 span 的位置与原串上的匹配位置对齐。
+function blankReferenceRanges(input: string, ranges: Iterable<[number, number]>): string {
+  let cursor = 0;
+  const parts: string[] = [];
+  for (const [start, end] of ranges) {
+    if (start >= input.length || start >= end) continue;
+    parts.push(input.slice(cursor, start), input.slice(start, end).replace(/[^\n]/g, ' '));
+    cursor = end;
+  }
+  return parts.length ? parts.join('') + input.slice(cursor) : input;
+}
+
+function blankReferenceCodeSpans(input: string, runs?: ReadonlyMap<number, number>): string {
+  return input.includes('`') ? blankReferenceRanges(input, runs ?? markdownCodeSpanEnds(input)) : input;
+}
+
 function blankCodeSpans(input: string): string {
   return input.replace(/`[^`]*`/g, (span) => ' '.repeat(span.length));
 }
@@ -2340,6 +2373,55 @@ const REFERENCE_STANDALONE_HTML_TAG_RE = /^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:[\t
 function startsReferenceHtmlBlock(line: string, atParagraphStart: boolean): boolean {
   return REFERENCE_BLOCK_HTML_PREFIX_RE.test(line)
     || (atParagraphStart && REFERENCE_STANDALONE_HTML_TAG_RE.test(line));
+}
+
+// The existing quote renderer flattens marker-stripped lines into one body.
+// Record the literal subranges without changing that body or its source lines.
+function collectQuoteReferenceHtmlSpans(lines: readonly string[], skipUntil: number, trimOffset: number,
+  startsInComment: boolean, initialEnd?: RegExp): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  let offset = 0;
+  let paragraphStart = true;
+  let htmlStart: number | undefined;
+  let rawEnd = skipUntil > 0 ? undefined : initialEnd ?? (startsInComment ? /-->/ : undefined);
+  let fence: ParsedOpeningCodeFence | null = null;
+  for (const line of lines) {
+    const start = offset;
+    offset += line.length + 1;
+    if (start < skipUntil) continue;
+    if (htmlStart !== undefined && !line.trim()) {
+      spans.push([Math.max(0, htmlStart - trimOffset), start - trimOffset]);
+      htmlStart = undefined;
+    }
+    if (htmlStart !== undefined) continue;
+    if (rawEnd) {
+      if (rawEnd.test(line)) {
+        rawEnd = undefined;
+        paragraphStart = true;
+      }
+      continue;
+    }
+    if (fence) {
+      if (isClosingCodeFence(line, { ...fence, start: 0, lines: [] })) fence = null;
+      continue;
+    }
+    fence = parseOpeningCodeFence(line);
+    if (fence) {
+      paragraphStart = true;
+      continue;
+    }
+    const opener = /^ {0,3}<!--/.test(line) ? /-->/ : referenceRawHtmlEnd(line);
+    if (opener) {
+      if (!opener.test(line)) rawEnd = opener;
+      paragraphStart = true;
+    } else if (startsReferenceHtmlBlock(line, paragraphStart)) {
+      htmlStart = start;
+    } else {
+      paragraphStart = !line.trim() || REFERENCE_THEMATIC_BREAK.test(line);
+    }
+  }
+  if (htmlStart !== undefined) spans.push([Math.max(0, htmlStart - trimOffset), offset - trimOffset]);
+  return spans;
 }
 
 function referenceRawHtmlEnd(line: string): RegExp | undefined {

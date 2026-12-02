@@ -2759,6 +2759,31 @@ describe('root reference links and images', () => {
     expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
     expect(JSON.stringify(parseMobileMarkdown(source))).toContain('[s]:');
   });
+  it('accepts a late root definition after a setext heading without changing rendered source lines', () => {
+    const source = '[site][s]\n\nHeading\n===\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(full.ranges.at(-1)).toEqual({ startLine: 2, endLineExclusive: 4 });
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(parseMobileMarkdown(source));
+  });
+  it.each([
+    '> [before][s]\n> <div>\n> [hidden][s]\n> </div>\n>\n> [after][s]',
+    '> [before][s]\n>\n> <span>\n> [hidden][s]\n> </span>\n>\n> [after][s]',
+    '[before][s]\n\n- <div>\n  [hidden][s]\n  </div>\n[after][s]',
+    '[before][s]\n\n- <span>\n  [hidden][s]\n  </span>\n[after][s]',
+  ])('keeps references in container HTML literal and restores links after its boundary: %s', content => {
+    const source = '[s]: https://example.com/\n\n' + content;
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link').map(inline => inline.text) : []);
+    expect(links).toEqual(['before', 'after']);
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
+  });
+  it('ignores comment-like markup in equal-length code runs before resolving references', () => {
+    const source = '``<!-- ` literal`` [site][s]\n\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks[0]).toMatchObject({ inlines: expect.arrayContaining([{ type: 'link', text: 'site', url: 'https://example.com/' }]) });
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
+  });
   it.each(['---', '* * *', '_ _ _'])('accepts a root definition immediately after a thematic break: %s', separator => {
     const source = '[site][s]\n\n' + separator + '\n[s]: https://example.com/';
     const full = parseMobileMarkdownDocument(source, { srcLines: true });
