@@ -418,6 +418,7 @@ describe('crontab', () => {
           cwd: dir,
           stdin: 'x'.repeat(4 * 1024 * 1024),
         });
+        // real-wait: 等 4MiB stdin 的子进程退出并把 EPIPE 冒泡成未捕获异常，假时钟等不到真实进程。
         await new Promise((resolve) => setTimeout(resolve, 50));
       } finally {
         await rm(dir, { recursive: true, force: true });
