@@ -129,6 +129,7 @@ import { searchSessionsWithBotScope } from '../maker-host/session-search.js';
 import { readLspModeSettings } from '../maker-host/lsp-mode-store.js';
 import {
   tryGetBotDirectMessageService,
+  tryGetBotGroupChatService,
   tryGetOrcaCollabService,
   readLocalTaskQueuePaused,
   getHandoffProvisioningService,
@@ -166,7 +167,8 @@ import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog
 import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.js';
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
-import { authorizeGroupTool, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
+import { authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
+import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { createSharedTaskProgressReader } from './sharedTaskProgress.js';
 import { createSharedTaskDelivery } from './sharedTaskDelivery.js';
@@ -1124,6 +1126,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }),
       moveSession: createMoveSession(isSessionInTurn),
       createTaskWorktree: createTaskWorktreeHost(),
+      groupChat: createGroupChatToolCallbacks({
+        getService: () => tryGetBotGroupChatService()?.agentTools,
+        withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
+        authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
+        readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+      }),
       authorizeSkillLearning: async (request, context) => {
         if (!isCindyLearnSkillEnabled()) {
           return {

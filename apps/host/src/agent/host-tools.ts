@@ -10,6 +10,8 @@ import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ip
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
+import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
+import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
 import { createProject } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
 import { readCurrentSessionProject, renameProject, removeProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
@@ -58,6 +60,7 @@ interface Options {
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
+  groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   t(key: string): string;
 }
 
@@ -203,6 +206,15 @@ export function createHostToolService(options: Options) {
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, ...projectTools,
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
+      ...(options.groupChat
+        ? {
+            groupChat: createGroupChatToolCallbacks(
+              'getService' in options.groupChat
+                ? { ...options.groupChat, withAccountDataAccess }
+                : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess },
+            ),
+          }
+        : {}),
       ...(options.sessionControl ? { sessionControl: options.sessionControl,
         sessionQueue: {
           listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),

@@ -1175,6 +1175,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
+    groupChat: {
+      getService: () => groupEntry?.agentTools,
+      authorizeGroupLane: async sessionId => {
+        const input = inputQueue.activeGroupInput(sessionId);
+        if (!input) throw hostGroupTools.deny();
+        return hostGroupTools.authorizeOwnerAction(sessionId, input);
+      },
+      readLiveGroupSource: sessionId => {
+        const input = inputQueue.activeGroupInput(sessionId);
+        return input ? hostGroupTools.readOwnerSource(sessionId, input) : undefined;
+      },
+    },
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
