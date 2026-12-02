@@ -36,6 +36,34 @@ export class AgentNetClientError extends Error {
 function unrefTimer(timer: number | { unref(): void }): void {
   if (typeof timer !== 'number') timer.unref();
 }
+const GRACEFUL_CLOSE_TIMEOUT_MS = 1_500;
+function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_close', timeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS): void {
+  if (ws.readyState === WebSocket.OPEN && typeof ws.close === 'function') {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.off?.('close', finish);
+      ws.off?.('error', finish);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      finish();
+      try { ws.terminate(); } catch { /* ignore */ }
+    }, timeoutMs);
+    unrefTimer(timer);
+    ws.once?.('close', finish);
+    ws.once?.('error', finish);
+    try {
+      ws.close(code, reason);
+      return;
+    } catch {
+      finish();
+    }
+  }
+  ws.terminate();
+}
 export interface AgentNetClientTransport {
   /** Private relay selected by the owner: signed controls + pinned device certificates, encrypted business payloads. */
   ownerPinnedHttp?: boolean;
@@ -446,6 +474,7 @@ export class AgentNetUplink extends EventEmitter {
   private queues = new Map<string, Uint8Array[]>();
   private queuedBytes = 0;
   private scheduled = false;
+  private closing = false;
   private constructor(private readonly ws: WebSocket) { super(); }
   static async open(url: string, header: string, verifyDirectory: (devices: DeviceView[], delegations: Delegation[], requests: DelegationRequest[]) => void, factory?: AgentNetClientTransport['createWebSocket']): Promise<AgentNetUplink> {
     // Asking for UDP credentials is harmless on an older relay: it ignores the header and the session stays on WebSocket.
@@ -542,7 +571,15 @@ export class AgentNetUplink extends EventEmitter {
       platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName,
       ...(typeof metadata.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: metadata.remoteDesktopEnabled } : {}) }));
   }
-  close(): void { this.pending = []; this.queues.clear(); this.ws.terminate(); }
+  close(): void {
+    this.pending = [];
+    this.pendingBytes = 0;
+    this.queues.clear();
+    this.queuedBytes = 0;
+    if (this.closing) return;
+    this.closing = true;
+    closeWebSocketGracefully(this.ws);
+  }
 }
 /** Media is encrypted before upload. A relay stores only an ephemeral X25519 key, nonce and ciphertext. */
 export function encryptMedia(recipientTransportKey: string, plaintext: Uint8Array): Uint8Array {

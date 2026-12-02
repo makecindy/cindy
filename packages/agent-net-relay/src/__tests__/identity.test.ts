@@ -6,13 +6,15 @@
  * 实测耗时：2026-11-07 unit workspace 约 0.9 秒。
  */
 import { expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { createHash, generateKeyPairSync } from 'node:crypto';
+import WebSocket from 'ws';
 import { SignJWT, createLocalJWKSet } from 'jose';
 import type { IncomingMessage } from 'node:http';
 import { sharingIdentityPayload } from '@cindy/agent-net-protocol';
 import { createAgentNetSharingAuth } from '../sharingAuth.js';
 import { generateIdentity, createRequestProof, createJoinRequest, verifyJoinRequest, approveJoin, issueCertificate, publicBytes, verifyCertificate, createDelegation, verifyDelegation } from '../identity.js';
-import { encryptMedia, decryptMedia, AgentNetClient, createTransportModeProof, verifyTransportModeProof } from '../client.js';
+import { encryptMedia, decryptMedia, AgentNetClient, AgentNetUplink, createTransportModeProof, verifyTransportModeProof } from '../client.js';
 
 // Unit: unlike an account access token, a private-relay identity card can be
 // used only with the named network/device signing key and a fresh request proof.
@@ -122,4 +124,63 @@ it('encrypts media for the recipient only and detects tampering', () => {
   expect(() => decryptMedia(stranger.transportPrivateKey, encrypted)).toThrow();
   encrypted[encrypted.length - 1] ^= 1;
   expect(() => decryptMedia(recipient.transportPrivateKey, encrypted)).toThrow();
+});
+
+// Unit: sh-prod 15h logs showed ~10k closeCode=1006 from client-initiated closes (74% at 29m00s guest renewals)
+// because AgentNetUplink.close() called ws.terminate() directly instead of sending an RFC 6455 1000 Close frame.
+// Entry: AgentNetUplink.open() + uplink.close(); fake WebSocket + fake timers, no network I/O.
+it('sends a 1000 Close frame on OPEN uplink close, falls back to terminate on timeout, and terminates non-OPEN sockets directly', async () => {
+  vi.useFakeTimers();
+  try {
+    const openUplink = async (initialState: number = WebSocket.OPEN) => {
+      const ws = Object.assign(new EventEmitter(), {
+        readyState: initialState,
+        bufferedAmount: 0,
+        close: vi.fn((code?: number, reason?: string) => {
+          void code; void reason;
+          ws.readyState = WebSocket.CLOSING;
+        }),
+        terminate: vi.fn(() => {
+          ws.readyState = WebSocket.CLOSED;
+          ws.emit('close', 1006);
+        }),
+        send: vi.fn(),
+      });
+      const pending = AgentNetUplink.open('wss://relay.example.test/api/agent-net/ws', 'AgentNet token', () => {}, () => ws as unknown as WebSocket);
+      await Promise.resolve();
+      ws.emit('message', Buffer.from(JSON.stringify({ type: 'hello', protocolVersion: 2, deviceId: 'dev-1', devices: [], delegations: [] })), false);
+      const uplink = await pending;
+      return { uplink, ws };
+    };
+
+    // Case 1: OPEN -> sends close(1000, 'client_close'); repeated close() stays idempotent; normal close clears fallback.
+    const clean = await openUplink(WebSocket.OPEN);
+    clean.uplink.close();
+    clean.uplink.close();
+    expect(clean.ws.close).toHaveBeenCalledTimes(1);
+    expect(clean.ws.close).toHaveBeenCalledWith(1000, 'client_close');
+    expect(clean.ws.terminate).not.toHaveBeenCalled();
+    clean.ws.readyState = WebSocket.CLOSED;
+    clean.ws.emit('close', 1000, Buffer.from('client_close'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(clean.ws.terminate).not.toHaveBeenCalled();
+
+    // Case 2: OPEN peer hangs without replying to Close frame -> fallback terminate() fires after timeout.
+    const hung = await openUplink(WebSocket.OPEN);
+    hung.uplink.close();
+    expect(hung.ws.close).toHaveBeenCalledWith(1000, 'client_close');
+    expect(hung.ws.terminate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(hung.ws.terminate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hung.ws.terminate).toHaveBeenCalledTimes(1);
+
+    // Case 3: non-OPEN -> terminates immediately without calling close().
+    const connecting = await openUplink(WebSocket.CONNECTING);
+    connecting.uplink.close();
+    expect(connecting.ws.close).not.toHaveBeenCalled();
+    expect(connecting.ws.terminate).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

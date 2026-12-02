@@ -76,7 +76,7 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest,
-  waitAgentNetProviderExecutorProof } from '../agentNetSharing.js';
+  waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
@@ -2133,4 +2133,189 @@ it('observes an outgoing committed create and closes it with captured credential
   expect(state.card.mock.calls.at(-1)?.[1]).toMatchObject({ token: 'unit-outgoing-access',
     baseUrl: 'https://auth.example.test', skipAutoRefresh: true, skipSessionInvalidation: true });
   expect(state.writes.every(file => file.startsWith('/unit-only-vault/owner-a/'))).toBe(true);
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`providerShareApi.listOwned()`（经 `syncOrigins`）在 `POST /sharing-origins` 持续 400 时
+ *   按 1m → 2m 指数退避；新增本地 origin 或收到 `wakeAgentNetSharing('network-changed')` 时立即清除退避并重新同步。
+ * - Bug／规则依据：sh-prod 15 小时 ~1,702 次 `/sharing-origins` 400 无退避死循环；`server-channel-review.md`。
+ * - 现有覆盖缺口：已有测试仅覆盖 `/sharing-origins` 200 成功后的 5 分钟节流，未覆盖 4xx 退避与变更/网络唤醒。
+ * - 最小失败输入：连续每 60s 调用 `listOwned()` 时 `POST /sharing-origins` 返回 400。
+ * - tier：unit（fake timers + 内存 mock HTTP，无真实网络）。
+ */
+it('backs off sharing-origins sync exponentially on 400 and wakes immediately on origin change or network recovery', async () => {
+  vi.useFakeTimers();
+  try {
+    const old = state.api;
+    state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+    let originStatus = 400;
+    const originPosts = () => state.http.mock.calls.filter(([url, init]) =>
+      String(url).endsWith('/sharing-origins') && (init?.method ?? 'GET') === 'POST').length;
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/sharing-origins')) {
+        if ((init?.method ?? 'GET') === 'POST' && originStatus !== 200) {
+          return Response.json({ error: { code: 'INVALID_SHARING_ORIGINS' } }, { status: originStatus });
+        }
+        return Response.json({ origins: [] });
+      }
+      return Response.json({ shares: [] });
+    });
+
+    // Attempt 1 -> 400 -> 1m backoff. Within 59s, repeated list polls do not hit /sharing-origins again.
+    await providerShareApi.listOwned();
+    expect(originPosts()).toBe(1);
+    vi.advanceTimersByTime(59_000);
+    await providerShareApi.listOwned();
+    expect(originPosts()).toBe(1);
+
+    // At 60s -> Attempt 2 -> 400 -> 2m backoff. At +60s (120s total) it is still skipped.
+    vi.advanceTimersByTime(1_000);
+    await providerShareApi.listOwned();
+    expect(originPosts()).toBe(2);
+    vi.advanceTimersByTime(60_000);
+    await providerShareApi.listOwned();
+    expect(originPosts()).toBe(2);
+
+    // Local origin change resets backoff immediately without waiting for 2m.
+    const extra = { ...selectedAgentNetSharingRoute('provider-share')!, server: 'https://extra.example.test', networkId: 'private:extra' };
+    rememberAgentNetSharingService(extra);
+    await providerShareApi.listOwned();
+    expect(originPosts()).toBe(3);
+
+    // Still backed off for 1m on new digest, then network recovery wakes it immediately and recovers when server accepts.
+    originStatus = 200;
+    vi.advanceTimersByTime(10_000);
+    await providerShareApi.listOwned();
+    expect(originPosts()).toBe(3);
+    wakeAgentNetSharing();
+    await providerShareApi.listOwned();
+    expect(originPosts()).toBe(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`checkAgentNetProviderExecutor()` 对连续 404 的未登记 V1 分享执行 1m → 2m 指数退避
+ *   （退避期内直接返回 null 交由旧链路检查而不重复打 404），到期或 `wakeAgentNetSharing` 后可正常自愈；对已钉住的 V2
+ *   分享在 404 退避期内抛出带递增 `retryAt` 的错误供 `startProviderShareDelegationRechecks` 延后轮询。
+ * - Bug／规则依据：sh-prod 15 小时 ~8,779 次 `/provider-shares/delegations/check` 60.0s 固定 404 轮询；
+ *   `docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md`（服务端补齐后必须自愈，不永久拉黑）。
+ * - 现有覆盖缺口：已有 executor 测试只覆盖 200 目录/HTTP 放行，未覆盖 404 退避、自愈与 pinned `retryAt`。
+ * - 最小失败输入：同一 `shareId` 连续调用 `checkAgentNetProviderExecutor` 返回 404，随后在退避窗口到期或唤醒后返回 200。
+ * - tier：unit（fake timers + 内存 mock HTTP，无真实网络）。
+ */
+it('backs off 404s on delegations/check exponentially without permanently blacklisting self-healing shares', async () => {
+  vi.useFakeTimers();
+  try {
+    const input = { shareId: 'legacy-v1-share', memberId: 'member-1', guestDeviceId: 'guest-1', executorDeviceId: 'self-device' };
+    let checkStatus = 404;
+    const checkCalls = () => state.http.mock.calls.filter(([url]) => String(url).endsWith('/provider-shares/delegations/check')).length;
+    state.http.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/provider-shares/delegations/check')) {
+        if (checkStatus === 404) return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+        return Response.json({ active: false });
+      }
+      return Response.json({ shares: [] });
+    });
+
+    // Unpinned V1 share: 1st 404 -> 1m backoff; immediate repeat skips HTTP.
+    await expect(checkAgentNetProviderExecutor(input)).resolves.toBeNull();
+    expect(checkCalls()).toBe(1);
+    vi.advanceTimersByTime(59_000);
+    await expect(checkAgentNetProviderExecutor(input)).resolves.toBeNull();
+    expect(checkCalls()).toBe(1);
+
+    // After 1m -> 2nd 404 -> 2m backoff; skipped at +60s.
+    vi.advanceTimersByTime(1_000);
+    await expect(checkAgentNetProviderExecutor(input)).resolves.toBeNull();
+    expect(checkCalls()).toBe(2);
+    vi.advanceTimersByTime(60_000);
+    await expect(checkAgentNetProviderExecutor(input)).resolves.toBeNull();
+    expect(checkCalls()).toBe(2);
+
+    // After server upgrades and backoff expires (another 60s = 2m total), probe self-heals.
+    checkStatus = 200;
+    vi.advanceTimersByTime(60_000);
+    await expect(checkAgentNetProviderExecutor(input)).resolves.toEqual({ active: false });
+    expect(checkCalls()).toBe(3);
+
+    // Pinned V2 share: 404 throws with retryAt and suppresses network hits until retryAt or wakeAgentNetSharing.
+    const route = selectedAgentNetSharingRoute('provider-share')!;
+    rememberAgentNetSharingHost('provider-share', 'pinned-v2-share', route);
+    const pinnedInput = { ...input, shareId: 'pinned-v2-share' };
+    checkStatus = 404;
+    const before = Date.now();
+    await expect(checkAgentNetProviderExecutor(pinnedInput)).rejects.toMatchObject({ status: 404, retryAt: before + 60_000 });
+    expect(checkCalls()).toBe(4);
+    vi.advanceTimersByTime(10_000);
+    await expect(checkAgentNetProviderExecutor(pinnedInput)).rejects.toMatchObject({ status: 404, retryAt: before + 60_000 });
+    expect(checkCalls()).toBe(4);
+    checkStatus = 200;
+    wakeAgentNetSharing();
+    await expect(checkAgentNetProviderExecutor(pinnedInput)).resolves.toEqual({ active: false });
+    expect(checkCalls()).toBe(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：V2 受邀者 `bindAgentNetSharing` 建连遇 `/sharing/transport` 404 时按 1m → 2m 指数退避，
+ *   不再每 30s 反复打 404；收到 `wakeAgentNetSharing('network-changed')` 时立即重探，但服务端 429 `Retry-After` 冷却
+ *   绝不被本地唤醒绕过。
+ * - Bug／规则依据：sh-prod 15 小时 ~15,403 次 `/sharing/transport` 404；`remote-and-mobile-adaptation.md` 建连限流与退避规则。
+ * - 现有覆盖缺口：已有测试只验证首次发起 `/sharing/transport` 请求，未覆盖连续 404 指数退避、网络唤醒与 429 边界。
+ * - 最小失败输入：`admitPrivateGuest` 建连 `/sharing/transport` 连续返回 404（随后切 429 + Retry-After）。
+ * - tier：unit（fake timers + 内存 mock HTTP，无真实网络）。
+ */
+it('backs off guest sharing/transport 404s exponentially and wakes on state change without bypassing server 429 Retry-After', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const admitted = await admitPrivateGuest('backoff-provider');
+    primary = admitted.primary;
+    stop = admitted.stop;
+    let transportResponse: () => Response = () => Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    const baseImpl = state.http.getMockImplementation()!;
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/sharing/transport')) return transportResponse();
+      return baseImpl(url, init);
+    });
+    const transportCalls = () => state.http.mock.calls.filter(([url]) => String(url).endsWith('/sharing/transport')).length;
+
+    state.http.mockClear();
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(1);
+
+    // 1st 404 -> 1m backoff (previously DeviceLinkClient retried at 1s/2s/4s/8s/16s/30s).
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(transportCalls()).toBe(1);
+
+    // After 1m + jitter -> 2nd 404 -> 2m backoff.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(transportCalls()).toBe(2);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(transportCalls()).toBe(2);
+
+    // Network recovery wakes the 404 backoff immediately.
+    transportResponse = () => Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'retry-after': '180' } });
+    wakeAgentNetSharing();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(3);
+
+    // Server-issued 429 Retry-After (180s) must NOT be bypassed by wakeAgentNetSharing.
+    wakeAgentNetSharing();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(transportCalls()).toBe(3);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
 });

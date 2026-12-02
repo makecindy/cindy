@@ -587,3 +587,74 @@ parentPort.on('message', (m) => {
   await vi.waitFor(() => expect(warnings).toEqual(['stuns:agent-net-stun.cindy.com.cn:3479,agent-net-stun.cindy.app:3479']));
   expect(infos).toEqual(['init-port:41641']);
 });
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`AgentNetWorkerSocket` 收到 worker 的带码 `ws-close`（如 29m00s 访客续签）或宿主
+ *   `terminate()` 时，对 OPEN 状态中继 WebSocket 发送 `close(1000, 'client_close')` 并在超时后兜底 `terminate()`；
+ *   不带码的 `ws-close`（异常中止）仍直接 `terminate()`。
+ * - Bug／规则依据：sh-prod 实测 15 小时 ~10,023 次 `closeCode=1006`，其中 74% 来自桌面端 worker 续签关闭。
+ * - 现有覆盖缺口：已有 workerSocket 测试仅覆盖无 code 的 `ws-close` 与 CONNECTING 丢弃，未覆盖优雅 1000 关闭帧。
+ * - 最小失败输入：内联 worker 对 OPEN stub WebSocket 发出 `{ type: 'ws-close', id, code: 1000, reason: 'client_close' }`
+ *   与 `{ type: 'ws-close', id }`，以及宿主调用 `socket.terminate()`。
+ * - tier：unit（内联最小 worker + stub WebSocket，无真实网络）。
+ */
+it('closes OPEN relay websockets gracefully on coded ws-close and host terminate, while preserving immediate terminate for uncoded ws-close', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', (m) => {
+  if (m.type === 'init') {
+    parentPort.postMessage({ type: 'ws-open', id: 1, url: 'ws://relay.invalid/ws', headers: {} });
+    parentPort.postMessage({ type: 'ws-open', id: 2, url: 'ws://relay.invalid/ws', headers: {} });
+    parentPort.postMessage({ type: 'ws-open', id: 3, url: 'ws://relay.invalid/ws', headers: {} });
+    parentPort.postMessage({ type: 'ready' });
+  }
+  if (m.type === 'frame') {
+    const cmd = JSON.parse(m.frame);
+    parentPort.postMessage(cmd);
+  }
+});
+`));
+  const sockets: Array<EventEmitter & { readyState: number; bufferedAmount: number; close: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn> }> = [];
+  const makeStub = () => {
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN as number,
+      bufferedAmount: 0,
+      close: vi.fn((code?: number) => {
+        ws.readyState = WebSocket.CLOSING;
+        setImmediate(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close', code ?? 1000, Buffer.from('client_close')); });
+      }),
+      terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close', 1006, Buffer.alloc(0)); }),
+      send: vi.fn(),
+    });
+    sockets.push(ws);
+    setImmediate(() => ws.emit('open'));
+    return ws;
+  };
+  const client = {
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: undefined, rootPublicKey: 'root',
+    identity: { deviceId: 'unit-device' }, certificate: { subject: 'unit-user' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => makeStub() as unknown as WebSocket },
+  } as unknown as AgentNetClient;
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile, client, userId: 'unit-user',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => socket.terminate());
+  await vi.waitFor(() => expect(sockets).toHaveLength(3));
+
+  // Coded ws-close (graceful renewal / normal close) sends 1000 Close frame.
+  socket.send(JSON.stringify({ type: 'ws-close', id: 1, code: 1000, reason: 'client_close' }));
+  await vi.waitFor(() => expect(sockets[0].close).toHaveBeenCalledWith(1000, 'client_close'));
+  expect(sockets[0].terminate).not.toHaveBeenCalled();
+
+  // Uncoded ws-close (abnormal terminate) still calls terminate() directly.
+  socket.send(JSON.stringify({ type: 'ws-close', id: 2 }));
+  await vi.waitFor(() => expect(sockets[1].terminate).toHaveBeenCalledTimes(1));
+  expect(sockets[1].close).not.toHaveBeenCalled();
+
+  // Host terminate() gracefully closes remaining OPEN relay socket with 1000 instead of ripping TCP.
+  socket.terminate();
+  expect(sockets[2].close).toHaveBeenCalledWith(1000, 'client_close');
+  expect(sockets[2].terminate).not.toHaveBeenCalled();
+});
