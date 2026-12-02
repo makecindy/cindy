@@ -8,9 +8,11 @@ import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../loca
  * - 共享任务在宿主上下文下以 owner 权执行，不暴露宿主私密信息给访客。
  */
 import { randomUUID } from 'node:crypto';
+import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
+  isExpandedModelGroupId,
   modelGroupCandidateKey,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
@@ -83,6 +85,7 @@ export interface RunModelGroupBeforeSendPorts {
     turn: ModelGroupTurnContext,
   ): Promise<ModelGroupTurnDecision>;
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
+  clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string, options?: { taskEffort?: boolean; taskEffortLevel?: string }): Promise<void>;
   resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
@@ -220,8 +223,17 @@ export async function runModelGroupBeforeSend(
         },
       });
       options.signal?.throwIfAborted();
+      // Expanded model routes are rebuilt from live sources. An absent child
+      // says nothing about deletion, so retain the choice and stop this send.
+      if (resolved.outcome === 'missing' && !isExpandedModelGroupId(deferred.selection.id)) {
+        if (!await ports.clearDeferredChoice?.(sessionId, stored.raw)) {
+          throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
+        }
+        return { switched: false };
+      }
       if (resolved.outcome !== 'routed') {
-        throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route has no available model');
+        const reasons = [...new Set(resolved.trace.filter(entry => entry.state === 'skipped').map(entry => entry.why))];
+        throwIpcError('MODEL_SELECTION_UNAVAILABLE', formatUnavailableModelGroup(resolved.groupName, reasons));
       }
       const target = { ...resolved.route, agentDeviceId: resolved.route.agentDeviceId ?? null };
       const targetFastMode = deferred.options.fastMode === false ? false : target.fastMode;

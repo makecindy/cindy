@@ -1734,6 +1734,9 @@ describe('remote agent round trip', () => {
     };
     const pr = skill('pr');
     const learn = skill('learn');
+    const { collectGroupCollaborationSkillMount } = await import('../../maker-ipc/groupCollaborationSkill');
+    const groupMount = await collectGroupCollaborationSkillMount(root);
+    const groupSkill = { ...pr, name: groupMount.name, path: groupMount.filePath, claudeCommandName: `cindy-group:${groupMount.name}` };
     // 收集器本身见 mirror.test.ts：这里按收到的托管 Skill 原样产出同步内容(两个伙伴任务 + 一个普通任务)。
     const syncReceived = async (...args: unknown[]) => {
       const { managedSkills = [] } = args[2] as { managedSkills?: Array<{ command: string; dir: string }> };
@@ -1752,7 +1755,7 @@ describe('remote agent round trip', () => {
       const start = createDeviceAgentStarter({
         remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
         rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
-        managedSkills: async () => [pr, learn], disabledSkillPaths: () => [learn.path],
+        managedSkills: async id => id === 'group-cindy' ? [groupSkill, pr, learn] : [pr, learn], disabledSkillPaths: () => [learn.path],
         captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
       });
       // V2 伙伴在自己项目里的对话与普通任务一样带全部启用的托管 Skill：它的伙伴授权为空，本机引擎也不套用。
@@ -1784,6 +1787,21 @@ describe('remote agent round trip', () => {
       expect(JSON.parse(fs.readFileSync(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), 'utf8')).name).toBe('cindy');
       expect(fs.existsSync(path.join(input.shadowDir, '.claude', 'skills', 'cindy-pr'))).toBe(false);
       await handle.close({ reason: 'navigation' });
+
+      // #14436: the group's own Skill must reach the remote engine through the standard mirror.
+      const files = await vi.importActual<typeof import('../controller/projectFiles')>('../controller/projectFiles');
+      collectPersonalConfig.mockImplementationOnce((kind, projectFiles, options) => files.collectPersonalConfig(
+        kind as Parameters<typeof files.collectPersonalConfig>[0], projectFiles as Parameters<typeof files.collectPersonalConfig>[1],
+        { ...options as Parameters<typeof files.collectPersonalConfig>[2], env: {}, home: root },
+      ));
+      const group = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'group-cindy', workingDir: project, model: 'm',
+      } });
+      const groupInput = hostInputs.at(-1)!;
+      const groupRoot = path.join(groupInput.shadowDir, '.cindy', 'managed-skills', 'cindy-group');
+      expect(groupInput.controllerManagedSkills?.claudePluginRoots).toContain(groupRoot);
+      expect(fs.readFileSync(path.join(groupRoot, 'skills', 'group-collaboration', 'SKILL.md'), 'utf8')).toBe(fs.readFileSync(groupMount.filePath, 'utf8'));
+      await group.close({ reason: 'navigation' });
     } finally { await host.dispose(); }
   });
 
