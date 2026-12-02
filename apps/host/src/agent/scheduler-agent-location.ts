@@ -28,10 +28,16 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
     if (!device || !device.controlEnabled || !device.remoteControlEnabled)
       throwIpcError('PERMISSION_DENIED', 'The selected computer is unavailable for remote control');
     if (!device.online) throwIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'The selected computer is offline');
-    const invoke = (peer: string, channel: string, args: unknown[], options?: { liveProviderMetadata?: true }) =>
-      current.invokeRemoteAgent(peer, channel, args, {
-        beforeDispatch: assertAccess, noResultCache: options?.liveProviderMetadata,
-      });
+    const invoke = (peer: string, channel: string, args: unknown[], options?: {
+      beforeDispatch?: () => void;
+      liveProviderMetadata?: true;
+    }) => current.invokeRemoteAgent(peer, channel, args, {
+      beforeDispatch: () => {
+        assertAccess();
+        options?.beforeDispatch?.();
+      },
+      noResultCache: options?.liveProviderMetadata,
+    });
     return { invoke, assertAccess };
   }
 

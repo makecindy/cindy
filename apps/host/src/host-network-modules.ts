@@ -60,6 +60,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/host/src/platform/client-bridge.ts': { uses: ['imports ws'], route: 'loopback', reason: 'Accepts the platform client\'s socket on the Host\'s loopback server' },
   'apps/host/src/plugins/node-worker.ts': { uses: ['imports net', 'network API calls ×1'], route: 'no-connection', reason: 'Wraps the inherited control pipe (fd 3)' },
   'apps/host/src/server.mjs': { uses: ['imports http', 'imports ws', 'network API calls ×2'], route: 'loopback', reason: 'The Host\'s own loopback server' },
+  'apps/host/src/test-support/classic-device-link-relay.mjs': { uses: ['imports ws', 'network API calls ×1'], route: 'loopback', reason: 'The scheduler acceptance fixture starts a synthetic Device Link relay on 127.0.0.1.' },
   'packages/agent-net-core/wasm/node.mts': { uses: ['imports dgram', 'imports net', 'network API calls ×2'], route: 'same-as-desktop', reason: 'The Agent-Net worker uses direct UDP for session paths, STUN and UDP relay, as on the desktop.' },
   'packages/agent-net-relay/src/client.ts': { uses: ['fetch ×9', 'imports ws', 'network API calls ×1', 'new WebSocket ×1'], route: 'injected', reason: 'The live Agent-Net client takes fetch and createWebSocket from hostAgentNetPorts through createAgentNetNode.' },
   'packages/agent-net-relay/src/clientAddress.ts': { uses: ['imports net', 'network API calls ×4'], route: 'no-connection', reason: 'Parses and matches addresses (isIP, BlockList) to attribute relay rate limits to a client; opens nothing.' },
