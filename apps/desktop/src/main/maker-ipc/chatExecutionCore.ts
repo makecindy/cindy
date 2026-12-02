@@ -91,7 +91,8 @@ export interface ChatExecutionCorePorts {
   hasPlanning: (roomId: string) => boolean;
   replacePlanIntent: (roomId: string) => Promise<unknown>;
   trackAutoContinueRoom?: (roomId: string, active: boolean) => void;
-  quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean) => Promise<BotGroupQuoteView>;
+  quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean,
+    accepts?: (message: Message) => boolean) => Promise<BotGroupQuoteView>;
   projection: Pick<GroupProjection, 'memberName' | 'publicMemberName' | 'agentMemberName' | 'messageView' | 'isAssistant'>;
   workspaces: () => WorkspaceStore;
   projectFolders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
@@ -153,7 +154,7 @@ export interface ChatExecutionRun {
   laneLookup?: Promise<void>;
   laneLookupFailures?: number;
   laneLookupAfter?: number;
-  replyQuote?: { messageId: string; members: Member[]; multiple: boolean };
+  replyQuote?: { messageId: string; members: Member[]; multiple: boolean; accepts?: (message: Message) => boolean };
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
   /** The group's Cindy answered with this computer's model instead of the selected one: said once, before the reply. */
@@ -695,6 +696,17 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       || (e.plan_id && run.plan?.kind !== 'talk')) return;
     const recipient = e.mask_owner_id ?? e.bot_id;
     const quote = readBotGroupQuote(source.content);
+    if (e.mask_kind === 'reply' && e.mask_owner_id === ports.selfId && !run.plan && !e.plan_id && !quote) {
+      // A claim has no trigger reason. Recheck the explicit mention when reading the
+      // authorized source at settlement, in case it was edited or became unavailable.
+      const accepts = (message: Message) => message.threadRootId === null && !message.deleted
+        && message.origin === 'user' && message.author.kind === 'human'
+        && (!message.mentionAudience || message.mentionAudience === 'bots')
+        && message.mentions?.includes(recipient) === true
+        && !message.content.some(block => block.namespace === 'cindy.quote');
+      if (accepts(source)) run.replyQuote = { messageId: source.id, members, multiple: false, accepts };
+      return;
+    }
     const notes = new Set(run.plan?.note_message_ids);
     const inputs = notes.size ? [source, ...history.filter(m => notes.has(m.id) && m.id !== source.id && !m.deleted
       && m.threadRootId === null && m.origin === 'user' && BigInt(m.seq) <= BigInt(e.context_seq))] : [source];

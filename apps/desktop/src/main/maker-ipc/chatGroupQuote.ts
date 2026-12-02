@@ -11,7 +11,8 @@ export function createChatGroupQuote(api: ChatRequest,
    * message can be quoted; the snapshot never comes from the controller's input. A thread
    * share's own text is only its card's fallback, so a share is not quotable either.
    */
-  return async function quoteSnapshot(roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean): Promise<BotGroupQuoteView & { recipientActorId?: string }> {
+  return async function quoteSnapshot(roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean,
+    accepts?: (message: Message) => boolean): Promise<BotGroupQuoteView & { recipientActorId?: string }> {
     let quoted: Message;
     try {
       quoted = await api<Message>(`/conversations/${roomId}/messages/${messageId}`);
@@ -24,7 +25,7 @@ export function createChatGroupQuote(api: ChatRequest,
     const view = messageView(quoted, resolvedMembers, ownerMembers);
     // The card is posted for everyone, so it names a companion's owner even when the quoter brought it.
     const author = resolvedMembers.find(member => member.id === quoted.authorId);
-    if (quoted.id !== messageId || quoted.deleted || quoted.threadRootId !== null || quoted.origin === 'system'
+    if (quoted.id !== messageId || quoted.deleted || quoted.threadRootId !== null || quoted.origin === 'system' || (accepts && !accepts(quoted))
       || view.kind !== 'message' || view.authorKind === 'system' || readBotGroupThreadShareCard(quoted)) throw new Error('QUOTE_UNAVAILABLE');
     return { ...botGroupQuoteFromMessage({ ...view, ...(author ? { authorName: publicMemberName(author, ownerMembers) } : {}), content: quotedText(quoted),
       attachments: quotedAttachments(quoted) }),
