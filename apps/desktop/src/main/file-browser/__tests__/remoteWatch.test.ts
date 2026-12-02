@@ -7,6 +7,7 @@
  * 提前返回、事件 / 重连 listener 泄漏,daemon 侧 watch 也不会停,反复切换
  * 会累积重复订阅。
  */
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -18,8 +19,34 @@ vi.mock('../../logger', () => ({
 
 import { RemoteWatchRegistry } from '../remote-watch';
 
-function makeWindow(id = 1): BrowserWindow {
-  return { id, isDestroyed: () => false, once: vi.fn() } as unknown as BrowserWindow;
+class FakeBrowserWindow extends EventEmitter {
+  private readonly _id: number;
+  private destroyed = false;
+
+  constructor(id = 1) {
+    super();
+    this._id = id;
+  }
+
+  get id(): number {
+    if (this.destroyed) {
+      throw new TypeError('Object has been destroyed');
+    }
+    return this._id;
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  closeAndDestroy(): void {
+    this.destroyed = true;
+    this.emit('closed');
+  }
+}
+
+function makeWindow(id = 1): BrowserWindow & FakeBrowserWindow {
+  return new FakeBrowserWindow(id) as unknown as BrowserWindow & FakeBrowserWindow;
 }
 
 function deferred<T = void>() {
@@ -70,7 +97,9 @@ describe('RemoteWatchRegistry 失败清理', () => {
     await expect(oldStart).rejects.toThrow('host unreachable');
 
     // 替换注册仍在册:stop 能拆掉它,并给 daemon 发 watchStop。
+    expect(win.listenerCount('closed')).toBe(1);
     await registry.stop(win.id, 'host-1', '/repo');
+    expect(win.listenerCount('closed')).toBe(0);
     expect(request).toHaveBeenCalledWith('host-1', 'watchStop', {
       workdir: '/repo',
       consumerId: 'desktop-tree',
@@ -152,6 +181,66 @@ describe('RemoteWatchRegistry 失败清理', () => {
     await registry.stop(w2.id, 'host-1', workdir);
     expect(request).toHaveBeenCalledWith('host-1', 'watchStop', {
       workdir,
+      consumerId: 'desktop-tree',
+    });
+  });
+
+  /**
+   * 回归(#14944)：stop 与 watchStart 失败路径均必须摘除 BrowserWindow 上的 closed 监听器，
+   * 防止同一窗口反复启停远程监听时累积监听器触发 MaxListenersExceededWarning。
+   */
+  it('同一窗口连续启停或启动失败 20 次后 closed 监听器数保持不变且无超限警告', async () => {
+    const { registry, request } = setup();
+    const win = makeWindow(1);
+    const baselineListener = vi.fn();
+    win.on('closed', baselineListener);
+    const warnings: unknown[] = [];
+    const onWarning = (w: unknown) => warnings.push(w);
+    process.on('warning', onWarning);
+    try {
+      expect(win.listenerCount('closed')).toBe(1);
+      for (let i = 0; i < 20; i++) {
+        await registry.start(win, 'host-1', '/repo', {}, vi.fn());
+        expect(win.listenerCount('closed')).toBe(2);
+        await registry.stop(win.id, 'host-1', '/repo');
+        expect(win.listenerCount('closed')).toBe(1);
+      }
+
+      // 重复 stop 幂等
+      await registry.stop(win.id, 'host-1', '/repo');
+      expect(win.listenerCount('closed')).toBe(1);
+
+      // watchStart 连续失败同样不能泄漏 closed 监听器
+      for (let i = 0; i < 20; i++) {
+        request.mockRejectedValueOnce(new Error(`offline-${i}`));
+        await expect(registry.start(win, 'host-1', '/repo', {}, vi.fn())).rejects.toThrow(
+          `offline-${i}`,
+        );
+        expect(win.listenerCount('closed')).toBe(1);
+      }
+
+      expect(
+        warnings.filter(
+          (w) => typeof w === 'object' && w !== null && (w as { name?: unknown }).name === 'MaxListenersExceededWarning',
+        ),
+      ).toHaveLength(0);
+    } finally {
+      process.removeListener('warning', onWarning);
+    }
+  });
+
+  it('窗口销毁触发 closed 时不读取已销毁窗口 id 并正常停止远程监听', async () => {
+    const { registry, request } = setup();
+    const win = makeWindow(7);
+    await registry.start(win, 'host-1', '/repo', {}, vi.fn());
+    expect(win.listenerCount('closed')).toBe(1);
+    request.mockClear();
+
+    win.closeAndDestroy();
+    await Promise.resolve();
+    expect(win.listenerCount('closed')).toBe(0);
+    expect(request).toHaveBeenCalledWith('host-1', 'watchStop', {
+      workdir: '/repo',
       consumerId: 'desktop-tree',
     });
   });

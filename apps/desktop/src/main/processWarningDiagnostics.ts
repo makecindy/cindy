@@ -1,0 +1,188 @@
+/**
+ * 主进程 EventEmitter MaxListenersExceededWarning 诊断记录。
+ *
+ * 目的：在发生监听器泄漏突破默认上限时，于 main 日志的 `process` scope 下记录
+ * emitter 类型与脱敏后的调用栈，便于快速定位具体注册点（#14944）。
+ *
+ * 隐私边界（遵守 docs/dev-rules/log-upload-and-redaction.md）：
+ * - 绝不序列化 emitter 实例本身或其任意属性。
+ * - 绝不原样透传 warning.message（可能携带动态事件名、路径或第三方文本）。
+ * - emitter 类型与事件名均走严格标识符白名单；非安全形态回退为固定占位符。
+ * - 调用栈仅保留 `at ` 堆栈帧，且经 log-upload 红线脱敏器与跨平台家目录用户名段清洗。
+ */
+
+import os from 'node:os';
+import { redact } from './log-upload/redact.js';
+
+export interface MaxListenersWarningLike {
+  name?: unknown;
+  message?: unknown;
+  stack?: unknown;
+  emitter?: unknown;
+  type?: unknown;
+  count?: unknown;
+}
+
+export interface FormatMaxListenersWarningOptions {
+  /** 显式传入用于用户名段脱敏的 home 目录；未传时读取 os.homedir()。 */
+  homeDir?: string;
+}
+
+export interface WarningEmitterLike {
+  on(event: 'warning', listener: (warning: unknown) => void): unknown;
+  removeListener(event: 'warning', listener: (warning: unknown) => void): unknown;
+}
+
+const SAFE_EMITTER_NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,63}$/;
+const SAFE_EVENT_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+const SENSITIVE_EVENT_KEYWORD_RE =
+  /(?:password|passwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|bearer)/i;
+const EMITTER_FROM_MESSAGE_RE = /added to \[([^\]]+)\]/;
+const COUNT_FROM_MESSAGE_RE = /\b(\d+)\s+\S+\s+listeners added to \[/;
+const WIN_POSIX_HOME_SEGMENT_RE = /([A-Za-z]:\/Users\/)([^/\\\s:*?"<>|]+)/g;
+
+const MAX_STACK_FRAMES = 12;
+const MAX_FRAME_LENGTH = 240;
+
+function resolveHomeDir(explicit?: string): string | undefined {
+  if (explicit !== undefined) return explicit;
+  try {
+    return os.homedir();
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeEmitterName(raw: unknown, homeDir?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'Object') return null;
+  if (!SAFE_EMITTER_NAME_RE.test(trimmed)) return null;
+  if (redact(trimmed, homeDir) !== trimmed) return null;
+  return trimmed;
+}
+
+function extractEmitterType(warning: MaxListenersWarningLike, homeDir?: string): string {
+  const emitter = warning.emitter;
+  if (emitter !== null && emitter !== undefined && (typeof emitter === 'object' || typeof emitter === 'function')) {
+    try {
+      const ctorName = (emitter as { constructor?: { name?: unknown } }).constructor?.name;
+      const fromCtor = sanitizeEmitterName(ctorName, homeDir);
+      if (fromCtor) return fromCtor;
+    } catch {
+      // Proxy 或已销毁原生对象访问 constructor 失败时回退到 message 解析。
+    }
+  }
+  if (typeof warning.message === 'string') {
+    const match = EMITTER_FROM_MESSAGE_RE.exec(warning.message);
+    if (match) {
+      const fromMsg = sanitizeEmitterName(match[1], homeDir);
+      if (fromMsg) return fromMsg;
+    }
+  }
+  return 'UnknownEmitter';
+}
+
+function extractEventType(warning: MaxListenersWarningLike, homeDir?: string): string | null {
+  if (warning.type === undefined || warning.type === null) return null;
+  if (typeof warning.type !== 'string') return '<redacted>';
+  const raw = warning.type;
+  if (
+    !SAFE_EVENT_NAME_RE.test(raw) ||
+    SENSITIVE_EVENT_KEYWORD_RE.test(raw) ||
+    redact(raw, homeDir) !== raw
+  ) {
+    return '<redacted>';
+  }
+  return raw;
+}
+
+function extractListenerCount(warning: MaxListenersWarningLike): number | null {
+  if (typeof warning.count === 'number' && Number.isFinite(warning.count) && warning.count >= 0) {
+    return Math.trunc(warning.count);
+  }
+  if (typeof warning.message === 'string') {
+    const match = COUNT_FROM_MESSAGE_RE.exec(warning.message);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+  }
+  return null;
+}
+
+function sanitizeStackFrame(rawLine: string, homeDir?: string): string {
+  // 去掉控制字符并规整为单行，防止伪造换行/记录头。
+  const compact = rawLine.replace(/[\r\t]+/g, ' ').trim();
+  const redacted = redact(compact, homeDir).replace(WIN_POSIX_HOME_SEGMENT_RE, '$1<user>');
+  const bounded =
+    redacted.length > MAX_FRAME_LENGTH ? `${redacted.slice(0, MAX_FRAME_LENGTH)}...` : redacted;
+  return `  ${bounded}`;
+}
+
+function extractSanitizedStackFrames(warning: MaxListenersWarningLike, homeDir?: string): string[] {
+  if (typeof warning.stack !== 'string' || !warning.stack) return [];
+  const frames: string[] = [];
+  for (const line of warning.stack.split(/\r?\n/)) {
+    const trimmed = line.trimStart();
+    // 只取 V8 堆栈帧行，绝不透传首行（Error name + message，可能含敏感文本）。
+    if (!trimmed.startsWith('at ')) continue;
+    frames.push(sanitizeStackFrame(trimmed, homeDir));
+    if (frames.length >= MAX_STACK_FRAMES) break;
+  }
+  return frames;
+}
+
+/**
+ * 将 `MaxListenersExceededWarning` 格式化为不含用户隐私的诊断摘要；
+ * 非 `MaxListenersExceededWarning` 返回 `null`。
+ */
+export function formatMaxListenersWarning(
+  warning: unknown,
+  opts?: FormatMaxListenersWarningOptions,
+): string | null {
+  if (!warning || typeof warning !== 'object') return null;
+  const candidate = warning as MaxListenersWarningLike;
+  if (candidate.name !== 'MaxListenersExceededWarning') return null;
+
+  const homeDir = resolveHomeDir(opts?.homeDir);
+  const emitterType = extractEmitterType(candidate, homeDir);
+  const eventType = extractEventType(candidate, homeDir);
+  const count = extractListenerCount(candidate);
+  const frames = extractSanitizedStackFrames(candidate, homeDir);
+
+  const headerParts = [`MaxListenersExceededWarning emitter=${emitterType}`];
+  if (eventType !== null) headerParts.push(`event=${eventType}`);
+  if (count !== null) headerParts.push(`count=${count}`);
+
+  if (frames.length === 0) {
+    return `${headerParts.join(' ')}\n  stack=<unavailable>`;
+  }
+  return `${headerParts.join(' ')}\n${frames.join('\n')}`;
+}
+
+/**
+ * 在目标 EventEmitter（主进程默认 `process`）上注册 `warning` 诊断监听器，
+ * 返回幂等的清理函数。
+ */
+export function installMaxListenersWarningDiagnostics(
+  target: WarningEmitterLike,
+  onWarning: (formatted: string) => void,
+  opts?: FormatMaxListenersWarningOptions,
+): () => void {
+  const listener = (warning: unknown) => {
+    try {
+      const formatted = formatMaxListenersWarning(warning, opts);
+      if (formatted) onWarning(formatted);
+    } catch {
+      // 诊断记录失败绝不反过来影响主进程。
+    }
+  };
+  target.on('warning', listener);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    target.removeListener('warning', listener);
+  };
+}

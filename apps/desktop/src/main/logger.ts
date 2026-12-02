@@ -48,6 +48,7 @@ import fs from 'node:fs';
 import util from 'node:util';
 import { BoundedLogWriter } from './bounded-log-writer.js';
 import { CcDebugRawTailer } from './cc-debug-raw-tailer.js';
+import { installMaxListenersWarningDiagnostics } from './processWarningDiagnostics.js';
 
 import { LOG_RETENTION_DAYS } from '../shared/logRetention';
 import {
@@ -541,6 +542,9 @@ export function initLogger(opts?: InitOptions): void {
   });
   process.on('unhandledRejection', (reason) => {
     emit('fatal', 'process', ['unhandledRejection:', reason]);
+  });
+  installMaxListenersWarningDiagnostics(process, (message) => {
+    emit('warn', 'process', [message]);
   });
 
   emit('info', 'logger', [

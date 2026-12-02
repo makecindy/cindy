@@ -113,6 +113,8 @@ interface WatcherEntry {
   state: 'active' | 'stop-scheduled';
   /** 宽限期定时器;仅 state === 'stop-scheduled' 时非 null。 */
   graceTimer: ReturnType<typeof setTimeout> | null;
+  /** 摘除挂在 BrowserWindow 上的 closed 监听器（幂等）。 */
+  detachWindowClosed: () => void;
 }
 
 /**
@@ -248,10 +250,13 @@ export class WatcherManager {
     opts: { hideMetaFiles?: boolean; showIgnoredDirs?: boolean },
     onEvent: (event: FileTreeEvent) => void,
   ): Promise<void> {
-    const k = this.key(window.id, workdir);
+    if (window.isDestroyed()) return;
+    const windowId = window.id;
+    const k = this.key(windowId, workdir);
     const hideMetaFiles = opts.hideMetaFiles ?? true;
     const showIgnoredDirs = opts.showIgnoredDirs === true;
     await this.enqueue(k, async () => {
+      if (window.isDestroyed()) return;
       const existing = this.entries.get(k);
       if (existing) {
         if (existing.state === 'stop-scheduled') {
@@ -274,7 +279,7 @@ export class WatcherManager {
         // 过滤选项变了:走完整重建(先拆后建,串行链保证不交错)
         await this.doStop(k, { onlyIfScheduled: false });
       }
-      await this.doStart(window, workdir, k, hideMetaFiles, showIgnoredDirs, onEvent);
+      await this.doStart(window, windowId, workdir, k, hideMetaFiles, showIgnoredDirs, onEvent);
     });
   }
 
@@ -309,12 +314,14 @@ export class WatcherManager {
 
   private async doStart(
     window: BrowserWindow,
+    windowId: number,
     workdir: string,
     k: string,
     hideMetaFiles: boolean,
     showIgnoredDirs: boolean,
     onEvent: (event: FileTreeEvent) => void,
   ): Promise<void> {
+    if (window.isDestroyed()) return;
     if (this.entries.has(k)) {
       log.debug(`watcher already running for ${k}`);
       return;
@@ -334,6 +341,7 @@ export class WatcherManager {
       onEvent,
       state: 'active',
       graceTimer: null,
+      detachWindowClosed: () => undefined,
     };
 
     const startedAt = Date.now();
@@ -383,13 +391,29 @@ export class WatcherManager {
       throw err;
     }
 
-    entry.handle = handle;
-    this.entries.set(k, entry);
+    if (window.isDestroyed()) {
+      try {
+        await handle.unsubscribe();
+      } catch (err) {
+        log.warn(`watcher close after window destroyed failed for ${k}:`, err);
+      }
+      return;
+    }
 
+    entry.handle = handle;
     // Window closed → tear down (covers refresh / quit without explicit stop)
+    let closedDetached = false;
     const cleanup = () => {
-      void this.stop(window.id, workdir);
+      closedDetached = true;
+      void this.stop(windowId, workdir);
     };
+    entry.detachWindowClosed = () => {
+      if (closedDetached) return;
+      closedDetached = true;
+      if (window.isDestroyed()) return;
+      window.removeListener('closed', cleanup);
+    };
+    this.entries.set(k, entry);
     window.once('closed', cleanup);
 
     log.info(
@@ -408,6 +432,7 @@ export class WatcherManager {
     if (opts.onlyIfScheduled && entry.state !== 'stop-scheduled') return;
     this.entries.delete(k);
     if (entry.graceTimer) clearTimeout(entry.graceTimer);
+    entry.detachWindowClosed();
     try {
       await entry.handle?.unsubscribe();
       log.info(`watcher stopped: ${k}`);

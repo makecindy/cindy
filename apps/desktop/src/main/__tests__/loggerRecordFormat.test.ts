@@ -11,6 +11,7 @@
  * 注意 `initLogger()` 是模块级幂等的(一个进程只能 init 一次),因此整个文件共用一个日志目录、
  * 在 beforeAll 里 init 一次;各用例靠自己的唯一标记串在同一份文件里定位内容。
  */
+import { EventEmitter } from 'node:events';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,7 +29,11 @@ import {
   MAIN_LOG_RECORD_HEAD_RE,
   RECORD_FORMAT_SENTINEL_MSG,
 } from '../../shared/mainLogRecordFormat';
-import { createLogger, initLogger, setLogLevel } from '../logger';
+import { createLogger, getLogLevel, initLogger, setLogLevel } from '../logger';
+import {
+  formatMaxListenersWarning,
+  installMaxListenersWarningDiagnostics,
+} from '../processWarningDiagnostics';
 import { diagnosticOperation, StallDiagnostics } from '@cindy/device-link';
 import { collectLogs } from '../log-upload/collect';
 import { createSessionStartTimer, logSessionStartTiming } from '../maker-ipc/sessionStartTiming';
@@ -281,5 +286,167 @@ describe('main 日志的记录边界（写侧）', () => {
     const content = await readMainLogContaining(marker);
     const line = content.split('\n').find((l) => l.includes(marker))!;
     expect(line.endsWith(`[lifecycle] ${marker}`)).toBe(true);
+  });
+
+  // 回归(#14944) + log-upload-and-redaction.md：新增诊断须验证默认 INFO → 正式 writer → collectLogs。
+  it('MaxListenersExceededWarning 在 INFO 级别落盘到 process scope 并经 collectLogs 保留类型与脱敏调用栈、不泄露敏感信息', async () => {
+    const prevLevel = getLogLevel();
+    setLogLevel('info');
+    try {
+      class BrowserWindow extends EventEmitter {
+        token = 'PRIVATE_EMITTER_TOKEN';
+        title = 'PRIVATE_WINDOW_TITLE';
+        userMessage = 'PRIVATE_USER_MESSAGE';
+        email = 'alice.secret@example.com';
+      }
+      const fakeWindow = new BrowserWindow();
+      const warning = Object.assign(
+        new Error(
+          'Possible EventEmitter memory leak detected. 11 closed listeners added to [BrowserWindow]. ' +
+            'Bearer PRIVATE_MSG_BEARER email=alice.secret@example.com\n' +
+            '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_FORGED_HEADER',
+        ),
+        {
+          name: 'MaxListenersExceededWarning',
+          emitter: fakeWindow,
+          type: 'closed',
+          count: 11,
+          stack: [
+            'MaxListenersExceededWarning: PRIVATE_STACK_HEAD_SECRET',
+            '    at _addListener (node:events:597:17)',
+            '    at BrowserWindow.once (node:events:659:8)',
+            '    at WatcherManager.doStart (/Users/alice_secret/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
+            '    at RemoteWatchRegistry.start (file:///C:/Users/BobSecret/work/cindy/remote-watch.ts:90:5)',
+            '    at syncHook (https://example.com/hook?api_key=PRIVATE_QUERY_SECRET&user=alice.secret@example.com:12:3)',
+            '    at leakTrace (Bearer PRIVATE_FRAME_BEARER_123456 sk-ant-PRIVATE_SK_KEY_1234567890)',
+            '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_STACK_FORGED_HEADER',
+          ].join('\n'),
+        },
+      );
+
+      process.emit('warning', warning);
+
+      const content = await readMainLogContaining('MaxListenersExceededWarning emitter=BrowserWindow');
+      expect(content).not.toContain('PRIVATE_EMITTER_TOKEN');
+      expect(content).not.toContain('PRIVATE_WINDOW_TITLE');
+      expect(content).not.toContain('PRIVATE_USER_MESSAGE');
+      expect(content).not.toContain('PRIVATE_STACK_HEAD_SECRET');
+      expect(content).not.toContain('PRIVATE_STACK_FORGED_HEADER');
+
+      const collected = await collectLogs(
+        {
+          logDir,
+          listDir: (dir) => fs.promises.readdir(dir),
+          openFile: async (file) => {
+            const data = await fs.promises.readFile(file).catch(() => null);
+            return (
+              data && {
+                size: async () => data.length,
+                read: async (offset: number, length: number) =>
+                  data.subarray(offset, offset + length),
+                close: async () => {},
+              }
+            );
+          },
+          now: Date.now,
+          homeDir: '/Users/alice_secret',
+          joinPath: path.join,
+          yieldToEventLoop: async () => {},
+        },
+        { reason: 'manual', anchors: [] },
+      );
+
+      const matching = collected.records.filter(
+        (r) =>
+          r.scope === 'process' &&
+          r.level === 'WARN' &&
+          r.msg.includes('MaxListenersExceededWarning emitter=BrowserWindow'),
+      );
+      expect(matching).toHaveLength(1);
+      const record = matching[0].msg;
+      expect(record).toContain('emitter=BrowserWindow event=closed count=11');
+      expect(record).toContain('at _addListener (node:events:597:17)');
+      expect(record).toContain('/Users/<user>/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12');
+      expect(record).toContain('file:///C:/Users/<user>/work/cindy/remote-watch.ts:90:5');
+      expect(record).not.toContain('PRIVATE_');
+      expect(record).not.toContain('alice_secret');
+      expect(record).not.toContain('BobSecret');
+      expect(record).not.toContain('alice.secret@example.com');
+      expect(
+        collected.records.some((r) => r.msg.includes('PRIVATE_FORGED_HEADER') || r.msg.includes('PRIVATE_STACK_FORGED_HEADER')),
+      ).toBe(false);
+    } finally {
+      setLogLevel(prevLevel);
+    }
+  });
+
+  it('MaxListenersExceededWarning 格式化与监听器生命周期边界（忽略非目标警告、脱敏异常事件名、dispose 幂等）', () => {
+    const cases = [
+      {
+        label: '忽略 DeprecationWarning',
+        warning: Object.assign(new Error('deprecated'), { name: 'DeprecationWarning' }),
+        expected: null,
+      },
+      {
+        label: '无 emitter 实例时从 message 兜底解析类型，敏感事件名被脱敏，无 stack 标 unavailable',
+        warning: {
+          name: 'MaxListenersExceededWarning',
+          emitter: Object.create(null),
+          type: 'token=PRIVATE_EVENT_SECRET',
+          message:
+            'Possible EventEmitter memory leak detected. 12 token=PRIVATE_EVENT_SECRET listeners added to [WebContents].',
+        },
+        expected: 'MaxListenersExceededWarning emitter=WebContents event=<redacted> count=12\n  stack=<unavailable>',
+      },
+      {
+        label: 'Symbol 事件名与非标识符构造器名回退为安全占位',
+        warning: {
+          name: 'MaxListenersExceededWarning',
+          emitter: { constructor: { name: 'secret /Users/alice/bad' } },
+          type: Symbol('PRIVATE_SYMBOL_DESC'),
+          count: 15,
+          stack: 'MaxListenersExceededWarning\n    at customFn (/home/bob_private/app.js:10:2)',
+        },
+        expected:
+          'MaxListenersExceededWarning emitter=UnknownEmitter event=<redacted> count=15\n  at customFn (/home/<user>/app.js:10:2)',
+      },
+    ];
+
+    for (const tc of cases) {
+      expect(formatMaxListenersWarning(tc.warning, { homeDir: '/Users/alice' }), tc.label).toBe(
+        tc.expected,
+      );
+    }
+
+    const fakeProcess = new EventEmitter();
+    const seen: string[] = [];
+    const dispose = installMaxListenersWarningDiagnostics(fakeProcess, (msg) => seen.push(msg), {
+      homeDir: '/Users/alice',
+    });
+    expect(fakeProcess.listenerCount('warning')).toBe(1);
+    fakeProcess.emit('warning', Object.assign(new Error('ignore'), { name: 'ExperimentalWarning' }));
+    expect(seen).toHaveLength(0);
+
+    fakeProcess.emit('warning', {
+      name: 'MaxListenersExceededWarning',
+      emitter: new EventEmitter(),
+      type: 'data',
+      count: 11,
+      stack: 'MaxListenersExceededWarning\n    at attach (main.js:1:1)',
+    });
+    expect(seen).toEqual([
+      'MaxListenersExceededWarning emitter=EventEmitter event=data count=11\n  at attach (main.js:1:1)',
+    ]);
+
+    dispose();
+    dispose();
+    expect(fakeProcess.listenerCount('warning')).toBe(0);
+    fakeProcess.emit('warning', {
+      name: 'MaxListenersExceededWarning',
+      emitter: new EventEmitter(),
+      type: 'data',
+      count: 12,
+    });
+    expect(seen).toHaveLength(1);
   });
 });
