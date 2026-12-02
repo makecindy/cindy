@@ -709,6 +709,8 @@
     {"name": "buddy_call_host_offline", "value": "Votre ordinateur est hors ligne ou déconnecté. Reconnectez-vous puis réessayez."},
     {"name": "buddy_call_invalid_companion", "value": "Les appels vocaux ne sont pas disponibles dans cette conversation."},
     {"name": "buddy_call_connection", "value": "Connexion vocale interrompue. Appuyez sur Reconnecter pour réessayer."},
+    {"name": "desktop_copy_phone", "value": "Copier vers le téléphone"},
+    {"name": "desktop_paste_phone", "value": "Coller depuis le téléphone"},
     {"name": "manage_devices", "value": "Gestion des appareils"},
     {"name": "manage_accounts", "value": "Changer de compte"},
     {"name": "manage_usage", "value": "Aperçu de l’utilisation"},

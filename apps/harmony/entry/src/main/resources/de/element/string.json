@@ -709,6 +709,8 @@
     {"name": "buddy_call_host_offline", "value": "Dein Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut."},
     {"name": "buddy_call_invalid_companion", "value": "Sprachanrufe sind in dieser Unterhaltung nicht verfügbar."},
     {"name": "buddy_call_connection", "value": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“."},
+    {"name": "desktop_copy_phone", "value": "Aufs Handy kopieren"},
+    {"name": "desktop_paste_phone", "value": "Vom Handy einfügen"},
     {"name": "manage_devices", "value": "Geräteverwaltung"},
     {"name": "manage_accounts", "value": "Konto wechseln"},
     {"name": "manage_usage", "value": "Nutzungsübersicht"},

@@ -9,7 +9,7 @@ if (!hap) throw new Error('Usage: node tools/verify-hap.mjs path/to/entry.hap');
 const root = new URL('../../../', import.meta.url);
 const raw = new URL('apps/harmony/entry/src/main/resources/rawfile/', root);
 const files = Object.entries(legalFiles).map(([name, source]) => [`legal/${name}`, new URL(source, root)]);
-for (const name of ['answer-math.generated.html', 'answer-diagram.generated.html', 'answer-drawio.generated.html']) {
+for (const name of ['answer-math.generated.html', 'answer-diagram.generated.html', 'answer-drawio.generated.html', 'desktop-stream.html']) {
   files.push([name, new URL(name, raw)]);
 }
 for (const [name, source] of files) {

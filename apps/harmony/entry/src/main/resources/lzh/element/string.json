@@ -709,6 +709,8 @@
     {"name": "buddy_call_host_offline", "value": "电脑已离网或断连，俟复连再启。"},
     {"name": "buddy_call_invalid_companion", "value": "此对谈不支持伙伴语音通话。"},
     {"name": "buddy_call_connection", "value": "声路已断，请击重连。"},
+    {"name": "desktop_copy_phone", "value": "录至手机"},
+    {"name": "desktop_paste_phone", "value": "自手机贴"},
     {"name": "manage_devices", "value": "器物总管"},
     {"name": "manage_accounts", "value": "易名籍"},
     {"name": "manage_usage", "value": "用度总览"},

@@ -720,8 +720,13 @@ test('a task desktop drops queued input after release and retires its original l
     ops.push(op.op);
     let result;
     switch (op.op) {
-      case 'capabilities': result = {version:1,enabled:true,canControl:true,autoControl:false,displays:[{id:'display'}]}; break;
-      case 'start': assert.equal(op.control, undefined); result = {lease:'lease',display:{width:800,height:600},controlling:false}; break;
+      case 'capabilities': result = {version:1,enabled:true,canControl:true,autoControl:false,clipboardText:true,displays:[{id:'display',name:'Main'},{id:'display2',name:'External'}]}; break;
+      case 'start':
+        assert.equal(op.control, undefined);
+        result = {lease:'lease', display:{id:op.displayId || 'display',width:800,height:600}, controlling:false};
+        break;
+      case 'offer': assert.equal(op.sdp,'fixture-offer'); result={sdp:'fixture-answer'}; break;
+      case 'clipboard': result=op.action==='copy'?{text:'fixture clipboard'}:{}; break;
       case 'control': granted = op.enabled; result = {controlling:granted}; break;
       case 'heartbeat': result = {controlling:granted}; break;
       case 'input': delivered.push(op); break;
@@ -733,9 +738,15 @@ test('a task desktop drops queued input after release and retires its original l
   try {
     const viewer = app.taskDesktop();
     const tap = [{kind:'button',button:0,down:true,x:.5,y:.5},{kind:'button',button:0,down:false,x:.5,y:.5}];
-    assert.equal((await viewer.connect()).controlling, false);
+    const connection = await viewer.connect();
+    assert.deepEqual(connection.displays.map(d=>d.id),['display','display2']);
+    assert.equal(connection.displayId,'display');
+    assert.equal(connection.controlling,false);
     await assert.rejects(viewer.input(tap), /VIEW_ONLY/);
     assert.equal(await viewer.control(true), true);
+    assert.equal(await viewer.offer('fixture-offer'),'fixture-answer');
+    assert.equal(await viewer.clipboard('copy'),'fixture clipboard');
+    await viewer.clipboard('paste','a fixture');
     const first = viewer.input(tap);
     const second = viewer.input(tap);
     await new Promise(resolve => setImmediate(resolve));
@@ -743,6 +754,7 @@ test('a task desktop drops queued input after release and retires its original l
     dispatch();
     await Promise.all([assert.rejects(first,/VIEW_ONLY/), assert.rejects(second,/VIEW_ONLY/)]);
     assert.equal(delivered.length, 0);
+    await assert.rejects(viewer.clipboard('paste','stale'), /VIEW_ONLY/);
     await viewer.control(true);
     await viewer.input(tap);
     assert.equal(delivered.length, 1);
@@ -753,6 +765,12 @@ test('a task desktop drops queued input after release and retires its original l
     app.show({task:'other'});
     await viewer.stop();
     assert.equal(ops.at(-1), 'stop');
+    const nextViewer = app.taskDesktop();
+    const switched = await nextViewer.connect('display2');
+    assert.equal(switched.displayId,'display2');
+    assert.equal(switched.controlling,false);
+    await assert.rejects(nextViewer.clipboard('copy'), /VIEW_ONLY/);
+    await nextViewer.stop();
   } finally { delete globalThis.harmonyPorts; }
 });
 

@@ -1,4 +1,6 @@
-import { Workspace, DesktopViewer, DesktopInput, DesktopPoint } from '../services/workspace';
+import { webview } from '@kit.ArkWeb';
+import pasteboard from '@ohos.pasteboard';
+import { Workspace, Row as DisplayRow, DesktopViewer, DesktopInput, DesktopPoint } from '../services/workspace';
 import { desktopPoint } from '../services/taskTools';
 import { IconAction, PillAction } from './Controls';
 import { titleTypography } from './titleTypography';
@@ -27,12 +29,83 @@ export struct TaskDesktopPage {
   private lastFrame: number = 0;
   private beatTimer: number = -1;
 
-  private stop(): void {
+  @State private displays:DisplayRow[]=[];
+  @State private display:string='';
+  @State private clipboard:boolean=false;
+  @State private rtc:boolean=false;
+  @State private connected:boolean=false;
+  private web:webview.WebviewController=new webview.WebviewController();
+  private webReady:boolean=false;
+  private rtcEpoch:number=0;
+  private viewEpoch: number = 0;
+  private async webValue(expression: string): Promise<string> {
+    const value = await this.web.runJavaScript(expression);
+    // ArkWeb versions differ on whether string results carry JSON quoting.
+    return value.startsWith('"') ? JSON.parse(value) as string : value;
+  }
+  private async stream(viewer:DesktopViewer):Promise<void> {
+    if(!this.webReady || viewer!==this.viewer)return;
+    const epoch=++this.rtcEpoch;
+    const valid=():boolean=>epoch===this.rtcEpoch && this.viewer===viewer;
+    try {
+      const servers=await viewer.iceServers();
+      if(!valid())return;
+      await this.web.runJavaScript('void startStream('+servers+')');
+      const start=Date.now();
+      while(valid()){
+        await new Promise<void>(resolve=>setTimeout(resolve,this.rtc?1500:250));
+        if(!valid())return;
+        const state=await this.webValue('streamState()');
+        if(!valid())return;
+        if(state==='failed'||(!this.rtc && Date.now()-start>16000))break;
+        if(state==='playing')this.rtc=true;
+        if(this.rtc)continue;
+        const offer=await this.webValue('takeOffer()');
+        if(offer && valid()){
+          const sdp=await viewer.offer(offer);
+          if(valid())await this.web.runJavaScript('void answerStream('+JSON.stringify(sdp)+')');
+        }
+      }
+    } catch {}
+    if (valid()) {
+      this.rtc = false;
+      this.lastFrame = Date.now();
+      this.web.runJavaScript('closeStream()').catch(() => {});
+    }
+  }
+  private async selectDisplay(id:string):Promise<void> {
+    if(this.changing||id===this.display)return;
+    const stopped = this.stop();
+    const epoch = this.viewEpoch;
+    await stopped;
+    if (epoch === this.viewEpoch && !this.viewer) await this.start(id);
+  }
+  private async transfer(action:string):Promise<void> {
+    const viewer=this.viewer;
+    if(!viewer || !this.controlling)return;
+    try {
+      const board=pasteboard.getSystemPasteboard();
+      if(action==='copy'){
+        const value=await viewer.clipboard('copy');
+        if(this.viewer===viewer && this.controlling)await board.setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,value));
+      }else{
+        const data=await board.getData();const value=data.getPrimaryText();
+        if(this.viewer===viewer && this.controlling && value)await viewer.clipboard('paste',value);
+      }
+    }catch(e){ if(this.viewer===viewer)this.getUIContext().getPromptAction().showToast({message:$r('app.string.task_desktop_error')}); }
+  }
+  private async stop(): Promise<void> {
+    this.viewEpoch++;
+    this.rtcEpoch++;
+    if (this.webReady) {
+      try { this.web.runJavaScript('closeStream()').catch(() => {}); } catch {}
+    }
+    this.rtc=false;this.connected=false;this.webReady=false;
     const viewer = this.viewer;
     this.viewer = undefined; this.source = ''; this.canControl = false; this.controlling = false;
     this.typing = false; this.inputText = ''; this.changing = false; this.pointer = undefined; this.latestMove = undefined;
     clearTimeout(this.frameTimer); clearTimeout(this.beatTimer);
-    viewer?.stop().catch(() => {});
+    await viewer?.stop().catch(() => {});
   }
 
   private fail(error: Error): void {
@@ -43,27 +116,28 @@ export struct TaskDesktopPage {
       code.includes('BUSY') ? $r('app.string.task_desktop_busy') : $r('app.string.task_desktop_error');
   }
 
-  private async start(): Promise<void> {
+  private async start(displayId?:string): Promise<void> {
     if (this.viewer) return;
     this.problem = undefined; this.lastFrame = Date.now();
     let viewer: DesktopViewer | undefined;
     try {
       viewer = this.workspace!.taskDesktop();
       this.viewer = viewer;
-      const connection = await viewer.connect();
+      const connection = await viewer.connect(displayId);
       if (this.viewer !== viewer) return;
       this.canControl = connection.canControl; this.controlling = connection.controlling;
       this.screenWidth = connection.width; this.screenHeight = connection.height;
+      this.displays=connection.displays;this.display=connection.displayId;this.clipboard=connection.clipboard;this.connected=true;
       this.frame(viewer); this.heartbeat(viewer);
     } catch (error) { if (viewer === this.viewer) this.fail(error as Error); }
   }
 
   private async frame(viewer: DesktopViewer): Promise<void> {
     try {
-      const frame = await viewer.frame();
+      const frame = this.rtc?'':await viewer.frame();
       if (this.viewer !== viewer) return;
       if (frame) { this.source = frame; this.lastFrame = Date.now(); }
-      else if (Date.now() - this.lastFrame > 60000) { this.fail(new Error('DESKTOP_FRAME_TIMEOUT')); return; }
+      else if (!this.rtc && Date.now() - this.lastFrame > 60000) { this.fail(new Error('DESKTOP_FRAME_TIMEOUT')); return; }
       this.frameTimer = setTimeout(() => { this.frame(viewer); }, 1000);
     } catch (error) { if (this.viewer === viewer) this.fail(error as Error); }
   }
@@ -103,7 +177,7 @@ export struct TaskDesktopPage {
 
   private async send(events: DesktopInput[]): Promise<boolean> {
     const viewer = this.viewer;
-    if (!viewer || !this.controlling || this.changing || !this.source) return false;
+    if (!viewer || !this.controlling || this.changing || (!this.source && !this.rtc)) return false;
     try {
       await viewer.input(events);
       return this.viewer === viewer;
@@ -162,6 +236,19 @@ export struct TaskDesktopPage {
           .fontColor($r('app.color.ink')).onClick(() => this.pressKey('Enter'))
       }
     }.width('100%').justifyContent(FlexAlign.Center)
+    if(this.displays.length>1 || this.clipboard && this.controlling) {
+      Row({space:6}) {
+        if(this.displays.length>1){Select(this.displays.map((d:DisplayRow):SelectOption=>({value:d.title})))
+          .id('desktop-displays').selected(this.displays.findIndex((d:DisplayRow)=>d.id===this.display))
+          .onSelect((i:number)=>this.selectDisplay(this.displays[i].id))}
+        if(this.clipboard && this.controlling){
+          Button($r('app.string.desktop_copy_phone')).onClick(()=>this.transfer('copy'))
+          PasteButton().onClick((_event:ClickEvent,result:PasteButtonOnClickResult)=>{
+            if(result===PasteButtonOnClickResult.SUCCESS)this.transfer('paste');
+          })
+        }
+      }
+    }
     if (this.controlling && this.typing) {
       Row({ space: 4 }) {
         TextInput({ text: this.inputText, placeholder: $r('app.string.task_desktop_text') }).id('task-desktop-text').layoutWeight(1).maxLength(4096)
@@ -183,8 +270,15 @@ export struct TaskDesktopPage {
         if (this.problem) {
           Text(this.problem).fontColor($r('app.color.muted'))
           PillAction({ label: $r('app.string.task_try_again'), onTap: () => { this.start(); } })
-        } else if (this.source) {
-          Image(this.source).id('task-desktop-frame').width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
+        } else if (this.connected) {
+          Stack() {
+            Web({src:$rawfile('desktop-stream.html'),controller:this.web}).javaScriptAccess(true).domStorageAccess(false).fileAccess(false).mediaPlayGestureAccess(false)
+              .onLoadIntercept(e=>{const url=e?.data.getRequestUrl()||'';return !(url.startsWith('resource:') && url.endsWith('/desktop-stream.html'));})
+              .onPageEnd(()=>{this.webReady=true;if(this.viewer)this.stream(this.viewer);}).hitTestBehavior(HitTestMode.None)
+              .opacity(this.rtc?1:0).width('100%').height('100%')
+            if(!this.rtc && this.source) {Image(this.source).id('task-desktop-frame').width('100%').height('100%').objectFit(ImageFit.Contain)}
+            if(!this.rtc && !this.source){LoadingProgress().width(28).height(28)}
+          }.width('100%').layoutWeight(1)
             .onAreaChange((_old: Area, area: Area) => { this.viewWidth = Number(area.width); this.viewHeight = Number(area.height); })
             .gesture(GestureGroup(GestureMode.Exclusive,
               PanGesture({ fingers: 2 }).onActionEnd((e: GestureEvent) => {

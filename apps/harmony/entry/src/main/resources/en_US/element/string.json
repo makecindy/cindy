@@ -2430,6 +2430,8 @@
     {"name": "buddy_call_host_offline", "value": "Your computer is offline or disconnected. Reconnect and try again."},
     {"name": "buddy_call_invalid_companion", "value": "Voice calls are not available in this conversation."},
     {"name": "buddy_call_connection", "value": "Voice connection dropped. Tap Reconnect to try again."},
+    {"name": "desktop_copy_phone", "value": "Copy to phone"},
+    {"name": "desktop_paste_phone", "value": "Paste from phone"},
     {"name": "manage_devices", "value": "Device Management"},
     {"name": "manage_accounts", "value": "Switch account"},
     {"name": "manage_usage", "value": "Usage overview"},

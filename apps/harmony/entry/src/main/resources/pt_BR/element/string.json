@@ -709,6 +709,8 @@
     {"name": "buddy_call_host_offline", "value": "Seu computador está offline ou desconectado. Reconecte e tente novamente."},
     {"name": "buddy_call_invalid_companion", "value": "Chamadas de voz não estão disponíveis nesta conversa."},
     {"name": "buddy_call_connection", "value": "Conexão de voz perdida. Toque em Reconectar para tentar novamente."},
+    {"name": "desktop_copy_phone", "value": "Copiar para o celular"},
+    {"name": "desktop_paste_phone", "value": "Colar do celular"},
     {"name": "manage_devices", "value": "Gerenciamento de dispositivos"},
     {"name": "manage_accounts", "value": "Trocar de conta"},
     {"name": "manage_usage", "value": "Resumo de uso"},

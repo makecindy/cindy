@@ -709,6 +709,8 @@
     {"name": "buddy_call_host_offline", "value": "Tu ordenador está desconectado. Recupera la conexión e inténtalo de nuevo."},
     {"name": "buddy_call_invalid_companion", "value": "Las llamadas de voz no están disponibles en esta conversación."},
     {"name": "buddy_call_connection", "value": "Se perdió la conexión de voz. Toca Reconectar para volver a intentarlo."},
+    {"name": "desktop_copy_phone", "value": "Copiar al teléfono"},
+    {"name": "desktop_paste_phone", "value": "Pegar desde el teléfono"},
     {"name": "manage_devices", "value": "Gestión de dispositivos"},
     {"name": "manage_accounts", "value": "Cambiar de cuenta"},
     {"name": "manage_usage", "value": "Resumen de uso"},

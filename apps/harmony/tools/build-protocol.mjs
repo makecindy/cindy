@@ -64,7 +64,8 @@ const bundle = await build({
       export { isContinuationMessage } from './packages/maker-shared/src/syntheticTrigger.ts';
       export { FILE_INLINE_MAX_BYTES } from './packages/device-link/src/fileAccess.ts';
       export { RemoteDesktopViewerSession } from './packages/device-link/src/remoteDesktopViewerSession.ts';
-      export { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_FRAME_BYTES } from './packages/device-link/src/remoteDesktop.ts';
+      export { resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH } from './packages/device-link/src/remoteDesktopIceConfig.ts';
+      export { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS, REMOTE_DESKTOP_MAX_FRAME_BYTES } from './packages/device-link/src/remoteDesktop.ts';
       export { USER_BUBBLE_PRESETS, bubbleHueColor, parseUserBubblePreference, resolveUserBubbleColors } from './packages/maker-shared/src/userBubbleAppearance.ts';
       export { isOwnUserBubble } from './apps/mobile/src/session/userBubbleOwnership.ts';
       export { sharedTaskAuthorName, sharedTaskAuthorAccountId } from './packages/maker-shared/src/sharedTask.ts';

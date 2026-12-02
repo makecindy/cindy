@@ -1,4 +1,5 @@
-import { RemoteDesktopViewerSession, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_FRAME_BYTES,
+import { request as httpRequest } from './platform';
+import { deviceLinkApiBaseUrl, resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH, REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS, RemoteDesktopViewerSession, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_FRAME_BYTES,
   filterFileNameMatches, FILE_INLINE_MAX_BYTES, DEVICE_LINK_MEDIA_FETCH_CHANNEL, buildLegacyAttachmentOssRef, exportDeviceFile,
   normalizeRemoteOpDirEntries, buildFileBrowserGridItems, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, resolveProjectIcon,
   PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, PROJECT_EMOJIS, parseProjectLetters, parseAutomaticProjectIcon } from './protocol.generated';
@@ -38,16 +39,20 @@ export function desktopViewer(workspace) {
     return reply.result;
   };
   const session = new RemoteDesktopViewerSession(request);
+  let capabilities;
   let sequence = 0;
   let controlEpoch = 0;
   let accepting = false;
   let queue = Promise.resolve();
   const cancelInput = () => { accepting = false; controlEpoch++; };
   return {
-    async connect() {
-      const { caps, lease } = await session.connect({ isCurrent: current, control: true });
+    async connect(displayId) {
+      cancelInput();
+      const { caps, lease } = await session.connect({ displayId, isCurrent: current, control: !displayId });
+      capabilities=caps;
       accepting = lease.controlling;
-      return { canControl: !!caps.canControl, controlling: accepting, width: lease.display.width, height: lease.display.height };
+      return { canControl: !!caps.canControl, controlling: accepting, width: lease.display.width, height: lease.display.height,
+        displays:caps.displays.map(d=>({id:d.id,title:d.name||d.id})),displayId:lease.display.id||caps.displays[0]?.id,clipboard:caps.clipboardText===true };
     },
     async control(enabled) {
       cancelInput();
@@ -81,6 +86,34 @@ export function desktopViewer(workspace) {
       const result = queue.then(dispatch);
       queue = result.catch(() => {});
       return result;
+    },
+    async iceServers() {
+      const lease=session.lease;
+      const servers=await resolveDesktopIceServers(async()=>{
+        const token=await workspace.token();
+        if(!lease || !current() || session.lease!==lease)throw new Error('DESKTOP_VIDEO_STOPPED');
+        return httpRequest(deviceLinkApiBaseUrl+REMOTE_DESKTOP_ICE_CONFIG_PATH,null,token);
+      });
+      if(!lease || !current() || session.lease!==lease)throw new Error('DESKTOP_VIDEO_STOPPED');
+      return JSON.stringify(servers);
+    },
+    async offer(sdp) {
+      const lease=session.lease;
+      if(!lease || !current() || typeof sdp!=='string' || !sdp || sdp.length>64000)throw new Error('DESKTOP_VIDEO_STOPPED');
+      const result=await request({op:'offer',lease:lease.lease,sdp});
+      if(lease!==session.lease || !current() || typeof result?.sdp!=='string' || result.sdp.length>64000)throw new Error('DESKTOP_VIDEO_STOPPED');
+      return result.sdp;
+    },
+    async clipboard(action,text) {
+      const lease=session.lease,epoch=controlEpoch;
+      const guard=()=>{if (!capabilities?.clipboardText || !lease?.controlling || !accepting || epoch!==controlEpoch ||
+        !current() || lease!==session.lease)throw new Error('DESKTOP_VIEW_ONLY');};
+      guard();
+      if(action!=='copy' && (action!=='paste' || typeof text!=='string' || !text.length || text.length>REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS))throw new Error('CLIPBOARD_INVALID');
+      const result=await request({op:'clipboard',lease:lease.lease,action,...(action==='paste'?{text}:{})},guard);
+      guard();
+      if(action==='copy' && (typeof result?.text!=='string' || !result.text.length || result.text.length>REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)) throw new Error('CLIPBOARD_EMPTY');
+      return action==='copy'?result.text:'';
     },
     async frame() {
       const lease = session.lease;

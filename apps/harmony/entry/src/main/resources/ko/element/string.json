@@ -709,6 +709,8 @@
     {"name": "buddy_call_host_offline", "value": "컴퓨터가 오프라인이거나 연결이 끊어졌습니다. 연결 복구 후 다시 시도하세요."},
     {"name": "buddy_call_invalid_companion", "value": "이 대화에서는 컴패니언 음성 통화를 사용할 수 없습니다."},
     {"name": "buddy_call_connection", "value": "음성 연결이 끊어졌습니다. 다시 연결을 눌러 재시도하세요."},
+    {"name": "desktop_copy_phone", "value": "휴대폰으로 복사"},
+    {"name": "desktop_paste_phone", "value": "휴대폰에서 붙여넣기"},
     {"name": "manage_devices", "value": "기기 관리"},
     {"name": "manage_accounts", "value": "계정 전환"},
     {"name": "manage_usage", "value": "사용량 개요"},

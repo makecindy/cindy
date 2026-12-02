@@ -709,6 +709,8 @@
     {"name": "buddy_call_host_offline", "value": "PC がオフラインまたは未接続です。接続回復後に再試行してください。"},
     {"name": "buddy_call_invalid_companion", "value": "この会話では仲間との音声通話を利用できません。"},
     {"name": "buddy_call_connection", "value": "音声接続が切断されました。「再接続」をタップしてください。"},
+    {"name": "desktop_copy_phone", "value": "スマートフォンにコピー"},
+    {"name": "desktop_paste_phone", "value": "スマートフォンから貼り付け"},
     {"name": "manage_devices", "value": "デバイス管理"},
     {"name": "manage_accounts", "value": "アカウントを切り替え"},
     {"name": "manage_usage", "value": "使用量"},

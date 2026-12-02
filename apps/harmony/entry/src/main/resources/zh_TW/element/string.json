@@ -709,6 +709,8 @@
     {"name": "buddy_call_host_offline", "value": "電腦已離線或連線已中斷，恢復連線後可重新開始。"},
     {"name": "buddy_call_invalid_companion", "value": "目前對話不支援夥伴語音通話。"},
     {"name": "buddy_call_connection", "value": "語音連線已中斷，請點按重新連線。"},
+    {"name": "desktop_copy_phone", "value": "複製到手機"},
+    {"name": "desktop_paste_phone", "value": "貼上自手機"},
     {"name": "manage_devices", "value": "裝置管理"},
     {"name": "manage_accounts", "value": "切換帳號"},
     {"name": "manage_usage", "value": "用量概覽"},
