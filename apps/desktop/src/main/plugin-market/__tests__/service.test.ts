@@ -908,6 +908,24 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.listScans).toBe(0);
   });
 
+  // Unit: acknowledged filtering avoids per-row detail reads; old-response coverage above remains the fallback.
+  it('uses an acknowledged model catalog and restarts rejected deployment cursors', async () => {
+    const engine = summary({ publisherKind: 'official' });
+    const h = harness([engine]);
+    h.api.catalog.mockResolvedValue({ schemaVersion: 2, currentOrganization: null, plugins: [engine], nextCursor: 'filtered-next', counts: null,
+      filterApplied: 'official-model-engines' });
+    const result = await h.service.officialModelPlugins();
+    expect(result.items.map(item => item.pluginId)).toEqual([engine.id]);
+    expect(result.nextCursor).toBe('filtered-next');
+    expect(result.totalOfficial).toBeNull();
+    expect(h.api.catalog).toHaveBeenCalledWith(expect.objectContaining({ filter: 'official-model-engines' }));
+    expect(h.api.detail).not.toHaveBeenCalled();
+    h.api.catalog.mockRejectedValueOnce(Object.assign(new Error('changed'), { statusCode: 400, code: 'INVALID_PARAMS' }));
+    await expect(h.service.officialModelPlugins('filtered-next')).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    h.api.catalog.mockRejectedValueOnce(Object.assign(new Error('access denied'), { statusCode: 403 }));
+    await expect(h.service.officialModelPlugins()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
   // A closed picker must not start the next manifest read while an already-sent one completes.
   it('stops cold manifest reads after the picker closes', async () => {
     const first = summary({ publisherKind: 'official' });

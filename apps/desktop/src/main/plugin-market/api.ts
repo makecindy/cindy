@@ -248,7 +248,7 @@ export class PluginMarketApi {
   }
 
   async catalog(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean; sort?: string } = {}): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] } = {}): Promise<PluginCatalogRead> {
     if (options.cursor?.startsWith(LEGACY_CURSOR_PREFIX) || this.isKnownLegacyServer()) return this.legacyCatalog(options);
     try {
       return await this.readCatalogPage(options);
@@ -259,15 +259,16 @@ export class PluginMarketApi {
   }
 
   private async readCatalogPage(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean; sort?: string }): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
     const search = new URLSearchParams({ scope: options.scope ?? 'all', limit: String(options.limit ?? 12),
       counts: String(options.counts !== false), usage: 'none' });
     if (options.query?.trim()) search.set('query', options.query.trim());
     if (options.cursor) search.set('cursor', options.cursor);
     if (options.sort) search.set('sort', options.sort);
+    if (options.filter) search.set('filter', options.filter);
     const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/catalog?${search}`, {
       ...this.requestOptions(),
-      ...(options.sort && options.cursor ? {
+      ...((options.sort || options.filter) && options.cursor ? {
         allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'INVALID_PARAMS'],
       } : {}),
     });

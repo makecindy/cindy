@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { installReviewedMarketRelease } from '@/features/plugin/lib/installReviewedMarketRelease';
+import { marketDetailAccessRejected } from '@/features/plugin/lib/marketDetailCache';
 import { marketItemMatchesInstalledGhost } from '@/features/plugin/lib/pluginMarketPresentation';
 import { pluginMarketErrorKey } from '@/features/plugin/lib/pluginMarketErrorKey';
 import { requestPluginEnginesRefresh, usePluginEngines } from '@/hooks/usePluginEngines';
@@ -12,6 +13,8 @@ import { extractIpcError } from '@/utils/ipcError';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
 import { installedGhostStoragePart, sameDeliveryNamespaceState } from '../../../shared/pluginIdentity';
 import type { OfficialModelPlugin, PluginMarketDetail } from '../../../shared/pluginMarket';
+
+import { invalidateOfficialModelPlugin } from './useOfficialModelPlugins';
 
 const GhostSettingsWebview = lazy(async () => ({ default: (await import('@/cindy-brain/GhostSettingsWebview')).GhostSettingsWebview }));
 
@@ -46,12 +49,18 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
         if (detail.pluginId !== item.pluginId || detail.ghostId !== item.ghostId || !sameDeliveryNamespaceState(item, detail) ||
             detail.scope !== 'public' || detail.sourceType !== 'server' || detail.publisherKind !== 'official' ||
             !detail.manifest.harnesses?.some(engine => engine.protocol === 'acp')) {
+          invalidateOfficialModelPlugin(owner, item.pluginId);
           setResult({ error: 'settings.ghosts.market.errors.stateChanged', identity });
           return;
         }
+        if (detail.name !== item.name || detail.description !== item.description)
+          invalidateOfficialModelPlugin(owner, item.pluginId, { ...item, name: detail.name, description: detail.description });
         setResult({ detail, identity });
       } catch (error) {
-        if (active && isDataOwnerGenerationCurrent(owner)) setResult({ error: pluginMarketErrorKey(error), identity });
+        if (active && isDataOwnerGenerationCurrent(owner)) {
+          if (marketDetailAccessRejected(error)) invalidateOfficialModelPlugin(owner, item.pluginId);
+          setResult({ error: pluginMarketErrorKey(error), identity });
+        }
       }
     }
     void load();

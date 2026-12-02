@@ -244,6 +244,17 @@ describe('PluginMarketApi', () => {
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
   });
 
+  // Unit: the optional filter acknowledgement is the compatibility boundary. An ignored query must remain distinguishable.
+  it.each([undefined, 'official-model-engines'] as const)('preserves filter acknowledgement %s', async filterApplied => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
+      nextCursor: null, counts: null, ...(filterApplied ? { filterApplied } : {}) });
+    const result = await new PluginMarketApi(fetcher).catalog({ scope: 'public', filter: 'official-model-engines' });
+    expect(result.filterApplied).toBe(filterApplied);
+    expect(result.plugins).toHaveLength(1);
+    expect(fetcher.mock.calls[0]![0]).toContain('filter=official-model-engines');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   // Unit: the HTTP catalog adapter must preserve the new optional wire value
   // without treating legacy responses as sorted.
   it('accepts server-defined sort keys and keeps labels as trimmed text', async () => {
