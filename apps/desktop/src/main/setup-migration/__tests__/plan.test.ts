@@ -270,3 +270,114 @@ describe('MCP kind facts do not authorize overwrites', () => {
     expect(plan.secrets?.items.filter((item) => item.kind === 'mcp').map((item) => item.ref)).toEqual(['known', 'legacy']);
   });
 });
+
+describe('optimization regressions: loopback MCP, same-platform settings, plugin key completeness, v2 local skills', () => {
+  it('marks loopback custom MCP servers as local-only with a local-mcp checklist item and excludes them from secrets', () => {
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: snapshot({
+          transfer: 2,
+          mcpServers: [
+            { id: 'blender', name: 'Blender MCP', transport: 'http', url: 'http://127.0.0.1:9877', headers: {}, hasToken: true },
+            { id: 'remote', name: 'Remote MCP', transport: 'http', url: 'https://mcp.example.com', headers: {}, hasToken: false },
+          ],
+        }),
+      }),
+    );
+    expect(plan.mcpServers.map((item) => [item.server.id, item.state, item.reason ?? null])).toEqual([
+      ['blender', 'unavailable', 'local-only'],
+      ['remote', 'ready', null],
+    ]);
+    expect(plan.checklist).toContainEqual({
+      id: 'local-mcp:blender',
+      kind: 'local-mcp',
+      label: 'Blender MCP',
+      ref: 'blender',
+    });
+    expect(plan.secrets).toBeNull();
+  });
+
+  it('excludes already-complete target plugins from plan.secrets', () => {
+    const plugins = [
+      plugin({ ghostId: 'done-plugin', hasUserSecrets: true }),
+      plugin({ ghostId: 'missing-plugin', hasUserSecrets: true }),
+    ];
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: snapshot({ transfer: 2, plugins }),
+        ghosts: plugins.map((p) => ({
+          ghostId: p.ghostId,
+          namespace: null,
+          instanceKey: `_root__${p.ghostId}`,
+          enabled: true,
+          builtin: false,
+        })),
+        pluginSecretsComplete: new Set(['plugin:_root:done-plugin']),
+      }),
+    );
+    expect(plan.secrets?.items.map((item) => item.ref)).toEqual(['plugin:_root:missing-plugin']);
+  });
+
+  it('copies samePlatformOnly settings groups only between matching OS platforms', () => {
+    const src = snapshot({
+      platform: 'darwin',
+      settings: [{ id: 'appShortcuts', values: { 'new-maker': { key: 'n', meta: true } } }],
+    });
+    const same = buildSetupPlan(
+      planInputs({
+        platform: 'darwin',
+        snapshot: src,
+        settings: [{ id: 'appShortcuts', samePlatformOnly: true, customized: {} }],
+      }),
+    );
+    expect(same.settings).toEqual([
+      { key: 'settings:appShortcuts', id: 'appShortcuts', changeCount: 1, keptCount: 0, state: 'ready' },
+    ]);
+    const cross = buildSetupPlan(
+      planInputs({
+        platform: 'win32',
+        snapshot: src,
+        settings: [{ id: 'appShortcuts', samePlatformOnly: true, customized: {} }],
+      }),
+    );
+    expect(cross.settings).toEqual([]);
+  });
+
+  it('offers encrypted localTransfer for manual skills on v2 peers and falls back to checklist on v1 peers', () => {
+    const manualSkill = { name: 'handwritten', version: null, catalogScope: null, origin: null, enabled: true };
+    const v2 = buildSetupPlan(planInputs({ snapshot: snapshot({ transfer: 2, skills: [manualSkill] }) }));
+    expect(v2.skills).toEqual([
+      { key: 'skill:handwritten', name: 'handwritten', version: null, catalogScope: null, enabledOnSource: true, state: 'ready', localTransfer: true },
+    ]);
+    expect(v2.checklist.some((item) => item.kind === 'skill-manual')).toBe(false);
+
+    const v1 = buildSetupPlan(planInputs({ snapshot: snapshot({ transfer: 1, skills: [manualSkill] }) }));
+    expect(v1.skills).toEqual([
+      { key: 'skill:handwritten', name: 'handwritten', version: null, catalogScope: null, enabledOnSource: true, state: 'unavailable', reason: 'local-only' },
+    ]);
+    expect(v1.checklist).toContainEqual({
+      id: 'skill-manual:handwritten',
+      kind: 'skill-manual',
+      label: 'handwritten',
+      ref: 'handwritten',
+    });
+  });
+
+  it('accepts newly added portable renderer prefs while still dropping hardware/display ids', () => {
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: snapshot({
+          rendererPrefs: {
+            'sidebar.cardMode': 'compact',
+            'notifications.agentIslandLiveActivity': 'true',
+            'notifications.agentIslandDisplayTarget': 'display-1234',
+          },
+        }),
+      }),
+    );
+    expect(plan.rendererPrefs?.values).toEqual({
+      'sidebar.cardMode': 'compact',
+      'notifications.agentIslandLiveActivity': 'true',
+    });
+  });
+});

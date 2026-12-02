@@ -32,7 +32,10 @@
    {
     "value": "rgb(253 207 69)",
     "before": "eyeColor:\\s*['\\\"]",
-    "object": ["MASCOT_PREVIEW_CONFIGS.blackcat", "MASCOT_PREVIEW_CONFIGS.chaku"]
+    "object": [
+     "MASCOT_PREVIEW_CONFIGS.blackcat",
+     "MASCOT_PREVIEW_CONFIGS.chaku"
+    ]
    },
    {
     "value": "rgb(135 93 66)",
@@ -47,7 +50,11 @@
    {
     "value": "black",
     "before": "eyeColor:\\s*['\\\"]",
-    "object": ["MASCOT_PREVIEW_CONFIGS.boli", "MASCOT_PREVIEW_CONFIGS.whitesnow", "MASCOT_PREVIEW_CONFIGS.muffin"]
+    "object": [
+     "MASCOT_PREVIEW_CONFIGS.boli",
+     "MASCOT_PREVIEW_CONFIGS.whitesnow",
+     "MASCOT_PREVIEW_CONFIGS.muffin"
+    ]
    },
    {
     "value": "rgb(174 33 70)",
@@ -346,5 +353,328 @@
   "reviewDate": "2027-05-20",
   "maintenanceOwner": "kirozeng",
   "basis": "2026-11-20 维护者裁决（来源：#10019 报告「发现的其他问题」）：保持现值，登记为固定色例外，不新增调色板。"
+ },
+ {
+  "glob": "apps/desktop/src/renderer/features/cc-agent/lib/runningIndicatorPalette.ts",
+  "reason": "状态动画光球预设配色:6 套预设各按浅色/深色写固定色点(绯红、极光、海洋、日落、薄荷、银白),是装饰性动画的取色参数,不是界面语义色;Light/Dark 分别定值以保证在两种底色上的对比度。设计规范 DESIGN.md「光球 / 像素猫状态配色」登记",
+  "matches": [
+   {
+    "value": "#DF0C27",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#E2264F",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#E5397A",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#D2449E",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#FF5A6E",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#FF6487",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#FF6FA3",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#F57BC8",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#0D9488",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#16A34A",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#0284C7",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#4F46E5",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#5EEAD4",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#4ADE80",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#38BDF8",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#818CF8",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#2563EB",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#7C3AED",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#7DD3FC",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#60A5FA",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#A78BFA",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#EA580C",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#F97316",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#DB2777",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#C026D3",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#FDBA74",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#FB923C",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#F472B6",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#E879F9",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#059669",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#10B981",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#14B8A6",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#0891B2",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#A7F3D0",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#6EE7B7",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#67E8F9",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#334155",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#475569",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#64748B",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#94A3B8",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#FFFFFF",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#E5E7EB",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#CBD5E1",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#C8102E",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#FF6B7D",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#1D4ED8",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#7DB3FF",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#0F766E",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#6D28D9",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#B79CFF",
+    "before": "(?:light|dark):\\s*\\[(?:'#[0-9A-Fa-f]{6}',\\s*)*'"
+   },
+   {
+    "value": "#C8102E",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#FF6B7D",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#1D4ED8",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#7DB3FF",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#0F766E",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#5EEAD4",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#6D28D9",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#B79CFF",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#475569",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#CBD5E1",
+    "before": "(?:light|dark):\\s*'"
+   }
+  ],
+  "basis": "2026-12-01 状态动画(闪光/光球/像素猫)改版:光球预设配色需随主题分别取值,不新增语义 token。",
+  "owner": "running-indicator",
+  "reviewDate": "2027-06-01",
+  "maintenanceOwner": "kirozeng"
+ },
+ {
+  "glob": "apps/desktop/src/renderer/components/settings/StreamFadeSection.tsx",
+  "reason": "设置页取色浮层的初始色:取自光球默认绯红与闪光默认橙(与 runningIndicatorPalette 默认值一致),只作自定义取色起点,不是界面语义色",
+  "matches": [
+   {
+    "value": "#df0c27",
+    "before": "value=\\{custom\\s*\\?\\?\\s*\\(style\\s*===\\s*'orb'\\s*\\?\\s*'"
+   },
+   {
+    "value": "#ea6b17",
+    "before": ":\\s*'"
+   }
+  ],
+  "basis": "2026-12-01 状态动画自定义颜色功能。",
+  "owner": "running-indicator",
+  "reviewDate": "2027-06-01",
+  "maintenanceOwner": "kirozeng"
+ },
+ {
+  "glob": "apps/desktop/src/renderer/styles/globals.css",
+  "reason": "状态动画自定义取色浮层的色相滑条轨道(展开的色相环)与像素猫状态文字的奶油琥珀色:均为固定装饰色,Light/Dark 对比度已核算(DESIGN.md §2 Orb / Pixel Cat status palette)",
+  "matches": [
+   {
+    "value": "hsl(0 80% 55%)",
+    "before": "linear-gradient\\(\\s*90deg,\\s*(?:hsl\\([^)]*\\),\\s*)*",
+    "selector": ".running-hue-slider .cindy-slider-track"
+   },
+   {
+    "value": "hsl(60 80% 55%)",
+    "before": "linear-gradient\\(\\s*90deg,\\s*(?:hsl\\([^)]*\\),\\s*)*",
+    "selector": ".running-hue-slider .cindy-slider-track"
+   },
+   {
+    "value": "hsl(120 80% 55%)",
+    "before": "linear-gradient\\(\\s*90deg,\\s*(?:hsl\\([^)]*\\),\\s*)*",
+    "selector": ".running-hue-slider .cindy-slider-track"
+   },
+   {
+    "value": "hsl(180 80% 55%)",
+    "before": "linear-gradient\\(\\s*90deg,\\s*(?:hsl\\([^)]*\\),\\s*)*",
+    "selector": ".running-hue-slider .cindy-slider-track"
+   },
+   {
+    "value": "hsl(240 80% 55%)",
+    "before": "linear-gradient\\(\\s*90deg,\\s*(?:hsl\\([^)]*\\),\\s*)*",
+    "selector": ".running-hue-slider .cindy-slider-track"
+   },
+   {
+    "value": "hsl(300 80% 55%)",
+    "before": "linear-gradient\\(\\s*90deg,\\s*(?:hsl\\([^)]*\\),\\s*)*",
+    "selector": ".running-hue-slider .cindy-slider-track"
+   },
+   {
+    "value": "hsl(359 80% 55%)",
+    "before": "linear-gradient\\(\\s*90deg,\\s*(?:hsl\\([^)]*\\),\\s*)*",
+    "selector": ".running-hue-slider .cindy-slider-track"
+   },
+   {
+    "value": "#92400e",
+    "before": "color:\\s*",
+    "selector": ".status-text-cat"
+   },
+   {
+    "value": "#f5c27a",
+    "before": "color:\\s*",
+    "selector": ".dark .status-text-cat"
+   }
+  ],
+  "basis": "2026-12-01 状态动画改版。",
+  "owner": "running-indicator",
+  "reviewDate": "2027-06-01",
+  "maintenanceOwner": "kirozeng"
  }
 ]

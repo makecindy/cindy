@@ -2,7 +2,6 @@ import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { persistInitialTaskTitle as persistChannelSourceTitle, refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 
 export { persistChannelSourceTitle };
-export { broadcastSessionPatched } from './sessionBroadcast';
 
 export const FBOT_TITLE_PREFIX = 'FBot · ';
 /** 草稿占位 title, 跟 desktop 'New Maker' 同语义 — 等首条消息到来后由 oneshot 替换。 */

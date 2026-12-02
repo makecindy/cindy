@@ -237,6 +237,17 @@ export interface RichCardParts {
   displayParts: Map<string, string[]>;
   live?: string;
   prStatus: Array<{ key: string; fallback: string[] }>;
+  prSettings?: { title?: string; lines: string[] };
+}
+
+function cutRanges(input: string, ranges: ReadonlyArray<[number, number]>, offset = 0): string {
+  let out = input;
+  for (let i = ranges.length - 1; i >= 0; i -= 1) {
+    const start = Math.max(0, ranges[i][0] - offset);
+    const end = Math.min(input.length, ranges[i][1] - offset);
+    if (start < end) out = out.slice(0, start) + out.slice(end);
+  }
+  return out;
 }
 
 /**
@@ -290,9 +301,39 @@ export function projectRichCardParts(html: string): RichCardParts {
     if (last && from <= last[1]) last[1] = Math.max(last[1], to);
     else merged.push([from, to]);
   }
-  let textHtml = source;
-  for (let i = merged.length - 1; i >= 0; i -= 1) textHtml = textHtml.slice(0, merged[i][0]) + textHtml.slice(merged[i][1]);
-  return { textHtml, toggles, displayParts, ...(live ? { live } : {}), prStatus: prStatus.slice(0, 4) };
+  // PR settings container: keep its non-button lines structured for newer phones, while leaving
+  // only the short panel title in textHtml so older rich phones keep their header clean.
+  let prSettings: { title?: string; lines: string[] } | undefined;
+  const settingsEl = markedElements(source, /(?:^|\s)data-ghost-pr-settings="[^"]*"/)[0];
+  let textHtml: string;
+  if (settingsEl) {
+    const title = readAttr(settingsEl.attrs, 'data-ghost-pr-settings')?.trim().slice(0, 64) || undefined;
+    const innerCuts = merged.filter(([from, to]) => to > settingsEl.innerStart && from < settingsEl.innerEnd);
+    const innerHtml = cutRanges(source.slice(settingsEl.innerStart, settingsEl.innerEnd), innerCuts, settingsEl.innerStart);
+    prSettings = {
+      ...(title ? { title } : {}),
+      lines: cardLines(innerHtml).slice(0, 24),
+    };
+    const outerCuts: Array<[number, number]> = [
+      ...merged.filter(([from, to]) => to <= settingsEl.start || from >= settingsEl.end),
+      [settingsEl.start, settingsEl.end] as [number, number],
+    ].sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    textHtml = cutRanges(source, outerCuts);
+    if (title) {
+      const safeTitle = title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      textHtml += `<div>${safeTitle}</div>`;
+    }
+  } else {
+    textHtml = cutRanges(source, merged);
+  }
+  return {
+    textHtml,
+    toggles,
+    displayParts,
+    ...(live ? { live } : {}),
+    prStatus: prStatus.slice(0, 4),
+    ...(prSettings ? { prSettings } : {}),
+  };
 }
 
 /**
@@ -311,11 +352,31 @@ export interface RemotePluginCardAction {
   id: string; label: string; prompt?: string; url?: string; disabled: boolean; submit?: boolean;
   /** Phone hints (only for `plugin-card-rich` clients). */
   primary?: true;
+  selected?: true;
   toggle?: { on: boolean; title: string; hint?: string };
   /** Visible inner text parts of a labelled button (e.g. model name + effort) when distinct from `label`. */
   displayParts?: string[];
+  /** Optional clear/reset action paired with a model-select button (e.g. "Follow task model"). */
+  clearAction?: { id: string; label: string; selected: boolean };
   /** A link to one of this task's GitHub PRs: its current state, from the title bar's status. */
   prState?: PrStatusKind;
+}
+
+function findDeclaredModelClearAction(html: string, actionId: string): RemotePluginCardAction | undefined {
+  if (!GHOST_CARD_ACTION_ID_RE.test(actionId)) return undefined;
+  for (const match of stripStyleAndScript(html).matchAll(/<button\b([^>]*)>/gi)) {
+    const attrs = match[1];
+    if (/(?:^|\s)disabled(?:\s|$|=)/.test(attrs)) continue;
+    const action = readAttr(attrs, 'data-ghost-action');
+    if (!action || !GHOST_CARD_ACTION_ID_RE.test(action)) continue;
+    if (readAttr(attrs, 'data-ghost-model-select') === undefined) continue;
+    const clearAction = readAttr(attrs, 'data-ghost-model-clear-action');
+    const clearLabel = readAttr(attrs, 'data-ghost-model-clear-label');
+    if (clearAction === actionId && clearLabel) {
+      return { id: clearAction, label: clearLabel, disabled: false };
+    }
+  }
+  return undefined;
 }
 
 /** Input is already sanitizer-owned HTML. Only declared inert controls are projected. */
@@ -340,13 +401,20 @@ export function projectGhostCardActions(
     const toggleState = read('data-ghost-toggle');
     const toggle = rich && action && (toggleState === 'on' || toggleState === 'off') ? rich.toggles.get(action) : undefined;
     const parts = rich && action && !toggle ? rich.displayParts?.get(action) : undefined;
+    const clearId = rich && action && read('data-ghost-model-select') !== undefined ? read('data-ghost-model-clear-action') : undefined;
+    const clearLabel = clearId ? read('data-ghost-model-clear-label') : undefined;
+    const clearAction = clearId && GHOST_CARD_ACTION_ID_RE.test(clearId) && clearLabel
+      ? { id: clearId, label: clearLabel, selected: (read('data-ghost-model-select') ?? '') === '' }
+      : undefined;
     items.push({ id: action ?? `link:${items.length}`, label: label || action || url!,
       ...(read('data-ghost-submit') === 'true' ? { submit: true } : {}),
       ...(action && read('data-ghost-prompt') !== undefined ? { prompt: read('data-ghost-prompt') } : {}),
       ...(!action && url ? { url } : {}), disabled: /(?:^|\s)disabled(?:\s|$|=)/.test(attrs),
       ...(rich && action && read('data-ghost-primary') !== undefined ? { primary: true as const } : {}),
+      ...(rich && action && read('data-ghost-selected') !== undefined ? { selected: true as const } : {}),
       ...(toggle ? { toggle: { on: toggleState === 'on', ...toggle } } : {}),
-      ...(parts?.length ? { displayParts: parts } : {}) });
+      ...(parts?.length ? { displayParts: parts } : {}),
+      ...(clearAction ? { clearAction } : {}) });
     if (items.length >= 64) break;
   }
   return items;
@@ -484,6 +552,7 @@ export function createGhostCardRemoteProvider(deps: {
           ...(markup ? { card: markup } : {}),
           items,
           ...(rich?.live ? { live: rich.live } : {}),
+          ...(rich?.prSettings ? { prSettings: rich.prSettings } : {}),
           ...(prStatus?.length ? { prStatus } : {}),
           ...(taskArchive ? { taskArchive } : {}) },
       });
@@ -506,7 +575,9 @@ export function createGhostCardRemoteProvider(deps: {
         throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid model selection');
       const action = change && readGhostCardFormChange(card.html) === request.actionId
         ? { id: request.actionId, submit: true, disabled: false, prompt: undefined }
-        : change ? undefined : attaching ? uploadAction : projectGhostCardActions(card.html, false).find(item => item.id === request.actionId && !item.url);
+        : change ? undefined : attaching ? uploadAction
+          : projectGhostCardActions(card.html, false).find(item => item.id === request.actionId && !item.url)
+            ?? (modelSelection === undefined ? findDeclaredModelClearAction(card.html, request.actionId) : undefined);
       const input = request.input ?? {};
       const form = readGhostCardForm(card.html);
       const values = input.formValues === undefined ? null : parseGhostCardFormValues(input.formValues);

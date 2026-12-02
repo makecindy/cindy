@@ -1,0 +1,1084 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDbClient, type DbClient } from '../../localDb/client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { createChatGroupQuote } from '../chatGroupQuote.js';
+import { ChatResponseError } from '../chatServerErrors.js';
+import { createChatGroupProjection, type ChatRequest, type Member, type Message, type Room, type Snapshot } from '../chatServerGroupCore.js';
+import { createChatServerAgentTools } from '../chatServerAgentTools.js';
+import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
+import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
+
+/*
+测试价值
+- 生产入口与可观察结果：createChatServerAgentTools + createGroupChatToolCallbacks + createGroupToolAuthorityRegistry + SQLite DbClient；验证群列表单次请求、群名与默认群上下文解析（@Cindy 任务、群任务卡、Bot 群专线、Orca Worker 继承）、云端全文检索与旧服回退、消息上下文/批量/话题归一化读取、人类本人身份发言/引用防循环（不自动唤醒被引用 Bot）、新建/回复话题并贴回主群、点/撤表情及非主人群轮次硬拦截。
+- Bug／规则依据：docs/dev-rules/server-channel-review.md（禁止 list_groups 触发 N+1 snapshot）、docs/product-rules/bot-group-chat.md（群里人类身份发言与话题贴回卡片契约）、群消息全场景以人类身份读写搜产品裁决。
+- 现有覆盖缺口：chatServer.test.ts 覆盖 UI/IPC 群聊流程，未覆盖 Agent 群消息工具适配层、跨群/单群搜索与旧版服务端降级、引用回复人类防死循环 mentions:[selfId] 及 Orca Worker 群上下文继承与权限继承。
+- 最小失败输入：1) send_group_message 引用 Bot 消息时若误走 withReplyRecipient 会把 Bot 加入 mentions 造成循环触发；2) reply_group_thread 传入话题子楼层 ID 未归一到根消息；3) 非 owner 的群专线（mode='tools'/'chat'）或其派生的 Orca Worker 越权代本人发消息。
+- tier：unit（内存 SQLite inline worker + 内存 fake ChatRequest，无真实网络或外部进程）
+- 实测耗时：< 0.5s（见本轮 vitest 实测输出）
+*/
+
+const SELF_ID = '10000000-0000-4000-8000-000000000001';
+const PEER_HUMAN_ID = '10000000-0000-4000-8000-000000000002';
+const BOT_ACTOR_ID = '10000000-0000-4000-8000-000000000003';
+const ASSISTANT_ID = '10000000-0000-4000-8000-000000000004';
+const ROOM_ALPHA = '20000000-0000-4000-8000-000000000001';
+const ROOM_BETA = '20000000-0000-4000-8000-000000000002';
+const MSG_MAIN_USER = '30000000-0000-4000-8000-000000000001';
+const MSG_MAIN_BOT = '30000000-0000-4000-8000-000000000002';
+const MSG_THREAD_REPLY_1 = '30000000-0000-4000-8000-000000000003';
+const MSG_SHARED = '30000000-0000-4000-8000-000000000098';
+
+function makeRoom(id: string, name: string, topic = ''): Room {
+  return {
+    id,
+    kind: 'group',
+    state: 'joined',
+    name,
+    topic,
+    description: `${name} 简介`,
+    response_mode: 'all',
+    speaking_mode: 'auto',
+    allow_member_mention_all: false,
+    allow_mention_all_bots: true,
+    created_at: '2026-12-01T10:00:00.000000Z',
+    updated_at: '2026-12-01T10:05:00.000000Z',
+    revision: 1,
+    archived: false,
+    dissolved_at: null,
+    public_address: id === ROOM_ALPHA ? 'alpha-team' : null,
+  };
+}
+
+const MEMBERS: Member[] = [
+  {
+    id: SELF_ID,
+    kind: 'human',
+    name: 'Dash',
+    displayName: 'Dash',
+    state: 'joined',
+    role: 'member',
+    avatar: null,
+    nickname: null,
+    ownerActorId: SELF_ID,
+    ownerName: 'Dash',
+    guestAccess: 'none',
+    accessRevision: 1,
+  },
+  {
+    id: PEER_HUMAN_ID,
+    kind: 'human',
+    name: 'Alice',
+    displayName: 'Alice Wang',
+    state: 'joined',
+    role: 'owner',
+    avatar: null,
+    nickname: null,
+    ownerActorId: PEER_HUMAN_ID,
+    ownerName: 'Alice Wang',
+    guestAccess: 'none',
+    accessRevision: 1,
+  },
+  {
+    id: BOT_ACTOR_ID,
+    kind: 'bot',
+    name: 'Nova',
+    displayName: 'Nova',
+    state: 'joined',
+    role: 'member',
+    avatar: null,
+    nickname: null,
+    ownerActorId: SELF_ID,
+    ownerName: 'Dash',
+    guestAccess: 'tools',
+    accessRevision: 1,
+  },
+  {
+    id: ASSISTANT_ID,
+    kind: 'bot',
+    name: 'Cindy',
+    displayName: 'Cindy',
+    state: 'joined',
+    role: 'member',
+    avatar: null,
+    nickname: null,
+    ownerActorId: ASSISTANT_ID,
+    ownerName: 'Cindy',
+    guestAccess: 'none',
+    accessRevision: 1,
+    assistant: true,
+  },
+];
+
+function makeMessage(partial: Partial<Message> & Pick<Message, 'id' | 'seq' | 'authorId'>): Message {
+  const member = MEMBERS.find(m => m.id === partial.authorId);
+  return {
+    id: partial.id,
+    seq: partial.seq,
+    authorId: partial.authorId,
+    author: partial.author ?? { kind: member?.kind ?? 'human', name: member?.displayName ?? 'User' },
+    content: partial.content ?? [{ type: 'text', text: `msg-${partial.seq}` }],
+    origin: partial.origin ?? (member?.kind === 'bot' ? 'bot' : 'user'),
+    createdAt: partial.createdAt ?? '2026-12-01T10:01:00.000000Z',
+    deleted: partial.deleted ?? false,
+    threadRootId: partial.threadRootId ?? null,
+    replyCount: partial.replyCount ?? 0,
+    reactions: partial.reactions ?? [],
+    ...(partial.mentions ? { mentions: partial.mentions } : {}),
+  };
+}
+
+describe('chatServerAgentTools + groupChatToolCallbacks', () => {
+  let db: DbClient;
+  const releases: Array<() => void> = [];
+  const authorityRegistry = createGroupToolAuthorityRegistry(
+    temporary => new GroupToolDenial(temporary ? 'unavailable' : 'denied', temporary),
+  );
+
+  beforeAll(async () => {
+    db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+    for (const stmt of [
+      `CREATE TABLE bot_session_links (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        route_key TEXT,
+        archived_at INTEGER,
+        created_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE orca_teams (
+        id TEXT PRIMARY KEY,
+        lead_session_id TEXT NOT NULL,
+        status TEXT NOT NULL
+      )`,
+      `CREATE TABLE orca_workers (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        session_id TEXT NOT NULL
+      )`,
+      `INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES
+        ('link-group-owner', 'bot-nova', 'lane-owner', 'group', 1),
+        ('link-group-guest', 'bot-nova', 'lane-guest', 'group', 1),
+        ('link-canonical', 'bot-nova', 'bot-private', 'canonical', 1)`,
+      `INSERT INTO orca_teams (id, lead_session_id, status) VALUES
+        ('team-cindy', 'cindy-group-session', 'active'),
+        ('team-guest', 'lane-guest', 'active')`,
+      `INSERT INTO orca_workers (id, team_id, session_id) VALUES
+        ('w-1', 'team-cindy', 'worker-from-cindy'),
+        ('w-2', 'team-guest', 'worker-from-guest')`,
+    ]) {
+      await db.exec(stmt);
+    }
+  });
+
+  beforeEach(() => {
+    setCurrentDbClient(db, 'owner-dash');
+  });
+
+  afterEach(() => {
+    releases.splice(0).forEach(fn => fn());
+  });
+
+  afterAll(async () => {
+    clearCurrentDbClient(db);
+    await db.dispose();
+  });
+
+  function createHarness(
+    opts: {
+      supportsMessageSearch?: boolean;
+      extraRooms?: Room[];
+      onSnapshot?: (roomId: string) => void;
+      onSharePost?: () => void;
+      legacySearchOverride?: (roomId: string, url: URL) => Message[];
+      extraMessages?: Record<string, Message[]>;
+      listMessagesOverride?: (roomId: string, url: URL) => Message[] | undefined;
+      threadsOverride?: (
+        roomId: string,
+      ) => Array<{ replyCount: number; lastReplySeq: string; lastReplyAt: string; root: Message; latestReply: Message }> | undefined;
+      onPostMessage?: (roomId: string, payload: Record<string, unknown>) => { id: string; seq: string } | void;
+    } = {},
+  ) {
+    let supportsMessageSearch = opts.supportsMessageSearch ?? true;
+    const rooms = [
+      makeRoom(ROOM_ALPHA, 'Cindy 研发讨论', '桌面与云端同步'),
+      makeRoom(ROOM_BETA, '设计评审群', '视觉走查'),
+      ...(opts.extraRooms ?? []),
+    ];
+    const messagesByRoom = new Map<string, Message[]>([
+      [
+        ROOM_ALPHA,
+        [
+          makeMessage({
+            id: MSG_MAIN_USER,
+            seq: '10',
+            authorId: PEER_HUMAN_ID,
+            content: [{ type: 'text', text: '今天下午发版计划确认了吗？' }],
+            mentions: [SELF_ID],
+            replyCount: 1,
+          }),
+          makeMessage({
+            id: MSG_MAIN_BOT,
+            seq: '11',
+            authorId: BOT_ACTOR_ID,
+            content: [{ type: 'text', text: '服务端索引已经就绪。' }],
+            reactions: [{ emoji: '👍', count: 2, me: true }],
+          }),
+          makeMessage({
+            id: MSG_THREAD_REPLY_1,
+            seq: '12',
+            authorId: PEER_HUMAN_ID,
+            threadRootId: MSG_MAIN_USER,
+            content: [{ type: 'text', text: '客户端验证通过就可以发。' }],
+          }),
+          ...(opts.extraMessages?.[ROOM_ALPHA] ?? []),
+        ],
+      ],
+      [ROOM_BETA, [...(opts.extraMessages?.[ROOM_BETA] ?? [])]],
+    ]);
+
+    let postCounter = 50;
+    const requests: Array<{ route: string; method: string; body: unknown }> = [];
+    const changed = vi.fn();
+
+    const projection = createChatGroupProjection({
+      selfId: () => SELF_ID,
+      selfDeviceId: () => 'dev-1',
+      assistantActorId: () => ASSISTANT_ID,
+      canChooseAssistantComputer: () => true,
+      botId: actor => (actor === BOT_ACTOR_ID ? 'bot-nova' : undefined),
+      localBot: actor =>
+        actor === BOT_ACTOR_ID ? { status: 'active' as const, avatar: '🤖', avatarColor: 'violet' } : undefined,
+      actorHome: () => 'dev-1',
+      attachmentName: block => block.caption ?? '附件',
+      attachment: (_room, mediaId, name) => ({ id: mediaId, name, category: 'file', mimeType: '', size: 0, url: null, path: null }),
+    });
+
+    const api: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown): Promise<T> => {
+      requests.push({ route, method, body });
+      const url = new URL(route, 'https://chat.example');
+
+      if (method === 'GET' && url.pathname === '/conversations') {
+        return rooms as unknown as T;
+      }
+      const searchGlobal = method === 'GET' && url.pathname === '/messages/search';
+      const searchRoomMatch = /^\/conversations\/([^/]+)\/messages\/search$/.exec(url.pathname);
+      if (searchGlobal || (method === 'GET' && searchRoomMatch)) {
+        const roomId = searchRoomMatch?.[1] ?? ROOM_ALPHA;
+        const list = messagesByRoom.get(roomId) ?? [];
+        const q = (url.searchParams.get('q') ?? '').toLowerCase();
+        const authorId = url.searchParams.get('authorId');
+        const mentioned = url.searchParams.get('mentionsActorId');
+        const matched = list.filter(m => {
+          const text = m.content.map(c => c.text ?? c.fallback ?? '').join(' ').toLowerCase();
+          if (q && !text.includes(q)) return false;
+          if (authorId && m.authorId !== authorId) return false;
+          if (mentioned && !m.mentions?.includes(mentioned)) return false;
+          return true;
+        });
+        return {
+          hits: matched.map(m => ({
+            conversationId: roomId,
+            conversationName: rooms.find(r => r.id === roomId)?.name ?? '',
+            message: m,
+            context: list.filter(x => x.threadRootId === m.threadRootId),
+          })),
+          hasMore: false,
+          nextCursor: null,
+        } as unknown as T;
+      }
+
+      const legacySearchMatch = /^\/conversations\/([^/]+)\/search$/.exec(url.pathname);
+      if (method === 'GET' && legacySearchMatch) {
+        const roomId = legacySearchMatch[1]!;
+        if (opts.legacySearchOverride) return opts.legacySearchOverride(roomId, url) as unknown as T;
+        const list = messagesByRoom.get(roomId) ?? [];
+        const q = (url.searchParams.get('q') ?? '').toLowerCase();
+        return list.filter(m => m.content.some(c => (c.text ?? '').toLowerCase().includes(q))) as unknown as T;
+      }
+
+      const threadsMatch = /^\/conversations\/([^/]+)\/threads$/.exec(url.pathname);
+      if (method === 'GET' && threadsMatch) {
+        const roomId = threadsMatch[1]!;
+        const override = opts.threadsOverride?.(roomId);
+        if (override) {
+          return { threads: override, hasMore: false, nextBefore: null } as unknown as T;
+        }
+        const list = messagesByRoom.get(roomId) ?? [];
+        const root = list.find(m => m.id === MSG_MAIN_USER)!;
+        const reply = list.find(m => m.id === MSG_THREAD_REPLY_1)!;
+        return {
+          threads: [
+            {
+              replyCount: 1,
+              lastReplySeq: reply.seq,
+              lastReplyAt: reply.createdAt,
+              root,
+              latestReply: reply,
+            },
+          ],
+          hasMore: false,
+          nextBefore: null,
+        } as unknown as T;
+      }
+
+      const singleMsgMatch = /^\/conversations\/([^/]+)\/messages\/([^/]+)$/.exec(url.pathname);
+      if (method === 'GET' && singleMsgMatch) {
+        const found = (messagesByRoom.get(singleMsgMatch[1]!) ?? []).find(m => m.id === singleMsgMatch[2]);
+        if (!found) throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
+        return found as unknown as T;
+      }
+
+      const listMsgMatch = /^\/conversations\/([^/]+)\/messages$/.exec(url.pathname);
+      if (method === 'GET' && listMsgMatch) {
+        const roomId = listMsgMatch[1]!;
+        const override = opts.listMessagesOverride?.(roomId, url);
+        if (override) return override as unknown as T;
+        const list = messagesByRoom.get(roomId) ?? [];
+        const ids = url.searchParams.get('ids');
+        if (ids) {
+          const set = new Set(ids.split(','));
+          return list.filter(m => set.has(m.id)) as unknown as T;
+        }
+        const threadRootId = url.searchParams.get('threadRootId');
+        const around = url.searchParams.get('around');
+        if (around) {
+          return list.filter(m =>
+            threadRootId ? m.id === threadRootId || m.threadRootId === threadRootId : m.threadRootId === null,
+          ) as unknown as T;
+        }
+        if (threadRootId) {
+          return list.filter(m => m.threadRootId === threadRootId) as unknown as T;
+        }
+        return list.filter(m => m.threadRootId === null) as unknown as T;
+      }
+
+      if (method === 'POST' && listMsgMatch) {
+        const roomId = listMsgMatch[1]!;
+        const payload = body as {
+          operationId: string;
+          threadRootId?: string;
+          content: Message['content'];
+          mentions?: string[];
+        };
+        const isShare = payload.operationId.startsWith('thread-share:');
+        if (isShare) opts.onSharePost?.();
+        const customReply = opts.onPostMessage?.(roomId, body as Record<string, unknown>);
+        if (customReply) return customReply as unknown as T;
+        const nextNum = ++postCounter;
+        const id = isShare ? MSG_SHARED : `30000000-0000-4000-8000-${String(nextNum).padStart(12, '0')}`;
+        const created = makeMessage({
+          id,
+          seq: String(nextNum),
+          authorId: SELF_ID,
+          threadRootId: payload.threadRootId ?? null,
+          content: payload.content,
+          mentions: payload.mentions,
+        });
+        messagesByRoom.get(roomId)!.push(created);
+        return { id: created.id, seq: created.seq } as unknown as T;
+      }
+
+      const reactMatch = /^\/conversations\/([^/]+)\/messages\/([^/]+)\/reactions$/.exec(url.pathname);
+      if (method === 'POST' && reactMatch) {
+        return {} as unknown as T;
+      }
+
+      throw new Error(`Unhandled route: ${method} ${route}`);
+    };
+
+    const snapshotCalls: string[] = [];
+    const snapshotOf = async (roomId: string): Promise<Snapshot> => {
+      snapshotCalls.push(roomId);
+      opts.onSnapshot?.(roomId);
+      const room = rooms.find(r => r.id === roomId);
+      if (!room) throw new Error('CONVERSATION_NOT_FOUND');
+      return {
+        room,
+        members: MEMBERS,
+        messages: messagesByRoom.get(roomId) ?? [],
+        cursor: '12',
+      };
+    };
+
+    const service = createChatServerAgentTools({
+      ensureReady: async () => undefined,
+      selfId: () => SELF_ID,
+      supportsMessageSearch: () => supportsMessageSearch,
+      supportsPublicAddress: () => true,
+      caps: () => ({
+        independentReplies: true,
+        supportsMemberMentionAll: true,
+        supportsMentionAudiences: true,
+        supportsPersonalMentionHistory: true,
+      }),
+      api,
+      changed,
+      recentSnapshot: snapshotOf,
+      quoteSnapshot: createChatGroupQuote(api, projection),
+      projection: {
+        memberName: projection.memberName,
+        shownMessages: projection.shownMessages,
+        isAssistant: projection.isAssistant,
+      },
+      localBot: actor => (actor === BOT_ACTOR_ID ? { id: 'bot-nova', status: 'active' } : undefined),
+      assistantSessions: () => ({
+        [`${ROOM_ALPHA}:thread:${MSG_MAIN_USER}`]: { sessionId: 'cindy-group-session' },
+      }),
+      taskCards: () => ({
+        card1: { roomId: ROOM_BETA, taskId: 'card-opened-task', deviceId: null },
+      }),
+    });
+
+    const callbacks = createGroupChatToolCallbacks({
+      getService: () => service,
+      withAccountDataAccess: async (_sessionId, op) => op(async () => undefined),
+      authorizeGroupLane: (sessionId, botId) =>
+        authorityRegistry.authorizeGroupTool(sessionId, botId, 'owner-action'),
+      readLiveGroupSource: sessionId => authorityRegistry.readGroupToolSource(sessionId),
+    });
+
+    return {
+      callbacks,
+      requests,
+      snapshotCalls,
+      changed,
+      messagesByRoom,
+      setSupportsMessageSearch: (v: boolean) => {
+        supportsMessageSearch = v;
+      },
+    };
+  }
+
+  it('lists joined groups in a single /conversations call and resolves group names & session defaults across Cindy, cards, lanes, and Orca workers', async () => {
+    const h = createHarness();
+    const listRes = await h.callbacks.listGroups({ callerSessionId: 'ordinary-task', query: '研发' });
+    expect(listRes).toMatchObject({
+      ok: true,
+      self_actor_id: SELF_ID,
+      total: 1,
+      groups: [{ group_id: ROOM_ALPHA, name: 'Cindy 研发讨论', public_address: 'alpha-team' }],
+    });
+    expect(h.requests.map(r => r.route)).toEqual(['/conversations?limit=100']);
+
+    // Default group resolution from @Cindy group task, Orca worker of @Cindy, and group task card:
+    expect(await h.callbacks.getGroup({ callerSessionId: 'cindy-group-session' })).toMatchObject({
+      ok: true,
+      group_id: ROOM_ALPHA,
+      self_actor_id: SELF_ID,
+    });
+    expect(await h.callbacks.getGroup({ callerSessionId: 'worker-from-cindy' })).toMatchObject({
+      ok: true,
+      group_id: ROOM_ALPHA,
+    });
+    expect(await h.callbacks.getGroup({ callerSessionId: 'card-opened-task' })).toMatchObject({
+      ok: true,
+      group_id: ROOM_BETA,
+    });
+
+    // Substring group name resolution from a Bot private chat:
+    expect(await h.callbacks.getGroup({ callerSessionId: 'bot-private', groupId: '设计评审' })).toMatchObject({
+      ok: true,
+      group_id: ROOM_BETA,
+    });
+
+    // Ordinary task with no group context requires group_id:
+    expect(await h.callbacks.getGroup({ callerSessionId: 'ordinary-task' })).toMatchObject({
+      ok: false,
+      errorCode: 'GROUP_REQUIRED',
+    });
+  });
+
+  it('searches messages via authoritative server endpoint (with author name & mentions_me) and falls back cleanly on legacy servers', async () => {
+    const h = createHarness({ supportsMessageSearch: true });
+    const hitRes = await h.callbacks.searchMessages({
+      callerSessionId: 'cindy-group-session',
+      groupId: 'current',
+      query: '发版计划',
+      author: 'Alice',
+      mentionsMe: true,
+    });
+    expect(hitRes).toMatchObject({
+      ok: true,
+      server_search: true,
+      hits: [
+        {
+          group_id: ROOM_ALPHA,
+          message: { id: MSG_MAIN_USER, author_actor_id: PEER_HUMAN_ID, text: '今天下午发版计划确认了吗？' },
+        },
+      ],
+    });
+    expect(h.requests.some(r => r.route.startsWith(`/conversations/${ROOM_ALPHA}/messages/search?`))).toBe(true);
+
+    // Cross-group search when group_id is omitted:
+    await h.callbacks.searchMessages({ callerSessionId: 'bot-private', query: '索引' });
+    expect(h.requests.some(r => r.route.startsWith('/messages/search?'))).toBe(true);
+
+    // Legacy server fallback (`messageSearch: 0`):
+    h.setSupportsMessageSearch(false);
+    const legacyRes = await h.callbacks.searchMessages({
+      callerSessionId: 'bot-private',
+      groupId: ROOM_ALPHA,
+      query: '索引',
+    });
+    expect(legacyRes).toMatchObject({
+      ok: true,
+      server_search: false,
+      hits: [{ group_id: ROOM_ALPHA, message: { id: MSG_MAIN_BOT, author_bot_id: 'bot-nova' } }],
+    });
+  });
+
+  it('reads messages by batch IDs, around-message window, thread child normalization, and lists active threads', async () => {
+    const h = createHarness();
+
+    const batch = await h.callbacks.readMessages({
+      callerSessionId: 'cindy-group-session',
+      messageIds: [MSG_MAIN_BOT, MSG_MAIN_USER],
+    });
+    expect(batch).toMatchObject({
+      ok: true,
+      mode: 'ids',
+      messages: [
+        { id: MSG_MAIN_USER, seq: '10' },
+        { id: MSG_MAIN_BOT, seq: '11', reactions: [{ emoji: '👍', count: 2, me: true }] },
+      ],
+    });
+
+    const around = await h.callbacks.readMessages({
+      callerSessionId: 'cindy-group-session',
+      aroundMessageId: MSG_MAIN_BOT,
+    });
+    expect(around).toMatchObject({
+      ok: true,
+      mode: 'around',
+      anchor_seq: '11',
+    });
+
+    // Passing a child reply ID to thread_root_id normalizes automatically to the thread root:
+    const threadView = await h.callbacks.readMessages({
+      callerSessionId: 'cindy-group-session',
+      threadRootId: MSG_THREAD_REPLY_1,
+    });
+    expect(threadView).toMatchObject({
+      ok: true,
+      mode: 'thread',
+      thread_root_id: MSG_MAIN_USER,
+      thread_root: { id: MSG_MAIN_USER },
+      messages: [{ id: MSG_THREAD_REPLY_1 }],
+    });
+
+    const threads = await h.callbacks.listThreads({ callerSessionId: 'cindy-group-session' });
+    expect(threads).toMatchObject({
+      ok: true,
+      threads: [{ thread_root_id: MSG_MAIN_USER, reply_count: 1, latest_reply: { id: MSG_THREAD_REPLY_1 } }],
+    });
+  });
+
+  it('writes messages, quotes, new/existing thread replies, main-chat shares, and reactions strictly as human selfId without waking unmentioned bots', async () => {
+    const h = createHarness();
+
+    // 1. Quote-replying to a Bot message WITHOUT mention_actor_ids must keep mentions=[SELF_ID] (no auto-adding BOT_ACTOR_ID!)
+    const quotedSend = await h.callbacks.sendMessage({
+      callerSessionId: 'cindy-group-session',
+      text: '收到，我来跟进发布。',
+      quoteMessageId: MSG_MAIN_BOT,
+    });
+    expect(quotedSend).toMatchObject({
+      ok: true,
+      group_id: ROOM_ALPHA,
+      message_id: '30000000-0000-4000-8000-000000000051',
+      author_actor_id: SELF_ID,
+      quoted_message_id: MSG_MAIN_BOT,
+    });
+    const sendPost = h.requests.find(r => r.method === 'POST' && r.route === `/conversations/${ROOM_ALPHA}/messages`)!;
+    expect(sendPost.body).toMatchObject({
+      mentions: [SELF_ID],
+      independentReplies: true,
+      content: [expect.objectContaining({ namespace: 'cindy.quote' }), { type: 'text', text: '收到，我来跟进发布。' }],
+    });
+
+    // 2. Non-admin mention_all is rejected when allow_member_mention_all is false:
+    expect(
+      await h.callbacks.sendMessage({
+        callerSessionId: 'cindy-group-session',
+        text: '全体注意',
+        mentionAll: true,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'ALL_HUMANS_MENTION_FORBIDDEN' });
+
+    // 3. Starting a brand-new thread on a main-chat message (`MSG_MAIN_BOT` has replyCount=0):
+    h.requests.length = 0;
+    const newThread = await h.callbacks.replyThread({
+      callerSessionId: 'cindy-group-session',
+      targetMessageId: MSG_MAIN_BOT,
+      text: '在这个话题里核对细节',
+    });
+    expect(newThread).toMatchObject({
+      ok: true,
+      thread_root_id: MSG_MAIN_BOT,
+      created_new_thread: true,
+      author_actor_id: SELF_ID,
+    });
+
+    // 4. Replying to an existing thread via a child reply ID + sharing to main chat:
+    h.requests.length = 0;
+    const replyAndShare = await h.callbacks.replyThread({
+      callerSessionId: 'cindy-group-session',
+      targetMessageId: MSG_THREAD_REPLY_1,
+      text: '已完成验证，同步回主群',
+      alsoShareToMain: true,
+    });
+    expect(replyAndShare).toMatchObject({
+      ok: true,
+      thread_root_id: MSG_MAIN_USER,
+      created_new_thread: false,
+      shared_main_message_id: MSG_SHARED,
+    });
+    const sharePost = h.requests.find(
+      r =>
+        r.method === 'POST' &&
+        r.route === `/conversations/${ROOM_ALPHA}/messages` &&
+        (r.body as { operationId?: string }).operationId?.startsWith('thread-share:'),
+    )!;
+    expect(sharePost.body).toMatchObject({ mentions: [SELF_ID] });
+
+    // 5. Add and remove emoji reaction as human selfId:
+    expect(
+      await h.callbacks.setReaction({
+        callerSessionId: 'cindy-group-session',
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+      }),
+    ).toMatchObject({ ok: true, emoji: '👍', present: true, actor_id: SELF_ID });
+    expect(
+      await h.callbacks.setReaction({
+        callerSessionId: 'cindy-group-session',
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: false,
+      }),
+    ).toMatchObject({ ok: true, emoji: '👍', present: false, actor_id: SELF_ID });
+    expect(h.changed).toHaveBeenCalledWith(ROOM_ALPHA);
+  });
+
+  it('blocks non-owner group turns and workers spawned from them while allowing live owner group turns', async () => {
+    const h = createHarness();
+
+    // Non-owner `tools` turn on `lane-guest`: blocked both directly and via its Orca worker!
+    releases.push(
+      authorityRegistry.registerGroupToolAuthority('lane-guest', {
+        botId: 'bot-nova',
+        mode: 'tools',
+        sourceGroup: { groupId: ROOM_ALPHA, name: 'Cindy 研发讨论' },
+        isCurrent: () => true,
+        validate: async () => undefined,
+      }),
+    );
+    expect(await h.callbacks.listGroups({ callerSessionId: 'lane-guest' })).toMatchObject({
+      ok: false,
+      errorCode: 'GROUP_AUTHORIZATION_REQUIRED',
+    });
+    expect(await h.callbacks.sendMessage({ callerSessionId: 'worker-from-guest', groupId: ROOM_ALPHA, text: '越权' })).toMatchObject({
+      ok: false,
+      errorCode: 'GROUP_AUTHORIZATION_REQUIRED',
+    });
+    expect(h.requests).toEqual([]);
+
+    // Owner-triggered turn on `lane-owner`: allowed and automatically defaults `group_id` to `ROOM_ALPHA`!
+    releases.push(
+      authorityRegistry.registerGroupToolAuthority('lane-owner', {
+        botId: 'bot-nova',
+        mode: 'owner',
+        sourceGroup: { groupId: ROOM_ALPHA, name: 'Cindy 研发讨论' },
+        isCurrent: () => true,
+        validate: async () => undefined,
+      }),
+    );
+    expect(await h.callbacks.getGroup({ callerSessionId: 'lane-owner' })).toMatchObject({
+      ok: true,
+      group_id: ROOM_ALPHA,
+    });
+  });
+
+  it('rechecks live group grants immediately before external writes and preserves accepted reply when main-chat share fails', async () => {
+    // 1. Revoking an owner lane grant mid-flight (during recentSnapshot) must abort BEFORE any POST leaves the process.
+    let active = true;
+    releases.push(
+      authorityRegistry.registerGroupToolAuthority('lane-owner', {
+        botId: 'bot-nova',
+        mode: 'owner',
+        sourceGroup: { groupId: ROOM_ALPHA, name: 'Cindy 研发讨论' },
+        isCurrent: () => active,
+        validate: async () => undefined,
+      }),
+    );
+    const revokedHarness = createHarness({
+      onSnapshot: () => {
+        active = false;
+      },
+    });
+    const aborted = await revokedHarness.callbacks.sendMessage({
+      callerSessionId: 'lane-owner',
+      text: '撤权后绝不能发出去',
+    });
+    expect(aborted).toMatchObject({ ok: false, errorCode: 'GROUP_AUTHORIZATION_REQUIRED' });
+    expect(revokedHarness.requests.filter(r => r.method === 'POST')).toEqual([]);
+
+    // 2. When `alsoShareToMain=true` and the share POST returns 503, preserve the accepted reply ID, call changed(), and return share_error.
+    const shareFailHarness = createHarness({
+      onSharePost: () => {
+        throw new ChatResponseError('TEMPORARILY_UNAVAILABLE', 503);
+      },
+    });
+    const partial = await shareFailHarness.callbacks.replyThread({
+      callerSessionId: 'cindy-group-session',
+      targetMessageId: MSG_THREAD_REPLY_1,
+      text: '话题回复先发成功',
+      alsoShareToMain: true,
+    });
+    expect(partial).toMatchObject({
+      ok: true,
+      thread_root_id: MSG_MAIN_USER,
+      message_id: '30000000-0000-4000-8000-000000000051',
+      shared_to_main: false,
+      shared_main_message_id: null,
+      share_error: {
+        retryable: true,
+        share_operation_id: 'thread-share:30000000-0000-4000-8000-000000000051',
+      },
+    });
+    expect(shareFailHarness.changed).toHaveBeenCalledWith(ROOM_ALPHA);
+  });
+
+  it('avoids snapshot fan-out on cloud search and handles legacy search filters, errors, partial coverage, and pagination cursors', async () => {
+    // 1. Cloud cross-group search must NEVER download or subscribe to room snapshots.
+    const cloudHarness = createHarness({ supportsMessageSearch: true });
+    const cloudRes = await cloudHarness.callbacks.searchMessages({ callerSessionId: 'bot-private', query: '索引' });
+    expect(cloudRes).toMatchObject({ ok: true, server_search: true });
+    expect(cloudHarness.snapshotCalls).toEqual([]);
+
+    // 2. Legacy single-room search applies hasMedia/from/to locally and preserves raw-page tail cursor even when filtered below limit.
+    const olderText = makeMessage({
+      id: '30000000-0000-4000-8000-000000000070',
+      seq: '20',
+      authorId: PEER_HUMAN_ID,
+      content: [{ type: 'text', text: '报告 plain' }],
+      createdAt: '2026-04-01T10:00:00.000Z',
+    });
+    const matchingMedia = makeMessage({
+      id: '30000000-0000-4000-8000-000000000071',
+      seq: '21',
+      authorId: PEER_HUMAN_ID,
+      content: [
+        { type: 'text', text: '报告 with file' },
+        { type: 'media', mediaId: '40000000-0000-4000-8000-000000000001', caption: 'report.pdf' },
+      ],
+      createdAt: '2026-04-10T10:00:00.000Z',
+    });
+    const legacyFilterHarness = createHarness({
+      supportsMessageSearch: false,
+      legacySearchOverride: () => [matchingMedia, olderText],
+    });
+    const filtered = await legacyFilterHarness.callbacks.searchMessages({
+      callerSessionId: 'bot-private',
+      groupId: ROOM_ALPHA,
+      query: '报告',
+      hasMedia: true,
+      from: '2026-04-05T00:00:00.000Z',
+      to: '2026-04-15T00:00:00.000Z',
+      limit: 2,
+    });
+    expect(filtered).toMatchObject({
+      ok: true,
+      server_search: false,
+      hits: [{ group_id: ROOM_ALPHA, message: { id: matchingMedia.id } }],
+      next_cursor: '20',
+    });
+    expect(legacyFilterHarness.snapshotCalls).toEqual([]);
+
+    // 3. Legacy search propagates RATE_LIMITED when every searched room fails.
+    const rateLimitHarness = createHarness({
+      supportsMessageSearch: false,
+      legacySearchOverride: () => {
+        throw new ChatResponseError('RATE_LIMITED', 429, Date.now() + 5000);
+      },
+    });
+    expect(
+      await rateLimitHarness.callbacks.searchMessages({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        query: '报告',
+      }),
+    ).toMatchObject({
+      ok: false,
+      errorCode: 'RATE_LIMITED',
+    });
+
+    // 4. Legacy cross-group search marks coverage incomplete when >6 rooms exist or one room fails.
+    const extraRooms = Array.from({ length: 6 }, (_, idx) =>
+      makeRoom(`20000000-0000-4000-8000-00000000001${idx}`, `额外群 ${idx + 1}`),
+    );
+    const partialHarness = createHarness({
+      supportsMessageSearch: false,
+      extraRooms,
+      legacySearchOverride: roomId => {
+        if (roomId === ROOM_BETA) throw new ChatResponseError('BUSY', 503);
+        return [];
+      },
+    });
+    const partialRes = await partialHarness.callbacks.searchMessages({
+      callerSessionId: 'bot-private',
+      query: '不存在的关键词',
+    });
+    expect(partialRes).toMatchObject({
+      ok: true,
+      server_search: false,
+      incomplete: true,
+      searched_group_count: 5,
+      total_group_count: 8,
+      omitted_group_count: 2,
+      failed_groups: [{ group_id: ROOM_BETA }],
+    });
+
+    // 5. Legacy list_group_threads keeps unreturned thread roots reachable when page < 100 has more roots than limit.
+    const r3 = makeMessage({ id: '30000000-0000-4000-8000-000000000083', seq: '33', authorId: SELF_ID, content: [{ type: 'text', text: 'T3' }], replyCount: 2 });
+    const r2 = makeMessage({ id: '30000000-0000-4000-8000-000000000082', seq: '32', authorId: SELF_ID, content: [{ type: 'text', text: 'T2' }], replyCount: 1 });
+    const r1 = makeMessage({ id: '30000000-0000-4000-8000-000000000081', seq: '31', authorId: SELF_ID, content: [{ type: 'text', text: 'T1' }], replyCount: 3 });
+    const legacyThreadsHarness = createHarness({
+      supportsMessageSearch: false,
+      listMessagesOverride: () => [r3, r2, r1],
+    });
+    const threadPage = await legacyThreadsHarness.callbacks.listThreads({
+      callerSessionId: 'cindy-group-session',
+      limit: 1,
+    });
+    expect(threadPage).toMatchObject({
+      ok: true,
+      threads: [{ thread_root_id: r3.id }],
+      next_before_seq: '33',
+    });
+
+    // 6. Legacy cross-group search marks truncated hits as incomplete even when <= 6 rooms all succeed.
+    const truncHarness = createHarness({
+      supportsMessageSearch: false,
+      legacySearchOverride: roomId => [
+        makeMessage({
+          id: roomId === ROOM_ALPHA ? '30000000-0000-4000-8000-000000000091' : '30000000-0000-4000-8000-000000000093',
+          seq: '41',
+          authorId: PEER_HUMAN_ID,
+          content: [{ type: 'text', text: '命中 A' }],
+          createdAt: '2026-04-12T10:00:00.000Z',
+        }),
+        makeMessage({
+          id: roomId === ROOM_ALPHA ? '30000000-0000-4000-8000-000000000092' : '30000000-0000-4000-8000-000000000094',
+          seq: '40',
+          authorId: PEER_HUMAN_ID,
+          content: [{ type: 'text', text: '命中 B' }],
+          createdAt: '2026-04-11T10:00:00.000Z',
+        }),
+      ],
+    });
+    const truncRes = await truncHarness.callbacks.searchMessages({
+      callerSessionId: 'bot-private',
+      query: '命中',
+      limit: 2,
+    });
+    expect(truncRes).toMatchObject({
+      ok: true,
+      server_search: false,
+      incomplete: true,
+      truncated: true,
+      total_collected_hits: 4,
+      next_cursor: null,
+    });
+
+    // 7. read_group_messages preserves raw page oldest_seq/newest_seq even when all messages on the page are hidden by shownMessages.
+    const hiddenNotice = makeMessage({
+      id: '30000000-0000-4000-8000-000000000099',
+      seq: '99',
+      authorId: ASSISTANT_ID,
+      content: [
+        {
+          type: 'card',
+          namespace: 'cindy.group-assistant',
+          schemaRevision: 1,
+          fallback: 'Choose a computer',
+          data: { type: 'executor_unavailable', reason: 'unbound', sourceMessageId: MSG_MAIN_USER, requesterId: PEER_HUMAN_ID },
+        },
+      ],
+    });
+    const hiddenPageHarness = createHarness({
+      listMessagesOverride: () => [hiddenNotice],
+    });
+    const hiddenPage = await hiddenPageHarness.callbacks.readMessages({
+      callerSessionId: 'cindy-group-session',
+      limit: 1,
+    });
+    expect(hiddenPage).toMatchObject({
+      ok: true,
+      mode: 'timeline',
+      messages: [],
+      has_more: true,
+      oldest_seq: '99',
+      newest_seq: '99',
+    });
+
+    // 8. Search without room snapshots passes undefined (unknown) for assistantDeviceId so a legacy
+    //    executor_unavailable notice without an explicit reason is not dropped for its own requester.
+    const ownLegacyNotice = makeMessage({
+      id: '30000000-0000-4000-8000-000000000100',
+      seq: '100',
+      authorId: ASSISTANT_ID,
+      content: [
+        {
+          type: 'card',
+          namespace: 'cindy.group-assistant',
+          schemaRevision: 1,
+          fallback: 'Legacy notice for requester',
+          data: { type: 'executor_unavailable', sourceMessageId: MSG_MAIN_USER, requesterId: SELF_ID },
+        },
+      ],
+    });
+    const cloudNoticeHarness = createHarness({
+      supportsMessageSearch: true,
+      extraMessages: { [ROOM_ALPHA]: [ownLegacyNotice] },
+    });
+    const cloudNoticeRes = await cloudNoticeHarness.callbacks.searchMessages({
+      callerSessionId: 'cindy-group-session',
+      query: 'Legacy notice',
+    });
+    expect(cloudNoticeRes).toMatchObject({
+      ok: true,
+      server_search: true,
+      hits: expect.arrayContaining([
+        expect.objectContaining({ message: expect.objectContaining({ id: ownLegacyNotice.id }) }),
+      ]),
+    });
+
+    const legacyNoticeHarness = createHarness({
+      supportsMessageSearch: false,
+      legacySearchOverride: roomId => (roomId === ROOM_ALPHA ? [ownLegacyNotice] : []),
+    });
+    const legacyNoticeRes = await legacyNoticeHarness.callbacks.searchMessages({
+      callerSessionId: 'cindy-group-session',
+      query: 'Legacy notice',
+    });
+    expect(legacyNoticeRes).toMatchObject({
+      ok: true,
+      server_search: false,
+      hits: expect.arrayContaining([
+        expect.objectContaining({ message: expect.objectContaining({ id: ownLegacyNotice.id }) }),
+      ]),
+    });
+
+    // 9. Cloud list_group_threads applies shownMessages visibility filtering to both root and latestReply.
+    const visibleRoot = makeMessage({
+      id: MSG_MAIN_USER,
+      seq: '10',
+      authorId: PEER_HUMAN_ID,
+      content: [{ type: 'text', text: '公开话题根消息' }],
+      replyCount: 2,
+    });
+    const privateLatestNotice = makeMessage({
+      id: '30000000-0000-4000-8000-000000000101',
+      seq: '101',
+      authorId: ASSISTANT_ID,
+      threadRootId: MSG_MAIN_USER,
+      content: [
+        {
+          type: 'card',
+          namespace: 'cindy.group-assistant',
+          schemaRevision: 1,
+          fallback: 'Peer private notice fallback',
+          data: { type: 'executor_unavailable', reason: 'offline', sourceMessageId: MSG_MAIN_USER, requesterId: PEER_HUMAN_ID },
+        },
+      ],
+    });
+    const threadVisibilityHarness = createHarness({
+      supportsMessageSearch: true,
+      threadsOverride: () => [
+        {
+          replyCount: 2,
+          lastReplySeq: '101',
+          lastReplyAt: '2026-04-12T10:00:00.000Z',
+          root: visibleRoot,
+          latestReply: privateLatestNotice,
+        },
+        {
+          replyCount: 1,
+          lastReplySeq: '100',
+          lastReplyAt: '2026-04-12T09:59:00.000Z',
+          root: hiddenNotice,
+          latestReply: privateLatestNotice,
+        },
+      ],
+    });
+    const threadVisRes = await threadVisibilityHarness.callbacks.listThreads({
+      callerSessionId: 'cindy-group-session',
+    });
+    expect(threadVisRes).toMatchObject({
+      ok: true,
+      threads: [
+        {
+          thread_root_id: MSG_MAIN_USER,
+          latest_reply: null,
+        },
+      ],
+    });
+
+    // 10. send_group_message preserves the first-submitted quote payload by idempotency_key so retries
+    //     after a lost receipt recover even if the quoted message is later deleted or edited, while
+    //     re-checking live authorization and never replaying for a conflicting text.
+    const seenPosts: Array<Record<string, unknown>> = [];
+    let failNextPost = true;
+    const idemHarness = createHarness({
+      onPostMessage: (_roomId, payload) => {
+        seenPosts.push(payload);
+        if (failNextPost) {
+          failNextPost = false;
+          throw new Error('ECONNRESET');
+        }
+        return { id: '30000000-0000-4000-8000-000000000777', seq: '777' };
+      },
+    });
+    const idemKey = 'idem-quote-retry-1';
+    const firstAttempt = await idemHarness.callbacks.sendMessage({
+      callerSessionId: 'cindy-group-session',
+      text: '确认引用回复',
+      quoteMessageId: MSG_MAIN_USER,
+      idempotencyKey: idemKey,
+    });
+    expect(firstAttempt.ok).toBe(false);
+    expect(seenPosts).toHaveLength(1);
+
+    // Delete the quoted message before retrying with the same idempotency_key.
+    const alphaMsgs = idemHarness.messagesByRoom.get(ROOM_ALPHA)!;
+    const quotedIdx = alphaMsgs.findIndex(m => m.id === MSG_MAIN_USER);
+    alphaMsgs[quotedIdx] = makeMessage({ ...alphaMsgs[quotedIdx]!, deleted: true, content: [] });
+
+    const retryRes = await idemHarness.callbacks.sendMessage({
+      callerSessionId: 'cindy-group-session',
+      text: '确认引用回复',
+      quoteMessageId: MSG_MAIN_USER,
+      idempotencyKey: idemKey,
+    });
+    expect(retryRes).toMatchObject({
+      ok: true,
+      message_id: '30000000-0000-4000-8000-000000000777',
+      quoted_message_id: MSG_MAIN_USER,
+    });
+    expect(seenPosts).toHaveLength(2);
+    expect(seenPosts[1]).toEqual(seenPosts[0]);
+
+    // Conflicting text with the same idempotency_key must NOT replay the old payload.
+    const conflictAttempt = await idemHarness.callbacks.sendMessage({
+      callerSessionId: 'cindy-group-session',
+      text: '换了完全不同的内容',
+      quoteMessageId: MSG_MAIN_USER,
+      idempotencyKey: idemKey,
+    });
+    expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'QUOTE_UNAVAILABLE' });
+  });
+});

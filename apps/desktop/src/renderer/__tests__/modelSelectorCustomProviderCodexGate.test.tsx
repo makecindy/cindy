@@ -183,7 +183,7 @@ function renderSelector(
   props: Partial<React.ComponentProps<typeof ModelSelector>> = {},
   withConfirmDialog = false,
 ) {
-  const selector = React.createElement(ModelSelector, {
+  const selector = React.createElement(ModelSelector, { purpose: 'chat',
     modelId: 'codex/gpt-5.5',
     effort: 'high',
     onModelChange: vi.fn(),
@@ -208,6 +208,7 @@ describe('ModelSelector codex/ key gate scope (#1568)', () => {
   it('keeps custom-provider codex/ models selectable without a saved gateway key', async () => {
     renderSelector();
     await openDropdown();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
     const popover = screen.getByTestId('model-options-popover');
     const options = within(popover).getAllByRole('option');
     const customRow = options.find((row) =>
@@ -295,3 +296,75 @@ it('keeps a paid-model cancellation on the current route, then confirms the bill
     window.history.replaceState(originalHistoryState, '', originalHref);
   }
 });
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ModelSelector + ConfirmDialogProvider 里，组织供应商上游要求本人
+//   申请的锁定行显示「需申请」锁定徽标；点击不选中模型，弹出申请提示，主按钮经 openExternal
+//   打开 applyUrl；没有链接时只有一个关闭按钮。不走付费文案，也不跳转计费页。
+// - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md。
+// - 现有覆盖缺口：上一条只覆盖付费锁定行与计费跳转。
+// - 最小失败输入：一个 requires_payment + upstreamAccess 的模型，有 / 无 applyUrl 各一次。
+// - tier：unit（jsdom；复用本文件的选择器夹具，无真实等待）。
+it.each(['https://apply.example.test/22', undefined])(
+  'shows a supplier-application lock and opens its apply link (%s)',
+  async (applyUrl) => {
+    const originalHref = window.location.href;
+    const openExternal = vi.fn(async () => ({ success: true }));
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      maker: { requestProviderModelsAutoRefresh },
+      openExternal,
+    };
+    window.location.hash = '#/model-selector';
+    const onModelChange = vi.fn();
+    providersRef.providers = [{
+      ...(providersRef.DEFAULT_PROVIDERS[1] as Record<string, unknown>),
+      id: 'byok-pool',
+      name: 'Pool',
+      source: 'organization',
+      models: {
+        codex: [{
+          id: 'codex/gpt-pool',
+          name: 'Pool model',
+          contextWindow: 200000,
+          efforts: ['high'],
+          defaultEffort: 'high',
+          availability: 'requires_payment',
+          upstreamAccess: {
+            state: 'requires_application', reason: 'not_listed', ...(applyUrl ? { applyUrl } : {}),
+          },
+        }],
+      },
+    }];
+    try {
+      renderSelector({ onModelChange }, true);
+      await openDropdown();
+      const option = screen.getByRole('option', { name: /Pool model/ });
+      expect(option.getAttribute('aria-label')).toContain('newChat.modelSelector.upstreamApplication.unlock');
+      expect(within(option).getByText('newChat.modelSelector.upstreamApplication.badge')
+        .closest('[data-payment-required-badge]')).not.toBeNull();
+      expect(within(option).queryByText('newChat.modelSelector.paymentRequired.badge')).toBeNull();
+      await act(async () => {
+        fireEvent.click(option);
+      });
+      const dialog = screen.getByRole('alertdialog');
+      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.title')).toBeTruthy();
+      const buttons = within(dialog).getAllByRole('button').map((button) => button.textContent);
+      expect(buttons).toEqual(applyUrl
+        ? ['newChat.modelSelector.upstreamApplication.dismiss', 'newChat.modelSelector.upstreamApplication.action']
+        : ['newChat.modelSelector.upstreamApplication.dismiss']);
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', {
+          name: applyUrl
+            ? 'newChat.modelSelector.upstreamApplication.action'
+            : 'newChat.modelSelector.upstreamApplication.dismiss',
+        }));
+      });
+      expect(openExternal.mock.calls).toEqual(applyUrl ? [[applyUrl]] : []);
+      expect(window.location.hash).toBe('#/model-selector');
+      expect(onModelChange).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      window.history.replaceState(window.history.state, '', originalHref);
+    }
+  },
+);

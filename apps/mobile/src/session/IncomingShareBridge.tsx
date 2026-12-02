@@ -1,3 +1,4 @@
+import { resolveResumeSource } from './mobileSessionResume';
 import { useEffect, useRef } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
 import { useRouter, useSegments } from 'expo-router';
@@ -5,23 +6,24 @@ import { useRouter, useSegments } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
+  currentIncomingShareBatch,
   receiveIncomingShare,
   useIncomingShareBatch,
   watchIncomingShareAccount,
 } from '@/session/incomingShare';
 
 /**
- * 根级 Share Extension 桥：未登录时先保留 App Group payload；登录、路由都就绪后
- * 再选择任务或伙伴。目标编辑器领取成功后才清除原生 payload。
+ * 根级系统分享桥（iOS Share Extension / Android 分享入口）：未登录时先保留原生槽位；
+ * 登录、路由都就绪后再选择任务或伙伴。目标编辑器领取成功后才清除原生 payload。
  */
 export function IncomingShareBridge() {
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
   const batch = useIncomingShareBatch();
-  const presentedBatchId = useRef<string | null>(null);
+  const presentedBatchIds = useRef(new Set<string>());
   useEffect(() => {
-    if (Platform.OS !== 'ios') return;
+    if (Platform.OS !== 'ios' && Platform.OS !== 'android') { resolveResumeSource('share', false); return; }
     let active = true;
     const initialOwner = getMobileAuthOwner();
     let stopWatchingAccount: (() => void) | undefined;
@@ -46,8 +48,11 @@ export function IncomingShareBridge() {
                 await cleanupExpiredIncomingShares();
               } catch { /* Older binaries may not expose the shared container. */ }
               if (!active) return;
-              try { await receiveIncomingShare(sharing); }
-              catch { /* Preserve the native inbox for the next foreground/retry. */ }
+              const owner = getMobileAuthOwner();
+              try {
+                await receiveIncomingShare(sharing);
+                if (active && owner.accountKey && owner === getMobileAuthOwner()) resolveResumeSource('share', !!currentIncomingShareBatch());
+              } catch { if (active) resolveResumeSource('share', true); }
             }
           } finally { refreshing = false; }
         })();
@@ -66,7 +71,7 @@ export function IncomingShareBridge() {
       // waits on the shared preferences, and being suspended with that lock held ends the
       // process (0xdead10cc). The 'active' listener above picks the inbox up on first foreground.
       if (AppState.currentState !== 'background') refresh();
-    }).catch(() => undefined);
+    }).catch(() => { if (active) resolveResumeSource('share', true); });
     return () => {
       active = false;
       stopWatchingAccount?.();
@@ -76,25 +81,26 @@ export function IncomingShareBridge() {
 
   useEffect(() => {
     if (!batch) {
-      presentedBatchId.current = null;
+      presentedBatchIds.current.clear();
       return;
     }
+    resolveResumeSource('share', true);
     if (
       !auth.initialized
       || !auth.isAuthenticated
       || segments[0] === '(auth)'
       || !!batch.destination
-      || presentedBatchId.current === batch.id
+      || presentedBatchIds.current.has(batch.id)
     ) {
       return;
     }
     if (segments.join('/') === 'incoming-share') {
-      presentedBatchId.current = batch.id;
+      presentedBatchIds.current.add(batch.id);
       return;
     }
     // A storage error leaves the batch pending. Let the user leave the error
     // screen and return to retry instead of repeatedly forcing it back open.
-    presentedBatchId.current = batch.id;
+    presentedBatchIds.current.add(batch.id);
     router.navigate('/incoming-share');
   }, [auth.initialized, auth.isAuthenticated, batch, router, segments]);
 

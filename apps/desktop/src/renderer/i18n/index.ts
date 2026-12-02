@@ -22,8 +22,10 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import enCommon from './locales/en/common.json';
 import enAiRename from './locales/en/aiRename.json';
 import { withCloudLoader, withEnglishCloudStrings } from './cloudStrings';
+import { getCrossLocaleString } from './crossLocale';
 import { GHOST_OFFICIAL_ID_PREFIX } from '../../shared/ghost';
-import { DEFAULT_LOCALE, type SupportedLocale } from '../../shared/locale';
+import { setForwardedRequestCopyTable, type ForwardedRequestCopy, type ForwardedRequestCopyTable } from '../../shared/forwardedRequest';
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type SupportedLocale } from '../../shared/locale';
 import { createLogger } from '../lib/logger';
 import { getEffectiveLocale, LOCALE_STORAGE_KEY, restoreStoredLocale } from '../lib/localePreference';
 
@@ -78,6 +80,10 @@ const LOCALE_LOADERS: Record<LazyLocale, Record<Namespace, () => Promise<JsonMod
   'pt-BR': {
     common: () => import('./locales/pt-BR/common.json'),
     aiRename: () => import('./locales/pt-BR/aiRename.json'),
+  },
+  'id': {
+    common: () => import('./locales/id/common.json'),
+    aiRename: () => import('./locales/id/aiRename.json'),
   },
   'zh-Hant-x-lzh': {
     common: () => import('./locales/zh-Hant-x-lzh/common.json'),
@@ -200,6 +206,27 @@ export const i18nReady: Promise<void> = (restoring ? restoring.then(initialize) 
   () => undefined,
   () => undefined,
 );
+
+const FORWARDED_REQUEST_COPY_FIELDS = ['sourcePresent', 'sourceMissing', 'userPrefix', 'agentPrefix'] as const;
+
+// Persisted hand-off receipts are compared byte-for-byte, so the shared formatter needs every
+// historical dialect, not just this window's catalog. The generated cross-locale table carries
+// those four strings (a few KB); loading 12 more catalogs here would undo the lazy bundles.
+function forwardedRequestCopyTable(): ForwardedRequestCopyTable {
+  const table = {} as ForwardedRequestCopyTable;
+  for (const locale of SUPPORTED_LOCALES) {
+    const copy = {} as ForwardedRequestCopy;
+    for (const field of FORWARDED_REQUEST_COPY_FIELDS) {
+      const value = getCrossLocaleString(locale, `forwardedRequest.${field}`);
+      if (value === undefined) throw new Error(`forwardedRequest.${field} missing in ${locale}`);
+      copy[field] = value;
+    }
+    table[locale] = copy;
+  }
+  return table;
+}
+
+setForwardedRequestCopyTable(forwardedRequestCopyTable());
 
 // 只记语言与 namespace，不记错误文本（其中可能带安装路径）。
 i18n.on('failedLoading', (lng: string, ns: string) => {
