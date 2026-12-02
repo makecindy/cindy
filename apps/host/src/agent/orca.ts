@@ -419,8 +419,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     await assertCurrent?.();
     await ports.input.closeRuntime(id);
   }
-  const queueTools: Pick<OrcaTeamServiceDeps, 'getSessionQueueSnapshot' | 'ensureWorkerQueueRestored' |
-    'removeQueuedMessage' | 'replaceQueuedMessage' | 'mergeQueuedMessages'> = {
+  const queueTools = {
     async getSessionQueueSnapshot(id) {
       const queue = coordinator();
       await queue.ensureQueueRestored(id);
@@ -449,7 +448,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     replaceQueuedMessage: (id, clientId, next, expected) =>
       (!expected || coordinator().hasQueuedItemWhere(id, item => item === expected)) && coordinator().replaceQueuedMessage(id, clientId, next),
     mergeQueuedMessages: (id, ids, build) => coordinator().mergeQueuedMessagesAtomically(id, ids, build).merged,
-  };
+  } satisfies Pick<OrcaTeamServiceDeps, 'getSessionQueueSnapshot' | 'ensureWorkerQueueRestored' |
+    'removeQueuedMessage' | 'replaceQueuedMessage' | 'mergeQueuedMessages'>;
   function workerDispatchResult(result: DispatchOrcaInterAgentMessageResult) {
     return result.ok ? { ...result, targetTitle: result.targetTitle ?? null,
       targetLastUserSendAt: result.targetLastUserSendAt ?? null } : result;

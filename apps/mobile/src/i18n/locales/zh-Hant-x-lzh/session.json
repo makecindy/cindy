@@ -325,6 +325,7 @@
     "nextAgentSwitch": "下則改用 {{agent}} · {{model}}",
     "nextModelSelection": "下則 · {{model}}",
     "createFailedTitle": "差事未能立",
+    "fileUploadFailed": "「{{name}}」未能上傳。{{reason}}",
     "createFailedDefault": "差事未能立。",
     "createFailedNotice": "差事未能立：{{message}}",
     "backToEdit": "歸而修之",
