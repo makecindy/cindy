@@ -105,6 +105,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   pendingIssueConfirm: null,
   pendingRenameSessionsConfirm: null,
   pendingGhostGrantConfirm: null,
+  pendingGhostGrantConfirmQueue: [],
   planViewerState: 'expanded',
   lastExpandedPlanViewerState: 'expanded',
   pendingQueue: [],
@@ -377,6 +378,17 @@ describe('isQueuePausedWithPending', () => {
 
   it('is false when the queue is paused but empty', () => {
     expect(isQueuePausedWithPending(state({ queuePaused: true, pendingQueue: [] }))).toBe(false);
+  });
+
+  it('is false when the paused queue contains only hidden entries', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: true,
+          pendingQueue: [queued('remote-exec-bg:job-1'), queued('question-reply:answered:q1')],
+        }),
+      ),
+    ).toBe(false);
   });
 
   it('is false when there are pending messages but the queue is not paused (it is draining)', () => {

@@ -4,7 +4,7 @@ import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
-import { extractToolResultDiagnostics, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from '../worker/opHandlers/pluginUsageTx.js';
 import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
@@ -20,7 +20,9 @@ import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL, ORCA_WORKER_
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { compactToolCardResult } from '../../../shared/toolResultPersistCap.js';
+import { compactToolCardResultWithProjection } from '../../../shared/toolResultPersistCap.js';
+import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn.js';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 
 import {
   createDbTransportError,
@@ -55,7 +57,9 @@ const saveMcpAppViewState = ${saveMcpAppViewState.toString()};
 const deleteDeletedSessionViewStates = ${deleteDeletedSessionViewStates.toString()};
 const sanitizeToolResultDiagnostics = ${sanitizeToolResultDiagnostics.toString()};
 const extractToolResultDiagnostics = ${extractToolResultDiagnostics.toString()};
-const compactToolCardResult = ${compactToolCardResult.toString()};
+const projectToolResultPresentation = ${projectToolResultPresentation.toString()};
+const compactToolCardResultWithProjection = ${compactToolCardResultWithProjection.toString()};
+const compactToolCardResult = (text, limit, diagnostics) => compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation);
 const createAutoReviewIntentProjection = ${createAutoReviewIntentProjection.toString()};
 const readAutoReviewProjection = ${readAutoReviewProjection.toString()};
 const batchAutoReviewProjection = ${batchAutoReviewProjection.toString()};
@@ -73,6 +77,34 @@ const recordMediaSpend = ${recordMediaSpend.toString()};
 const writeModelUsage = ${writeModelUsage.toString()};
 const recordPiUsage = ${recordPiUsage.toString()};
 const fastModeToStorage = ${fastModeToStorage.toString()};
+const UI_ACTION_TRIGGER_PREFIX = ${JSON.stringify(UI_ACTION_TRIGGER_PREFIX)};
+const ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX = ${JSON.stringify(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX)};
+function isEditableVisibleUserRow(row) {
+  if (!row || row.role !== 'user') return false;
+  if (typeof row.clientId === 'string' && row.clientId.startsWith(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX)) return false;
+  let content = row.content;
+  if (typeof content === 'string') {
+    if (content.startsWith(UI_ACTION_TRIGGER_PREFIX)) return false;
+    try { content = JSON.parse(content); } catch {}
+  }
+  if (typeof content === 'string' && content.startsWith(UI_ACTION_TRIGGER_PREFIX)) return false;
+  if (content && typeof content === 'object' && !Array.isArray(content) && typeof content.text === 'string' && content.text.startsWith(UI_ACTION_TRIGGER_PREFIX)) return false;
+  let meta = row.agentMeta;
+  if (typeof meta === 'string' && meta.trimStart().startsWith('{')) {
+    try { meta = JSON.parse(meta); } catch { meta = null; }
+  }
+  if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+    if (meta.autoResume === true) return false;
+    const parent =
+      (typeof meta.parentToolUseId === 'string' && meta.parentToolUseId) ||
+      (typeof meta.parentUuid === 'string' && meta.parentUuid) ||
+      null;
+    if (parent && (/^(?:(?:toolu|call)[_-]|chatcmpl-tool-)/iu.test(parent.trim()) || /^[A-Za-z][A-Za-z0-9_-]*_x*\d+(?:_dup\d+)?$/u.test(parent.trim()))) {
+      return false;
+    }
+  }
+  return true;
+}
 // 旧版 inline worker fallback。默认运行时走 .vite/build/dbWorker.js；
 // 这段只作为打包路径回滚口保留，后续验证 macOS / Windows packaged 后删除。
 const { parentPort, workerData } = require('node:worker_threads');
@@ -1815,13 +1847,22 @@ function rewindCommit(readyDb, args) {
       }
     : null;
   const rows = readyDb.prepare(
-    'SELECT id, client_id, role, created_at, agent_meta, tool_use_id FROM messages WHERE session_id = ? AND rewind_at IS NULL',
+    'SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id FROM messages WHERE session_id = ? AND rewind_at IS NULL',
   ).all(sessionId);
   // edit-last-message 原子守卫(与 worker/opHandlers/tx.ts 镜像同步):软删同一
   // 临界区内断言 target 之后没有更新的可见 user 消息,命中 → 抛错,软删不发生。
   if (requireLatestUser) {
     for (const row of rows) {
-      if (row.role !== 'user') continue;
+      if (
+        !isEditableVisibleUserRow({
+          role: row.role,
+          clientId: row.client_id,
+          content: row.content,
+          agentMeta: row.agent_meta,
+        })
+      ) {
+        continue;
+      }
       const rowCreatedAt = Number(row.created_at);
       const isNewer =
         rowCreatedAt > targetCreatedAt ||
@@ -2655,6 +2696,7 @@ function elapsedMs(from: number, to: number): number {
 
 interface QueuedRpc {
   replan?: ReplanRpcLimit;
+  preSend?: () => void;
   enqueuedAt: number;
   req: RpcRequest;
   transferList: unknown[];
@@ -2757,7 +2799,7 @@ export class WorkerThreadTransport implements DbTransport {
     this.worker = this.spawnWorker();
   }
 
-  send<R = unknown>(op: string, args?: unknown, transferList?: unknown[]): Promise<R> {
+  send<R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void): Promise<R> {
     if (this.closed || this.closing) {
       return Promise.reject(
         createDbTransportError(DB_TRANSPORT_NOT_SENT, 'db worker transport is closed'),
@@ -2773,6 +2815,7 @@ export class WorkerThreadTransport implements DbTransport {
     return new Promise<R>((resolve, reject) => {
       const queued: QueuedRpc = {
         replan,
+        preSend,
         enqueuedAt: performance.timeOrigin + performance.now(),
         req,
         transferList: transferList ?? [],
@@ -2929,6 +2972,12 @@ export class WorkerThreadTransport implements DbTransport {
   private dispatch(item: QueuedRpc): void {
     const { id, op } = item.req;
     if (item.queueTimeout) clearTimeout(item.queueTimeout);
+    try {
+      item.preSend?.();
+    } catch (error) {
+      item.reject(toError(error));
+      return;
+    }
     if (item.replan) {
       const { scheduleId, limit } = item.replan;
       const count = this.replanCounts.get(scheduleId) ?? 0;

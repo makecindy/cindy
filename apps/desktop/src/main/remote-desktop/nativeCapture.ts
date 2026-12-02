@@ -217,7 +217,7 @@ export class NativeDesktopCapture {
     return !!this.excludedWindows && this.confirmedExclusion === this.excludedWindows;
   }
   async preparePrivacy(display: string, settings?: RemoteDesktopVideoSettings): Promise<void> {
-    if (process.platform !== 'darwin') return;
+    if (process.platform !== 'darwin' && !(process.platform === 'linux' && isX11Desktop())) return;
     this.stop();
     const frame = await this.frame(display, true, settings);
     if (!frame || !this.privacyReady) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');

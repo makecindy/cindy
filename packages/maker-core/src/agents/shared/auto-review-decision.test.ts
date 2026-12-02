@@ -967,6 +967,15 @@ describe('Host-stamped references the current message points at', () => {
     // A delegated continuation of the same turn keeps them.
     expect(appendAutoReviewUserIntent(intent, 'Lead continuation', { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }))
       .toEqual(intent);
+    // Restored Host history passed via AUTO_REVIEW_USER_INTENT also keeps current turn references.
+    expect(appendAutoReviewUserIntent(undefined, content, {
+      [AUTO_REVIEW_USER_INTENT]: { earlierUserMessages: ['请帮我给 Ricky 发飞书'], currentUserMessage: '发吧' },
+      [MAIN_OWNED_SEND_CONTEXT]: { origin, rawChannelText: '发吧', autoReviewReferences: references },
+    })).toEqual({
+      earlierUserMessages: ['请帮我给 Ricky 发飞书'],
+      currentUserMessage: '发吧',
+      currentUserReferences: references,
+    });
   });
 
   it('keeps unreferenced intents byte-identical and ignores string-keyed imitations', () => {

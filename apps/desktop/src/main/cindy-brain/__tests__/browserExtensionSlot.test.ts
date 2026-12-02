@@ -697,7 +697,7 @@ describe('browserExtensionSlot · 管子上行', () => {
     let now = 1_000_000;
     let finishRetry: () => void = () => undefined;
     let installs = 0;
-    const { slot, settle, ghosts } = await makeSlot({
+    const { slot, ghosts } = await makeSlot({
       now: () => now,
       createNativeBinding: () => ({
         token: 'f'.repeat(64),
@@ -720,7 +720,11 @@ describe('browserExtensionSlot · 管子上行', () => {
       }),
     });
     slot.reconcile(ghosts);
-    await settle();
+    // CI run 46753252784: policy I/O or the first install can outlast settle's 25 ms.
+    // Status waits for startup and nativeInstallFinished to establish the retry deadline.
+    expect(await slot.handleRequest('_root__my-browser', { kind: 'status' }))
+      .toMatchObject({ ok: true, nativeBinding: 'unavailable', nativeBindingReason: 'EBUSY' });
+    expect(installs).toBe(1);
     now += 5_000;
     const pending = slot.handleRequest('_root__my-browser', { kind: 'status' });
     await vi.waitFor(() => expect(installs).toBe(2));

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
 import { CountBadge } from '@/components/ui/badge';
 import { TEAMMATE_AVATAR, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
@@ -52,7 +52,7 @@ export function TeammateRowStatus({ status, groupUnread, mentioned = false, inli
 
 export function TeammateRunningPreview({ children }: { children: ReactNode }) {
   return <span data-teammate-running-preview className="flex min-w-0 flex-1 items-center gap-1 text-12 leading-4 text-[var(--status-bar-accent)]">
-    <span aria-hidden className="session-status-breathing inline-flex shrink-0"><Sparkles size={11} /></span>
+    <span aria-hidden className="session-status-breathing inline-flex shrink-0"><RunningSparkle size={11} /></span>
     <span className="min-w-0 flex-1 truncate">{children}</span>
   </span>;
 }

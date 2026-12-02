@@ -1,14 +1,31 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import {
   assertMobileImageSize,
   buildMobileImageAttachmentCandidate,
+  convertMobileImageToJpegNative,
   needsJpegConversion,
 } from '@/session/mobileImageAttachment';
+import { MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE } from '@/session/mobileImagePreprocess';
+import { createMobileLocalAttachmentUploadController } from '@/session/mobileLocalAttachmentUpload';
+import type { RemoteSerializedAttachment } from '@/session/types';
+
+const manipulatorMock = vi.hoisted(() => ({
+  manipulate: vi.fn(),
+}));
+
+vi.mock('expo-image-manipulator', () => ({
+  ImageManipulator: { manipulate: manipulatorMock.manipulate },
+  SaveFormat: { JPEG: 'jpeg' },
+}));
 
 // 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
+});
+
+beforeEach(() => {
+  manipulatorMock.manipulate.mockReset();
 });
 
 describe('mobileImageAttachment', () => {
@@ -83,6 +100,7 @@ describe('buildMobileImageAttachmentCandidate · HEIC / HEIF 归一(#3889)', () 
       mimeType: 'image/jpeg',
       // 转码后 size 必须归 0:管线据此 stat 真实大小,否则沿用原 HEIC 字节数会撞大小校验。
       size: 0,
+      skipPreprocess: true,
     });
     expect(convertToJpeg).toHaveBeenCalledWith('file:///tmp/IMG_0001.HEIF');
   });
@@ -99,7 +117,124 @@ describe('buildMobileImageAttachmentCandidate · HEIC / HEIF 归一(#3889)', () 
       name: 'screenshot.jpg',
       mimeType: 'image/jpeg',
       size: 0,
+      skipPreprocess: true,
     });
+  });
+
+  it.each([
+    ['横图超长边按 width 缩边', 4032, 3024, { width: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE }],
+    ['竖图超长边按 height 缩边', 1179, 2556, { height: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE }],
+    ['方图超长边按 width 缩边', 3000, 3000, { width: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE }],
+  ] as const)('大尺寸 HEIC 一次转码并缩边(%s), 跳过 preprocess 避免二次有损压缩', async (_label, width, height, expectedResize) => {
+    const convertToJpeg = vi.fn().mockResolvedValue('file:///tmp/resized.jpg');
+    const candidate = buildMobileImageAttachmentCandidate({
+      uri: 'file:///tmp/IMG_4032.HEIC',
+      fileName: 'IMG_4032.HEIC',
+      fileSize: 4_200_000,
+      mimeType: 'image/heic',
+      width,
+      height,
+    }, 0, { convertToJpeg });
+    await expect(candidate.resolve!()).resolves.toEqual({
+      uri: 'file:///tmp/resized.jpg',
+      name: 'IMG_4032.jpg',
+      mimeType: 'image/jpeg',
+      size: 0,
+      skipPreprocess: true,
+    });
+    expect(convertToJpeg).toHaveBeenCalledWith('file:///tmp/IMG_4032.HEIC', { resize: expectedResize });
+  });
+
+  it.each([
+    ['未超长边', 1600, 1200],
+    ['恰好等于长边上限', MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE, 1536],
+    ['尺寸未知', null, null],
+  ] as const)('无需缩边的 HEIC(%s)不传 resize(避免放大), 仍跳过二次重编码', async (_label, width, height) => {
+    const convertToJpeg = vi.fn().mockResolvedValue('file:///tmp/small.jpg');
+    const candidate = buildMobileImageAttachmentCandidate({
+      uri: 'file:///tmp/IMG_SMALL.HEIC',
+      fileName: 'IMG_SMALL.HEIC',
+      mimeType: 'image/heic',
+      width,
+      height,
+    }, 0, { convertToJpeg });
+    await expect(candidate.resolve!()).resolves.toMatchObject({
+      uri: 'file:///tmp/small.jpg',
+      skipPreprocess: true,
+    });
+    expect(convertToJpeg).toHaveBeenCalledWith('file:///tmp/IMG_SMALL.HEIC');
+  });
+
+  it('经上传控制器流转时, 超长边 HEIC 只走一次转码缩边, 不再触发 preprocess', async () => {
+    const convertToJpeg = vi.fn().mockResolvedValue('file:///tmp/single-pass.jpg');
+    const preprocess = vi.fn();
+    const upload = vi.fn(async (candidate: { name: string; size: number; mimeType?: string }, fileUri: string) => ({
+      id: 'att-1',
+      name: candidate.name,
+      path: fileUri,
+      ext: '.jpg',
+      size: candidate.size,
+      category: 'image',
+      mimeType: candidate.mimeType ?? 'image/jpeg',
+    } as RemoteSerializedAttachment));
+    const controller = createMobileLocalAttachmentUploadController({
+      preprocess,
+      statSize: async () => 520_000,
+      assertSize: () => {},
+      upload,
+      discard: vi.fn(),
+      onPendingChange: vi.fn(),
+      onUploaded: vi.fn(),
+      onFailed: vi.fn(),
+    });
+    const candidate = buildMobileImageAttachmentCandidate({
+      uri: 'file:///tmp/IMG_12MP.HEIC',
+      fileName: 'IMG_12MP.HEIC',
+      fileSize: 3_500_000,
+      mimeType: 'image/heic',
+      width: 4032,
+      height: 3024,
+    }, 0, { convertToJpeg });
+    controller.enqueue([{ kind: 'image', ...candidate }], { token: 'token' });
+    await expect(controller.waitForIdle()).resolves.toEqual({ failedCount: 0 });
+    expect(convertToJpeg).toHaveBeenCalledOnce();
+    expect(convertToJpeg).toHaveBeenCalledWith('file:///tmp/IMG_12MP.HEIC', {
+      resize: { width: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE },
+    });
+    expect(preprocess).not.toHaveBeenCalled();
+    expect(upload).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'IMG_12MP.jpg', size: 520_000, mimeType: 'image/jpeg' }),
+      'file:///tmp/single-pass.jpg',
+      expect.anything(),
+    );
+    controller.dispose();
+  });
+
+  it('convertMobileImageToJpegNative 按需执行 resize 并始终释放原生纹理与上下文', async () => {
+    const makeHandle = () => {
+      const imageRelease = vi.fn();
+      const contextRelease = vi.fn();
+      const resize = vi.fn();
+      const saveAsync = vi.fn().mockResolvedValue({ uri: 'file:///tmp/out.jpg' });
+      const renderAsync = vi.fn().mockResolvedValue({ saveAsync, release: imageRelease });
+      manipulatorMock.manipulate.mockReturnValueOnce({ resize, renderAsync, release: contextRelease });
+      return { resize, saveAsync, imageRelease, contextRelease };
+    };
+
+    const withResize = makeHandle();
+    await expect(convertMobileImageToJpegNative('file:///tmp/a.heic', {
+      resize: { height: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE },
+    })).resolves.toBe('file:///tmp/out.jpg');
+    expect(withResize.resize).toHaveBeenCalledWith({ height: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE });
+    expect(withResize.saveAsync).toHaveBeenCalledWith({ compress: 0.9, format: 'jpeg' });
+    expect(withResize.imageRelease).toHaveBeenCalledOnce();
+    expect(withResize.contextRelease).toHaveBeenCalledOnce();
+
+    const withoutResize = makeHandle();
+    await expect(convertMobileImageToJpegNative('file:///tmp/b.heic')).resolves.toBe('file:///tmp/out.jpg');
+    expect(withoutResize.resize).not.toHaveBeenCalled();
+    expect(withoutResize.imageRelease).toHaveBeenCalledOnce();
+    expect(withoutResize.contextRelease).toHaveBeenCalledOnce();
   });
 
   it('未知扩展名(如 .tiff)同样归一;无扩展名但 MIME 为 jpeg 的 ph:// 资产不转', () => {

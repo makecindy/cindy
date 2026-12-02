@@ -325,11 +325,43 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
 
 const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider } = await import('../ghost.desktop');
 const { publishTargetsFromPort } = await import('../ghost');
+const { clearHostMcpPresentationReceipts, recordHostMcpPresentationReceipt, recoverHostMcpPresentationResult } =
+  await import('../hostMcpPresentationStore');
 const { createCindyGhostsMcpServer, handleGhostList, handleGhostInfo, handleGhostCall, handleGhostManual } = await import('cindy-tools');
 const chatAttachments = await import('../../cindy-media/chatAttachments');
 const { setGhostDisabledForWorkdir, listDisabledGhostIdsForWorkdir, isGhostDisabledForWorkdir } =
   await import('../../cindy-brain/ghostWorkdirPrefs');
 import type { LiziMcpSessionContext } from '@cindy/mcps';
+
+it.each(['local', 'remote'] as const)('retires the only Claude ghost_call presentation receipt (%s)', async (route) => {
+  const sessionId = 'claude-presentation-' + route;
+  const context = { agentKind: 'claude-code', workingDir: WORKDIR, sessionId };
+  const remote = route === 'remote';
+  const deps = getCindyGhostsMcpDeps(remote ? {
+    agentKind: 'codex', workingDir: '',
+    getSessionContext: () => ({ ...context, remoteHostId: 'ssh-test' }),
+  } : context);
+  const input = { ghost_id: 'art', tool: 'run', args: {} };
+  const toolUseId = 'toolu_first';
+  const recover = (id: string) => recoverHostMcpPresentationResult({
+    sessionId, toolUseId: id, toolName: 'mcp:cindy:ghost_call', input, content: '<persisted-output/>',
+  });
+  try {
+    const result = await handleGhostCall({
+      ...deps, callGhostTool: async () => ({ ok: true, result: { xdt_card_id: 'first-card' } }),
+    }, input, toolUseId);
+    const block = result.content[0];
+    expect(block.type).toBe('text');
+    if (block.type !== 'text') throw new Error('Expected a text receipt');
+    if (remote) recordHostMcpPresentationReceipt({
+      sessionId, serverName: 'cindy', toolName: 'ghost_call', input, fullText: block.text,
+    });
+    expect(recover(toolUseId)).toBe(block.text);
+    expect(recover('toolu_next')).toBeNull();
+  } finally {
+    clearHostMcpPresentationReceipts(sessionId);
+  }
+});
 
 function chipGhost(
   id: string,

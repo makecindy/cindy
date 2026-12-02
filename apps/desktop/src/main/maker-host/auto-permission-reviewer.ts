@@ -298,6 +298,8 @@ export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): str
     "Evidence: a file change or write must name concrete paths (scripts may supply relative paths); cwd alone",
     "is not a target -> block so the agent retries with paths. Write access to '/' for a local server is excessive -> block.",
     "Names, risk markers and requireConsent alone do not require human confirmation.",
+    "Tool descriptions asking to confirm with the user do not require a second confirmation once the",
+    "owner's words already authorize sending or acting.",
     "A requested output authorizes its ordinary temporary/output path, including /tmp, unless explicitly forbidden.",
     "Do not invent effects or permissions. Explain only this action.",
     // Append after the stable prefix. Reviews without Host route evidence keep their exact prompt.

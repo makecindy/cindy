@@ -10917,3 +10917,23 @@ describe('pooled Claude shared quota throttling and live-window retention', () =
     }
   });
 });
+
+// 测试价值：防止其余账号被暂停后，唯一启用账号仍因冷却被误判为多账号池而锁死（抛出 No subscription account is available）。
+// 生产入口 acquireSubscriptionAccount + readSubscriptionAccountBlocked；最小失败输入：2 账号池中 1 个 paused、唯一启用账号处于冷却；tier: unit。
+it('does not lock out the sole unpaused subscription account with cooling when siblings are paused', async () => {
+  h.pools.openai = {
+    strategy: 'expiring',
+    accounts: [{ ...account('default'), paused: true }, account('second')],
+  };
+  h.cooling = { openai: { second: { '': Date.now() + 60_000 } } };
+  expect(readSubscriptionAccountBlocked('openai', 'second', 'gpt-6')).toBe(false);
+  const solo = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(solo?.accountId).toBe('second');
+  solo?.release();
+
+  h.pools.openai.accounts[0]!.paused = false;
+  expect(readSubscriptionAccountBlocked('openai', 'second', 'gpt-6')).toBe(true);
+  const failover = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(failover?.accountId).toBe('default');
+  failover?.release();
+});

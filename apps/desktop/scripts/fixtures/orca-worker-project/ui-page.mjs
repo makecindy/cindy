@@ -7,6 +7,9 @@ export default {
   notCovered:
     'Full Worker creation popover, model/device selection, native folder dialog, filesystem discovery, IPC and actual worktree creation',
   cases: {
+    'worker-model-identity': { about: '360px: source logo, managed route star, remote signal, legacy fallback, plugin identity, status' },
+    'worker-model-identity-narrow': { about: '203px: source logo, identity, clipped model without hyphen splitting and four states' },
+
     'worker-information': {
       about: 'Worker identity, activity, unread, copy, and both list layouts at standard width',
     },
@@ -51,6 +54,10 @@ export default {
     await page.getByRole('button').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case.startsWith('worker-model-identity')) {
+      await checkModelIdentity(page, ui);
+      return;
+    }
     if (ui.case === 'worker-information-offline') {
       await checkUnavailableWorker(page, ui);
       return;
@@ -199,6 +206,74 @@ export default {
     await ui.capture('remembered-source-branch');
   },
 };
+
+// Real Worker toolbar/list/detail: source logo from the catalog must take precedence
+// over the provider's (different) brand, route and remote marks never stack, and a
+// missing source must keep the engine identity. Both menu entries use the same rows.
+async function checkModelIdentity(page, ui) {
+  const panel = page.getByTestId('identity-panel');
+  const t = key => ui.t(`orca.rolePill.${key}`);
+  const scroller = panel.getByTestId('worker-tabs-scroller');
+  const managed = scroller.getByRole('button', { name: /^researcher/ }).first();
+  await managed.locator('[data-route-source-mark]').waitFor();
+  assert.equal(await managed.locator('[data-remote-source-mark]').count(), 0);
+  await managed.hover();
+  const card = page.getByRole('dialog', { name: 'researcher', exact: true });
+  await card.getByText(await t('status.running')).waitFor();
+  await card.getByText('Codex', { exact: true }).waitFor();
+  assert.equal(await card.locator('[data-route-source-mark]').count(), 1);
+  await ui.capture('source-detail');
+  await page.keyboard.press('Escape');
+  await page.mouse.move(0, 0);
+  const layout = panel.getByRole('button', { name: await t('layoutMenuLabel') });
+  await layout.click();
+  const menuHeader = panel.getByText(await t('workersHeader'), { exact: true });
+  const menu = menuHeader.locator('../..');
+  const check = async () => {
+    const route = menu.getByRole('button', { name: /^researcher #researcher / });
+    const remote = menu.getByRole('button', { name: /^researcher #researcher-2 / });
+    const legacy = menu.getByRole('button', { name: /^Unknown source/ });
+    const normal = menu.getByRole('button', { name: /^普通来源/ });
+    const plugin = menu.getByRole('button', { name: /^Plugin worker/ });
+    await route.locator('[data-route-source-mark]').waitFor();
+    await remote.locator('[data-remote-source-mark]').waitFor();
+    assert.equal(await route.locator('[data-remote-source-mark]').count(), 0);
+    assert.equal(await remote.locator('[data-route-source-mark]').count(), 0);
+    const geometry = el => {
+      const logo = el.children[0].getBoundingClientRect();
+      const signal = el.children[1].getBoundingClientRect();
+      return { logo: [logo.width, logo.height], signal: [signal.width, signal.height],
+        right: signal.right - logo.right, top: signal.top - logo.top };
+    };
+    const reference = page.getByTestId('identity-remote-composer').locator('[data-remote-source-mark]');
+    await reference.waitFor();
+    const remoteGeometry = await remote.locator('[data-remote-source-mark]').evaluate(geometry);
+    const composerGeometry = await reference.evaluate(geometry);
+    for (const key of ['right', 'top']) assert.ok(closeTo(remoteGeometry[key], composerGeometry[key]));
+    assert.deepEqual(remoteGeometry.logo, composerGeometry.logo);
+    assert.deepEqual(remoteGeometry.signal, composerGeometry.signal);
+    assert.equal(await normal.locator('[data-route-source-mark],[data-remote-source-mark]').count(), 0);
+    assert.equal(await legacy.locator('[data-route-source-mark],[data-remote-source-mark]').count(), 0);
+    await plugin.getByRole('img', { name: 'Antigravity' }).waitFor();
+    await route.getByRole('img', { name: 'Codex' }).waitFor();
+    await normal.getByRole('img', { name: await t('errorBadgeAria') }).waitFor();
+    await legacy.getByRole('img', { name: await t('awaitingBadgeAria') }).waitFor();
+    await remote.getByRole('img', { name: await t('unread') }).waitFor();
+    const mark = route.locator('[data-route-source-mark] > svg').first();
+    const bounds = await mark.boundingBox();
+    assert.equal(bounds.width, 13);
+    assert.equal(bounds.height, 13);
+    assert.equal(await legacy.locator('[data-worker-model-name]').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap');
+  };
+  await check();
+  await ui.capture('source-tabs-menu');
+  await menu.getByRole('button', { name: await t('layoutDropdown') }).click();
+  const trigger = panel.getByRole('button', { name: /^researcher/ }).first();
+  await trigger.locator('[data-route-source-mark]').waitFor();
+  await trigger.click();
+  await check();
+  await ui.capture('source-dropdown-menu');
+}
 
 // UI regression. The previous error badge and blue dot occupied a different vertical slot
 // from unread. Exercise the actual row, tab and card, plus the trigger's urgent-only aggregation.
@@ -410,7 +485,7 @@ async function checkWorkerInformation(page, ui) {
     await card.getByText('#researcher-2').waitFor();
     await card.getByText('xd-litellm', { exact: true }).waitFor();
     const done = await t('status.done');
-    assert.equal((await card.getByText(done, { exact: true }).locator('..').textContent()).trim(), `Codex · ${done}`);
+    assert.equal((await card.getByText(done, { exact: true }).locator('..').textContent()).trim(), done);
     assert.equal(await card.getByRole('img', { name: unread }).textContent(), '');
     await assertDetailAlignment(card);
     await card.hover();
@@ -521,7 +596,7 @@ async function checkWorkerInformation(page, ui) {
     assert.equal(await running.getByText('#regression', { exact: true }).count(), 0);
     assert.equal(await running.locator('.session-status-breathing').count(), 1);
     const runningLine = running.getByText('Mac mini', { exact: true }).locator('..');
-    assert.match(await runningLine.textContent(), /Mac mini\s· gpt-6\.2-astra\s·\s/);
+    assert.match(await runningLine.textContent(), /Mac mini\s· gpt-6\.2-astra\s/);
     if (!narrow) assert.ok((await runningLine.boundingBox()).height < 20);
     const unreadRow = menu.getByRole('button', { name: /^researcher #researcher-2 / });
     await assertUnreadCentered(unreadRow, unread);
@@ -683,7 +758,7 @@ async function checkUnavailableWorker(page, ui) {
   const details = page.getByRole('dialog', { name: role, exact: true });
   const status = details.getByText(unavailable, { exact: true });
   await status.waitFor();
-  assert.equal((await status.locator('..').textContent()).trim(), `Codex · ${unavailable}`);
+  assert.equal((await status.locator('..').textContent()).trim(), unavailable);
   assert.equal(await details.getByText(running, { exact: true }).count(), 0);
   await details.getByText('Mac mini', { exact: true }).waitFor();
   assert.equal(await details.getByText(await t('modelLabel'), { exact: true }).count(), 0);

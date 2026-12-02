@@ -65,6 +65,7 @@
     "label": "Mentionner un ami",
     "avatarHint": "Mentionne cet ami à la fin du brouillon.",
     "allBots": "Tous les amis",
+    "groupBuddyTag": "Ami du groupe",
     "allBotsHint": "Amis uniquement"
   },
   "composer": {

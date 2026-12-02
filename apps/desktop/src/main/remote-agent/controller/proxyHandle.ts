@@ -370,6 +370,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let abortRequested = false;
   let activeTurn = state.turnRunning === true;
   let interruption = 0;
+  let lastCloseDiagnostic: { reason: string; runId?: string } | null = null;
 
   const hasActiveProductTurn = () => !abortRequested
     && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
@@ -751,6 +752,15 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     close: (opts?: AgentSessionTeardownOptions) => teardown('close', opts),
     detach: (opts?: AgentSessionTeardownOptions) => teardown('detach', opts),
     events: () => queue,
+    getCloseDiagnostics: () => ({
+      remote: true,
+      disposed,
+      teardownRequested,
+      abortRequested,
+      terminalEventDelivered,
+      remoteCloseReason: lastCloseDiagnostic?.reason ?? null,
+      remoteRunId: lastCloseDiagnostic?.runId ?? null,
+    }),
     getUsageSnapshot: () => (state.usage && typeof state.usage === 'object'
       ? state.usage as UsageSnapshot
       : { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
@@ -999,6 +1009,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     onClosed(reason, message, runId = deps.client?.runId) {
       if (disposed) return;
+      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}) };
       for (const projected of projection.flush()) queue.push(projected);
       // Preserve upstream close-vs-RPC ordering: the queued terminal owns this send.
       if (!teardownRequested && hasActiveProductTurn()) interruption += 1;

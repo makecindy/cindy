@@ -53,7 +53,75 @@
       "memory": "メモリ",
       "lastSeen": "最終オンライン",
       "deviceId": "デバイス ID"
-    }
+    },
+    "quickActionsSection": "クイック操作",
+    "infoSection": "デバイス情報",
+    "manageSection": "管理",
+    "liveStatus": {
+      "sectionTitle": "リアルタイム状態",
+      "refreshA11y": "リアルタイム状態を更新",
+      "loading": "状態を読み込み中…",
+      "updateRequired": "リアルタイム状態を見るには、このパソコンの Cindy をアップデートしてください。",
+      "unavailable": "現在リアルタイム状態を取得できません。",
+      "cpuLabel": "CPU",
+      "memoryLabel": "メモリ",
+      "diskLabel": "ディスク",
+      "cpuValue": "{{percent}}% · {{cores}}コア",
+      "cpuCoresOnly": "{{cores}}コア",
+      "memoryValue": "空き {{available}} / {{total}}",
+      "diskValue": "空き {{free}} / {{total}}",
+      "activeNow": "使用中",
+      "idleMinutes": "{{count}}分アイドル",
+      "idleHours": "{{count}}時間アイドル",
+      "onBattery": "バッテリー駆動",
+      "onBatteryShort": "バッテリー",
+      "pluggedIn": "電源接続中",
+      "noRunningTasks": "待機中",
+      "runningTasksCount": "{{count}}件実行中",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "メモリ空き {{size}}",
+      "compactDiskFree": "ディスク空き {{size}}",
+      "availableShort": "空き",
+      "freeShort": "空き",
+      "totalAndUsed": "合計 {{total}} · 使用率 {{percent}}%",
+      "totalOnly": "合計 {{total}}",
+      "coresMeta": "{{cores}}コア",
+      "loadMeta": "負荷 {{load}}",
+      "refreshShort": "更新"
+    },
+    "peerUpdate": {
+      "sectionTitle": "アップデート",
+      "checking": "アップデートを確認中…",
+      "availableTitle": "バージョン {{version}} が利用可能",
+      "currentVersion": "現在のバージョン {{version}}",
+      "action": "更新",
+      "actionA11y": "Cindy を {{version}} に更新",
+      "downloading": "{{version}} をダウンロード中…",
+      "relaunching": "{{version}} へ再起動中…",
+      "updatingShort": "更新中",
+      "updatingFooter": "再起動後に自動で再接続されます。この画面を離れても構いません。",
+      "upToDate": "最新バージョンです",
+      "recheckA11y": "アップデートを再確認",
+      "checkFailed": "アップデートを確認できませんでした。",
+      "listBadgeA11y": "{{name}} の Cindy を {{version}} に更新",
+      "confirm": {
+        "title": "「{{name}}」の Cindy を更新しますか？",
+        "description": "Cindy を {{from}} から {{to}} に更新し、対象のパソコンで再起動します。リモート接続は一時的に切断されます。",
+        "busyWarning": "実行中のタスクやバックグラウンド処理は再起動により中断されます。",
+        "linuxPermissionHint": "Linux の管理対象インストールでは、対象パソコンでシステムパスワードの入力が必要な場合があります。",
+        "windowsPermissionHint": "保護されたフォルダーにインストールされている場合、対象パソコンで権限の確認が必要な場合があります。",
+        "action": "今すぐ更新"
+      },
+      "feedback": {
+        "started": "「{{name}}」を {{version}} に更新しています",
+        "relaunching": "「{{name}}」は {{version}} への更新のため再起動中です",
+        "versionChanged": "「{{name}}」の利用可能なバージョンが変わりました。再度ご確認ください。",
+        "noUpdate": "「{{name}}」にインストール可能なアップデートはありません。",
+        "busy": "「{{name}}」では別のアップデートが進行中です。しばらくしてから再試行してください。",
+        "failed": "「{{name}}」の Cindy を更新できませんでした。"
+      }
+    },
+    "systemSection": "システムとバージョン"
   },
   "common": {
     "cancel": "キャンセル",
@@ -443,7 +511,8 @@
       "view": {
         "card": "カード",
         "text": "テキスト",
-        "list": "リスト"
+        "list": "リスト",
+        "avatars": "アバター"
       },
       "taskInfoHeading": "タスク情報",
       "taskInfo": {
@@ -521,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "受信トレイへ",
         "leaveInbox": "タスク一覧へ"
+      },
+      "sortByHeading": "並び替え",
+      "groupHint": {
+        "device": "最上位",
+        "dialogue": "プロジェクトのないセッション",
+        "automation": "自動化の実行"
+      },
+      "sortByHint": {
+        "priority": "要対応を先頭に",
+        "recency": "最近動いたものを先頭に",
+        "created": "新しく作成したものを先頭に"
+      },
+      "projectOrderHint": {
+        "custom": "プロジェクト行を長押しでドラッグ"
+      },
+      "filterSelectedHarnesses": "{{count}} 件選択",
+      "filterVendorPluginHeading": "プラグイン提供",
+      "hideHeading": "非表示",
+      "hideOptions": {
+        "automations": "自動化タスク",
+        "taskCreated": "他のタスクから作成されたタスク",
+        "teammates": "仲間のタスク"
+      },
+      "taskInfoSection": {
+        "identity": "セッションの目印",
+        "meta": "右側の情報 · 選択した順に表示"
       }
     },
     "search": {
@@ -571,6 +666,8 @@
       "saveA11y": "デバイス名を保存"
     },
     "renameSession": {
+      "aiAction": "AI で名前を変更",
+      "aiGenerate": "AI で生成",
       "title": "セッションの名前を変更",
       "placeholder": "セッションのタイトル",
       "savingA11y": "セッションのタイトルを保存中",
