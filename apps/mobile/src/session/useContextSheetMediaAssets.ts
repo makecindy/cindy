@@ -5,7 +5,7 @@ import { Linking, Platform } from 'react-native';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { i18n } from '@/i18n';
-import { MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE } from '@/session/mobileImagePreprocess';
+import { planMobileImageLongEdgeResize } from '@/session/mobileImagePreprocess';
 import { canBrowsePhotoLibraryDirectly } from '@/session/photoLibraryPolicy';
 
 /** Context 面板媒体列表的单个资产(展示 + 附加所需的最小字段)。 */
@@ -224,13 +224,8 @@ export async function resolveContextSheetMediaAssetForUpload(
     return { filename: asset.filename, uri, width, height };
   }
   const context = ImageManipulator.manipulate(uri);
-  const resolvedWidth = width ?? 0;
-  const resolvedHeight = height ?? 0;
-  if (Math.max(resolvedWidth, resolvedHeight) > MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE) {
-    context.resize(resolvedWidth >= resolvedHeight
-      ? { width: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE }
-      : { height: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE });
-  }
+  const resize = planMobileImageLongEdgeResize(width, height);
+  if (resize) context.resize(resize);
   // context / render 结果持有 native GPU 纹理,批量勾选多张 HEIC 时不显式 release
   // 会在 GC 之前持续占用纹理内存(与 mobileImagePreprocess 的 runManipulateNative 同模式)。
   const image = await context.renderAsync();

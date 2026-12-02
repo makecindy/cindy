@@ -18,7 +18,7 @@ import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelive
   mobileAgentNetNotificationScope, mutateMobileAgentNetNotificationRegistration, updateMobileAgentNetNotificationTrust,
   sendMobileAgentNetNotification } from './agentNetNotifications';
 import { installMobileAgentNetPush } from './agentNetPushRegistry';
-import { installMobileAgentNetMedia } from './agentNetMediaRegistry';
+import { installMobileAgentNetMedia, type MobileMediaPreparation } from './agentNetMediaRegistry';
 import { mobileAgentNetDiscovery } from './agentNetLan';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
@@ -32,6 +32,15 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 let current: { socket: AgentNetSocket; guard(): void } | null = null;
 let mobileWebRtc: ReturnType<typeof createMobileAgentNetWebRtc>;
 let openAttempt = 0;
+const pendingMediaDirectory = new Set<Promise<unknown>>();
+const mediaWaiters = new Set<() => void>();
+let refusedMediaAttempt: number | undefined;
+function notifyMediaWaiters(): void { for (const check of mediaWaiters) check(); }
+function trackMediaDirectory(work: Promise<unknown>): void {
+  pendingMediaDirectory.add(work);
+  const finish = () => { if (pendingMediaDirectory.delete(work)) notifyMediaWaiters(); };
+  void work.then(finish, finish);
+}
 function live(): AgentNetSocket | null {
   try { current?.guard(); return current?.socket ?? null; } catch { return null; }
 }
@@ -60,6 +69,8 @@ function refusalReason(error: unknown): string {
   return typeof status === 'number' ? 'HTTP_' + status : 'REFUSED';
 }
 function noteMobileIdentityRefused(reason: string): boolean {
+  refusedMediaAttempt = openAttempt;
+  notifyMediaWaiters();
   if (mobileAgentNetRequiresEncryption()) return false;
   return recordMobileAgentNetRefusal(reason);
 }
@@ -244,8 +255,52 @@ export function canUploadMobileAgentNetMedia(deviceId?: string): boolean {
   if (!certificate && socket?.knowsPeer(deviceId)) throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
   return !!certificate;
 }
+async function prepareMediaUpload({ deviceId, signal, assertCurrent }: MobileMediaPreparation): Promise<() => void> {
+  const owner = getMobileAuthOwner(), route = getSelfHostedRelayRouteGeneration(), preferences = getMobileAgentNetPreferences();
+  const refusal = refusedMediaAttempt;
+  let preferencesLoaded = preferences.ready;
+  let attempt: number | undefined;
+  const guard = () => {
+    assertCurrent?.();
+    if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
+    const settings = getMobileAgentNetPreferences();
+    // The first successful read publishes exactly once. Any later preference change invalidates this upload.
+    const expectedGeneration = preferences.generation + (!preferences.ready && settings.ready ? 1 : 0);
+    if (!isMobileAuthOwnerCurrent(owner) || route !== getSelfHostedRelayRouteGeneration()
+      || settings.generation !== expectedGeneration || (attempt !== undefined && attempt !== openAttempt)) throw new Error('AGENT_NET_OWNER_CHANGED');
+    if (deviceId && !isScopedPeer(deviceId) && (refusal !== refusedMediaAttempt ||
+      (refusedMediaAttempt === openAttempt && mobileAgentNetRequiresEncryption()))) throw new Error('AGENT_NET_IDENTITY_REFUSED');
+  };
+  const ready = () => {
+    guard();
+    if (!preferencesLoaded) return false;
+    if (!deviceId || isScopedPeer(deviceId) || !isMobileAgentNetActive() || !pendingMediaDirectory.size
+      || live()?.certificateFor(deviceId)) return true;
+    attempt = openAttempt;
+    return false;
+  };
+  if (!ready()) {
+    let timer: ReturnType<typeof setTimeout> | undefined, check!: () => void;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        check = () => { try { if (ready()) resolve(); } catch (error) { reject(error); } };
+        mediaWaiters.add(check);
+        signal?.addEventListener('abort', check, { once: true });
+        timer = setTimeout(resolve, 3_000);
+        if (!preferencesLoaded) void waitForMobileAgentNetPreferences().then(() => { preferencesLoaded = true; check(); }, reject);
+      });
+    } finally {
+      mediaWaiters.delete(check);
+      signal?.removeEventListener('abort', check);
+      clearTimeout(timer);
+    }
+    guard();
+    if (!getMobileAgentNetPreferences().ready) throw new Error('AGENT_NET_PREFERENCES_UNREADABLE');
+  }
+  return guard;
+}
 installMobileAgentNetMedia({
-  prepare: waitForMobileAgentNetPreferences,
+  prepare: prepareMediaUpload,
   available: canUploadMobileAgentNetMedia,
   requiresEncryption: mobileAgentNetRequiresEncryption,
   async upload(options) {
@@ -272,9 +327,11 @@ export function stopMobileAgentNetRuntime(): void {
   openAttempt++;
   mobileWebRtc?.dispose();
   mobileWebRtc = undefined;
+  pendingMediaDirectory.clear();
   clearMobileAgentNetRefusal();
   const previous = current; current = null;
   previous?.socket.close();
+  notifyMediaWaiters();
   peerConnectedAt.clear();
   rememberedDirect.clear();
   lastKnownLocalIp = null;
@@ -290,11 +347,18 @@ installMobileAgentNetPush({ selected: isMobileAgentNetActive, clear: clearMobile
   refreshPreferences: refreshMobileAgentNetNotificationPreferences,
   scope: mobileAgentNetNotificationScope, mutate: mutateMobileAgentNetNotificationRegistration });
 
-export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollmentOptions): Promise<AgentNetSocket | null> {
-  if (!isMobileAgentNetActive()) return null;
+export function openMobileAgentNetSocket(options: MobileAgentNetEnrollmentOptions): Promise<AgentNetSocket | null> {
+  if (!isMobileAgentNetActive()) return Promise.resolve(null);
   const attempt = ++openAttempt;
   mobileWebRtc?.dispose();
   mobileWebRtc = undefined;
+  pendingMediaDirectory.clear();
+  const work = openSocket(options, attempt);
+  trackMediaDirectory(work);
+  notifyMediaWaiters();
+  return work;
+}
+async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: number): Promise<AgentNetSocket> {
   const owner = getMobileAuthOwner(), route = getSelfHostedRelayRouteGeneration();
   const preferences = getMobileAgentNetPreferences();
   const scopeCurrent = () => attempt === openAttempt && isMobileAuthOwnerCurrent(owner)
@@ -371,6 +435,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
   } catch (error) {
     guard();
     if (official && mobileAgentNetRequiresEncryption() && isRevocation(error)) {
+      noteMobileIdentityRefused(refusalReason(error));
       throw new DeviceLinkRegistrationRemovedError();
     }
     if (official && isRevocation(error)) turnOffMobileAgentNetAfterRemoval();
@@ -399,7 +464,10 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
   // 「仅使用加密连接」 there is nothing to fall back to: the same "removed" (with 「重新加入」) as a revoked identity, as the Desktop.
   if (official && membership.lists(options.deviceId) === false) {
     void engine.destroy().catch(() => undefined);
-    if (mobileAgentNetRequiresEncryption()) throw new DeviceLinkRegistrationRemovedError();
+    if (mobileAgentNetRequiresEncryption()) {
+      noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST');
+      throw new DeviceLinkRegistrationRemovedError();
+    }
     turnOffMobileAgentNetAfterRemoval();
     if (noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST')) throw new Error('AGENT_NET_IDENTITY_REFUSED');
     throw new DeviceLinkRegistrationRemovedError();
@@ -442,6 +510,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
           openingDirectory = devices.map(view => ({ deviceId: view.certificate.deviceId, online: view.online }));
           if (current?.guard === guard) membership.noteDirectory(openingDirectory);
         }
+        if (current?.guard === guard) notifyMediaWaiters();
       },
       onPathChanged: (deviceId, path) => {
         if (attempt !== openAttempt) return;
@@ -541,6 +610,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
       membership.noteDirectory(openingDirectory);
     }
     if (preferences.enabled && sessionConfig) socket.useSessions(sessionConfig);
+    if (socket.whenInitialRelaySettled) trackMediaDirectory(socket.whenInitialRelaySettled());
     let renewal: ReturnType<typeof setTimeout> | undefined, renewing = false;
     const schedule = (retry = false) => {
       if (renewal) clearTimeout(renewal);
@@ -561,14 +631,18 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
       finally { renewing = false; }
     };
     const foreground = AppState.addEventListener('change', state => { if (state === 'active') {
-      void renew(); void socket.refreshDirectory().catch(() => undefined);
+      void renew();
+      if (current?.socket === socket && scopeCurrent()) trackMediaDirectory(socket.refreshDirectory());
     } });
     schedule();
     socket.once('close', () => {
       rtc?.dispose();
       if (mobileWebRtc === rtc) mobileWebRtc = undefined;
       if (renewal) clearTimeout(renewal); foreground.remove();
-      if (current?.socket === socket) { current = null; peerConnectedAt.clear(); }
+      if (current?.socket === socket) {
+        current = null; peerConnectedAt.clear();
+        if (attempt === openAttempt) { pendingMediaDirectory.clear(); notifyMediaWaiters(); }
+      }
     });
     if ((!mobileAgentNetRequiresEncryption() || official) && typeof identity.api.directory === 'function') {
       // On React Native / server.ts `!active(principal)` (`socket.destroy()`), a revoked identity fails the WS upgrade as a
@@ -591,7 +665,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
     rtc?.dispose();
     if (mobileWebRtc === rtc) mobileWebRtc = undefined;
     await engine.destroy();
-    if (isMobileIdentityRefusal(error)) noteMobileIdentityRefused(refusalReason(error));
+    if (scopeCurrent() && isMobileIdentityRefusal(error)) noteMobileIdentityRefused(refusalReason(error));
     throw error;
   }
 }
