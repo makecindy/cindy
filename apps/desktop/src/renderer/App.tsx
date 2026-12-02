@@ -76,6 +76,7 @@ import {
 import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSettings';
 import {
   getDraft,
+  getDraftForOwnerPreferenceSync,
   applyPluginEngineDraftRoute,
   subscribeDraft,
   setEffortForModel,
@@ -167,12 +168,15 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   // 多 renderer 的模块内存彼此独立；跨窗口通知必须从共享持久快照同步，避免旧窗口把
   // 自己的 model / workingDir 等完整旧草稿覆盖进 main 缓存。
   const owner = getDataOwnerGeneration();
+  const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);
+  if (!draft) return;
   const built = buildNewMakerDraftMirrorPayload({
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
+    draft,
     appDefaultModelRequestId,
   });
   if (!built) return;
-  const { draft, payload } = built;
+  const { payload } = built;
   const cc = draft.lastByVendor.cc;
   window.electronAPI.syncDesktopCcPrefs({
     model: cc.model,

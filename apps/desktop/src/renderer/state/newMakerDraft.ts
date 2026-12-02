@@ -1198,8 +1198,11 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
       'agentDeviceId' in normalizedPatch && next.remoteModelChoice?.deviceId !== next.agentDeviceId) {
     delete next.remoteModelChoice;
   }
-  if ('remoteModelChoice' in normalizedPatch && next.remoteModelChoice && !next.localBuiltinVendor) {
-    next.localBuiltinVendor = normalizeLocalBuiltinVendor(persistedDraftVendor(activeDataOwnerId, currentDraft.vendor));
+  if ('remoteModelChoice' in normalizedPatch && next.remoteModelChoice) {
+    if (!next.localBuiltinVendor) {
+      next.localBuiltinVendor = normalizeLocalBuiltinVendor(persistedDraftVendor(activeDataOwnerId, currentDraft.vendor));
+    }
+    next.vendor = next.remoteModelChoice.vendor;
   }
   if ('vendor' in normalizedPatch && !next.remoteModelChoice && !next.agentDeviceId && !next.deviceLinkDeviceId) {
     next.localBuiltinVendor = normalizeLocalBuiltinVendor(next.vendor);

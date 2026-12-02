@@ -2447,6 +2447,88 @@ describe('Bot default model write-through', () => {
     expect(reloadedDraft.getDraft().vendor).toBe('codex');
     expect(reloadedDraft.readAppDefaultModelRoute(reloadedDraft.getDraft())).toEqual(expectedLocalCodex);
   });
+
+  // 依据：PR #14634 第三轮复审 P1 回归（模型面板跨引擎选远程模型：先 patchDraft 写远程选择再 switchVendor，不得因 vendor 不匹配在 rebase 时丢掉远程目标或改写本机回退）。
+  // 覆盖缺口：此前仅测试草稿 setter（applyAppDefaultModelSelection），未覆盖模型面板 patchDraft → switchVendor 写入顺序与落盘重读。
+  // 最小失败输入（unit）：本机默认 Codex，按模型面板顺序 patchDraft({ agentDeviceId, remoteModelChoice(cc) }) 后 switchVendor('cc')，校验内存、持久化与主进程镜像。
+  it('preserves remote target and local Codex fallback across model-picker cross-engine patchDraft + switchVendor sequence', async () => {
+    const { store } = await setup();
+    const providerMemory = await import('@/state/providerModelMemory');
+    const deviceMemory = await import('@/state/agentDeviceModelMemory');
+    const mirror = await import('@/state/appDefaultModelMirror');
+    const cache = await import('../../main/maker-host/newMakerDefaultsCache');
+
+    providerMemory.setProviderModelMemoryOwner('bot-owner');
+    deviceMemory.setAgentDeviceModelMemoryOwner('bot-owner');
+    store.patchVendorPrefs('cc', { model: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'medium' });
+    store.patchVendorPrefs('codex', { model: 'luna', providerId: 'openai', effort: 'high' });
+    store.switchVendor('codex');
+
+    const expectedLocalCodex = {
+      harness: 'codex' as const,
+      providerId: 'openai',
+      model: 'luna',
+      effort: 'high',
+      fastMode: false,
+    };
+    const expectedRemoteClaude = {
+      harness: 'claude' as const,
+      providerId: 'anthropic',
+      model: 'claude-opus-4-7',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'imac-1',
+    };
+
+    // Exact write order of NewMakerDraftRoute.handleUnifiedModelSelect for a cross-engine remote model choice.
+    store.patchDraft({
+      agentDeviceId: 'imac-1',
+      agentDeviceName: 'Studio Mac',
+      remoteModelChoice: {
+        deviceId: 'imac-1',
+        deviceName: 'Studio Mac',
+        vendor: 'cc',
+        model: 'claude-opus-4-7',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    store.switchVendor('cc', { userSelected: true });
+
+    expect(store.getDraft()).toMatchObject({
+      vendor: 'cc',
+      localBuiltinVendor: 'codex',
+      agentDeviceId: 'imac-1',
+      agentDeviceName: 'Studio Mac',
+      remoteModelChoice: {
+        deviceId: 'imac-1',
+        vendor: 'cc',
+        model: 'claude-opus-4-7',
+        providerId: 'anthropic',
+      },
+    });
+
+    const ownerStamp = { dataOwnerId: 'bot-owner', ownerGeneration: 8 };
+    const ownerScope = 'owner:bot-owner';
+    const mirrored = mirror.buildNewMakerDraftMirrorPayload({ ownerStamp });
+    expect(mirrored).not.toBeNull();
+    cache.syncNewMakerDraftCache(mirrored!.payload, ownerStamp, ownerScope, false);
+    expect(cache.getSelectedNewMakerRoute(ownerScope)).toEqual(expectedLocalCodex);
+    expect(cache.getSelectedAppDefaultRoute(ownerScope)).toEqual(expectedRemoteClaude);
+
+    // Persisted localStorage state survives restart with both remote target and local Codex fallback intact.
+    const reloaded = await reloadModule();
+    reloaded.setNewMakerDraftOwner('bot-owner');
+    expect(reloaded.getDraft()).toMatchObject({
+      vendor: 'cc',
+      localBuiltinVendor: 'codex',
+      agentDeviceId: 'imac-1',
+      remoteModelChoice: { deviceId: 'imac-1', vendor: 'cc', model: 'claude-opus-4-7', providerId: 'anthropic' },
+    });
+    expect(reloaded.readLocalBuiltinFallbackRoute(reloaded.getDraft())).toEqual(expectedLocalCodex);
+    expect(reloaded.readAppDefaultModelRoute(reloaded.getDraft())).toEqual(expectedRemoteClaude);
+  });
 });
 
 // Agent 在同账号另一台电脑运行:任务、项目与命令仍在本机,只记下运行 Agent 的电脑。

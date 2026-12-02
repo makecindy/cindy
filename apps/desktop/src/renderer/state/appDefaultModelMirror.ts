@@ -3,6 +3,7 @@ import {
   getDraftForOwnerPreferenceSync,
   readAppDefaultModelRoute,
   readLocalBuiltinFallbackRoute,
+  type NewMakerDraft,
 } from '@/state/newMakerDraft';
 import {
   setProviderModelChoice,
@@ -28,9 +29,10 @@ import type { Effort } from '@/lib/userPreferences.types';
  */
 export function buildNewMakerDraftMirrorPayload(options: {
   ownerStamp: DataOwnerPushStamp;
+  draft?: NewMakerDraft | null;
   appDefaultModelRequestId?: string;
 }) {
-  const draft = getDraftForOwnerPreferenceSync(options.ownerStamp.dataOwnerId);
+  const draft = options.draft ?? getDraftForOwnerPreferenceSync(options.ownerStamp.dataOwnerId);
   if (!draft) return null;
   const providerModelMemory = snapshotForSeed(options.ownerStamp.dataOwnerId);
   if (!providerModelMemory) return null;

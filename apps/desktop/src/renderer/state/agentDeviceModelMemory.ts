@@ -107,8 +107,44 @@ function sanitize(raw: unknown): MemoryMap {
 
 // 进程内缓存(惰性加载)。读多写少,避免每次读都 parse localStorage。
 let cache: MemoryMap | null = null;
-// 当 localStorage 写入抛错时置 true，让同窗口快照读回内存新值而非磁盘旧值。
-let memoryAheadOfStorage = false;
+
+interface PendingOp {
+  deviceId: string;
+  agent: AgentKind;
+  providerId: string;
+  model: string;
+  field: SlotField;
+  value: Slot[SlotField][string] | undefined;
+}
+
+// 落盘抛错时暂存最小变更，下次读取或恢复可写时在最新存盘快照上合并重放（含删除）。
+const pendingOpsByStorageKey = new Map<string, PendingOp[]>();
+
+function applyMutation(map: MemoryMap, op: PendingOp): MemoryMap {
+  const key = slotKey(op.agent, op.providerId);
+  const device = map[op.deviceId] ?? {};
+  const slot = device[key] ?? { effortByModel: {}, fastByModel: {}, thinkingByModel: {} };
+  if (slot[op.field][op.model] === op.value) return map;
+  const nextField = { ...slot[op.field] } as Record<string, Slot[SlotField][string]>;
+  if (op.value === undefined) delete nextField[op.model];
+  else nextField[op.model] = op.value;
+  const nextSlot = { ...slot, [op.field]: nextField } as Slot;
+  const nextDevice = { ...device };
+  if (isEmptySlot(nextSlot)) delete nextDevice[key];
+  else nextDevice[key] = nextSlot;
+  const next = { ...map };
+  if (Object.keys(nextDevice).length === 0) delete next[op.deviceId];
+  else next[op.deviceId] = nextDevice;
+  return next;
+}
+
+function replayPendingOps(key: string, base: MemoryMap): MemoryMap {
+  const ops = pendingOpsByStorageKey.get(key);
+  if (!ops || ops.length === 0) return base;
+  let next = base;
+  for (const op of ops) next = applyMutation(next, op);
+  return next;
+}
 
 function loadFromStorage(): MemoryMap {
   if (typeof window === 'undefined') return {};
@@ -121,7 +157,7 @@ function loadFromStorage(): MemoryMap {
 }
 
 function load(): MemoryMap {
-  if (!cache) cache = loadFromStorage();
+  if (!cache) cache = replayPendingOps(storageKey(), loadFromStorage());
   return cache;
 }
 
@@ -131,15 +167,16 @@ function load(): MemoryMap {
  */
 function freshMap(): MemoryMap {
   if (typeof window === 'undefined') return load();
+  const key = storageKey();
   let raw: string | null;
   try {
-    raw = window.localStorage.getItem(storageKey());
+    raw = window.localStorage.getItem(key);
   } catch {
     return load();
   }
-  if (raw === null) return load();
+  if (raw === null) return replayPendingOps(key, {});
   try {
-    return sanitize(JSON.parse(raw));
+    return replayPendingOps(key, sanitize(JSON.parse(raw)));
   } catch {
     return load();
   }
@@ -169,15 +206,27 @@ export function subscribeAgentDeviceModelMemory(listener: () => void): () => voi
   return subscribe(listener);
 }
 
-function persist(next: MemoryMap): void {
+function persist(next: MemoryMap, op: PendingOp): void {
+  const key = storageKey();
   cache = next;
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(storageKey(), JSON.stringify(next));
-      memoryAheadOfStorage = false;
+      window.localStorage.setItem(key, JSON.stringify(next));
+      pendingOpsByStorageKey.delete(key);
     } catch {
-      // 写不进去时保留本窗口内存态,本次运行内仍然记得;下一次写入会再整表尝试落盘。
-      memoryAheadOfStorage = true;
+      // 写不进去时记录最小变更，下次可写时在最新存盘快照上合并重放（含删除）。
+      const existing = pendingOpsByStorageKey.get(key) ?? [];
+      const filtered = existing.filter(
+        (item) =>
+          !(
+            item.deviceId === op.deviceId &&
+            item.agent === op.agent &&
+            item.providerId === op.providerId &&
+            item.model === op.model &&
+            item.field === op.field
+          ),
+      );
+      pendingOpsByStorageKey.set(key, [...filtered, op]);
     }
   }
   emit();
@@ -189,8 +238,7 @@ const removeStorageListener = (() => {
     if (event.storageArea && event.storageArea !== window.localStorage) return;
     if (event.key !== null && event.key !== storageKey()) return;
     // storage 事件可能迟到,event.newValue 不是当前真相;始终重读当前 owner 分区。
-    cache = loadFromStorage();
-    memoryAheadOfStorage = false;
+    cache = replayPendingOps(storageKey(), loadFromStorage());
     emit();
   };
   window.addEventListener('storage', onStorage);
@@ -223,23 +271,12 @@ function writeValue<F extends SlotField>(
   value: Slot[F][string] | undefined,
 ): void {
   if (!deviceId || !providerId || !model) return;
+  const op: PendingOp = { deviceId, agent, providerId, model, field, value };
   const map = freshMap();
-  const key = slotKey(agent, providerId);
-  const device = map[deviceId] ?? {};
-  const slot = device[key] ?? { effortByModel: {}, fastByModel: {}, thinkingByModel: {} };
-  // 磁盘已是目标值:不落盘。本窗口缓存若还是旧的,别窗那笔写入的 storage 事件会刷新它。
-  if (slot[field][model] === value) return;
-  const nextField = { ...slot[field] } as Record<string, Slot[F][string]>;
-  if (value === undefined) delete nextField[model];
-  else nextField[model] = value;
-  const nextSlot = { ...slot, [field]: nextField } as Slot;
-  const nextDevice = { ...device };
-  if (isEmptySlot(nextSlot)) delete nextDevice[key];
-  else nextDevice[key] = nextSlot;
-  const next = { ...map };
-  if (Object.keys(nextDevice).length === 0) delete next[deviceId];
-  else next[deviceId] = nextDevice;
-  persist(next);
+  const next = applyMutation(map, op);
+  // 磁盘已是目标值且无待重放变更:不落盘。本窗口缓存若还是旧的,别窗那笔写入的 storage 事件会刷新它。
+  if (next === map && !pendingOpsByStorageKey.has(storageKey())) return;
+  persist(next, op);
 }
 
 export function getAgentDeviceModelEffort(
@@ -343,7 +380,7 @@ export function snapshotAllAgentDeviceModelMemoryForOwner(
   ownerId: string | null,
 ): Record<string, AgentDeviceModelMemorySnapshot> | null {
   if (activeDataOwnerId !== ownerId) return null;
-  const map = memoryAheadOfStorage ? load() : freshMap();
+  const map = freshMap();
   const out: Record<string, AgentDeviceModelMemorySnapshot> = {};
   for (const [deviceId, device] of Object.entries(map)) {
     const slots: AgentDeviceModelMemorySnapshot = {};
@@ -401,7 +438,6 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
   if (activeDataOwnerId === normalized) return;
   activeDataOwnerId = normalized;
   cache = null;
-  memoryAheadOfStorage = false;
   emit();
 }
 
@@ -409,7 +445,7 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
 export function __resetForTest(): void {
   const keyBeforeReset = storageKey();
   cache = null;
-  memoryAheadOfStorage = false;
+  pendingOpsByStorageKey.clear();
   accessorsByDevice.clear();
   if (typeof window !== 'undefined') {
     try {
