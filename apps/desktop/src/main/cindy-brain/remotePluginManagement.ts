@@ -566,19 +566,21 @@ export class RemotePluginManagement {
     }
     if (request.actionId === 'management:answer') {
       if (
-        Object.keys(input).some((k) => !['operationId', 'requestId', 'confirmed'].includes(k)) ||
-        typeof input.confirmed !== 'boolean'
+        Object.keys(input).some((k) => !['operationId', 'requestId', 'confirmed', 'interruptEngineTurns'].includes(k)) ||
+        typeof input.confirmed !== 'boolean' ||
+        (input.interruptEngineTurns !== undefined && input.interruptEngineTurns !== true)
       )
         return invalid();
       const op = this.operation(peer, str(input.operationId));
       if (!op.answer || (op.receipt.consent?.requestId ?? op.receipt.writeConfirmationId) !== input.requestId) return unavailable();
       this.assertScope(op);
+      const requiresInterruption = (op.receipt.consent?.runningEngineTurnCount ?? 0) > 0;
       const answer = op.answer;
       delete op.answer;
       delete op.receipt.consent;
       delete op.receipt.writeConfirmationId;
       op.receipt.phase = 'running';
-      answer(input.confirmed);
+      answer(input.confirmed && (!requiresInterruption || input.interruptEngineTurns === true));
       return result(op.receipt);
     }
     if (request.actionId === 'management:cancel') {

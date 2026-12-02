@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { ArrowUpRight, Battery, CircleDashed, Link2, Unplug, Waypoints } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
-import { deviceManagementStatusText } from '@/session/deviceManagementSections';
+import { deviceManagementDotToken, deviceManagementStatusText } from '@/session/deviceManagementSections';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, radius, spacing, textStyles } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
@@ -59,12 +59,20 @@ export function deviceConnectionCardInfo(
     bars ? latency : '', quality].filter(Boolean).join(', ');
   return {
     id, platform, platformLabel, name, status, path, pathLabel, transport, bars, quality, latency, label,
-    online: device.online, canOpen: row.canOpen, busy, alert, onBattery, updateTarget, updating,
+    online: device.online, canOpen: row.canOpen, dotToken: deviceManagementDotToken(row, busy),
+    alert, onBattery, updateTarget, updating,
   } as const;
 }
 
+export function deviceConnectionGlyphColor(
+  info: ReturnType<typeof deviceConnectionCardInfo>, colors: ThemeColors, colorBlindFriendly: boolean,
+) {
+  if (!info.online) return colorBlindFriendly ? colors.statusUnavailable : colors.textTertiary;
+  return info.canOpen ? colors.textPrimary : colors.textSecondary;
+}
+
 export function DeviceConnectionCard({ info }: { info: ReturnType<typeof deviceConnectionCardInfo> }) {
-  const { colors } = useTheme();
+  const { colors, colorBlindFriendly } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const RouteIcon = routeIcons[info.path];
@@ -72,9 +80,9 @@ export function DeviceConnectionCard({ info }: { info: ReturnType<typeof deviceC
   return (
     <View style={styles.card} pointerEvents="none">
       <View style={styles.glyph}>
-        <DevicePlatformGlyph platform={info.platform} color={info.canOpen ? colors.textPrimary : colors.textSecondary} />
+        <DevicePlatformGlyph platform={info.platform} color={deviceConnectionGlyphColor(info, colors, colorBlindFriendly)} />
         {info.online ? <View style={[styles.statusDot, {
-          backgroundColor: !info.canOpen ? colors.borderStrong : info.busy ? colors.statusAccent : colors.statusReady,
+          backgroundColor: colors[info.dotToken],
         }]} /> : null}
       </View>
       <View style={styles.main}>

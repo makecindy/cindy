@@ -3,6 +3,7 @@ import { act, createElement, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { palettes, type ThemeMode } from '@/theme/tokens';
+import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 
 const viewport = vi.hoisted(() => ({ size: { width: 360, height: 800, fontScale: 1, scale: 3 }, listeners: new Set<() => void>() }));
 
@@ -247,6 +248,30 @@ const styleOf = (text: string): Record<string, unknown> => {
   expect(span, `未找到文本 ${text}`).toBeDefined();
   return JSON.parse(span!.getAttribute('data-style')!);
 };
+
+it.each([false, true])('rescales user text and Markdown in the same group conversation (rich=%s)', async richContent => {
+  const prose = ['GroupUser', 'GroupHeading', 'GroupReply', 'GroupQuote', 'GroupItem'];
+  const content = ['# GroupHeading', 'GroupReply', '> GroupQuote', '- GroupItem',
+    'Use `inlineSample`', '~~~txt\nBlockSample\n~~~', '| GroupCell | Other |\n| --- | --- |\n| More | Text |'].join('\n\n');
+  const metrics = (text: string) => {
+    let span = [...node.querySelectorAll('span')].filter(el => el.textContent === text).at(-1);
+    while (span) {
+      const style = JSON.parse(span.getAttribute('data-style') ?? '{}');
+      if (style.fontSize !== undefined) return [style.fontSize, style.lineHeight];
+      span = span.parentElement?.closest('span') ?? undefined;
+    }
+    throw new Error('Missing text metrics for ' + text);
+  };
+  for (const [choice, scale] of [['md', 1], ['xl', 1.25], ['md', 1]] as const) {
+    await act(async () => root.render(createElement(ReadingScaleContext.Provider, { value: choice },
+      createElement(BotGroupUserText, { content: 'GroupUser', mentionLabels: [] }),
+      createElement(BotGroupMarkdownText, { content, authorKind: 'bot', richContent }),
+    )));
+    for (const text of prose) expect(metrics(text), text).toEqual([17 * scale, 26 * scale]);
+    for (const text of ['BlockSample', 'GroupCell']) expect(metrics(text), text).toEqual([15 * scale, 20 * scale]);
+    expect(metrics('inlineSample')).toEqual([15 * scale, 26 * scale]);
+  }
+});
 
 it('群聊不打开链接:段落和表格链接不加下划线,强调样式仍保留', async () => {
   await act(async () => root.render(createElement(BotGroupMarkdownText, {

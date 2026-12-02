@@ -5825,7 +5825,45 @@
       "title": "Animasi balasan",
       "label": "Teks muncul bertahap",
       "hint": "Teks balasan baru muncul bertahap ketika aktif dan langsung tampil ketika nonaktif. Efek ini tidak dipakai jika sistem mengurangi animasi.",
-      "toggleAria": "Alihkan efek teks balasan muncul bertahap"
+      "toggleAria": "Alihkan efek teks balasan muncul bertahap",
+      "runningIndicator": {
+        "label": "Animasi status",
+        "hint": "Animasi di samping status di atas kotak input saat Cindy membalas. Animasi berubah di setiap langkah. Gambar diam ditampilkan jika sistem mengurangi animasi.",
+        "aria": "Pilih animasi status",
+        "options": {
+          "sparkle": "Kilau",
+          "orb": "Bola cahaya",
+          "cat": "Kucing piksel"
+        }
+      },
+      "sparkleColor": {
+        "label": "Warna kilau",
+        "presets": {
+          "orange": "Oranye hangat",
+          "crimson": "Merah tua",
+          "ocean": "Samudra",
+          "aurora": "Aurora",
+          "violet": "Ungu",
+          "silver": "Perak"
+        }
+      },
+      "orbColor": {
+        "label": "Warna bola",
+        "presets": {
+          "crimson": "Merah tua",
+          "aurora": "Aurora",
+          "ocean": "Samudra",
+          "sunset": "Senja",
+          "mint": "Mint",
+          "silver": "Perak"
+        }
+      },
+      "colorPicker": {
+        "hue": "Rona",
+        "hex": "Warna hex",
+        "custom": "Warna kustom",
+        "customSelected": "Warna kustom: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9283,7 +9321,9 @@
         "originLocalFolder": "Folder lokal",
         "originSourceChanged": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui. Lanjutkan hanya jika kamu memercayai repositori yang ditampilkan di atas.",
         "sourceChangedIsolated": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui.",
-        "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui."
+        "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui.",
+        "runningEngineTasksWarning": "Tugas aktif yang menggunakan engine Plugin ini: {{count}}. Memperbarui akan memulai ulang engine dan menghentikan sementara tugas-tugas tersebut.",
+        "confirmUpdateRunningEngine": "Hentikan dan perbarui"
       },
       "trust": {
         "official": "Plugin resmi Cindy",
@@ -9397,6 +9437,8 @@
         "agentModelPreferencesDetail": "Membaca koleksi model dan model yang baru dipakai di komputer ini (termasuk tingkat penalaran dan pengaturan Fast), menambah, mengubah, atau menghapus koleksi; perubahan ikut tampil di pemilih model Cindy. Model yang dipilih di Plugin tidak tercatat sebagai baru dipakai. Tidak mencakup model di komputer lainmu atau model yang dibagikan orang lain, dan tidak menyediakan kredensial apa pun.",
         "harnesses": "Menyediakan mesin tugas: {{names}}",
         "harnessesDetail": "Di tugas kamu, ia dapat membaca dan menulis direktori kerja, menjalankan perintah, dan memakai alat Cindy yang sama dengan Pi bawaan.",
+        "runtimeDefaultOn": "Aktif secara default untuk semua tugas di komputer ini",
+        "runtimeDefaultOnDetail": "Di semua tugas di komputer ini, plugin dapat membaca dan menyesuaikan isi yang dikirim ke model, termasuk system prompt dan riwayat percakapan. Jika gagal atau melewati batas waktu, permintaan dikirim apa adanya. Pengaturan ini berhenti berlaku setelah plugin dinonaktifkan atau dihapus.",
         "agentErrand": "Bisa membuat tugas, menjalankan pekerjaan, dan membaca hasilnya",
         "agentErrandDetail": "Tugas yang dibuat akan muncul di daftar tugas Cindy, tempat kamu bisa melihat prosesnya dan melanjutkan obrolan.",
         "agentSchedule": "Bisa memintamu membuat otomatisasi",
@@ -12880,6 +12922,7 @@
         "allHint": "Hanya manusia",
         "label": "Sebut Rekan",
         "allBots": "Semua Rekan",
+        "groupBuddyTag": "Rekan grup",
         "allBotsHint": "Hanya Rekan"
       },
       "composer": {
@@ -15878,7 +15921,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Membuat worktree · input dinonaktifkan",
       "subtitle": "Branch tujuan {{branch}} · terbuka otomatis setelah selesai",
-      "elapsed": "Sudah menunggu {{duration}}"
+      "elapsed": "Sudah menunggu {{duration}}",
+      "progressCloningFiles": "Mengkloning {{count}} berkas",
+      "progressCloning": "Mengkloning berkas",
+      "progressCheckout": "Melakukan checkout",
+      "progressRefreshingIndex": "Menyegarkan indeks"
     },
     "worktree": {
       "detecting": "Mendeteksi lingkungan…",
@@ -17633,6 +17680,7 @@
       "editStopTimeout": "Waktu habis menunggu tugas berhenti. Coba lagi.",
       "editQueueNotEmpty": "Sesi ini punya pesan dalam antrean — kirim atau hapus dulu sebelum mengubah",
       "editNotLast": "Sudah ada pesan yang lebih baru di sesi ini — pesan ini bukan yang terakhir sehingga tidak bisa diubah",
+      "editPendingPersist": "Pesan ini belum terkirim sehingga belum bisa diubah",
       "editFailed": "Gagal mengubah dan mengirim ulang. Coba lagi.",
       "editCancel": "Batal",
       "editSend": "Kirim",
@@ -18021,6 +18069,7 @@
       "limitedUntil": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Perkiraan reset: {{resetAt}}. Tunggu sampai waktu itu lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
       "loginRequired": "Akun langganan yang dipakai tugas ini perlu masuk ulang. Masuk lagi ke akun tersebut di komputer yang menjalankan tugas, lalu coba lagi.",
       "verificationRequired": "Akun Google yang dipakai tugas ini perlu verifikasi. Buka Google di browser, masuk dengan akun itu dan selesaikan verifikasi, lalu coba lagi",
+      "licenseRequired": "Akun Google yang dipakai tugas ini tidak punya lisensi untuk layanan ini. Untuk akun kantor atau sekolah, minta administrator memberikan lisensi. Untuk akun pribadi, perbarui Antigravity ke versi terbaru, masuk lagi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model.",
       "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
       "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
       "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."

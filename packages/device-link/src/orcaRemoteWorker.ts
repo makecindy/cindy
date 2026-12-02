@@ -44,6 +44,41 @@ export const ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS = 60_000;
 export const ORCA_REMOTE_WORKER_AGENT_KINDS = ['claude-code', 'codex', 'pi', 'acp'] as const;
 export type OrcaRemoteWorkerAgentKind = (typeof ORCA_REMOTE_WORKER_AGENT_KINDS)[number];
 
+/** Optional display-only metadata on an opted-in active-sessions-v2 row. */
+export interface OrcaRemoteWorkerModelIdentity {
+  agentKind: OrcaRemoteWorkerAgentKind;
+  model: string;
+  effort: string | null;
+  providerId?: string;
+  modelGroupRouteName?: string;
+  agentDeviceId?: string;
+}
+
+export function readOrcaWorkerModelIdentity(value: unknown): OrcaRemoteWorkerModelIdentity | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const row = value as Record<string, unknown>;
+  const agentKind = ORCA_REMOTE_WORKER_AGENT_KINDS.find(kind => kind === row.agentKind);
+  if (!agentKind || typeof row.model !== 'string' || !(row.effort === null || typeof row.effort === 'string')) return undefined;
+  const nonempty = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+  return {
+    agentKind, model: row.model, effort: row.effort,
+    ...(nonempty(row.providerId) ? { providerId: row.providerId } : {}),
+    ...(nonempty(row.modelGroupRouteName) ? { modelGroupRouteName: row.modelGroupRouteName } : {}),
+    ...(nonempty(row.agentDeviceId) ? { agentDeviceId: row.agentDeviceId } : {}),
+  };
+}
+
+/** Bound the existing poll's display projection; no new channel or polling round. */
+export function orcaWorkerModelSessionIds(options: unknown): string[] {
+  if (!options || typeof options !== 'object') return [];
+  const value = options as { summary?: unknown; snapshotVersion?: unknown; orcaWorkerModelSessionIds?: unknown };
+  if (value.summary !== true || value.snapshotVersion !== 2 || !Array.isArray(value.orcaWorkerModelSessionIds)) return [];
+  return [...new Set(value.orcaWorkerModelSessionIds.slice(0, 200).filter(
+    (id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128,
+  ))];
+}
+
+
 export const ORCA_REMOTE_WORKER_PERMISSION_MODES = ['auto', 'bypassPermissions'] as const;
 export type OrcaRemoteWorkerPermissionMode =
   (typeof ORCA_REMOTE_WORKER_PERMISSION_MODES)[number];

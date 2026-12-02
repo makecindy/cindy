@@ -46,10 +46,10 @@ import {
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
-import { useTheme, type ThemeColors } from '@/theme';
+import { useTheme } from '@/theme';
 import { iconSize, radius, spacing } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
-import { deviceConnectionCardInfo, deviceSignalBarHeights } from './DeviceConnectionCard';
+import { deviceConnectionCardInfo, deviceConnectionGlyphColor, deviceSignalBarHeights } from './DeviceConnectionCard';
 import { DevicePlatformGlyph } from './DevicePlatformGlyph';
 
 const routeSymbols = {
@@ -60,13 +60,12 @@ const routeSymbols = {
   pending: 'circle.dashed',
 } as const;
 
-function DeviceConnectionLabel({ info, colors, batteryLabel }: {
+function DeviceConnectionLabel({ info, batteryLabel }: {
   info: ReturnType<typeof deviceConnectionCardInfo>;
-  colors: ThemeColors;
   batteryLabel: string;
 }) {
-  const glyphColor = info.canOpen ? colors.textPrimary : colors.textSecondary;
-  const dotColor = !info.canOpen ? colors.borderStrong : info.busy ? colors.statusAccent : colors.statusReady;
+  const { colors, colorBlindFriendly } = useTheme();
+  const glyphColor = deviceConnectionGlyphColor(info, colors, colorBlindFriendly);
   const meterColor = info.bars >= 3 ? colors.statusReady : colors.warningFg;
   const platformSymbol = info.platform === 'macos' ? 'apple.logo'
     : info.platform === 'cloud' ? 'cloud'
@@ -93,7 +92,7 @@ function DeviceConnectionLabel({ info, colors, batteryLabel }: {
         </ZStack>
         {info.online ? (
           <Circle modifiers={[
-            foregroundStyle(dotColor), frame({ width: 6, height: 6 }), padding({ all: 2 }),
+            foregroundStyle(colors[info.dotToken]), frame({ width: 6, height: 6 }), padding({ all: 2 }),
             background(colors.surfaceElevated, shapes.circle()), offset({ x: 2, y: 2 }),
           ]} />
         ) : null}
@@ -233,7 +232,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
               buttonStyle('plain'), accessibilityLabel(info.label),
             ]}
           >
-            <DeviceConnectionLabel info={info} colors={colors} batteryLabel={t('devices.management.liveStatus.onBatteryShort')} />
+            <DeviceConnectionLabel info={info} batteryLabel={t('devices.management.liveStatus.onBatteryShort')} />
           </Button>
           {trailing ? <HStack modifiers={[padding({ horizontal: spacing.lg })]}>{trailing}</HStack> : null}
         </VStack>

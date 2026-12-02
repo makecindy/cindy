@@ -5825,7 +5825,45 @@
       "title": "Reply Animation",
       "label": "Fade In Text",
       "hint": "New reply text fades in when enabled and appears immediately when disabled. This effect stays off when your system reduces motion.",
-      "toggleAria": "Toggle fading in reply text"
+      "toggleAria": "Toggle fading in reply text",
+      "runningIndicator": {
+        "label": "Status Animation",
+        "hint": "The animation beside the status above the composer while Cindy replies. It changes with each step. A still image appears when your system reduces motion.",
+        "aria": "Choose status animation",
+        "options": {
+          "sparkle": "Sparkle",
+          "orb": "Orb",
+          "cat": "Pixel Cat"
+        }
+      },
+      "sparkleColor": {
+        "label": "Sparkle color",
+        "presets": {
+          "orange": "Warm orange",
+          "crimson": "Crimson",
+          "ocean": "Ocean",
+          "aurora": "Aurora",
+          "violet": "Violet",
+          "silver": "Silver"
+        }
+      },
+      "orbColor": {
+        "label": "Orb color",
+        "presets": {
+          "crimson": "Crimson",
+          "aurora": "Aurora",
+          "ocean": "Ocean",
+          "sunset": "Sunset",
+          "mint": "Mint",
+          "silver": "Silver"
+        }
+      },
+      "colorPicker": {
+        "hue": "Hue",
+        "hex": "Hex color",
+        "custom": "Custom color",
+        "customSelected": "Custom color: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9283,7 +9321,9 @@
         "originLocalFolder": "Local folder",
         "originSourceChanged": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating. Continue only if you trust the repository shown above.",
         "sourceChangedIsolated": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating.",
-        "marketSourceChanged": "This update switches to the version from the plugin market. Existing accounts and data are archived separately. Connect your accounts again after updating."
+        "marketSourceChanged": "This update switches to the version from the plugin market. Existing accounts and data are archived separately. Connect your accounts again after updating.",
+        "runningEngineTasksWarning": "Active tasks using this plugin’s engine: {{count}}. Updating restarts the engine and interrupts those tasks.",
+        "confirmUpdateRunningEngine": "Interrupt and update"
       },
       "trust": {
         "official": "Official Cindy plugin",
@@ -9397,6 +9437,8 @@
         "agentModelPreferencesDetail": "Can read the model favorites and recently used models on this computer, including effort and Fast settings, and add, change or remove favorites. Changes also appear in Cindy’s model picker. Models chosen in the plugin are not added to recently used. Models on your other computers or shared with you are not included, and no credentials are shared.",
         "harnesses": "Provides task engines: {{names}}",
         "harnessesDetail": "In your tasks, it can read and write the working directory, run commands and use the same Cindy tools as the built-in Pi.",
+        "runtimeDefaultOn": "On by default for every task on this computer",
+        "runtimeDefaultOnDetail": "In every task on this computer it can read and adjust what is sent to the model, including the system prompt and the conversation history. If it fails or times out, the request is sent unchanged. It stops applying when you disable or uninstall the plugin.",
         "agentErrand": "Create tasks, perform work, and read results",
         "agentErrandDetail": "Created tasks appear in Cindy’s task list, where you can view progress and continue the conversation.",
         "agentSchedule": "Can ask you to create an automation",
@@ -9848,12 +9890,12 @@
         "cancel": "Cancel"
       },
       "library": {
-        "title": "Durable library",
+        "title": "Plugin storage",
         "loading": "Loading library info…",
         "loadFailed": "Failed to load library info",
         "refresh": "Refresh",
         "locationLabel": "Storage location",
-        "locationDefault": "Cindy-managed location (system data folder)",
+        "locationDefault": "Cindy default location",
         "locationCustomPrefix": "Custom:",
         "usageLabel": "Usage",
         "filesUnit": "files",
@@ -9880,7 +9922,7 @@
         "cloudWarningTitle": "Cloud-synced folder reminder",
         "cloudWarningProceed": "Use this location anyway",
         "cloudWarningToast": "A cloud-synced folder is in use; database files may be corrupted by sync. Consider changing the location soon.",
-        "deleteData": "Delete work data…",
+        "deleteData": "Delete stored data…",
         "deleteBusy": "Deleting…",
         "deleteConfirmTitle": "Delete all work data of this plugin?",
         "deleteConfirmDescription": "This is separate from uninstalling the plugin. Deleted data is moved to a trash folder and kept for 30 days, then permanently removed. Uninstalling or reinstalling the plugin does not affect this data.",
@@ -12880,6 +12922,7 @@
         "allHint": "People only",
         "label": "Mention a buddy",
         "allBots": "All buddies",
+        "groupBuddyTag": "Group buddy",
         "allBotsHint": "Buddies only"
       },
       "composer": {
@@ -15878,7 +15921,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Creating worktree · input disabled",
       "subtitle": "Target branch {{branch}} · will unlock automatically",
-      "elapsed": "Waiting for {{duration}}"
+      "elapsed": "Waiting for {{duration}}",
+      "progressCloningFiles": "Cloning {{count}} files",
+      "progressCloning": "Cloning files",
+      "progressCheckout": "Checking out",
+      "progressRefreshingIndex": "Refreshing index"
     },
     "worktree": {
       "detecting": "Detecting environment…",
@@ -17633,6 +17680,7 @@
       "editStopTimeout": "Timed out waiting for the task to stop. Try again.",
       "editQueueNotEmpty": "This session has queued messages — send or remove them before editing",
       "editNotLast": "A newer message exists in this session — this one is no longer the latest and cannot be edited",
+      "editPendingPersist": "This message has not been sent yet and cannot be edited",
       "editFailed": "Couldn’t edit and resend. Try again.",
       "editCancel": "Cancel",
       "editSend": "Send",
@@ -18021,6 +18069,7 @@
       "limitedUntil": "The subscription account used by this task has reached its usage limit. Expected reset: {{resetAt}}. Wait until then or choose another model source.",
       "loginRequired": "The subscription account used by this task needs sign-in. Sign in again on the computer running the task, then retry.",
       "verificationRequired": "The Google account used by this task needs verification. Open Google in a browser, sign in with that account and complete the verification, then retry. You can also switch to another account in the model provider settings.",
+      "licenseRequired": "The Google account used by this task has no license for this service. For a work or school account, ask your administrator to assign a license. For a personal account, update Antigravity to the latest version, sign in again, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."

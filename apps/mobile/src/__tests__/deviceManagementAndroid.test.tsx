@@ -4,10 +4,12 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceView } from "@cindy/device-link";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { lightColors } from "@/theme/tokens";
+import { lightColors, resolveThemeColors, type ThemeMode } from "@/theme/tokens";
 
 type Captured = Record<string, unknown>;
 const captured = vi.hoisted(() => ({
+  friendly: false,
+  mode: "light" as ThemeMode,
   icons: [] as { name: string; props: Captured }[],
   listItems: [] as Captured[],
   pressables: [] as Captured[],
@@ -44,9 +46,10 @@ vi.mock("react-native", () => ({
   RefreshControl: () => null,
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
-  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => {
+  View: ({ children, style, testID }: { children?: ReactNode; style?: unknown; testID?: string }) => {
     if (testID) captured.listItems.push({ testID, children });
-    return createElement("div", { "data-testid": testID }, children);
+    const backgroundColor = flatten(style).backgroundColor as string | undefined;
+    return createElement("div", { "data-testid": testID, style: { backgroundColor } }, children);
   },
 }));
 vi.mock("@/components/AppText", () => ({
@@ -88,7 +91,7 @@ vi.mock("lucide-react-native", () => {
 });
 vi.mock("react-native-svg", () => ({
   default: ({ children }: { children?: ReactNode }) => createElement("svg", null, children),
-  Path: () => null,
+  Path: ({ fill }: { fill: string }) => createElement("path", { fill }),
 }));
 vi.mock("@/platform/gestureHandler", () => ({
   ClassicSwipeable: ({
@@ -118,7 +121,11 @@ vi.mock("@expo/ui/swift-ui", () => {
     if (props.testID) captured.listItems.push(props);
     return createElement("div", null, props.label as ReactNode, props.children);
   };
-  return { Button, Capsule: () => null, Circle: () => null, HStack: container, Image: () => null, List: container,
+  const Circle = ({ modifiers }: { modifiers: { color?: string }[] }) => createElement("span", {
+    "data-swiftui-circle": "",
+    style: { color: modifiers.find(modifier => modifier.color)?.color },
+  });
+  return { Button, Capsule: () => null, Circle, HStack: container, Image: () => null, List: container,
     ProgressView: () => null,
     RNHostView: ({ children }: { children?: ReactNode }) => createElement("div", { "data-rn-host": "" }, children),
     Section: container, Spacer: () => null, SwipeActions,
@@ -129,7 +136,7 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => {
   const modifier = () => ({});
   return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonStyle: modifier,
     contentShape: modifier, controlSize: modifier, disabled: modifier, fixedSize: modifier, font: modifier,
-    foregroundStyle: modifier, frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowInsets: modifier, listRowBackground: modifier,
+    foregroundStyle: (color: string) => ({ color }), frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowInsets: modifier, listRowBackground: modifier,
     listStyle: modifier, monospacedDigit: modifier, offset: modifier, padding: modifier, refreshable: modifier,
     scrollContentBackground: modifier, shapes: { capsule: modifier, circle: modifier, rectangle: modifier, roundedRectangle: modifier }, tint: modifier };
 });
@@ -144,8 +151,12 @@ vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
   return {
     ...tokens,
-    useTheme: () => ({ colors: tokens.lightColors, mode: "light" }),
-    useThemedStyles: <T,>(make: (colors: typeof tokens.lightColors) => T) => make(tokens.lightColors),
+    useTheme: () => ({
+      colors: tokens.resolveThemeColors(captured.mode, captured.friendly),
+      colorBlindFriendly: captured.friendly,
+      mode: captured.mode,
+    }),
+    useThemedStyles: <T,>(make: (colors: typeof tokens.lightColors) => T) => make(tokens.resolveThemeColors(captured.mode, captured.friendly)),
   };
 });
 vi.mock("@/components/MobilePrimitives", () => ({
@@ -219,6 +230,8 @@ function row(target: DeviceView, statusLabel: string, statusDetail: string) {
 
 describe("Android device management follows iOS interactions", () => {
   beforeEach(() => {
+    captured.friendly = false;
+    captured.mode = "light";
     captured.icons = [];
     captured.listItems = [];
     captured.pressables = [];
@@ -370,6 +383,29 @@ describe("Android device management follows iOS interactions", () => {
     }
   });
 
+  // P1-6 / unit: a revoked online row and an offline Linux row must keep the
+  // selected palette in both renderers. A palette-only test cannot detect a bypass.
+  it.each([
+    ['light', false], ['light', true], ['dark', false], ['dark', true],
+  ] as const)('renders unavailable devices in the %s palette (friendly %s)', (mode, friendly) => {
+    captured.mode = mode;
+    captured.friendly = friendly;
+    const colors = resolveThemeColors(mode, friendly);
+    const offline = { ...device('disconnected', false), platform: 'linux' };
+    for (const List of [DeviceManagementList, IOSDeviceManagementList]) {
+      const html = renderToStaticMarkup(createElement(List, {
+        busy: false, onDelete: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
+        rows: [
+          { ...row(device('revoked', true), 'Revoked', ''), canOpen: false, state: 'access_revoked' },
+          row(offline, 'Offline', '2h ago'),
+        ],
+      }));
+      const dotColorProperty = List === DeviceManagementList ? 'background-color' : 'color';
+      expect(html).toContain(`style="${dotColorProperty}:${colors.statusUnavailable}"`);
+      expect(html).toContain(`<path fill="${friendly ? colors.statusUnavailable : colors.textTertiary}"`);
+    }
+  });
+
   it("puts field labels on the left and values on the right", () => {
     renderToStaticMarkup(
       createElement(DeviceInformationFields, {
@@ -473,6 +509,9 @@ describe("Android device management follows iOS interactions", () => {
       }),
     );
     expect(html).toContain('2.4.0');
+    // The registry row says ready but the live device reports running tasks.
+    const dotColorProperty = List === DeviceManagementList ? 'background-color' : 'color';
+    expect(html).toContain(`style="${dotColorProperty}:${lightColors.statusAccent}"`);
     // Healthy device omits dense CPU/memory/disk readings on the list screen.
     expect(html).not.toContain('35%');
     expect(html).not.toContain('20 GB');
