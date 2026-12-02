@@ -1578,6 +1578,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "verdict": {
+      "none": "餘量都用完了",
+      "unread": "還沒讀到餘量",
+      "empty": "還沒有帶餘量的帳號",
+      "low": "{{n}} 個帳號快見底",
+      "usedOne": "{{name}} 用完了",
+      "usedMany": "{{n}} 個帳號用完了",
+      "fineOne": "{{name}} 餘量充足",
+      "fineBoth": "兩個帳號餘量都充足",
+      "fineAll": "{{n}} 個帳號餘量都充足",
+      "count": "{{n}} 個帳號"
+    },
+    "pool": {
+      "lowAll": "都快見底",
+      "low": "{{n}} 個快見底",
+      "usedAll": "都用完了",
+      "used": "{{n}} 個已用完",
+      "nextReset": "最早重置"
+    },
     "cell": {
       "payg": "按量",
       "plan": "訂閱",
@@ -1724,7 +1743,8 @@
       "deviceSynced": "{{name}}（同步到 {{date}}）",
       "deviceNotSynced": "{{name}}（還沒同步）",
       "deviceJoiner": " + ",
-      "allDevices": "所有裝置 = {{list}}。"
+      "allDevices": "所有裝置 = {{list}}。",
+      "spendLine": "已記錄支出 {{spent}} · 訂閱估值 {{value}}"
     },
     "manage": {
       "balance": "餘額 · 不會自動回滿",
@@ -1816,7 +1836,11 @@
       "showSource": "在選單裡顯示 {{name}}",
       "reorderHint": "拖動，或用操作選單調整順序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "needsInput_other": "{{n}} 個任務等你確認",
+      "unreadCount_other": "{{n}} 個未讀",
+      "moreRunning": "+{{n}} 個執行中",
+      "runningCount_other": "{{n}} 個執行中"
     }
   },
   "settings": {

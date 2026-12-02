@@ -1578,6 +1578,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "모두 다 썼어요",
+      "unread": "남은 양을 아직 읽지 못했어요",
+      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
+      "low": "계정 {{n}}개 곧 소진",
+      "usedOne": "{{name}} 다 썼어요",
+      "usedMany": "계정 {{n}}개 다 썼어요",
+      "fineOne": "{{name}} 여유 있어요",
+      "fineBoth": "두 계정 모두 여유 있어요",
+      "fineAll": "계정 {{n}}개 모두 여유 있어요",
+      "count": "계정 {{n}}개"
+    },
+    "pool": {
+      "lowAll": "모두 곧 소진",
+      "low": "{{n}}개 곧 소진",
+      "usedAll": "모두 다 씀",
+      "used": "{{n}}개 다 씀",
+      "nextReset": "가장 빠른 초기화"
+    },
     "cell": {
       "payg": "종량",
       "plan": "플랜",
@@ -1724,7 +1743,8 @@
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
       "deviceNotSynced": "{{name}}(아직 동기화 안 됨)",
       "deviceJoiner": " + ",
-      "allDevices": "모든 기기 = {{list}}."
+      "allDevices": "모든 기기 = {{list}}.",
+      "spendLine": "지출 {{spent}} · 구독 환산 {{value}}"
     },
     "manage": {
       "balance": "잔액 · 자동으로 채워지지 않음",
@@ -1816,7 +1836,11 @@
       "showSource": "메뉴에 {{name}} 표시",
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
-      "moveDown": "아래로 이동"
+      "moveDown": "아래로 이동",
+      "needsInput_other": "작업 {{n}}개 확인 대기",
+      "unreadCount_other": "읽지 않음 {{n}}개",
+      "moreRunning": "+{{n}}개 실행 중",
+      "runningCount_other": "{{n}}개 실행 중"
     }
   },
   "settings": {

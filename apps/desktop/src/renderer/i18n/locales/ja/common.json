@@ -1578,6 +1578,25 @@
       "sentence": "{{text}}。",
       "joiner": "、"
     },
+    "verdict": {
+      "none": "すべて使い切りました",
+      "unread": "残りをまだ取得できていません",
+      "empty": "残りを表示できるアカウントがまだありません",
+      "low": "{{n}} 件のアカウントがまもなく上限",
+      "usedOne": "{{name}} は使い切りました",
+      "usedMany": "{{n}} 件のアカウントを使い切りました",
+      "fineOne": "{{name}} は余裕があります",
+      "fineBoth": "どちらのアカウントも余裕があります",
+      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
+      "count": "{{n}} アカウント"
+    },
+    "pool": {
+      "lowAll": "すべてまもなく上限",
+      "low": "{{n}} 件がまもなく上限",
+      "usedAll": "すべて使い切り",
+      "used": "{{n}} 件使い切り",
+      "nextReset": "最初のリセット"
+    },
     "cell": {
       "payg": "従量",
       "plan": "プラン",
@@ -1724,7 +1743,8 @@
       "deviceSynced": "{{name}}（{{date}} まで同期）",
       "deviceNotSynced": "{{name}}（未同期）",
       "deviceJoiner": " + ",
-      "allDevices": "すべてのデバイス = {{list}}。"
+      "allDevices": "すべてのデバイス = {{list}}。",
+      "spendLine": "支出 {{spent}} · サブスク換算 {{value}}"
     },
     "manage": {
       "balance": "残高 · 自動では回復しない",
@@ -1816,7 +1836,11 @@
       "showSource": "{{name}} をメニューに表示",
       "reorderHint": "ドラッグするか、アクションメニューで並べ替えます",
       "moveUp": "上へ移動",
-      "moveDown": "下へ移動"
+      "moveDown": "下へ移動",
+      "needsInput_other": "{{n}} 件のタスクが確認待ち",
+      "unreadCount_other": "未読 {{n}} 件",
+      "moreRunning": "ほか {{n}} 件実行中",
+      "runningCount_other": "{{n}} 件実行中"
     }
   },
   "settings": {

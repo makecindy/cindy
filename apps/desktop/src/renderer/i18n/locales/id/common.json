@@ -1597,6 +1597,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Semuanya sudah habis",
+      "unread": "Sisa belum terbaca",
+      "empty": "Belum ada akun dengan sisa kuota",
+      "low": "{{n}} akun hampir habis",
+      "usedOne": "{{name}} sudah habis",
+      "usedMany": "{{n}} akun sudah habis",
+      "fineOne": "{{name}} masih banyak tersisa",
+      "fineBoth": "Kedua akun masih banyak tersisa",
+      "fineAll": "Semua {{n}} akun masih banyak tersisa",
+      "count": "{{n}} akun"
+    },
+    "pool": {
+      "lowAll": "Semua hampir habis",
+      "low": "{{n}} hampir habis",
+      "usedAll": "Semua sudah habis",
+      "used": "{{n}} sudah habis",
+      "nextReset": "reset paling awal"
+    },
     "cell": {
       "payg": "Per pemakaian",
       "plan": "Langganan",
@@ -1748,7 +1767,8 @@
       "deviceSynced": "{{name}} (disinkronkan {{date}})",
       "deviceNotSynced": "{{name}} (belum disinkronkan)",
       "deviceJoiner": " + ",
-      "allDevices": "Semua perangkat = {{list}}."
+      "allDevices": "Semua perangkat = {{list}}.",
+      "spendLine": "Pengeluaran {{spent}} · nilai langganan {{value}}"
     },
     "manage": {
       "balance": "Saldo · tidak terisi penuh otomatis",
@@ -1846,7 +1866,11 @@
       "showSource": "Tampilkan {{name}} di menu",
       "reorderHint": "Seret, atau pakai menu tindakan untuk mengubah urutan",
       "moveUp": "Naikkan",
-      "moveDown": "Turunkan"
+      "moveDown": "Turunkan",
+      "needsInput_other": "{{n}} tugas menunggu konfirmasimu",
+      "unreadCount_other": "{{n}} belum dibaca",
+      "moreRunning": "+{{n}} berjalan",
+      "runningCount_other": "{{n}} berjalan"
     }
   },
   "settings": {

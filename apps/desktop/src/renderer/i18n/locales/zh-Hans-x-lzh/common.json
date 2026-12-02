@@ -1578,6 +1578,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "verdict": {
+      "none": "余量尽矣",
+      "unread": "余量未得读",
+      "empty": "尚无带余量之名籍",
+      "low": "{{n}} 名籍将见底",
+      "usedOne": "{{name}} 已尽",
+      "usedMany": "{{n}} 名籍已尽",
+      "fineOne": "{{name}} 余量尚裕",
+      "fineBoth": "两名籍余量皆裕",
+      "fineAll": "{{n}} 名籍余量皆裕",
+      "count": "名籍凡 {{n}}"
+    },
+    "pool": {
+      "lowAll": "皆将见底",
+      "low": "{{n}} 将见底",
+      "usedAll": "皆已尽",
+      "used": "{{n}} 已尽",
+      "nextReset": "最早重置"
+    },
     "cell": {
       "payg": "计量",
       "plan": "订阅",
@@ -1724,7 +1743,8 @@
       "deviceSynced": "{{name}}（同步至 {{date}}）",
       "deviceNotSynced": "{{name}}（尚未同步）",
       "deviceJoiner": " + ",
-      "allDevices": "诸机＝{{list}}。"
+      "allDevices": "诸机＝{{list}}。",
+      "spendLine": "所记支出 {{spent}} · 订阅估值 {{value}}"
     },
     "manage": {
       "balance": "余资 · 不自回满",
@@ -1816,7 +1836,11 @@
       "showSource": "于菜单中显 {{name}}",
       "reorderHint": "拖之，或以操作菜单调其次序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "needsInput_other": "{{n}} 件差事待君定夺",
+      "unreadCount_other": "{{n}} 件未阅",
+      "moreRunning": "+{{n}} 件方行",
+      "runningCount_other": "{{n}} 件方行"
     }
   },
   "settings": {

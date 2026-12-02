@@ -1624,6 +1624,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Todo está agotado",
+      "unread": "Aún no se ha leído la cuota",
+      "empty": "Nada con cuota todavía",
+      "low": "{{n}} cuentas se están agotando",
+      "usedOne": "{{name}} se ha agotado",
+      "usedMany": "{{n}} cuentas se han agotado",
+      "fineOne": "{{name}} tiene margen",
+      "fineBoth": "Ambas cuentas tienen margen",
+      "fineAll": "Las {{n}} cuentas tienen margen",
+      "count": "{{n}} cuentas"
+    },
+    "pool": {
+      "lowAll": "Todas se están agotando",
+      "low": "{{n}} se están agotando",
+      "usedAll": "Todas agotadas",
+      "used": "{{n}} agotadas",
+      "nextReset": "primer reinicio"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1780,7 +1799,8 @@
       "deviceSynced": "{{name}} (sincronizado {{date}})",
       "deviceNotSynced": "{{name}} (aún no sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos los dispositivos = {{list}}."
+      "allDevices": "Todos los dispositivos = {{list}}.",
+      "spendLine": "{{spent}} gastado · valor de suscripción {{value}}"
     },
     "manage": {
       "balance": "Saldo · no se recarga solo",
@@ -1884,7 +1904,17 @@
       "updatedDays_many": "Actualizado {{n}} hace días",
       "moreTasks_many": "{{n}} más tareas",
       "wideCaptionMoney_many": "Últimos días de {{n}} · Valor de suscripción",
-      "listModels_many": "Modelos · {{n}} días"
+      "listModels_many": "Modelos · {{n}} días",
+      "needsInput_one": "{{n}} tarea necesita tu respuesta",
+      "needsInput_other": "{{n}} tareas necesitan tu respuesta",
+      "needsInput_many": "{{n}} tareas necesitan tu respuesta",
+      "unreadCount_one": "{{n}} no leída",
+      "unreadCount_other": "{{n}} no leídas",
+      "unreadCount_many": "{{n}} no leídas",
+      "moreRunning": "+{{n}} en ejecución",
+      "runningCount_one": "{{n}} en ejecución",
+      "runningCount_other": "{{n}} en ejecución",
+      "runningCount_many": "{{n}} en ejecución"
     }
   },
   "settings": {
