@@ -48,6 +48,14 @@ beforeEach(() => {
 });
 
 describe('Claude resolvers', () => {
+  it('keeps the verified route maximum separate from the working default', () => {
+    const catalog = catalogFor('claude-code', 400_000);
+    catalog.providers.find((provider) => provider.id === 'xd')!.models['claude-code']![0].contextWindowMax = 1_000_000;
+    const resolvers = createClaudeModelResolvers({ getCatalog: () => catalog, resolveContextProviderId: xdOnly });
+    expect(resolvers.resolveVerifiedContextWindow(null, 'shared-model')).toBe(400_000);
+    expect(resolvers.resolveVerifiedContextWindow(null, 'shared-model', Number.MAX_SAFE_INTEGER)).toBe(1_000_000);
+  });
+
   it('use the actual route, prefer the saved model limit, and fall back to the catalog window', () => {
     const catalog = catalogFor('claude-code');
     const resolvers = createClaudeModelResolvers({ getCatalog: () => catalog, resolveContextProviderId: xdOnly });

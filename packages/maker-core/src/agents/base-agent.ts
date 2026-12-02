@@ -1110,6 +1110,7 @@ export interface AgentDeps {
   resolveVerifiedContextWindow?: (
     providerId: string | null | undefined,
     modelId: string,
+    workingBudget?: number,
   ) => number | null;
 
   /**
