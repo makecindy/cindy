@@ -37,6 +37,8 @@ export function createChatGroupSend(ports: {
   quoteSnapshot(roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean): Promise<BotGroupQuoteView & { recipientActorId?: string }>;
   isCompanion(member: Member): boolean;
   memberName(member: Member, members: Member[]): string;
+  /** The name other members read too (「伙伴名 (主人)」), still accepted for one's own companion. */
+  publicMemberName(member: Member, members: Member[]): string;
   markStartedHere(roomId: string, planId: string): void;
   media: Pick<ReturnType<typeof createChatMediaCore>, 'upload'>;
   runtime: Pick<BotGroupChatServiceDeps, 'decidePlan' | 'prepareAttachments' | 'log'>;
@@ -45,7 +47,7 @@ export function createChatGroupSend(ports: {
   safe<T>(run: () => Promise<T>, failure: (error: unknown) => BotGroupFailure): Promise<T | BotGroupFailure>;
   deferredAt?(error: unknown): number | undefined;
 }) {
-  const { api, current, changed, localBot, isCompanion, memberName, markStartedHere, media, resolveGroup, quoteSnapshot, safe, runtime: deps } = ports;
+  const { api, current, changed, localBot, isCompanion, memberName, publicMemberName, markStartedHere, media, resolveGroup, quoteSnapshot, safe, runtime: deps } = ports;
   const sendJournal = chatSendJournal<SavedChatSend>(ports.endpoint, current);
   const planning = new Map<string, { botId: string; controller: AbortController; sourceMessageId: string; timelineAt: number }>();
   // Invalidate even a send still preparing/uploading its attachments. Its delayed
@@ -182,7 +184,8 @@ export function createChatGroupSend(ports: {
     // taken for a companion that only shares the short name; it is simply not assignable below.
     const written = splitBotGroupRelaySteps(text, { allLabels: [],
       members: s.members.filter(m => m.kind === 'bot' && m.state === 'joined')
-        .map(m => ({ botId: m.id, name: memberName(m, s.members), displayName: m.name, nickname: m.nickname })) });
+        .map(m => ({ botId: m.id, name: memberName(m, s.members), displayName: m.name, nickname: m.nickname,
+          aliases: [publicMemberName(m, s.members)] })) });
     // A picked teammate whose name no longer reads in the text (renamed meanwhile) would silently
     // drop its step: let the organizer arrange it instead.
     if (written && !picked.every(target => written.some(step => step.botId === target || localBot(step.botId)?.id === target))) return null;

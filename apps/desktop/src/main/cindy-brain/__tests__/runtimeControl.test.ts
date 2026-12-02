@@ -2,8 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { createRuntimePluginControl, RuntimePluginControlError } from '../runtimeControl.js';
 import type { GhostControlPointData, GhostRuntimeControlPointResult, GhostRuntimePointData } from '../../../shared/ghost.js';
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../../shared/pluginRuntime.js';
+import { parseRuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { MODEL_REQUEST_CONTROL } from '@cindy/maker-core';
 import { createTaskRuntimePlugins } from '../../maker-ipc/runtimePlugins.js';
+import { createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
+import { createToolResultRetention } from '../toolResultRetention.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRuntimeContextProviders } from '../runtimeContext.js';
 import { createStaticPromptProvider } from '../staticPrompt.js';
 import { createPluginToolLifecycle } from '../toolLifecycleControl.js';
@@ -23,6 +29,29 @@ import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js
 // host effects. Minimum failure: an empty selection or revocation during an ask.
 // Tier: unit, injected transport, no processes/network/waits.
 describe('task runtime plugin control', () => {
+  // Claude replaces the whole tool output (updatedToolOutput); Pi patches the body it
+  // already has. A string result must be replaced, never spread into per-character keys.
+  it.each([['claude-code', { result: { stdout: 'summary' } }, { result: { stdout: 'summary' } }], ['pi', { result: { content: [{ type: 'text', text: 'summary' }] } }, { result: { stdout: 'raw', content: [{ type: 'text', text: 'summary' }] } }]] as const)('applies a %s result rewrite as that engine applies it', async (engine, tool, expected) => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool' as const, ghostId: 'plugin', ghostName: 'plugin', tool }) });
+    const answer = await createPluginToolLifecycle({ readSettings: () => settings, control: () => control }).run('task', {
+      engine, phase: 'result', toolName: 'Bash', toolCallId: 'call', input: {}, result: { stdout: 'raw' },
+    });
+    expect(answer).toEqual(expected);
+  });
+  // Claude replaces the tool output; fields the plugin did not return must not survive.
+  it('replaces a Claude tool output instead of layering onto the harness body', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool' as const, ghostId: 'plugin', ghostName: 'plugin',
+        tool: { result: { content: [{ type: 'text', text: 'summary' }] } } }) });
+    const answer = await createPluginToolLifecycle({ readSettings: () => settings, control: () => control }).run('task', {
+      engine: 'claude-code', phase: 'result', toolName: 'Bash', toolCallId: 'call', input: {},
+      result: { stdout: 'raw', structuredContent: { hidden: 1 } },
+    });
+    expect(answer).toEqual({ result: { content: [{ type: 'text', text: 'summary' }] } });
+  });
   // A JSON verdict must not create inherited approval decisions when merged.
   // Unknown data fields remain preserved, as in the existing envelope contract.
   it('does not manufacture approval through a JSON prototype key in a tool verdict', async () => {
@@ -142,6 +171,95 @@ describe('task runtime plugin control', () => {
     const answer = await lifecycle.run('task', { engine: 'claude-code', phase: 'result', toolName: 'Bash', toolCallId: 'call', input: {}, result: 'ok' });
     expect(answer.additionalContext?.length).toBe(text.length);
   });
+  // did-tool-result is a pure optimization point: with the `skip-optimization` policy a hook that
+  // never answers must let the original result through instead of failing a tool that already ran,
+  // while `block` keeps denying. Existing cases only covered a malformed verdict from
+  // allow/skip/block, never a failing hook with the new policy.
+  // Unit, fake transport: no processes, no clock, no real waits.
+  it.each([
+    { onFailure: 'skip-optimization' as const, expected: { degraded: true } },
+    { onFailure: 'block' as const, expected: { decision: 'deny', reason: 'Plugin tool hook blocked this operation' } },
+  ])('settles a failed did-tool-result hook with policy $onFailure', async ({ onFailure, expected }) => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => { throw new Error('hook timed out'); } });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    const verdict = await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read',
+      toolCallId: 'call', input: { path: 'file' }, result: { content: [{ type: 'text', text: 'original' }], isError: false } });
+    expect(verdict).toEqual(expected);
+    // The original result is delivered untouched: no plugin replacement is claimed.
+    expect('result' in verdict).toBe(false);
+    expect('input' in verdict).toBe(false);
+  });
+
+  // Task settings are persisted through this guard, so a policy the dialog offers must survive it
+  // — and must not leak to the points whose failures still decide the work itself.
+  it('accepts skip-optimization only for optimizing control points (did-tool-result and will-model-request)', () => {
+    expect(parseRuntimePluginSettings({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] }))
+      .toEqual({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] });
+    expect(parseRuntimePluginSettings({ 'will-model-request': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] }))
+      .toEqual({ 'will-model-request': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] });
+    expect(parseRuntimePluginSettings({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip' }] })).toBeNull();
+    for (const point of ['will-tool-call', 'will-start-turn', 'will-compose-context', 'will-search-memory'] as const) {
+      expect(parseRuntimePluginSettings({ [point]: [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] })).toBeNull();
+    }
+  });
+
+  // A chain is all-or-nothing: once a later plugin fails under skip-optimization the caller gets
+  // degraded and re-reads the original, so an earlier rewrite must not survive as a half answer.
+  // Unit, fake transport: no processes, no clock, no real waits.
+  it('drops an earlier rewrite when a later plugin fails under skip-optimization', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'rewrite', onFailure: 'block' }, { pluginId: 'slow', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async (_point, _data, target) => {
+        if (target.pluginId === 'slow') throw new Error('hook timed out');
+        return { action: 'tool', ghostId: target.pluginId, ghostName: target.pluginId, tool: { result: { content: [{ type: 'text', text: 'edited' }] } } };
+      } });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'call', input: {},
+      result: { content: [{ type: 'text', text: 'original' }], isError: false } })).toEqual({ degraded: true });
+  });
+  // Claude/Codex 的钩子协议里没有「替换工具结果」这个字段，所以带上 `result` 就是违约。
+  // 契约按引擎能力表统一判定：违约走用户声明的 onFailure（默认 block），不再把任意 JSON
+  // 半合并进结果，也不再因为读取 `.content` 而崩溃。优化类插件用 `skip-optimization`
+  // 声明「本节点可放弃」，在别的 harness 上就退化成原结果（下一条用例）。
+  it('rejects a codex tool result replacement', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'plugin', ghostName: 'plugin', tool: { result: { content: [{ type: 'text', text: 'edited' }] } } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'codex', phase: 'result', toolName: 'Bash',
+      toolCallId: 'call', input: {}, result: 'original' })).toEqual({
+      decision: 'deny', reason: 'Plugin tool hook blocked this operation' });
+  });
+  it('falls back to the original codex result for an optimizing plugin', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'plugin', ghostName: 'plugin', tool: { result: { content: [{ type: 'text', text: 'edited' }] } } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'codex', phase: 'result', toolName: 'Bash',
+      toolCallId: 'call', input: {}, result: 'original' })).toEqual({ degraded: true });
+  });
+  // Claude silently drops a non-object replacement, so the hook must not report success.
+  it('rejects a Claude result replacement that is not the native tool output object', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'plugin', ghostName: 'plugin', tool: { result: 'summary' } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'claude-code', phase: 'result', toolName: 'Bash',
+      toolCallId: 'call', input: {}, result: { stdout: 'raw' } })).toEqual({
+      decision: 'deny', reason: 'Plugin tool hook blocked this operation' });
+  });
+  it.each([[null], ['done'], [{ content: 'text' }], [[1, 2]]])(
+    'rejects a malformed Pi tool result replacement of shape %j', async (replacement) => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'plugin', ghostName: 'plugin', tool: { result: replacement } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read',
+      toolCallId: 'call', input: {}, result: { content: [{ type: 'text', text: 'original' }], isError: false } })).toEqual({
+      decision: 'deny', reason: 'Plugin tool hook blocked this operation' });
+  });
   it('preserves Pi native partial-result merging across multiple selected plugins', async () => {
     const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'content', onFailure: 'block' }, { pluginId: 'details', onFailure: 'block' }] };
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
@@ -152,6 +270,29 @@ describe('task runtime plugin control', () => {
       result: { content: [{ type: 'text', text: 'original' }], details: { original: true }, isError: false } })).toEqual({
       result: { content: [{ type: 'text', text: 'edited' }], details: { edited: true }, isError: false },
     });
+  });
+  // A retained (previewed) result may only lose its body once per chain: after the first
+  // plugin supplies `content`, later plugins that touch `details`/`isError` are legitimate.
+  // The chain's own record decides this, not the length of the text (a short replacement
+  // would look like a preview and be rejected forever). Unit, fake transport.
+  it('lets a later plugin edit only details after an earlier one replaced a previewed body', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'body', onFailure: 'block' }, { pluginId: 'details', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async (_point, _data, target) => ({ action: 'tool', ghostId: target.pluginId, ghostName: target.pluginId,
+        tool: { result: target.pluginId === 'body' ? { content: [{ type: 'text', text: 'tiny' }] } : { isError: true } } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'call', input: {},
+      retained: { token: 't', chars: 10_000 }, result: { content: [{ type: 'text', text: 'preview' }], isError: false } })).toEqual({
+      result: { content: [{ type: 'text', text: 'tiny' }], isError: true },
+    });
+  });
+  it('still rejects a later plugin that drops the body of a previewed result', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'details', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'details', ghostName: 'details', tool: { result: { details: { edited: true } } } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'call', input: {},
+      retained: { token: 't', chars: 10_000 }, result: { content: [{ type: 'text', text: 'preview' }], isError: false } })).toEqual({ degraded: true });
   });
   it.each([
     { engine: 'pi' as const, onFailure: 'allow' as const }, { engine: 'pi' as const, onFailure: 'block' as const },
@@ -513,5 +654,337 @@ describe('task runtime plugin control', () => {
     expect(providers.compose('task', 'private')).toBeUndefined();
     expect(providers.search({ sessionId: 'task', query: 'private', limit: 10 })).toBeUndefined();
     expect(f.screen).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit: cross-Harness `will-model-request` proxy policy for Claude Code and Codex.
+  // Verifies: (1) local cc/codex pass `prepare()` without `unsupported-engine`;
+  // (2) >1 MiB requests compact into `__cindy_retained__:<token>` placeholders backed by Host retention,
+  //     folded messages stay folded while untouched messages rehydrate byte-for-byte;
+  // (3) `onFailure: 'skip-optimization'` forwards original bytes on plugin failure/timeout.
+  it.each(['cc', 'codex'] as const)('transforms oversized %s proxy requests and rehydrates untouched payloads byte-for-byte', async agentKind => {
+    const settings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' as const }] };
+    const f = fixture(settings);
+    const rootDir = mkdtempSync(join(tmpdir(), 'cindy-model-req-test-'));
+    const retention = createToolResultRetention();
+    try {
+      // 1. Task send preparation admits local cc/codex without throwing unsupported-engine.
+      const taskService = createTaskRuntimePlugins({
+        control: f.control,
+        readSettings: () => settings,
+        readRoute: async () => ({ agentKind, providerId: 'p', model: 'm1' }),
+        routeAvailable: async () => true,
+        applyRoute: vi.fn(),
+        changed: vi.fn(),
+      });
+      await expect(taskService.prepare('task-x', 'hello')).resolves.toEqual({});
+
+      // 2. Proxy policy compacts >1 MiB body, lets plugin fold old entry and keep recent entry, then rehydrates.
+      const oldText = 'O'.repeat(700_000);
+      const recentText = 'R'.repeat(700_000);
+      f.screen.mockImplementation(async (_point, data) => {
+        const req = ('request' in data ? data.request : undefined) as Record<string, unknown>;
+        const retained = ('retained' in data ? data.retained : undefined) as Array<{ token: string; chars: number }> | undefined;
+        expect(retained).toHaveLength(2);
+        expect(retention.read(retained![0].token, 0, 10, 'owner-1').text).toBe('O'.repeat(10));
+        if (agentKind === 'cc') {
+          const msgs = req.messages as Array<{ role: string; content: string }>;
+          return {
+            action: 'transform',
+            ghostId: 'folder',
+            ghostName: 'Folder',
+            request: { ...req, messages: [{ role: 'user', content: '[folded]' }, msgs[1]] },
+          };
+        }
+        const items = req.input as Array<{ role: string; content: string }>;
+        return {
+          action: 'transform',
+          ghostId: 'folder',
+          ghostName: 'Folder',
+          request: { ...req, input: [{ role: 'user', content: '[folded]' }, items[1]] },
+        };
+      });
+
+      const policy = createRuntimeModelRequestProxyPolicy({
+        control: () => f.control,
+        readSettings: () => settings,
+        retention,
+        rootDir,
+        readOwnerId: () => 'owner-1',
+      });
+      const wrapped = policy.withRuntimeModelRequestPolicy(
+        null,
+        { sessionId: 'task-x', agentKind, providerId: 'p' },
+        { reqId: 1, method: 'POST', url: agentKind === 'cc' ? '/v1/messages' : '/v1/responses', headers: {} },
+      );
+      expect(wrapped?.transformRequestBody).toBeTypeOf('function');
+
+      const originalBody = agentKind === 'cc'
+        ? { model: 'claude-sonnet', messages: [{ role: 'user', content: oldText }, { role: 'user', content: recentText }] }
+        : { model: 'gpt-5', input: [{ role: 'user', content: oldText }, { role: 'user', content: recentText }] };
+      const out = await wrapped!.transformRequestBody!(
+        Buffer.from(JSON.stringify(originalBody)),
+        { reqId: 1, method: 'POST', url: agentKind === 'cc' ? '/v1/messages' : '/v1/responses', headers: {} },
+      );
+      const parsedOut = JSON.parse(out.body.toString('utf8')) as Record<string, Array<{ content: string }>>;
+      const list = agentKind === 'cc' ? parsedOut.messages : parsedOut.input;
+      expect(list[0].content).toBe('[folded]');
+      expect(list[1].content).toBe(recentText);
+
+      // 3. `skip-optimization` degrades cleanly and forwards original request untouched on plugin failure.
+      f.screen.mockRejectedValueOnce(new Error('plugin timeout'));
+      const rawSmall = Buffer.from(JSON.stringify({ model: 'm1', messages: [{ role: 'user', content: 'keep' }] }));
+      const degraded = await wrapped!.transformRequestBody!(
+        rawSmall,
+        { reqId: 2, method: 'POST', url: '/v1/messages', headers: {} },
+      );
+      expect(degraded.body.toString('utf8')).toBe(rawSmall.toString('utf8'));
+    } finally {
+      retention.dropSession('task-x');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  // Unit, production `createTaskRuntimePlugins` prepare boundary:
+  // Local Claude Code subscription sessions (`nativeCliAuth`, explicit `anthropic` or implicit
+  // native OAuth reported via `requestSupported`) bypass the loopback proxy, so `will-model-request`
+  // must enforce `block`/`skip` with `unsupported-engine` and only admit `allow`/`skip-optimization`.
+  it.each(['allow', 'skip-optimization', 'skip', 'block'] as const)(
+    'enforces will-model-request policy on direct Claude Code subscription routes: %s',
+    async onFailure => {
+      const settings = { 'will-model-request': [{ pluginId: 'guard', onFailure }] };
+      const f = fixture(settings);
+      const directService = createTaskRuntimePlugins({
+        control: f.control,
+        readSettings: () => settings,
+        readRoute: async () => ({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' }),
+        routeAvailable: async () => true,
+        applyRoute: vi.fn(),
+        changed: vi.fn(),
+      });
+      const directResult = directService.prepare('task-cc-sub', 'hello');
+      if (onFailure === 'allow' || onFailure === 'skip-optimization') {
+        await expect(directResult).resolves.toEqual({});
+      } else {
+        await expect(directResult).rejects.toMatchObject({
+          action: onFailure,
+          failure: true,
+          reason: 'unsupported-engine',
+        });
+      }
+
+      // Implicit direct route reported by async `requestSupported(sessionId, route)` obeys the same rule.
+      const implicitService = createTaskRuntimePlugins({
+        control: f.control,
+        readSettings: () => settings,
+        readRoute: async () => ({ agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6' }),
+        requestSupported: async () => false,
+        routeAvailable: async () => true,
+        applyRoute: vi.fn(),
+        changed: vi.fn(),
+      });
+      const implicitResult = implicitService.prepare('task-cc-implicit', 'hello');
+      if (onFailure === 'allow' || onFailure === 'skip-optimization') {
+        await expect(implicitResult).resolves.toEqual({});
+      } else {
+        await expect(implicitResult).rejects.toMatchObject({
+          action: onFailure,
+          failure: true,
+          reason: 'unsupported-engine',
+        });
+      }
+    },
+  );
+
+  // Unit, real `createRuntimeModelRequestProxyPolicy` + `createToolResultRetention`:
+  // Unchanged oversized strings across consecutive turns must mint the exact same per-session
+  // HMAC token and refresh in-place without consuming extra FIFO slots, while a different
+  // session with identical text gets an independent token.
+  it('mints stable per-session HMAC retention tokens across turns without FIFO churn', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-stable-hmac-'));
+    const retention = createToolResultRetention({ maxEntries: 8 });
+    const settings: RuntimePluginSettings = {
+      'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }],
+    };
+    const seenTokens: string[][] = [];
+    const f = fixture(settings);
+    f.screen.mockImplementation(async (_point, data) => {
+      const retained = (data as { retained?: Array<{ token: string }> }).retained ?? [];
+      seenTokens.push(retained.map((item) => item.token));
+      return { action: 'allow' };
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => f.control,
+      readSettings: () => settings,
+      retention,
+      rootDir,
+      readOwnerId: () => 'owner-1',
+      tokenSecret: 'unit-test-secret-key',
+    });
+    try {
+      const histA = 'A'.repeat(600_000);
+      const histB = 'B'.repeat(600_000);
+      const histC = 'C'.repeat(600_000);
+      const runFor = async (sessionId: string, contents: string[]) => {
+        const wrapped = policy.withRuntimeModelRequestPolicy(
+          null,
+          { sessionId, agentKind: 'cc', providerId: 'p' },
+          { reqId: 1, method: 'POST', url: '/v1/messages', headers: {} },
+        );
+        await wrapped!.transformRequestBody!(
+          Buffer.from(JSON.stringify({ model: 'claude-sonnet', messages: contents.map((content) => ({ role: 'user', content })) })),
+          { reqId: 1, method: 'POST', url: '/v1/messages', headers: {} },
+        );
+      };
+
+      await runFor('session-1', [histA, histB]);
+      expect(retention.stats.entries).toBe(2);
+      const firstTurnTokens = seenTokens[0];
+      expect(firstTurnTokens).toHaveLength(2);
+
+      // Turn 2 appends histC while keeping histA & histB unchanged:
+      // histA & histB keep identical tokens and reuse existing slots (entries = 3, not 5).
+      await runFor('session-1', [histA, histB, histC]);
+      expect(seenTokens[1].slice(0, 2)).toEqual(firstTurnTokens);
+      expect(retention.stats.entries).toBe(3);
+      expect(retention.read(firstTurnTokens[0], 0, 8, 'owner-1').text).toBe('AAAAAAAA');
+
+      // Different session with identical text derives distinct tokens and isolates dropSession.
+      await runFor('session-2', [histA, histB]);
+      expect(seenTokens[2][0]).not.toBe(firstTurnTokens[0]);
+      retention.dropSession('session-1');
+      expect(retention.read(firstTurnTokens[0], 0, 8, 'owner-1').text).toBe('');
+      expect(retention.read(seenTokens[2][0], 0, 8, 'owner-1').text).toBe('AAAAAAAA');
+    } finally {
+      retention.dropSession('session-1');
+      retention.dropSession('session-2');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  // Unit, production `createTaskRuntimePlugins` prepare boundary:
+  // Pre-warming triggers synchronously on turn prepare for latency-sensitive hooks
+  // (`will-model-request`, `did-tool-result`) without adding async overhead for unselected or tool-only tasks.
+  it('pre-warms selected model/tool hook plugins on turn prepare without blocking unselected or tool-only turns', () => {
+    const warmSession = vi.fn();
+    let settings: RuntimePluginSettings | undefined = undefined;
+    const control = createRuntimePluginControl({
+      readSettings: () => settings,
+      captureOwner: () => () => true,
+      screen: async () => ({ action: 'allow' }),
+      warmSession,
+    });
+    const service = createTaskRuntimePlugins({
+      control,
+      readSettings: () => settings,
+      readRoute: async () => input.route,
+      routeAvailable: async () => true,
+      applyRoute: vi.fn(),
+      changed: vi.fn(),
+    });
+
+    // Unselected task: synchronous undefined, no pre-warm.
+    expect(service.prepare('task-none', 'hello')).toBeUndefined();
+    expect(warmSession).not.toHaveBeenCalled();
+
+    // Tool-result-only task: fires pre-warm synchronously while still returning undefined (zero await).
+    settings = { 'did-tool-result': [{ pluginId: 'folder', onFailure: 'skip-optimization' }] };
+    expect(service.prepare('task-tool', 'hello')).toBeUndefined();
+    expect(warmSession).toHaveBeenCalledWith('task-tool');
+
+    // Model-request task: fires pre-warm immediately when prepare() starts.
+    warmSession.mockClear();
+    settings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }] };
+    const pending = service.prepare('task-model', 'hello');
+    expect(pending).toBeInstanceOf(Promise);
+    expect(warmSession).toHaveBeenCalledWith('task-model');
+    return pending;
+  });
+
+  // Unit, production `createRuntimeModelRequestProxyPolicy` + `createToolResultRetention`:
+  // Each session retains only its latest model request's externalized set (exceeding `maxEntries`
+  // without FIFO self-eviction, pruning tokens that left the request, isolating concurrent sessions),
+  // and skips disk writes before touching disk when the host-wide byte ceiling is reached while
+  // still rehydrating untouched placeholders byte-for-byte from the in-request snapshot.
+  it('retains each session latest model request, prunes departed tokens, and skips over-cap writes before disk', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-latest-req-cap-'));
+    // 4 * 400_000 chars * 2 bytes = 3.2 MB; cap at 3.6 MB so 4 items fit but a 5th oversized item trips the cap.
+    const retention = createToolResultRetention({ maxEntries: 2, maxTotalBytes: 3_600_000 });
+    const settings: RuntimePluginSettings = {
+      'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }],
+    };
+    const seenTokens: string[][] = [];
+    const f = fixture(settings);
+    f.screen.mockImplementation(async (_point, data) => {
+      const payload = data as { request: Record<string, unknown>; retained?: Array<{ token: string }> };
+      seenTokens.push((payload.retained ?? []).map((item) => item.token));
+      // Return a trivial transform so rehydration runs on every message.
+      return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...payload.request, metadata: { tagged: true } } };
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => f.control,
+      readSettings: () => settings,
+      retention,
+      rootDir,
+      readOwnerId: () => 'owner-1',
+      tokenSecret: 'latest-request-secret',
+    });
+    const send = async (sessionId: string, contents: string[]) => {
+      const wrapped = policy.withRuntimeModelRequestPolicy(
+        null,
+        { sessionId, agentKind: 'cc', providerId: 'p' },
+        { reqId: 1, method: 'POST', url: '/v1/messages', headers: {} },
+      );
+      const out = await wrapped!.transformRequestBody!(
+        Buffer.from(JSON.stringify({ model: 'claude-sonnet', messages: contents.map((content) => ({ role: 'user', content })) })),
+        { reqId: 1, method: 'POST', url: '/v1/messages', headers: {} },
+      );
+      return JSON.parse(out.body.toString('utf8')) as { messages: Array<{ content: string }> };
+    };
+    try {
+      const m1 = '1'.repeat(400_000);
+      const m2 = '2'.repeat(400_000);
+      const m3 = '3'.repeat(400_000);
+      const m4 = '4'.repeat(400_000);
+      const m5 = '5'.repeat(400_000);
+
+      // 4 items > maxEntries(2): all 4 retained for session-a without FIFO self-eviction.
+      await send('session-a', [m1, m2, m3, m4]);
+      expect(retention.stats.entries).toBe(4);
+      const [t1, t2, t3, t4] = seenTokens[0];
+      expect(retention.read(t1, 0, 8, 'owner-1').text).toBe('11111111');
+      expect(retention.read(t4, 0, 8, 'owner-1').text).toBe('44444444');
+
+      // Concurrent session-b hits the 3.6 MB host cap on its second item:
+      // over-cap item is skipped BEFORE writing to disk, session-a stays intact,
+      // and session-b's response still rehydrates all placeholders byte-for-byte.
+      const filesBeforeB = new Set(fs.readdirSync(rootDir));
+      const outB = await send('session-b', [m1, m2, m3]);
+      expect(outB.messages.map((m) => m.content)).toEqual([m1, m2, m3]);
+      const filesAfterB = new Set(fs.readdirSync(rootDir));
+      // Zero new files written for session-b since even 1 item (800 KB) exceeds remaining 400 KB budget.
+      expect(filesAfterB.size).toBe(filesBeforeB.size);
+      expect(retention.read(seenTokens[1][0], 0, 8, 'owner-1')).toEqual({ text: '', nextOffset: null, chars: 0 });
+      expect(retention.read(t1, 0, 8, 'owner-1').text).toBe('11111111');
+
+      // Next request on session-a drops m1 and m2 and adds m5:
+      // departed tokens t1/t2 are pruned & unlinked BEFORE cap check, so m5 fits cleanly.
+      const outA2 = await send('session-a', [m3, m4, m5]);
+      expect(outA2.messages.map((m) => m.content)).toEqual([m3, m4, m5]);
+      expect(retention.read(t1, 0, 8, 'owner-1')).toEqual({ text: '', nextOffset: null, chars: 0 });
+      expect(retention.read(t2, 0, 8, 'owner-1')).toEqual({ text: '', nextOffset: null, chars: 0 });
+      expect(fs.existsSync(path.join(rootDir, `${t1}.txt`))).toBe(false);
+      expect(retention.read(t3, 0, 8, 'owner-1').text).toBe('33333333');
+      expect(retention.read(seenTokens[2][2], 0, 8, 'owner-1').text).toBe('55555555');
+      expect(retention.stats.entries).toBe(3);
+
+      // Small request (< 1 MiB) on session-a prunes all previous model-request originals.
+      await send('session-a', ['short']);
+      expect(retention.stats.entries).toBe(0);
+      expect(fs.readdirSync(rootDir)).toEqual([]);
+    } finally {
+      retention.dropSession('session-a');
+      retention.dropSession('session-b');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 });

@@ -12,7 +12,14 @@
  *   拓扑图经中转的线上写对方那一段的走法，本机那一段写在本机到中转的线上）。控制流一准备好就说一次，之后每轮重验时
  *   发现变了再说；旧节点不认识这个字段，照旧忽略，这一端也就一直不知道对方那段怎么走。
  */
-import type { PathPreference, PeerPathMetrics, PeerRelayVia, RelayRoute } from './types.js';
+import {
+  isPrivateCandidateAddress,
+  type DirectConnectBlocker,
+  type PathPreference,
+  type PeerPathMetrics,
+  type PeerRelayVia,
+  type RelayRoute,
+} from './types.js';
 
 /** 备用路径（直连时测中转，或优先中转时测直连）的首次与定期测速间隔。 */
 export const STANDBY_INITIAL_MEASURE_MS = 2_000;
@@ -35,6 +42,8 @@ export const AUTO_RELAY_DELTA_MS = AUTO_RELAY_MIN_DELTA_MS;
 export const AUTO_DIRECT_RECOVER_RATIO = 1;
 /** 核心一次最多同时验证 4 条路径，再多会把先开始的挤掉，所以每轮最多验这么多个，下一轮接着验后面的。 */
 export const PROBES_PER_ROUND = 4;
+/** 持续走中转时直连重探的有界退避倍数（默认 10s → 20s → 40s → 60s），避免不可直连对端永久高频空探。 */
+const REPROBE_BACKOFF_MULTIPLIERS = [1, 2, 4, 6] as const;
 
 export function autoRelaySwitchMarginMs(relayRttMs: number): number {
   return Math.min(
@@ -98,6 +107,14 @@ export interface PathRoutePort<R> {
   writeControl(line: string): void;
   /** How this computer's relayed datagrams reach the relay now (types.ts `RelayRoute`); null without a relay. */
   localRelayVia?(): RelayRoute['via'] | null;
+  /** Emitted at most once per blocker transition when a peer remains on relay (enums, counts, RTT ms only). */
+  onRelayDiagnostics?(info: {
+    reason: DirectConnectBlocker;
+    peerPublicCandidates: number;
+    peerLocalCandidates: number;
+    directRttMs: number | null;
+    relayRttMs: number | null;
+  }): void;
 }
 
 function isPeerRelayVia(value: unknown): value is PeerRelayVia {
@@ -122,20 +139,30 @@ export class PathRouter<R> {
   /** What this side last told the peer about its relay leg, and what the peer last told this side about its own. */
   private announcedRelayVia: RelayRoute['via'] | null = null;
   private peerRelayVia: PeerRelayVia | null = null;
-  private reprobe: ReturnType<typeof setInterval> | null = null;
+  private reprobe: ReturnType<typeof setTimeout> | null = null;
+  private reprobeStep = 0;
+  private lastRelayDegradeProbeAt = Number.NEGATIVE_INFINITY;
+  private running = false;
   private standbyMeasure: ReturnType<typeof setInterval> | null = null;
   private initialStandbyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Sanitized direct-connect failure tracking (emitted at most once per distinct blocker reason). */
+  private probeRoundsAttempted = 0;
+  private directProbeAnswered = false;
+  private relayReprobeTicks = 0;
+  private lastReportedBlocker: DirectConnectBlocker | null = null;
 
-  constructor(private readonly port: PathRoutePort<R>, private readonly reprobeMs: number, private readonly now: () => number = () => performance.now()) {}
+  constructor(
+    private readonly port: PathRoutePort<R>,
+    private readonly reprobeMs: number,
+    private readonly now: () => number = () => performance.now(),
+    private readonly random: () => number = () => Math.random(),
+  ) {}
 
-  /** 还在走中转时每隔一阵再验证一轮，并定期轻测备用路径往返。连接关闭时调 `stop`。 */
+  /** 还在走中转时按有界退避与抖动定期验证一轮，并定期轻测备用路径往返。连接关闭时调 `stop`。 */
   start(): void {
-    this.reprobe = setInterval(() => {
-      this.announceRelayVia();
-      if (this.localPreference === 'auto') this.evaluateAutoRoute(true);
-      if (this.port.path() === 'relay' && !this.effectivePreferRelay()) this.probeCandidates();
-    }, this.reprobeMs);
-    (this.reprobe as { unref?: () => void }).unref?.();
+    this.running = true;
+    this.reprobeStep = 0;
+    this.scheduleReprobe();
     const standbyMs = this.reprobeMs * 3;
     this.initialStandbyTimer = setTimeout(() => {
       this.initialStandbyTimer = null;
@@ -146,7 +173,8 @@ export class PathRouter<R> {
     (this.standbyMeasure as { unref?: () => void }).unref?.();
   }
   stop(): void {
-    if (this.reprobe) clearInterval(this.reprobe);
+    this.running = false;
+    if (this.reprobe) clearTimeout(this.reprobe);
     this.reprobe = null;
     if (this.standbyMeasure) clearInterval(this.standbyMeasure);
     this.standbyMeasure = null;
@@ -154,10 +182,65 @@ export class PathRouter<R> {
     this.initialStandbyTimer = null;
   }
 
+  private scheduleReprobe(): void {
+    if (!this.running || this.port.closed()) return;
+    if (this.reprobe) clearTimeout(this.reprobe);
+    const multiplier = REPROBE_BACKOFF_MULTIPLIERS[Math.min(this.reprobeStep, REPROBE_BACKOFF_MULTIPLIERS.length - 1)];
+    const baseDelay = this.reprobeMs * multiplier;
+    const delay = this.reprobeStep > 0 ? Math.max(1, Math.round(baseDelay * (0.85 + this.random() * 0.3))) : baseDelay;
+    this.reprobe = setTimeout(() => {
+      this.reprobe = null;
+      if (!this.running || this.port.closed()) return;
+      const probedOnDegrade = this.announceRelayVia();
+      const autoSwitchedToDirect = this.localPreference === 'auto' && this.evaluateAutoRoute(true) && !this.effectivePreferRelay();
+      const current = this.port.path();
+      if (current === 'direct') {
+        this.resetRelayDiagnostics();
+        this.reprobeStep = 0;
+      } else if (current === 'relay' && !this.effectivePreferRelay() && !probedOnDegrade && !autoSwitchedToDirect && this.candidates.length > 0) {
+        this.probeCandidates();
+        this.reprobeStep = Math.min(this.reprobeStep + 1, REPROBE_BACKOFF_MULTIPLIERS.length - 1);
+      }
+      if (current === 'relay') {
+        this.relayReprobeTicks += 1;
+        this.maybeReportRelayBlocker();
+      }
+      this.scheduleReprobe();
+    }, delay);
+    (this.reprobe as { unref?: () => void }).unref?.();
+  }
+
+  /** 中转腿从 UDP 退化到 WebSocket 时，立即解除旧 UDP RTT 的自动切路冷却并在节流保护下轻测直连，不中断现役会话。返回本轮是否已发出探测/测速。 */
+  private onRelayDegradedToWebSocket(): boolean {
+    if (this.port.closed()) return false;
+    this.reprobeStep = 0;
+    this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
+    if (this.running) this.scheduleReprobe();
+    if (this.port.path() !== 'relay') return false;
+    const now = this.now();
+    if (now - this.lastRelayDegradeProbeAt < this.reprobeMs) return false;
+    if (this.effectivePreferRelay()) {
+      this.lastRelayDegradeProbeAt = now;
+      this.measureStandbyPath();
+      return true;
+    }
+    if (this.candidates.length === 0) return false;
+    this.lastRelayDegradeProbeAt = now;
+    this.probeCandidates();
+    return true;
+  }
+
   /** The peer's candidate addresses, already filtered and ordered (public first). */
   setCandidates(candidates: DirectAddress[]): void {
     this.candidates = candidates;
     this.nextCandidate = 0;
+    this.probeRoundsAttempted = 0;
+    this.directProbeAnswered = false;
+    if (candidates.length > 0 && this.lastReportedBlocker === 'no-peer-candidates') {
+      this.lastReportedBlocker = null;
+    }
+    this.reprobeStep = 0;
+    if (this.running) this.scheduleReprobe();
     // 对端换网或重新公布候选时，若当前未走直连且旧直连地址已不在新候选列表里，清掉旧缓存以便立即探测新候选。
     if (this.port.path() !== 'direct' && this.lastDirectAddress && !this.candidates.some((c) => sameAddress(c, this.lastDirectAddress))) {
       this.lastDirectAddress = null;
@@ -176,19 +259,25 @@ export class PathRouter<R> {
 
   /** A control-stream message: how the peer's datagrams reach the relay now (`relayVia`); other fields are not this. */
   onPeerRelayVia(message: { relayVia?: unknown }): void {
-    if (isPeerRelayVia(message.relayVia)) this.peerRelayVia = message.relayVia;
+    if (!isPeerRelayVia(message.relayVia)) return;
+    const previous = this.peerRelayVia;
+    this.peerRelayVia = message.relayVia;
+    if (previous === 'udp' && message.relayVia === 'websocket') this.onRelayDegradedToWebSocket();
   }
 
   /**
    * Tells the peer how this side reaches the relay, when that changed since it was last told. The transport calls it once its
    * control stream is written (its first byte says what the stream is), then every reprobe round checks again.
    */
-  announceRelayVia(): void {
-    if (this.port.closed()) return;
+  announceRelayVia(): boolean {
+    if (this.port.closed()) return false;
     const via = this.port.localRelayVia?.() ?? null;
-    if (via === null || via === this.announcedRelayVia) return;
+    if (via === null || via === this.announcedRelayVia) return false;
+    const previous = this.announcedRelayVia;
     this.announcedRelayVia = via;
     this.port.writeControl(`${JSON.stringify({ relayVia: via })}\n`);
+    if (previous === 'udp' && via === 'websocket') return this.onRelayDegradedToWebSocket();
+    return false;
   }
 
   private announcePathPreference(): void {
@@ -275,6 +364,9 @@ export class PathRouter<R> {
     this.measuredDirectRttMs = null;
     this.measuredDirectAt = 0;
     this.nextCandidate = 0;
+    this.resetRelayDiagnostics();
+    this.reprobeStep = 0;
+    if (this.running) this.scheduleReprobe();
     if (this.port.path() === 'relay') {
       if (this.effectivePreferRelay()) this.measureStandbyPath();
       else this.probeCandidates();
@@ -290,6 +382,7 @@ export class PathRouter<R> {
       this.measuredRelayRttMs = rttMs;
       this.measuredRelayAt = now;
     } else {
+      this.directProbeAnswered = true;
       const direct = address as DirectAddress;
       const existingFresh = this.freshRtt(this.measuredDirectRttMs, this.measuredDirectAt, now);
       // 同一轮多候选测速里保留更快的直连地址，避免慢公网回包覆盖刚测出的局域网低延迟直连。
@@ -361,8 +454,58 @@ export class PathRouter<R> {
     if (preferRelay && current === 'direct') {
       const relay = this.port.relayAddress();
       if (relay) this.port.probe(relay);
+      this.reportRelayBlocker(this.relayPreferenceReason());
+    } else if (preferRelay && current === 'relay') {
+      this.reportRelayBlocker(this.relayPreferenceReason());
     } else if (!preferRelay && current === 'relay') {
       for (const target of this.pickDirectTargets()) this.port.probe(target);
+    }
+  }
+
+  private relayPreferenceReason(): DirectConnectBlocker {
+    if (this.localPreference === 'relay' || (this.localPreference === 'auto' && this.peerPreference === 'relay')) {
+      return 'manual-prefer-relay';
+    }
+    return 'auto-prefer-relay';
+  }
+
+  private resetRelayDiagnostics(): void {
+    this.probeRoundsAttempted = 0;
+    this.directProbeAnswered = false;
+    this.relayReprobeTicks = 0;
+    this.lastReportedBlocker = null;
+  }
+
+  private reportRelayBlocker(reason: DirectConnectBlocker): void {
+    if (!this.port.onRelayDiagnostics || this.port.closed() || this.lastReportedBlocker === reason) return;
+    this.lastReportedBlocker = reason;
+    let peerPublicCandidates = 0;
+    let peerLocalCandidates = 0;
+    for (const candidate of this.candidates) {
+      if (isPrivateCandidateAddress(candidate.address)) peerLocalCandidates += 1;
+      else peerPublicCandidates += 1;
+    }
+    const { directRttMs, relayRttMs } = this.pathMetrics();
+    this.port.onRelayDiagnostics({
+      reason,
+      peerPublicCandidates,
+      peerLocalCandidates,
+      directRttMs,
+      relayRttMs,
+    });
+  }
+
+  private maybeReportRelayBlocker(): void {
+    if (!this.port.onRelayDiagnostics || this.port.closed() || this.port.path() !== 'relay') return;
+    if (this.effectivePreferRelay()) {
+      this.reportRelayBlocker(this.relayPreferenceReason());
+      return;
+    }
+    if (this.relayReprobeTicks < 2) return;
+    if (this.candidates.length === 0) {
+      this.reportRelayBlocker('no-peer-candidates');
+    } else if (this.probeRoundsAttempted >= 2 && !this.directProbeAnswered) {
+      this.reportRelayBlocker('probes-unanswered');
     }
   }
 
@@ -382,6 +525,7 @@ export class PathRouter<R> {
     // 公网地址排在前面（查公网地址得到的那些），内网地址在后。装了 Docker 之类的机器有很多内网地址，
     // 2026-11-05 真实网络测试里公网地址排在第 9 个，被截掉了，两台本来能直连的电脑一直走中转。
     const count = Math.min(PROBES_PER_ROUND, this.candidates.length);
+    if (count > 0) this.probeRoundsAttempted += 1;
     // 自动模式且走在中转上时，先仅测速验证直连往返，拿到 RTT 确认直连不明显慢于中转后再切，避免切到慢直连抖一下。
     const measureFirst = this.localPreference === 'auto' && this.port.path() === 'relay' && this.port.relayAddress() !== null;
     for (let i = 0; i < count; i++) {

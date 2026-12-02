@@ -16,6 +16,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupsConfig } from '../../shared/modelGroups';
+import { ToastContainer } from '../components/ui/toast/ToastContainer';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
 
 // The shared-quota rail observes auth; this component fixture has no auth host.
@@ -322,6 +323,59 @@ async function openDropdown(): Promise<void> {
     fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
   });
 }
+
+// #9840: a native compaction can keep the switch request pending. Exercise the
+// real model row and picker lifetime, including a rejected switch after it closed.
+it('closes the picker while an in-flight model switch waits for compaction', async () => {
+  let finishSwitch!: (applied: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => { finishSwitch = resolve; });
+  const switchModel = vi.fn<(selection: unknown) => Promise<boolean>>(() => pending);
+
+  function Picker() {
+    const [switching, setSwitching] = React.useState(false);
+    return (
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        modelId="gpt-6"
+        vendorKey="codex"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        disabled={switching}
+        switchWaitingForCompaction={switching}
+        sessionEngineFilter={{
+          currentAgent: 'codex',
+          onCrossEngineSelect: async (selection) => {
+            setSwitching(true);
+            try {
+              return await switchModel(selection);
+            } finally {
+              setSwitching(false);
+            }
+          },
+        }}
+      />
+    );
+  }
+
+  render(<><Picker /><ToastContainer /></>);
+  await openDropdown();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('option', { name: /Opus 4.8/ }));
+  });
+
+  expect(switchModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    targetAgent: 'claude-code', modelId: 'claude-opus-4-8',
+  }));
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(screen.getByText('newChat.chatInput.agentSwitch.waitingForCompaction')).toBeTruthy();
+
+  await act(async () => { finishSwitch(false); });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  await openDropdown();
+  expect(screen.getByRole('listbox')).toBeTruthy();
+});
 
 // Unit: the terminal recovery dialog uses this same picker rather than a
 // second route editor. An open request must expose actual selectable models.
@@ -1283,8 +1337,11 @@ it('applies late Auto priorities on the next opening without moving visible rows
     effort: '', onModelChange: vi.fn(), onEffortChange: vi.fn(), remoteAgent: undefined, onUnifiedSelect: vi.fn() };
   const picker = (next: ModelGroupsConfig) => <ModelSelectorContent purpose="chat" {...props}
     modelGroups={{ config: next, active: null, onSelect: vi.fn(), onAttach: vi.fn() }} />;
-  const rowLabels = () => screen.getAllByRole('option')
-    .map((row) => row.textContent?.match(/Model [AB]/)?.[0]).filter(Boolean);
+  const rowLabels = () => {
+    const autoGroup = document.querySelector<HTMLElement>('[data-group-provider="sroute:auto:openai"]')?.closest<HTMLElement>('[role="group"]');
+    return (autoGroup ? within(autoGroup).getAllByRole('option') : screen.getAllByRole('option'))
+      .map((row) => row.textContent?.match(/Model [AB]/)?.[0]).filter(Boolean);
+  };
 
   const warmConfig = { ...config, autoModelPriorities: { 'model-b': 1 } };
   const get = vi.fn(async () => warmConfig);
@@ -1383,5 +1440,99 @@ describe('saved user routes', () => {
     routeDraft('low', false);
     expect(effortOf()).toBeTruthy();
     expect(effortOf()).not.toBe(routeLabel);
+  });
+
+  // 2026-12-02 用户裁决：自定义智能路由托管态（含内置模型与插件引擎）收起态显示 `路由名 (极简模型短名)`，
+  // 拆出仅含思考强度的快捷按钮，调整思考强度直接走会话/插件引擎回调且带作用域提示；展开后选中路由行尾同样带统一强度按钮。
+  it('shows compact model name in parens and unified effort controls for settled custom managed routes (builtin and plugin engine)', async () => {
+    const onEffortChange = vi.fn();
+    const onPluginEffort = vi.fn();
+    const selection = { type: 'route' as const, id: 'dashen' };
+
+    const builtinView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'medium',
+      onEffortChange,
+      modelGroups: {
+        config: routeConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '大神', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    const builtinTrigger = screen.getByRole('button', { name: /大神/ });
+    expect(builtinTrigger.querySelector('[data-model-group-trigger-model]')?.textContent).toBe('(Opus 4.8)');
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-menu] [role="radio"]')).toBeNull();
+    expect(document.querySelector('[data-effort-quick-hint]')?.textContent).toBeTruthy();
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onEffortChange).toHaveBeenCalledWith('high');
+    // 打开主面板：选中的自定义路由行尾同样带统一快捷按钮。
+    await act(async () => fireEvent.click(builtinTrigger));
+    await waitFor(() => {
+      expect(document.querySelector('[data-model-group="route:dashen"] [data-model-group-row-effort]')).toBeTruthy();
+    });
+    builtinView.unmount();
+
+    // 插件引擎托管态（如 Antigravity Gemini 4 Neon）：同样显示 (Gemini 4 Neon) 并通过 onSelectEffort 调强度。
+    const agyEngine = {
+      key: 'antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:antigravity',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Google Gemini 4 Neon (Thinking)', efforts: ['low' as const, 'medium' as const, 'high' as const] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: routeConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '大神', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+      pluginEngines: {
+        engines: [agyEngine],
+        active: null,
+        onSelect: vi.fn(),
+      },
+      pluginEngineSession: {
+        engine: agyEngine,
+        engineName: 'Antigravity',
+        providerId: 'acp-plugin:antigravity',
+        modelId: 'gemini-4-neon',
+        effort: 'medium',
+        onSelectModel: vi.fn(),
+        onSelectEffort: onPluginEffort,
+      },
+    });
+    const pluginTrigger = screen.getByRole('button', { name: /大神/ });
+    expect(pluginTrigger.querySelector('[data-model-group-trigger-model]')?.textContent).toBe('(Gemini 4 Neon)');
+    const pluginEffortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    await act(async () => fireEvent.click(pluginEffortBtn));
+    const pluginSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(pluginSlider, { key: 'ArrowRight' }));
+    expect(onPluginEffort).toHaveBeenCalledWith('high');
   });
 });
