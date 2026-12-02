@@ -689,30 +689,27 @@ function computeDeferredRetryMs(baseRetryMs: number, consecutiveCount: number): 
 }
 
 /**
- * An automatic `claimDueFire` atomically clears `nextFireAt` on the schedule row (and advances
- * `scheduleRevision` when supported). That claim still owns the schedule's next firing slot only
- * while the row remains active, automatic, with `nextFireAt === undefined`, and un-superseded by
- * a newer scheduling edit/claim (allowing a concurrent manual `runNow` on a recurring schedule,
- * which only advances `lastFiredAt` and leaves `nextFireAt` empty).
+ * An automatic `claimDueFire` atomically clears `nextFireAt` on the schedule row.
+ * That claim still owns the schedule's next firing slot (and one-shot consumption) as long as
+ * the row remains active, automatic (`!manual`), with `nextFireAt === undefined`, and its cadence
+ * (`cronExpr`/`timezone`/`intervalMs`) has not been replaced by another edit:
+ * - Edits that take over scheduling (`cronExpr`/`timezone`/`intervalMs`/`manual`/pause/restore)
+ *   write a new `nextFireAt` (or change `status`/`manual`), transferring ownership to the new plan;
+ *   if another claim subsequently claims that replaced cadence (ABA), cadence differs from `claimed`.
+ * - Mid-run edits that intentionally leave `nextFireAt === undefined` (`expireAt` while in-flight,
+ *   `recurring`-only toggle, metadata edits, or concurrent `runNow`) still rely on this claim to
+ *   complete defer retry, recurring replan, or one-shot consumption using the latest row.
  */
 function automaticClaimStillOwnsSchedule(claimed: Schedule, current: Schedule): boolean {
   if (current.status !== 'active' || current.manual || current.nextFireAt !== undefined) {
     return false;
   }
   if (
-    claimed.scheduleRevision !== undefined &&
-    current.scheduleRevision !== undefined &&
-    current.scheduleRevision !== claimed.scheduleRevision
+    current.cronExpr !== claimed.cronExpr ||
+    current.timezone !== claimed.timezone ||
+    current.intervalMs !== claimed.intervalMs
   ) {
-    const concurrentRunNowOnly =
-      current.recurring &&
-      current.updatedAt === claimed.updatedAt &&
-      current.cronExpr === claimed.cronExpr &&
-      current.timezone === claimed.timezone &&
-      current.intervalMs === claimed.intervalMs &&
-      current.expireAt === claimed.expireAt &&
-      current.lastFiredAt !== claimed.lastFiredAt;
-    if (!concurrentRunNowOnly) return false;
+    return false;
   }
   return true;
 }

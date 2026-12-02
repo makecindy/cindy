@@ -10056,4 +10056,206 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
 
     await h.scheduler.stop();
   });
+
+  // 2026-12-02 review (#11999 16:16Z #6154704691), unit (production scheduleRevision CAS semantics):
+  // Mid-run edits that do NOT recompute nextFireAt (extending expireAt while in-flight, or toggling
+  // recurring only) bump scheduleRevision on DrizzleScheduleStorage while still relying on the
+  // in-flight automatic claim to write the deferred retry, replan the next recurring cycle, or
+  // consume the one-shot so restart cannot fire it a second time.
+  it('completes defer retry, recurring replan, and one-shot consumption after mid-run edits that keep nextFireAt empty under scheduleRevision CAS', async () => {
+    const schedulingKeys = ['lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
+      'cronExpr', 'timezone', 'intervalMs', 'expireAt'] as const;
+    class RevisionCasStorage extends InMemoryStorage {
+      override async insert(schedule: Schedule): Promise<Schedule> {
+        return super.insert({ ...schedule, scheduleRevision: schedule.scheduleRevision ?? 0 });
+      }
+      override async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
+        const ex = this.schedules.get(id);
+        if (!ex) return null;
+        if (expected) {
+          if ((ex.scheduleRevision ?? 0) !== (expected.scheduleRevision ?? 0)) return null;
+          if (schedulingKeys.some((k) => ex[k] !== expected[k])) return null;
+        }
+        const changesScheduling = schedulingKeys.some((k) => Object.hasOwn(patch, k));
+        const merged: Schedule = {
+          ...ex,
+          ...patch,
+          ...(changesScheduling ? { scheduleRevision: (ex.scheduleRevision ?? 0) + 1 } : {}),
+        };
+        if (patch.lastFinishedAt !== undefined) {
+          merged.lastFinishedAt = Math.max(ex.lastFinishedAt ?? patch.lastFinishedAt, patch.lastFinishedAt);
+        }
+        this.schedules.set(id, merged);
+        return { ...merged };
+      }
+      override async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+        const ex = this.schedules.get(id);
+        if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+          || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
+        ex.nextFireAt = undefined;
+        ex.scheduleRevision = (ex.scheduleRevision ?? 0) + 1;
+        return { ...ex };
+      }
+    }
+
+    // 1. One-shot claimed -> extend expireAt while in-flight -> runner defers 30s -> retries at +30s and succeeds.
+    {
+      const clock = new FakeClock();
+      clock.setTo(Date.UTC(2026, 5, 1, 9, 0, 0));
+      const storage = new RevisionCasStorage();
+      let deferOnce = true;
+      let calls = 0;
+      const ref: { scheduler?: Scheduler } = {};
+      const scheduler = new Scheduler({
+        storage,
+        clock,
+        runner: {
+          fire: async (schedule) => {
+            calls += 1;
+            if (deferOnce) {
+              deferOnce = false;
+              const edited = await ref.scheduler!.update(schedule.id, { expireAt: clock.now() + 3_600_000 });
+              expect(edited.nextFireAt).toBeUndefined();
+              return { sessionId: '', deferred: true, deferRetryMs: 30_000, deferReason: 'guard-unreadable' };
+            }
+            return { sessionId: 'sess-retried' };
+          },
+        },
+      });
+      ref.scheduler = scheduler;
+      try {
+        await scheduler.start();
+        const oneShot = await scheduler.create({
+          ...baseInput,
+          recurring: false,
+          cronExpr: '1 9 1 6 *',
+          timezone: 'UTC',
+          expireAt: clock.now() + 600_000,
+        });
+        clock.setTo(oneShot.nextFireAt! + 1_000);
+        await scheduler.tick();
+        expect(calls).toBe(1);
+        const deferredRow = await storage.get(oneShot.id);
+        expect(deferredRow?.status).toBe('active');
+        expect(deferredRow?.nextFireAt).toBe(clock.now() + 30_000);
+
+        // Advance past the 30s retry: must actually dispatch and consume the one-shot.
+        clock.advance(31_000);
+        await scheduler.tick();
+        expect(calls).toBe(2);
+        expect((await storage.get(oneShot.id))?.status).toBe('expired');
+      } finally {
+        await scheduler.stop();
+      }
+    }
+
+    // 2. One-shot claimed -> mid-run update({ recurring: true }) -> completes & replans next cycle -> fires again.
+    {
+      const clock = new FakeClock();
+      clock.setTo(Date.UTC(2026, 5, 1, 9, 0, 0));
+      const storage = new RevisionCasStorage();
+      let toggled = false;
+      let calls = 0;
+      const ref: { scheduler?: Scheduler } = {};
+      const scheduler = new Scheduler({
+        storage,
+        clock,
+        runner: {
+          fire: async (schedule) => {
+            calls += 1;
+            if (!toggled) {
+              toggled = true;
+              const edited = await ref.scheduler!.update(schedule.id, { recurring: true });
+              expect(edited.nextFireAt).toBeUndefined();
+            }
+            return { sessionId: `sess-cycle-${calls}` };
+          },
+        },
+      });
+      ref.scheduler = scheduler;
+      try {
+        await scheduler.start();
+        const sch = await scheduler.create({
+          ...baseInput,
+          recurring: false,
+          cronExpr: '* * * * *',
+          timezone: 'UTC',
+        });
+        clock.setTo(sch.nextFireAt! + 1_000);
+        await scheduler.tick();
+        expect(calls).toBe(1);
+        const afterFirst = await storage.get(sch.id);
+        expect(afterFirst?.status).toBe('active');
+        expect(afterFirst?.recurring).toBe(true);
+        expect(afterFirst?.nextFireAt).toBeGreaterThan(clock.now());
+
+        // Advance to next cycle: must actually run the second round.
+        clock.setTo(afterFirst!.nextFireAt! + 1_000);
+        await scheduler.tick();
+        expect(calls).toBe(2);
+      } finally {
+        await scheduler.stop();
+      }
+    }
+
+    // 3. Recurring claimed -> mid-run update({ recurring: false }) -> completes, records lastFiredAt & expires ->
+    //    restarting Scheduler on the same storage must NOT fire a second time.
+    {
+      const clock = new FakeClock();
+      clock.setTo(Date.UTC(2026, 5, 1, 9, 0, 0));
+      const storage = new RevisionCasStorage();
+      let calls = 0;
+      const ref: { scheduler?: Scheduler } = {};
+      const scheduler1 = new Scheduler({
+        storage,
+        clock,
+        runner: {
+          fire: async (schedule) => {
+            calls += 1;
+            const edited = await ref.scheduler!.update(schedule.id, { recurring: false });
+            expect(edited.nextFireAt).toBeUndefined();
+            return { sessionId: 'sess-single' };
+          },
+        },
+      });
+      ref.scheduler = scheduler1;
+      let schId = '';
+      try {
+        await scheduler1.start();
+        const sch = await scheduler1.create({
+          ...baseInput,
+          recurring: true,
+          cronExpr: '* * * * *',
+          timezone: 'UTC',
+        });
+        schId = sch.id;
+        clock.setTo(sch.nextFireAt! + 1_000);
+        await scheduler1.tick();
+        expect(calls).toBe(1);
+        const afterComplete = await storage.get(schId);
+        expect(afterComplete?.status).toBe('expired');
+        expect(afterComplete?.lastFiredAt).toBeDefined();
+        expect(afterComplete?.nextFireAt).toBeUndefined();
+      } finally {
+        await scheduler1.stop();
+      }
+
+      // Restart a fresh Scheduler on the same storage: must never fire the consumed one-shot again.
+      const restartedFire = vi.fn(async () => ({ sessionId: 'sess-dup' }));
+      const scheduler2 = new Scheduler({
+        storage,
+        clock,
+        runner: { fire: restartedFire },
+      });
+      try {
+        await scheduler2.start();
+        clock.advance(120_000);
+        await scheduler2.tick();
+        expect(restartedFire).not.toHaveBeenCalled();
+        expect((await storage.get(schId))?.status).toBe('expired');
+      } finally {
+        await scheduler2.stop();
+      }
+    }
+  });
 });
