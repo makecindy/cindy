@@ -23,6 +23,10 @@
 `apps/desktop/src/main/scheduler-host/runner.ts`、`apps/desktop/src/main/scheduler-host/storage.ts`
 与 `apps/desktop/src/renderer/features/cc-agent/sidebar/environmentHealth.ts`）。
 
+多条自动化共用任务时，为自动化列表补充的未恢复失败行不携带 `sessionId`，避免改变任务归属；
+原绑定任务通过可选 `failureOriginSessionId` 保留，桌面环境健康条用它判断后续干净进展是否已取代
+非持久失败。旧端忽略该字段，字段缺失时沿用原有判断；它不改变任务归属或恢复条件。
+
 会话收尾落库后，已有的 `local-db:sessions:patched` 在同一条通知中携带生效的开始与结束时间。
 在静默续跑前加载的侧栏快照直接应用该增量并重新判断提示，无需重拉会话或自动化列表。
 

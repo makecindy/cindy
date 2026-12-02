@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Schedule } from '@cindy/maker-scheduler';
+import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 
 import { TaskListCell } from '../TaskListCell';
+import { useScheduleRunSummary } from '../../hooks/useScheduleRunSummary';
+import type { ScheduleSidebarIndexRun } from '../../lib/scheduleSidebarIndexRuns';
 
 // t 直接回传 key,断言用 i18n key 即可。
 vi.mock('react-i18next', () => ({
@@ -31,7 +33,48 @@ const schedule: Schedule = {
   updatedAt: 0,
 };
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+// #10941, renderer integration tier: the actual list cell and summary hook must
+// keep a read failure visible until a healthy check recovers it.
+it('keeps the failure label after reading and removes it after recovery', async () => {
+  const runs: ScheduleSidebarIndexRun[] = [{
+    runId: 'failed-check', scheduleId: schedule.id, scheduleName: schedule.name,
+    scheduleStatus: 'active', status: 'failed', firedAt: 10, failureKind: 'precheck',
+  }];
+  let listener: ((event: SchedulerEvent) => void) | undefined;
+  vi.stubGlobal('electronAPI', { maker: { schedule: {
+    listSidebarIndexRuns: vi.fn().mockResolvedValue({ runs }),
+    onEvent: vi.fn((callback: (event: SchedulerEvent) => void) => {
+      listener = callback;
+      return () => { listener = undefined; };
+    }),
+  } } });
+  function ConnectedCell() {
+    const summary = useScheduleRunSummary([schedule]);
+    return createElement(TaskListCell, {
+      schedule, selected: false, onSelect: vi.fn(),
+      unreadCount: summary.unreadRunCounts.get(schedule.id),
+      failureStatus: summary.unrecoveredFailures.get(schedule.id)?.status,
+    });
+  }
+  const view = render(createElement(ConnectedCell));
+  await waitFor(() => expect(screen.getByText('scheduler.runs.status.failed')).toBeTruthy());
+  const unreadDot = () => view.container.querySelector('[class*="card-status-done"]');
+  expect(unreadDot()).not.toBeNull();
+
+  runs[0].readAt = 20;
+  await act(async () => listener?.({ type: 'read', scheduleId: schedule.id }));
+  expect(unreadDot()).toBeNull();
+  expect(screen.getByText('scheduler.runs.status.failed')).toBeTruthy();
+
+  runs[0].failureRecovered = true;
+  await act(async () => listener?.({
+    type: 'skipped', scheduleId: schedule.id, runId: 'healthy-check',
+    sessionId: '', preRunCheckSucceeded: true,
+  }));
+  expect(screen.queryByText('scheduler.runs.status.failed')).toBeNull();
+});
 
 describe('TaskListCell 立即运行按钮', () => {
   it('点运行的同时选中该任务(打开其运行历史)并 fire runNow', () => {

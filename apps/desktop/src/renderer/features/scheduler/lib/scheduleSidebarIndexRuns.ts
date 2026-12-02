@@ -12,6 +12,7 @@ export interface ScheduleSidebarIndexRun {
   workingDir?: string;
   projectConfigId?: string;
   sessionId?: string;
+  failureOriginSessionId?: string;
   status: ScheduleRun['status'];
   readAt?: number;
   firedAt?: number;

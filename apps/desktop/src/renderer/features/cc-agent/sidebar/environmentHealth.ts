@@ -277,10 +277,11 @@ export function buildEnvironmentHealthAlerts(
       ) {
         continue;
       }
+      const progressSessionId = run.sessionId ?? run.failureOriginSessionId;
       if (
-        run.sessionId &&
+        progressSessionId &&
         scheduleSessionById &&
-        isScheduleFailureSupersededBySession(run, scheduleSessionById.get(run.sessionId))
+        isScheduleFailureSupersededBySession(run, scheduleSessionById.get(progressSessionId))
       ) {
         continue;
       }
