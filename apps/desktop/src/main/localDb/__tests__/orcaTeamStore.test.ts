@@ -7,6 +7,7 @@ import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../client/current.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
 import { setSessionRouteLockImplementation } from '../sessionRouteLock.js';
+import { setSessionRuntimeProjector } from '../mapper.js';
 import { setSessionRuntimeCleanup } from '../sessionRuntimeCleanup.js';
 import * as schema from '../schema.js';
 
@@ -44,6 +45,7 @@ describe('orcaTeamStore', () => {
 
   afterEach(async () => {
     setSessionRuntimeCleanup(null);
+    setSessionRuntimeProjector(null);
     setSessionRouteLockImplementation(null);
     vi.clearAllMocks();
     if (currentClient) {
@@ -568,6 +570,37 @@ describe('orcaTeamStore', () => {
     ]);
     expect(grouped['lead-session-2'].map((worker) => worker.id)).toEqual(['worker-3']);
     expect(grouped['lead-empty']).toEqual([]);
+  });
+
+  // Production entries: Worker list DB projection and the existing remote status read.
+  // Prior coverage only exercised ACP provider IDs; a normal Codex Worker bound to a
+  // smart route lost that route and logo. Use the real SQLite read, same projector as
+  // task reads, and one unrelated caller to protect the device-origin boundary. DB tier.
+  it('projects model sources and route bindings, including linked idle remote tasks only for their Lead', async () => {
+    const { listWorkersByLead, attachRemoteWorkerModelIdentities } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    await client.exec('UPDATE sessions SET provider_id = ?, orca_remote_lead = ? WHERE id = ?', [
+      'openai', JSON.stringify({ leadDeviceId: 'device-a', leadDeviceName: 'Lead', leadSessionId: 'lead-x',
+        leadTitle: 'Remote Lead', workerLabel: 'researcher' }), 'worker-session-1',
+    ]);
+    setSessionRuntimeProjector(session => session.id === 'worker-session-1'
+      ? { modelGroupBinding: { selection: { type: 'route', id: 'route-x' }, routeName: 'Research route', autoSwitch: true } }
+      : {});
+    const local = await listWorkersByLead('lead-session-1');
+    expect(local.find(row => row.sessionId === 'worker-session-1')?.session).toMatchObject({
+      providerId: 'openai', modelGroupRouteName: 'Research route',
+    });
+    const options = { summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['worker-session-1', 'worker-session-2'] };
+    const result = await attachRemoteWorkerModelIdentities([], options, 'device-a');
+    expect(result).toEqual([{ sessionId: 'worker-session-1', isTurnRunning: false,
+      workerModelIdentity: expect.objectContaining({ providerId: 'openai', modelGroupRouteName: 'Research route' }) }]);
+    expect(await attachRemoteWorkerModelIdentities([], options, 'device-b')).toEqual([]);
+    expect(await attachRemoteWorkerModelIdentities([], options, undefined)).toEqual([]);
+    setSessionRuntimeProjector(() => ({}));
+    expect((await listWorkersByLead('lead-session-1')).find(row => row.sessionId === 'worker-session-1')?.session)
+      .not.toHaveProperty('modelGroupRouteName');
   });
 
   it('executes worker status CAS updates and only rolls back idle acknowledgements', async () => {

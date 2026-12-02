@@ -254,7 +254,7 @@ import {
   rewritePiSkillMessageForSend,
   rewriteBuiltInSkillDraftForSend,
 } from '@/lib/slashCommands';
-import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
+import { useWorktreeCreation, worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { resolveTaskWorktreeName } from '@/lib/worktreeModelNaming';
 import { getWorktreeModelNamingEnabled } from '@/hooks/useWorktreeModelNamingPreference';
 import { useRefreshWorktreeForSession } from '@/contexts/WorktreeContext';
@@ -1056,7 +1056,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [pageDragOver, setPageDragOver] = useState(false);
   // 远程与 Goal 先建 worktree 再建任务,期间还停在新建页:记下目标分支与开始时刻,在输入框
   // 下方显示与任务页同款的创建中卡片和已等待时长(Multibox 同步克隆可达一两分钟)。
-  const [wtCreatingInfo, setWtCreatingInfo] = useState<{ branch: string; startedAt: number } | null>(null);
+  const [wtCreatingInfo, setWtCreatingInfo] = useState<{ branch: string; startedAt: number; sessionId?: string } | null>(null);
+  const wtCreatingState = useWorktreeCreation(wtCreatingInfo?.sessionId);
+  const wtCreatingProgress = wtCreatingState?.status === 'creating' ? wtCreatingState.progress : undefined;
   // 远程两步创建的「正在创建 worktree」遮罩(precreateRemoteDraftWorktree 驱动)；每次创建一份。
   const makeRemoteWorktreeProgress = useCallback(() => {
     let startedAt = 0;
@@ -3290,6 +3292,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     !activePluginEngine && !activePluginModel && !effectiveDisplayModelGroup &&
     (savedDraft.defaultTupleSelectionCustomized || localAlternate)
     ? savedDraftModelIssue({
+        selectionPending: !localAlternate && savedDraft.lastByVendor[savedDraft.vendor].modelSelectionPending,
         agent: capabilityAgentKind,
         engineAvailable: availableVendors.has(persistedAgentKind),
         enginesLoaded: availableAgentsLoaded,
@@ -7915,11 +7918,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setWtCreatingInfo({
             branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(goalWorktreeName),
             startedAt,
+            sessionId: goalSessionId,
           });
           goalWorktreeName = await resolveTaskWorktreeName(objective, goalWorktreeName);
           if (!isCurrentDataOwner()) throw new RemotePrecreatedWorktreeOwnerChangedError();
           goalWorktreeBranchName = getBranchName(goalWorktreeName);
-          setWtCreatingInfo({ branch: goalWorktreeBranchName, startedAt });
+          setWtCreatingInfo({ branch: goalWorktreeBranchName, startedAt, sessionId: goalSessionId });
         }
         const newSession = await createSession({
           id: goalSessionId,
@@ -7954,6 +7958,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         if (useLocalGoalWorktree) {
           const baseRepo = selectedWorktree.baseRepo!;
+          setWtCreatingInfo((prev) =>
+            prev
+              ? { ...prev, sessionId: newSession.id }
+              : { branch: goalWorktreeBranchName, startedAt: Date.now(), sessionId: newSession.id },
+          );
           await prepareLocalGoalWorktree({
             sessionId: newSession.id,
             baseRepo,
@@ -8842,6 +8851,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       <WorktreeCreatingOverlay
                         branchName={wtCreatingInfo.branch}
                         startedAt={wtCreatingInfo.startedAt}
+                        progress={wtCreatingProgress}
                       />
                     </div>
                   ) : null}
@@ -8933,6 +8943,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     <WorktreeCreatingOverlay
                       branchName={wtCreatingInfo.branch}
                       startedAt={wtCreatingInfo.startedAt}
+                      progress={wtCreatingProgress}
                     />
                   ) : undefined}
                   creationRecovery={directoryRecoveryNotice}

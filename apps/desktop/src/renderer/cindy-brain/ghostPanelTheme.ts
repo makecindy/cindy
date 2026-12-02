@@ -189,7 +189,10 @@ export function buildGhostSettingsThemeCss(): string {
 export function buildGhostPluginSettingsThemeCss(): string {
   return [
     buildGhostThemeVarsBlock(),
-    `body { margin: 0; background: color-mix(in srgb, var(--surface-elevated) 82%, var(--surface)); color: var(--text-primary); font-family: ${GHOST_FONT_STACK}; font-size: 13px; }`,
+    // The host card already paints its themed surface. Plugin-authored
+    // backgrounds can still take precedence over this default canvas.
+    ':where(html, body) { background-color: transparent; }',
+    `body { margin: 0; color: var(--text-primary); font-family: ${GHOST_FONT_STACK}; font-size: 13px; }`,
     GHOST_SETTINGS_PLACEHOLDER_CSS,
   ].join('\n');
 }

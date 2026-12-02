@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -4393,7 +4394,8 @@
           },
           "codexContextUnknown": "未读取到 CLI 配置",
           "codexContextValues": "总窗口 {{total}} · 可用 {{usable}} · 自动压缩 {{compact}} tokens",
-          "contextLimitGptHint": "GPT 默认最多使用 272K；可在此自定义到 1M。Codex 会同步应用窗口与自动压缩阈值，保留 5% 余量；实际容量受模型服务限制。"
+          "contextLimitGptHint": "GPT 默认最多使用 272K；可在此自定义到 1M。Codex 会同步应用窗口与自动压缩阈值，保留 5% 余量；实际容量受模型服务限制。",
+          "contextLimitClaudeHint": "Claude 1M 模型默认最多使用 400K 上下文以节省用量；可在此自定义至 1M。应用于此模型的所有可用引擎，后续运行生效。实际可用长度仍受模型服务限制。"
         },
         "kindFilter": {
           "all": "全部",
@@ -5747,7 +5749,45 @@
       "title": "回复动效",
       "label": "文字渐显",
       "hint": "回复中的新文字逐渐显示。关闭后直接显示；系统开启减少动效时不启用。",
-      "toggleAria": "切换回复文字渐显效果"
+      "toggleAria": "切换回复文字渐显效果",
+      "runningIndicator": {
+        "label": "状态动画",
+        "hint": "回复过程中，输入框上方状态旁的动画，会随当前步骤换动作；系统开启减少动效时显示静态画面。",
+        "aria": "选择状态动画",
+        "options": {
+          "sparkle": "闪光",
+          "orb": "光球",
+          "cat": "像素猫"
+        }
+      },
+      "sparkleColor": {
+        "label": "闪光颜色",
+        "presets": {
+          "orange": "暖橙",
+          "crimson": "绯红",
+          "ocean": "海洋",
+          "aurora": "极光",
+          "violet": "紫罗兰",
+          "silver": "银白"
+        }
+      },
+      "orbColor": {
+        "label": "光球颜色",
+        "presets": {
+          "crimson": "绯红",
+          "aurora": "极光",
+          "ocean": "海洋",
+          "sunset": "日落",
+          "mint": "薄荷",
+          "silver": "银白"
+        }
+      },
+      "colorPicker": {
+        "hue": "色相",
+        "hex": "色值",
+        "custom": "自定义颜色",
+        "customSelected": "自定义颜色：{{color}}"
+      }
     },
     "personalization": {
       "title": "个性化",
@@ -9240,7 +9280,9 @@
         "originLocalFolder": "本地文件夹",
         "originSourceChanged": "这次更新的来源与已安装的版本不同。旧账号和数据会隔离保存，需要重新连接账号。请确认你信任上面显示的仓库后再继续。",
         "sourceChangedIsolated": "这次更新的来源与已安装的版本不同。旧账号和数据会隔离保存，需要重新连接账号。",
-        "marketSourceChanged": "这次更新会改为插件市场里的版本。旧账号和数据会隔离保存，需要重新连接账号。"
+        "marketSourceChanged": "这次更新会改为插件市场里的版本。旧账号和数据会隔离保存，需要重新连接账号。",
+        "runningEngineTasksWarning": "当前有 {{count}} 个任务正在使用此插件的引擎。更新会重启引擎并中断这些任务。",
+        "confirmUpdateRunningEngine": "中断任务并更新"
       },
       "trust": {
         "official": "Cindy 官方插件",
@@ -9354,6 +9396,8 @@
         "agentModelPreferencesDetail": "可读取这台电脑上的模型收藏和最近使用的模型（含推理强度与 Fast 设置），并添加、修改或移除收藏，改动会同步显示在 Cindy 的模型选择器里。在插件里选择的模型不会记入最近使用。不包含你其他电脑上或别人分享给你的模型，也不提供任何凭证。",
         "harnesses": "提供执行引擎：{{names}}",
         "harnessesDetail": "可以在你的任务里读写工作目录、执行命令，并使用与内置 Pi 相同范围的 Cindy 工具。",
+        "runtimeDefaultOn": "对本机所有任务默认生效",
+        "runtimeDefaultOnDetail": "可以读取并调整本机所有任务里发给模型的内容，包括系统提示词和对话历史；出错或超时时请求原样发出。停用或卸载该插件后不再生效。",
         "agentErrand": "可以新建任务、执行工作并读取结果",
         "agentErrandDetail": "创建的任务会出现在 Cindy 的任务列表中，可以查看过程并继续交流。",
         "agentSchedule": "可以请你新建自动化",
@@ -9804,12 +9848,12 @@
         "cancel": "取消"
       },
       "library": {
-        "title": "持久作品库",
+        "title": "插件存储",
         "loading": "正在读取库信息…",
         "loadFailed": "库信息读取失败",
         "refresh": "刷新",
         "locationLabel": "存储位置",
-        "locationDefault": "Cindy 管理的位置（系统数据目录）",
+        "locationDefault": "Cindy 默认位置",
         "locationCustomPrefix": "自定义：",
         "usageLabel": "占用",
         "filesUnit": "个文件",
@@ -9836,7 +9880,7 @@
         "cloudWarningTitle": "云同步目录提醒",
         "cloudWarningProceed": "仍使用该位置",
         "cloudWarningToast": "已使用云同步目录；数据库文件可能因同步而损坏，建议尽快更换位置",
-        "deleteData": "删除作品数据…",
+        "deleteData": "删除存储数据…",
         "deleteBusy": "正在删除…",
         "deleteConfirmTitle": "删除该插件的全部作品数据？",
         "deleteConfirmDescription": "这与卸载插件是两个独立操作。删除后数据移入回收站保留 30 天，期满后彻底清除；卸载或重装插件都不会影响这些数据。",
@@ -10193,7 +10237,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "插件包与提交目标不符，请检查插件 ID 和版本。",
           "PUBLISH_STORAGE_UNAVAILABLE": "文件存储服务暂不可用，请稍后再试。",
           "PUBLISH_INTERNAL_ERROR": "服务端处理失败，请稍后再试。",
-          "RELEASE_NOTES_REQUIRED": "尚未提审：请在插件源码的 ghost.json.releaseNotes 中补全更新说明，安装更新后重新提交审核。",
+          "RELEASE_NOTES_REQUIRED": "尚未提审：请在插件源码的 ghost.json.releaseNotes 中填写一份单语言更新说明，安装更新后重新提交审核。译文在市场平台按语言单独录入。",
           "VERSION_ALREADY_SUBMITTED": "该版本已经提审，请更改版本号并安装更新后重新提交审核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在审核，请先查看或取消该次提审。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本地插件在摘要显示后发生变化，请刷新摘要后重新核对。",
@@ -12830,6 +12874,7 @@
         "allHint": "仅真人",
         "label": "点名伙伴",
         "allBots": "所有伙伴",
+        "groupBuddyTag": "群伙伴",
         "allBotsHint": "仅伙伴"
       },
       "composer": {
@@ -15199,6 +15244,7 @@
         "stepHint": "仅提问者可作答。点击选项即可作答，也可回复 {{code}} 加文字答案。",
         "stepSubmitHint": "仅提问者可作答。选好后点“{{action}}”；也可回复 {{code}} 加文字答案，再回复 {{code}} OK。",
         "stepTextHint": "仅提问者可作答。回复 {{code}} 加你的答案。",
+        "fallbackTitle": "需要你回答",
         "unanswered": "⚠️ 第 {{numbers}} 题还没有作答，全部答完后再提交。",
         "unansweredSingle": "⚠️ 还没有作答，请先选择或填写答案。",
         "numberSeparator": "、"
@@ -15820,7 +15866,11 @@
     "worktreeCreatingOverlay": {
       "heading": "正在创建 worktree · 输入已禁用",
       "subtitle": "目标分支 {{branch}} · 完成后自动解锁",
-      "elapsed": "已等待 {{duration}}"
+      "elapsed": "已等待 {{duration}}",
+      "progressCloningFiles": "正在克隆 {{count}} 个文件",
+      "progressCloning": "正在克隆文件",
+      "progressCheckout": "正在检出文件",
+      "progressRefreshingIndex": "正在刷新索引"
     },
     "worktree": {
       "detecting": "检测环境中…",
@@ -17561,6 +17611,7 @@
       "editStopTimeout": "等待任务停止超时，请稍后重试",
       "editQueueNotEmpty": "任务有排队中的消息，先发送或移除队列内容后再编辑",
       "editNotLast": "任务里已有更新的消息，这条不再是最后一条，无法编辑重发",
+      "editPendingPersist": "这条消息尚未发出，暂无法编辑重发",
       "editFailed": "编辑重发失败，请重试",
       "editCancel": "取消",
       "editSend": "发送",
@@ -17940,6 +17991,7 @@
       "limitedUntil": "此任务使用的订阅账号用量已达上限，预计于 {{resetAt}} 重置。可等重置后重试，或选择其他模型来源。",
       "loginRequired": "此任务使用的订阅账号需要重新登录。请在执行任务的电脑上重新登录该账号，再重试。",
       "verificationRequired": "此任务使用的 Google 账号需要验证。请在浏览器中用该账号登录 Google 完成验证，再重试；也可以在模型供应商设置中换用其他账号。",
+      "licenseRequired": "此任务使用的 Google 账号没有这项服务的使用许可。公司或学校账号请联系管理员分配许可；个人账号请把 Antigravity 更新到最新版并重新登录，再重试。也可以在模型供应商设置中换用其他账号。",
       "signingIn": "此任务使用的订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此任务绑定的订阅账号无法用于本次请求。请在执行任务的电脑上检查模型供应商中的账号设置，或选择其他模型来源。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
@@ -24616,6 +24668,7 @@
       "deviceTitle": "智能路由 · {{device}}",
       "switched": "「{{name}}」把这个任务换成了 {{model}}",
       "switchUnavailable": "「{{name}}」里现在没有能给这个任务用的来源，模型没换。",
+      "selectedRouteUnavailable": "所选路由暂时没有可用来源，消息未发送。",
       "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 个来源）",
       "routeDecides": "这次用哪个来源由路由「{{name}}」决定",

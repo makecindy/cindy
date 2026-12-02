@@ -120,6 +120,22 @@
         "wordmark": "Cindy 字标",
         "mark": "Cindy 符记"
       }
+    },
+    "readingScale": {
+      "title": "阅字大小",
+      "options": {
+        "xs": "至小",
+        "sm": "小",
+        "md": "常",
+        "lg": "大",
+        "xl": "至大"
+      },
+      "preview": "已撮所议之要，备君后览。",
+      "saveFailed": "此观感设置未能存之。"
+    },
+    "colorBlindFriendly": {
+      "title": "色盲友好状态色",
+      "saveFailed": "此观感设置未能存之。"
     }
   },
   "language": {
@@ -137,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

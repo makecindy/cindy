@@ -123,6 +123,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
     isCurrent: () => boolean = () => true,
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
+    retryClientId?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>> => {
     const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();
     let runtimeSession: RuntimeSession | null = null;
@@ -199,17 +200,18 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         : null;
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       if (groupRecovery?.manualOffer && !group?.candidate) return { session: null, outcome: 'exhausted' };
+      let usingGroup = Boolean(group?.candidate);
       if (group?.candidate) {
         candidate = group.candidate;
       } else if (groupRecovery && !botFallback.isBot) {
         if (!group) return { session: null, outcome: 'exhausted' };
         candidate = null;
       }
-      let groupLabels = group?.labels;
+      let groupLabels = usingGroup ? group?.labels : undefined;
       // The candidate being tried and its own commit callbacks; advancing the chain replaces both together.
-      let groupStep = group;
+      let groupStep = usingGroup ? group : null;
       const switchedResult = (session: RuntimeSession | null): RuntimeFallbackResult<RuntimeSession> => ({
-        session, outcome: 'switched', ...(group?.candidate && groupLabels ? { sourceSwitch: groupLabels } : {}),
+        session, outcome: 'switched', ...(usingGroup && groupLabels ? { sourceSwitch: groupLabels } : {}),
       });
       if (!botFallback.isBot && !group) {
         if (profiles.effective.agentKind === 'acp') return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
@@ -284,15 +286,25 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         // A banner click approves one named source. Never silently advance to another source on failure.
         if (groupRecovery?.manualOffer) return false;
         if (!await recordFailedCandidate(failed) || !isCurrent()) return false;
-        if (group && groupRecovery) {
+        if (usingGroup && groupRecovery) {
           const latestControl = getSessionRuntimeControlSnapshot(sessionId);
           if (latestControl.pending || latestControl.generation !== expectedGeneration ||
               !canApplyAutomaticRuntimeSelection(sessionId, latestControl.generation)) return false;
           const next = await readGroupCandidate(currentForFallback, latestControl, groupRecovery);
-          candidate = next?.candidate ?? null;
-          groupLabels = next?.labels;
-          groupStep = next ?? null;
-          return candidate !== null;
+          if (next?.candidate) {
+            candidate = next.candidate;
+            groupLabels = next.labels;
+            groupStep = next;
+            return true;
+          }
+          // 伙伴配置了智能路由但组内全部耗尽后，回落到伙伴静态兜底链（若配置了其他可用候选）。
+          usingGroup = false;
+          groupLabels = undefined;
+          groupStep = null;
+          if (!botFallback.isBot) {
+            candidate = null;
+            return false;
+          }
         }
         if (!botFallback.isBot) return false;
         const next = await readBotFallbackCandidate(sessionId, currentForFallback);
@@ -308,8 +320,8 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         if (!isCurrent()) return { session: runtimeSession, outcome: 'superseded' };
         const selected = candidate;
         const routeChangeAttribution: SessionRuntimeRouteChangeAttribution = {
-          by: group ? 'model-group' : 'fallback',
-          reason: fallbackReason ?? (group ? 'unavailable' : 'fallback'),
+          by: usingGroup ? 'model-group' : 'fallback',
+          reason: fallbackReason ?? (usingGroup ? 'unavailable' : 'fallback'),
         };
         const step = groupStep;
         const applyCandidate = () => withSendToSessionLock(sessionId, async () => {
@@ -330,7 +342,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               effortExplicit: false,
               fastExplicit: false,
               routeChangeAttribution,
-              ...(group ? { persistRoute: true } : {}),
+              ...(usingGroup ? { persistRoute: true } : {}),
             },
           );
           // A live override can leave the saved session on its original route.
@@ -365,6 +377,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
                   !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) return null;
               const localAccount = step?.localAccount;
+              const effectiveRetryClientId = retryClientId ?? groupRecovery?.retryClientId;
               const switched = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId,
                 targetAgentKind: selected.agentKind,
@@ -377,6 +390,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 configStaged: true,
                 preserveModelGroupBinding: true,
                 routeChangeAttribution,
+                ...(effectiveRetryClientId ? { retryClientId: effectiveRetryClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {
                     changes: localAccount.changes,
@@ -473,7 +487,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           }
         }
         if (runtimeSelectionRequiresModelWindowConfirmation(result)) {
-          if (group && await advanceConfiguredRoute(selected)) continue;
+          if (usingGroup && await advanceConfiguredRoute(selected)) continue;
           // Confirmation is a user decision, not a candidate-availability
           // failure, so it must not advance the configured fallback chain.
           blockAutoResumeForModelWindowConfirmation = true;

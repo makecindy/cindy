@@ -37,6 +37,11 @@ MCP Apps 交互页面的 iframe 使用 `allow-scripts allow-same-origin allow-fo
 Desktop 本机、远程查看与 Mobile 的页面 CSP 始终保留 `form-action 'none'`，原生提交到任何地址均被禁止，
 不增加网络或凭证权限。依赖此行为的页面要求执行端与查看端均为 `0.1.122-beta` 或更新版本。
 
+已安装插件可沿 `ui/open-link` 在当前查看端打开任务链接和 `get_settings_link` 返回的设置链接。
+宿主校验目标并复用应用内导航，同时沿用 View 的账号、配置和一次性链接授权。共享任务访客、
+自定义 MCP 及其余 `cindy://` 链接不在授权范围内。Desktop 本机、同账号远程电脑和 Mobile
+支持这两类链接。远程执行端或查看端缺少支持时只返回该次请求失败，页面及原 HTTP(S) 行为保留。
+
 ## 事实来源
 
 用量与供应商组读取（2026-11-16）：独立 `agent.hostTools:['usage']` 工具组提供
@@ -567,10 +572,12 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   调用 `ghost_market_install` 安装选定的缺失插件，用户在「迁移助理」中选择并确认的
   市场插件（[新电脑设置](../product-rules/new-device-setup-migration.md)），或服务端为当前
   owner 下发 `defaultInstall`。安装成功默认启用。
-- **后台更新不降级**：市场按客户端兼容性筛选出的 `currentRelease` 可能比已装版本旧，
-  release ID 不同不代表版本更高。普通市场更新、自定义来源更新、默认下发接管和种子交还
-  商店时，按实际已装 manifest 的 SemVer 比较；候选更旧则保留当前安装与账本，不下载覆盖。
-  同版本修复和显式安装沿用既有流程；非 SemVer 历史版本保留原有判法，不猜测大小。
+- **市场更新不降级**：市场按客户端兼容性筛选或线上回退返回的 `currentRelease` 可能比已装版本旧，
+  release ID 不同不代表版本更高。官方市场与自定义来源的状态投影、批量更新、已批准实例的同源显式更新、
+  后台自动更新、默认下发接管和种子交还商店时，按实际已装 manifest 的 SemVer 比较；候选更旧则投影为
+  `installed`（不展示更新提示、不进入「全部更新」），并保留当前安装与账本、拒绝同源覆盖降级。
+  显式换源替换（`conflict`／自定义来源 `sourceSwitch`）、未批准回执恢复、同版本修复与非 SemVer
+  历史版本沿用既有流程，不猜测大小。
   实现与回归见 `main/plugin-market/service.ts`、`__tests__/service.test.ts` 与
   `__tests__/service-custom-sources.test.ts`（均在 `apps/desktop/src/` 下）。
 - **安装／更新确认**（`shared/ghostInstallConsent.ts` 判据，`main/cindy-brain/ghostInstallConsent.ts`
@@ -597,6 +604,9 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
     租约内捕获 owner 并传入装入入口，等锁结束后若账号已切换则拒绝取租约。每条装入路径都
     必须显式交出确认策略（`prompt`／`automatic`／`exempt`）或锁外求得的结论，签名上必填，
     新增路径无法漏掉。
+    交互式更新同时确认会中断的插件引擎任务数。停止引擎前在同一安装锁内同步复核；运行任务数超过
+    已确认数量（未确认按零计）时保留旧进程并拒绝本次更新，需重新发起或等待任务结束。远程控制端
+    要在这次确认的答复中明确确认中断；不认识该提示的旧控制端不能仅凭通用「允许」中断任务。
   - 「迁移助理」仍走 `prompt` 策略与上面的两段式：迁移窗口展示 Main 按这台电脑市场
     release 的 manifest 算出的确认事实（`evaluateGhostInstallConsent`），用户一次确认整批；
     安装时 prompt 只在真实包算出的事实与用户确认的事实一致时回答「已确认」，否则回落到发起窗口

@@ -120,6 +120,22 @@
         "wordmark": "Cindy 워드마크",
         "mark": "Cindy 심볼"
       }
+    },
+    "readingScale": {
+      "title": "읽기 글자 크기",
+      "options": {
+        "xs": "아주 작게",
+        "sm": "작게",
+        "md": "기본",
+        "lg": "크게",
+        "xl": "아주 크게"
+      },
+      "preview": "나중에 다시 읽을 수 있도록 주요 내용을 정리했어요.",
+      "saveFailed": "모양 설정을 저장할 수 없습니다."
+    },
+    "colorBlindFriendly": {
+      "title": "색각 이상 친화 상태 색상",
+      "saveFailed": "모양 설정을 저장할 수 없습니다."
     }
   },
   "language": {
@@ -137,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

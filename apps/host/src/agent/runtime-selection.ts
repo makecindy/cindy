@@ -89,11 +89,12 @@ import {
 import { createLocalRouteAdmission } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
 import { hostManagedLocalModelNotReady } from './pi-native-providers.ts';
 import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.ts';
-import { readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
+import { getSessionRowSnapshot, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import {
   clearOwnerScopedSessionRuntimeSelection,
   getSessionRuntimeControlSnapshot,
   recordUserSessionRuntimeMutation,
+  startSessionRuntimeFallbackTurn,
   type SessionRuntimeProfile,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { createSharedTaskSettingGuard } from '../../../desktop/src/main/maker-ipc/sharedTaskSetting.ts';
@@ -112,6 +113,9 @@ import { rememberSessionLastLiveUsage } from '../../../desktop/src/main/maker-ip
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetReconcile.js';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetState.js';
 import { createSessionRuntimeFallback } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.ts';
+import { createChannelModelGroupOverloadFallback } from '../../../desktop/src/main/maker-ipc/channelModelGroupFallback.ts';
+import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.ts';
+import type { AgentHandoffPendingRegistry } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createPendingSessionRuntimeControlSettlement } from '../../../desktop/src/main/maker-ipc/pendingSessionRuntimeControlSettlement.ts';
@@ -165,9 +169,14 @@ export interface HostRuntimeSelectionDeps {
   createDbMessage(sessionId: string, body: Record<string, unknown>): Promise<unknown>;
   /** The pending handoff summary registry (one for the Host process). */
   pendingHandoff: {
-    set(sessionId: string, handoff: string, expectedGeneration?: number): void;
+    set(
+      sessionId: string,
+      handoff: string,
+      expectedGeneration?: number,
+      replay?: Parameters<AgentHandoffPendingRegistry['set']>[3],
+    ): void;
     readGeneration(sessionId: string): number;
-    peek?(sessionId: string): Promise<string | null>;
+    peek?(sessionId: string, retryClientId?: string): Promise<string | null>;
   };
   /** The providers the Host can route to, as its model settings list them. */
   listProviderViews(): Promise<ProviderView[]>;
@@ -207,6 +216,7 @@ export interface HostRuntimeSelectionDeps {
       sessionId: string,
       target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
     ): ModelGroupSessionBindingView | null;
+    readAutoSwitchMode?(sessionId: string): Promise<'enabled' | 'disabled' | null>;
     readFallbackCandidate: NonNullable<Parameters<typeof createSessionRuntimeFallback<Session>>[0]['readModelGroupFallbackCandidate']>;
     readBeforeSendSessionRow(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
     evaluateTurnRouting: RunModelGroupBeforeSendPorts['evaluateTurnRouting'];
@@ -482,8 +492,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           }), sessionId, boundaryClientId, ownerScope ?? null),
         log: deps.log,
       }),
-    setPendingHandoff: (sessionId, handoff, expectedGeneration) =>
-      deps.pendingHandoff.set(sessionId, handoff, expectedGeneration),
+    setPendingHandoff: (sessionId, handoff, expectedGeneration, replay) =>
+      deps.pendingHandoff.set(sessionId, handoff, expectedGeneration, replay),
     readPendingHandoffGeneration: sessionId => deps.pendingHandoff.readGeneration(sessionId),
     // As register.ts: the committed switch's runtime from its row. A landing at the send skips it
     // (the send transaction starts the runtime), but a switch back to an engine with a parked native
@@ -902,7 +912,26 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
 
+  const canUseModelGroupOverloadFallback = async (sessionId: string): Promise<boolean> => {
+    if (!deps.modelGroups?.readAutoSwitchMode) return false;
+    const row = await getSessionRowSnapshot(sessionId);
+    if (!row || row.status !== 'active' || row.scheduledModelBaseline) return false;
+    if (await hasExplicitSessionTaskModel(sessionId)) return false;
+    return (await deps.modelGroups.readAutoSwitchMode(sessionId)) === 'enabled';
+  };
+  const tryChannelModelGroupOverloadFallback = createChannelModelGroupOverloadFallback<Session>({
+    canUseModelGroupOverloadFallback,
+    isSessionBusy: (sessionId) => deps.inputQueue.isTurnRunning(sessionId) || maker().getSession(sessionId)?.isTurnRunning() === true,
+    maybeApplySessionRuntimeFallback,
+    pendingSessionRuntimeFallbackRebuilds,
+    log: deps.log,
+  });
+
   const imSessionControl = {
+    startSessionRuntimeFallbackTurn,
+    canUseModelGroupOverloadFallback,
+    canUseBotRuntimeFallback: async () => false,
+    tryChannelModelGroupOverloadFallback,
     registerSwitchedSessionVendorOptionsResolver(resolve) {
       imVendorOptions.add(resolve);
       return () => { imVendorOptions.delete(resolve); };

@@ -160,6 +160,7 @@ export interface McpToolResultQuery {
   serverName: string;
   toolName: string;
   input?: unknown;
+  requireExactInput?: boolean;
 }
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
@@ -1109,6 +1110,7 @@ export interface AgentDeps {
   resolveVerifiedContextWindow?: (
     providerId: string | null | undefined,
     modelId: string,
+    workingBudget?: number,
   ) => number | null;
 
   /**
@@ -2068,6 +2070,12 @@ export interface DeviceHostedSession {
    * 不提供时按固定上限。
    */
   linkActivity?: () => DeviceHostedLinkActivity;
+  /**
+   * 本机 Claude Code 子进程实际使用的配置目录(含多账号订阅 profile 的 CLAUDE_CONFIG_DIR)。
+   * 仅进程内回调，不跨网络；runHost 据此只允许当前任务经 cindy_exec Read 读取本机自己落盘的
+   * tool-results 溢出文件。
+   */
+  onClaudeConfigDir?: (configDir: string) => void;
 }
 
 /**

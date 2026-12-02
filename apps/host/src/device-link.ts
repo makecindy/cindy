@@ -55,16 +55,18 @@ import { withoutPhaseOneUsagePushes } from './agent/usage-push-channels.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
 import { readRemoteSessionDeletionStatus } from '../../desktop/src/main/localDb/remoteSessionDeletionStatus.js';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { TASK_TAG_CHANNEL } from '../../desktop/src/main/localDb/ipc/taskTagService.js';
 import { createRemoteHistoryHandler } from '../../desktop/src/main/localDb/ipc/history.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { createInteractionProjection, projectInteractionDismissedForRemote } from '../../desktop/src/main/cindy-brain/interactionProjection.js';
+import { isValidGhostGrantConfirmDecision } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { RECOVERY_CHECKPOINT_MARKER } from '../../desktop/src/main/maker-ipc/recoveryMarker.js';
 import { checkRemoteWorkingDir, remoteWorkingDirRejectionToIpcError } from '../../desktop/src/main/device-link/remote-workdir-guard.js';
 import { desktopTransferCodec } from '../../desktop/src/main/device-link/transferCodec.js';
-import { clearControllerPlatforms, isDesktopPlatform, setControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
+import { clearControllerPlatforms, clearControllerPlatformsExcept, isDesktopPlatform, setControllerPlatform, supportsRemoteGhostGrantPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
 import { createHostWebSocketAgent } from './outbound.mjs';
 import { MESSAGE_METADATA_REFRESH } from './events.mjs';
 import { createDnsFallbackLookup } from '../../desktop/src/main/device-link/dnsFallbackLookup.js';
@@ -464,10 +466,36 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource action request');
     return resourceResult(() => resources.invoke(context, request));
   });
+  const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
     registry.register(contract.desktopChannel, async args => {
       const invoke = async () => {
+        if (contract.desktopChannel === MAKER_INVOKE.RESOLVE_INTERACTION) {
+          const caller = getDeviceLinkInvokeContext();
+          if (typeof args[0] === 'string' && args[0].startsWith('ghost-grant-')) {
+            if (caller?.sharedTask) {
+              throwIpcError('PERMISSION_DENIED', 'Host file-access confirmations are owner-only');
+            }
+            if (!isValidGhostGrantConfirmDecision(args[1])) {
+              throwIpcError('INVALID_PARAMS', 'invalid ghost grant confirmation decision');
+            }
+          }
+        }
         const result = await call(contract.hostPath, contract.body?.(args) ?? {});
+        if (contract.desktopChannel === MAKER_INVOKE.GET_PENDING_INTERACTIONS && Array.isArray(result)) {
+          const context = getDeviceLinkInvokeContext();
+          const sharedTask = Boolean(context?.sharedTask);
+          const filtered = result.filter((entry): entry is Record<string, unknown> & { request: unknown } => {
+            if (!entry || typeof entry !== 'object' || !('request' in entry)) return false;
+            const kind = ((entry as { request?: unknown }).request as { kind?: unknown } | null)?.kind;
+            return !(sharedTask && (kind === 'input_handoff' || kind === 'issue_confirm' || kind === 'ghost_grant_confirm'));
+          });
+          return interactions.projectPendingInteractionsForRemote(filtered, true, {
+            includeGhostGrantPreviews: supportsRemoteGhostGrantPlatform(
+              context?.controllerPlatform,
+            ),
+          });
+        }
         return contract.map ? contract.map(result) : result;
       };
       const enqueue = contract.desktopChannel === MAKER_INVOKE.INPUT_ENQUEUE;
@@ -1243,7 +1271,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let agentNetActive = (): boolean => false;
   const unboundPorts = Object.fromEntries(Object.entries(HOST_DISPATCH_PORTS_WHILE_HELD)
     .filter(([, kind]) => kind === 'unbound').map(([name]) => [name, undefined]));
-  const interactions = createInteractionProjection(supportsRemotePluginOauth);
   /** 「允许我的其他设备 SSH 到这台电脑」 (ssh-access.ts), created once the connection exists below. */
   let sshAccess: SshAccessTarget | null = null;
   /** Online peers and their self-reported platform, for SSH access announcements. */
@@ -1434,8 +1461,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const raw = await call('/api/runtime/sessions', { options });
     if (Array.isArray(raw)) return attachActivityToRows(raw);
     if (raw && typeof raw === 'object' && Array.isArray((raw as { sessions?: unknown }).sessions)) {
-      const snapshot = raw as { format?: unknown; sessions: unknown[] };
-      return { ...snapshot, sessions: attachActivityToRows(snapshot.sessions) };
+      const snapshot = raw as { format?: unknown; sessions: Array<Record<string, unknown>> };
+      const caller = readDeviceLinkModelSelectionOrigin() === 'owner' ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
+      const sessions = await attachRemoteWorkerModelIdentities(snapshot.sessions, options, caller);
+      assertCurrent();
+      return { ...snapshot, sessions: attachActivityToRows(sessions) };
     }
     return raw;
   });
@@ -1685,7 +1715,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       releaseAppsInBackground(keepController ? [...appCallers].filter(id => !keepController(id)) : undefined);
       dispatch.deactivateAllControllers('relay-disconnected', 'all', keepController);
-      clearControllerPlatforms();
+      clearControllerPlatformsExcept(keepController);
     } else {
       dispatch.flushMakerEventBatchesOnReconnect();
       dispatch.flushRemoteInvokeResultOutboxOnReconnect();

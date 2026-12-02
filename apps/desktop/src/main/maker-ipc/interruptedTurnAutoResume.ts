@@ -151,17 +151,19 @@ function isStreamTruncationError(signals: InterruptedTurnErrorSignals): boolean 
  * 4xx／鉴权／额度等拒绝信号，再走临时网络／过载文案兼容。
  */
 /**
- * 这类 reason 表示 turn **已经被上游 / daemon accept** 之后卡死，不是 admission 失败。
+ * 这类 reason 表示 turn **已经被上游 / daemon accept** 之后中断或卡死，不是 admission 失败。
  *
  * 自动续跑只能发 CONTINUE，不能克隆原始用户 prompt：本 turn 可能已经跑过工具、写过
- * 文件，即使 DB 里还没有 assistant 行（心跳 zombie 就是这种形态）。
+ * 文件，即使 DB 里还没有 assistant 行（心跳 zombie 或插件引擎更新重启导致的 `acp-agent-exited`
+ * 都是这种形态）。同时它允许已批准的续跑跨过随后 250ms terminal-error drain 触发的 unexpected close。
  * `empty-response` / 流截断可以发生在零副作用的 admission 阶段，克隆原文仍然安全。
  */
 export function isAcceptedTurnContinuationOnlyReason(reason: unknown): boolean {
   return (
     reason === 'turn_no_event_timeout' ||
     reason === 'upstream_response_idle_timeout' ||
-    reason === 'codex_reconnect_stalled'
+    reason === 'codex_reconnect_stalled' ||
+    reason === 'acp-agent-exited'
   );
 }
 
@@ -306,7 +308,11 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return true;
   }
-  if (reason.length > 0) return false;
+  // `acp-request-failed` 是 ACP 插件未给出结构化分类（非 auth-required / usage-limit /
+  // overloaded / agent-exited）时的通用兜底 reason（见 packages/maker-core/src/agents/acp/session.ts）。
+  // 与 botCandidateRecovery.ts 对齐：放行它继续走下方的 4xx/鉴权/额度排除与 502/503/504/网络/过载
+  // 白名单判定，避免单来源 ACP 任务撞上瞬时 502 Bad Gateway 等网络抖动时完全不自动续跑。
+  if (reason.length > 0 && reason !== 'acp-request-failed') return false;
   // Prefer provider status/tags to text compatibility. In particular, an auth,
   // quota or invalid-request rejection must not become retryable just because
   // its explanation mentions temporary unavailability or also carries a 5xx.

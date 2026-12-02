@@ -44,12 +44,26 @@ vi.mock('react-native', async () => {
     useWindowDimensions: () => ({ width: 400, height: 800 }),
   };
 });
+vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => undefined }));
+vi.mock('@/components/QuietSyncIndicator', () => ({ QuietSyncIndicator: () => null }));
 vi.mock('@/components/AppText', async () => {
   const { createElement: el } = await import('react');
   return { Text: ({ children }: any) => el('span', null, children), TextInput: ({ onChangeText }: any) => el('input', { 'aria-label': 'Model search', onInput: (event: any) => onChangeText(event.target.value) }) };
 });
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 40, bottom: 20 }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async () => {
+  const { picker } = await import('@/i18n/locales/zh-CN/models.json');
+  return { useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string, options?: { count?: number }) =>
+    key === 'models.picker.otherModels' ? picker.otherModels.replace('{{count}}', String(options?.count)) : key }) };
+});
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'zh-CN' } }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-uuid' }));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null } }));
+vi.mock('@/session/useMobileModelQuotas', () => ({ useMobileModelQuotas: () => ({ quotas: {}, now: 0, quotaOf: () => undefined }) }));
+vi.mock('@/session/useMobileMixedBalances', () => ({ useMobileMixedBalances: () => new Map() }));
+vi.mock('@/session/mobileModelPreferences', () => ({ useMobileModelPreferences: () => ({
+  ready: true, favoritesReady: false, value: { favorites: [], engines: {} },
+}) }));
 vi.mock('lucide-react-native', () => ({
   ...Object.fromEntries(['Clock3', 'Brain', 'Puzzle', 'SlidersHorizontal', 'Check', 'Zap', 'LayoutGrid', 'Search', 'X', 'ChevronDown', 'ChevronRight', 'ChevronsUpDown', 'CircleAlert', 'Sparkles'].map(key => [key, () => null])),
   Star: ({ fill, color }: any) => createElement('span', { 'data-star-fill': fill, 'data-star-color': color }),
@@ -71,7 +85,7 @@ vi.mock('@expo/ui/swift-ui', async () => {
       'data-testid': testID,
       'aria-label': modifiers?.find((m: any) => m.accessibilityLabel)?.accessibilityLabel,
     }, label, children),
-    Button: ({ children, onPress, modifiers }: any) => createElement('button', {onClick:onPress, 'aria-label':modifiers?.find((m:any)=>m.accessibilityLabel)?.accessibilityLabel}, children),
+    Button: ({ children, label, onPress, modifiers, testID }: any) => createElement('button', {onClick:onPress, 'data-testid': testID, 'aria-label':modifiers?.find((m:any)=>m.accessibilityLabel)?.accessibilityLabel}, children ?? label),
     useNativeState: (initial: string) => useRef({ value: initial, get() { return this.value; }, set(value: string) { this.value = value; } }).current,
   };
 });
@@ -123,6 +137,75 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
+// Unit regression: a missing roster RPC left the new-task picker with Claude alone.
+// Use the mock device and the new-task agent filter before checking the native picker rows.
+it('shows both available providers and two folded Studio models in the new-task visual mock', async () => {
+  // Metro resolves the platform view to SwiftUI on the iPhone.
+  vi.doMock('@/session/UnifiedModelPickerView', () => ({ UnifiedModelPickerView: IosModelPickerView }));
+  const { UnifiedModelPickerSheet } = await import('@/session/UnifiedModelPickerSheet');
+  vi.doUnmock('@/session/UnifiedModelPickerView');
+  const { VISUAL_MOCK_DEVICE_ID: deviceId, createVisualMockDeviceLinkContext } = await import('@/debug/visualMock');
+  const { createMobileMakerTransport } = await import('@/device-link/mobileMakerTransport');
+  const { availableNewSessionAgentOptions } = await import('@/session/newSession');
+  const { normalizeMobileAgentCapabilities } = await import('@/session/agentCapabilities');
+  const link = createVisualMockDeviceLinkContext();
+  const maker = createMobileMakerTransport({ deviceId, invoke: link.invoke });
+  const [registered, catalog, caps] = await Promise.all([
+    maker.listAvailableAgents(), maker.listProviders(), maker.getCapabilities('claude-code'),
+  ]);
+  const agents = availableNewSessionAgentOptions(new Set(Array.isArray(registered) ? registered : [])).map(option => option.kind);
+  const capabilities = normalizeMobileAgentCapabilities(caps)!;
+  await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
+    visible: true, onClose: vi.fn(), testID: 'visualPicker', ...catalog, providersReady: true,
+    agentKind: 'claude-code', capabilities, activeModelId: 'claude-sonnet-4-6', selectedProviderId: null,
+    flatOptions: [], selectedEffort: 'medium', selectedFastMode: false, permissionOptions: [],
+    activePermissionMode: 'ask', keyboardAvoidingBehavior: 'padding', onSelectProviderRow: vi.fn(),
+    onSelectFlatModel: vi.fn(), onSelectPermissionMode: vi.fn(),
+    unified: { scope: JSON.stringify(['visual', deviceId]), agents, remote: undefined, onSelect: async () => true,
+      loadCapabilities: async agent => normalizeMobileAgentCapabilities(await maker.getCapabilities(agent))! },
+  })));
+  expect(host.textContent).toContain('Anthropic');
+  expect(host.textContent).toContain('Sonnet 4.6');
+  await act(async () => host.querySelector<HTMLElement>('[data-testid="visualPicker.filter"]')!.click());
+  await act(async () => host.querySelector<HTMLElement>('[data-testid="visualPicker.source.all"]')!.click());
+  expect(host.textContent).toContain('Anthropic');
+  expect(host.textContent).toContain('Sonnet 4.6');
+  expect(host.textContent).toContain('OpenAI');
+  expect(host.textContent).toContain('GPT-5.5');
+  const disclosure = host.querySelector<HTMLElement>('[data-testid="visualPicker.otherModels"]')!;
+  expect(disclosure.textContent).toContain('其他模型（2）');
+  expect(host.textContent).not.toContain('Studio Reasoning');
+  await act(async () => disclosure.click());
+  expect(host.textContent).toContain('Studio Reasoning');
+  expect(host.textContent).toContain('Studio Code');
+
+  await act(async () => host.querySelector<HTMLElement>('[data-testid="visualPicker.quick.toggle"]')!.click());
+  const studio = Array.from(host.querySelectorAll<HTMLElement>('[data-testid^="visualPicker.model."]'))
+    .find(row => row.textContent?.includes('Studio Reasoning'))!;
+  await act(async () => studio.click());
+  const effort = host.querySelector('[data-testid="visualPicker.quick.effort"]');
+  for (const level of ['low', 'medium', 'high', 'max']) expect(effort?.textContent).toContain(`models.options.effortLevels.${level}`);
+  expect(host.querySelector('[data-testid="visualPicker.quick.fast"]')).not.toBeNull();
+});
+// Unit: both native and virtualized lists expose the same inline controls and folded rows.
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'exposes the disclosure and applies inline settings from the model list on %s', async (_platform, Component) => {
+    const row = { key: 'studio', entry: { displayName: 'Studio Reasoning', modelId: 'studio-reasoning' },
+      config: { agent: 'codex', effort: 'medium', fast: true }, providerMark: {} };
+    const onToggle = vi.fn(), onApply = vi.fn();
+    await act(async () => root.render(createElement(Component, {
+      visible: true, title: 'Models', testID: 'picker', query: '', filter: 'all', filters: [], groups: [],
+      otherModels: { count: 1, expanded: true, groups: [{ key: 'folded', title: 'Studio', rows: [row] }], onToggle },
+      quick: { active: true, row, efforts: ['low', 'medium', 'high', 'max'], fastCapable: true, onApply },
+    } as any)));
+    expect(host.querySelector('[data-testid="picker.model.studio"]')).toBeTruthy();
+    expect(host.textContent).toContain('models.options.effortLevels.max');
+    await act(async () => (host.querySelector('[data-testid="picker.otherModels"]') as HTMLElement).click());
+    await act(async () => (host.querySelector('[data-testid="picker.quick.apply"]') as HTMLElement).click());
+    expect(onToggle).toHaveBeenCalledOnce();
+    expect(onApply).toHaveBeenCalledOnce();
+  },
+);
 // A pool is not one synthetic progress bar. Exercise both platform renderers,
 // including the native iOS source row, with separate known and unknown quotas.
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
@@ -273,7 +356,7 @@ it('offers effort and speed in a menu at the row end on Android without selectin
     visible: true, testID: 'modelSheet', title: 'Models', query: '', filter: 'all',
     filters: [{ id: 'all', label: 'All' }], groups: [{ key: 'provider', title: 'Provider', rows: [row('adjustable'), row('fixed')] }],
     onClose: vi.fn(), onSelect, onOptions: vi.fn(), busy: false,
-    quick: {
+    rowQuick: {
       optionsOf: (item: any) => (item.key === 'adjustable'
         ? { efforts: ['medium', 'high'], recommendedEffort: 'medium', speeds: ['standard', 'fast'] } : null),
       onChange,
