@@ -154,7 +154,8 @@ export function confirmedRuntimeDefaultOn(
 ): boolean {
   if (next.subscribe?.defaultOn !== true) return false;
   if (decision.mode !== 'confirmed') return false;
-  const facts = evaluateGhostInstallConsent(installed, next);
+  // 与确认页底同一条：换源（freshGrant）按首装计，否则默认生效会被当成旧权限而漏发。
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === 'runtime-default-on') ?? false;
 }
