@@ -1439,7 +1439,10 @@ export function setCachedControlledPluginEngines(
 ): void {
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
   const previous = controlledCache.get(key);
-  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return;
+  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) {
+    publish();
+    return;
+  }
   controlledCache.set(key, { engines: engines.length ? engines : EMPTY_ENGINES, supported });
   publish();
 }
@@ -1755,7 +1758,13 @@ export const pluginUsageReader = createPluginHarnessUsageReader();
 /** 读到的列表写进缓存；内容没变不通知。 */
 export function setCachedPluginEngines(deviceId: string, engines: MobilePluginEngine[], supported: boolean): void {
   const previous = cache.get(deviceId);
-  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return;
+  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) {
+    // The read that produced this identical answer is still news: an invalidation asked
+    // for it, and subscribers waiting on a settled catalogue (recovered drafts) only see
+    // the generation catch up here. Staying silent would keep them on "loading".
+    publish();
+    return;
+  }
   pluginUsageReader.retainReportingEngines(getMobileAuthOwner(), deviceId, supported ? engines : []);
   cache.set(deviceId, { engines: engines.length ? engines : EMPTY_ENGINES, supported });
   publish();
