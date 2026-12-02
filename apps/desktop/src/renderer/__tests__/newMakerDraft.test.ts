@@ -2192,7 +2192,8 @@ describe('Bot default model write-through', () => {
     store.patchDraft({ agentDeviceId: 'share:old', remoteModelChoice: {
       deviceId: 'share:old', vendor: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false,
     } });
-    expect(store.applyAppDefaultModelSelection(selection)).toBe(true);
+    expect(store.applyAppDefaultModelSelection(selection)).toBe(false);
+    expect(store.applyAppDefaultModelSelection({ ...selection, expectedRoute: { ...selection.expectedRoute, agentDeviceId: 'share:old' } })).toBe(true);
     expect(store.getDraft().agentDeviceId).toBeNull();
     const reloaded = await reloadModule();
     reloaded.setNewMakerDraftOwner('bot-owner');
@@ -2200,6 +2201,18 @@ describe('Bot default model write-through', () => {
     expect(reloaded.getDraft().vendor).toBe('codex');
     expect(reloaded.getDraft().agentDeviceId).toBeNull();
     expect(reloaded.getDraft().defaultTupleSelectionCustomized).toBe(true);
+  });
+  // PR #14869 (unit): the default mirror and a restarted draft must keep a custom route's
+  // remote source; the existing local replacement case cannot catch a dropped location.
+  it('confirms and restores a local model group with a remote source', async () => {
+    const { store, selection } = await setup();
+    const route = { ...selection.route, providerId: 'remote-provider', agentDeviceId: 'share:source', modelGroup: 'expert' };
+    expect(store.applyAppDefaultModelSelection({ ...selection, route })).toBe(true);
+    expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())).toEqual(route);
+    const reloaded = await reloadModule();
+    reloaded.setNewMakerDraftOwner('bot-owner');
+    expect(reloaded.getDraft()).toMatchObject({ agentDeviceId: 'share:source', modelGroup: { type: 'route', id: 'expert' } });
+    expect(reloaded.appDefaultModelRouteForDraft(reloaded.getDraft())).toEqual(route);
   });
   it.each(['owner', 'expiry', 'selection', 'disk'] as const)('refuses %s changes without reporting success', async reason => {
     const { store, selection } = await setup();

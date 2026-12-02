@@ -30,7 +30,7 @@ import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { sameModelRoute, type AppDefaultModelSelection } from '../../shared/appDefaultModelSelection';
-import type { BotModelRoute } from '../../shared/botModelChain';
+import type { ModelRoute } from '@cindy/maker-shared/model-route';
 
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { isSelectableVendor } from '@/lib/agentVendors';
@@ -1286,17 +1286,19 @@ export function switchVendor(next: MakerVendor, options?: { remoteFollow?: boole
 }
 
 /** The owner-fenced Main mirror must not advertise an invalidated default as a route. */
-export function appDefaultModelRouteForDraft(draft: NewMakerDraft): BotModelRoute | undefined {
+export function appDefaultModelRouteForDraft(draft: NewMakerDraft): ModelRoute | undefined {
   const prefs = draft.lastByVendor[draft.vendor];
-  if (prefs.modelSelectionPending) return undefined;
+  const remote = draft.remoteModelChoice;
+  if (!remote && prefs.modelSelectionPending) return undefined;
   const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
+  const vendor = remote?.vendor ?? draft.vendor;
   return {
-    ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
-    harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
-    providerId: prefs.providerId ?? null,
-    model: prefs.model,
-    effort: prefs.effort ?? '',
-    fastMode: draft.fastModeByModel[prefs.model] ?? false,
+    ...(remote ? { agentDeviceId: remote.deviceId } : {}),
+    harness: vendor === 'cc' || vendor === 'orca' ? 'claude' : vendor,
+    providerId: remote?.providerId ?? prefs.providerId ?? null,
+    model: remote?.model ?? prefs.model,
+    effort: remote?.effort ?? prefs.effort ?? '',
+    fastMode: remote?.fastMode ?? draft.fastModeByModel[prefs.model] ?? false,
     ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
   };
 }
@@ -1349,27 +1351,29 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
     || Date.now() > selection.expiresAt) return false;
   const stored = readStoredDraftRecord();
   const base = stored ? sanitize(stored) : currentDraft;
-  const prefs = base.lastByVendor[base.vendor];
-  const localModelGroup = base.modelGroup?.type === 'route' && !base.modelGroup.deviceId ? base.modelGroup.id : undefined;
-  const current: BotModelRoute | null = prefs.model && !prefs.modelSelectionPending ? {
-    harness: base.vendor === 'cc' || base.vendor === 'orca' ? 'claude' : base.vendor,
-    model: prefs.model, providerId: prefs.providerId ?? null, effort: prefs.effort ?? '',
-    fastMode: (base.fastModeByModel[prefs.model] ?? false),
-    ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
-  } : null;
+  const activeRoute = appDefaultModelRouteForDraft(base);
+  const current = activeRoute?.model ? activeRoute : null;
   if (!sameModelRoute(current, selection.expectedRoute) && !sameModelRoute(current, selection.route)) return false;
   const route = selection.route;
   const vendor = route.harness === 'claude' ? 'cc' : route.harness;
   const nextModelGroup: ModelGroupSelection | null = route.modelGroup ? { type: 'route', id: route.modelGroup } : null;
+  const deviceId = route.agentDeviceId ?? null;
+  if (deviceId && !route.providerId) return false;
+  const remoteModelChoice: NewMakerDraft['remoteModelChoice'] = deviceId && route.providerId ? {
+    deviceId, vendor, model: route.model, providerId: route.providerId,
+    effort: route.effort as Effort, fastMode: route.fastMode,
+  } : undefined;
   const next: NewMakerDraft = { ...base, vendor,
-    remoteModelChoice: undefined, agentDeviceId: null, agentDeviceName: null,
+    remoteModelChoice, agentDeviceId: deviceId, agentDeviceName: null,
     modelGroup: nextModelGroup, pluginEngine: null, pluginModel: null, sourcePinned: false,
     defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
     modelChosenByVendor: { ...base.modelChosenByVendor, [vendor]: true },
-    lastByVendor: { ...base.lastByVendor, [vendor]: { ...base.lastByVendor[vendor],
-      model: route.model, providerId: route.providerId, effort: route.effort as Effort, modelSelectionPending: undefined } },
-    effortByModel: { ...base.effortByModel, [route.model]: route.effort as Effort },
-    fastModeByModel: { ...base.fastModeByModel, [route.model]: route.fastMode },
+    ...(!remoteModelChoice ? {
+      lastByVendor: { ...base.lastByVendor, [vendor]: { ...base.lastByVendor[vendor],
+        model: route.model, providerId: route.providerId, effort: route.effort as Effort, modelSelectionPending: undefined } },
+      effortByModel: { ...base.effortByModel, [route.model]: route.effort as Effort },
+      fastModeByModel: { ...base.fastModeByModel, [route.model]: route.fastMode },
+    } : {}),
   };
   try {
     window.localStorage.setItem(storageKey(), JSON.stringify(next));

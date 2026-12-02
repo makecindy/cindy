@@ -20,12 +20,14 @@ import {
 } from '../../shared/modelGroupRouteNoteText.js';
 import { createLogger } from '../logger.js';
 
+import type { AppliedModelGroupBinding } from './sessionBindings.js';
+
 const log = createLogger('model-groups:session-start');
 
 export interface ModelGroupSessionStartPorts {
   resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   commit(decisionId: string): void;
-  bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string): void;
+  bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
   /** 本机选路固定到具体账号槽位，并解除同供应商的电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   /** 说明写在这个任务 clientId 为 `anchorClientId` 的那条用户消息下面。 */
@@ -67,6 +69,7 @@ interface Pending {
   selection: ModelGroupSelection;
   result: ModelGroupResolveResult;
   keptModelName: string;
+  bindingOptions?: AppliedModelGroupBinding['options'];
   at: number;
 }
 
@@ -111,7 +114,10 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       if (result.outcome === 'missing') return null;
       prune(prepared);
       const token = ports.createToken();
-      prepared.set(token, { selection, result, keptModelName: options.keptModelName, at: ports.now() });
+      const bindingOptions = options.context?.taskEffort && options.context.effort !== undefined
+        ? { taskEffort: true, taskEffortLevel: options.context.effort }
+        : undefined;
+      prepared.set(token, { selection, result, keptModelName: options.keptModelName, bindingOptions, at: ports.now() });
       if (result.outcome !== 'routed') return { token, unavailable: result };
       const { route } = result;
       return {
@@ -154,7 +160,9 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       attached.set(sessionId, item);
       if (item.result.outcome === 'routed') {
         try {
-          ports.bind(sessionId, item.selection, modelGroupCandidateKey(item.result.route));
+          const pickedKey = modelGroupCandidateKey(item.result.route);
+          if (item.bindingOptions) ports.bind(sessionId, item.selection, pickedKey, item.bindingOptions);
+          else ports.bind(sessionId, item.selection, pickedKey);
           if (!item.result.route.agentDeviceId && ports.pinLocalSource) {
             void Promise.resolve(ports.pinLocalSource(sessionId, {
               providerId: item.result.route.providerId,

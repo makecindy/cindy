@@ -13616,6 +13616,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (selectedModelGroupId && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
             const prepared = await modelGroupSessionStart.prepare(selectedModelGroupId, {
               keptModelName: inheritedBase.model,
+              ...(executionOverrides?.effort !== undefined
+                ? { context: { effort: executionOverrides.effort, taskEffort: true } }
+                : {}),
               ...(meta.remoteHostId ? { sshHostId: meta.remoteHostId } : {}),
             });
             if (explicitModelGroup && !prepared?.route) {
@@ -13646,16 +13649,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               };
             }
           }
-          // Both routes use the same execution admission. For a model group, validate explicit
-          // axes against the selected model and provider on the selected computer.
-          const hasExplicitAxes = executionOverrides?.effort !== undefined || executionOverrides?.fastMode !== undefined;
-          if (!preparedModelGroup || hasExplicitAxes) {
+          // The picker has already mapped effort for this source. Admit any remaining
+          // explicit Fast setting without applying the original effort a second time.
+          const overrides = preparedModelGroup && executionOverrides
+            ? { ...executionOverrides, effort: undefined }
+            : executionOverrides;
+          if (!preparedModelGroup || overrides?.fastMode !== undefined) {
             const route = await resolveSendToSessionCreateRoute({
               source: { ...inherited, fastMode: inherited.fastMode ?? false },
               sourceAgentDeviceId: preparedModelGroup ? inheritedAgentDeviceId ?? null : sourceAgentDeviceId,
               sourceIsSsh: Boolean(meta.remoteHostId),
               ...(requestedAgentDeviceId !== undefined ? { requestedAgentDeviceId } : {}),
-              ...(executionOverrides ? { overrides: executionOverrides } : {}),
+              ...(overrides ? { overrides } : {}),
             }, {
               isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
               readLocalRouting: async (agentKind) => ({
@@ -13783,9 +13788,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
             if (preparedModelGroup) {
               modelGroupSessionStart.attach(provisionedSessionId, preparedModelGroup.token);
-              if (executionOverrides?.effort !== undefined) {
-                markModelGroupSessionTaskEffort(provisionedSessionId, executionOverrides.effort);
-              }
               if (preparedModelGroup.account) {
                 await pinRoutedLocalSource(
                   provisionedSessionId,
@@ -13915,6 +13917,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (explicitModelGroup && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
             const prepared = await modelGroupSessionStart.prepare(explicitModelGroup, {
               keptModelName: inherited.model.trim() || inherited.agentKind,
+              ...(executionOverrides?.effort !== undefined
+                ? { context: { effort: executionOverrides.effort, taskEffort: true } }
+                : {}),
               ...(queuedOrigin?.kind === 'scheduler' ? { scheduled: true } : {}),
               ...(inherited.modelGroupLocalOnly ? { localOnly: true } : {}),
             });
@@ -13991,9 +13996,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const created = await bootstrapSession({ ...createOpts, id: row.id, model: row.model,
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
             fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent);
-          if (preparedModelGroup && executionOverrides?.effort !== undefined) {
-            markModelGroupSessionTaskEffort(created.session.id, executionOverrides.effort);
-          }
           // A later owner check must not reclaim a worktree whose Session already exists.
           createdPreviewSessionId = created.session.id;
           return created;
@@ -19823,6 +19825,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               const binding = {
                 selection: { type: 'route' as const, id: modelGroup },
                 pickedKey: modelGroupCandidateKey(resolved.route),
+                options: requestedEffort !== undefined
+                  ? { taskEffort: true, ...(typeof requestedEffort === 'string' ? { taskEffortLevel: requestedEffort } : {}) }
+                  : undefined,
               };
               const modelChoiceCommit = pendingChoice && pendingChoice.choice.kind !== 'applied'
                 ? { expected: pendingChoice.raw, binding }
@@ -19860,13 +19865,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 } as const;
               }
               await keepSessionTaskChoice(targetSessionId, { changesRoute: true, preserveModelGroupBinding: true });
-              const bindingOptions = requestedEffort !== undefined
-                ? { taskEffort: true, ...(typeof requestedEffort === 'string' ? { taskEffortLevel: requestedEffort } : {}) }
-                : {};
               if (modelChoiceCommit) {
-                await settleAppliedModelChoice(targetSessionId, bindingOptions);
+                await settleAppliedModelChoice(targetSessionId);
               } else {
-                bindModelGroupSession(targetSessionId, binding.selection, binding.pickedKey, Date.now(), bindingOptions);
+                bindModelGroupSession(targetSessionId, binding.selection, binding.pickedKey, Date.now(), binding.options);
               }
               return {
                 ok: true,

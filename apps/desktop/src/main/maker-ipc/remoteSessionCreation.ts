@@ -10,7 +10,6 @@ import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { HandoffWorkingDirValidation } from './handoffWorkingDir.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
-import { markModelGroupSessionTaskEffort } from '../model-groups/sessionBindings.js';
 
 type Failure = { ok: false; errorCode: string; message: string };
 type Execution = Pick<RemoteSessionCreated, 'agentKind' | 'model' | 'fastMode'>
@@ -190,6 +189,7 @@ export function createRemoteSessionOpener(deps: {
         }
         preparedModelGroup = await deps.modelGroupStart.prepare(input.modelGroup, {
           keptModelName: '',
+          ...(input.effort !== undefined ? { context: { effort: input.effort, taskEffort: true } } : {}),
           ...(deps.localOnlyModelGroup ? { localOnly: true } : {}),
         });
         await check();
@@ -205,7 +205,7 @@ export function createRemoteSessionOpener(deps: {
           agentKind: route.agentKind === 'cc' ? 'claude-code' : route.agentKind,
           model: route.model,
           providerId: route.providerId,
-          effort: (input.effort ?? route.effort ?? null) as RemoteSessionCreated['effort'],
+          effort: (route.effort ?? null) as RemoteSessionCreated['effort'],
           fastMode: route.agentKind === 'acp' ? false : (input.fast ?? route.fastMode ?? false),
           agentDeviceId: route.agentDeviceId ?? null,
         };
@@ -264,9 +264,6 @@ export function createRemoteSessionOpener(deps: {
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
           if (preparedModelGroup) {
             deps.modelGroupStart?.attach(row.id, preparedModelGroup.token);
-            if (input.effort !== undefined) {
-              markModelGroupSessionTaskEffort(row.id, input.effort);
-            }
           }
         });
         assertOwner();
