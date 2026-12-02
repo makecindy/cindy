@@ -3,7 +3,7 @@
 // 2026-11-13 主人试用反馈：关系图里的来源只在被选中过之后才显示余量，同一个订阅账号的其它来源一片空白。
 // 余量现在来自打开总览时只看不选的解析(与「试一下」同一份)，从没被选中过的来源也要显示。
 // 真实入口：ModelGroupsOverview 渲染 + window.electronAPI.modelGroups 的 resolve / decisions。Tier: unit。
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -118,6 +118,25 @@ describe('ModelGroupsOverview source quota', () => {
     expect(screen.queryByText('20%')).toBeNull();
     finish({ trace: [entry(SOL, 20)] });
     await waitFor(() => expect(screen.getAllByText('80%')).toHaveLength(2));
+    expect(screen.queryByText('20%')).toBeNull();
+  });
+
+  it('removes a previously live remote trace when its computer goes offline', async () => {
+    const remote = { ...SOL, agentDeviceId: 'laptop' };
+    const route = { ...config.routes[0]!, candidates: [SOL, remote] };
+    const trace = [SOL, remote].map((candidate, index) => ({
+      ...candidate, state: 'standby', why: 'order', quota: quota(index ? 80 : 20),
+    }));
+    let presence!: (event: { deviceId: string; online: boolean }) => void;
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue({ trace }), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { onPresenceChanged: (fn: typeof presence) => { presence = fn; return () => {}; } },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={{ ...config, routes: [route] }} onOpenRoute={vi.fn()} />);
+    expect(await screen.findByText('50%')).toBeTruthy();
+    act(() => presence({ deviceId: 'laptop', online: false }));
+    expect(screen.getAllByText('80%')).toHaveLength(2);
     expect(screen.queryByText('20%')).toBeNull();
   });
 });

@@ -371,6 +371,19 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     // 这份读数只是辅助显示：读不了(宿主没有这个接口、调用抛错)就当读不到，不能让用到它的界面(模型选择器)跟着坏掉。
     const api = window.electronAPI?.modelGroups;
     if (!api?.resolve || ids.length === 0 || !foreground) return undefined;
+    const invalidated = new Set<string>();
+    const deviceKeys = new Map<string, Set<string>>();
+    const offPresence = window.electronAPI?.deviceLink?.onPresenceChanged?.(({ deviceId, online }) => {
+      if (online || cancelled) return;
+      invalidated.add(deviceId);
+      const keys = deviceKeys.get(deviceId);
+      if (!keys?.size) return;
+      setLive((previous) => {
+        const quota = new Map(previous.quota);
+        for (const key of keys) quota.delete(key);
+        return { ...previous, quota };
+      });
+    });
     const read = (cachedQuota: boolean) => Promise.all(ids.map((id) => Promise.resolve()
       .then(() => api.resolve({ selection: { type: 'route', id }, dryRun: true, ...(cachedQuota ? { cachedQuota: true } : {}), ...(passive ? { passiveQuota: true } : {}) }))
       .catch((error: unknown) => { log.warn('model group source quota unavailable', error); return null; })))
@@ -383,6 +396,12 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
         for (const result of results) {
           for (const entry of result?.trace ?? []) {
             const key = modelGroupCandidateKey(entry);
+            if (entry.agentDeviceId) {
+              if (invalidated.has(entry.agentDeviceId)) continue;
+              const keys = deviceKeys.get(entry.agentDeviceId) ?? new Set<string>();
+              keys.add(key);
+              deviceKeys.set(entry.agentDeviceId, keys);
+            }
             // An own computer's cached OpenAI trace has no observation time.
             // Wait for its normal read before including that fallback in a live balance.
             const ownRemoteCodex = entry.agentKind === 'codex' && entry.agentDeviceId && !isProviderShareAgentDeviceId(entry.agentDeviceId);
@@ -403,7 +422,7 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
       });
     void read(true);
     if (!passive) void read(false);
-    return () => { cancelled = true; };
+    return () => { cancelled = true; offPresence?.(); };
   }, [routesKey, refreshKey, foreground, passive]);
   return live;
 }
