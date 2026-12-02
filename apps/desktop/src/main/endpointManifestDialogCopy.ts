@@ -131,6 +131,26 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     "offlineButton": "Pakai konfigurasi terakhir",
     "quitButton": "Keluar dari Cindy"
   },
+  it: {
+    networkTitle: "Cindy non è riuscita a connettersi",
+    configTitle: "Cindy non è riuscita ad avviarsi",
+    networkBody:
+      "Cindy non è riuscita a connettersi ai suoi servizi durante l'avvio. Verifica che il dispositivo sia connesso a Internet, poi riprova ad avviarla. Se usi un Proxy o una rete aziendale, prova a cambiare rete.",
+    configBody:
+      "Cindy non è riuscita a completare l'avvio al momento. Riprova più tardi. Se il problema persiste, contatta l'assistenza.",
+    errorLine: 'Errore: {{error}}',
+    diagnosticsHint: 'Se hai bisogno di aiuto, copia i dati diagnostici nel messaggio per l\'assistenza.',
+    copyDiagnosticsButton: 'Copia i dati diagnostici',
+    copiedHint: 'Dati diagnostici copiati. Incollali nel messaggio per l\'assistenza.',
+    copyFailedHint: "Impossibile copiare i dati diagnostici. Riprova.",
+    noSavedConfigurationHint:
+      'Questo dispositivo non ha ancora una configurazione salvata, quindi Cindy deve riconnettersi prima di potersi avviare.',
+    offlineHint:
+      'Puoi anche avviare Cindy offline con l\'ultima configurazione recuperata ({{savedAt}}). Le funzionalità che richiedono una connessione di rete non saranno disponibili.',
+    retryButton: 'Riprova ad avviare Cindy',
+    offlineButton: 'Usa l\'ultima configurazione',
+    quitButton: 'Esci da Cindy',
+  },
   ja: {
     networkTitle: 'Cindy に一時的に接続できません',
     configTitle: 'Cindy を一時的に起動できません',

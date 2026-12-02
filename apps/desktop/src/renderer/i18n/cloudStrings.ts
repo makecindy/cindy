@@ -23,6 +23,7 @@ const CLOUD_LOADERS: Record<string, () => Promise<JsonModule>> = {
   'pt-PT': () => import('./locales/pt-PT/cloud.json'),
   'pt-BR': () => import('./locales/pt-BR/cloud.json'),
   id: () => import('./locales/id/cloud.json'),
+  it: () => import('./locales/it/cloud.json'),
   'zh-Hant-x-lzh': () => import('./locales/zh-Hant-x-lzh/cloud.json'),
   'zh-Hans-x-lzh': () => import('./locales/zh-Hans-x-lzh/cloud.json'),
 };

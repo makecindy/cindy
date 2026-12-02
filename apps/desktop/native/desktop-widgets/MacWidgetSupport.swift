@@ -75,6 +75,10 @@ enum MacWidgetText {
       "emptyBody": "Sign in to Cindy to see what each subscription has left and when it refills.",
       "emptyUsageBody": "Sign in to Cindy to see your daily usage.",
     ],
+    "it": [
+      "emptyBody": "Accedi a Cindy per vedere la quota rimanente di ogni abbonamento e quando si rinnova.",
+      "emptyUsageBody": "Accedi a Cindy per vedere il tuo utilizzo giornaliero.",
+    ],
   ]
 
   static func text(_ key: String, language: String) -> String? {

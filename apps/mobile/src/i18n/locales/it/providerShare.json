@@ -1,0 +1,18 @@
+{
+  "picker": {
+    "shareName": "Condiviso da {{owner}}",
+    "numbered": "{{name}} ({{index}})",
+    "unavailable": "Condivisione non disponibile",
+    "offline": "{{name}} · Al momento offline",
+    "offlineNote": "Il suo computer è offline. Potrai usarlo di nuovo quando tornerà online."
+  },
+  "link": {
+    "title": "Condivisione del fornitore",
+    "heading": "Apri questo link su un computer",
+    "body": "La condivisione del fornitore può essere richiesta e utilizzata solo in {{appName}} su un computer. Invia il link al tuo computer e aprilo lì, oppure incollalo in Impostazioni → Fornitori → Fornitori condivisi con me.",
+    "note": "I link di condivisione scadono 5 minuti dopo la creazione e funzionano una sola volta.",
+    "copy": "Copia link di condivisione",
+    "copied": "Link di condivisione copiato",
+    "copyFailed": "Non è stato possibile copiare il link di condivisione. Riprova tra poco."
+  }
+}

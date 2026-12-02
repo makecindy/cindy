@@ -119,5 +119,16 @@
     "tooManyMessage": "Bagikan maksimal 20 item sekaligus. Kembali ke aplikasi sumber dan pilih lebih sedikit item.",
     "receiving": "Menerima konten yang dibagikan…",
     "cancel": "Batal"
+  },
+  "it": {
+    "receivedTitle": "Contenuto ricevuto",
+    "receivedMessage": "Apri Cindy manualmente per continuare.",
+    "failedTitle": "Impossibile ricevere il contenuto condiviso",
+    "failedMessage": "Prova a condividere di nuovo dall’app di origine.",
+    "done": "Chiudi condivisione",
+    "tooManyTitle": "Troppi elementi",
+    "tooManyMessage": "Condividi fino a 20 elementi alla volta. Torna all’app di origine e seleziona meno elementi.",
+    "receiving": "Ricezione del contenuto condiviso…",
+    "cancel": "Annulla"
   }
 }

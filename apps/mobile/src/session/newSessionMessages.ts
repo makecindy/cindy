@@ -59,6 +59,10 @@ const messages = {
     "showHiddenDirectories": "Tampilkan folder tersembunyi",
     "emptyDirectory": "Tidak ada folder untuk ditampilkan."
   },
+  it: {
+    showHiddenDirectories: "Mostra cartelle nascoste",
+    emptyDirectory: "Nessuna cartella da mostrare.",
+  },
 } as const;
 
 export type NewSessionMessageKey = keyof (typeof messages)["zh-CN"];

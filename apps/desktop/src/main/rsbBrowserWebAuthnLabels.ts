@@ -57,6 +57,16 @@ export const RSB_BROWSER_WEBAUTHN_LABELS: Record<
     "unknownRelyingParty": "situs web ini",
     "touchIdPromptReason": "verifikasi identitasmu di $1"
   },
+  it: {
+    title: 'Scegli una passkey',
+    message: 'Scegli una passkey per {{relyingPartyId}}',
+    detail:
+      'Cindy trasmette solo la tua scelta all\'autenticatore; il segreto della passkey resta nell\'autenticatore.',
+    cancel: 'Annulla l\'accesso con passkey',
+    unknownAccount: 'Passkey {{index}}',
+    unknownRelyingParty: 'questo sito web',
+    touchIdPromptReason: 'verifica la tua identità su $1',
+  },
   ja: {
     title: 'パスキーを選択',
     message: '{{relyingPartyId}} で使用するパスキーを選択',
