@@ -2363,7 +2363,7 @@ describe('owner-only subscription identity', () => {
       expect(readSubscriptionPoolCodexModels()?.map(model => model.id)).toEqual(['legacy']);
       expect(readSubscriptionPoolCodexModels('openai', { includeBoundAccounts: true })?.map(model => model.id))
         .toEqual(['legacy']);
-      expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(true);
+      expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(false);
       expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
       const savedFallback = [...h.savedModelFiles.values()];
       expect(savedFallback).not.toEqual(saved);

@@ -336,7 +336,8 @@ function subscriptionCatalogForPublication(
 ): PublishedSubscriptionCatalog {
   const models = readModels(providerId);
   const unavailable = hasUnavailableSubscriptionPoolAccount(providerId);
-  if (!unavailable) return { models, unavailable };
+  const confirmedAt = lastConfirmedSubscriptionModelsAt(providerId);
+  if (!unavailable && confirmedAt === undefined) return { models, unavailable };
   // Either half can change independently when only some accounts are readable.
   return {
     models,
@@ -344,7 +345,7 @@ function subscriptionCatalogForPublication(
     unreachable: isSubscriptionPoolReadUnreachable(providerId),
     connected: hasConnectedSubscriptionPool(providerId),
     displayModels: readModels(providerId, { includeLastConfirmed: true }),
-    confirmedAt: lastConfirmedSubscriptionModelsAt(providerId),
+    confirmedAt,
   };
 }
 function publishClaudeCatalogChange(state: OwnerRuntime): void {
@@ -379,7 +380,7 @@ function publishCodexCatalogChange(state: OwnerRuntime, refreshId?: string): voi
       const previous = state.publishedCodexCatalog?.[providerId];
       if (!isDeepStrictEqual(previous, next)) log.debug('subscription provider model list published', {
         refreshId, providerId, previousCount: previous?.models?.length, modelCount: next.models?.length,
-        status: next.unreachable ? 'unreachable' : next.unavailable ? 'unconfirmed' : 'ready',
+        status: next.unreachable ? 'unreachable' : next.unavailable || next.confirmedAt !== undefined ? 'unconfirmed' : 'ready',
       });
     }
   }
@@ -2216,7 +2217,6 @@ function subscriptionPoolReadIssues(providerId: string): Array<'unreachable' | '
     } else if (!readLegacyCodexProviderId(account.id)) {
       const models = state.codexModels.get(account.id);
       failed = !sameCodexModelAccount(models, info) ? {} : models?.failedAt !== undefined ? models : undefined;
-      if (!failed && models?.retainedDisplay) failed = {};
     }
     if (failed) issues.push(failed.unreachable === true ? 'unreachable' : 'unconfirmed');
   }

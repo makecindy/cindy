@@ -67,6 +67,7 @@ const h = vi.hoisted(() => ({
   /** Error that subscription pool reads reject with after recording the read. */
   poolRefreshError: null as Error | null,
   openAiSiblingHealthy: false,
+  cachelessReadSucceeded: false,
   retainedOpenAiModels: null as import('@cindy/model-providers').CatalogModel[] | null,
   poolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
   claudePoolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
@@ -130,7 +131,7 @@ vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
       : (h.created[id] || h.pool?.legacyCodexAccounts?.[id]
         ? h.refreshed.has(id) || h.legacyLoggedIn.has(id)
         : Boolean(id === 'anthropic' ? h.claudePool && !h.claudePool.disconnected : h.pool && !h.pool.disconnected)),
-    hasUnavailableSubscriptionPoolAccount: (id: string) => id === 'openai' && h.retainedOpenAiModels !== null,
+    hasUnavailableSubscriptionPoolAccount: (id: string) => id === 'openai' && h.retainedOpenAiModels !== null && !h.cachelessReadSucceeded,
     lastConfirmedSubscriptionModelsAt: (id: string) => id === 'openai' && h.retainedOpenAiModels ? 123 : undefined,
     // No real CLI homes here: a read only records which provider was read.
     refreshSubscriptionPool: async (id: string) => {
@@ -780,6 +781,14 @@ describe('provider catalog realm reload', () => {
         providers: local, model: retained.id, agent: 'codex', chosenByUser: false, providersLoading: false,
       })).toEqual(route);
 
+      if (siblingHealthy) {
+        h.cachelessReadSucceeded = true;
+        const views = await service.listProviders({ includeSubscriptionDisplayModels: true });
+        const view = views.find(provider => provider.id === 'openai');
+        expect(view?.subscriptionReadUnavailable).toBeUndefined();
+        expect(view?.subscriptionModelsConfirmedAt).toBe(123);
+        expect(view?.subscriptionDisplayModels?.codex).toEqual(expect.arrayContaining([expect.objectContaining({ id: retained.id })]));
+      }
       for (const options of [{}, { picker: { scope: 'available' as const } }]) {
         const remote = await service.listProviders(options);
         expect(remote.find(provider => provider.id === 'openai')?.subscriptionDisplayModels).toBeUndefined();
@@ -787,6 +796,7 @@ describe('provider catalog realm reload', () => {
           .toMatchObject(route);
       }
     } finally {
+      h.cachelessReadSucceeded = false;
       h.retainedOpenAiModels = null;
       h.openAiSiblingHealthy = false;
       h.poolModels = null;
