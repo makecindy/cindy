@@ -663,6 +663,7 @@ function FileBrowserBodyWithWorkdir({
                 localWorkdir={isRemote ? undefined : workdir}
                 onOpen={(entry) => entry.type === 'directory'
                   ? void browseDirectory(entry.relPath) : openFile(entry.relPath)}
+                onRevealInFolder={!isRemote ? handleRevealInFolder : undefined}
               />
             )}
           </div>
