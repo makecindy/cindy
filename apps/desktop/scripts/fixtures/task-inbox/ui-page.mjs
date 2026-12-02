@@ -30,6 +30,16 @@ const folderCase = {
       activityAt: Date.now() - 3_600_000, online: true, preview: '资料已整理' }],
   },
 };
+const longBuddyName = '产品体验与界面可用性专项设计评审伙伴'.repeat(3);
+const longNamesCase = {
+  ...folderCase,
+  about: 'Same-name local and remote buddies keep device and time columns inside the third-level rows',
+  data: {
+    ...folderCase.data,
+    profiles: folderCase.data.profiles.map(profile => profile.id === 'draft' ? { ...profile, name: longBuddyName } : profile),
+    remoteBots: folderCase.data.remoteBots.map(profile => ({ ...profile, name: longBuddyName })),
+  },
+};
 export default {
   name: 'task-inbox',
   entry: './fixture.tsx',
@@ -47,6 +57,8 @@ export default {
     },
   },
   cases: {
+    'buddy-folders-long-320': longNamesCase,
+    'buddy-folders-long-390': { ...longNamesCase, viewport: { width: 390, height: 1120 }, data: { ...longNamesCase.data, sidebarWidth: 390 } },
     'buddy-folders-320': folderCase,
     'buddy-folders-390': { ...folderCase, viewport: { width: 390, height: 1120 }, data: { ...folderCase.data, sidebarWidth: 390 } },
     'buddy-folders-desktop': { ...folderCase, viewport: { width: 960, height: 1120 } },
@@ -98,6 +110,39 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('buddy-folders-long-')) {
+      const leaf = page.locator('[data-teammate-folder=review]');
+      const names = leaf.getByText(longBuddyName, { exact: true });
+      assert.equal(await names.count(), 2);
+      await ui.capture('long-names');
+      const deviceLabels = [];
+      for (const name of await names.all()) {
+        const layout = await name.evaluate(node => {
+          const device = node.nextElementSibling;
+          const row = node.closest('button');
+          const timestamp = row.querySelector('[data-teammate-timestamp]');
+          const bounds = item => item.getBoundingClientRect();
+          return { name: bounds(node).right, overflow: node.scrollWidth > node.clientWidth,
+            deviceStart: bounds(device).left, deviceEnd: bounds(device).right, deviceWidth: bounds(device).width,
+            label: device.getAttribute('title'), timeStart: bounds(timestamp).left, time: timestamp.textContent,
+            rowEnd: bounds(row).right, timeEnd: bounds(timestamp).right };
+        });
+        assert.ok(layout.overflow, JSON.stringify(layout));
+        assert.ok(layout.deviceWidth > 0 && layout.label && layout.time, JSON.stringify(layout));
+        assert.ok(layout.name <= layout.deviceStart && layout.deviceEnd <= layout.timeStart && layout.timeEnd <= layout.rowEnd, JSON.stringify(layout));
+        deviceLabels.push(layout.label);
+      }
+      assert.deepEqual(new Set(deviceLabels), new Set([await ui.t('bots.devicePicker.local'), '工作室电脑']));
+      const row = names.first().locator('xpath=ancestor::button');
+      await row.press('Shift+F10');
+      await page.getByRole('menuitem', { name: await ui.t('bots.folders.moveBuddy'), exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(name => document.activeElement?.querySelector('[title="' + name + '"]') !== null
+        && document.activeElement?.tagName === 'BUTTON', longBuddyName);
+      assert.ok(await row.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).boxShadow.includes('inset')));
+      await ui.capture('keyboard-focus');
+      return;
+    }
     if (ui.case === 'buddy-folders-compact') {
       const roster = page.locator('[data-sidebar-section=teammates]');
       const frame = page.locator('[data-buddy-folders-frame]');
@@ -160,6 +205,10 @@ export default {
       const pins = roster.getByRole('region', { name: await ui.t('bots.folders.pinned'), exact: true });
       const toggle = page.locator('[data-task-list-mode-toggle]');
       await folder('review').waitFor();
+      await folder('review').locator('..').getByRole('button', { name: /设计评审/ }).last().press('Enter');
+      const createChild = page.getByRole('menuitem', { name: await ui.t('bots.folders.createChild'), exact: true });
+      assert.equal(await createChild.getAttribute('aria-disabled'), 'true');
+      await page.keyboard.press('Escape');
       const scope = page.getByText(await ui.t('ccAgent.sidebar.allSessions'), { exact: true });
       assert.equal(await scope.count(), 1);
       const frameWidth = await page.locator('[data-buddy-folders-frame]').evaluate(element => element.getBoundingClientRect().width);
