@@ -7,6 +7,21 @@ export const VITEST_MAX_WORKERS_ENV = 'CINDY_VITEST_MAX_WORKERS';
 export const DEFAULT_LOCAL_VITEST_MAX_WORKERS = 8;
 
 const UNLIMITED_ENV_VALUES = new Set(['0', 'auto', 'unlimited']);
+const VITEST_POOL_CAP_ENV_KEYS = ['VITEST_MAX_FORKS', 'VITEST_MAX_THREADS'];
+
+function parsePositiveSafeInteger(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = String(raw).trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+function hasExplicitVitestPoolCap(env) {
+  return VITEST_POOL_CAP_ENV_KEYS.some(
+    (key) => parsePositiveSafeInteger(env?.[key]) !== undefined,
+  );
+}
 
 function isTruthyEnvFlag(value) {
   if (value === undefined || value === null) return false;
@@ -31,9 +46,8 @@ export function parseVitestMaxWorkersEnv(raw) {
   if (UNLIMITED_ENV_VALUES.has(trimmed.toLowerCase())) {
     return { mode: 'unlimited' };
   }
-  if (!/^[1-9]\d*$/.test(trimmed)) return { mode: 'default' };
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed)) return { mode: 'default' };
+  const parsed = parsePositiveSafeInteger(trimmed);
+  if (parsed === undefined) return { mode: 'default' };
   return { mode: 'explicit', value: parsed };
 }
 
@@ -54,7 +68,9 @@ export function resolveExplicitLocalVitestMaxWorkers(env = process.env) {
  *   及 `scripts/test-workspaces.config.mjs` 的 `desktopUnitWorkerCount` 对齐，避免高核机器
  *   直跑 Vitest 时拉起 16~32+ worker 抢占 CPU/内存。
  *
- * 优先级：Vitest CLI `--maxWorkers`（由 Vitest 原生覆盖配置） > `CINDY_VITEST_MAX_WORKERS` > 本默认上限。
+ * 优先级：Vitest CLI `--maxWorkers`（由 Vitest 原生覆盖配置） > `CINDY_VITEST_MAX_WORKERS` >
+ * Vitest 标准池上限环境变量（`VITEST_MAX_FORKS` / `VITEST_MAX_THREADS`，如工具链限核注入） >
+ * 本默认上限。
  * 需要更低并发（如多 worktree 并行）或更高并发（如高配工作站压榨吞吐）时，可通过
  * `CINDY_VITEST_MAX_WORKERS=<正整数>` 或 `0`/`auto`/`unlimited` 自主控制。
  * CI 环境（`CI` / `GITHUB_ACTIONS`）一律返回 `undefined`，完全不干预 CI 行为。
@@ -68,6 +84,8 @@ export function resolveLocalVitestMaxWorkers({
   const parsed = parseVitestMaxWorkersEnv(env?.[VITEST_MAX_WORKERS_ENV]);
   if (parsed.mode === 'unlimited') return undefined;
   if (parsed.mode === 'explicit') return parsed.value;
+
+  if (hasExplicitVitestPoolCap(env)) return undefined;
 
   const cores = Number.isFinite(availableParallelism)
     ? Math.floor(availableParallelism)

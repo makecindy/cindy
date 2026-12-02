@@ -111,12 +111,64 @@ test('CINDY_VITEST_MAX_WORKERS allows explicit override, unlimited opt-out, and 
     );
   }
 
-  // Invalid values safely fall back to the core-count adaptive default.
+  // Invalid values safely fall back to the default cap (>8 cores → 8, <=8 cores → undefined).
   assert.equal(
     resolveLocalVitestMaxWorkers({
       env: { [VITEST_MAX_WORKERS_ENV]: 'not-a-number' },
       availableParallelism: 16,
     }),
-    8,
+    DEFAULT_LOCAL_VITEST_MAX_WORKERS,
+  );
+  assert.equal(
+    resolveLocalVitestMaxWorkers({
+      env: { [VITEST_MAX_WORKERS_ENV]: 'not-a-number' },
+      availableParallelism: 8,
+    }),
+    undefined,
+  );
+});
+
+test('standard Vitest pool cap env vars defer default maxWorkers to Vitest', () => {
+  // Cindy "Cap Toolchain Parallelism" injects VITEST_MAX_FORKS and VITEST_MAX_THREADS.
+  assert.equal(
+    resolveLocalVitestMaxWorkers({
+      env: { VITEST_MAX_FORKS: '4', VITEST_MAX_THREADS: '4' },
+      availableParallelism: 16,
+    }),
+    undefined,
+  );
+  assert.equal(
+    resolveLocalVitestMaxWorkers({
+      env: { VITEST_MAX_FORKS: '4' },
+      availableParallelism: 16,
+    }),
+    undefined,
+  );
+  assert.equal(
+    resolveLocalVitestMaxWorkers({
+      env: { VITEST_MAX_THREADS: '6' },
+      availableParallelism: 32,
+    }),
+    undefined,
+  );
+  // Invalid or empty Vitest pool cap values do not disable the 8-worker default ceiling.
+  assert.equal(
+    resolveLocalVitestMaxWorkers({
+      env: { VITEST_MAX_FORKS: '', VITEST_MAX_THREADS: '0' },
+      availableParallelism: 16,
+    }),
+    DEFAULT_LOCAL_VITEST_MAX_WORKERS,
+  );
+  // Explicit CINDY_VITEST_MAX_WORKERS still takes precedence over default deferral.
+  assert.equal(
+    resolveLocalVitestMaxWorkers({
+      env: {
+        VITEST_MAX_FORKS: '4',
+        VITEST_MAX_THREADS: '4',
+        [VITEST_MAX_WORKERS_ENV]: '2',
+      },
+      availableParallelism: 16,
+    }),
+    2,
   );
 });
