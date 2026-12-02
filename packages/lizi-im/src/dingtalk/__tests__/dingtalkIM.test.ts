@@ -225,6 +225,117 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each([
+    ["bold formatting", `**${"long text".repeat(401)}**`],
+    [
+      "nested formatting",
+      `**${"prefix ".repeat(600)}_italic_ ${"suffix".repeat(20)}**`,
+    ],
+    ["a closing delimiter at the chunk boundary", `**${"x".repeat(3497)}**tail`],
+    ["a leading space at the chunk boundary", `**${"x".repeat(3496)} ${"y".repeat(10)}**`],
+    ["a trailing space at the chunk boundary", `**${"x".repeat(3495)} ${"y".repeat(10)}**`],
+    [
+      "a Markdown link",
+      `${"prefix ".repeat(499)}[Cindy](https://example.com/dingtalk)`,
+    ],
+  ])("keeps %s valid when splitting long Markdown replies", async (_name, text) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, {
+      clientFactory: () => new FakeClient(),
+      fetcher,
+    });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) =>
+          String(url) === "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend",
+        )
+        .map(([, init]) =>
+          JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string,
+        );
+
+      expect(chunks).toHaveLength(2);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      if (text.startsWith("**")) {
+        for (const chunk of chunks) {
+          expect((chunk.match(/\*\*/g) ?? []).length % 2).toBe(0);
+        }
+        if (_name === "a leading space at the chunk boundary") {
+          expect(chunks[1]).toMatch(/^ \*\*y/);
+        } else if (_name === "a trailing space at the chunk boundary") {
+          expect(chunks[0]).toMatch(/\*\* $/);
+        } else if (text.endsWith("**")) {
+          expect(chunks[0]).toMatch(/^\s*\*\*.*\*\*\s*$/);
+          expect(chunks[1]).toMatch(/^\s*\*\*.*\*\*\s*$/);
+        }
+        if (text.includes("_italic_")) {
+          expect(chunks.some((chunk) => chunk.includes("_italic_"))).toBe(true);
+        }
+      } else if (text.includes("[Cindy]")) {
+        expect(chunks.join("")).toBe(text);
+        expect(chunks.some((chunk) =>
+          chunk.includes("[Cindy](https://example.com/dingtalk)"),
+        )).toBe(true);
+      } else {
+        expect(chunks.join("")).toBe(text);
+        for (const chunk of chunks) {
+          for (let index = 0; index < chunk.length; index += 1) {
+            const code = chunk.charCodeAt(index);
+            if (code >= 0xd800 && code <= 0xdbff) {
+              expect(chunk.charCodeAt(index + 1)).toBeGreaterThanOrEqual(0xdc00);
+              expect(chunk.charCodeAt(index + 1)).toBeLessThanOrEqual(0xdfff);
+              index += 1;
+            } else {
+              expect(code < 0xdc00 || code > 0xdfff).toBe(true);
+            }
+          }
+        }
+      }
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("keeps an emoji intact when it falls on a Markdown chunk boundary", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, {
+      clientFactory: () => new FakeClient(),
+      fetcher,
+    });
+    const text = `# title\n${"x".repeat(3491)}😀tail`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) =>
+          String(url) === "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend",
+        )
+        .map(([, init]) =>
+          JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string,
+        );
+
+      expect(chunks.join("")).toBe(text);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      for (const chunk of chunks) {
+        for (let index = 0; index < chunk.length; index += 1) {
+          const code = chunk.charCodeAt(index);
+          if (code >= 0xd800 && code <= 0xdbff) {
+            expect(chunk.charCodeAt(index + 1)).toBeGreaterThanOrEqual(0xdc00);
+            expect(chunk.charCodeAt(index + 1)).toBeLessThanOrEqual(0xdfff);
+            index += 1;
+          } else {
+            expect(code < 0xdc00 || code > 0xdfff).toBe(true);
+          }
+        }
+      }
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["webhook", "direct", "group"] as const)(
     "sends formatted final replies through the %s route",
     async (route) => {
@@ -248,7 +359,7 @@ describe("DingTalkIM", () => {
           } : {}),
           ...(route === "direct" ? {} : {
             sessionWebhook: webhook,
-            sessionWebhookExpiredTime: Date.now() + 60_000,
+            sessionWebhookExpiredTime: 4_102_444_800_000,
           }),
         }));
         const { senderId: userId } = await received;

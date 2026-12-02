@@ -379,7 +379,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     if (output.terminal === "done" && hasSupportedMarkdown(text)) {
       // Keep unsent image references visible without embedding them. Native
       // images use the guarded upload path above.
-      for (const chunk of chunkText(text.replace(/!\[/g, "!\\["))) {
+      for (const chunk of chunkMarkdownText(text.replace(/!\[/g, "!\\["))) {
         await api.sendMarkdown(target, chunk);
       }
     } else {
@@ -962,6 +962,269 @@ function chunkText(text: string): string[] {
   }
   if (remaining) chunks.push(remaining);
   return chunks;
+}
+
+interface MarkdownChunkSpan {
+  start: number;
+  end: number;
+  opening: string;
+  closing: string;
+  atomic: boolean;
+}
+
+function chunkMarkdownText(text: string): string[] {
+  const { links, formatting } = findMarkdownChunkSpans(text);
+  const chunks: string[] = [];
+  let activeFormatting: MarkdownChunkSpan[] = [];
+  let start = 0;
+
+  while (
+    start < text.length &&
+    text.length - start + activeFormatting.reduce(
+      (length, span) => length + span.opening.length,
+      0,
+    ) > OUTBOUND_CHUNK_SIZE
+  ) {
+    const openingLength = activeFormatting.reduce(
+      (length, span) => length + span.opening.length,
+      0,
+    );
+    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - openingLength);
+    let splitAt = text.lastIndexOf("\n", start + maxSourceLength);
+    if (splitAt < start + OUTBOUND_CHUNK_SIZE / 2) {
+      splitAt = start + maxSourceLength;
+    }
+
+    splitAt = safeMarkdownChunkBoundary(splitAt, start, text, links, formatting);
+    let chunkFormatting: MarkdownChunkSpan[] = [];
+    let reopening = "";
+    let closing = "";
+    while (splitAt > start) {
+      chunkFormatting = formatting.filter(
+        (span) => span.start < splitAt && span.end > start,
+      );
+      reopening = activeFormatting
+        .slice()
+        .sort((left, right) => left.start - right.start)
+        .map((span) => span.opening)
+        .join("");
+      closing = chunkFormatting
+        .filter((span) => span.start < splitAt && splitAt < span.end)
+        .sort((left, right) => right.start - left.start)
+        .map((span) => span.closing)
+        .join("");
+
+      const encodedLength = reopening.length + splitAt - start + closing.length;
+      if (encodedLength <= OUTBOUND_CHUNK_SIZE) break;
+
+      const nextSplitAt = safeMarkdownChunkBoundary(
+        splitAt - (encodedLength - OUTBOUND_CHUNK_SIZE),
+        start,
+        text,
+        links,
+        formatting,
+        true,
+      );
+      if (nextSplitAt >= splitAt) break;
+      splitAt = nextSplitAt;
+    }
+    if (splitAt <= start) {
+      // A single Markdown token at the beginning of a chunk is kept intact.
+      // Supported links are bounded below the DingTalk chunk limit.
+      splitAt = safeMarkdownChunkBoundary(
+        Math.min(text.length, start + OUTBOUND_CHUNK_SIZE),
+        start,
+        text,
+        links,
+        formatting,
+      );
+      chunkFormatting = formatting.filter(
+        (span) => span.start < splitAt && span.end > start,
+      );
+      reopening = activeFormatting
+        .slice()
+        .sort((left, right) => left.start - right.start)
+        .map((span) => span.opening)
+        .join("");
+      closing = chunkFormatting
+        .filter((span) => span.start < splitAt && splitAt < span.end)
+        .sort((left, right) => right.start - left.start)
+        .map((span) => span.closing)
+        .join("");
+    }
+
+    chunks.push(formatMarkdownChunk(text.slice(start, splitAt), reopening, closing));
+    activeFormatting = chunkFormatting.filter((span) => span.end > splitAt);
+    start = splitAt;
+  }
+  if (start < text.length) {
+    const reopening = activeFormatting
+      .sort((left, right) => left.start - right.start)
+      .map((span) => span.opening)
+      .join("");
+    chunks.push(formatMarkdownChunk(text.slice(start), reopening, ""));
+  }
+  return chunks;
+}
+
+function formatMarkdownChunk(
+  rawChunk: string,
+  reopening: string,
+  closing: string,
+): string {
+  const leadingWhitespace = rawChunk.match(/^\s*/)?.[0] ?? "";
+  const remainder = rawChunk.slice(leadingWhitespace.length);
+  const trailingWhitespace = remainder.match(/\s*$/)?.[0] ?? "";
+  const formattedText = remainder.slice(
+    0,
+    remainder.length - trailingWhitespace.length,
+  );
+  const blockPrefix = formattedText.match(
+    /^(?:#{1,6}[ \t]+|>[ \t]?|(?:[-+*]|\d+\.)[ \t]+)/,
+  )?.[0] ?? "";
+  const hasFormattedText = formattedText.length > blockPrefix.length;
+  return (
+    leadingWhitespace +
+    blockPrefix +
+    (hasFormattedText ? reopening : "") +
+    formattedText.slice(blockPrefix.length) +
+    (hasFormattedText ? closing : "") +
+    trailingWhitespace
+  );
+}
+
+function safeMarkdownChunkBoundary(
+  boundary: number,
+  chunkStart: number,
+  text: string,
+  links: MarkdownChunkSpan[],
+  formatting: MarkdownChunkSpan[],
+  preferBeforeDelimiter = false,
+): number {
+  let result = boundary;
+  const maxAdjustments = links.length + formatting.length + 4;
+  for (let attempts = 0; attempts < maxAdjustments; attempts += 1) {
+    const link = links.find((span) => span.start < result && result < span.end);
+    if (link) {
+      const next = link.start > chunkStart ? link.start : link.end;
+      if (next === result) return result;
+      result = next;
+      continue;
+    }
+
+    const delimiter = formatting.find((span) => {
+      const openingEnd = span.start + span.opening.length;
+      const closingStart = span.end - span.closing.length;
+      return (
+        (span.start < result && result < openingEnd) ||
+        (closingStart < result && result < span.end) ||
+        result === closingStart
+      );
+    });
+    if (delimiter) {
+      const openingEnd = delimiter.start + delimiter.opening.length;
+      const closingStart = delimiter.end - delimiter.closing.length;
+      const tokenStart = result < openingEnd ? delimiter.start : closingStart;
+      const tokenEnd = result < openingEnd ? openingEnd : delimiter.end;
+      if (preferBeforeDelimiter && result >= closingStart) {
+        const next = closingStart > chunkStart + 1
+          ? closingStart - 1
+          : delimiter.end;
+        if (next === result) return result;
+        result = next;
+      } else {
+        const next = tokenStart > chunkStart ? tokenStart : tokenEnd;
+        if (next === result) return result;
+        result = next;
+      }
+      continue;
+    }
+
+    const before = text.charCodeAt(result - 1);
+    const after = text.charCodeAt(result);
+    if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) {
+      result -= 1;
+      continue;
+    }
+    return result;
+  }
+  return result;
+}
+
+function findMarkdownChunkSpans(text: string): {
+  links: MarkdownChunkSpan[];
+  formatting: MarkdownChunkSpan[];
+} {
+  const linksFound: MarkdownChunkSpan[] = [];
+  const links = /(?<![!\\])\[([^[\]\r\n]{1,512})\]\(https?:\/\/[^\s)]{1,2048}\)/g;
+  for (const match of text.matchAll(links)) {
+    const start = match.index;
+    linksFound.push({
+      start,
+      end: start + match[0].length,
+      opening: "",
+      closing: "",
+      atomic: true,
+    });
+  }
+
+  const formatting: MarkdownChunkSpan[] = [];
+  const active = new Map<string, number>();
+  let linkIndex = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const link = linksFound[linkIndex];
+    if (link && index === link.start) {
+      index = link.end - 1;
+      linkIndex += 1;
+      continue;
+    }
+    if (text[index] === "\\" && index > 0) continue;
+    let delimiter = "";
+    if (text.startsWith("**", index) || text.startsWith("__", index)) {
+      delimiter = text.slice(index, index + 2);
+    } else if (
+      (text[index] === "*" || text[index] === "_") &&
+      text[index - 1] !== text[index] &&
+      text[index + 1] !== text[index]
+    ) {
+      delimiter = text[index];
+    }
+    if (!delimiter) continue;
+
+    const before = text[index - 1] ?? "";
+    const after = text[index + delimiter.length] ?? "";
+    if (delimiter[0] === "_" && isWordCharacter(before) && isWordCharacter(after)) {
+      index += delimiter.length - 1;
+      continue;
+    }
+    const escaped = index > 0 && text[index - 1] === "\\";
+    const opener = active.get(delimiter);
+    if (opener !== undefined && before && !/\s/.test(before) && !escaped) {
+      formatting.push({
+        start: opener,
+        end: index + delimiter.length,
+        opening: delimiter,
+        closing: delimiter,
+        atomic: false,
+      });
+      active.delete(delimiter);
+      index += delimiter.length - 1;
+      continue;
+    }
+    if (after && !/\s/.test(after) && !escaped) {
+      active.set(delimiter, index);
+      index += delimiter.length - 1;
+    }
+  }
+
+  // The close delimiter order is the reverse of the open delimiter order for
+  // nested formatting. Chunking walks spans by their opening position.
+  formatting.sort((left, right) => left.start - right.start);
+  return { links: linksFound, formatting };
+}
+
+function isWordCharacter(value: string): boolean {
+  return Boolean(value) && /[\p{L}\p{N}]/u.test(value);
 }
 
 function hasSupportedMarkdown(text: string): boolean {
