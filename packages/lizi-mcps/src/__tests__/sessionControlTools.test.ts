@@ -6,6 +6,8 @@ import {
   registerCancelSessionQueuedMessageTool,
   registerGetSessionRuntimeTool,
   registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerSetSessionRuntimeTool,
   registerSteerSessionQueuedMessageTool,
   registerSteerSessionTool,
@@ -46,6 +48,11 @@ function setup(opts?: { sessionId?: string | undefined }) {
       queuedMessageId,
       position: 0,
     })),
+    holdQueuedMessage: vi.fn(async ({ queuedMessageId }) => ({
+      ok: true as const,
+      queuedMessageId,
+    })),
+    releaseQueueHold: vi.fn(async () => ({ ok: true as const, released: true as const })),
     steerSession: vi.fn(async () => ({ ok: true as const, queuedMessageId: 'steer-1' })),
     stopSessionTurn: vi.fn(async () => ({
       ok: true as const,
@@ -87,6 +94,8 @@ function setup(opts?: { sessionId?: string | undefined }) {
   registerCancelSessionQueuedMessageTool(registry, deps);
   registerSteerSessionQueuedMessageTool(registry, deps);
   registerMoveSessionQueuedMessageTool(registry, deps);
+  registerHoldSessionQueuedMessageTool(registry, deps);
+  registerReleaseSessionQueueHoldTool(registry, deps);
   registerSteerSessionTool(registry, deps);
   registerStopSessionTurnTool(registry, deps);
   registerGetSessionRuntimeTool(registry, deps);
@@ -108,7 +117,7 @@ describe('cindy_helper session control tools', () => {
   });
   // Unit / queue capability contract: an attested plugin has no task identity.
   // The old entry rejected every mutation with NO_SESSION_CONTEXT before reaching the queue owner.
-  it.each(['update', 'cancel', 'steer', 'move'] as const)('allows plugin %s through the existing queue tool', async action => {
+  it.each(['update', 'cancel', 'steer', 'move', 'hold'] as const)('allows plugin %s through the existing queue tool', async action => {
     const { deps, registry } = setup({ sessionId: undefined });
     deps.getSessionContext = () => ({ agentKind: 'codex', workingDir: '', hostCaller: {
       kind: 'plugin', pluginId: 'p', dataOwnerId: 'owner', ownerGeneration: 1,
@@ -120,7 +129,7 @@ describe('cindy_helper session control tools', () => {
     });
     expect(parse(result)).toMatchObject({ ok: true, queued_message_id: 'queued-1' });
     const mutation = { update: deps.updateQueuedMessage, cancel: deps.cancelQueuedMessage,
-      steer: deps.steerQueuedMessage, move: deps.moveQueuedMessage }[action]!;
+      steer: deps.steerQueuedMessage, move: deps.moveQueuedMessage, hold: deps.holdQueuedMessage }[action]!;
     expect(mutation).toHaveBeenCalledWith(expect.objectContaining({
       callerSessionId: undefined, targetSessionId: 'target', queuedMessageId: 'queued-1',
     }));
@@ -146,6 +155,32 @@ describe('cindy_helper session control tools', () => {
     expect(parse(await registry.call('set_session_runtime', { session_id: 'target', expected_generation: 1, permission_mode: 'bypassPermissions' })))
       .toMatchObject({ ok: true });
     expect(deps.setSessionRuntime).toHaveBeenCalledWith({ targetSessionId: 'target', expectedGeneration: 1, patch: { permissionMode: 'bypassPermissions' } });
+  });
+
+  it('allows an attested plugin to release a queue hold without a caller task', async () => {
+    // 插件能挂停点就必须能解：两边的权限口径是同一个宿主复核的插件身份。
+    const { deps, registry } = setup({ sessionId: undefined });
+    deps.getSessionContext = () => ({ agentKind: 'codex', workingDir: '', hostCaller: {
+      kind: 'plugin', pluginId: 'p', dataOwnerId: 'owner', ownerGeneration: 1,
+    } });
+    expect(parse(await registry.call('release_session_queue_hold', { session_id: 'target' })))
+      .toMatchObject({ ok: true, session_id: 'target', held: false });
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith({
+      callerSessionId: undefined, targetSessionId: 'target',
+    });
+  });
+
+  // 同一个 local:: 地址能挂停点就必须能解：停点工具共用相邻工具的归一化，
+  // 不要求调用方在解除时改写成裸 id。
+  it('releases a stop point addressed with the same local:: id used to set it', async () => {
+    const { deps, registry } = setup();
+    expect(parse(await registry.call('release_session_queue_hold', { session_id: 'local::target-local' })))
+      .toMatchObject({ ok: true, session_id: 'target-local', held: false });
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith({
+      callerSessionId: 'caller-session', targetSessionId: 'target-local',
+    });
+    expect(parse(await registry.call('release_session_queue_hold', { session_id: 'local::a::b' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
 
   it('allows an attested plugin to steer an explicit target without a caller task', async () => {

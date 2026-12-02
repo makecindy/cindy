@@ -206,6 +206,11 @@ function setup(opts?: {
     removeQueuedMessage: vi.fn(() => true),
     steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
     moveQueuedMessage: vi.fn(() => 0),
+    // 停点要回读确认：模拟协调器真的挂上，否则服务按「刚好开始投递」拒绝。
+    holdQueuedMessage: vi.fn((_sessionId: string, clientId: string) => {
+      if (clientId === queueItem.clientId) queueItem.held = true;
+    }),
+    releaseQueueHold: vi.fn(),
     createId: vi.fn(() => 'steer-1'),
   };
   return { deps, live, service: createSessionControlService(deps) };
@@ -334,7 +339,7 @@ describe('session control domain service', () => {
     });
   });
 
-  it.each(['cancelQueuedMessage', 'steerQueuedMessage', 'moveQueuedMessage'] as const)(
+  it.each(['cancelQueuedMessage', 'steerQueuedMessage', 'moveQueuedMessage', 'holdQueuedMessage'] as const)(
     'allows plugin %s on a user row and still rejects a consuming row', async operation => {
       const { deps, service } = setup({ queueItem: item() });
       deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
@@ -345,13 +350,27 @@ describe('session control domain service', () => {
     },
   );
 
+  it('lets a plugin release the stop point while a session caller must own the queue', async () => {
+    // 插件能挂停点就能解；session 调用仍只能解自己的队列。
+    const { deps, service } = setup({ queueItem: item() });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target', callerSessionId: 'other' }))
+      .toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
+    deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target' }))
+      .toMatchObject({ ok: true, released: true });
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith('target');
+  });
+
   it('rechecks plugin installation after the queue read and before mutation', async () => {
     const { deps, service } = setup({ queueItem: item() });
     const assertCurrent = vi.fn(() => { throw new Error('plugin revoked'); });
     deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent });
     await expect(service.cancelQueuedMessage({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
       .rejects.toThrow('plugin revoked');
+    await expect(service.holdQueuedMessage({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
+      .rejects.toThrow('plugin revoked');
     expect(deps.removeQueuedMessage).not.toHaveBeenCalled();
+    expect(deps.holdQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('marks ordinary send_to_session queue rows with the dispatcher identity', () => {

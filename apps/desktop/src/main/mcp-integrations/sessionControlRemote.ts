@@ -899,5 +899,36 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
             : null,
       });
     },
+    async holdQueuedMessage(params: {
+      deviceId: string;
+      sessionId: string;
+      callerSessionId?: string;
+      queuedMessageId: string;
+    }) {
+      let sender: RemoteSessionHandoffRequest['sender'];
+      try {
+        sender = await deps.resolveSender(params.callerSessionId);
+      } catch {
+        return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，停点未设置。' };
+      }
+      return invokeWrite<{ ok: true; queuedMessageId: string }>({
+        deviceId: params.deviceId,
+        sessionId: params.sessionId,
+        requirePluginCaller: 'pluginId' in sender,
+        buildPayload: async () => ({
+          ok: true,
+          wire: {
+            action: 'queue-hold',
+            sessionId: params.sessionId,
+            queuedMessageId: params.queuedMessageId,
+            sender,
+          },
+        }),
+        validateResult: (raw) =>
+          raw.ok === true && typeof raw.queuedMessageId === 'string'
+            ? { ok: true as const, queuedMessageId: raw.queuedMessageId }
+            : null,
+      });
+    },
   };
 }
