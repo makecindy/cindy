@@ -877,6 +877,14 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.catalog).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'updated', cursor: opaqueCursor }));
   });
 
+  // Unit: a stale picker item can disappear before its fresh detail request.
+  it('reports a removed plugin as NOT_FOUND even without a directory summary', async () => {
+    const h = harness([]);
+    h.api.detail.mockRejectedValueOnce(Object.assign(new Error('HTTP request failed'), { statusCode: 404 }));
+    await expect(h.service.detail(summary().id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(h.api.detail).toHaveBeenCalledTimes(1);
+  });
+
   // Unit regression: even with custom sources configured, official engine discovery must not
   // open a local source or enumerate installations for each candidate on the cold or warm path.
   it('classifies public official engines by release without opening custom sources or scanning installations', async () => {

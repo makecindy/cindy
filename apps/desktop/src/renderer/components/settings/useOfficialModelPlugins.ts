@@ -130,9 +130,8 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
     if (cache.pending !== pending) return;
     cache.pending = undefined;
     if (cache.refreshRequested && current()) {
-      // A successful response already refreshed the list. A read spanning an
-      // offline interval can fail after reconnect, so recover once after it ends.
-      if (cache.snapshot.failed) return read(cache, 'refresh');
+      // Only a successful first page refreshes the cached batch.
+      if (cursor || cache.snapshot.failed) return read(cache, 'refresh');
       cache.refreshRequested = false;
     }
   });

@@ -165,6 +165,17 @@ describe('PluginMarketApi 旧服务端兼容', () => {
       .toEqual(['/api/plugins/defaults?limit=100&usage=none']);
   });
 
+  // Unit: a rollback during paging must signal a restart before using the local offset format.
+  it.each([404, 405])('restarts filtered paging after HTTP %i confirms a legacy endpoint', async status => {
+    const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')], () => { throw httpError(status); });
+    const api = new PluginMarketApi(fetcher);
+    const options = { scope: 'public', filter: 'official-model-engines' } as const;
+    await expect(api.catalog({ ...options, cursor: 'server-cursor' })).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    await expect(api.catalog({ ...options, cursor: 'server-cursor' })).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(api.catalog(options)).resolves.toMatchObject({ plugins: [{ id: PLUGIN_A }], nextCursor: null });
+  });
+
   it('falls back when only resolve is missing (404) and probes again after the memo expires', async () => {
     let now = 0;
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')]);

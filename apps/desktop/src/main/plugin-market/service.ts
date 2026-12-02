@@ -2620,6 +2620,19 @@ export class PluginMarketService {
     }
   }
 
+  private async readCatalogDetail(
+    pluginId: string, includeReadme: boolean, includeUpdates: boolean, usage: 'none' | 'week',
+  ) {
+    try {
+      return await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+    } catch (error) {
+      if (error && typeof error === 'object' && 'statusCode' in error && error.statusCode === 404) {
+        throwIpcError('NOT_FOUND', 'Plugin is unavailable to the active account');
+      }
+      throw error;
+    }
+  }
+
   /** 未登录只读公开插件详情；安装仍必须走 owner 门禁。 */
   private async detailPublicCatalogWithoutOwner(
     pluginId: string,
@@ -2631,7 +2644,7 @@ export class PluginMarketService {
     const requested = catalog.plugins.find(
       (plugin) => plugin.id === pluginId && plugin.scope === 'public',
     );
-    const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+    const plugin = await this.readCatalogDetail(pluginId, includeReadme, includeUpdates, usage);
     // Plugin Server resolves canonical/historical IDs into the active regional view.
     const summary = requested ?? catalog.plugins.find(
       (item) => item.id === plugin.id && item.scope === 'public',
@@ -2711,7 +2724,7 @@ export class PluginMarketService {
       if (!requested && listed.organizationAccessError) {
         throwListedPluginUnavailable(listed.organizationAccessError);
       }
-      const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+      const plugin = await this.readCatalogDetail(pluginId, includeReadme, includeUpdates, usage);
       requireSameMarketOwner(owner);
       const summary = requested ?? catalog.find((candidate) => candidate.id === plugin.id);
       if (!summary) throwListedPluginUnavailable(listed.organizationAccessError);

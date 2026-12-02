@@ -170,6 +170,20 @@ describe('official model discovery cache', () => {
     if (outcome !== 'closed') expect(hook.result.current.items).toEqual([item(outcome === 'failed' ? 'one' : 'fresh')]);
   });
 
+  // A successful continuation appends to the old batch and cannot absorb a reconnect.
+  it('refreshes page one after an overlapping continuation succeeds', async () => {
+    const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    await flush();
+    let finish!: (value: OfficialModelPluginPage) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    read.mockResolvedValueOnce(page(['fresh']));
+    act(() => { void hook.result.current.loadMore(); });
+    act(() => window.dispatchEvent(new Event('online')));
+    await act(async () => finish(page(['old-next'])));
+    expect(read.mock.calls.map(([cursor]) => cursor)).toEqual([null, 'next', null]);
+    expect(hook.result.current.items).toEqual([item('fresh')]);
+  });
+
   // Electron may keep document.visibilityState visible in a minimized window.
   it.each([true, false])('defers native-hidden foreground reads until shown (reconnect %s)', async reconnect => {
     const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
