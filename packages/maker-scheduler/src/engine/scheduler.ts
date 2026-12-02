@@ -704,21 +704,14 @@ function automaticClaimStillOwnsSchedule(claimed: Schedule, current: Schedule): 
   if (current.status !== 'active' || current.manual || current.nextFireAt !== undefined) {
     return false;
   }
-  if (
-    claimed.scheduleRevision !== undefined &&
-    current.scheduleRevision !== undefined &&
-    current.scheduleRevision !== claimed.scheduleRevision
-  ) {
-    return false;
+  if (claimed.scheduleRevision !== undefined && current.scheduleRevision !== undefined) {
+    return current.scheduleRevision === claimed.scheduleRevision;
   }
-  if (
-    current.cronExpr !== claimed.cronExpr ||
-    current.timezone !== claimed.timezone ||
-    current.intervalMs !== claimed.intervalMs
-  ) {
-    return false;
-  }
-  return true;
+  return (
+    current.cronExpr === claimed.cronExpr &&
+    current.timezone === claimed.timezone &&
+    current.intervalMs === claimed.intervalMs
+  );
 }
 
 export class Scheduler extends EventEmitter {
@@ -2507,23 +2500,8 @@ export class Scheduler extends EventEmitter {
     // agent 调 schedule_update 自适应降档改 cron，或另一实例恢复了有效新定义）。
     // 只有旧认领仍拥有当前排期时才改写排期/触发字段；快照冲突后重新判定归属及 Once 消费状态。
     const { current, written } = await this.updateSchedulingSnapshot(schedule.id, (row) => {
-      const onlyDeadlineChangedDuringCompletion =
-        source === 'automatic' &&
-        !skippedRun &&
-        !interruptedAutomaticRun &&
-        row.status === 'active' &&
-        !row.manual &&
-        row.nextFireAt !== undefined &&
-        row.lastFiredAt === schedule.lastFiredAt &&
-        row.expireAt !== schedule.expireAt &&
-        row.cronExpr === schedule.cronExpr &&
-        row.timezone === schedule.timezone &&
-        row.intervalMs === schedule.intervalMs &&
-        row.recurring === schedule.recurring &&
-        row.prompt === schedule.prompt;
       const automaticOwnsSchedule =
-        source === 'automatic' &&
-        (automaticClaimStillOwnsSchedule(schedule, row) || onlyDeadlineChangedDuringCompletion);
+        source === 'automatic' && automaticClaimStillOwnsSchedule(schedule, row);
       if (interruptedAutomaticRun && (!automaticOwnsSchedule || !row.recurring)) return null;
       // A skipped automatic run (e.g. guard-blocked or preRunHook exit 2) whose claim was
       // already superseded by a newer restore/edit must keep its own skipped run history
@@ -3282,13 +3260,23 @@ export class Scheduler extends EventEmitter {
     //   - manual:false 且 触发字段没动 → nextFireAt 保留（避免 update 副作用）
     // intervalMs 按「key 是否在场」判定而不是「值是否 undefined」：显式清空
     // （key 在、值 undefined）同样是触发字段变化，必须重算回 cron 槽位。
-    const needsRecompute =
-      (expiryChanged && existing.nextFireAt === undefined && !this.inflightByschedule.has(id)) ||
+    const explicitRecompute =
       patch.cronExpr !== undefined ||
       patch.timezone !== undefined ||
       patch.manual !== undefined ||
       intervalKeyPresent ||
       shouldReactivateExpired;
+    const hasActiveAutomaticClaim =
+      !explicitRecompute &&
+      expiryChanged &&
+      existing.status === 'active' &&
+      !existing.manual &&
+      existing.nextFireAt === undefined &&
+      (this.hasInflightAutomaticAttempt(id) ||
+        (typeof this.storage.hasRunningRuns === 'function' && await this.storage.hasRunningRuns(id)));
+    const needsRecompute =
+      explicitRecompute ||
+      (expiryChanged && existing.nextFireAt === undefined && !hasActiveAutomaticClaim);
     let recomputeFromTo: { from: number | undefined; to: number | undefined } | null = null;
     if (needsRecompute) {
       // intervalMs 遵循真 partial 契约：**patch 没带 key 就不动**。
@@ -3644,6 +3632,17 @@ export class Scheduler extends EventEmitter {
 
   getInflightCount(id: string): number {
     return this.inflightByschedule.get(id)?.size ?? 0;
+  }
+
+  /** Covers the full automatic claim lifecycle on this instance, including 'finalizing'
+   * after unregisterInflight has released the abort controller while finishRunSchedule is pending. */
+  private hasInflightAutomaticAttempt(scheduleId: string): boolean {
+    for (const attempt of this.inflightAttempts.values()) {
+      if (attempt.scheduleId === scheduleId && attempt.source === 'automatic') {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

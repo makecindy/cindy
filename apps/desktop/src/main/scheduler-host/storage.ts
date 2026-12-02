@@ -649,19 +649,16 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   /**
    * 跨进程"认领"一次到点触发(dev / release 双开共用同一 DB 时的互斥核心)。
-   * 单条 UPDATE 做 compare-and-swap:仅当任务仍 active 且 next_fire_at 仍等于
-   * 调用方内存里看到的 expected 值时,把 next_fire_at 置 NULL(= 这次触发已被
-   * 本进程拿走)。两个进程同时到点只会有一个 UPDATE 命中行;另一个 changes=0
-   * → 返回 null,引擎据此放弃本次触发。原子性由 SQLite 单语句写锁保证。
+   * 单条原子 UPDATE ... RETURNING 做 compare-and-swap:仅当任务仍 active 且 next_fire_at
+   * 仍等于调用方内存里看到的 expected 值时,把 next_fire_at 置 NULL、schedule_revision + 1
+   * 并直接返回本次写入落库的那一行快照(含当时的 prompt / 定义与新修订号),避免写入与
+   * 后续 SELECT 之间插入重排/再认领导致旧认领读到新认领的修订号或提示词。
+   * 两个进程同时到点只会有一个 UPDATE 命中行;另一个 RETURNING 为空 → 返回 null。
+   * 在直连 better-sqlite3 与主进程 drizzleProxy (worker RPC) 下形状一致。
    */
   async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
     const db = this.getDb();
-    // ⚠️ 写操作要读 changes 必须显式 .run():主进程的 db 实际是 drizzleProxy
-    // (worker RPC 代理),隐式 await(then → executeAll)对非 SELECT 会丢弃写结果
-    // 返回 [],changes 永远是 undefined;只有 .run() 终结符透传 worker 返回的
-    // { changes, lastInsertRowid }。真 better-sqlite3 drizzle 下 .run() 同样返回
-    // RunResult,两种环境形状一致。本文件其余读 changes 处同此约束。
-    const result = await db
+    const [claimed] = await db
       .update(schedules)
       .set({ nextFireAt: null, scheduleRevision: sql`${schedules.scheduleRevision} + 1` })
       .where(
@@ -672,17 +669,10 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           expectedUpdatedAt === undefined ? undefined : eq(schedules.updatedAt, expectedUpdatedAt),
         ),
       )
-      .run();
-    const changes = (result as unknown as { changes?: number }).changes;
-    // changes 读不到(驱动返回形状变化)必须 throw 而不是按"输"处理:UPDATE 可能已
-    // 生效,按输返回 null 会置空 nextFireAt 又放弃执行,任务静默停摆到下次重启。
-    // throw 落进引擎的 catch 分支(放回内存、下个 tick 重试),方向安全。
-    if (typeof changes !== 'number') {
-      throw new Error('claimDueFire: sqlite driver did not report changes count');
-    }
-    if (changes === 0) return null;
+      .returning();
+    if (!claimed) return null;
     this.bumpSidebarIndexCache();
-    return this.get(id);
+    return scheduleToCamel(claimed);
   }
 
   // ---------- ScheduleRun CRUD ----------
