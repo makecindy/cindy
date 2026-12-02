@@ -14,7 +14,7 @@ final class WatchVoiceAudioEngine {
   var onVadSpeech: ((Bool, Double) -> Void)?
   var onBargeIn: (() -> Void)?
   var onPlaybackProgress: ((String, UInt32, String, Int, Double, Bool) -> Void)?
-  var onAudioError: ((String) -> Void)?
+  var onAudioError: ((CindyWatchVoiceErrorCode) -> Void)?
   var onAudioInterruption: ((Bool, Bool) -> Void)? // (began, shouldResume)
   var onRouteChanged: ((CindyWatchAudioRoute) -> Void)?
 
@@ -22,7 +22,7 @@ final class WatchVoiceAudioEngine {
   private let engine = AVAudioEngine()
   private let player = AVAudioPlayerNode()
   private let chunker = CindyWatchAudioChunker(sampleRate: 16_000, frameMs: 80, dtxEnabled: true)
-  private let jitterBuffer = CindyWatchPlaybackJitterBuffer(prebufferMs: 80, maxQueuedMs: 1_200)
+  private let jitterBuffer = CindyWatchPlaybackJitterBuffer()
 
   private var playbackTimer: DispatchSourceTimer?
   private var interruptionObserver: NSObjectProtocol?
@@ -75,6 +75,9 @@ final class WatchVoiceAudioEngine {
       if self.jitterBuffer.enqueue(frame) {
         self.chunker.setAssistantSpeaking(true)
         self.drainJitterLocked()
+      } else if self.jitterBuffer.overflowed {
+        self.stopLocked()
+        self.onAudioError?(.connection)
       }
     }
   }
@@ -128,7 +131,7 @@ final class WatchVoiceAudioEngine {
       }
       try session.setActive(true)
     } catch {
-      onAudioError?("Failed to activate watchOS audio session: \(error.localizedDescription)")
+      onAudioError?(.microphone)
       return
     }
 
@@ -141,7 +144,7 @@ final class WatchVoiceAudioEngine {
     let hwFormat = inputNode.inputFormat(forBus: 0)
     guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
       stopLocked()
-      onAudioError?("Watch microphone input format unavailable.")
+      onAudioError?(.microphone)
       return
     }
     inputConverter = AVAudioConverter(from: hwFormat, to: targetCaptureFormat)
@@ -170,7 +173,7 @@ final class WatchVoiceAudioEngine {
       startPlaybackDrainTimerLocked()
     } catch {
       stopLocked()
-      onAudioError?("Failed to start watchOS AVAudioEngine: \(error.localizedDescription)")
+      onAudioError?(.microphone)
     }
   }
 
@@ -240,8 +243,7 @@ final class WatchVoiceAudioEngine {
   }
 
   private func reportPlaybackLocked(chunk: CindyWatchJitterChunk, playedMs: Int, level: Double, finished: Bool) {
-    guard chunk.itemId == jitterBuffer.itemId else { return }
-    if finished { chunker.setAssistantSpeaking(false) }
+    if finished && scheduledBuffers == 0 { chunker.setAssistantSpeaking(false) }
     onPlaybackProgress?(callId, chunk.generation, chunk.itemId, playedMs, level, finished)
   }
 

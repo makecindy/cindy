@@ -245,6 +245,51 @@ afterEach(() => {
 });
 
 describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () => {
+  it('cancels a Watch dial while its profile lookup is in flight and ignores stale cancels on the next call', async () => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const profile = { id: 'cindy', status: 'active', canonicalSessionId: 'sess-cindy' };
+    const lookup = Promise.withResolvers<typeof profile>();
+    const invoke = h.invoke.getMockImplementation()!;
+    let stalled = false;
+    h.invoke.mockImplementation((deviceId, channel, args, options) => {
+      if (!stalled && channel === 'local-db:bots:get') {
+        stalled = true;
+        return lookup.promise;
+      }
+      return invoke(deviceId, channel, args, options);
+    });
+    render(<><MobileVoiceCallHost /><WatchVoiceBridge nativeModule={bus.phoneNativeModule} /></>);
+    const watch = new SimulatedAppleWatchVoiceClient(bus);
+    const startIds: string[] = [];
+    const commands = bus.phoneNativeModule.addListener('command', (command) => {
+      if (command.type === 'start_call' && typeof command.startRequestId === 'string') {
+        startIds.push(command.startRequestId);
+      }
+    });
+
+    await vi.waitFor(() => expect(watch.getState().selectedCompanionId).toBe('cindy'));
+    await act(async () => { watch.startCall({ audioMode: 'watch_audio' }); });
+    await vi.waitFor(() => expect(stalled).toBe(true));
+    expect(watch.getState().callId).toBeNull();
+    await act(async () => {
+      watch.endCall();
+      lookup.resolve(profile);
+    });
+    expect(watch.getState().phase).toBe('idle');
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+    expect(lastStartedCallId()).toBe('');
+
+    await act(async () => { watch.startCall({ audioMode: 'watch_audio' }); });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
+    await act(async () => {
+      bus.sendCommandFromWatch({ type: 'cancel_start', startRequestId: startIds[0]! });
+    });
+    expect(watch.getState().phase).toBe('listening');
+    expect(watch.getState().callId).toBe(lastStartedCallId());
+    commands.remove();
+    watch.dispose();
+  });
+
   it('streams continuous Watch speech, plays Desktop downlink audio, survives iPhone lock, and handles acoustic barge-in with playedMs', async () => {
     const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
     render(

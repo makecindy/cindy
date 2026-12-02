@@ -35,6 +35,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private let audioEngine = WatchVoiceAudioEngine()
   private var negotiatedCodec: CindyWatchAudioCodec = .imaAdpcm
   private var inputGeneration: UInt32 = 0
+  private var watchStartRequestId: String?
   private var phoneReconnectTimer: Timer?
   private var wristMutedTimer: Timer?
 
@@ -84,7 +85,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         ])
       }
     }
-    audioEngine.onAudioError = { [weak self] _ in
+    audioEngine.onAudioError = { [weak self] error in
       Task { @MainActor in
         guard let self else { return }
         if let callId = self.core.state.callId {
@@ -95,7 +96,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
           phase: .error,
           muted: false,
           playbackGeneration: self.core.state.playbackGeneration &+ 1,
-          error: .microphone
+          error: error
         )
         self.syncState(actions)
       }
@@ -180,8 +181,11 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     let actions = core.requestStartCall(audioMode: audioMode)
     syncState(actions)
     guard core.state.phase == .connecting else { return }
+    let startRequestId = UUID().uuidString
+    watchStartRequestId = startRequestId
     var payload: [String: Any] = [
       "type": "start_call",
+      "startRequestId": startRequestId,
       "audioMode": audioMode.rawValue,
       "preferredCodec": negotiatedCodec.wireName,
       "wristState": core.state.wristState.rawValue,
@@ -214,7 +218,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   func endCall() {
     if let callId = core.state.callId {
       sendCommand(["type": "end_call", "callId": callId, "reason": "user"])
+    } else if let startRequestId = watchStartRequestId {
+      sendCommand(["type": "cancel_start", "startRequestId": startRequestId])
     }
+    watchStartRequestId = nil
     let actions = core.applyPhoneCallState(
       callId: nil,
       phase: .idle,
@@ -334,6 +341,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       } else {
         let actions = core.applyEmptyPhoneSnapshot()
         if !actions.isEmpty {
+          watchStartRequestId = nil
           level = 0
           liveDraft = ""
           syncState(actions)
@@ -383,6 +391,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     let callId = call["callId"] as? String
     let rawPhase = (call["phase"] as? String) ?? "idle"
     let phase = CindyWatchVoicePhase(rawValue: rawPhase) ?? .idle
+    if let startRequestId = call["startRequestId"] as? String,
+       startRequestId != watchStartRequestId { return }
+    if phase == .error { watchStartRequestId = nil }
     let audioMode = (call["audioMode"] as? String).flatMap(CindyWatchAudioMode.init(rawValue:)) ?? .phoneAudio
     let muted = (call["muted"] as? Bool) ?? false
     let playbackGen = UInt32((call["playbackGeneration"] as? Int) ?? 0)

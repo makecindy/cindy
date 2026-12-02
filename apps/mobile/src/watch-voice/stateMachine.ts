@@ -70,14 +70,14 @@ export type WatchVoiceInputEvent =
   | { type: 'wrist_changed'; state: WatchWristState }
   | { type: 'route_changed'; route: WatchAudioRoute }
   | { type: 'select_companion'; companionId: string }
-  | { type: 'user_start_call'; companionId?: string; audioMode?: WatchAudioMode }
+  | { type: 'user_start_call'; companionId?: string; audioMode?: WatchAudioMode; startRequestId?: string }
   | { type: 'user_toggle_mute' }
   | { type: 'user_manual_interrupt' }
   | { type: 'user_end_call' }
   | { type: 'mic_permission_denied' }
   | { type: 'local_vad_speech'; active: boolean; level: number }
   | { type: 'local_barge_in' }
-  | { type: 'local_audio_error' }
+  | { type: 'local_audio_error'; error?: WatchVoiceErrorCode }
   | { type: 'local_playback_progress'; itemId: string; playedMs: number; level: number; finished: boolean }
   | { type: 'audio_interrupted_began' }
   | { type: 'audio_interrupted_ended'; shouldResume: boolean }
@@ -164,6 +164,7 @@ export class WatchVoiceSessionMachine {
   private readonly audioInterruptionGraceMs: number;
   private readonly preferredCodec: WatchAudioCodec;
   private phaseBeforePhoneDrop: WatchVoicePhase | null = null;
+  private watchStartRequestId?: string;
   private phaseBeforeAudioInterrupt: WatchVoicePhase | null = null;
   private mutedBeforeAudioInterrupt = false;
   private captureRunning = false;
@@ -236,7 +237,7 @@ export class WatchVoiceSessionMachine {
         this.handleSelectCompanion(input.companionId, effects);
         break;
       case 'user_start_call':
-        this.handleUserStartCall(input.companionId, input.audioMode, effects);
+        this.handleUserStartCall(input.companionId, input.audioMode, input.startRequestId, effects);
         break;
       case 'user_toggle_mute':
         this.handleUserToggleMute(effects);
@@ -254,7 +255,7 @@ export class WatchVoiceSessionMachine {
         this.failCall('mic_permission', effects);
         break;
       case 'local_audio_error':
-        this.handleLocalAudioError(effects);
+        this.handleLocalAudioError(effects, input.error);
         break;
       case 'local_vad_speech':
         this.handleLocalVadSpeech(input.active, input.level);
@@ -466,6 +467,7 @@ export class WatchVoiceSessionMachine {
   private handleUserStartCall(
     companionId: string | undefined,
     requestedMode: WatchAudioMode | undefined,
+    startRequestId: string | undefined,
     effects: WatchVoiceEffect[],
   ): void {
     const audioMode = requestedMode ?? this.state.audioMode;
@@ -497,8 +499,10 @@ export class WatchVoiceSessionMachine {
 
     this.phaseBeforePhoneDrop = null;
     this.phaseBeforeAudioInterrupt = null;
+    this.watchStartRequestId = startRequestId;
     this.patch({
       phase: 'connecting',
+      callId: null,
       audioMode,
       muted: false,
       level: 0,
@@ -525,6 +529,7 @@ export class WatchVoiceSessionMachine {
       type: 'send_command',
       command: {
         type: 'start_call',
+        ...(startRequestId ? { startRequestId } : {}),
         ...(targetId ? { companionId: targetId } : {}),
         audioMode,
         preferredCodec: this.preferredCodec,
@@ -612,7 +617,10 @@ export class WatchVoiceSessionMachine {
         type: 'send_command',
         command: { type: 'end_call', callId, reason },
       });
+    } else if (!callId && this.watchStartRequestId && this.state.phoneProximity === 'nearby_reachable') {
+      effects.push({ type: 'send_command', command: { type: 'cancel_start', startRequestId: this.watchStartRequestId } });
     }
+    this.watchStartRequestId = undefined;
     if (wasLive) {
       effects.push({ type: 'play_haptic', kind: 'ended' });
     }
@@ -634,7 +642,7 @@ export class WatchVoiceSessionMachine {
     });
   }
 
-  private handleLocalAudioError(effects: WatchVoiceEffect[]): void {
+  private handleLocalAudioError(effects: WatchVoiceEffect[], error: WatchVoiceErrorCode = 'microphone'): void {
     const callId = this.state.callId;
     if (callId && this.state.phoneProximity === 'nearby_reachable') {
       effects.push({
@@ -642,7 +650,7 @@ export class WatchVoiceSessionMachine {
         command: { type: 'end_call', callId, reason: 'audio_error' },
       });
     }
-    this.failCall('microphone', effects);
+    this.failCall(error, effects);
   }
 
   private handleLocalVadSpeech(active: boolean, level: number): void {
@@ -788,6 +796,7 @@ export class WatchVoiceSessionMachine {
         if (event.call) {
           this.applyPhoneCallSnapshot(event.call, effects);
         } else if (this.state.callId) {
+          this.watchStartRequestId = undefined;
           this.ensureCapture(false, effects);
           effects.push({ type: 'stop_playback' });
           effects.push({ type: 'cancel_timer', id: 'phone_reconnect_grace' });
@@ -847,6 +856,8 @@ export class WatchVoiceSessionMachine {
   }
 
   private applyPhoneCallSnapshot(call: WatchCallSnapshot, effects: WatchVoiceEffect[]): void {
+    if (call.startRequestId && call.startRequestId !== this.watchStartRequestId) return;
+    if (call.phase === 'error') this.watchStartRequestId = undefined;
     const prevPhase = this.state.phase;
     const callChanged = this.state.callId !== call.callId;
     const audioChanged = callChanged || call.audioMode !== this.state.audioMode;

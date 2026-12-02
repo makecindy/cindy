@@ -253,6 +253,7 @@ export function WatchVoiceBridge({
     let reason: WatchUnavailableReason = api.enabled ? 'connecting' : 'signIn';
     let resolving = false;
     let ownsActiveCall = false;
+    let activeWatchStartRequestId: string | undefined;
     let negotiatedCodec: WatchAudioCodec = 'ima_adpcm';
     let watchWristState: WatchWristState = 'raised';
     let lastPublishedCallSig = '';
@@ -327,6 +328,9 @@ export function WatchVoiceBridge({
         state.target.deviceName || hostMetaForDevice(state.target.deviceId)?.name || undefined;
       return {
         callId: state.snapshot.callId,
+        ...(state.target.origin === 'watch' && activeWatchStartRequestId
+          ? { startRequestId: activeWatchStartRequestId }
+          : {}),
         phase: mapMobilePhaseToWatch(state.snapshot),
         audioMode,
         companionId: matchedActor?.id ?? selected?.id ?? '',
@@ -428,6 +432,7 @@ export function WatchVoiceBridge({
     const abortPending = (options?: { endOwnedCall?: boolean }) => {
       ++generation;
       resolving = false;
+      activeWatchStartRequestId = undefined;
       releaseResolve();
       if (options?.endOwnedCall) {
         const current = mobileVoiceCallStore.getState();
@@ -492,6 +497,7 @@ export function WatchVoiceBridge({
       requestedCompanionId: string | undefined,
       audioMode: WatchAudioMode,
       preferredCodec: WatchAudioCodec,
+      startRequestId: string | undefined,
     ) => {
       if (!ownerCurrent() || !reachable) return;
       negotiatedCodec = preferredCodec;
@@ -507,6 +513,7 @@ export function WatchVoiceBridge({
           type: 'call_state',
           call: {
             callId: null,
+            ...(startRequestId ? { startRequestId } : {}),
             phase: 'error',
             audioMode,
             companionId: selected?.id ?? '',
@@ -539,6 +546,7 @@ export function WatchVoiceBridge({
       };
 
       resolving = true;
+      activeWatchStartRequestId = startRequestId;
       releaseResolveHold = latestLink.current.holdBackgroundConnection?.();
 
       try {
@@ -598,8 +606,7 @@ export function WatchVoiceBridge({
 
         const currentCall = mobileVoiceCallStore.getState();
         if (currentCall.target && isLivePhase(currentCall.snapshot.phase)) {
-          resolving = false;
-          releaseResolve();
+          abortPending();
           publishCallAndTranscript(true);
           return;
         }
@@ -632,6 +639,7 @@ export function WatchVoiceBridge({
           type: 'call_state',
           call: {
             callId: null,
+            ...(startRequestId ? { startRequestId } : {}),
             phase: 'error',
             audioMode,
             companionId: selected?.id ?? '',
@@ -677,6 +685,9 @@ export function WatchVoiceBridge({
     const unsubStore = mobileVoiceCallStore.subscribe(() => {
       if (!mounted) return;
       const callState = mobileVoiceCallStore.getState();
+      if (!resolving && (callState.target?.origin !== 'watch' || callState.snapshot.phase === 'idle')) {
+        activeWatchStartRequestId = undefined;
+      }
       if (ownsActiveCall) {
         if (callState.snapshot.phase === 'listening' || callState.snapshot.phase === 'speaking') {
           releaseResolve();
@@ -787,7 +798,13 @@ export function WatchVoiceBridge({
         }
         case 'start_call':
           watchWristState = cmd.wristState;
-          void startCallFromWatch(cmd.companionId, cmd.audioMode, cmd.preferredCodec);
+          void startCallFromWatch(cmd.companionId, cmd.audioMode, cmd.preferredCodec, cmd.startRequestId);
+          return;
+        case 'cancel_start':
+          if (cmd.startRequestId === activeWatchStartRequestId) {
+            abortPending({ endOwnedCall: true });
+            publishSnapshot(true);
+          }
           return;
         case 'set_muted': {
           const current = mobileVoiceCallStore.getState();
@@ -818,10 +835,7 @@ export function WatchVoiceBridge({
         }
         case 'end_call': {
           const current = mobileVoiceCallStore.getState();
-          if (
-            current.target &&
-            (!current.snapshot.callId || current.snapshot.callId === cmd.callId)
-          ) {
+          if (current.target && current.snapshot.callId === cmd.callId) {
             ownsActiveCall = false;
             abortPending();
             mobileVoiceCallStore.endCall();

@@ -270,6 +270,26 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertEqual(end.playedMs, 80)
   }
 
+  func testJitterPreservesBurstUntilPlaybackAndRejectsOverflowWithoutDroppingFrames() throws {
+    let jitter = CindyWatchPlaybackJitterBuffer(maxQueuedMs: 2_000)
+    let payload = makeSilencePcm16(sampleCount: 1_280)
+    for sequence in 0..<26 {
+      let accepted = jitter.enqueue(CindyWatchAudioFrame(
+        direction: .downlink, codec: .pcm16, flags: [], sampleRate: 16_000,
+        seq: UInt32(sequence), generation: 1, timestampMs: UInt32(sequence * 80),
+        itemId: "reply", payload: payload
+      ))
+      XCTAssertEqual(accepted, sequence < 25)
+    }
+    XCTAssertTrue(jitter.overflowed)
+    for sequence in 0..<25 {
+      let next = try XCTUnwrap(jitter.pullNext())
+      XCTAssertEqual(next.chunk.seq, UInt32(sequence))
+      XCTAssertEqual(next.playedMs, (sequence + 1) * 80)
+    }
+    XCTAssertNil(jitter.pullNext())
+  }
+
   func testJitterBufferOrdersFramesAndStopsCleanly() throws {
     let jitter = CindyWatchPlaybackJitterBuffer(prebufferMs: 80, maxQueuedMs: 400)
     let pcm = makeSinePcm16(sampleCount: 1_280, amplitude: 2_000)

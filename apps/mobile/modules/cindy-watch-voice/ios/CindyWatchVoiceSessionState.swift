@@ -416,12 +416,13 @@ public final class CindyWatchPlaybackJitterBuffer {
   public private(set) var generation: UInt32 = 0
   public private(set) var itemId: String?
   public private(set) var playedMs: Int = 0
+  public private(set) var overflowed = false
   private var primed = false
-  private var receivedDone = false
   private var queuedMs = 0
+  private var queuedBytes = 0
   private var queued: [CindyWatchJitterChunk] = []
 
-  public init(prebufferMs: Int = 80, maxQueuedMs: Int = 1_200) {
+  public init(prebufferMs: Int = 80, maxQueuedMs: Int = 120_000) {
     self.prebufferMs = prebufferMs
     self.maxQueuedMs = maxQueuedMs
   }
@@ -433,6 +434,7 @@ public final class CindyWatchPlaybackJitterBuffer {
     if frame.generation > generation {
       reset(generation: frame.generation)
     }
+    guard !overflowed else { return false }
     let pcm16: Data
     if frame.codec == .imaAdpcm {
       guard let decoded = CindyWatchImaAdpcm.decode(packet: frame.payload) else { return false }
@@ -443,31 +445,30 @@ public final class CindyWatchPlaybackJitterBuffer {
     let done = frame.flags.contains(.done)
     let sr = Int(frame.sampleRate)
     let durationMs = pcm16.isEmpty ? 0 : Int((Double(pcm16.count / 2) / Double(sr) * 1_000.0).rounded())
-    if let currentItem = itemId, currentItem != frame.itemId, !frame.itemId.isEmpty {
-      queued.removeAll(keepingCapacity: true)
-      queuedMs = 0
-      playedMs = 0
-      primed = false
-      receivedDone = false
-    }
-    itemId = frame.itemId.isEmpty ? (itemId ?? "item") : frame.itemId
     if !pcm16.isEmpty || done {
-      queued.append(CindyWatchJitterChunk(
-        itemId: itemId ?? "item",
+      guard queuedMs + durationMs <= maxQueuedMs,
+            queuedBytes + pcm16.count <= 8 * 1_024 * 1_024,
+            queued.count < 4_096 else {
+        overflowed = true
+        return false
+      }
+      let chunk = CindyWatchJitterChunk(
+        itemId: frame.itemId.isEmpty ? "item" : frame.itemId,
         seq: frame.seq,
         generation: frame.generation,
         sampleRate: sr,
         pcm16: pcm16,
         durationMs: durationMs,
         done: done
-      ))
-      queued.sort { $0.seq < $1.seq }
-      queuedMs += durationMs
-      while queuedMs > maxQueuedMs && queued.count > 1 {
-        let dropped = queued.removeFirst()
-        queuedMs -= dropped.durationMs
+      )
+      if let last = queued.last, last.seq > chunk.seq {
+        let index = queued.firstIndex { $0.seq > chunk.seq } ?? queued.endIndex
+        queued.insert(chunk, at: index)
+      } else {
+        queued.append(chunk)
       }
-      if done { receivedDone = true }
+      queuedMs += durationMs
+      queuedBytes += pcm16.count
       if queuedMs >= prebufferMs || done { primed = true }
     }
     return true
@@ -478,13 +479,15 @@ public final class CindyWatchPlaybackJitterBuffer {
     guard allowEmptyEnd || !queued[0].pcm16.isEmpty else { return nil }
     let chunk = queued.removeFirst()
     queuedMs = max(0, queuedMs - chunk.durationMs)
+    queuedBytes -= chunk.pcm16.count
+    if itemId != chunk.itemId {
+      itemId = chunk.itemId
+      playedMs = 0
+    }
     playedMs += chunk.durationMs
     let level = CindyWatchPcmEnergy.measure(pcm16: chunk.pcm16).level
-    let finished = chunk.done || (receivedDone && queued.isEmpty)
-    if finished {
-      primed = false
-      receivedDone = false
-    }
+    let finished = chunk.done
+    if finished && queued.isEmpty { primed = false }
     return (chunk, playedMs, level, finished)
   }
 
@@ -500,8 +503,9 @@ public final class CindyWatchPlaybackJitterBuffer {
     itemId = nil
     playedMs = 0
     queuedMs = 0
+    queuedBytes = 0
     primed = false
-    receivedDone = false
+    overflowed = false
     queued.removeAll(keepingCapacity: true)
   }
 }
@@ -637,6 +641,7 @@ public final class CindyWatchSessionCore {
       return actions
     case .nearbyReachable:
       state.phase = .connecting
+      state.callId = nil
       state.audioMode = audioMode
       state.muted = false
       state.error = nil

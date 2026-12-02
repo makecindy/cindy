@@ -60,12 +60,13 @@ export class WatchPlaybackJitterBuffer {
   private primed = false;
   private queued: WatchJitterBufferChunk[] = [];
   private queuedMs = 0;
+  private queuedBytes = 0;
   private playedMs = 0;
-  private receivedDone = false;
+  overflowed = false;
 
   constructor(options: { prebufferMs?: number; maxQueuedMs?: number } = {}) {
     this.prebufferMs = options.prebufferMs ?? 80;
-    this.maxQueuedMs = options.maxQueuedMs ?? 1_200;
+    this.maxQueuedMs = options.maxQueuedMs ?? 120_000;
   }
 
   enqueue(frame: WatchAudioFrame): boolean {
@@ -74,6 +75,7 @@ export class WatchPlaybackJitterBuffer {
     if (frame.generation > this.generation) {
       this.reset(frame.generation);
     }
+    if (this.overflowed) return false;
     const pcm16 =
       frame.codec === 'ima_adpcm'
         ? decodeImaAdpcmPacket(frame.payload)
@@ -85,18 +87,15 @@ export class WatchPlaybackJitterBuffer {
       pcm16.byteLength > 0
         ? Math.round((pcm16.byteLength / 2 / frame.sampleRate) * 1_000)
         : 0;
-    if (this.itemId && this.itemId !== frame.itemId) {
-      this.queued = [];
-      this.queuedMs = 0;
-      this.playedMs = 0;
-      this.primed = false;
-      this.receivedDone = false;
-    }
-    this.itemId = frame.itemId || this.itemId || 'item';
-
     if (pcm16.byteLength > 0 || done) {
+      if (this.queuedMs + durationMs > this.maxQueuedMs ||
+          this.queuedBytes + pcm16.byteLength > 8 * 1_024 * 1_024 || this.queued.length >= 4_096) {
+        this.overflowed = true;
+        return false;
+      }
+      const previous = this.queued.at(-1);
       this.queued.push({
-        itemId: this.itemId,
+        itemId: frame.itemId || 'item',
         seq: frame.seq,
         generation: frame.generation,
         sampleRate: frame.sampleRate,
@@ -104,13 +103,9 @@ export class WatchPlaybackJitterBuffer {
         durationMs,
         done,
       });
-      this.queued.sort((a, b) => a.seq - b.seq);
+      if (previous && previous.seq > frame.seq) this.queued.sort((left, right) => left.seq - right.seq);
       this.queuedMs += durationMs;
-      while (this.queuedMs > this.maxQueuedMs && this.queued.length > 1) {
-        const dropped = this.queued.shift()!;
-        this.queuedMs -= dropped.durationMs;
-      }
-      if (done) this.receivedDone = true;
+      this.queuedBytes += pcm16.byteLength;
       if (this.queuedMs >= this.prebufferMs || done) {
         this.primed = true;
       }
@@ -128,13 +123,15 @@ export class WatchPlaybackJitterBuffer {
     if (!this.primed || this.queued.length === 0) return null;
     const chunk = this.queued.shift()!;
     this.queuedMs = Math.max(0, this.queuedMs - chunk.durationMs);
+    this.queuedBytes -= chunk.pcm16.byteLength;
+    if (this.itemId !== chunk.itemId) {
+      this.itemId = chunk.itemId;
+      this.playedMs = 0;
+    }
     this.playedMs += chunk.durationMs;
     const level = measurePcm16Energy(chunk.pcm16).level;
-    const finished = chunk.done || (this.receivedDone && this.queued.length === 0);
-    if (finished) {
-      this.primed = false;
-      this.receivedDone = false;
-    }
+    const finished = chunk.done;
+    if (finished && this.queued.length === 0) this.primed = false;
     return { chunk, playedMs: this.playedMs, level, finished };
   }
 
@@ -150,8 +147,9 @@ export class WatchPlaybackJitterBuffer {
     this.primed = false;
     this.queued = [];
     this.queuedMs = 0;
+    this.queuedBytes = 0;
     this.playedMs = 0;
-    this.receivedDone = false;
+    this.overflowed = false;
   }
 
   getStats(): {
@@ -359,6 +357,8 @@ export class MockWatchConnectivityBus {
  * hangover + DTX + barge-in), IMA-ADPCM / PCM16 binary framing, and downlink
  * jitter buffer against a MockWatchConnectivityBus.
  */
+let simulatedStartSequence = 0;
+
 export class SimulatedAppleWatchVoiceClient {
   readonly machine: WatchVoiceSessionMachine;
   readonly chunker: WatchAudioChunker;
@@ -433,6 +433,7 @@ export class SimulatedAppleWatchVoiceClient {
     this.uplinkSeq = 0;
     const { state, effects } = this.machine.dispatch({
       type: 'user_start_call',
+      startRequestId: 'simulated-start-' + (++simulatedStartSequence),
       companionId: options.companionId,
       audioMode: options.audioMode,
     });
@@ -587,7 +588,9 @@ export class SimulatedAppleWatchVoiceClient {
       this.droppedStaleDownlinkFrames += 1;
       return;
     }
-    this.jitterBuffer.enqueue(frame);
+    if (!this.jitterBuffer.enqueue(frame) && this.jitterBuffer.overflowed) {
+      this.apply(this.machine.dispatch({ type: 'local_audio_error', error: 'connection' }).effects);
+    }
   }
 
   private apply(effects: WatchVoiceEffect[]): void {

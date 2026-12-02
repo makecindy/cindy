@@ -86,6 +86,7 @@ export type WatchTranscriptItem = {
 
 export type WatchCallSnapshot = {
   callId: string | null;
+  startRequestId?: string;
   phase: WatchVoicePhase;
   audioMode: WatchAudioMode;
   companionId: string;
@@ -126,11 +127,13 @@ export type WatchToPhoneCommand =
     }
   | {
       type: 'start_call';
+      startRequestId?: string;
       companionId?: string;
       audioMode: WatchAudioMode;
       preferredCodec: WatchAudioCodec;
       wristState: WatchWristState;
     }
+  | { type: 'cancel_start'; startRequestId: string }
   | {
       type: 'set_muted';
       callId: string;
@@ -464,6 +467,7 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
     }
     case 'start_call': {
       const companionId = optionalBoundedString(raw.companionId, 128);
+      const startRequestId = optionalBoundedString(raw.startRequestId, 64);
       const audioMode = VALID_AUDIO_MODES.has(raw.audioMode as WatchAudioMode)
         ? (raw.audioMode as WatchAudioMode)
         : null;
@@ -476,11 +480,16 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
       if (!audioMode) return null;
       return {
         type: 'start_call',
+        ...(startRequestId ? { startRequestId } : {}),
         ...(companionId ? { companionId } : {}),
         audioMode,
         preferredCodec,
         wristState,
       };
+    }
+    case 'cancel_start': {
+      const startRequestId = boundedString(raw.startRequestId, 64);
+      return startRequestId ? { type: 'cancel_start', startRequestId } : null;
     }
     case 'set_muted': {
       const callId = boundedString(raw.callId, 64);
@@ -578,8 +587,9 @@ function parseCallSnapshot(raw: unknown): WatchCallSnapshot | null {
   if (!isPlainRecord(raw)) return null;
   if (!VALID_PHASES.has(raw.phase as WatchVoicePhase)) return null;
   if (!VALID_AUDIO_MODES.has(raw.audioMode as WatchAudioMode)) return null;
-  const callId = raw.callId === null ? null : boundedString(raw.callId, 64);
-  if (raw.callId !== null && !callId) return null;
+  const callId = raw.callId == null ? null : boundedString(raw.callId, 64);
+  if (raw.callId != null && !callId) return null;
+  const startRequestId = optionalBoundedString(raw.startRequestId, 64);
   const companionId = typeof raw.companionId === 'string' ? raw.companionId.slice(0, 128) : '';
   const companionName = typeof raw.companionName === 'string' ? raw.companionName.slice(0, 128) : '';
   const hostName = optionalBoundedString(raw.hostName, 128);
@@ -618,6 +628,7 @@ function parseCallSnapshot(raw: unknown): WatchCallSnapshot | null {
         : null;
   return {
     callId,
+    ...(startRequestId ? { startRequestId } : {}),
     phase: raw.phase as WatchVoicePhase,
     audioMode: raw.audioMode as WatchAudioMode,
     companionId,
