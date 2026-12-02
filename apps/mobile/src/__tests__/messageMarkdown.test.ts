@@ -2778,6 +2778,25 @@ describe('root reference links and images', () => {
     expect(links).toEqual(['before', 'after']);
     expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
   });
+  it.each([
+    '- <![CDATA[\n  [hidden][s]\n  ]]> [closing][s]\n[after][s]',
+    '- ```md\n  [hidden][s]\n  ```\n[after][s]',
+    '> $$\n> [hidden][s]\n> $$\n> [after][s]',
+    '> # Heading\n> <span>\n> [hidden][s]\n> </span>\n>\n> [after][s]',
+    '> Heading\n> ===\n> <span>\n> [hidden][s]\n> </span>\n>\n> [after][s]',
+  ])('keeps reference syntax literal within a list or quote boundary: %s', container => {
+    const source = '[s]: https://example.com/\n\n' + container;
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link').map(inline => inline.text) : []);
+    expect(links).toEqual(['after']);
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
+      const fresh = parseMobileMarkdownDocument(previous.source);
+      expect(previous.blocks).toEqual(fresh.blocks);
+      expect(previous.ranges).toEqual(fresh.ranges);
+    }
+  });
   it('ignores comment-like markup in equal-length code runs before resolving references', () => {
     const source = '``<!-- ` literal`` [site][s]\n\n[s]: https://example.com/';
     const full = parseMobileMarkdownDocument(source);
