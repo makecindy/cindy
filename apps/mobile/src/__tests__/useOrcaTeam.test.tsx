@@ -285,7 +285,24 @@ it('reuses a context-covering snapshotBeforeMs across timed-out dispatch retries
   await act(async () => { await collab!.submitDispatchWorker(); });
   expect(dispatchUiAssignment).toHaveBeenCalledTimes(3);
   const nextSnapshotMs = dispatchUiAssignment.mock.calls[2]?.[3] as number;
-  expect(nextSnapshotMs).toBeLessThan(firstSnapshotMs);
+  expect(nextSnapshotMs).toBeLessThanOrEqual(leadAMsgTime);
+  expect(nextSnapshotMs).not.toBe(firstSnapshotMs);
+
+  // 模拟用户点进 Worker 后返回 Lead（SessionScreen 卸载重挂）：模块级记录与安全窗口分散确保不撞宿主机旧去重键。
+  await act(async () => root.render(null));
+  await act(async () => root.render(<CollabProbe sid={leadA} view="collab" />));
+  const remountedWorkerA = collab!.team.workers[0]!;
+  act(() => {
+    collab!.openDispatchWorker(remountedWorkerA);
+    collab!.setDispatchTask('Second task after remount');
+  });
+  await act(async () => root.render(<CollabProbe sid={leadA} view="collab-dispatch" />));
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  expect(dispatchUiAssignment).toHaveBeenCalledTimes(4);
+  const remountSnapshotMs = dispatchUiAssignment.mock.calls[3]?.[3] as number;
+  expect(remountSnapshotMs).toBeLessThanOrEqual(leadAMsgTime);
+  expect(remountSnapshotMs).not.toBe(firstSnapshotMs);
+  expect(remountSnapshotMs).not.toBe(nextSnapshotMs);
 
   // 2. 在 Lead A 提交编辑保存尚未返回时切到 Lead B 并打开新草稿，旧保存返回不得清空 Lead B 草稿或触发跳转。
   act(() => {
@@ -312,4 +329,74 @@ it('reuses a context-covering snapshotBeforeMs across timed-out dispatch retries
   });
   expect(collab!.editDraft?.label).toBe('beta-draft');
   expect(setSheetView).not.toHaveBeenCalledWith('collab');
+
+  // 3. 派单遇断链（NOT_CONNECTED）或 DELIVERY_UNKNOWN 时保留同一 snapshotBeforeMs 供重试命中去重；
+  //    明确业务拒绝（WORKER_NOT_FOUND）时清空待重试键，下次重试换新键。
+  dispatchUiAssignment
+    .mockRejectedValueOnce(new Error('[NOT_CONNECTED] tunnel dropped'))
+    .mockRejectedValueOnce(new Error('[DELIVERY_UNKNOWN] state uncertain'))
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error('[WORKER_NOT_FOUND] gone'))
+    .mockResolvedValueOnce(undefined);
+  act(() => {
+    collab!.openDispatchWorker(workerB);
+    collab!.setDispatchTask('Handle flaky link');
+  });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab-dispatch" />));
+  const callBase = dispatchUiAssignment.mock.calls.length;
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  const disconnectSnap = dispatchUiAssignment.mock.calls[callBase]?.[3] as number;
+  expect(collab!.error).toBeTruthy();
+  // 断链后重试 -> 复用同一 snapshotBeforeMs，再遇 DELIVERY_UNKNOWN 仍保留。
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  expect(dispatchUiAssignment.mock.calls[callBase + 1]?.[3]).toBe(disconnectSnap);
+  // 再次重试成功 -> 命中同一个 snapshotBeforeMs。
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  expect(dispatchUiAssignment.mock.calls[callBase + 2]?.[3]).toBe(disconnectSnap);
+
+  // 明确业务拒绝 -> 下次重试必须换新 snapshotBeforeMs，且切回主视图时错误提示自动清空。
+  act(() => {
+    collab!.openDispatchWorker(workerB);
+    collab!.setDispatchTask('Rejected then retried');
+  });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab-dispatch" />));
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  const rejectedSnap = dispatchUiAssignment.mock.calls[callBase + 3]?.[3] as number;
+  expect(collab!.error).toBeTruthy();
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  const afterRejectRetrySnap = dispatchUiAssignment.mock.calls[callBase + 4]?.[3] as number;
+  expect(afterRejectRetrySnap).not.toBe(rejectedSnap);
+
+  // 4. 编辑页点「+」切入自定义角色输入空串时不立即弹红字错误（仅禁用保存），输入纯空格时提示错误；
+  //    离开子视图返回列表时自动清理报错。
+  act(() => { collab!.openEditWorker(workerB); });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab-edit" />));
+  act(() => { collab!.updateEditDraft({ customRoleMode: true, role: '' }); });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab-edit" />));
+  expect(collab!.editValidation.valid).toBe(false);
+  expect(collab!.editValidation.roleError).toBeNull();
+  act(() => { collab!.updateEditDraft({ role: '   ' }); });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab-edit" />));
+  expect(collab!.editValidation.valid).toBe(false);
+  expect(collab!.editValidation.roleError).toBeTruthy();
+
+  // 在途编辑保存期间用户已点返回到主视图，旧保存完成后不得把用户强拉回 collab。
+  act(() => { collab!.updateEditDraft({ customRoleMode: false, role: 'reviewer', label: 'beta-v2' }); });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab-edit" />));
+  let resolveEditInFlight!: () => void;
+  updateWorker.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveEditInFlight = resolve; }));
+  const updateCallsBefore = updateWorker.mock.calls.length;
+  let editPromise!: Promise<void>;
+  act(() => { editPromise = collab!.submitEditWorker(); });
+  // 同帧双点必须被 busyRef 拦住，只发一次 updateWorker。
+  act(() => { void collab!.submitEditWorker(); });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="main" />));
+  setSheetView.mockClear();
+  await act(async () => {
+    resolveEditInFlight();
+    await editPromise;
+  });
+  expect(updateWorker.mock.calls.length - updateCallsBefore).toBe(1);
+  expect(setSheetView).not.toHaveBeenCalledWith('collab');
+  expect(collab!.error).toBeNull();
 });

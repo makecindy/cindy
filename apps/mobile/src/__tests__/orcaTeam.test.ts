@@ -11,6 +11,7 @@ import {
   enableOrcaTeam,
   idleOrcaWorker,
   isOrcaCollabEligible,
+  isOrcaDispatchOutcomeUnconfirmed,
   orcaWorkerFormFromPrefs,
   readOrcaCollabEntryStatus,
   rememberOrcaStartFailure,
@@ -490,7 +491,8 @@ describe('mobile Orca collaboration mutations', () => {
     await dispatchOrcaWorkerTask(maker, 'lead-1', 'worker-s1', '  Run E2E suite  ', 4200);
     expect(maker.orca.dispatchUiAssignment).toHaveBeenCalledWith('lead-1', 'worker-s1', 'Run E2E suite', 4200, false);
 
-    // 派单快照时间必须覆盖 Lead 最近讨论（不超过 8 条窗口起点）且连续派单不撞宿主机去重键。
+    // 派单快照时间必须覆盖 Lead 最近讨论（严格落在倒数第 9 条之后、倒数第 8 条起点之前）
+    // 且跨提交时刻/不同盐或连续派单不撞宿主机 runAssignmentOnce 永久去重键。
     const recentMsgs = Array.from({ length: 10 }, (_, idx) => ({
       role: idx % 2 === 0 ? 'user' : 'assistant',
       createdAt: new Date(10_000 + idx * 1_000).toISOString(),
@@ -498,28 +500,95 @@ describe('mobile Orca collaboration mutations', () => {
     const firstSnap = resolveOrcaDispatchSnapshotBeforeMs({
       messages: recentMsgs,
       nowMs: 50_000,
+      salt: 1,
     });
-    // 10 条消息取倒数 8 条起点（index 2 = 12_000），早于提交时刻 50_000，确保 read_lead_history(from_ms, asc) 读到上文。
-    expect(firstSnap).toBe(12_000);
-    // 同一 Worker 连续派单（无新消息）避开已用键，向更早退 1ms，仍覆盖同一讨论窗口。
-    const secondSnap = resolveOrcaDispatchSnapshotBeforeMs({
+    // 10 条消息取倒数 8 条起点（index 2 = 12_000），严格落在 (index 1 = 11_000, 12_000] 安全区间内。
+    expect(firstSnap).toBeGreaterThan(11_000);
+    expect(firstSnap).toBeLessThanOrEqual(12_000);
+    // 模拟组件重挂或 App 重启（usedSnapshotMs 为空）：新盐或新时间必须算出不同去重键，且仍落同一安全窗口。
+    const afterRemountSnap = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: recentMsgs,
+      nowMs: 55_000,
+      salt: 2,
+    });
+    expect(afterRemountSnap).toBeGreaterThan(11_000);
+    expect(afterRemountSnap).toBeLessThanOrEqual(12_000);
+    expect(afterRemountSnap).not.toBe(firstSnap);
+    // 同一 Worker 即使命中同盐/同时间，usedSnapshotMs 也能保证在安全窗口内避重。
+    const collisionAvoidedSnap = resolveOrcaDispatchSnapshotBeforeMs({
       messages: recentMsgs,
       usedSnapshotMs: new Set([firstSnap]),
-      nowMs: 55_000,
+      nowMs: 50_000,
+      salt: 1,
     });
-    expect(secondSnap).toBe(11_999);
-    // 无已加载消息时回退到 session 最近活动时间戳。
+    expect(collisionAvoidedSnap).toBeGreaterThan(11_000);
+    expect(collisionAvoidedSnap).toBeLessThanOrEqual(12_000);
+    expect(collisionAvoidedSnap).not.toBe(firstSnap);
+    // 无已加载消息时回退到 session 最近活动时间戳的紧凑 60s 区间（不向更早下探数小时）。
+    const sessionAnchor = 20_000_000;
     const sessionFallback = resolveOrcaDispatchSnapshotBeforeMs({
       messages: [],
       session: {
-        userSendAt: new Date(20_000).toISOString(),
-        lastActivityAt: new Date(25_000).toISOString(),
-        updatedAt: new Date(25_000).toISOString(),
-        createdAt: new Date(10_000).toISOString(),
+        userSendAt: new Date(sessionAnchor).toISOString(),
+        lastActivityAt: new Date(sessionAnchor + 5_000).toISOString(),
+        updatedAt: new Date(sessionAnchor + 5_000).toISOString(),
+        createdAt: new Date(sessionAnchor - 10_000).toISOString(),
       },
-      nowMs: 30_000,
+      nowMs: sessionAnchor + 10_000,
+      salt: 1,
     });
-    expect(sessionFallback).toBe(20_000);
+    expect(sessionFallback).toBeGreaterThanOrEqual(sessionAnchor - 60_000 + 1);
+    expect(sessionFallback).toBeLessThanOrEqual(sessionAnchor);
+
+    // 边界消息同毫秒或间隔 1ms 时不得把分散区间塌缩为 1，跨重启/不同盐仍须算出不同去重键。
+    const sameMsMsgs = Array.from({ length: 10 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      createdAt: new Date(idx <= 2 ? 10_000_000 : 10_000_000 + idx * 1_000).toISOString(),
+    }));
+    const burstSnapA = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: sameMsMsgs,
+      nowMs: 10_100_000,
+      salt: 11,
+    });
+    const burstSnapB = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: sameMsMsgs,
+      nowMs: 10_100_000,
+      salt: 29,
+    });
+    expect(burstSnapA).toBeGreaterThanOrEqual(10_000_000 - 60_000 + 1);
+    expect(burstSnapA).toBeLessThanOrEqual(10_000_000);
+    expect(burstSnapB).toBeGreaterThanOrEqual(10_000_000 - 60_000 + 1);
+    expect(burstSnapB).toBeLessThanOrEqual(10_000_000);
+    expect(burstSnapB).not.toBe(burstSnapA);
+
+    // 未确认判定覆盖超时、DELIVERY_UNKNOWN 与传输断链；宿主机明确业务拒绝返回 false。
+    for (const msg of [
+      '[INVOKE_TIMEOUT] timed out',
+      '[ORCA_ACTION_UNCONFIRMED] unconfirmed',
+      '[DELIVERY_UNKNOWN] uncertain',
+      '[NOT_CONNECTED] socket closed',
+      '[LINK_NOT_OPEN] link closed',
+      '[DEVICE_OFFLINE] peer offline',
+      'Network request failed',
+    ]) {
+      expect(isOrcaDispatchOutcomeUnconfirmed(new Error(msg))).toBe(true);
+    }
+    for (const msg of [
+      '[WORKER_NOT_FOUND] gone',
+      '[PRECONDITION_FAILED] wrong state',
+      '[INVALID_PARAMS] bad task',
+      '[DUPLICATE_LABEL] taken',
+    ]) {
+      expect(isOrcaDispatchOutcomeUnconfirmed(new Error(msg))).toBe(false);
+    }
+
+    // 置闲幂等：被控端返回 ALREADY_IDLE 时按成功收敛，不弹裸错误码。
+    const idleAlreadyMaker = fakeMaker({
+      orca: {
+        idleWorker: vi.fn(async () => { throw new Error('[ALREADY_IDLE] worker w-1 is already idle'); }),
+      },
+    });
+    await expect(idleOrcaWorker(idleAlreadyMaker, 'lead-1', 'w-1')).resolves.toBeUndefined();
 
     // 置闲超时回查：列表已是 idle 即确认成功，不重试写操作。
     const idleTimeoutMaker = fakeMaker({

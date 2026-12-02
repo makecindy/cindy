@@ -273,6 +273,23 @@ export function isOrcaAmbiguousTimeout(error: unknown): boolean {
   return isAmbiguousTimeout(error);
 }
 
+/**
+ * 派单写操作结果是否未确认（可能已送达宿主机并登记 runAssignmentOnce 去重键）：
+ * 涵盖超时、ORCA_ACTION_UNCONFIRMED、DELIVERY_UNKNOWN 以及传输层断链错误。
+ * 调用方遇到这类错误时应保留同一 snapshotBeforeMs，重试即可命中宿主机去重而不重复执行。
+ */
+export function isOrcaDispatchOutcomeUnconfirmed(error: unknown): boolean {
+  if (isAmbiguousTimeout(error)) return true;
+  const text = formatRemoteError(error);
+  return text.includes('ORCA_ACTION_UNCONFIRMED')
+    || text.includes('DELIVERY_UNKNOWN')
+    || text.includes('NOT_CONNECTED')
+    || text.includes('LINK_NOT_OPEN')
+    || text.includes('DEVICE_OFFLINE')
+    || text.includes('NETWORK_UNAVAILABLE')
+    || text.includes('Network request failed');
+}
+
 function isAmbiguousTimeout(error: unknown): boolean {
   const text = formatRemoteError(error);
   return text.includes('INVOKE_TIMEOUT') || text.includes('REQUEST_TIMEOUT') || text.includes('DEVICE_LINK_TIMEOUT');
@@ -519,7 +536,7 @@ export async function archiveOrcaWorker(
 
 /**
  * 置闲 Worker(停止当前运行并释放 runtime，或清除已完成/出错态，保留对话记录与身份)。
- * 隧道超时不是权威失败：回查被控端列表，已为 idle 即成功。
+ * ALREADY_IDLE 视为幂等成功；隧道超时不是权威失败，回查被控端列表已为 idle 即成功。
  */
 export async function idleOrcaWorker(
   maker: MobileMakerTransport,
@@ -529,6 +546,7 @@ export async function idleOrcaWorker(
   try {
     await maker.orca.idleWorker(leadSessionId, workerId);
   } catch (error) {
+    if (formatRemoteError(error).includes('ALREADY_IDLE')) return;
     if (!isAmbiguousTimeout(error)) throw error;
     const isIdle = await maker.orca.listWorkers(leadSessionId)
       .then((raw) => parseOrcaTeamWorkers(raw).some((worker) => worker.workerId === workerId && worker.status === 'idle'))
@@ -578,12 +596,18 @@ export async function updateOrcaWorker(
  * 因此不能直接传 `Date.now()`（所有历史讨论都在提交之前，Worker 按 `order="asc"` 会读到空），
  * 也不能固定传 `0`（第二次给同一 Worker 派单会撞去重键被静默跳过）。
  */
+const DISPATCH_SNAPSHOT_OPEN_WINDOW_MS = 60_000_000;
+const DISPATCH_SNAPSHOT_MIN_STRICT_SPAN_MS = 1_000;
+const DISPATCH_SNAPSHOT_COMPACT_WINDOW_MS = 60_000;
+
 export function resolveOrcaDispatchSnapshotBeforeMs(params: {
   messages?: readonly { role: string; createdAt?: string | null }[];
   session?: Pick<RemoteSession, 'userSendAt' | 'lastActivityAt' | 'updatedAt' | 'createdAt'> | null;
   usedSnapshotMs?: ReadonlySet<number>;
   nowMs?: number;
   recentLimit?: number;
+  /** 每次新派单的随机盐，保证跨页面重挂或 App 重启后也不撞宿主机 runAssignmentOnce 永久去重键。 */
+  salt?: number;
 }): number {
   const nowMs = Math.max(0, Math.floor(params.nowMs ?? Date.now()));
   const recentLimit = Math.max(1, params.recentLimit ?? 8);
@@ -604,9 +628,14 @@ export function resolveOrcaDispatchSnapshotBeforeMs(params: {
   historyTimestamps.sort((a, b) => a - b);
 
   let baseMs: number | null = null;
-  if (historyTimestamps.length > 0) {
+  let prevWindowMs: number | null = null;
+  const hasLoadedRecentWindow = historyTimestamps.length > 0;
+  if (hasLoadedRecentWindow) {
     const windowStartIndex = Math.max(0, historyTimestamps.length - recentLimit);
     baseMs = historyTimestamps[windowStartIndex];
+    if (windowStartIndex > 0) {
+      prevWindowMs = historyTimestamps[windowStartIndex - 1];
+    }
   } else if (params.session) {
     baseMs = parseMs(params.session.userSendAt)
       ?? parseMs(params.session.lastActivityAt)
@@ -615,14 +644,56 @@ export function resolveOrcaDispatchSnapshotBeforeMs(params: {
   }
 
   // 保证边界不晚于提交时刻，避免本地时钟超前或同毫秒边界漏掉刚落库的讨论。
-  let candidate = baseMs !== null ? Math.min(baseMs, Math.max(0, nowMs - 1)) : Math.max(0, nowMs - 1);
-  candidate = Math.max(0, Math.floor(candidate));
+  const upperBound = Math.max(
+    0,
+    Math.floor(baseMs !== null ? Math.min(baseMs, Math.max(0, nowMs - 1)) : Math.max(0, nowMs - 1)),
+  );
+  // 宿主机 runAssignmentOnce 以 (leadSessionId, workerSessionId, snapshotBeforeMs) 在整个主进程生命周期永久去重。
+  // 在安全区间 [lowerBound, upperBound] 内结合提交时刻与随机盐分散取点，避免跨页面重挂/App 重启后二次派单撞上旧去重键：
+  // 1) 历史已加载且窗口前一条与窗口首条间距 >= 1s 时，精准落在 (prevWindowMs, upperBound]，不带入更早消息；
+  // 2) 若边界消息同毫秒或亚秒级过窄（< 1s），放宽至至少 60s 保障分散槽位，避免 span 塌缩为 1 导致重启后静默吞单；
+  // 3) 历史已加载且总条数 <= recentLimit 时无更早消息，可使用完整开放窗口；
+  // 4) 历史未加载仅回退 session 元数据时使用紧凑 60s 窗口，避免下探到数小时前的旧历史。
+  const compactLowerBound = Math.max(0, upperBound - DISPATCH_SNAPSHOT_COMPACT_WINDOW_MS + 1);
+  let lowerBound: number;
+  if (prevWindowMs !== null) {
+    const strictLower = prevWindowMs < upperBound ? prevWindowMs + 1 : upperBound;
+    lowerBound = upperBound - strictLower + 1 >= DISPATCH_SNAPSHOT_MIN_STRICT_SPAN_MS
+      ? strictLower
+      : compactLowerBound;
+  } else if (hasLoadedRecentWindow) {
+    lowerBound = Math.max(0, upperBound - DISPATCH_SNAPSHOT_OPEN_WINDOW_MS);
+  } else {
+    lowerBound = compactLowerBound;
+  }
+  const span = upperBound - lowerBound + 1;
 
-  // 避开同一 Worker 先前已用过的去重键：优先向更早退 1ms（仍覆盖同一讨论窗口）。
+  let candidate = upperBound;
+  if (span > 1) {
+    const salt = Number.isFinite(params.salt) ? Math.floor(params.salt as number) : 0;
+    const mixed = Math.imul((nowMs & 0xffffffff) ^ (salt & 0xffffffff), 2654435761) >>> 0;
+    candidate = upperBound - (mixed % span);
+  }
+
+  // 同进程内再按已用集合避重：优先留在安全区间 [lowerBound, upperBound] 内，区间全满才向更早递减。
   const used = params.usedSnapshotMs;
   if (used && used.has(candidate)) {
-    while (candidate > 0 && used.has(candidate)) candidate -= 1;
-    while (used.has(candidate)) candidate += 1;
+    let found = false;
+    if (span > 1) {
+      for (let step = 1; step < span; step += 1) {
+        const next = lowerBound + ((candidate - lowerBound - step + span) % span);
+        if (!used.has(next)) {
+          candidate = next;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (!found) {
+      candidate = lowerBound;
+      while (candidate > 0 && used.has(candidate)) candidate -= 1;
+      while (used.has(candidate)) candidate += 1;
+    }
   }
   return candidate;
 }
