@@ -853,8 +853,7 @@ describe('Pi package executable-code boundary', () => {
     try {
       await vi.waitFor(() => expect(entered).toBe(true));
       second = store.resolveManagedPiPackageResources({ startupTraceId: 'fedcba9876543210' });
-      // A real hold (not a fake clock): the join path re-reads token identity
-      // before it starts measuring, so fake-clock attribution is order-bound.
+      // real-wait: join 等待归因要用真实时间（fake timers 推不动 join 路径里的 token I/O），15ms 足够记录 durationMs > 0。
       await new Promise((resolve) => setTimeout(resolve, 15));
       release();
       const results = await Promise.all([first, second]);
