@@ -33,7 +33,6 @@ function fakeSession(id) {
 
 function harness() {
   const revoked = [];
-  const restored = [];
   const team = {
     captureWorkerTerminalTurn: (sessionId) => ({
       sessionId,
@@ -42,7 +41,6 @@ function harness() {
       outOfTurnTargetIdentity: { target: sessionId },
     }),
     revokeOutOfTurnWorkerTarget: (sessionId, capture) => { revoked.push({ sessionId, capture }); },
-    restoreOutOfTurnWorkerTarget: (capture) => { restored.push(capture); },
     noteWorkerProductTerminal: () => {},
     handleWorkerTerminalTurn: async () => {},
   };
@@ -51,7 +49,7 @@ function harness() {
     getOrcaTeam: () => team,
     log: { warn: () => {} },
   });
-  return { productTurn, revoked, restored };
+  return { productTurn, revoked };
 }
 
 test('a held Worker terminal revokes the out-of-turn report target its capture registered', () => {
@@ -120,8 +118,9 @@ test('a suppressed Worker terminal puts its out-of-turn report target back when 
 
   autoResume.autoResumeBookkeeping.surfaceSuppressedError('worker-session-1', { attemptToken: 7 });
 
-  assert.deepEqual(calls.restored, [SUPPRESSED_CAPTURE]);
-  // The same held capture reaches the terminal handler: one identity, not a rebuilt one.
+  assert.equal(calls.restored.length, 1);
+  // The held capture itself, not a rebuilt one: the restore keeps the assignment identity.
+  assert.equal(calls.restored[0], SUPPRESSED_CAPTURE);
   assert.equal(calls.handled.length, 1);
   assert.equal(calls.handled[0].capture, SUPPRESSED_CAPTURE);
 });
