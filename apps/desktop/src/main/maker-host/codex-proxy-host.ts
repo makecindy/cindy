@@ -3149,6 +3149,15 @@ function tryReadSseEvent(line: string): { event: string | null; data: Record<str
   return { event: frame.event, data: frame.data };
 }
 
+function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
+  try {
+    const origin = new URL(upstreamBase).origin;
+    return origin && origin !== 'null' ? origin : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function createCodexResponseObserver(): ResponseObserver {
   const loggedCompressedEncodings = new Set<string>();
   return (ctx) => {
@@ -3164,11 +3173,12 @@ function createCodexResponseObserver(): ResponseObserver {
     // 压缩响应无法按明文 UTF-8 扫描 SSE 帧或 JSON；直接跳过，避免产生误报的提前闭流告警。
     const contentEncoding = headerValue(ctx.responseHeaders, 'content-encoding').toLowerCase();
     if (contentEncoding !== '' && contentEncoding !== 'identity') {
-      const skipKey = `${ctx.upstreamBase}\0${contentEncoding}`;
+      const upstreamOrigin = sanitizeUpstreamOriginForLog(ctx.upstreamBase);
+      const skipKey = `${upstreamOrigin}\0${contentEncoding}`;
       if (!loggedCompressedEncodings.has(skipKey) && loggedCompressedEncodings.size < 32) {
         loggedCompressedEncodings.add(skipKey);
         log.info('codex response observer skipped compressed response', {
-          upstreamBase: ctx.upstreamBase,
+          upstreamOrigin,
           contentEncoding,
         });
       }

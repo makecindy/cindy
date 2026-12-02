@@ -11639,6 +11639,7 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
       })}\n\n`,
       'utf8',
     ));
+    mockState.logger.info.mockClear();
     const sseObs = proxy.responseObserver({
       status: 200,
       reqId: 100,
@@ -11647,7 +11648,7 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
       requestHeaders: { 'thread-id': 'cap-root' },
       responseHeaders: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' },
       requestBody: Buffer.from('{}'),
-      upstreamBase: 'https://chatgpt.com/backend-api/codex',
+      upstreamBase: 'https://user:pass@custom.example.com:8443/secret-path?api_key=sk-secret-query',
     });
     sseObs?.onData?.(compressedSsePayload);
     sseObs?.onEnd?.();
@@ -11658,6 +11659,14 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
       });
     });
     expect(pushed).toHaveLength(3);
+    const compressedSkipLogs = mockState.logger.info.mock.calls
+      .map(args => String(args[0] ?? ''))
+      .filter(msg => msg.includes('codex response observer skipped compressed response'));
+    expect(compressedSkipLogs).toHaveLength(1);
+    expect(compressedSkipLogs[0]).toContain('https://custom.example.com:8443');
+    expect(compressedSkipLogs[0]).not.toContain('sk-secret-query');
+    expect(compressedSkipLogs[0]).not.toContain('secret-path');
+    expect(compressedSkipLogs[0]).not.toContain('user:pass');
 
     const compressed503Obs = proxy.responseObserver({
       status: 503,
