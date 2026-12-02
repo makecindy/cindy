@@ -405,7 +405,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.resume(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/retry-last-error') {
-        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? '')) };
+        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), body.automatic === true ? { automatic: true } : undefined) };
     }
     if (url.pathname === '/api/input/clear-error') {
         return { status: 200, body: await deps.input.clearError(String(body.sessionId ?? '')) };

@@ -20913,10 +20913,11 @@ describe('provider group computer switch hold', () => {
     expect(h.coordinator.getProjection(sid).recovery?.kind).toBe(mode === 'queue-head' ? 'queue-head' : 'active-turn');
     if (ownGroup) router.markCooling('openai', members[0]!.key, now + 60_000);
 
-    // Owner clicks manual Retry: keeps original origin/autoReviewUserText/directSessionRecovery,
-    // does not promote owner-author boundaries, and enables companion group failover.
+    // Owner clicks manual Retry via real INPUT_RETRY_LAST_ERROR IPC handler: keeps original
+    // origin/autoReviewUserText/directSessionRecovery, does not promote owner-author boundaries,
+    // and enables companion group failover.
     const sendsBeforeRetry = vendorSend.mock.calls.length;
-    await h.coordinator.retryLastError(sid);
+    await createInputRetryHarness(h.coordinator)(sid, undefined);
     await vi.waitFor(() => expect(vendorSend).toHaveBeenCalledTimes(sendsBeforeRetry + 1));
     await flush();
     const retryCall = vendorSend.mock.calls.at(-1)!;
@@ -20998,6 +20999,8 @@ describe('provider group computer switch hold', () => {
   });
 
   it.each([
+    'omitted ownerConfirmed',
+    'automatic IPC retry',
     'session_control retry',
     'shared-task caller',
     'shared-task authored item',
@@ -21042,7 +21045,25 @@ describe('provider group computer switch hold', () => {
       await flush();
     }
 
-    if (scenario === 'session_control retry') {
+    if (scenario === 'omitted ownerConfirmed') {
+      await h.coordinator.retryLastError(sid);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'automatic IPC retry') {
+      await createInputRetryHarness(h.coordinator)(sid, { automatic: true });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'session_control retry') {
       await runSessionExecutionAction(
         { targetSessionId: sid, action: 'retry', beforeMutation: async () => {} },
         { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} },
@@ -21062,7 +21083,7 @@ describe('provider group computer switch hold', () => {
       } as unknown as NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['sharedTask'];
       await runDeviceLinkInvokeContext(
         { controllerDeviceId: 'guest-device', channel: 'maker:input:retry-last-error', sharedTask: capture },
-        () => h.coordinator.retryLastError(sid),
+        () => h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true }),
       );
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(false);
@@ -21072,7 +21093,7 @@ describe('provider group computer switch hold', () => {
       const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     } else if (scenario === 'shared-task authored item') {
-      await h.coordinator.retryLastError(sid);
+      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(false);
       h.setRunning(false);
@@ -21083,7 +21104,7 @@ describe('provider group computer switch hold', () => {
     } else if (scenario === 'stop with keepQueue') {
       // Manual retry queues the head; before dispatch completes, Stop(keepQueue, pauseQueue) revokes the mark.
       h.setPendingInteraction(true);
-      await h.coordinator.retryLastError(sid);
+      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
       await flush();
       h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
       h.setPendingInteraction(false);
@@ -21097,7 +21118,7 @@ describe('provider group computer switch hold', () => {
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     } else if (scenario === 'clearError') {
       failBeforePersist = true;
-      await h.coordinator.retryLastError(sid);
+      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
       await flush();
       expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('queue-head');
       h.coordinator.clearError(sid);
@@ -21105,7 +21126,7 @@ describe('provider group computer switch hold', () => {
       await flush();
       expect(beforeSendEligible).toEqual([false, true, false]);
     } else if (scenario === 'model save') {
-      await h.coordinator.retryLastError(sid);
+      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(true);
       h.setRunning(false);
@@ -21121,7 +21142,7 @@ describe('provider group computer switch hold', () => {
       h.setPendingInteraction(false);
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token: continueToken, lease })).toBe(false);
     } else if (scenario === 'autoRetryLastError') {
-      await h.coordinator.retryLastError(sid);
+      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(true);
       h.setResumableTurnErrorTakeover(INFO);

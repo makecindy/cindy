@@ -3996,11 +3996,15 @@ export class AgentInputCoordinator {
     guards?: {
       beforeMutation?: () => Promise<void>;
       beforeDelivery?: () => Promise<void>;
-      /** Agent/plugin session_control retries are not interactive owner clicks. */
+      /**
+       * Interactive owner retries must opt in explicitly. Internal, tool, or
+       * automatic credential retries leave this unset/false and never elevate
+       * unattended companion turns into provider-group failover.
+       */
       ownerConfirmed?: boolean;
     },
   ): Promise<AgentInputProjection> {
-    const ownerConfirmed = guards?.ownerConfirmed !== false && !getDeviceLinkInvokeContext()?.sharedTask;
+    const ownerConfirmed = guards?.ownerConfirmed === true && !getDeviceLinkInvokeContext()?.sharedTask;
     const recovery = this.getState(sessionId).recovery;
     const claim = expectedQueueHeadClientId === undefined && recovery?.kind === 'active-turn'
       ? recovery : undefined;
@@ -4350,7 +4354,7 @@ export class AgentInputCoordinator {
     }
     state.usageLimitWait = null;
     state.recovery = null;
-    const ownerConfirmedManualRetry = !automatic && opts?.ownerConfirmed !== false
+    const ownerConfirmedManualRetry = !automatic && opts?.ownerConfirmed === true
       && !getDeviceLinkInvokeContext()?.sharedTask;
     if (recovery.kind === 'queue-head' && state.pendingQueue[0]?.clientId === recovery.clientId) {
       const head = state.pendingQueue[0];

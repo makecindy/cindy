@@ -24325,6 +24325,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      const automatic = Boolean(opts && typeof opts === 'object' && 'automatic' in opts && opts.automatic === true);
+      const ownerConfirmed = !automatic;
       if (opts && typeof opts === 'object' && 'expectedQueueHeadClientId' in opts) {
         const expected = requireClientId(opts.expectedQueueHeadClientId);
         const revision = 'expectedSwitchRevision' in opts ? opts.expectedSwitchRevision : undefined;
@@ -24334,9 +24336,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!agentSwitchPending.get(sid) || agentSwitchPending.revision?.(sid) !== revision) {
           return inputCoordinator.getProjection(sid);
         }
-        return inputCoordinator.retryLastError(sid, expected, revision);
+        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed });
       }
-      return inputCoordinator.retryLastError(sid);
+      return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed });
     },
   );
 

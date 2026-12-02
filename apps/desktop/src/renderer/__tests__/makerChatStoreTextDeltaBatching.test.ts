@@ -3510,6 +3510,7 @@ describe('makerChatStore text delta batching', () => {
       preserveWorkspace: true,
     });
     expect(input.retryLastError).toHaveBeenCalledOnce();
+    expect(input.retryLastError).toHaveBeenCalledWith(SESSION_ID, { automatic: true });
     expect(input.enqueue).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();

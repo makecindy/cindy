@@ -9514,7 +9514,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                 if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
               }
               if (isGatewayProxyTokenInvalid) {
-                await retryLastError(sessionId);
+                await retryLastError(sessionId, undefined, { automatic: true });
                 if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
                 const postRetry = getOrCreateState(sessionId);
                 if (postRetry.error !== null || postRetry.inputRecovery !== null) {
@@ -18469,7 +18469,11 @@ function clearError(sessionId: string): Promise<boolean> {
   return disposed;
 }
 
-function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number }): Promise<void> {
+function retryLastError(
+  sessionId: string,
+  expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  opts?: { automatic?: boolean },
+): Promise<void> {
   if (!sessionId) return Promise.resolve();
   // 续跑语义在 main:coordinator 判定失败 turn 已有 assistant 产出时,用共享英文
   // 常量 CONTINUE_AFTER_ERROR_PROMPT 替代重发原文(shared/interruptedTurn.ts),
@@ -18521,7 +18525,9 @@ function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientI
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const retryOpts = expected ? { ...boundaryOpts, ...expected } : boundaryOpts;
+  const retryOpts = expected || opts?.automatic
+    ? { ...boundaryOpts, ...expected, ...(opts?.automatic ? { automatic: true } : {}) }
+    : boundaryOpts;
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
     retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),
   ).then(

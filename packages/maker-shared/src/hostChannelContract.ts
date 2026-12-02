@@ -347,7 +347,10 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:retry-last-error',
     webPath: 'maker.input.retryLastError',
     hostPath: '/api/input/retry-last-error',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, opts]) => ({
+      sessionId,
+      ...(opts && typeof opts === 'object' && 'automatic' in opts && opts.automatic === true ? { automatic: true } : {}),
+    }),
   },
   {
     desktopChannel: 'maker:input:clear-error',

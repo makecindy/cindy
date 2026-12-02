@@ -1280,7 +1280,10 @@ export function createInputQueue(deps) {
           return api.projection(id);
         });
       },
-      retryLastError: id => command(id, () => { refuseWhileHeld(); return coordinator.retryLastError(id); }),
+      retryLastError: (id, opts) => command(id, () => {
+        refuseWhileHeld();
+        return coordinator.retryLastError(id, undefined, undefined, { ownerConfirmed: opts?.automatic !== true });
+      }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
         return command(id, async (state, admission) => {
