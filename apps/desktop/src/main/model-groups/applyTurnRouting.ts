@@ -8,9 +8,11 @@ import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../loca
  * - 共享任务在宿主上下文下以 owner 权执行，不暴露宿主私密信息给访客。
  */
 import { randomUUID } from 'node:crypto';
+import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
+  isExpandedModelGroupId,
   modelGroupCandidateKey,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
@@ -83,8 +85,9 @@ export interface RunModelGroupBeforeSendPorts {
     turn: ModelGroupTurnContext,
   ): Promise<ModelGroupTurnDecision>;
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
+  clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
-  settleAppliedChoice?(sessionId: string): Promise<void>;
+  settleAppliedChoice?(sessionId: string, options?: { taskEffort?: boolean; taskEffortLevel?: string }): Promise<void>;
   resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
@@ -191,24 +194,46 @@ export async function runModelGroupBeforeSend(
     };
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
+    let deferredBindingOptions: { taskEffort?: boolean; taskEffortLevel?: string } | undefined;
     if (deferred && stored && ports.resolveDeferredSelection) {
-      const keepTaskEffort = binding?.taskEffort && binding.selection.type === deferred.selection.type
-        && binding.selection.id === deferred.selection.id && binding.selection.deviceId === deferred.selection.deviceId;
+      const explicitDeferredTaskEffort = deferred.options.taskEffort === true && !!deferred.options.effort;
+      const keepTaskEffort = !deferred.options.effort && !explicitDeferredTaskEffort
+        && binding?.taskEffort && binding.selection.type === deferred.selection.type
+        && binding.selection.id === deferred.selection.id && binding.selection.deviceId === deferred.selection.deviceId
+        && deferred.options.taskEffort !== undefined;
+      const effectiveDeferredEffort = explicitDeferredTaskEffort
+        ? deferred.options.effort
+        : keepTaskEffort
+          ? (binding?.taskEffortLevel ?? current.effort ?? undefined)
+          : deferred.options.effort;
+      const useTaskEffort = explicitDeferredTaskEffort || !!keepTaskEffort;
+      deferredBindingOptions = useTaskEffort
+        ? { taskEffort: true, ...(effectiveDeferredEffort ? { taskEffortLevel: effectiveDeferredEffort } : {}) }
+        : { taskEffort: false };
       const resolved = await ports.resolveDeferredSelection({
         selection: deferred.selection,
         ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
         ...(deferred.options.location ? { location: deferred.options.location } : {}),
         context: {
-          effort: deferred.options.effort ?? (keepTaskEffort ? current.effort ?? undefined : undefined),
-          ...(keepTaskEffort ? { taskEffort: true } : {}),
+          effort: effectiveDeferredEffort,
+          ...(useTaskEffort ? { taskEffort: true } : {}),
           fastMode: deferred.options.fastMode || undefined,
           ...(options.hasImages ? { hasImages: true } : {}),
           ...(options.scheduled ? { scheduled: true } : {}),
         },
       });
       options.signal?.throwIfAborted();
+      // Expanded model routes are rebuilt from live sources. An absent child
+      // says nothing about deletion, so retain the choice and stop this send.
+      if (resolved.outcome === 'missing' && !isExpandedModelGroupId(deferred.selection.id)) {
+        if (!await ports.clearDeferredChoice?.(sessionId, stored.raw)) {
+          throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
+        }
+        return { switched: false };
+      }
       if (resolved.outcome !== 'routed') {
-        throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route has no available model');
+        const reasons = [...new Set(resolved.trace.filter(entry => entry.state === 'skipped').map(entry => entry.why))];
+        throwIpcError('MODEL_SELECTION_UNAVAILABLE', formatUnavailableModelGroup(resolved.groupName, reasons));
       }
       const target = { ...resolved.route, agentDeviceId: resolved.route.agentDeviceId ?? null };
       const targetFastMode = deferred.options.fastMode === false ? false : target.fastMode;
@@ -222,7 +247,7 @@ export async function runModelGroupBeforeSend(
         await ports.commitUnchangedDeferredChoice?.(sessionId, {
           expected: stored.raw, binding: { selection: deferred.selection, pickedKey },
         });
-        await ports.settleAppliedChoice?.(sessionId);
+        await ports.settleAppliedChoice?.(sessionId, deferredBindingOptions);
         if (decisionId) ports.commitDeferredSelection?.(decisionId);
         return { switched: false };
       }
@@ -347,7 +372,7 @@ export async function runModelGroupBeforeSend(
     commitRoute();
 
     if (applyingDeferredChoice) {
-      await ports.settleAppliedChoice?.(sessionId);
+      await ports.settleAppliedChoice?.(sessionId, deferredBindingOptions);
       if (decisionId) ports.commitDeferredSelection?.(decisionId);
       return { switched: true, decision };
     }

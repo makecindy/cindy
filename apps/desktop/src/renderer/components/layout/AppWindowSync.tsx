@@ -6,7 +6,10 @@ import { startBotReadStateSync } from '@/features/bots/botReadState';
 import { startBotGroupOutbox } from '@/features/bots/botGroupOutbox';
 import { useBotUnreadSync } from '@/features/bots/useBotUnreadSync';
 import { useRemoteBotSync } from '@/features/bots/useRemoteBots';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import {
+  isSecondaryWindow,
+  useIsSecondaryWindowWaitingForAssignment,
+} from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { AppBadgeAttentionSync } from './AppBadgeAttentionSync';
 
@@ -24,6 +27,15 @@ function ReadyAppWindowSync() {
 export function AppWindowSync() {
   const { canEnterApp, dataOwnerId } = useAuth();
   const { localDbGateStatus } = useAppShellCover();
-  if (!canEnterApp || !dataOwnerId || localDbGateStatus !== 'ready' || isSidebarWindow()) return null;
+  const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();
+  if (
+    !canEnterApp
+    || !dataOwnerId
+    || localDbGateStatus !== 'ready'
+    || isSidebarWindow()
+    || isWaitingForSpareAssignment
+  ) {
+    return null;
+  }
   return <ReadyAppWindowSync />;
 }
