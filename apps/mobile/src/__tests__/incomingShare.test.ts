@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { onTestFinished, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolvedSharePayload } from 'expo-sharing';
 import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner, __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
 
@@ -233,12 +233,14 @@ describe('incoming Share Extension payloads', () => {
     expect(consumeIncomingShareBatch(nativeId ?? firstId)).toBe(true);
   });
 
-  it('retains successive shares during login and does not clear the newer native slot', () => {
+  // #14708: first login can publish a temporary empty owner before committing the realm.
+  it.each(['direct', 'switching'])('retains successive shares during %s login without clearing the newer slot', (login) => {
     setMobileAuthOwner(null);
     let raw = [{ value: 'file:///group/cindy-share-a/report.pdf', shareType: 'file' as const }];
     const native = { getSharedPayloads: () => raw, clearSharedPayloads: vi.fn((expected) => {
       if (expected === raw) raw = [];
     }) };
+    onTestFinished(watchIncomingShareAccount(native));
     receiveIncomingShare(native);
     const first = stageIncomingShareBatch([payload({
       value: raw[0]!.value, contentUri: raw[0]!.value, mimeType: undefined,
@@ -248,7 +250,9 @@ describe('incoming Share Extension payloads', () => {
     receiveIncomingShare(native);
     receiveIncomingShare(native);
     expect(consumeIncomingShareBatch(first.id)).toBe(false);
-    setMobileAuthOwner('account-a');
+    if (login === 'switching') invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner('account-a', 'cn');
+    expect(native.clearSharedPayloads).not.toHaveBeenCalled();
     expect(consumeIncomingShareBatch(first.id)).toBe(true);
     expect(native.clearSharedPayloads).toHaveBeenCalledTimes(1);
     expect(consumeIncomingShareBatch(first.id)).toBe(false);

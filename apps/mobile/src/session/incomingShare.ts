@@ -69,18 +69,18 @@ function acknowledgeBatch(batch: IncomingShareBatch): void {
 function canRetainShareOwner(
   owner: MobileAuthOwnerGeneration,
   current: MobileAuthOwnerGeneration,
-  restored?: MobileAuthOwnerGeneration,
+  retainedSource?: MobileAuthOwnerGeneration,
 ): boolean {
   if (owner.switching || current.switching) return false;
   return (owner.accountKey === current.accountKey && owner.generation === current.generation)
     || (!owner.accountKey && !!current.accountKey && current.generation === owner.generation + 1)
-    || (!!restored && owner.accountKey === restored.accountKey && owner.generation === restored.generation);
+    || (!!retainedSource && owner.accountKey === retainedSource.accountKey && owner.generation === retainedSource.generation);
 }
 
 /** Only unclaimed shares wait for a reversible switch; other auth listeners still cancel immediately. */
 function observeIncomingShareOwner(
   listener: (previous: MobileAuthOwnerGeneration, current: MobileAuthOwnerGeneration,
-    restored?: MobileAuthOwnerGeneration) => void,
+    retainedSource?: MobileAuthOwnerGeneration) => void,
   previous = getMobileAuthOwner(),
 ): () => void {
   let switching = !!previous.switching;
@@ -88,9 +88,13 @@ function observeIncomingShareOwner(
     const current = getMobileAuthOwner();
     if (current.switching) { switching = true; return; }
     // An observer installed mid-switch has no known source account: fail closed.
-    const restored = switching && !previous.switching && previous.accountKey === current.accountKey
+    // First login publishes anonymous -> switching -> signed in. Require both
+    // consecutive publications before handing over the anonymous inbox.
+    const firstLogin = !previous.accountKey && !!current.accountKey
+      && current.generation === previous.generation + 2;
+    const retainedSource = switching && !previous.switching && (previous.accountKey === current.accountKey || firstLogin)
       ? previous : undefined;
-    listener(previous, current, restored);
+    listener(previous, current, retainedSource);
     previous = current;
     switching = false;
   };
@@ -101,10 +105,10 @@ function observeIncomingShareOwner(
 function updateIncomingShareOwner(
   _previous: MobileAuthOwnerGeneration,
   owner: MobileAuthOwnerGeneration,
-  restored?: MobileAuthOwnerGeneration,
+  retainedSource?: MobileAuthOwnerGeneration,
 ): void {
   const discarded = pendingBatches.filter((batch) => {
-    return !canRetainShareOwner(batch.owner, owner, restored);
+    return !canRetainShareOwner(batch.owner, owner, retainedSource);
   });
   for (const batch of discarded) {
     pendingBatches.splice(pendingBatches.indexOf(batch), 1);
@@ -144,8 +148,8 @@ export function watchIncomingShareAccount(
   native: IncomingShareNative,
   previous = getMobileAuthOwner(),
 ): () => void {
-  return observeIncomingShareOwner((previous, current, restored) => {
-    if (!canRetainShareOwner(previous, current, restored)) {
+  return observeIncomingShareOwner((previous, current, retainedSource) => {
+    if (!canRetainShareOwner(previous, current, retainedSource)) {
       let raw: SharePayload[] | undefined;
       try {
         raw = native.getSharedPayloads();
