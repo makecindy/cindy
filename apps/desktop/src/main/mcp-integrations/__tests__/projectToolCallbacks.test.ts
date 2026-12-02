@@ -4,6 +4,7 @@
 import { expect, it, vi } from 'vitest';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../projectToolCallbacks.js';
 import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
+import { admitPluginTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 
 function fixture(version = 7) {
   let current = true;
@@ -16,19 +17,25 @@ function fixture(version = 7) {
     settingsVersion: version,
     ownerStamp: { dataOwnerId: 'target-owner', ownerGeneration: 4 },
   };
-  const assertCurrent = async () => {
+  const assertCurrentSync = () => {
     if (!current) throw new Error('OWNER_SCOPE_CHANGED');
   };
+  const assertCurrent = async () => assertCurrentSync();
   const createProject = vi.fn(async () => ({ ok: true as const, workingDir: '/repo' }));
   const updateProjectInfo = vi.fn(async () => snapshot);
   let afterRead = () => {};
+  let beforeWrite = () => {};
+  const sendWrite = vi.fn();
   const invokeRemote = vi.fn<ProjectToolPorts['invokeRemote']>(
     async (_device, channel, _args, options) => {
-      await options?.preSend?.();
+      if (channel !== 'sidebar-settings:get-project-aliases') beforeWrite();
+      // Desktop calls preSend synchronously after reconnecting.
+      options?.preSend?.();
       if (channel === 'sidebar-settings:get-project-aliases') {
         afterRead();
         return { ok: true, result: snapshot };
       }
+      sendWrite();
       return { ok: true, result: { ...snapshot, createdProjectKey: 'local:/allocated' } };
     },
   );
@@ -37,7 +44,7 @@ function fixture(version = 7) {
     invokeRemote,
     withAccountDataAccess: async (_id, operation) => {
       await assertCurrent();
-      const result = await operation(assertCurrent);
+      const result = await operation(assertCurrent, assertCurrentSync);
       await assertCurrent();
       return result;
     },
@@ -48,6 +55,7 @@ function fixture(version = 7) {
     createProject,
     updateProjectInfo,
     invokeRemote,
+    sendWrite,
     snapshot,
     revoke: () => {
       current = false;
@@ -55,6 +63,7 @@ function fixture(version = 7) {
     onRead: (callback: () => void) => {
       afterRead = callback;
     },
+    onWrite: (callback: () => void) => { beforeWrite = callback; },
   };
 }
 
@@ -178,14 +187,31 @@ it('returns main directory, ordered access and capabilities from the target comp
   });
 });
 
-it('rechecks authority between target lookup and mutation; never falls back to local creation', async () => {
+// Unit, shared project callbacks: owner-scoped plugins do not have a caller task.
+// Exercise the existing pre-send revocation case with and without a caller ID.
+it.each(['task', undefined])('rechecks authority between target lookup and mutation for caller %s', async (callerSessionId) => {
   const f = fixture();
   f.onRead(f.revoke);
   await expect(
-    f.tools.createProject!({ callerSessionId: 'task', device: 'remote-host', name: 'Demo' }),
+    f.tools.createProject!({ callerSessionId, device: 'remote-host', name: 'Demo' }),
   ).rejects.toThrow('OWNER_SCOPE_CHANGED');
   expect(f.createProject).not.toHaveBeenCalled();
   expect(f.updateProjectInfo).not.toHaveBeenCalled();
-  // The second transport attempt checks the pre-send guard before any target write.
+  expect(f.sendWrite).not.toHaveBeenCalled();
+});
+
+it('blocks a project write when plugin approval is revoked while the Desktop transport waits to send', async () => {
+  const f = fixture();
+  let approved = true;
+  const admission = admitPluginTaskAction({
+    sessionId: undefined, caller: { kind: 'plugin', pluginId: 'fixture', dataOwnerId: 'owner', ownerGeneration: 1 },
+    server: 'cindy_helper', tool: 'update_project_info', args: {},
+  }, () => { if (!approved) throw new Error('Plugin approval revoked'); });
+  if (!admission.ok || !admission.run) throw new Error('Expected plugin admission');
+  f.onWrite(() => { approved = false; });
+  await expect(admission.run(() => f.tools.projectManagement!.updateInfo!({
+    device: 'remote-host', projectKey: 'local:/repo', field: 'name', value: 'Denied',
+  }))).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
   expect(f.invokeRemote).toHaveBeenCalledTimes(2);
+  expect(f.sendWrite).not.toHaveBeenCalled();
 });

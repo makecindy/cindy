@@ -48,10 +48,8 @@ export function deviceManagementStatusText(row: Pick<DeviceListItem, 'state' | '
 }
 
 /** An online device with remote control disabled, or this phone itself, is neutral. */
-export function deviceManagementDot(row: Pick<DeviceListItem, 'canOpen' | 'state'>) {
-  if (row.canOpen) return { tone: 'ready', ink: 'statusReady' } as const;
-  if (row.state === 'offline' || row.state === 'access_revoked') {
-    return { tone: 'unavailable', ink: 'statusUnavailable' } as const;
-  }
-  return { tone: 'muted', ink: 'borderStrong' } as const;
+export function deviceManagementDotToken(row: Pick<DeviceListItem, 'canOpen' | 'state'>, isLiveBusy: boolean) {
+  if (row.canOpen) return isLiveBusy ? 'statusAccent' : 'statusReady';
+  if (row.state === 'offline' || row.state === 'access_revoked') return 'statusUnavailable';
+  return 'borderStrong';
 }
