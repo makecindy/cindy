@@ -12,12 +12,14 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     pushListeners.add(listener);
     return () => pushListeners.delete(listener);
   },
+  subscribeRemotePluginEngineCatalogChanged: () => () => undefined,
+  useDeviceLink: () => ({ invoke: vi.fn() }),
 }));
 vi.mock('@/session/ContextSheetCollabView', () => ({ canSubmitOrcaWorkerForm: () => true }));
 vi.mock('@/session/fullAccessConfirmation', () => ({ confirmFullAccessChange: async () => true }));
 
-const { useOrcaTeam } = await import('@/session/useSessionOrcaCollab');
-const { sessionPendingWrites } = await import('@/session/remoteSessionStore');
+const { useOrcaTeam, useSessionOrcaCollab } = await import('@/session/useSessionOrcaCollab');
+const { remoteSessionStore, sessionPendingWrites } = await import('@/session/remoteSessionStore');
 
 let root: Root;
 let host: HTMLDivElement;
@@ -171,4 +173,143 @@ it('drops a Worker locally and restores it at its original position', async () =
   expect(latest?.workers.map((worker) => worker.workerId)).toEqual(['w-2']);
   act(() => restore());
   expect(latest?.workers.map((worker) => worker.workerId)).toEqual(['w-1', 'w-2']);
+});
+
+// 依据：PR #14544 评审发现 3 处缺陷：派单传提交时刻 Date.now() 导致 Worker 读不到提交前的 Lead 上文、超时后重试重新生成时间绕过宿主机去重、切换会话后旧编辑请求回包清掉新草稿；
+// 缺口：此前无真实 useSessionOrcaCollab 回归测试覆盖派单重试复用稳定 snapshotBeforeMs 与跨会话代次隔离；
+// 最小失败输入：1 条 Lead 历史消息 + 1 次超时后重试的派单，以及 Lead A 保存未返回时切换到 Lead B 打开新编辑草稿；tier: unit。
+it('reuses a context-covering snapshotBeforeMs across timed-out dispatch retries and isolates stale saves across session switches', async () => {
+  const leadA = 'lead-dispatch-a';
+  const leadB = 'lead-dispatch-b';
+  const leadAMsgTime = 1_700_000_000_000;
+  remoteSessionStore.setMessages(leadA, [
+    {
+      id: 'm-1',
+      clientId: 'client-m-1',
+      sessionId: leadA,
+      role: 'user',
+      content: 'Fix mobile collab dispatch',
+      toolUseId: null,
+      agentMeta: null,
+      createdAt: new Date(leadAMsgTime).toISOString(),
+    },
+  ]);
+
+  let resolveLeadAUpdate!: () => void;
+  const dispatchUiAssignment = vi.fn()
+    .mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] timed out'))
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValueOnce({ ok: true });
+  const updateWorker = vi.fn(() => new Promise<void>((resolve) => {
+    resolveLeadAUpdate = resolve;
+  }));
+  const listWorkers = vi.fn(async (sid: string) => (
+    sid === leadA
+      ? [{ id: 'w-a', sessionId: 'ws-a', role: 'developer', label: 'alpha', status: 'idle' }]
+      : [{ id: 'w-b', sessionId: 'ws-b', role: 'reviewer', label: 'beta', status: 'idle' }]
+  ));
+  const maker = {
+    listAvailableAgents: vi.fn(async () => ['codex', 'claude-code']),
+    getCapabilities: vi.fn(async () => ({ supportsOrcaWorkerUpdate: true })),
+    getPluginSettings: vi.fn(async () => ({})),
+    orca: {
+      listWorkers,
+      listExecutionDevices: vi.fn(async () => []),
+      getCollaborationSettings: vi.fn(async () => ({ workerSoftLimit: 2, workerHardLimit: 4 })),
+      getWorkerRoles: vi.fn(async () => ({ roles: ['developer', 'reviewer'] })),
+      getWorkerPermissionPreference: vi.fn(async () => ({ mode: 'auto' })),
+      dispatchUiAssignment,
+      updateWorker,
+    },
+  } as unknown as MobileMakerTransport;
+
+  let collab: ReturnType<typeof useSessionOrcaCollab> | null = null;
+  let sheetView: 'main' | 'collab' | 'collab-create' | 'collab-worker' | 'collab-dispatch' | 'collab-edit' = 'collab';
+  const setSheetView = vi.fn((next: typeof sheetView) => { sheetView = next; });
+  const setSheetOpen = vi.fn();
+  const makeSession = (id: string) => ({
+    id,
+    orcaRole: 'lead',
+    agentKind: 'codex',
+    createdAt: new Date(leadAMsgTime - 5_000).toISOString(),
+    updatedAt: new Date(leadAMsgTime).toISOString(),
+    userSendAt: new Date(leadAMsgTime).toISOString(),
+  }) as any;
+
+  function CollabProbe({ sid, view }: { sid: string; view: typeof sheetView }) {
+    collab = useSessionOrcaCollab({
+      maker,
+      deviceId: 'dev-1',
+      sessionId: sid,
+      session: makeSession(sid),
+      prefsScope: null,
+      connectionEpoch: 1,
+      enabled: true,
+      sheetView: view === 'main' ? null : view,
+      sheetOpen: true,
+      setSheetView,
+      setSheetOpen,
+      openSession: vi.fn(),
+      canUpdateWorker: true,
+    });
+    return null;
+  }
+
+  await act(async () => root.render(<CollabProbe sid={leadA} view="collab" />));
+  const workerA = collab!.team.workers[0]!;
+
+  // 1. 派单首包超时 → snapshotBeforeMs 覆盖 Lead 历史（<= leadAMsgTime）；重试时必须复用完全相同的 snapshotBeforeMs。
+  act(() => {
+    collab!.openDispatchWorker(workerA);
+    collab!.setDispatchTask('Verify Lead context');
+  });
+  await act(async () => root.render(<CollabProbe sid={leadA} view="collab-dispatch" />));
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  expect(dispatchUiAssignment).toHaveBeenCalledTimes(1);
+  const firstSnapshotMs = dispatchUiAssignment.mock.calls[0]?.[3] as number;
+  expect(firstSnapshotMs).toBeLessThanOrEqual(leadAMsgTime);
+  expect(collab!.dispatchTask).toBe('Verify Lead context');
+
+  // 重试同一任务：复用同一 snapshotBeforeMs 命中宿主机去重。
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  expect(dispatchUiAssignment).toHaveBeenCalledTimes(2);
+  expect(dispatchUiAssignment.mock.calls[1]?.[3]).toBe(firstSnapshotMs);
+  expect(collab!.dispatchTask).toBe('');
+
+  // 成功后再次打开派发同一文案：必须分配新的不同 snapshotBeforeMs 避免被旧去重键吞掉。
+  act(() => {
+    collab!.openDispatchWorker(workerA);
+    collab!.setDispatchTask('Verify Lead context');
+  });
+  await act(async () => root.render(<CollabProbe sid={leadA} view="collab-dispatch" />));
+  await act(async () => { await collab!.submitDispatchWorker(); });
+  expect(dispatchUiAssignment).toHaveBeenCalledTimes(3);
+  const nextSnapshotMs = dispatchUiAssignment.mock.calls[2]?.[3] as number;
+  expect(nextSnapshotMs).toBeLessThan(firstSnapshotMs);
+
+  // 2. 在 Lead A 提交编辑保存尚未返回时切到 Lead B 并打开新草稿，旧保存返回不得清空 Lead B 草稿或触发跳转。
+  act(() => {
+    collab!.openEditWorker(workerA);
+  });
+  await act(async () => root.render(<CollabProbe sid={leadA} view="collab-edit" />));
+  act(() => { collab!.updateEditDraft({ label: 'alpha-v2' }); });
+  await act(async () => root.render(<CollabProbe sid={leadA} view="collab-edit" />));
+
+  let inFlightEdit!: Promise<void>;
+  act(() => { inFlightEdit = collab!.submitEditWorker(); });
+
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab" />));
+  const workerB = collab!.team.workers[0]!;
+  act(() => { collab!.openEditWorker(workerB); });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab-edit" />));
+  act(() => { collab!.updateEditDraft({ label: 'beta-draft' }); });
+  await act(async () => root.render(<CollabProbe sid={leadB} view="collab-edit" />));
+  setSheetView.mockClear();
+
+  await act(async () => {
+    resolveLeadAUpdate();
+    await inFlightEdit;
+  });
+  expect(collab!.editDraft?.label).toBe('beta-draft');
+  expect(setSheetView).not.toHaveBeenCalledWith('collab');
 });

@@ -14,6 +14,7 @@ import {
   orcaWorkerFormFromPrefs,
   readOrcaCollabEntryStatus,
   rememberOrcaStartFailure,
+  resolveOrcaDispatchSnapshotBeforeMs,
   narrowOrcaWorkerProvider,
   orcaWorkerProvidersForLead,
   parseOrcaExecutionDevices,
@@ -488,6 +489,37 @@ describe('mobile Orca collaboration mutations', () => {
 
     await dispatchOrcaWorkerTask(maker, 'lead-1', 'worker-s1', '  Run E2E suite  ', 4200);
     expect(maker.orca.dispatchUiAssignment).toHaveBeenCalledWith('lead-1', 'worker-s1', 'Run E2E suite', 4200, false);
+
+    // 派单快照时间必须覆盖 Lead 最近讨论（不超过 8 条窗口起点）且连续派单不撞宿主机去重键。
+    const recentMsgs = Array.from({ length: 10 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      createdAt: new Date(10_000 + idx * 1_000).toISOString(),
+    }));
+    const firstSnap = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: recentMsgs,
+      nowMs: 50_000,
+    });
+    // 10 条消息取倒数 8 条起点（index 2 = 12_000），早于提交时刻 50_000，确保 read_lead_history(from_ms, asc) 读到上文。
+    expect(firstSnap).toBe(12_000);
+    // 同一 Worker 连续派单（无新消息）避开已用键，向更早退 1ms，仍覆盖同一讨论窗口。
+    const secondSnap = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: recentMsgs,
+      usedSnapshotMs: new Set([firstSnap]),
+      nowMs: 55_000,
+    });
+    expect(secondSnap).toBe(11_999);
+    // 无已加载消息时回退到 session 最近活动时间戳。
+    const sessionFallback = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: [],
+      session: {
+        userSendAt: new Date(20_000).toISOString(),
+        lastActivityAt: new Date(25_000).toISOString(),
+        updatedAt: new Date(25_000).toISOString(),
+        createdAt: new Date(10_000).toISOString(),
+      },
+      nowMs: 30_000,
+    });
+    expect(sessionFallback).toBe(20_000);
 
     // 置闲超时回查：列表已是 idle 即确认成功，不重试写操作。
     const idleTimeoutMaker = fakeMaker({

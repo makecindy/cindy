@@ -37,6 +37,7 @@ import {
   orcaWorkerDisplayName,
   orcaWorkerStatusLabel,
   readOrcaCollabEntryStatus,
+  resolveOrcaDispatchSnapshotBeforeMs,
   updateOrcaWorker,
   type OrcaCollabEntryStatus,
   type OrcaTeamWorker,
@@ -1321,6 +1322,20 @@ export function useSessionOrcaCollab(params: {
   makerRef.current = maker;
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const selectedWorkerIdRef = useRef(selectedWorkerId);
+  selectedWorkerIdRef.current = selectedWorkerId;
+  // 设备或会话切换时递增，避免旧请求的异步回包覆写新会话的草稿、错误或面板跳转。
+  const sessionGenerationRef = useRef(0);
+  // 同一次派单超时/失败后保留稳定的 snapshotBeforeMs，供重试命中宿主机 runAssignmentOnce 去重。
+  const pendingDispatchAttemptRef = useRef<{
+    deviceId: string | null;
+    leadSessionId: string;
+    workerSessionId: string;
+    task: string;
+    snapshotBeforeMs: number;
+  } | null>(null);
+  // 记录同一 Lead->Worker 已用过的 snapshotBeforeMs，防止连续派发不同任务撞上宿主机去重键。
+  const usedDispatchSnapshotMsRef = useRef<Map<string, Set<number>>>(new Map());
 
   const selectedWorker = useMemo(
     () => (selectedWorkerId ? team.workers.find((worker) => worker.workerId === selectedWorkerId) ?? null : null),
@@ -1342,8 +1357,10 @@ export function useSessionOrcaCollab(params: {
     }
   }, [selectedWorker, setSheetView, sheetView]);
 
-  // 换任务:错误与入口状态都属于上一个任务,整体复位。
+  // 换任务:错误与入口状态都属于上一个任务,整体复位并推进代次。
   useEffect(() => {
+    sessionGenerationRef.current += 1;
+    pendingDispatchAttemptRef.current = null;
     setEntryStatus('loading');
     setError(null);
     setBusy(false);
@@ -1399,6 +1416,7 @@ export function useSessionOrcaCollab(params: {
 
   const submitEnable = useCallback(async () => {
     if (!eligible || !isOrcaCollabEligible(sessionRef.current) || !deviceId || !formValid || busy) return;
+    const gen = sessionGenerationRef.current;
     setBusy(true);
     setError(null);
     try {
@@ -1406,40 +1424,48 @@ export function useSessionOrcaCollab(params: {
       await enableOrcaTeam(makerRef.current, sessionId, buildOrcaEnableOptions(submitted, submitted.initialTask));
       rememberWorkerForm(submitted);
       remoteSessionStore.applySessionPatch(deviceId, sessionId, { orcaRole: 'lead' });
+      if (sessionGenerationRef.current !== gen) return;
       setSheetView('collab');
       void refreshTeam();
     } catch (err) {
+      if (sessionGenerationRef.current !== gen) return;
       setError(describeOrcaError(err, 'session.collab.errors.startFailed'));
     } finally {
-      setBusy(false);
+      if (sessionGenerationRef.current === gen) setBusy(false);
     }
   }, [busy, deviceId, eligible, form, formValid, refreshTeam, rememberWorkerForm, sessionId, setSheetView]);
 
   const submitCreate = useCallback(async () => {
     if (!eligible || !isOrcaCollabEligible(sessionRef.current) || !formValid || busy) return;
+    const gen = sessionGenerationRef.current;
     setBusy(true);
     setError(null);
     try {
       const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null);
       await createOrcaWorker(makerRef.current, sessionId, submitted, team.workers);
       rememberWorkerForm(submitted);
+      if (sessionGenerationRef.current !== gen) return;
       setSheetView('collab');
       void refreshTeam();
     } catch (err) {
+      if (sessionGenerationRef.current !== gen) return;
       setError(describeOrcaError(err, 'session.collab.errors.createFailed'));
     } finally {
-      setBusy(false);
+      if (sessionGenerationRef.current === gen) setBusy(false);
     }
   }, [busy, eligible, form, formValid, refreshTeam, rememberWorkerForm, sessionId, setSheetView, team.workers]);
 
   const runTeamAction = useCallback(async (action: () => Promise<unknown>, fallbackKey: string) => {
+    const gen = sessionGenerationRef.current;
     setBusy(true);
     setError(null);
     try {
       await action();
+      if (sessionGenerationRef.current !== gen) return false;
       void refreshTeam();
       return true;
     } catch (err) {
+      if (sessionGenerationRef.current !== gen) return false;
       // 超时不当作失败:主机可能仍在执行(结束协同会逐个关闭 Worker)。只读回查团队,提示以列表为准。
       setError(describeOrcaError(
         isOrcaAmbiguousTimeout(err) ? new Error('[ORCA_ACTION_UNCONFIRMED] timed out') : err,
@@ -1448,7 +1474,7 @@ export function useSessionOrcaCollab(params: {
       void refreshTeam();
       return false;
     } finally {
-      setBusy(false);
+      if (sessionGenerationRef.current === gen) setBusy(false);
     }
   }, [refreshTeam]);
 
@@ -1510,6 +1536,7 @@ export function useSessionOrcaCollab(params: {
           text: i18n.t('session.collab.archiveConfirm'),
           style: 'destructive',
           onPress: () => {
+            const gen = sessionGenerationRef.current;
             setError(null);
             if (selectedWorkerId === worker.workerId) {
               setSelectedWorkerId(null);
@@ -1517,7 +1544,9 @@ export function useSessionOrcaCollab(params: {
             }
             void runWorkerArchive(sessionId, worker, { dropWorker: dropTeamWorker, refresh: refreshTeam })
               .then((err) => {
-                if (err) setError(describeOrcaError(err, 'session.collab.errors.archiveFailed'));
+                if (err && sessionGenerationRef.current === gen) {
+                  setError(describeOrcaError(err, 'session.collab.errors.archiveFailed'));
+                }
               });
           },
         },
@@ -1540,20 +1569,70 @@ export function useSessionOrcaCollab(params: {
     if (!eligible) return;
     setError(null);
     setSelectedWorkerId(worker.workerId);
+    pendingDispatchAttemptRef.current = null;
     setDispatchTask('');
     setSheetView('collab-dispatch');
   }, [eligible, setSheetView]);
 
   const submitDispatchWorker = useCallback(async () => {
-    if (!eligible || !selectedWorker || !dispatchTask.trim() || busy) return;
+    const trimmedTask = dispatchTask.trim();
+    if (!eligible || !selectedWorker || !trimmedTask || busy) return;
+    const workerSessionId = selectedWorker.sessionId;
+    const attempt = pendingDispatchAttemptRef.current;
+    let snapshotBeforeMs: number;
+    if (
+      attempt
+      && attempt.deviceId === deviceId
+      && attempt.leadSessionId === sessionId
+      && attempt.workerSessionId === workerSessionId
+      && attempt.task === trimmedTask
+    ) {
+      snapshotBeforeMs = attempt.snapshotBeforeMs;
+    } else {
+      const bucketKey = `${deviceId ?? ''}::${sessionId}::${workerSessionId}`;
+      let used = usedDispatchSnapshotMsRef.current.get(bucketKey);
+      if (!used) {
+        used = new Set<number>();
+        usedDispatchSnapshotMsRef.current.set(bucketKey, used);
+      }
+      snapshotBeforeMs = resolveOrcaDispatchSnapshotBeforeMs({
+        messages: remoteSessionStore.getMessages(sessionId),
+        session: sessionRef.current,
+        usedSnapshotMs: used,
+      });
+      used.add(snapshotBeforeMs);
+      pendingDispatchAttemptRef.current = {
+        deviceId,
+        leadSessionId: sessionId,
+        workerSessionId,
+        task: trimmedTask,
+        snapshotBeforeMs,
+      };
+    }
     const ok = await runTeamAction(
-      () => dispatchOrcaWorkerTask(makerRef.current, sessionId, selectedWorker.sessionId, dispatchTask),
+      async () => {
+        try {
+          await dispatchOrcaWorkerTask(makerRef.current, sessionId, workerSessionId, trimmedTask, snapshotBeforeMs);
+        } catch (err) {
+          // 只有结果未确认的超时/断链保留同一 snapshotBeforeMs 供重试命中宿主机去重；
+          // 宿主机明确拒绝时清除待重试键，避免被宿主机 runAssignmentOnce 永久复用旧 rejected promise。
+          const unconfirmed = isOrcaAmbiguousTimeout(err)
+            || (err instanceof Error && err.message.includes('[ORCA_ACTION_UNCONFIRMED]'));
+          if (!unconfirmed && pendingDispatchAttemptRef.current?.snapshotBeforeMs === snapshotBeforeMs) {
+            pendingDispatchAttemptRef.current = null;
+          }
+          throw err;
+        }
+      },
       'session.collab.errors.dispatchFailed',
     );
     if (!ok) return;
+    if (pendingDispatchAttemptRef.current?.snapshotBeforeMs === snapshotBeforeMs) {
+      pendingDispatchAttemptRef.current = null;
+    }
     setDispatchTask('');
     setSheetView('collab');
-  }, [busy, dispatchTask, eligible, runTeamAction, selectedWorker, sessionId, setSheetView]);
+  }, [busy, deviceId, dispatchTask, eligible, runTeamAction, selectedWorker, sessionId, setSheetView]);
 
   const openEditWorker = useCallback((worker: OrcaTeamWorker) => {
     if (!eligible || !canUpdateWorker) return;
@@ -1616,10 +1695,10 @@ export function useSessionOrcaCollab(params: {
       () => idleOrcaWorker(makerRef.current, sessionId, worker.workerId),
       'session.collab.errors.idleFailed',
     );
-    if (ok && selectedWorkerId === worker.workerId) {
+    if (ok && selectedWorkerIdRef.current === worker.workerId) {
       setSheetView('collab');
     }
-  }, [eligible, runTeamAction, selectedWorkerId, sessionId, setSheetView]);
+  }, [eligible, runTeamAction, sessionId, setSheetView]);
 
   const confirmIdleWorker = useCallback((worker: OrcaTeamWorker) => {
     if (!eligible || worker.status === 'idle' || busy) return;

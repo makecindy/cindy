@@ -570,20 +570,82 @@ export async function updateOrcaWorker(
 }
 
 /**
+ * 为 UI 追加派单计算能覆盖 Lead 最近讨论上下文的 `snapshotBeforeMs` 边界，同时避开已用去重键。
+ *
+ * 桌面端 `maker:worker:dispatch-ui-assignment` 会把 `snapshotBeforeMs` 同时用于：
+ * 1) 提示本机 Worker 调用 `read_lead_history(from_ms=snapshot_before_ms, order="asc", limit=8)`；
+ * 2) `runAssignmentOnce([leadSessionId, workerSessionId, snapshotBeforeMs])` 的去重键。
+ * 因此不能直接传 `Date.now()`（所有历史讨论都在提交之前，Worker 按 `order="asc"` 会读到空），
+ * 也不能固定传 `0`（第二次给同一 Worker 派单会撞去重键被静默跳过）。
+ */
+export function resolveOrcaDispatchSnapshotBeforeMs(params: {
+  messages?: readonly { role: string; createdAt?: string | null }[];
+  session?: Pick<RemoteSession, 'userSendAt' | 'lastActivityAt' | 'updatedAt' | 'createdAt'> | null;
+  usedSnapshotMs?: ReadonlySet<number>;
+  nowMs?: number;
+  recentLimit?: number;
+}): number {
+  const nowMs = Math.max(0, Math.floor(params.nowMs ?? Date.now()));
+  const recentLimit = Math.max(1, params.recentLimit ?? 8);
+  const parseMs = (value?: string | null): number | null => {
+    if (!value) return null;
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) && ms >= 0 ? Math.floor(ms) : null;
+  };
+
+  // 取 Lead 最近至多 recentLimit 条 user/assistant 对话中最早的一条时间戳，
+  // 使 Worker 用 from_ms=snapshot_before_ms, order="asc", limit=8 恰好拉到最近讨论窗口。
+  const historyTimestamps: number[] = [];
+  for (const msg of params.messages ?? []) {
+    if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+    const ms = parseMs(msg.createdAt);
+    if (ms !== null) historyTimestamps.push(ms);
+  }
+  historyTimestamps.sort((a, b) => a - b);
+
+  let baseMs: number | null = null;
+  if (historyTimestamps.length > 0) {
+    const windowStartIndex = Math.max(0, historyTimestamps.length - recentLimit);
+    baseMs = historyTimestamps[windowStartIndex];
+  } else if (params.session) {
+    baseMs = parseMs(params.session.userSendAt)
+      ?? parseMs(params.session.lastActivityAt)
+      ?? parseMs(params.session.updatedAt)
+      ?? parseMs(params.session.createdAt);
+  }
+
+  // 保证边界不晚于提交时刻，避免本地时钟超前或同毫秒边界漏掉刚落库的讨论。
+  let candidate = baseMs !== null ? Math.min(baseMs, Math.max(0, nowMs - 1)) : Math.max(0, nowMs - 1);
+  candidate = Math.max(0, Math.floor(candidate));
+
+  // 避开同一 Worker 先前已用过的去重键：优先向更早退 1ms（仍覆盖同一讨论窗口）。
+  const used = params.usedSnapshotMs;
+  if (used && used.has(candidate)) {
+    while (candidate > 0 && used.has(candidate)) candidate -= 1;
+    while (used.has(candidate)) candidate += 1;
+  }
+  return candidate;
+}
+
+/**
  * 由 Lead 直接向指定 Worker 派发任务(UI 派单，不唤醒 Lead，不消耗 Lead token，完成后自动回报 Lead)。
- * 写操作绝不自动重试，超时抛 ORCA_ACTION_UNCONFIRMED 提示以列表为准。
+ * 写操作绝不自动重试，超时抛 ORCA_ACTION_UNCONFIRMED 提示以列表为准；
+ * 调用方在结果未确认前重发同一次派单时应复用同一 `snapshotBeforeMs` 以命中宿主机去重。
  */
 export async function dispatchOrcaWorkerTask(
   maker: MobileMakerTransport,
   leadSessionId: string,
   workerSessionId: string,
   task: string,
-  nowMs = Date.now(),
+  snapshotBeforeMs: number,
 ): Promise<void> {
   const trimmed = task.trim();
   if (!trimmed) throw new Error('[INVALID_PARAMS] task required');
+  if (!Number.isFinite(snapshotBeforeMs) || snapshotBeforeMs < 0) {
+    throw new Error('[INVALID_PARAMS] snapshotBeforeMs must be a non-negative number');
+  }
   try {
-    await maker.orca.dispatchUiAssignment(leadSessionId, workerSessionId, trimmed, nowMs, false);
+    await maker.orca.dispatchUiAssignment(leadSessionId, workerSessionId, trimmed, snapshotBeforeMs, false);
   } catch (error) {
     if (!isAmbiguousTimeout(error)) throw error;
     throw new Error('[ORCA_ACTION_UNCONFIRMED] worker dispatch timed out and could not be confirmed');
