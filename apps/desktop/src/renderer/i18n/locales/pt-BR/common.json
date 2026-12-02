@@ -1770,7 +1770,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Mecanismo de plugin"
     },
     "usage": {
       "recordedSpend": "Gasto registrado {{amount}}",
@@ -1846,7 +1847,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Mecanismo de plugin"
       },
       "dailyAverage": "Média diária",
       "paid": "Pago",

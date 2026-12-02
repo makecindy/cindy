@@ -165,7 +165,7 @@ export function UsageHistorySection(): React.JSX.Element {
   // 完整历史按 token 排序建立所有模型的配色，不截断前五名，也不随日期筛选重排。
   // 表格与柱图共用此顺序；history.models 的金额排序不适用于这里。
   const colorOrder = useMemo(
-    () => buildModelRows(history).map((m) => usageModelKey(m.agentKind, m.model)),
+    () => buildModelRows(history).map((m) => usageModelKey(m.agentKind, m.model, m.providerId)),
     [history],
   );
 

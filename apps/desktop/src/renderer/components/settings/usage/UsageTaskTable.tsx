@@ -51,6 +51,7 @@ export interface UsageTaskRow {
   sessionId: string;
   title: string;
   model: string;
+  modelLabel?: string;
   providerId: string | null;
   contextTokens: number;
   contextWindow: number;
@@ -211,7 +212,7 @@ export function UsageTaskTable({
                 </span>
               </td>
               <td className={cn(TD_CLASS, 'text-[var(--text-tertiary)]')}>
-                {row.model ? formatModelShort(row.model) : UNKNOWN_VALUE}
+                {row.modelLabel ?? (row.model ? formatModelShort(row.model) : UNKNOWN_VALUE)}
               </td>
               <td className={cn(TD_CLASS, 'text-[var(--text-tertiary)]')}>
                 {providerName ?? UNKNOWN_VALUE}

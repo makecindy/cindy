@@ -1,3 +1,5 @@
+import { usageEngineKey, type UsagePluginEngine } from '../../../../shared/usagePluginEngine';
+import { usageModelKey } from '../../new-chat/usagePalette';
 /**
  * usageHistoryStats — 用量历史页的纯聚合函数 (无 DOM / 无 IPC 依赖, 便于单测)。
  *
@@ -21,7 +23,8 @@ export interface UsageDay {
 
 export type UsageHistoryRange = 'all' | '30d' | '7d' | 'today' | `day:${string}`;
 
-export interface ModelTokenRow {
+export interface ModelTokenRow extends UsagePluginEngine {
+  modelLabel?: string;
   estimate?: UsageHistoryModel['estimatedMoney'];
   acpMissingPrice?: boolean;
   key: string;
@@ -38,7 +41,7 @@ export interface ModelTokenRow {
   cacheHitRate: number | null;
 }
 
-export interface AgentTokenRow {
+export interface AgentTokenRow extends UsagePluginEngine {
   agentKind: UsageAgentKind;
   tokens: number;
   todayTokens: number;
@@ -119,7 +122,7 @@ export function filterUsageHistoryPayload(
   for (const row of payload.modelDaily) {
     if (!isUsageDayInRange(row.day, payload.todayKey, range) ||
         (row.tokens <= 0 && row.agentKind !== 'acp')) continue;
-    const key = `${row.agentKind}\u0000${row.model}`;
+    const key = usageModelKey(row.agentKind, row.model, row.providerId);
     const existing = modelByKey.get(key);
     const componentTotal =
       (row.inputTokens ?? 0) +
@@ -147,6 +150,9 @@ export function filterUsageHistoryPayload(
     modelByKey.set(key, {
       agentKind: row.agentKind,
       model: row.model,
+      ...(row.modelLabel && { modelLabel: row.modelLabel }),
+      ...(row.providerId && { providerId: row.providerId }),
+      ...(row.engineName && { engineName: row.engineName }),
       money: row.money,
       ...(row.agentKind === 'acp' ? { acpMissingPrice: row.acpMissingPrice || !row.acpHasEstimate } : {}),
       estimatedMoney:
@@ -245,22 +251,14 @@ export function computeTokenStreak(
   return { current, longest };
 }
 
-/**
- * 近 30 天按模型, 按 token 降序。
- *
- * **必须按 (agentKind, 展示模型名) 再合并一次**: main 侧按原始 model 聚合, 而同一个模型的
- * API 与订阅两个计费维度带着 `#billing=api` / `#billing=subscription` 后缀分行
- * (`main/usage/usageHistory.ts` 的 byKey), 暴露到 payload 时后缀已被 displayModelName 剥掉。
- * 直接用展示名建 key 会渲染出两行看不出区别的同名模型、产生重复 React key,
- * 并让「用到的模型」数与 Agent 表的模型数多算。token 排行不区分计费维度。
- */
+/** Merge already-normalized models across billing rows and cached snapshots. */
 export function buildModelRows(payload: UsageHistoryPayload | null): ModelTokenRow[] {
   if (!payload) return [];
   const merged = new Map<string, ModelTokenRow>();
   for (const model of payload.models) {
     const tokens = modelTokenTotal(model);
     if (tokens <= 0 && model.agentKind !== 'acp') continue;
-    const key = `${model.agentKind} ${model.model}`;
+    const key = usageModelKey(model.agentKind, model.model, model.providerId);
     const existing = merged.get(key);
     if (existing) {
       existing.tokens += tokens;
@@ -275,6 +273,9 @@ export function buildModelRows(payload: UsageHistoryPayload | null): ModelTokenR
       ...(model.agentKind === 'acp' ? { estimate: model.estimatedMoney, acpMissingPrice: model.acpMissingPrice || !model.estimatedMoney } : {}),
       agentKind: model.agentKind,
       model: model.model,
+      ...(model.modelLabel && { modelLabel: model.modelLabel }),
+      ...(model.providerId && { providerId: model.providerId }),
+      ...(model.engineName && { engineName: model.engineName }),
       tokens,
       inputTokens: model.inputTokens,
       outputTokens: model.outputTokens,
@@ -298,10 +299,11 @@ export function buildModelRows(payload: UsageHistoryPayload | null): ModelTokenR
 export function buildAgentRows(payload: UsageHistoryPayload | null): AgentTokenRow[] {
   if (!payload) return [];
 
-  const todayByAgent = new Map<UsageAgentKind, number>();
+  const todayByAgent = new Map<string, number>();
   for (const row of payload.modelDaily) {
     if (row.day !== payload.todayKey || row.tokens <= 0) continue;
-    todayByAgent.set(row.agentKind, (todayByAgent.get(row.agentKind) ?? 0) + row.tokens);
+    const key = usageEngineKey(row.agentKind, row.providerId);
+    todayByAgent.set(key, (todayByAgent.get(key) ?? 0) + row.tokens);
   }
 
   interface AgentAcc extends AgentTokenRow {
@@ -309,17 +311,18 @@ export function buildAgentRows(payload: UsageHistoryPayload | null): AgentTokenR
     cacheReadTokens: number;
     cacheCreateTokens: number;
   }
-  const byAgent = new Map<UsageAgentKind, AgentAcc>();
+  const byAgent = new Map<string, AgentAcc>();
   // 走合并后的模型行 —— 同一模型的 api / subscription 两个计费维度已并成一行,
   // 否则 modelCount 会把同一个模型数成两个 (见 buildModelRows 的注释)。
   for (const model of buildModelRows(payload)) {
     if (model.agentKind === 'auxiliary') continue;
     const tokens = model.tokens;
     if (tokens <= 0) continue;
-    const acc = byAgent.get(model.agentKind) ?? {
+    const key = usageEngineKey(model.agentKind, model.providerId);
+    const acc: AgentAcc = byAgent.get(key) ?? {
       agentKind: model.agentKind,
       tokens: 0,
-      todayTokens: todayByAgent.get(model.agentKind) ?? 0,
+      todayTokens: todayByAgent.get(key) ?? 0,
       share: 0,
       cacheHitRate: null,
       modelCount: 0,
@@ -332,13 +335,17 @@ export function buildAgentRows(payload: UsageHistoryPayload | null): AgentTokenR
     acc.inputTokens += model.inputTokens;
     acc.cacheReadTokens += model.cacheReadTokens;
     acc.cacheCreateTokens += model.cacheCreateTokens;
-    byAgent.set(model.agentKind, acc);
+    if (model.providerId) acc.providerId = model.providerId;
+    if (model.engineName) acc.engineName = model.engineName;
+    byAgent.set(key, acc);
   }
 
   const rows = [...byAgent.values()].sort((a, b) => b.tokens - a.tokens);
   const total = rows.reduce((sum, row) => sum + row.tokens, 0);
   return rows.map((row) => ({
     agentKind: row.agentKind,
+    ...(row.providerId && { providerId: row.providerId }),
+    ...(row.engineName && { engineName: row.engineName }),
     tokens: row.tokens,
     todayTokens: row.todayTokens,
     share: total > 0 ? row.tokens / total : 0,

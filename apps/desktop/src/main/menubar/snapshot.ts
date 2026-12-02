@@ -1,3 +1,4 @@
+import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 /**
  * Builds the menu bar view model from normalized usage inputs.
  *
@@ -171,6 +172,7 @@ export interface MenubarTaskInput {
   title: string;
   harness: MenubarHarness;
   logoSvg?: string;
+  engineName?: string;
   model: string;
   tokensToday: number;
   valueToday: number;
@@ -1236,11 +1238,11 @@ class Builder {
     return {
       summary: count ? summary : '',
       tasks: sorted.map((task) => {
-        const metaParts = [task.model, this.tokens(task.tokensToday)];
+        const metaParts = [task.harness === 'acp' ? this.harnessName(task.harness, task.engineName) : '', task.model, this.tokens(task.tokensToday)];
         if (task.contextPercent !== null) metaParts.push(this.t('tasks.context', { n: Math.round(task.contextPercent) }));
         return {
           sessionId: task.sessionId,
-          title: this.input.settings.privacy ? this.t('tasks.private', { harness: this.harnessName(task.harness) }) : task.title,
+          title: this.input.settings.privacy ? this.t('tasks.private', { harness: this.harnessName(task.harness, task.engineName) }) : task.title,
           harness: task.harness,
           logoSvg: task.logoSvg ?? (isAntigravityProviderId(task.providerId) ? ANTIGRAVITY_LOGO : this.input.harnessLogos[task.harness]),
           value: task.valueToday,
@@ -1254,8 +1256,10 @@ class Builder {
     };
   }
 
-  private harnessName(harness: MenubarHarness): string {
-    if (harness === 'acp') return 'ACP';
+  private harnessName(harness: MenubarHarness, engineName?: string): string {
+    if (harness === 'acp') {
+      return engineName || this.t('harness.acp');
+    }
     return this.t(`harness.${harness}`);
   }
 
@@ -1423,16 +1427,22 @@ export function isLowOnEverything(input: MenubarBuildInput): boolean {
  * Merges per-harness model rows into the menu's top models list: the leaders by money and by
  * tokens, so the panel can rank either metric without losing a model that leads only one.
  */
-export function topModels(rows: readonly MenubarModelUsage[], limit = 8): MenubarModelUsage[] {
+export interface MenubarModelUsageInput extends MenubarModelUsage {
+  modelKey?: string;
+  providerId?: string;
+}
+
+export function topModels(rows: readonly MenubarModelUsageInput[], limit = 8): MenubarModelUsage[] {
   const merged = new Map<string, MenubarModelUsage>();
   for (const row of rows) {
-    const key = `${row.harness}:${row.name}`;
+    const key = JSON.stringify([usageEngineKey(row.harness, row.providerId), row.modelKey ?? row.name]);
     const existing = merged.get(key);
     if (existing) {
       existing.money += row.money;
       existing.tokens += row.tokens;
     } else {
-      merged.set(key, { ...row });
+      const { modelKey: _modelKey, providerId: _providerId, ...display } = row;
+      merged.set(key, display);
     }
   }
   const used = [...merged.values()].filter((row) => row.money > 0 || row.tokens > 0);

@@ -1714,7 +1714,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "플러그인 엔진"
     },
     "usage": {
       "recordedSpend": "기록된 지출 {{amount}}",
@@ -1785,7 +1786,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "플러그인 엔진"
       },
       "dailyAverage": "하루 평균",
       "paid": "실제 결제",

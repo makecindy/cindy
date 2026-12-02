@@ -105,6 +105,15 @@ struct MBModelUsage: Decodable, Equatable {
   let harness: String
   let money: Double
   let tokens: Double
+  let engineName: String?
+
+  init(name: String, harness: String, money: Double, tokens: Double, engineName: String? = nil) {
+    self.name = name
+    self.harness = harness
+    self.money = money
+    self.tokens = tokens
+    self.engineName = engineName
+  }
 }
 
 extension MBModelUsage {
@@ -136,6 +145,14 @@ struct MBDaily: Decodable, Equatable {
   let money: [Double]
   let paid: Double
   let tokens: [Double]
+  let acpEstimate: Double?
+  let acpMissingPrice: Bool?
+
+  func usage(at index: Int, money showMoney: Bool) -> Double {
+    if showMoney && index == 4 { return acpEstimate ?? 0 }
+    let values = showMoney ? money : tokens
+    return values.indices.contains(index) ? values[index] : 0
+  }
 }
 
 struct MBScopeData: Decodable, Equatable {
@@ -317,6 +334,7 @@ enum Palette {
   static var claude2: Color { shared("claude2", Color(nsColor: hex(0xE8A184))) }
   static var claude3: Color { shared("claude3", Color(nsColor: hex(0xF2C9B6))) }
   static var codex: Color { shared("codex", Color(nsColor: hex(0x7A9DFF))) }
+  static var acp: Color { dynamic(hex(0x7C3AED), hex(0xA78BFA)) }
   static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
 
   static func named(_ name: String?) -> Color {
@@ -331,6 +349,7 @@ enum Palette {
     case "claude3": return claude3
     case "codex": return codex
     case "pi": return pi
+    case "acp": return acp
     default: return ink
     }
   }
@@ -2924,6 +2943,7 @@ struct UsagePoint: Identifiable {
 
 /// Harness stacking order, bottom to top: Codex, Claude Code, Pi.
 let harnessOrder: [(index: Int, key: String)] = [(1, "codex"), (0, "claude-code"), (2, "pi")]
+let usageMoneyOrder = harnessOrder + [(index: 4, key: "acp")]
 
 struct UsageChart: View {
   let days: [String]
@@ -2937,18 +2957,19 @@ struct UsageChart: View {
     let count = min(days.count, daily.count)
     let dates = days.suffix(count).map(Fmt.day)
     let rows = Array(daily.suffix(count))
-    let points = harnessOrder.flatMap { harness in
+    let chartOrder = money ? usageMoneyOrder : usageMoneyOrder + [(index: 3, key: "auxiliary")]
+    let points = chartOrder.flatMap { harness in
       (0..<count).map { i in
         UsagePoint(
           id: "\(harness.key)-\(i)",
           date: dates[i],
           harness: harness.key,
-          value: money ? rows[i].money[harness.index] : rows[i].tokens[harness.index]
+          value: rows[i].usage(at: harness.index, money: money)
         )
       }
     }
     let totals = (0..<count).map { i in
-      money ? rows[i].money.reduce(0, +) : rows[i].tokens.reduce(0, +)
+      chartOrder.reduce(0) { $0 + rows[i].usage(at: $1.index, money: money) }
     }
     let maxTotal = max(totals.max() ?? 0, 0.0001) * 1.08
     Chart {
@@ -2984,6 +3005,8 @@ struct UsageChart: View {
       "codex": gradient(Palette.codex),
       "claude-code": gradient(Palette.claude),
       "pi": gradient(Palette.pi),
+      "acp": gradient(Palette.acp),
+      "auxiliary": gradient(Palette.ink3),
     ])
     .chartLegend(.hidden)
     .chartYAxis(.hidden)
@@ -3366,12 +3389,12 @@ struct UsagePage: View {
       if let selection, selection < daily.count {
         let row = daily[selection]
         let date = Fmt.day(days[selection])
-        bigNumber(Fmt.money(row.money.reduce(0, +)))
+        bigNumber(Fmt.money(usageMoneyOrder.reduce(0) { $0 + row.usage(at: $1.index, money: true) }))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
-        let present = harnessOrder.filter { row.money[$0.index] > 0 }
+        let present = usageMoneyOrder.filter { row.usage(at: $0.index, money: true) > 0 }
         caption(present.isEmpty
           ? store.s("noUsage")
-          : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.money[$0.index]))" }.joined(separator: " · "))
+          : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.usage(at: $0.index, money: true)))" }.joined(separator: " · "))
       } else {
         bigNumber(Fmt.money(total))
         caption(store.s("wideCaptionMoney", ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
@@ -3411,21 +3434,22 @@ struct UsagePage: View {
   }
 
   private func harnessTotals(_ daily: [MBDaily]) -> [Double] {
-    var totals = [0.0, 0.0, 0.0]
+    var totals = [0.0, 0.0, 0.0, 0.0, 0.0]
     for day in daily {
-      for j in 0..<3 { totals[j] += day.money[j] }
+      for harness in usageMoneyOrder { totals[harness.index] += day.usage(at: harness.index, money: true) }
     }
     return totals
   }
 
-  /// One thin bar and three columns: name and share above, amount below.
+  /// One thin bar with the value and share of each harness.
   @ViewBuilder
   private func harnessSplit(byHarness: [Double], total: Double) -> some View {
+    let order = byHarness[4] > 0 ? usageMoneyOrder : harnessOrder
     VStack(alignment: .leading, spacing: 8) {
-      HarnessBar(values: harnessOrder.map { ($0.key, byHarness[$0.index]) })
+      HarnessBar(values: order.map { ($0.key, byHarness[$0.index]) })
         .frame(height: 4)
       HStack(alignment: .top, spacing: 0) {
-        ForEach(Array(harnessOrder.enumerated()), id: \.element.index) { position, harness in
+        ForEach(Array(order.enumerated()), id: \.element.index) { position, harness in
           if position > 0 { Spacer(minLength: 10) }
           VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 5) {
@@ -3441,7 +3465,7 @@ struct UsagePage: View {
               .padding(.leading, 11)
           }
           .monospacedDigit()
-          .fixedSize()
+          .fixedSize(horizontal: order.count == 3, vertical: true)
         }
       }
     }
@@ -3473,7 +3497,15 @@ struct UsagePage: View {
       ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
         HStack(spacing: 8) {
           Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
-          Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+          HStack(spacing: 4) {
+            Text(model.name)
+            if model.harness == "acp" {
+              Text(model.engineName ?? store.s("harness.acp")).foregroundStyle(Palette.ink3)
+            }
+          }
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .frame(maxWidth: .infinity, alignment: .leading)
           Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
         }
         .font(.system(size: 12))

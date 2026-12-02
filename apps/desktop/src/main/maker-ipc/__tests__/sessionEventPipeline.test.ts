@@ -2460,6 +2460,41 @@ describe('usage through the production event pipeline', () => {
   // #12433 (unit): ACP completes without a built-in engine source, but its
   // report must reach the model ledger once and refresh consumers after the write.
   // A device-hosted engine has no persisted Session on the execution device.
+  // Unit, enterprise capture: the actual ACP receipt enters the policy sink once
+  // and never on either remote path. Existing ACP tests only checked the personal ledger.
+  it.each(['local', 'device', 'ssh'])('reports a settled ACP turn to enterprise usage only locally (%s)', async location => {
+    const h = harness(undefined, 'acp');
+    if (location === 'device') Object.defineProperty(h.session, 'agentDeviceId', { value: 'device-2' });
+    if (location === 'ssh') Object.defineProperty(h.session, 'remoteHostId', { value: 'remote' });
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    const record = vi.fn();
+    installCompanyUsageCapture(() => record);
+    installExecutionReporting({
+      direct: (id, kind) => id === providerId && kind === 'acp',
+      available: () => true, challenge: () => null, issue: async () => null, redeem: async () => undefined,
+    });
+    try {
+      h.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 3 }));
+      const receipt = event('done', { type: 'acp/prompt_end', usageModel: 'gemini-4-neon-xhigh',
+        usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 3 });
+      h.emit(receipt);
+      h.emit(receipt);
+      await microtasks();
+      if (location === 'local') {
+        expect(record).toHaveBeenCalledExactlyOnceWith([{ model: 'gemini-4-neon-xhigh', input: 100, output: 20, cacheRead: 10, cacheWrite: 0 }]);
+        expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({ providerId }));
+      } else {
+        expect(record).not.toHaveBeenCalled();
+      }
+    } finally {
+      installCompanyUsageCapture(() => undefined);
+      installExecutionReporting(undefined);
+      await h.dispose();
+    }
+  });
+
   it.each([null, 'device-2'])('settles reported ACP tokens and distinguishes zero from missing usage (device: %s)', async (agentDeviceId) => {
     const h = harness(undefined, 'acp');
     Object.defineProperty(h.session, 'agentDeviceId', { value: agentDeviceId });

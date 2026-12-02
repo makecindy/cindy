@@ -24,26 +24,31 @@ export function startCompanyUsage() {
   return capture?.();
 }
 
-const turns = new WeakMap<object, CaptureCompanyUsage>();
+const turns = new WeakMap<object, { record: CaptureCompanyUsage; generation?: number }>();
 export function beginCompanyTurn(
   context: object,
   providerId: string | undefined | null,
   kind: CompanyAgent,
+  generation?: number,
 ) {
-  const record = startCompanyUsage();
-  if (record && (!providerId || execution?.direct(providerId, kind))) turns.set(context, record);
-}
-export function takeCompanyTurn(context: object) {
-  const record = turns.get(context);
   turns.delete(context);
-  return record;
+  const record = startCompanyUsage();
+  if (record && (providerId ? execution?.direct(providerId, kind) : kind !== 'acp')) {
+    turns.set(context, { record, generation });
+  }
+}
+export function takeCompanyTurn(context: object, generation?: number) {
+  const turn = turns.get(context);
+  if (!turn || turn.generation !== generation) return;
+  turns.delete(context);
+  return turn.record;
 }
 
 export interface CompanyExecutionChallenge {
   nonce: string;
   recipient: string;
 }
-type CompanyAgent = 'claude-code' | 'codex' | 'pi';
+type CompanyAgent = 'claude-code' | 'codex' | 'pi' | 'acp';
 interface ExecutionReporting {
   direct(providerId: string, kind: CompanyAgent): boolean;
   available(): boolean;

@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, type Catalog } from '@cindy/model-providers';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { BYOK_PREFIX, LAST_RESORT_TIER, modelCandidates } from '../../shared/usageModelIdentity.js';
 import { decodeAcpLedgerModel, MODEL_FAMILY_RE, normalizeHarness, PLUGIN_SOURCE_RE } from './dimensions.js';
 
 export type Counts = [number, number, number, number];
@@ -121,26 +122,6 @@ const BUILTIN_PUBLIC_MODELS = [
   'voyage/voyage-context-4',
 ] as const;
 
-const VENDOR_ID_PREFIX =
-  /^(?:chatgpt|codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
-
-const TRAILING_VERSION_OR_TIER = /(?:-(?:20\d{6}|\d{4})|:(?:free|thinking|fast|beta|batch|auto))$/i;
-const MODEL_ID_TRANSFORMS = [
-  [/\[\d+[km]\]$/i, ''],
-  [/^x-ai\//i, 'xai/'],
-  [/^(?:global|us|eu|jp|au|ap)\./i, ''],
-  [/^(?:anthropic|meta|amazon|cohere|mistral|deepseek|ai21|twelvelabs|writer)\./i, ''],
-  [/^(?:@cf\/|workers-ai\/(?:@cf\/)?|accounts\/fireworks\/(?:models|routers)\/)/i, ''],
-  [VENDOR_ID_PREFIX, ''],
-  [/-(?:minimal|low|medium|high|xhigh|max|ultra)$/i, ''],
-  [TRAILING_VERSION_OR_TIER, ''],
-  [/-v\d+(?::\d+)?$/i, ''],
-  [/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)\.(\d+)/i, '$1-$2'],
-  [/v(\d+)p(\d+)/i, 'v$1.$2'],
-] as const;
-const LAST_RESORT_TIER = /-(?:fast|ultrafast|spot|thinking)$/i;
-const BYOK_PREFIX = /^byok-[^/]+\//i;
-
 interface PublicCatalogIndex {
   sources: Set<string>;
   models: Map<string, string>;
@@ -255,20 +236,6 @@ function getPublicIndex(officialCatalog: Catalog = BUNDLED_CATALOG): PublicCatal
   }
   catalogIndexCache.set(officialCatalog, index);
   return index;
-}
-
-function* modelCandidates(initial: string[]): Iterable<string> {
-  const limit = 128;
-  const queue = new Set(initial);
-  let visited = 0;
-  for (const candidate of queue) {
-    if (!candidate) continue;
-    if (visited++ >= limit) return;
-    yield candidate;
-    for (const [pattern, replacement] of MODEL_ID_TRANSFORMS) {
-      queue.add(candidate.replace(pattern, replacement));
-    }
-  }
 }
 
 export function publicModel(raw: string, officialCatalog: Catalog = BUNDLED_CATALOG): string {

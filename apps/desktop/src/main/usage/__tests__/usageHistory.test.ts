@@ -353,6 +353,38 @@ describe('getSubscriptionValuePriceFor', () => {
 });
 
 describe('readUsageHistoryWith', () => {
+  // Unit, usage history contract: an API variant and a subscription spelling share a
+  // model row, with each amount retained. Previous tests used different model ids.
+  it('merges Claude wire variants without merging payment and reference value', async () => {
+    const estimate: RegionalMoney = { ...actual(3), kind: 'value-estimate', approximate: true };
+    const result = await readUsageHistoryWith(makeDeps({
+      getModelUsageSince: async () => [
+        modelRow(TODAY, 'claude-code', 'claude-opus-5.5#billing=api', actual(2), { inputTokens: 10 }),
+        modelRow(TODAY, 'claude-code', 'global.anthropic.claude-opus-5-5[1m]#billing=subscription', estimate, { outputTokens: 20 }),
+      ],
+    }), { currency: 'USD' });
+    expect(result.models).toMatchObject([{
+      model: 'claude-opus-5-5', money: { amount: 2 }, estimatedMoney: { amount: 3 },
+      inputTokens: 10, outputTokens: 20,
+    }]);
+    expect(result.modelDaily.map(row => [row.apiMoney.amount, row.subscriptionEstimateMoney.amount])).toEqual([[2, 0], [0, 3]]);
+  });
+
+  // Unit, usage-device-rows-v1: an old row and two engines can all report one model.
+  // The wire sanitizer and history grouping must preserve both named engines and the legacy bucket.
+  it('keeps two named plugin engines distinct from legacy ACP rows after sync', async () => {
+    const row = modelRow(TODAY, 'acp', 'google/gemini-4-neon-xhigh', actual(0), { inputTokens: 10 });
+    const peer = sanitizeUsageDeviceRows({ spendDays: [], modelRows: [
+      row,
+      { ...row, providerId: 'acp-plugin:one:engine', engineName: 'Antigravity' },
+      { ...row, providerId: 'acp-plugin:two:engine', engineName: 'My plugin engine' },
+    ] });
+    const result = await readUsageHistoryWith(makeDeps({ getModelUsageSince: async () => peer!.modelRows }));
+    expect(result.models.map(model => [model.model, model.engineName, model.inputTokens])).toEqual([
+      ['gemini-4-neon', undefined, 10], ['gemini-4-neon', 'Antigravity', 10], ['gemini-4-neon', 'My plugin engine', 10],
+    ]);
+  });
+
   // Unit: an XD account switches from a USD key to a CNY gateway. The historical
   // USD day must reappear unchanged when switching the mixed window back to USD.
   it('selects the only source currency, then the settlement currency in a mixed window', async () => {
@@ -431,7 +463,7 @@ describe('readUsageHistoryWith', () => {
     expect(view.usage.scopes.all.daily).toEqual([expectedDay]);
     const widget = buildUsageWidgetSnapshot(view, Date.now(), () => null, scope.modelSeries)?.usage;
     expect(widget?.daily).toEqual([{ ...expectedDay, models: [amount ?? 0, 2, 0], modelTokens: [11635, 1, 0] }]);
-    expect(widget?.models).toEqual([{ name: usage.model, harness: 'acp' }, { name: 'other-model', harness: 'pi' }]);
+    expect(widget?.models).toEqual([{ name: 'Gemini 4 Hydrogen', harness: 'acp' }, { name: 'other-model', harness: 'pi' }]);
   });
 
   it('keeps media fees in actual totals and model detail without inventing chat tokens', async () => {

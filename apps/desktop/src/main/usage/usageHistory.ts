@@ -1,3 +1,7 @@
+import { BUNDLED_CATALOG, type Catalog } from '@cindy/model-providers';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { createUsageModelResolver, formatModelShort } from '../../shared/usageModelLabel.js';
+import { usageEngineKey, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
 import { setAuxiliaryUsageChangedListener } from './auxiliaryUsage.js';
 import { rebroadcastTodaySpend } from '../usageBroadcaster.js';
 /**
@@ -105,7 +109,8 @@ function usageAgentKind(value: string): UsageHistoryModel['agentKind'] {
     ? value : 'claude-code';
 }
 
-export interface UsageHistoryModel {
+export interface UsageHistoryModel extends UsagePluginEngine {
+  modelLabel?: string;
   acpMissingPrice?: boolean;
   agentKind: 'claude-code' | 'codex' | 'pi' | 'acp' | 'media' | 'auxiliary';
   model: string;
@@ -120,12 +125,12 @@ export interface UsageHistoryModel {
 }
 
 /** 每日 × 模型的一行明细 — 右栏堆叠柱状图的分段数据。 */
-export interface UsageHistoryModelDay {
+export interface UsageHistoryModelDay extends UsagePluginEngine {
+  modelLabel?: string;
   acpHasEstimate?: boolean;
   acpMissingPrice?: boolean;
   requestCount?: number;
   source?: string;
-  providerId?: string;
   day: string;
   agentKind: UsageHistoryModel['agentKind'];
   model: string;
@@ -209,6 +214,7 @@ export interface UsageHistoryTaskDay {
 }
 
 export interface UsageHistoryTask {
+  modelLabel?: string;
   taskKey: string;
   /** LOCAL_TASK_DEVICE 或其它电脑的 deviceId。 */
   deviceId: string;
@@ -249,6 +255,7 @@ export function combineUsageDeviceRows(sources: readonly UsageDeviceRows[]): Usa
         continue;
       }
       if (row.acpMissingPrice) existing.acpMissingPrice = true;
+      if (row.engineName && !existing.engineName) existing.engineName = row.engineName;
       existing.money =
         addCompatibleRegionalMoney([existing.money, row.money], row.money.currency) ?? existing.money;
       if (row.requestCount !== undefined) existing.requestCount = (existing.requestCount ?? 0) + row.requestCount;
@@ -354,6 +361,7 @@ export function computeAnomaly(
 
 /** 测试注入用的数据读取依赖。 */
 export interface UsageHistoryDeps {
+  getUsageCatalog?: () => Catalog;
   getAllSpendDays(): Promise<Array<{ day: string; monies: RegionalMoney[] }>>;
   getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]>;
   /** 每日 × 任务用量;缺省(旧测试替身)视为没有任务数据。 */
@@ -395,6 +403,7 @@ function tagTaskUsage(
 }
 
 const defaultDeps: UsageHistoryDeps = {
+  getUsageCatalog: getActiveCatalog,
   getAllSpendDays,
   getModelUsageSince,
   getTaskUsageSince: async (sinceDayKey) => localTaskUsage(await getSessionUsageSince(sinceDayKey)),
@@ -635,6 +644,30 @@ function refreshUsageHistoryInBackground(expectedOptsKey: string, opts?: UsageHi
   void refreshUsageHistory(expectedOptsKey, opts);
 }
 
+function* catalogUsageModels(catalog: Catalog) {
+  for (const base of catalog.modelRegistry?.baseModels ?? []) {
+    yield { id: base.id, name: base.defaults.name };
+  }
+  for (const provider of catalog.providers) {
+    for (const models of Object.values(provider.models)) yield* models ?? [];
+  }
+}
+
+const usageModelResolvers = new WeakMap<Catalog, ReturnType<typeof createUsageModelResolver>>();
+
+function usageModelResolver(catalog: Catalog) {
+  const cached = usageModelResolvers.get(catalog);
+  if (cached) return cached;
+  const resolve = createUsageModelResolver(catalogUsageModels(catalog));
+  usageModelResolvers.set(catalog, resolve);
+  return resolve;
+}
+
+function usageTaskModelLabel(resolve: ReturnType<typeof createUsageModelResolver>, raw: string) {
+  const { model, modelLabel } = resolve(raw);
+  return modelLabel ?? formatModelShort(model);
+}
+
 /** 聚合主体 (deps 注入版, 单测用)。 */
 export async function readUsageHistoryWith(
   deps: UsageHistoryDeps,
@@ -769,6 +802,7 @@ export async function readUsageHistoryWith(
     hasMissingPendingSubscriptionPrice &&
     deps.isModelPricingRefreshInFlight();
 
+  const resolveModel = usageModelResolver(deps.getUsageCatalog?.() ?? BUNDLED_CATALOG);
   const byKey = new Map<string, UsageHistoryModel>();
   const subscriptionEstimatesByKey = new Map<string, RegionalMoney[]>();
   let todayTokens = 0;
@@ -780,15 +814,15 @@ export async function readUsageHistoryWith(
   }
   for (const row of modelRows) {
     const agentKind = usageAgentKind(row.agentKind);
-    // claude 订阅行同样带 #billing= 后缀, 展示名统一剥后缀; key 保留原始 model
-    // (api / subscription 两个计费维度分行聚合)。
-    const model = agentKind === 'acp' ? row.model : displayModelName(row.model);
-    const key = `${agentKind}\u0000${row.model}`;
+    const identity = resolveModel(row.model);
+    const key = JSON.stringify([usageEngineKey(agentKind, row.providerId), identity.model]);
     let agg = byKey.get(key);
     if (!agg) {
       agg = {
         agentKind,
-        model,
+        ...identity,
+        ...(row.providerId && { providerId: row.providerId }),
+        ...(row.engineName && { engineName: row.engineName }),
         money: zeroActual(),
         estimatedMoney: null,
         inputTokens: 0,
@@ -808,6 +842,7 @@ export async function readUsageHistoryWith(
     agg.outputTokens += row.outputTokens;
     agg.cacheReadTokens += row.cacheReadTokens;
     agg.cacheCreateTokens += row.cacheCreateTokens;
+    if (row.engineName) agg.engineName = row.engineName;
     if (row.acpMissingPrice) agg.acpMissingPrice = true;
     if (row.acpHasEstimate || (agentKind !== 'acp' && isSubscriptionUsageModel(row.model))) {
       const estimate = row.money.kind === 'value-estimate' ? row.money : null;
@@ -819,12 +854,8 @@ export async function readUsageHistoryWith(
     }
   }
   for (const [key, m] of byKey) {
-    if (m.money.amount === 0) {
-      const estimates = subscriptionEstimatesByKey.get(key);
-      if (estimates?.length) {
-        m.estimatedMoney = addCompatibleRegionalMoney(estimates, ledgerCurrency);
-      }
-    }
+    const estimates = subscriptionEstimatesByKey.get(key);
+    if (estimates?.length) m.estimatedMoney = addCompatibleRegionalMoney(estimates, ledgerCurrency);
   }
   const models = [...byKey.values()];
 
@@ -832,7 +863,6 @@ export async function readUsageHistoryWith(
   // Claude 实报 $, Codex 行按价格表折算 (无价格 → 0, 该模型只出现在图例 token 行)。
   const modelDaily: UsageHistoryModelDay[] = modelRows.map((row) => {
     const agentKind = usageAgentKind(row.agentKind);
-    const model = agentKind === 'acp' ? row.model : displayModelName(row.model);
     const apiMoney = row.money.kind === 'actual-cost' ? row.money : zeroActual();
     const subscriptionEstimateMoney = (row.acpHasEstimate || (agentKind !== 'acp' && isSubscriptionUsageModel(row.model))) && row.money.kind === 'value-estimate'
       ? row.money : zeroEstimate();
@@ -844,7 +874,8 @@ export async function readUsageHistoryWith(
       requestCount: row.requestCount,
       source: row.source,
       providerId: row.providerId,
-      model,
+      ...(row.engineName && { engineName: row.engineName }),
+      ...resolveModel(row.model),
       money,
       apiMoney,
       subscriptionEstimateMoney,
@@ -932,7 +963,7 @@ export async function readUsageHistoryWith(
     days,
     modelDaily,
     models,
-    ...(taskUsage ? { taskDaily: taskUsage.rows, tasks: taskUsage.tasks } : {}),
+    ...(taskUsage ? { taskDaily: taskUsage.rows, tasks: taskUsage.tasks.map(task => ({ ...task, modelLabel: task.model ? usageTaskModelLabel(resolveModel, task.model) : undefined })) } : {}),
     streak: computeStreaks(activeDays, todayKey),
     totals: {
       today,
@@ -1099,12 +1130,13 @@ async function withCurrentLocalTasks(payload: UsageHistoryPayload): Promise<Usag
     log.debug('read usage task meta failed:', err instanceof Error ? err.message : String(err));
     return payload;
   }
+  const resolveModel = usageModelResolver(getActiveCatalog());
   return {
     ...payload,
     tasks: payload.tasks.flatMap((task) => {
       if (task.deviceId !== LOCAL_TASK_DEVICE) return [task];
       const meta = current.get(task.sessionId);
-      return meta ? [{ ...task, ...meta }] : [];
+      return meta ? [{ ...task, ...meta, modelLabel: meta.model ? usageTaskModelLabel(resolveModel, meta.model) : undefined }] : [];
     }),
   };
 }

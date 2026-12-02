@@ -1,3 +1,4 @@
+import { formatModelShort } from '@/lib/usageFormat';
 /**
  * UsageTokenBars — 近 30 天每日 token 堆叠柱状图 (设置 → 用量历史)。
  *
@@ -90,11 +91,11 @@ export function UsageTokenBars({
   colorOrder: string[];
 }): React.JSX.Element {
   const daily = useMemo(
-    () => modelDaily.map((row) => ({ day: row.day, key: usageModelKey(row.agentKind, row.model), tokens: row.tokens })),
+    () => modelDaily.map((row) => ({ day: row.day, key: usageModelKey(row.agentKind, row.model, row.providerId), tokens: row.tokens })),
     [modelDaily],
   );
   const labels = useMemo(
-    () => new Map(modelDaily.map((row) => [usageModelKey(row.agentKind, row.model), row.model])),
+    () => new Map(modelDaily.map((row) => [usageModelKey(row.agentKind, row.model, row.providerId), row.modelLabel ?? formatModelShort(row.model)])),
     [modelDaily],
   );
   const labelOf = useCallback((key: string) => labels.get(key) ?? key, [labels]);

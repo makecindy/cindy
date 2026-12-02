@@ -1,3 +1,4 @@
+import { decodePluginUsageModel, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
 import type { UsageAttribution } from './worker/opHandlers/modelUsageTx.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { sql } from 'drizzle-orm';
@@ -15,7 +16,7 @@ import { getDbClient } from './client/current.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 
 
-export interface DailyModelUsageDelta {
+export interface DailyModelUsageDelta extends UsagePluginEngine {
   attribution?: UsageAttribution;
   agentKind: EngineKind;
   model: string;
@@ -33,6 +34,7 @@ export interface DailyModelUsageRow {
   requestCount?: number;
   source?: string;
   providerId?: string;
+  engineName?: string;
   model: string;
   money: RegionalMoney;
   inputTokens: number;
@@ -78,7 +80,7 @@ export async function incrementDailyModelUsage(
     day, agentKind: delta.agentKind, model, currency: rowCurrency,
     amount: money?.amount ?? 0, approximate: money?.approximate ?? false,
     inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens,
-    recordedAt: ts, attribution: delta.attribution,
+    recordedAt: ts, attribution: delta.attribution, providerId: delta.providerId, engineName: delta.engineName,
   });
 }
 
@@ -131,7 +133,7 @@ export async function getModelUsageSince(sinceDayKey: string): Promise<DailyMode
         ...(row.agentKind === 'acp' && row.acpMissingPrice !== false ? { acpMissingPrice: true } : {}),
         day: row.day,
         agentKind: row.agentKind,
-        model: row.model,
+        ...(row.agentKind === 'acp' ? decodePluginUsageModel(row.model) : { model: row.model }),
         money:
           legacy.amount > 0 && current
             ? legacy.currency === current.currency

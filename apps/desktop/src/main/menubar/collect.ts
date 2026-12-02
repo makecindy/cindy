@@ -23,13 +23,14 @@ import type {
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
-import type { MenubarModelUsage, MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
+import type { MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { pluginQuotaWindowKind } from '@cindy/maker-shared/plugin-engine-quota';
-import { formatModelShort } from '../../shared/usageModelLabel.js';
+import { usageEngineKey } from '../../shared/usagePluginEngine.js';
+import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
 import { ANTIGRAVITY_LOGO, familyLogo, MENUBAR_CINDY_LOGO, monogramLogo, providerLogo } from './logos.js';
@@ -45,6 +46,7 @@ import {
   type MenubarTaskInput,
   type MenubarUsageInput,
   type MenubarModelSeries,
+  type MenubarModelUsageInput,
   type MenubarUsageScopeInput,
   type MenubarWalletPools,
   type MenubarWindowInput,
@@ -223,11 +225,12 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     },
   };
 
-  const antigravityProviders = new Set(pluginEngines.filter(isAntigravityEngine).map(engine => engine.providerId));
-  const tasks = (await collectTasks(deps, localUsage, today, safe)).map(task =>
-    task.harness === 'acp' && task.providerId && antigravityProviders.has(task.providerId)
-      ? { ...task, logoSvg: ANTIGRAVITY_LOGO }
-      : task);
+  const enginesById = new Map(pluginEngines.map(engine => [engine.providerId, engine]));
+  const tasks = (await collectTasks(deps, localUsage, today, safe)).map(task => {
+    const engine = task.harness === 'acp' && task.providerId ? enginesById.get(task.providerId) : undefined;
+    return engine ? { ...task, engineName: engine.name,
+      ...(isAntigravityEngine(engine) ? { logoSvg: ANTIGRAVITY_LOGO } : {}) } : task;
+  });
   const consuming = consumingSourceIds(tasks, providers, pluginEngines);
   const collectedAt = deps.now?.() ?? deps.nowMs;
   const currentRemote = remote.map(source => source.family === 'zhipu'
@@ -748,25 +751,17 @@ function emptyScope(days: readonly string[], devices: MenubarUsageScopeInput['de
   };
 }
 
-/** Usage rows store wire ids; one model reached through different routes shares a key. */
-export function usageModelKey(id: string): string {
-  return id.trim().toLowerCase()
-    .replace(/\[[^\]]*\]\s*$/, '') // SDK route suffix such as [1m]
-    .replace(/-\d{6,8}$/, '') // trailing release date
-    .replace(/^.*\//, ''); // provider namespace: anthropic/, xai/, codex/, openai-codex/ …
-}
-
 /** Catalog display names by usage key, so usage reads "GPT-6 Astra" rather than a wire id. */
 export function modelDisplayNames(providers: readonly ProviderView[]): Map<string, string> {
   const names = new Map<string, string>();
   for (const provider of providers) {
     for (const models of Object.values(provider.models ?? {})) {
       for (const model of models ?? []) {
-        const key = usageModelKey(model.id);
+        const key = usageModelIdentity(model.id);
         const name = model.name?.trim();
         // Providers may brand the same model ("Codex GPT-6.1 Sol"); the plainest name wins.
         const current = names.get(key);
-        if (name && usageModelKey(name) !== key && (!current || name.length < current.length)) names.set(key, name);
+        if (name && usageModelIdentity(name) !== key && (!current || name.length < current.length)) names.set(key, name);
       }
     }
   }
@@ -779,7 +774,8 @@ export function usageScope(
   devices: MenubarUsageScopeInput['devices'],
   modelNames: ReadonlyMap<string, string> = new Map(),
 ): MenubarUsageScopeInput {
-  const label = (model: string) => modelNames.get(usageModelKey(model)) ?? formatModelShort(model);
+  const label = (row: UsageHistoryPayload['modelDaily'][number]) =>
+    row.modelLabel ?? modelNames.get(usageModelIdentity(row.model)) ?? formatModelShort(row.model);
   const scope = emptyScope(days, devices);
   scope.currency = payload?.totals?.today?.currency;
   if (!payload) return scope;
@@ -792,7 +788,7 @@ export function usageScope(
   scope.monthAmounts = monthAmounts;
   const indexOfDay = new Map(days.map((day, index) => [day, index]));
   const windows: Array<keyof MenubarUsageScopeData['models']> = ['7', '30', '90'];
-  const modelRows: Record<string, MenubarModelUsage[]> = { '7': [], '30': [], '90': [] };
+  const modelRows: Record<string, MenubarModelUsageInput[]> = { '7': [], '30': [], '90': [] };
   for (const row of payload.modelDaily) {
     const index = indexOfDay.get(row.day);
     if (index === undefined) continue;
@@ -819,7 +815,7 @@ export function usageScope(
     const age = days.length - 1 - index;
     for (const window of windows) {
       if (age < Number(window)) {
-        modelRows[window].push({ name: label(row.model), harness, money, tokens: finite(row.tokens) });
+        modelRows[window].push({ name: label(row), harness, modelKey: usageModelIdentity(row.model), engineName: row.engineName, providerId: row.providerId, money, tokens: finite(row.tokens) });
       }
     }
   }
@@ -836,15 +832,16 @@ function modelSeries(
   payload: UsageHistoryPayload,
   indexOfDay: Map<string, number>,
   dayCount: number,
-  label: (model: string) => string,
+  label: (row: UsageHistoryPayload['modelDaily'][number]) => string,
 ): MenubarModelSeries {
   type Entry = { harness: MenubarHarness | 'auxiliary'; money: number[]; tokens: number[]; recent: number };
   const byModel = new Map<string, Entry & { name: string }>();
   for (const row of payload.modelDaily) {
     const index = indexOfDay.get(row.day);
     if (index === undefined) continue;
-    const name = label(row.model);
-    const key = row.agentKind === 'acp' ? `acp\u0000${name}` : name;
+    const name = label(row);
+    const model = usageModelIdentity(row.model);
+    const key = row.agentKind === 'acp' ? JSON.stringify([usageEngineKey('acp', row.providerId), model]) : model;
     const entry = byModel.get(key)
       ?? { name, harness: row.agentKind === 'auxiliary' ? 'auxiliary' : harnessOf(row.agentKind), money: new Array<number>(dayCount).fill(0), tokens: new Array<number>(dayCount).fill(0), recent: 0 };
     const tokens = finite(row.tokens);
@@ -912,10 +909,10 @@ async function collectTasks(
   for (const row of usage?.modelDaily ?? []) {
     if (row.agentKind === 'auxiliary' || row.agentKind === 'acp') continue;
     if (row.day !== today) continue;
-    const rate = rates.get(row.model) ?? { money: 0, tokens: 0, harness: harnessOf(row.agentKind) };
+    const rate = rates.get(usageModelIdentity(row.model)) ?? { money: 0, tokens: 0, harness: harnessOf(row.agentKind) };
     rate.money += finite(row.money?.amount);
     rate.tokens += finite(row.tokens);
-    rates.set(row.model, rate);
+    rates.set(usageModelIdentity(row.model), rate);
   }
 
   const activities = new Map(deps.activities().map((activity) => [activity.sessionId, activity]));
@@ -943,14 +940,14 @@ async function collectTasks(
         const title = row?.title?.trim() || info?.title?.trim() || '';
         if (!title && !model) return null;
         const tokens = tokensBySession.get(sessionId) ?? 0;
-        const rate = rates.get(model);
+        const rate = rates.get(usageModelIdentity(model));
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
           title,
           harness,
-          model: model ? formatModelShort(model) : '',
+          model: info?.modelLabel ?? (model ? formatModelShort(model) : ''),
           tokensToday: tokens,
           valueToday: harness !== 'acp' && rate && rate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * rate.money) / rate.tokens : 0,
           contextPercent: info && info.contextWindow > 0 ? clampPercent((info.contextTokens / info.contextWindow) * 100) : null,

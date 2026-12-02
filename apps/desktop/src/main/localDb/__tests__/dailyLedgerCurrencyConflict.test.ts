@@ -32,7 +32,7 @@ import {
   incrementDailySpend,
   localDayKey,
 } from '../dailySpend';
-import { incrementDailyModelUsage } from '../dailyModelUsage';
+import { getModelUsageSince, incrementDailyModelUsage } from '../dailyModelUsage';
 import { readUsageHistoryWith } from '../../usage/usageHistory';
 import {
   __resetActiveLedgerCurrencyForTesting,
@@ -98,6 +98,28 @@ const cny = (amount: number) => ({
 });
 
 describe('daily ledger multi-currency rows', () => {
+  // Unit, local ledger compatibility: two plugins and a pre-upgrade row with
+  // the same day/model/currency used to upsert into one bucket.
+  it('round-trips independent plugin buckets through the SQLite writer and reader', async () => {
+    const harness = createHarness();
+    try {
+      harness.dbClient.query = async () => [];
+      const delta = { agentKind: 'acp' as const, model: 'gemini-4-neon', inputTokensDelta: 10,
+        outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0 };
+      await incrementDailyModelUsage(delta);
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:first', engineName: 'Antigravity' });
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:second', engineName: 'Other engine' });
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:first', engineName: 'Antigravity' });
+      const rows = await getModelUsageSince('2026-01-01');
+      expect(rows.map(row => [row.model, row.providerId, row.engineName, row.inputTokens])).toEqual(expect.arrayContaining([
+        ['gemini-4-neon', undefined, undefined, 10],
+        ['gemini-4-neon', 'acp-plugin:example:first', 'Antigravity', 20],
+        ['gemini-4-neon', 'acp-plugin:example:second', 'Other engine', 10],
+      ]));
+      expect(rows).toHaveLength(3);
+    } finally { harness.close(); }
+  });
+
   it('never overwrites an existing day total when the ledger currency flips', async () => {
     // 回归护栏。此前 daily_spend 一天只有一行、币种冲突时直接用新金额覆盖旧累计,
     // 于是账本币种每翻转一次(换号、跨租户、上游漏发 currency)就静默丢掉当天已记的
