@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
+import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
@@ -609,6 +610,322 @@ it.each([
       await expect(pending).resolves.toEqual({ ok: true, result: { providers: [] } });
       expect(openLink).toHaveBeenCalledTimes(1);
       expect(invoke).toHaveBeenCalledTimes(phase === 'initial' ? 1 : 2);
+    }
+  },
+);
+
+// 依据：PR #14634 第九轮复审回归（经过真实 routeSessionPeers 选路层等待 sessionWait 期间撤权或显式关链，须阻断最终会话/Device Link 握手）。
+// 覆盖缺口：此前 client.openLink 仅在 mock 上立即返回，未验证 routeSessionPeers.openLink 的 sessionWait 之后复验 preSend 与 closeEpoch。
+// 最小失败输入（unit）：真实编译 openRemoteLink + 真实 routeSessionPeers，在 sessionWait 延迟期间触发撤权或 closeRemoteLink，断言会话和 Device Link 握手均为 0。
+it.each(['revoked', 'closed', 'valid'] as const)(
+  'enforces preSend and closeEpoch across real routeSessionPeers sessionWait (%s)',
+  async (outcome) => {
+    const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && [
+        'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+      ].includes(node.name?.text ?? ''));
+    const withOpenLinkCode = ts.transpileModule(
+      withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+
+    const enteredSessionWait = Promise.withResolvers<void>();
+    const releaseSessionWait = Promise.withResolvers<void>();
+    let linkReady = false;
+    const targetOpenLink = vi.fn(async (_dst: string, _payload: unknown, _timeout?: number, opts?: { preSend?: () => void }) => {
+      opts?.preSend?.();
+      linkReady = true;
+      return { appVersion: '1', allowlistHash: 'h' };
+    });
+    const targetInvoke = vi.fn(async (_dst: string, _payload: unknown, _timeout?: number, opts?: { preSend?: () => void }) => {
+      opts?.preSend?.();
+      return { ok: true as const, result: { providers: [] } };
+    });
+    const sessionOpenLink = vi.fn(async (_dst: string, _payload: unknown, _timeout?: number, opts?: { preSend?: () => void }) => {
+      opts?.preSend?.();
+      linkReady = true;
+      return { appVersion: '1', allowlistHash: 'h' };
+    });
+
+    const fakeTarget = {
+      openLink: targetOpenLink,
+      closeLink: vi.fn(),
+      invoke: targetInvoke,
+      isLinkReady: () => linkReady,
+      needsLinkRecovery: () => false,
+      hasPendingRequestsTo: () => false,
+      isOutboundExplicitlyClosed: () => false,
+      getPeerLinkGeneration: () => 1,
+      getReliableSendQueueDepth: () => 0,
+      hasReliableSendProgress: () => true,
+      canSendPush: () => false,
+      sendLinkAccept: vi.fn(),
+      sendInvokeResult: vi.fn(),
+      sendPush: vi.fn(),
+      onFrame: () => () => {},
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      onPeerSendProgress: () => () => {},
+      onPresenceChanged: () => () => {},
+      noteRemoteControlDisabled: vi.fn(),
+      noteRemoteControlEnabled: vi.fn(),
+      getPeerLinkSnapshots: () => [],
+      start: vi.fn(),
+      stop: vi.fn(),
+      connectionFor: () => fakeTarget,
+      crossAccountConnection: () => fakeTarget,
+    } as unknown as DeviceLinkClient;
+
+    const fakeLinks = {
+      ownsOutbound: () => false,
+      ownsInbound: () => false,
+      knowsOutbound: () => false,
+      ownsGeneration: () => false,
+      ownsLinkOpen: () => false,
+      ownsRequest: () => false,
+      available: () => false,
+      involves: () => true,
+      sessionStreamId: () => undefined,
+      sessionWait: () => {
+        enteredSessionWait.resolve();
+        return releaseSessionWait.promise;
+      },
+      openLink: sessionOpenLink,
+      closeLink: vi.fn(),
+      invoke: vi.fn(),
+      isLinkReady: () => false,
+      needsLinkRecovery: () => false,
+      hasPendingRequestsTo: () => false,
+      isOutboundExplicitlyClosed: () => false,
+      getPeerLinkGeneration: () => 0,
+      getReliableSendQueueDepth: () => 0,
+      hasReliableSendProgress: () => true,
+      canSendPush: () => false,
+      sendLinkAccept: vi.fn(),
+      sendInvokeResult: vi.fn(),
+      sendPush: vi.fn(),
+      noteDeviceLinkLink: vi.fn(),
+      noteRemoteControlDisabled: vi.fn(),
+      noteRemoteControlEnabled: vi.fn(),
+      getPeerLinkSnapshots: () => [],
+      onFrame: () => () => {},
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      onPeerSendProgress: () => () => {},
+      stop: vi.fn(),
+    } as unknown as AgentNetSessionLinks;
+
+    const routed = routeSessionPeers(fakeTarget, fakeLinks);
+    const epochs = new Map<string, number>();
+    let authorized = true;
+    const dependencies = {
+      DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      parseProviderSharePeer, providerShareHostPeer,
+      parseProviderShareAgentDeviceId: () => null,
+      findReceivedShareForExecution: () => null,
+      activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
+      getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
+      invokeProviderMetadataContinuity: (_target: string, _channel: string, _args: unknown[], read: () => unknown) => read(),
+      resolveRemoteAgentTargetWhenReady: async (id: string) => id,
+      assertBackgroundLinkAccepted: () => {}, snapshotSubscriptions: () => [],
+      getReceivedShares: () => [], isCrossRegionProviderShareTarget: () => false,
+      providerShareAccessEpoch: () => 0, isTemporaryProviderMetadataFailure, isShareAvailabilityRead, projectShareAvailabilityRead,
+      isProviderShareRefusal: () => false, noteProviderShareAccessFailure: vi.fn(),
+      PROVIDER_SHARE_UNAVAILABLE_MESSAGE: 'unavailable',
+      assertNotStandby: () => {},
+      assertRemoteControlTargetEnabled: () => {},
+      openLinkCloseEpochs: epochs,
+      orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+      remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
+      openLinkInFlight: new Map(),
+      revokedByRemote: new Set<string>(),
+      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+      linkedShareUpgrade: null,
+      transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      ensureOnlineForRequest: async () => {},
+      isScopedPeer: () => false,
+      tryPeerInvoke: async () => null,
+      resolveRemoteInvokeTimeoutMs: () => undefined,
+      canUpgradeLinkedShareBackgroundLink: () => false,
+      linkOpenCapabilities: () => [],
+      deviceName: () => 'test',
+      app: { getVersion: () => '1.0.0' },
+      CONTROLLER_CAPABILITIES: [],
+      OPEN_LINK_OBSERVATION_CHANNEL: 'open-link',
+      responsivenessTracker: null,
+      client: routed,
+    };
+
+    const { remoteBackgroundInvoke, closeRemoteLink } = new Function(
+      ...Object.keys(dependencies),
+      withOpenLinkCode + '; return { remoteBackgroundInvoke, closeRemoteLink };',
+    )(...Object.values(dependencies)) as {
+      remoteBackgroundInvoke: (
+        deviceId: string,
+        channel: string,
+        args: unknown[],
+        options?: { preSend?: () => void },
+      ) => Promise<unknown>;
+      closeRemoteLink: (deviceId: string) => void;
+    };
+
+    const pending = remoteBackgroundInvoke('peer-b', 'maker:provider:list', [], {
+      preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+    });
+
+    await enteredSessionWait.promise;
+    if (outcome === 'revoked') authorized = false;
+    if (outcome === 'closed') closeRemoteLink('peer-b');
+    releaseSessionWait.resolve();
+
+    if (outcome === 'valid') {
+      await expect(pending).resolves.toEqual({ ok: true, result: { providers: [] } });
+      expect(targetOpenLink).toHaveBeenCalledTimes(1);
+      expect(targetInvoke).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(pending).rejects.toThrow(outcome === 'revoked' ? 'PLUGIN_REVOKED' : 'link closed');
+      expect(sessionOpenLink).not.toHaveBeenCalled();
+      expect(targetOpenLink).not.toHaveBeenCalled();
+      expect(targetInvoke).not.toHaveBeenCalled();
+    }
+  },
+);
+
+// 依据：PR #14634 第九轮复审回归（冷链路上并行读取内置与 ACP 目录必须共用单次在途握手，且其中一路撤权不影响另一路仍获授权的调用完成）。
+// 覆盖缺口：此前带 preSend 的调用跳过 openLinkInFlight，导致同设备并行目录读取触发两次底层建链。
+// 最小失败输入（unit）：冷链路上并行发起两路带独立 preSend 的 remoteBackgroundInvoke，分别验证双路有效、首路撤权二路有效、双路撤权三种交错。
+it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
+  'shares one in-flight handshake across parallel cold-link directory reads (%s)',
+  async (scenario) => {
+    const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && [
+        'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+      ].includes(node.name?.text ?? ''));
+    const withOpenLinkCode = ts.transpileModule(
+      withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+
+    const enteredOnlineWait = Promise.withResolvers<void>();
+    const releaseOnlineWait = Promise.withResolvers<void>();
+    let linkReady = false;
+    const openLink = vi.fn(async (_dst: string, _payload: unknown, _timeout?: number, opts?: { preSend?: () => void }) => {
+      opts?.preSend?.();
+      linkReady = true;
+      return { appVersion: '1', allowlistHash: 'h' };
+    });
+    const invokedChannels: string[] = [];
+    const invoke = vi.fn(async (_dst: string, payload: { channel: string }, _timeout?: number, opts?: { preSend?: () => void }) => {
+      opts?.preSend?.();
+      invokedChannels.push(payload.channel);
+      return { ok: true as const, result: { channel: payload.channel } };
+    });
+
+    const epochs = new Map<string, number>();
+    let waitCalls = 0;
+    const dependencies = {
+      DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      parseProviderSharePeer, providerShareHostPeer,
+      parseProviderShareAgentDeviceId: () => null,
+      findReceivedShareForExecution: () => null,
+      activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
+      getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
+      invokeProviderMetadataContinuity: (_target: string, _channel: string, _args: unknown[], read: () => unknown) => read(),
+      resolveRemoteAgentTargetWhenReady: async (id: string) => id,
+      assertBackgroundLinkAccepted: () => {}, snapshotSubscriptions: () => [],
+      getReceivedShares: () => [], isCrossRegionProviderShareTarget: () => false,
+      providerShareAccessEpoch: () => 0, isTemporaryProviderMetadataFailure, isShareAvailabilityRead, projectShareAvailabilityRead,
+      isProviderShareRefusal: () => false, noteProviderShareAccessFailure: vi.fn(),
+      PROVIDER_SHARE_UNAVAILABLE_MESSAGE: 'unavailable',
+      assertNotStandby: () => {},
+      assertRemoteControlTargetEnabled: () => {},
+      openLinkCloseEpochs: epochs,
+      orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+      remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
+      openLinkInFlight: new Map(),
+      revokedByRemote: new Set<string>(),
+      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+      linkedShareUpgrade: null,
+      transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      ensureOnlineForRequest: async () => {
+        waitCalls += 1;
+        if (waitCalls === 1) {
+          enteredOnlineWait.resolve();
+          await releaseOnlineWait.promise;
+        }
+      },
+      isScopedPeer: () => false,
+      tryPeerInvoke: async () => null,
+      resolveRemoteInvokeTimeoutMs: () => undefined,
+      canUpgradeLinkedShareBackgroundLink: () => false,
+      linkOpenCapabilities: () => [],
+      deviceName: () => 'test',
+      app: { getVersion: () => '1.0.0' },
+      CONTROLLER_CAPABILITIES: [],
+      OPEN_LINK_OBSERVATION_CHANNEL: 'open-link',
+      responsivenessTracker: null,
+      client: {
+        openLink,
+        invoke,
+        closeLink: vi.fn(),
+        isLinkReady: () => linkReady,
+        needsLinkRecovery: () => false,
+      },
+    };
+
+    const { remoteBackgroundInvoke } = new Function(
+      ...Object.keys(dependencies),
+      withOpenLinkCode + '; return { remoteBackgroundInvoke };',
+    )(...Object.values(dependencies)) as {
+      remoteBackgroundInvoke: (
+        deviceId: string,
+        channel: string,
+        args: unknown[],
+        options?: { preSend?: () => void },
+      ) => Promise<unknown>;
+    };
+
+    let auth1 = true;
+    let auth2 = true;
+    const call1 = remoteBackgroundInvoke('peer-b', 'maker:provider:list', [], {
+      preSend: () => { if (!auth1) throw new Error('CALLER_1_REVOKED'); },
+    });
+    const call2 = remoteBackgroundInvoke('peer-b', 'maker:plugin-engines:list', [], {
+      preSend: () => { if (!auth2) throw new Error('CALLER_2_REVOKED'); },
+    });
+
+    await enteredOnlineWait.promise;
+    if (scenario === 'first-revoked') auth1 = false;
+    if (scenario === 'both-revoked') {
+      auth1 = false;
+      auth2 = false;
+    }
+    releaseOnlineWait.resolve();
+
+    if (scenario === 'both-valid') {
+      await expect(Promise.all([call1, call2])).resolves.toEqual([
+        { ok: true, result: { channel: 'maker:provider:list' } },
+        { ok: true, result: { channel: 'maker:plugin-engines:list' } },
+      ]);
+      expect(openLink).toHaveBeenCalledTimes(1);
+      expect(invokedChannels.sort()).toEqual(['maker:plugin-engines:list', 'maker:provider:list']);
+    } else if (scenario === 'first-revoked') {
+      const [res1, res2] = await Promise.allSettled([call1, call2]);
+      expect(res1.status).toBe('rejected');
+      expect((res1 as PromiseRejectedResult).reason).toMatchObject({ message: 'CALLER_1_REVOKED' });
+      expect(res2).toEqual({ status: 'fulfilled', value: { ok: true, result: { channel: 'maker:plugin-engines:list' } } });
+      expect(openLink).toHaveBeenCalledTimes(1);
+      expect(invokedChannels).toEqual(['maker:plugin-engines:list']);
+    } else {
+      const [res1, res2] = await Promise.allSettled([call1, call2]);
+      expect(res1.status).toBe('rejected');
+      expect(res2.status).toBe('rejected');
+      expect(openLink).not.toHaveBeenCalled();
+      expect(invokedChannels).toEqual([]);
     }
   },
 );

@@ -682,4 +682,62 @@ describe('RoutedDeviceLinkClient', () => {
     await expect(opening).resolves.toMatchObject({ capabilities: ['agent-net-v2'] });
     client.stop();
   });
+
+  // 依据：PR #14634 第九轮复审回归（兼容路由探测等待旧连接应答期间若调用授权失效，切回主连接前须关闭临时探测链路并阻止主连接或 openOnPrimary 握手）。
+  // 覆盖缺口：此前 RoutedDeviceLinkClient.openLink 不接受 preSend，旧连接应答 prefersPrimary 后无条件发起主连接重开。
+  // 最小失败输入（unit）：在 legacy link-open 应答前撤销 preSend，断言 legacy 已发 link-close、openOnPrimary 与 primary link-open 均为 0。
+  it('aborts primary reopen without sending a primary link-open when preSend is revoked during legacy probe', async () => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url,
+      getToken: async () => 'unit-test-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => {
+        const socket = new FakeWs(address, headers);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const openOnPrimary = vi.fn(async (_peer, _payload, _timeout, primaryOpen) => primaryOpen());
+    const client = new RoutedDeviceLinkClient(options('ws://v2-node'), undefined, {
+      active: () => true,
+      useForPeer: () => false,
+      probeForPeer: () => true,
+      primaryCapability: 'agent-net-v2',
+      openOnPrimary,
+      options: options('ws://v1-relay'),
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primary = sockets.find((s) => s.url === 'ws://v2-node')!;
+    const legacy = sockets.find((s) => s.url === 'ws://v1-relay')!;
+    primary.ack();
+    legacy.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    let authorized = true;
+    const opening = client.openLink('mac-1', { capabilities: ['agent-net-v2'] }, undefined, {
+      preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    const legacyOpen = legacy.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1')!;
+    expect(legacyOpen).toBeDefined();
+
+    // Caller loses authorization while waiting for the compatibility probe answer.
+    authorized = false;
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: legacyOpen.id,
+      src: 'mac-1',
+      dst: 'dev-self',
+      payload: { appVersion: '1', allowlistHash: 'unit', capabilities: ['agent-net-v2'] },
+    });
+    await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+
+    expect(legacy.sent.some((frame) => frame.kind === 'link-close' && frame.dst === 'mac-1')).toBe(true);
+    expect(openOnPrimary).not.toHaveBeenCalled();
+    expect(primary.sent.some((frame) => frame.kind === 'link-open')).toBe(false);
+    client.stop();
+  });
 });

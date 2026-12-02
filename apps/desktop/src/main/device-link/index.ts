@@ -715,7 +715,12 @@ let appliedSettingsSnapshot: {
 let appliedKeepAwake: boolean | null = null;
 /** 退出路径的持有权 DELETE 完成信号:sync 阶段发起,async 阶段 disposer await(见 onQuit 注释) */
 let pendingQuitOwnershipRelease: Promise<void> | null = null;
-const openLinkInFlight = new Map<string, Promise<LinkAcceptPayload>>();
+type OpenLinkWaiter = { guard?: () => void };
+type OpenLinkInFlightEntry = {
+  promise: Promise<LinkAcceptPayload>;
+  waiters: Set<OpenLinkWaiter>;
+};
+const openLinkInFlight = new Map<string, OpenLinkInFlightEntry>();
 /** 对端已对本机撤权：自动 recover/probe 不得再 openLink；用户显式重试可清掉。 */
 const revokedByRemote = new Set<string>();
 const orcaCatalogAuthority = createOrcaCatalogAuthority({
@@ -1231,7 +1236,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     prefersPrimary: agentNetPrefersPrimary,
     // 对方在中转上签名说自己开着 Agent-Net：它的会话马上就到，在会话上开，不在会话出现之前发 Device Link 的帧（AgentNetSessionLinks.openAttested）。
     openOnPrimary: (peer: string, payload: unknown, timeoutMs: number | undefined,
-      primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload> => sessionLinks.openAttested(peer, payload, timeoutMs, primary),
+      primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void }): Promise<LinkAcceptPayload> =>
+      sessionLinks.openAttested(peer, payload, timeoutMs, primary, options),
     options: legacyConnectionOptions,
   });
   // Agent-Net 会话层（docs/agent-net-session-plan.md 第 10.1 节）跟着「Agent-Net (Beta)」开关走，没有单独的开关。
@@ -2891,15 +2897,21 @@ export async function openRemoteLink(
   assertRemoteControlTargetEnabled(deviceId);
   opts?.preSend?.();
   if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+  const joinEntry = async (entry: OpenLinkInFlightEntry): Promise<LinkAcceptPayload> => {
+    const waiter: OpenLinkWaiter = { guard: opts?.preSend };
+    entry.waiters.add(waiter);
+    try {
+      const accepted = await entry.promise;
+      opts?.preSend?.();
+      return accepted;
+    } finally {
+      entry.waiters.delete(waiter);
+    }
+  };
   // 自动 recover/probe 由 recoverLink + isProbeEligible 挡。presence / subscribe
   // 可以在对端重新授权后走这里接回；终态只在成功建链后清除,失败重试不得提前解闩。
   const existing = openLinkInFlight.get(deviceId);
-  if (existing) {
-    if (!opts?.preSend) return existing;
-    const accepted = await existing;
-    opts.preSend();
-    return accepted;
-  }
+  if (existing) return joinEntry(existing);
 
   // 取消代次:closeRemoteLink 无法 abort 已在等待上线的 promise,只能翻代;
   // 等待结束后复验代次,把「用户刚关闭的链路被迟到的建链重新建立」挡在发送前
@@ -2920,33 +2932,49 @@ export async function openRemoteLink(
     }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
     const existingAfterProbe = openLinkInFlight.get(deviceId);
-    if (existingAfterProbe) {
-      if (!opts?.preSend) return existingAfterProbe;
-      const accepted = await existingAfterProbe;
-      opts.preSend();
-      return accepted;
-    }
+    if (existingAfterProbe) return joinEntry(existingAfterProbe);
   }
-  const doOpen = async (): Promise<LinkAcceptPayload> => {
-    await ensureOnlineForRequest(deviceId);
-    // fail-closed 边界不得跨 await 失效:1.5s 等待期间用户可能已在设置里关闭
-    // 对该设备的控制(复验授权),显式 CLOSE_LINK(复验取消代次),或调用方已撤权/切账号。
+  const initialWaiter: OpenLinkWaiter = { guard: opts?.preSend };
+  const waiters = new Set<OpenLinkWaiter>([initialWaiter]);
+  const assertHandshakeAllowed = (): void => {
+    assertNotStandby();
     assertRemoteControlTargetEnabled(deviceId);
-    opts?.preSend?.();
     if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
+    let lastError: unknown;
+    for (const candidate of waiters) {
+      if (!candidate.guard) return;
+      try {
+        candidate.guard();
+        return;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError ?? new DeviceLinkError('LINK_NOT_OPEN', 'caller no longer authorized');
+  };
+  const doOpen = async (): Promise<LinkAcceptPayload> => {
+    await ensureOnlineForRequest(deviceId);
+    // fail-closed 边界不得跨 await 失效:1.5s 等待期间用户可能已在设置里关闭
+    // 对该设备的控制(复验授权),显式 CLOSE_LINK(复验取消代次),或所有调用方已撤权/切账号。
+    assertHandshakeAllowed();
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
-    const accepted = await client.openLink(deviceId, {
-      controllerName: deviceName(),
-      protocolVersion: 1,
-      appVersion: app.getVersion(),
-      // 本机不在控制对端(无订阅)时声明后台链路,对端不进入受控状态(见 backgroundLink)。
-      capabilities: linkOpenCapabilities(
-        CONTROLLER_CAPABILITIES,
-        snapshotSubscriptions(deviceId).length > 0,
-      ),
-    });
+    const accepted = await client.openLink(
+      deviceId,
+      {
+        controllerName: deviceName(),
+        protocolVersion: 1,
+        appVersion: app.getVersion(),
+        // 本机不在控制对端(无订阅)时声明后台链路,对端不进入受控状态(见 backgroundLink)。
+        capabilities: linkOpenCapabilities(
+          CONTROLLER_CAPABILITIES,
+          snapshotSubscriptions(deviceId).length > 0,
+        ),
+      },
+      undefined,
+      { preSend: assertHandshakeAllowed },
+    );
     revokedByRemote.delete(deviceId);
     return accepted;
   };
@@ -2957,14 +2985,19 @@ export async function openRemoteLink(
     observed && responsivenessTracker
       ? responsivenessTracker.guardInvoke(deviceId, OPEN_LINK_OBSERVATION_CHANNEL, doOpen)
       : doOpen();
-  if (!opts?.preSend) {
-    openLinkInFlight.set(deviceId, request);
-    const cleanup = (): void => {
-      if (openLinkInFlight.get(deviceId) === request) openLinkInFlight.delete(deviceId);
-    };
-    void request.then(cleanup, cleanup);
+  const entry: OpenLinkInFlightEntry = { promise: request, waiters };
+  openLinkInFlight.set(deviceId, entry);
+  const cleanup = (): void => {
+    if (openLinkInFlight.get(deviceId) === entry) openLinkInFlight.delete(deviceId);
+  };
+  void request.then(cleanup, cleanup);
+  try {
+    const accepted = await request;
+    opts?.preSend?.();
+    return accepted;
+  } finally {
+    waiters.delete(initialWaiter);
   }
-  return request;
 }
 
 /** 控制端:解除控制链路 */
@@ -3113,7 +3146,7 @@ async function remoteInvokeLive(
     const invokeClient = client;
     await ensureInvokeLinkReady(
       () => invokeClient.needsLinkRecovery(deviceId),
-      () => openRemoteLink(deviceId, options?.preSend ? { observed: false, preSend } : { observed: false }),
+      () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );
     return invokeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
@@ -3126,7 +3159,7 @@ async function remoteInvokeLive(
       // invoke 启动后发生的 CLOSE_LINK 无感知,必须由持有旧代次的这里拒绝。
       () => {
         preSend();
-        return openRemoteLink(deviceId, options?.preSend ? { observed: false, preSend } : { observed: false });
+        return openRemoteLink(deviceId, { observed: false, preSend });
       },
       () => assertRemoteControlTargetEnabled(deviceId),
       () => closeRemoteLink(deviceId),

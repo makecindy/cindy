@@ -993,7 +993,7 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
         protocolVersion: 1,
         appVersion: app.getVersion(),
         capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
-      });
+      }, undefined, { preSend });
       preSend();
     };
     if (!client.isLinkReady(peerKey)) await open();

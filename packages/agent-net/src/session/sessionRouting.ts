@@ -201,7 +201,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     }
   });
   const perPeer: Routed = {
-    openLink: async (dst, payload, timeoutMs) => {
+    openLink: async (dst, payload, timeoutMs, options) => {
+      options?.preSend?.();
       if (!links.ownsOutbound(dst) && !links.available(dst) && (deviceLinkIdle(target, dst) || canHandoffOpenLink(dst))) {
         const wait = links.sessionWait(dst);
         if (wait) {
@@ -210,6 +211,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           log?.debug(`agent-net session route waited peer=${dst.slice(0, 24)} ms=${Math.round(performance.now() - startedAt)} session=${outboundBySession(dst)}`);
         }
       }
+      options?.preSend?.();
       const useSession = outboundBySession(dst);
       pruneStalledPeers();
       // Agent-Net 关着、对端和它无关时不记：和原来的 Device Link 一样（2026-11-17 review）。
@@ -223,7 +225,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       if (handoff) log?.debug(`agent-net control recovery switching to session peer=${dst.slice(0, 8)}`);
       if (useSession || handoff) {
         targetReturnStalled.delete(dst);
-        const accepted = await links.openLink(dst, payload, timeoutMs);
+        const accepted = await links.openLink(dst, payload, timeoutMs, options);
         if (handoff && links.ownsOutbound(dst)) {
           // Scoped peer keys are strictly unidirectional (ps:h / st:h), so retiring the superseded
           // Device Link after session open cannot disrupt an inbound link; 'transport-timeout' tears
@@ -239,7 +241,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         return accepted;
       }
       links.noteDeviceLinkLink(dst, 'outbound');
-      return target.openLink(dst, payload, timeoutMs);
+      return target.openLink(dst, payload, timeoutMs, options);
     },
     closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound') => {
       if (direction !== 'inbound') {
