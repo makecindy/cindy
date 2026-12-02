@@ -13164,6 +13164,11 @@ function broadcastGhostRuntimeStates(): void {
   broadcastGhostWindowPush('ghosts:runtime-changed', { states });
 }
 
+/** 只读快照当前账号插件页面运行态(供宿主诊断读取)。 */
+export function getGhostRuntimeStates(): ReturnType<GhostRuntime['listStates']> {
+  return runtimeSingleton?.listStates() ?? {};
+}
+
 export function refreshInstalledPluginApps(): void {
   refreshPluginApps(getGhostManager().list(), { find: findGhostForInstanceId,
     evidence: id => getGhostManager().approvedInstallEvidence(id), available: () => !isGhostBoundaryPending() });
