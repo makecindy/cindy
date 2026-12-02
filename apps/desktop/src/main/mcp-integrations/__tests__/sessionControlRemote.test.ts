@@ -304,7 +304,50 @@ describe('createRemoteSessionControl', () => {
     }
   });
 
-  // A known v1 peer can reject a read after capability discovery. The sender keeps
+  // 停点边界的确定性拒绝必须原样跨线:WRITE_TARGET_REJECTIONS 少一条就会被改写成
+  // REMOTE_RESULT_UNKNOWN,远端会误判"操作可能已生效"。与 MAPPING 同族,加代码必须同处登记。
+  it('surfaces hold-boundary rejections verbatim instead of REMOTE_RESULT_UNKNOWN', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const f = createRoundTripFixture();
+      const base = {
+        persistedContent: 'prompt',
+        model: 'gpt-5',
+        effort: 'medium',
+        permissionMode: 'ask',
+        workingDir: '/repo',
+        createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'gpt-5', permissionMode: 'ask', userPrompt: '' },
+        origin: { kind: 'session', senderSessionId: 'macbook-1::lead-1', displayText: 'prompt' },
+      };
+      const held = {
+        ...base,
+        clientId: 'q-held',
+        text: 'stop point',
+        held: true,
+        chatMessage: { clientId: 'q-held', role: 'user', content: 'stop point', createdAt: new Date(0).toISOString() },
+      } as AgentInputQueuedMessage;
+      const after = {
+        ...base,
+        clientId: 'q-2',
+        text: 'after stop',
+        chatMessage: { clientId: 'q-2', role: 'user', content: 'after stop', createdAt: new Date(0).toISOString() },
+      } as AgentInputQueuedMessage;
+      f.setQueue([held, after]);
+
+      // 插话停点条目:目标端确定性拒绝,跨线后语义码保持不变
+      expect(await f.remote.steerQueuedMessage({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-held',
+      })).toMatchObject({ ok: false, errorCode: 'MESSAGE_HELD' });
+      // 停点后的条目提到停点前:同样确定性拒绝
+      expect(await f.remote.moveQueuedMessage({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1',
+        queuedMessageId: 'q-2', position: 0,
+      })).toMatchObject({ ok: false, errorCode: 'QUEUE_HELD_BOUNDARY' });
+      expect(f.getQueue()).toHaveLength(2);
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
   // the semantic code and presents its own message, even if the peer supplies English.
   it.each([
     ['NOT_FOUND', 'Session does not exist', '目标电脑上找不到该任务。'],
