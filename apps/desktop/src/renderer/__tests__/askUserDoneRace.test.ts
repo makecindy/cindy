@@ -748,6 +748,28 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
+  // #1743, unit: the Stop merge must finish both Claude streams while retaining
+  // an asynchronous question from the newer main-branch behavior.
+  // Entry: real event listener and makerChatStore.stopSession.
+  it('stops concurrent Claude streams without expiring an async question', () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'claude-code' });
+    for (const [persistId, parentUuid] of [['root', null], ['child', 'toolu-child']] as const) {
+      onEvent?.({ sessionId: SESSION_ID, persistId, event: {
+        type: 'text', source: 'claude-code',
+        data: { text: persistId, isFinal: false }, agentMeta: { parentUuid },
+      } });
+    }
+    emitAskUserRequest('async-keep', [{ question: 'Keep alive?' }], 'async');
+    makerChatStore.stopSession(SESSION_ID);
+    const messages = makerChatStore.getSnapshot(SESSION_ID).messages;
+    expect(messages.filter((m) => m.clientId === 'root' || m.clientId === 'child'))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ clientId: 'root', content: 'root', isStreaming: false }),
+        expect.objectContaining({ clientId: 'child', content: 'child', isStreaming: false }),
+      ]));
+    expect(pendingAskStatuses()).toEqual(['pending']);
+  });
+
   // Regression: Stop and terminal errors must keep retained async questions pending in messages,
   // empty {} closes must mark bubbles expired (not answered), and followUpExpiredAskUser must
   // focus a still-live card or send a delayed-context ordinary message when expired.

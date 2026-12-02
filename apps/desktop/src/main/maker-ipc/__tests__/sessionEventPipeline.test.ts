@@ -164,6 +164,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   noteTurnStarted: effects.fn('noteTurnStarted'),
   enqueueDurableWrite: effects.fn('enqueueDurableWrite'),
   flushAssistantBlock: effects.fn('flushAssistantBlock'),
+  sealAssistantBlockForLateFinal: effects.fn('sealAssistantBlockForLateFinal'),
   onAssistantTextEvent: effects.fn('onAssistantTextEvent'),
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
@@ -270,7 +271,7 @@ function event(
 
 const actualSnapshotWriter = await vi.importActual<typeof import('../../sessionSpendBroadcaster.js')>('../../sessionSpendBroadcaster.js');
 
-function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKind'] = 'codex') {
+function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKind'] = 'codex', agentDeviceId?: string) {
   const log = {
     trace: vi.fn(),
     debug: vi.fn(),
@@ -298,6 +299,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
   const session = new Session({
     id: 'task',
     agentKind,
+    agentDeviceId,
     workDir: '/unused',
     handle,
     capabilities: {} as never,
@@ -484,6 +486,34 @@ function ordered(...names: string[]) {
 }
 
 describe('production Session event pipeline', () => {
+  // #12413, unit: after a hosted event crosses JSON, exercise the production
+  // persistence-to-delivery entry rather than checking the root flag alone.
+  it('delivers hosted Claude root and child ownership after JSON serialization', async () => {
+    const current = harness(undefined, 'claude-code', 'executor');
+    try {
+      for (const parentUuid of [null, 'toolu-child'] as const) {
+        const extra = { source: 'claude-code', ...(parentUuid ? { agentMeta: { parentUuid } } : {}) } as const;
+        const serialized = JSON.parse(JSON.stringify(event('text', { text: 'delta', isFinal: false }, extra))) as AgentEvent;
+        current.emit(serialized);
+        expect(current.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
+          event: expect.objectContaining({ agentMeta: expect.objectContaining({ parentUuid }) }),
+        }));
+      }
+    } finally { await current.dispose(); }
+  });
+
+  // #1743, unit: the real terminal-event entry must select the late-final seal
+  // on a local Claude SDK crash; ordinary error coverage only checks error rows.
+  it('seals interrupted local Claude text for a later matching SDK snapshot', async () => {
+    const current = harness(undefined, 'claude-code');
+    try {
+      current.emit(event('error', { message: 'stream lost', reason: 'sdk_stream_crashed', isTerminal: true },
+        { source: 'claude-code' }));
+      expect(effects.fn('sealAssistantBlockForLateFinal')).toHaveBeenCalledWith('task', null);
+      expect(effects.fn('flushAssistantBlock')).not.toHaveBeenCalled();
+    } finally { await current.dispose(); }
+  });
+
   // #8147 follow-up: the ID used by live delivery must also be retained by
   // the coordinator so subsequent projection-only readers can deduplicate.
   it('binds the reserved error row to the snapshot owner before broadcasting it', async () => {

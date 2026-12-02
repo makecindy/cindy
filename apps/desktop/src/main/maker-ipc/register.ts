@@ -1021,6 +1021,7 @@ import {
   getLastAssistantTranscriptUuid,
   getSessionDbAgentKind,
   getSessionTextSnapshot,
+  getRemoteSessionTextSnapshot,
   markAssistantTurnFailed,
   noteSessionAgentKind,
   noteSessionClearBoundary,
@@ -7213,7 +7214,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     desktopModelGroupRuntime.invalidateLocalCatalog();
   });
 
-  setSessionTextSnapshotReader(getSessionTextSnapshot);
+  setSessionTextSnapshotReader(getRemoteSessionTextSnapshot);
   log.info('registering maker:* IPC handlers');
   let readPendingModelGroupTarget: ((sessionId: string) => ReturnType<typeof projectPendingModelGroupTarget>) | null = null;
   const projectTaskModelGroupBinding = (

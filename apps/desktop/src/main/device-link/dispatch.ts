@@ -1661,6 +1661,19 @@ function setSessionTextSnapshotReader(reader: typeof readSessionTextSnapshot): v
   readSessionTextSnapshot = reader;
 }
 
+function captureSessionTextSnapshot(sessionId: string): Record<string, unknown> | null {
+  const snapshot = readSessionTextSnapshot?.(sessionId);
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const payload = snapshot as Record<string, unknown>;
+  // Keep the aggregate within the existing frame budget. Durable history
+  // repairs omitted text after the writer seals those exceptionally large blocks.
+  if (Array.isArray(payload.childSnapshots) && measurePushPayloadBytes(payload) > MAX_FRAME_BYTES) {
+    const { childSnapshots: _children, ...legacy } = payload;
+    return { ...legacy, resyncRequired: true };
+  }
+  return payload;
+}
+
 // Ordinary same-account inbound links only; shared/provider guests never notify.
 let onOrdinaryPeerLinkAccepted: ((deviceId: string) => void) | null = null;
 function setOrdinaryPeerLinkAcceptedListener(cb: typeof onOrdinaryPeerLinkAccepted): void {
@@ -2052,14 +2065,14 @@ function stageSessionSync(dst: string, sessionId: string, historyRequired = true
       // All three use the same per-peer DB authorization queue before wire delivery.
       flushMakerEventBatchesForSession(dst, sid);
       try {
-        const snapshot = readSessionTextSnapshot?.(sid);
+        const snapshot = captureSessionTextSnapshot(sid);
         const payload = {
-          ...(snapshot && typeof snapshot === 'object' ? snapshot : {}),
+          ...snapshot,
           sessionId: sid,
           // Text-only loss is repaired by this snapshot. Re-reading the same
           // large DB page on every dropped delta would recreate the congestion.
           // Once the block is sealed, history becomes the recovery authority.
-          resyncRequired: stage.sessions.get(sid) === true || !snapshot,
+          resyncRequired: stage.sessions.get(sid) === true || !snapshot || snapshot.resyncRequired === true,
         };
         const ownerStamp = broadcastTap.getSafeDataOwnerPushStamp?.();
         let admissionFailed = false;
@@ -5458,7 +5471,7 @@ function handleSubscriptionFrame(
       // Synchronous admission errors fail subscribe; async errors stage recovery.
       for (const topic of topics) {
         if (!topic.startsWith('session:')) continue;
-        const snapshot = readSessionTextSnapshot?.(topic.slice('session:'.length));
+        const snapshot = captureSessionTextSnapshot(topic.slice('session:'.length));
         if (snapshot) {
           try {
             const ownerStamp = broadcastTap.getSafeDataOwnerPushStamp?.();

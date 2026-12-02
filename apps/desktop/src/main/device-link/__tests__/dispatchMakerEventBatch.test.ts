@@ -997,10 +997,16 @@ describe('running session recovery on slow links', () => {
     __testing.setActiveClient({ ...h.client, canSendPush } as never);
     subscriptions.subscribe('phone', ['session:s1'], 'phone', mode === 'batch'
       ? capabilities : [CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1]);
+    // #12413, unit: the dropped-delta repair must keep a child snapshot in
+    // the same authenticated push and still admit just one repair per task.
+    const childSnapshots = [{ persistId: 'child-id', event: {
+      type: 'text', source: 'claude-code', agentMeta: { parentUuid: 'child-tool' },
+      data: { text: 'child prefix', isFinal: false, isFullText: true },
+    } }];
     let currentText = 'missing prefix';
     const readSnapshot = vi.fn(() => ({ ...snapshot, event: {
       ...snapshot.event, data: { ...snapshot.event.data, text: currentText },
-    } }));
+    }, childSnapshots }));
     setSessionTextSnapshotReader(readSnapshot);
     __testing.forwardPush('maker:event', delta(currentText));
     vi.advanceTimersByTime(WINDOW_MS);
@@ -1018,7 +1024,7 @@ describe('running session recovery on slow links', () => {
     vi.advanceTimersByTime(250);
     expect(h.sent.map(p => p.channel)).toEqual([SESSION_SYNC_CHANNEL]);
     expect(h.sent[0].payload).toMatchObject({
-      resyncRequired: false, event: { data: { text: currentText, isFullText: true } },
+      resyncRequired: false, childSnapshots, event: { data: { text: currentText, isFullText: true } },
     });
     expect(readSnapshot).toHaveBeenCalledTimes(1);
     __testing.forwardPush('maker:event', delta(' live again'));

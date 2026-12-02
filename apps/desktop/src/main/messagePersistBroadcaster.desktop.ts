@@ -56,6 +56,7 @@ export const {
   clearSessionThinkingSnapshots,
   getSessionThinkingSnapshots,
   getSessionTextSnapshot,
+  getRemoteSessionTextSnapshot,
   noteSessionClearBoundary,
   backgroundTurnPredatesSessionClear,
   noteSessionAgentKind,

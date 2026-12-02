@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   captureSubagentObservationGeneration: vi.fn(),
   enqueueSubagentObservationWrite: vi.fn(),
   onAssistantTextEvent: vi.fn(),
+  onToolUseEvent: vi.fn(),
   onAgentTaskUpdateEvent: vi.fn(),
   enqueueDurableWrite: vi.fn(),
 }));
@@ -35,7 +36,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   onToolResultEvent: vi.fn(),
   onToolResultFullEvent: vi.fn(),
   persistToolProcessMedia: vi.fn(),
-  onToolUseEvent: vi.fn(),
+  onToolUseEvent: mocks.onToolUseEvent,
 }));
 
 const { persistSessionStreamEvent } = await import('../sessionEventStream.js');
@@ -48,6 +49,7 @@ describe('session event persistence dependencies', () => {
     vi.clearAllMocks();
     mocks.onAgentTaskUpdateEvent.mockReturnValue(true);
     mocks.onAssistantTextEvent.mockReturnValue(undefined);
+    mocks.onToolUseEvent.mockReturnValue(undefined);
     mocks.enqueueDurableWrite.mockImplementation(async (_key: string, write: () => Promise<unknown>) => write());
     mocks.enqueueSubagentObservationWrite.mockImplementation(
       ({ enqueue }: { enqueue: () => Promise<unknown> }) => enqueue());
@@ -92,6 +94,23 @@ describe('session event persistence dependencies', () => {
         groupLaneInputClientId: identity } as unknown as PreparedSessionEvent);
       const persisted = mocks.onAssistantTextEvent.mock.lastCall?.[2];
       expect(persisted?.pluginProgressInputId).toBe(eligible ? input : undefined);
+    }
+  });
+
+  // #12413, unit: the device-hosted JSON hop drops SDK symbols. The ordinary
+  // delta fixture left a root tool/terminal free to close an unrelated live child.
+  it.each(['tool_use', 'text'] as const)('projects the persisted hosted Claude root boundary for %s', (type) => {
+    const deps = { log: { warn: vi.fn() }, orcaTeamServiceForEvents: null };
+    const hosted = { ...session, agentKind: 'claude-code', agentDeviceId: 'executor' } as unknown as Session;
+    const event = { type, source: 'claude-code', data: type === 'tool_use'
+      ? { toolUseId: 'toolu_read', toolName: 'Read', input: {} }
+      : { text: 'root final', isFinal: true } };
+    mocks.onToolUseEvent.mockReturnValue('boundary-id');
+    mocks.onAssistantTextEvent.mockReturnValue('boundary-id');
+    for (const [parent, expected] of [[null, true], [{ parentUuid: 'child' }, undefined]] as const) {
+      const result = persistSessionStreamEvent(deps, hosted, { event, eventAgentMeta: parent } as unknown as PreparedSessionEvent);
+      expect(result.persistId).toBe('boundary-id');
+      expect(result.deviceHostedRoot).toBe(expected);
     }
   });
 

@@ -1,4 +1,4 @@
-import type { AgentEvent, Session } from '@cindy/maker-core';
+import { CLAUDE_EXPLICIT_ROOT_BOUNDARY, type AgentEvent, type Session } from '@cindy/maker-core';
 
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import { reserveTurnErrorPersistId } from '../messagePersistBroadcaster.desktop.js';
@@ -151,12 +151,18 @@ export function deliverSessionEvent(
       resolvedContent,
     });
   } else {
-    deps.broadcastToAllWindows(MAKER_PUSH.EVENT, {
-      sessionId: session.id,
-      event: broadcastEvent,
-      persistId,
-      resolvedContent,
-    });
+    const payload = { sessionId: session.id, event: broadcastEvent, persistId, resolvedContent };
+    const sdkRoot = (event.type === 'tool_use' || event.type === 'text') &&
+      event.source === 'claude-code' && !session.remoteHostId &&
+      event[CLAUDE_EXPLICIT_ROOT_BOUNDARY] === true;
+    if (sdkRoot || stream.deviceHostedRoot) {
+      deps.broadcastToAllWindows(MAKER_PUSH.EVENT, {
+        ...payload,
+        event: { ...broadcastEvent, agentMeta: { ...broadcastEvent.agentMeta, parentUuid: null } },
+      });
+    } else {
+      deps.broadcastToAllWindows(MAKER_PUSH.EVENT, payload);
+    }
     deps.handleAgentIslandEventAfterBroadcast(session, broadcastEvent);
   }
   if (shouldMarkTurnTerminalIdleAfterBroadcast) {
