@@ -1987,7 +1987,11 @@ describe('BillingPage remote catalog rendering', () => {
       .mockResolvedValueOnce(catalog)
       .mockResolvedValueOnce(unavailableCatalog);
     render(<BillingPage />);
-    fireEvent.click(await screen.findByText('billing.settings.subscriptionCard.action'));
+    const subscriptionAction = await screen.findByText('billing.settings.subscriptionCard.action');
+    await waitFor(() =>
+      expect(subscriptionAction.closest('button')).toHaveProperty('disabled', false),
+    );
+    fireEvent.click(subscriptionAction);
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog).findByRole('button', { name: /Configured subscription/ }));
     fireEvent.click(screen.getByText('billing.actions.refreshCatalog'));
