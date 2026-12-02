@@ -28,7 +28,7 @@ import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
-import { pluginQuotaWindowKind } from '@cindy/maker-shared/plugin-engine-quota';
+import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
@@ -56,6 +56,8 @@ const WEEK_MINUTES = 10_080;
 const FIVE_HOUR_MINUTES = 300;
 /** Tasks beyond this are summarized as "N more"; the list stays cheap to build. */
 const MAX_TASK_ROWS = 30;
+/** Days of plugin engine usage that decide which of its quota groups the tube reads. */
+const PLUGIN_FOCUS_DAYS = 7;
 const HARNESSES: readonly MenubarHarness[] = ['claude-code', 'codex', 'pi'];
 
 export interface MenubarBalanceReading {
@@ -238,6 +240,16 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       Object.assign(source, currentZhipuQuota(source, collectedAt));
     }
     if (consuming.has(source.id) && !(source.kind === 'subscription' && source.pooled)) source.consuming = true;
+  }
+  const focusDays = days.slice(-PLUGIN_FOCUS_DAYS);
+  for (const engine of pluginEngines) {
+    const focusModels = pluginQuotaFocusModels(engine, tasks, allUsage ?? localUsage, focusDays);
+    if (!focusModels) continue;
+    for (const source of sources) {
+      if (source.kind === 'subscription' && source.family === 'plugin' && source.providerId === engine.providerId) {
+        source.focusModels = focusModels;
+      }
+    }
   }
   const distinct = distinctLocalSubscriptions(sources);
   sources.splice(0, sources.length, ...distinct, ...distinctRemoteSubscriptions(distinct, currentRemote));
@@ -707,6 +719,53 @@ export function consumingSourceIds(
     ids.add(managed ? MENUBAR_BALANCE_SOURCE_ID : provider.id);
   }
   return ids;
+}
+
+/**
+ * The models a plugin engine has been spending on lately, so an account metering several model
+ * groups (Antigravity: Gemini vs Claude and GPT) reads the group in use rather than an idle
+ * group's low quota: models of tasks running on the engine now, else the engine model with the
+ * most tokens on the most recent day it was used within `recentDays`. Null when it was not used.
+ */
+export function pluginQuotaFocusModels(
+  engine: Pick<PluginEngineView, 'providerId' | 'models'>,
+  tasks: readonly MenubarTaskInput[],
+  usage: UsageHistoryPayload | null,
+  recentDays: readonly string[],
+): PluginQuotaModelRef[] | null {
+  const catalog = new Map(engine.models.map((model) => [model.id, model]));
+  const ref = (id: string): PluginQuotaModelRef => {
+    const model = catalog.get(id);
+    return { id, displayName: model?.displayName ?? null, group: model?.group ?? null };
+  };
+  const running = new Set<string>();
+  for (const task of tasks) {
+    const model = task.routeModel?.trim();
+    if (task.running && model && task.providerId === engine.providerId && isPluginEngineKind(task.routeAgentKind)) {
+      running.add(model);
+    }
+  }
+  if (running.size > 0) return [...running].map(ref);
+
+  const days = new Set(recentDays);
+  let latestDay = '';
+  const tokensByModel = new Map<string, number>();
+  for (const row of usage?.modelDaily ?? []) {
+    if (row.agentKind !== 'acp' || !days.has(row.day) || finite(row.tokens) <= 0) continue;
+    // Plugin engine rows carry no provider: count those of this engine's own model IDs.
+    if (row.providerId ? row.providerId !== engine.providerId : !catalog.has(row.model)) continue;
+    if (row.day < latestDay) continue;
+    if (row.day > latestDay) {
+      latestDay = row.day;
+      tokensByModel.clear();
+    }
+    tokensByModel.set(row.model, (tokensByModel.get(row.model) ?? 0) + finite(row.tokens));
+  }
+  let busiest: string | null = null;
+  for (const [model, tokens] of tokensByModel) {
+    if (busiest === null || tokens > (tokensByModel.get(busiest) ?? 0)) busiest = model;
+  }
+  return busiest === null ? null : [ref(busiest)];
 }
 
 // ── Usage ────────────────────────────────────────────────────────────────────

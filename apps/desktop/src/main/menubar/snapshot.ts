@@ -11,6 +11,11 @@
  */
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import {
+  selectPluginWindowsForModel,
+  type PluginQuotaModelRef,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
 import { ANTIGRAVITY_LOGO } from './logos.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
@@ -95,6 +100,12 @@ export interface MenubarSubscriptionInput {
   pooled?: boolean;
   /** A running task on this computer uses this account. */
   consuming?: boolean;
+  /**
+   * Plugin models the account has been spending on lately. When it meters several model groups
+   * (Antigravity: Gemini vs Claude and GPT), the tube reads only the groups these models draw
+   * from; the detail page still lists every window.
+   */
+  focusModels?: readonly PluginQuotaModelRef[];
   /** Set when the account is signed in on another of the user's computers. */
   device?: MenubarRemoteDevice | null;
   /** Codex rate-limit resets the user can redeem. */
@@ -307,20 +318,51 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
 /**
  * Every account reads on its weekly window, so the tubes compare like with like and a short
  * window that has not started (no reset time yet) never blanks the countdown. Accounts without
- * a weekly window fall back to their tightest one.
+ * a weekly window fall back to their tightest one. A plugin account metering several model
+ * groups reads the groups of the models it has been spending on, so an idle group's low
+ * quota does not stand for the one in use.
  */
 function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): SubscriptionState {
   const windows = source.windows.map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
-  const weekly = limits.filter((state) => state.window.kind === 'week');
+  const focused = focusedPluginLimits(source, limits, nowMs);
+  const weekly = focused.filter((state) => state.window.kind === 'week');
   const tightestOf = (candidates: WindowState[]) =>
     candidates.reduce<WindowState | null>(
       (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
       null,
     );
   const tightest = tightestOf(limits);
-  const limit = tightestOf(weekly.length > 0 ? weekly : limits);
+  const limit = tightestOf(weekly.length > 0 ? weekly : focused);
   return { windows, limit, remaining: limit ? limit.remaining : null, tightest };
+}
+
+/** The windows governing `focusModels`, by the shared per-model rule; all when none match. */
+function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowState[], nowMs: number): WindowState[] {
+  if (source.family !== 'plugin' || !source.focusModels?.length || limits.length < 2) return limits;
+  const stateOf = new Map<PluginQuotaWindow, WindowState>();
+  const rows = limits.map((state) => {
+    const { window } = state;
+    const row: PluginQuotaWindow = {
+      label: window.label ?? '',
+      remainingPercent: state.remaining,
+      ...(window.resetsAtMs !== null ? { resetsAt: window.resetsAtMs } : {}),
+      ...(window.windowMinutes > 0 ? { windowMinutes: window.windowMinutes } : {}),
+      ...(window.models !== undefined ? { models: window.models } : {}),
+    };
+    stateOf.set(row, state);
+    return row;
+  });
+  const picked = new Set<WindowState>();
+  for (const model of source.focusModels) {
+    const selected = selectPluginWindowsForModel(rows, model, nowMs, { strictModelMatch: true });
+    if (!selected.matchedModel) continue;
+    for (const row of selected.windows) {
+      const state = stateOf.get(row);
+      if (state) picked.add(state);
+    }
+  }
+  return picked.size > 0 ? limits.filter((state) => picked.has(state)) : limits;
 }
 
 function clamp(value: number, min: number, max: number): number {

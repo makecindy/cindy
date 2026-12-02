@@ -1087,6 +1087,77 @@ describe('plugin engine quota collection', () => {
     expect(collected.sources.map((s) => s.id)).toEqual([dsh.providerId, gemini.providerId]);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：collectMenubarInputs → buildMenubarView → buildUsageWidgetSnapshot；
+  //   菜单栏/托盘液柱与手机小组件的数字和倒计时。
+  // - 依据：群友反馈 Antigravity 只在用 Gemini（5h 96%／周 91%），液柱却显示 Claude and GPT 组的周 21%；
+  //   docs/design-rules/macos-menu-bar-quota.md「Every subscription tube shows its weekly window」多组插件条。
+  // - 覆盖缺口：既有 #14509 用例只覆盖单组或无用量信号，液柱一律取几组里最紧的周窗。
+  // - 最小失败输入：两组周窗 91%／21%，近 7 天只有 Gemini 模型的 acp 用量 → 旧逻辑读 21。
+  // - tier：unit，纯函数投影，无 I/O。
+  describe('multi-group plugin account reads the group in use', () => {
+    const DAY_MS = 86_400_000;
+    const agy = engine({
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5' },
+      ],
+    });
+    const windows = [
+      { label: 'Gemini Models · 5h', remainingPercent: 96, resetsAt: NOW + 4 * 3_600_000, windowMinutes: 300 },
+      { label: 'Gemini Models · weekly', remainingPercent: 91, resetsAt: NOW + 5 * DAY_MS, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · 5h', remainingPercent: 66, resetsAt: NOW + 2 * 3_600_000, windowMinutes: 300 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 21, resetsAt: NOW + 6 * DAY_MS + 3 * 3_600_000, windowMinutes: 10_080 },
+    ];
+    const money = { amount: 0, currency: 'USD', approximate: false, kind: 'value-estimate' } as const;
+    const acpRow = (day: string, model: string, tokens: number) =>
+      ({ day, agentKind: 'acp' as const, model, tokens, money, apiMoney: money, subscriptionEstimateMoney: money });
+    const history = (modelDaily: ReturnType<typeof acpRow>[]) =>
+      ({ todayKey: '2026-10-11', generatedAt: NOW, estimatesPending: false, days: [], models: [], modelDaily }) as unknown as UsageHistoryPayload;
+
+    async function view(options: { usage?: UsageHistoryPayload | null; runningModel?: string }) {
+      const raw = (key: string) => rawMainString(key, 'en');
+      const collected = await collectMenubarInputs({
+        nowMs: NOW,
+        listProviders: async () => [],
+        listPluginEngines: () => [agy],
+        readPluginEngineUsage: async () => ({ updatedAt: NOW, windows }),
+        readCodex: async () => null,
+        readClaude: async () => null,
+        readXai: async () => null,
+        readBalance: async () => null,
+        readUsage: async () => options.usage ?? null,
+        activities: () => options.runningModel ? [{ sessionId: 'agy-run', phase: 'running' } as never] : [],
+        sessionRow: async () => options.runningModel
+          ? { title: 'Antigravity task', model: options.runningModel, agentKind: 'acp', providerId: agy.providerId }
+          : null,
+        selfDeviceName: 'Mac',
+      });
+      const built = buildMenubarView({
+        ...collected,
+        nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
+        harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+        t: createMenubarTranslate('en', raw),
+      });
+      return { cell: built.sources[0], widget: buildUsageWidgetSnapshot(built, NOW, () => null)?.sources[0], detail: built.details[agy.providerId] };
+    }
+
+    it.each([
+      // Gemini on the latest day wins even though Claude was busier earlier in the week.
+      ['recent Gemini usage', { usage: history([acpRow('2026-10-08', 'claude-sonnet-5-5', 9_000), acpRow('2026-10-11', 'gemini-4-neon', 500)]) }, '91', NOW + 5 * DAY_MS],
+      ['a running Claude task', { usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]), runningModel: 'claude-sonnet-5-5' }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      // Other engines' rows and usage older than a week say nothing about this account.
+      ['no recent use of its models', { usage: history([acpRow('2026-10-11', 'deepseek-v4', 500), acpRow('2026-10-01', 'gemini-4-neon', 500)]) }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+    ])('%s', async (_name, options, value, resetsAtMs) => {
+      const { cell, widget, detail } = await view(options);
+      expect(cell).toMatchObject({ id: agy.providerId, value, valueUnit: '%', resetsAtMs });
+      expect(widget).toMatchObject({ id: agy.providerId, value, unit: '%' });
+      // The detail page still lists every window of both groups.
+      expect(detail.legend).toHaveLength(4);
+    });
+  });
+
   // Unit: quota cards must keep the Antigravity silhouette across installed,
   // scoped and older catalog identities, and preserve other engines' monograms.
   it.each([
