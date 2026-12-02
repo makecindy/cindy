@@ -11,7 +11,7 @@ export function withScheduleReplyOrigin<T>(origin: ReplyOriginMutation, work: ()
 }
 
 export interface ScheduleReplyOriginPersistence {
-  prepare(id: string, targetSessionId: string | undefined): Promise<() => Promise<void>>;
+  prepare(id: string, targetSessionId: string | undefined, targetExplicit?: boolean): Promise<() => Promise<void>>;
 }
 
 /** Storage ports are owner-pinned by the host; tests use isolated in-memory state. */
@@ -28,13 +28,23 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
     write(id: string, value: string): Promise<void>;
   }) {}
 
-  async prepare(id: string, targetSessionId: string | undefined): Promise<() => Promise<void>> {
+  async prepare(id: string, targetSessionId: string | undefined, targetExplicit = targetSessionId !== undefined): Promise<() => Promise<void>> {
     const origin = mutation.getStore();
-    if (!origin) return async () => {};
-    if (!targetSessionId || origin.targetSessionId !== targetSessionId ||
-        (origin.request && origin.request.sessionId !== targetSessionId)) throw new ChannelReplyUnavailableError();
+    if (!origin && !targetExplicit) return async () => {};
+    if (origin && (!targetSessionId || origin.targetSessionId !== targetSessionId ||
+        (origin.request && origin.request.sessionId !== targetSessionId))) throw new ChannelReplyUnavailableError();
     const storage = this.capture();
-    const record = { version: 1, revision: randomUUID(), targetSessionId, request: origin.request ?? null };
+    if (!origin) {
+      const raw = await this.serialize(async () => {
+        storage.assertCurrent();
+        const value = await storage.read(id);
+        storage.assertCurrent();
+        return value;
+      });
+      // Non-tool edits preserve unchanged targets, but cannot carry A's input to B.
+      if (raw === null || JSON.parse(raw).targetSessionId === targetSessionId) return async () => {};
+    }
+    const record = { version: 1, revision: randomUUID(), targetSessionId: targetSessionId ?? null, request: origin?.request ?? null };
     storage.assertCurrent();
     // A failed/interrupted schedule mutation cannot silently retain the previous topic.
     await this.serialize(async () => {

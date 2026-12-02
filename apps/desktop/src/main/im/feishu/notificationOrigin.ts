@@ -41,7 +41,7 @@ export async function readFeishuReplyInput(sessionId: string, clientId: string):
   if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
   if (!row?.agentMeta) return null;
   const meta = JSON.parse(row.agentMeta) as { imSource?: ImMessageSource };
-  return meta.imSource?.im === 'feishu' ? meta.imSource : null;
+  return meta.imSource?.im === 'feishu' || meta.imSource?.im === 'lark' ? meta.imSource : null;
 }
 
 /** A persisted destination is evidence, not a lease: recheck its live route or notification receipt. */

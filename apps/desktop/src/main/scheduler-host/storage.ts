@@ -571,7 +571,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     // pause/resume into the same slot. Metadata edits preserve their generation.
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
-    const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId);
+    const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
     const setObj = {
       ...schedulePatchToRow(patch),
       ...(changesScheduling && mode !== 'replan' ? {

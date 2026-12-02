@@ -2538,6 +2538,7 @@ async function sendImageMessage(
   assertCurrent?: () => void | Promise<void>,
 ): Promise<FeishuSendFileResult> {
   const log = getLog();
+  let posting = false;
   try {
     const upRes = await c.im.v1.image.create({
       data: {
@@ -2550,6 +2551,7 @@ async function sendImageMessage(
 
     await assertCurrent?.();
     const content = JSON.stringify({ image_key: imageKey });
+    posting = true;
     const res = await createMessage(target, 'image', content, uuid);
     return {
       ok: true,
@@ -2559,6 +2561,6 @@ async function sendImageMessage(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendImageMessage failed: ${msg}`);
-    return { ok: false, reason: 'SEND_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
+    return { ok: false, reason: posting ? 'SEND_FAIL' : 'UPLOAD_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
   }
 }

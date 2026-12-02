@@ -63,8 +63,8 @@ beforeEach(() => {
 describe('Feishu notification origins', () => {
   // Unit regression: two topics share one original task. A callback must resolve its
   // exact accepted input, not the last topic; prior tests only exercised live inbound lookup.
-  it('restores only the exact stored owner input and rechecks notification ownership', async () => {
-    const input = { im: 'feishu', feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner',
+  it.each(['feishu', 'lark'])('restores the exact stored %s owner input and rechecks notification ownership', async (imService) => {
+    const input = { im: imService, feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner',
       scopeKey: 'feishu-topic:om_root:omt_topic:oc_chat' } };
     mocks.input = { agentMeta: JSON.stringify({ imSource: input }) };
     expect(await readFeishuReplyInput('original', 'accepted-A')).toEqual(input);

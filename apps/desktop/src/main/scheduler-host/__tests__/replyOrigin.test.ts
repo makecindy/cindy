@@ -11,6 +11,7 @@ vi.mock('../../appSessionState', () => ({
 vi.mock('../../im/feishu/notificationOrigin', () => ({
   hasFeishuOutputAssociation: vi.fn(), readFeishuReplyInput: vi.fn(),
 }));
+import { readFeishuReplyInput } from '../../im/feishu/notificationOrigin';
 import { createScheduleReplyOriginFiles, scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
 
 // Unit: scheduler storage admission persists the accepted input before a rule becomes
@@ -38,6 +39,37 @@ describe('scheduled reply provenance', () => {
       await expect(scheduledReplyRequest({ id: 'interrupted', targetSessionId: 'task' }))
         .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
     } finally { read.mockRestore(); }
+  });
+  // Unit, #14217: accepted Lark inputs must reach the same scheduler dispatch as Feishu.
+  // Existing missing-source tests never supplied an accepted international-service input.
+  it.each(['feishu', 'lark'])('keeps accepted %s provenance at scheduler admission', async (im) => {
+    const request = { sessionId: 'task', clientId: 'input' };
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue(request);
+    vi.mocked(readFeishuReplyInput).mockResolvedValue({ im });
+    try {
+      expect(await scheduledReplyRequest({ id: 'schedule', targetSessionId: 'task' })).toEqual(request);
+    } finally { read.mockRestore(); }
+  });
+  // Unit, #14217: editor retargeting lacks tool AsyncLocalStorage provenance.
+  // Existing tests only rebind through withScheduleReplyOrigin; old A must not block B.
+  it('invalidates the old input on editor retarget, preserving unrelated edits and interrupted-write protection', async () => {
+    const h = fixture();
+    const request = { sessionId: 'A', clientId: 'input' };
+    await withScheduleReplyOrigin({ targetSessionId: 'A', request }, async () => {
+      await (await h.store.prepare('schedule', 'A'))();
+    });
+    await (await h.store.prepare('schedule', undefined))();
+    await (await h.store.prepare('schedule', 'A'))();
+    expect(await h.store.read('schedule', 'A')).toEqual(request);
+    const commit = await h.store.prepare('schedule', 'B');
+    await expect(h.store.read('schedule', 'B')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await commit();
+    expect(await h.store.read('schedule', 'B')).toBeNull();
+    await expect(h.store.read('schedule', 'A')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await (await h.store.prepare('schedule', undefined, true))();
+    expect(JSON.parse(h.records.get('schedule')!).targetSessionId).toBeNull();
+    await (await h.store.prepare('schedule', 'A'))();
+    expect(await h.store.read('schedule', 'A')).toBeNull();
   });
   // Filesystem integration: exercise the actual persisted-source store after reconstruction.
   // In-memory tests cannot expose symlink/hardlink escapes, oversize files or owner revocation.

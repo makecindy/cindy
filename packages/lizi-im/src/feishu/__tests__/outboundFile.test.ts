@@ -235,26 +235,27 @@ describe('Feishu parent-chat file reuse', () => {
 
   // Integration: restart recovery must use the authorized snapshot without a new inbound turn.
   // Gap: live-file tests cannot detect reopening a removed source or a blind POST retry.
-  it('recovers pending snapshots after restart and does not retry uncertain POSTs', async () => {
+  it.each(['file', 'image'])('recovers pending %s uploads after restart and does not retry uncertain POSTs', async (kind) => {
     const secrets = new Map<string, string>();
     const host = { secrets: {
       readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
       write: (key: string, value: string) => { secrets.set(key, value); return true; },
     } } as IMHost;
-    const file = await fileFixture('verification.md', '# Attachment verification');
+    const file = await fileFixture(kind === 'image' ? 'verification.png' : 'verification.md', '# Attachment verification');
+    const upload = kind === 'image' ? mocks.createImage : mocks.createFile;
     const enter = (run: () => Promise<void>) => runInScope(createFeishuScope({ host }), async () => {
       outbound.bindClient({ appId: 'cli_recovery', appSecret: 'test', service: 'feishu' });
       try { await run(); } finally { outbound.unbindClient(); }
     });
     await enter(async () => {
-      mocks.createFile.mockRejectedValueOnce(new Error('upload offline'));
+      upload.mockRejectedValueOnce(new Error('upload offline'));
       expect(await outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => true))
         .toMatchObject({ ok: false, reason: 'UPLOAD_FAIL' });
     });
     await fs.unlink(file);
-    mocks.createFile.mockImplementation(async ({ data }) => {
-      expect(data.file.toString()).toBe('# Attachment verification');
-      return { file_key: 'snapshot-key' };
+    upload.mockImplementation(async ({ data }) => {
+      expect((data.file ?? data.image).toString()).toBe('# Attachment verification');
+      return kind === 'image' ? { image_key: 'snapshot-key' } : { file_key: 'snapshot-key' };
     });
     await enter(async () => {
       const authorize = vi.fn(async (payload: import('../fileDeliveryLedger.js').FileDeliveryPayload) => { void payload; return false; });
@@ -270,8 +271,8 @@ describe('Feishu parent-chat file reuse', () => {
     await enter(async () => {
       await outbound.recoverReplyFiles(async () => true);
       expect(mocks.createMessage).toHaveBeenCalledTimes(1);
-      const ambiguous = await fileFixture('uncertain.md', 'uncertain');
-      mocks.createFile.mockResolvedValueOnce({ file_key: 'uncertain-key' });
+      const ambiguous = await fileFixture(kind === 'image' ? 'uncertain.png' : 'uncertain.md', 'uncertain');
+      upload.mockResolvedValueOnce(kind === 'image' ? { image_key: 'uncertain-key' } : { file_key: 'uncertain-key' });
       mocks.createMessage.mockRejectedValueOnce(new Error('lost POST receipt'));
       expect(await outbound.sendReplyFile('g/oc_original', ambiguous, path.dirname(ambiguous), 'task', undefined, () => true))
         .toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });

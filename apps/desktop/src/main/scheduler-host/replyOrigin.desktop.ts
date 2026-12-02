@@ -15,7 +15,7 @@ export async function scheduledReplyRequest(schedule: { id: string; targetSessio
     const source = await readFeishuReplyInput(request.sessionId, request.clientId);
     // Keep even legacy Feishu input references visible to dispatch admission.
     // Dedicated lanes can reauthorize them; shared tasks lacking a topic cannot.
-    if (source?.im === 'feishu') return request;
+    if (source) return request;
     // A deleted/rewound accepted input is not proof of a desktop-only task.
     if (await hasFeishuOutputAssociation(schedule.targetSessionId)) throw new ChannelReplyUnavailableError();
     return undefined;
