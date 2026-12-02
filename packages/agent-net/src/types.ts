@@ -16,6 +16,8 @@ export interface PeerPathMetrics {
   peerRelayVia?: PeerRelayVia | null;
   /** Underlying direct transport (`'webrtc'` when direct P2P uses WebRTC DataChannel instead of native UDP). */
   directTransport?: 'udp' | 'webrtc';
+  /** Present while WebRTC carries traffic (P2P or TURN); null until that carrier has an RTT sample. */
+  webrtcRttMs?: number | null;
 }
 
 export interface RosterEntry { id: string; dial: unknown; }

@@ -324,11 +324,9 @@ class CoreChannel implements PeerChannel {
     const isLink = Boolean(address && isLinkAddress(address));
     if (isLink && this.webrtcDeviceId) {
       const rtcRoute = this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null;
-      const rtcRtt = this.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null;
-      const srtt = this.stats()?.srttUs;
-      const coreRtt = typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
-      if (rtcRoute === 'direct') return { ...base, directRttMs: rtcRtt ?? coreRtt ?? base.directRttMs, directTransport: 'webrtc' };
-      if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc' };
+      const webrtcRttMs = this.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null;
+      if (rtcRoute === 'direct') return { ...base, directRttMs: webrtcRttMs, directTransport: 'webrtc', webrtcRttMs };
+      if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc', webrtcRttMs };
     }
     return base;
   }
