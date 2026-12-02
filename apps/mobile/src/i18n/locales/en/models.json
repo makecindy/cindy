@@ -146,6 +146,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Off in this route",
+      "unavailable": "Not connected, or this model cannot be selected now",
+      "limited": "Out of quota",
+      "tight": "Its 5-hour quota is almost full, so it is skipped for now",
+      "noVision": "The message has images and it cannot see images",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
       "expiring": "First by quota",
       "order": "The first available source",
@@ -174,6 +179,7 @@
     "picker": {
       "switched": "“{{name}}” switched this task to {{model}}",
       "switchUnavailable": "“{{name}}” has no source this task can use right now. The model was not changed.",
+      "selectedRouteUnavailable": "The selected route has no available sources right now. The message was not sent.",
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",

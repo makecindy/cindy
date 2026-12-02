@@ -22,7 +22,11 @@
     "priceAmounts": "Input {{input}} · Output {{output}}",
     "discountedVsStandard": "Sedang diskon, hemat {{percent}}% dari harga standar",
     "contextSuffix": "Konteks {{size}}",
-    "fastTag": "Cepat"
+    "fastTag": "Cepat",
+    "adjust": "Sesuaikan",
+    "chooseToAdjust": "Pilih model untuk disesuaikan",
+    "useModel": "Pakai model",
+    "otherModels": "Model lain ({{count}})"
   },
   "options": {
     "speed": {

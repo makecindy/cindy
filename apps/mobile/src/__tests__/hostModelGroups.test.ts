@@ -16,6 +16,9 @@
  * - tier：unit(纯函数与注入 invoke 的 transport，无原生依赖)。
  */
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import * as modelRoute from '@cindy/maker-shared/model-route';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
@@ -835,4 +838,51 @@ describe('host model group strategies', () => {
       agentDeviceId: null,
     });
   });
+});
+
+// #14225, unit: existing-task picker must use the legacy concrete-model
+// write + binding for the same ACP engine/location; every other new-host
+// choice still stages a route. The transport tests above only cover the two
+// requests separately, not the branch selecting between them.
+it.each([
+  { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same controlled host ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'desk', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same remote ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: 'share:peer', immediate: true },
+  { name: 'other ACP provider', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:other:engine', targetDevice: undefined, immediate: false },
+  { name: 'other ACP location', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
+  { name: 'builtin to ACP', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
+  { name: 'builtin same source', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'codex', targetProvider: 'openai', targetDevice: undefined, immediate: false },
+])('chooses the existing-task route write boundary: $name', async scenario => {
+  const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('  const switchSessionByModelGroup = useCallback(');
+  const callback = source.slice(start, source.indexOf('  const detachSessionModelGroup =', start));
+  const compiled = ts.transpileModule(callback + '\nreturn switchSessionByModelGroup;', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const result = { ...routed, supportsDeferredSessionSelection: true, route: {
+    agentKind: scenario.targetKind, providerId: scenario.targetProvider, model: 'B',
+    ...(scenario.targetDevice ? { agentDeviceId: scenario.targetDevice } : {}),
+  } };
+  const bind = vi.fn(async (request: { deferSelection?: unknown }) => request.deferSelection ? { deferred: true } : {});
+  const maker = { bindModelGroupSession: bind, commitModelGroupDecision: vi.fn(async () => {}) };
+  let currentModel = 'A';
+  const selectComposerPluginEngine = vi.fn(async (selection: { modelId: string }) => { currentModel = selection.modelId; return true; });
+  const deps = {
+    ...modelRoute, useCallback: (fn: unknown) => fn,
+    currentSession: { agentKind: scenario.runningKind, providerId: scenario.runningProvider, agentDeviceId: scenario.runningDevice, model: 'A' },
+    pluginEngineTask: scenario.runningKind === 'acp', currentPluginEngineIsRemote: !!scenario.runningDevice && scenario.runningDevice !== 'desk',
+    canUseRemoteSessionControls: true, controlBusy: false, sessionHostModelGroups: [], deviceId: 'desk',
+    maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
+    selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
+    deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
+    stageHostSessionModelGroup, applyHostModelGroupResult,
+  };
+  const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+  expect(await pick('r')).toBe(true);
+  expect(currentModel).toBe(scenario.immediate ? 'B' : 'A');
+  if (scenario.immediate) {
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, route: result.route }));
+  } else {
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
+  }
 });
