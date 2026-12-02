@@ -285,7 +285,7 @@ describe('icon-only button tooltip coverage', () => {
     expect(chromeActions).toContain("import { Tip } from '@/components/ui/tooltip';");
     expect(chromeActions).toContain("'contentHeader.expandSidebar'");
     expect(chromeActions).toContain("'contentHeader.collapseSidebar'");
-    expect(chromeActions).toContain('<Tip text={sidebarToggleLabel} side="bottom">');
+    expect(chromeActions).toContain('<Tip text={sidebarToggleLabel} shortcut={sidebarToggleShortcut} side="bottom">');
     expect(chromeActions).toContain('aria-label={sidebarToggleLabel}');
     expect(menuButton).toContain("import { Tip } from '@/components/ui/tooltip';");
     expect(menuButton).toContain("text={t('titleBar.menu')}");
@@ -357,7 +357,7 @@ describe('icon-only button tooltip coverage', () => {
     expect(rail).toContain('text={t(`ccAgent.sidebar.railNav.${key}`)}');
     expect(sessionHeader).toContain("text={t('ccAgent.sessionHeader.moreActions')}");
     expect(tabBar).toContain("text={t('rightSidebar.tabs.addAria')}");
-    expect(tabBar).toContain('<Tip text={closeAriaLabel}>');
+    expect(tabBar).toContain('<Tip text={closeAriaLabel} shortcut={closeShortcut}>');
   });
 
   it('keeps modal tips visible and row details separate from inline action tips', () => {

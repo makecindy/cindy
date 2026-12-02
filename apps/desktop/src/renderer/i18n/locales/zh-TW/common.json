@@ -12871,6 +12871,7 @@
         "allHint": "僅真人",
         "label": "點名夥伴",
         "allBots": "所有夥伴",
+        "groupBuddyTag": "群夥伴",
         "allBotsHint": "僅夥伴"
       },
       "composer": {
